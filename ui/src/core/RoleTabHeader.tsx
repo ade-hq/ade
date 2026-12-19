@@ -624,6 +624,12 @@ export function RoleTabHeader(props: {
     }
     return `${moveStepText(current) ?? text.moveFailed}. ${text.moving}`;
   };
+  const switchLine = () => {
+    const state = ownMove()?.state;
+    return state && state !== "done" && state !== "failed"
+      ? moveLine()
+      : (accountPlan.outcome() ?? moveLine());
+  };
   const target = (): RoleTarget => ({
     role_id: agent().role_id,
     expect_generation: props.terminal.generation,
@@ -1415,10 +1421,19 @@ export function RoleTabHeader(props: {
           role={roleTitle(props.terminal.title)}
           name={accountPlan.name}
           editHref={planHref()}
+          showBlocked={
+            (props.terminal.state !== "running" &&
+              props.terminal.state !== "starting") ||
+            !!(
+              gateReason() ||
+              reachedLimit() ||
+              props.terminal.account_move_blocked
+            )
+          }
           showUsage
         />
       </Show>
-      <Show when={accountPlan.outcome() ?? moveLine()}>
+      <Show when={switchLine()}>
         {(line) => (
           <p class="role-tab-notice" role="status">
             {line()}

@@ -437,7 +437,7 @@ pub(crate) fn checks(
     }) {
         Some(project) => {
             let plan = store.effective_account_plan(project)?;
-            (plan.source != crate::store::account_plan::AccountPlanSource::Legacy)
+            (plan.source == crate::store::account_plan::AccountPlanSource::Project)
                 .then_some((project, plan))
         }
         _ => None,

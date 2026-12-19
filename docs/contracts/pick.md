@@ -132,8 +132,9 @@ round of probes for the same evaluation.
    independence, the same-maker availability check must run this candidate filter at
    model level, including supported overflow, with the exception turned off.
 4. Apply the account and project plan. The ADE-272 effective plan is the saved ordered
-   plan for the project or its inherited default. Use ADE IDs. Only eligible rows in that
-   plan can win. The ceiling and project share cap each account independently.
+   plan for the project. A new regular project copies the current template at creation.
+   Later template edits apply only to future projects. Use ADE IDs. Only eligible rows in
+   the saved plan can win. The ceiling and project share cap each account independently.
    Reuse Accounts §4.4's ceiling and project share calculation over
    ADE usage buckets, including its distinction between unset and zero and the attribution
    of use outside ADE. A routing weight from a C1 import is a preference and cannot become

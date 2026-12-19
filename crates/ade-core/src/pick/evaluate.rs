@@ -19,7 +19,6 @@ use crate::{
             LimitGateState, LimitVerdict, SignInState, parse_limit_timestamp,
         },
         agents::AccountClient,
-        projects::ProjectOrigin,
         tasks::{
             TaskAssignment, TaskHolder, TaskIndependence, TaskRef, TaskSameMaker, TaskState,
             TaskSubjectRef, TaskVendor,
@@ -550,18 +549,12 @@ fn gates(
     draft: bool,
 ) -> Result<Vec<AccountPlanGate>, StoreError> {
     let (project, at, fresh_ms) = (&inputs.project_id, inputs.at, inputs.fresh_ms);
-    let inherited = match effective.source {
-        // A launch reads the saved plan alone, so the default's gates are asked for by entry.
-        AccountPlanSource::Default => store
-            .project(project)?
-            .filter(|project| project.origin != ProjectOrigin::Sandbox)
-            .and_then(|_| gate::managed::entry(&effective.plan, &row.account.id)),
-        AccountPlanSource::Project if draft => {
-            gate::managed::entry(&effective.plan, &row.account.id)
-        }
-        AccountPlanSource::Project | AccountPlanSource::Legacy => None,
+    let draft_entry = if draft && effective.source == AccountPlanSource::Project {
+        gate::managed::entry(&effective.plan, &row.account.id)
+    } else {
+        None
     };
-    let mut gates: Vec<_> = match inherited {
+    let mut gates: Vec<_> = match draft_entry {
         Some(entry) => gate::managed::project(store, row, project, entry, at, fresh_ms)?.gates,
         None => gate::checks(store, row, Some(project), at, fresh_ms)?
             .into_iter()

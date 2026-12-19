@@ -66,6 +66,7 @@ type Setup = FixtureBuild & {
   initial: Read;
   preview: Preview;
   collide: boolean;
+  reviewerSignedOutAccount?: string;
 };
 
 function bridge(setup: Setup) {
@@ -175,7 +176,17 @@ function bridge(setup: Setup) {
                 next: null,
                 active: null,
                 outcome: null,
-                reason: "billing_unverified",
+                reason: setup.reviewerSignedOutAccount
+                  ? "signed_out"
+                  : "billing_unverified",
+                skipped: setup.reviewerSignedOutAccount
+                  ? [
+                      {
+                        account_id: setup.reviewerSignedOutAccount,
+                        reason: "signed_out",
+                      },
+                    ]
+                  : [],
               },
         );
       case "account.plan.set": {
@@ -267,7 +278,7 @@ async function open(
   page: Page,
   language: Language,
   path: string,
-  collide = false,
+  options: { collide?: boolean; reviewerSignedOut?: boolean } = {},
 ) {
   const source = terminals[0];
   const agent = source?.agent;
@@ -325,8 +336,33 @@ async function open(
     project: teamProject,
     terminal,
     roles: team,
-    accounts: [claude, active, next, overflow, extra],
-    collide,
+    accounts: [
+      options.reviewerSignedOut
+        ? { ...claude, sign_in: { ...claude.sign_in, state: "signed_out" } }
+        : claude,
+      {
+        ...active,
+        limits: {
+          read_at: new Date().toISOString(),
+          source: "codex_app_server",
+          verdict: "room",
+          windows: [
+            {
+              name: "five_hour",
+              used_percent: 10,
+              resets_at: null,
+              window_minutes: 300,
+              reached: false,
+            },
+          ],
+        },
+      },
+      next,
+      overflow,
+      extra,
+    ],
+    collide: options.collide ?? false,
+    reviewerSignedOutAccount: options.reviewerSignedOut ? claude.id : undefined,
     initial: {
       revision: 1,
       mode: "managed",
@@ -455,7 +491,7 @@ test("Keyboard and drag reorder, addition, removal and revision conflict", async
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 960 });
-  await open(page, "en", projectSettings, true);
+  await open(page, "en", projectSettings, { collide: true });
   const text = en.accounts.plan;
   const editor = page.locator(".account-plan");
   const primary = editor.getByRole("region", { name: text.primary });
@@ -530,4 +566,35 @@ test("The role and dialogue show the same recorded switch", async ({
   if (!(await dialogue.isVisible()))
     await page.locator(".role-tab-dialog").click();
   await expect(dialogue.getByText(line, { exact: true })).toBeVisible();
+});
+
+test("Five-hour controls and the blocked account sign-in link", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await open(page, "ru", projectSettings, { reviewerSignedOut: true });
+  const text = ru.accounts.plan;
+  const editor = page.locator(".account-plan");
+  await editor.getByRole("button", { name: text.edit }).click();
+  const supported = editor.locator(`[data-account-id="${active.id}"]`);
+  await supported.getByText(text.advanced, { exact: true }).click();
+  await expect(
+    supported.getByRole("spinbutton", { name: text.short }),
+  ).toBeVisible();
+  const unsupported = editor.locator(`[data-account-id="${next.id}"]`);
+  await expect(
+    unsupported.getByText(text.advanced, { exact: true }),
+  ).toHaveCount(0);
+
+  await editor.locator(".account-plan-preview summary").click();
+  await editor.getByRole("combobox", { name: text.preview }).click();
+  await page.getByRole("option", { name: "Reviewer 1" }).click();
+  const signIn = editor.getByRole("link", { name: text.signIn });
+  await expect(signIn).toBeVisible();
+  await signIn.click();
+  const target = page.locator(`#account-${claude.id}`);
+  await expect(target).toBeFocused();
+  await expect(
+    target.getByRole("button", { name: ru.accounts.signInButton, exact: true }),
+  ).toBeVisible();
 });
