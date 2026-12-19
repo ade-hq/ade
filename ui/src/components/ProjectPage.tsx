@@ -157,7 +157,7 @@ export function ProjectPage(props: {
         ((overviewOpen() && !singleTerminal()) ||
           (terminalsOpen() && canStartFromTerminals())),
     );
-  const roleAdoption = terminals && createRoleAdoption(terminals);
+  const roleAdoption = terminals && createRoleAdoption(terminals, single);
   const roster =
     terminals &&
     createCoreRoster(terminals, () => core?.liveRoles?.(projectId) ?? null);

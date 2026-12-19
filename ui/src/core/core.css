@@ -1201,7 +1201,7 @@
   font-size: var(--text-sm);
 }
 
-.role-tab-mode > .role-tab-team {
+.quiet.role-tab-team {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);

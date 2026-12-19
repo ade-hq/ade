@@ -6,6 +6,7 @@ import { useCore } from "../core/parts";
 import {
   leadingAgent,
   linkedWorktreeCount,
+  singleAgentMode,
   type Project,
 } from "../data/projects-source";
 import { ClientMark } from "../clients/ClientMark";
@@ -115,23 +116,31 @@ function ProjectLine(props: { project: Project }) {
           when={agent()}
           fallback={<span class="project-item-state">{cardText.noAgent}</span>}
         >
-          {(current) => (
-            <>
-              <ClientMark client={current().client} />
-              <span class="project-item-state">
-                <span
-                  class={{
-                    "visually-hidden": current().state !== "standalone",
-                  }}
-                >
-                  {`${strings.accounts.clients[current().client]} `}
+          {(current) => {
+            const label = () => {
+              const { state, firstMessage } = current();
+              if (firstMessage) return cardText.firstMessage;
+              if (state !== "standalone") return cardText.agentState[state];
+              return singleAgentMode(props.project, Boolean(core))
+                ? strings.team.global.handStarted.toLocaleLowerCase()
+                : strings.team.global.outsideRole;
+            };
+            return (
+              <>
+                <ClientMark client={current().client} />
+                <span class="project-item-state">
+                  <span
+                    class={{
+                      "visually-hidden": current().state !== "standalone",
+                    }}
+                  >
+                    {`${strings.accounts.clients[current().client]} `}
+                  </span>
+                  {label()}
                 </span>
-                {current().firstMessage
-                  ? cardText.firstMessage
-                  : cardText.agentState[current().state]}
-              </span>
-            </>
-          )}
+              </>
+            );
+          }}
         </Show>
       </span>
     </span>

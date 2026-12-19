@@ -454,7 +454,7 @@ function HandAgent(props: {
           <span class="single-agent-row-client">
             <ClientName client={client()}>
               {strings.accounts.clients[client()]}{" "}
-              {strings.shell.card.agentState.standalone}
+              {strings.team.global.handStarted.toLocaleLowerCase()}
             </ClientName>
           </span>
           <button type="button" class="quiet" onClick={props.onOpen}>

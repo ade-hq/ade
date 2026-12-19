@@ -867,7 +867,7 @@ test("single-agent project actions open the overview, start form and project mod
     exact: true,
   });
   await expect(launch).toHaveClass("primary");
-  await expect(team).toHaveClass("quiet");
+  await expect(team).toHaveClass("quiet role-tab-team");
 
   await entry
     .getByRole("link", { name: "Открыть проект", exact: true })
@@ -910,6 +910,10 @@ test("single-agent project actions open the overview, start form and project mod
   await expect(
     hand.getByRole("button", { name: "Сделать ролью", exact: true }),
   ).toBeVisible();
+  await expect(hand.getByText("вне роли", { exact: true })).toBeVisible();
+  await expect(page.locator(".global-roster-summary")).toContainText(
+    "1 агент вне ролей",
+  );
   await expect(
     hand.getByRole("button", { name: "Собрать команду", exact: true }),
   ).toHaveCount(0);
@@ -930,7 +934,7 @@ test("a project's hand-started Claude Code becomes its single agent", async ({
     entry.getByText("Запущен вручную", { exact: true }),
   ).toBeVisible();
   await expect(page.locator(".global-roster-summary")).toContainText(
-    "1 агент вне ролей",
+    "1 агент запущен вручную",
   );
   const adopt = entry.getByRole("button", {
     name: "Сделать агентом",
@@ -995,6 +999,18 @@ for (const locale of ["ru", "en"] as const) {
       await actionCore(page);
       await page.goto("/?section=agents");
       await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      const team = projectWithoutRoles(page, solo.key).getByRole("button", {
+        name: locale === "ru" ? "Собрать команду" : "Build a team",
+        exact: true,
+      });
+      await expect(team).toHaveClass("quiet role-tab-team");
+      await expect(team).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+      await expect(
+        projectWithoutRoles(page, handProject.key).getByText(
+          locale === "ru" ? "Запущен вручную" : "Started by hand",
+          { exact: true },
+        ),
+      ).toBeVisible();
       await expect(
         projectWithoutRoles(page, handProject.key).getByRole("button", {
           name:

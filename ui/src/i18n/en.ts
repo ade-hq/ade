@@ -2550,8 +2550,8 @@ export const en = {
         "The terminal will stop, and the project agent will resume the conversation.",
       adoptionFreshHint:
         "The terminal will stop, and the project agent will start a new session with the same client, account, and folder.",
-      handSummary: (agents: number) =>
-        `${counted(agents, { one: "agent", few: "agents", many: "agents", other: "agents" })} outside roles`,
+      handSummary: (agents: number, single = false) =>
+        `${counted(agents, { one: "agent", few: "agents", many: "agents", other: "agents" })} ${single ? "started by hand" : "outside roles"}`,
       failed: "The roles could not be read",
       retry: "Try again",
     },
@@ -3229,7 +3229,6 @@ export const en = {
       noAgent: "no agent running",
       firstMessage: "waiting for the first message",
       agentState: {
-        standalone: "outside a role",
         starting: "starting",
         running: "working",
         waiting_input: "waiting for you",

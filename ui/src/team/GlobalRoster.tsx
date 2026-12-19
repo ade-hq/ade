@@ -567,11 +567,17 @@ export function GlobalRoster() {
   const includesSingle = () => teamless().some(isSingle);
   const total = () =>
     projects().reduce((sum, project) => sum + (known(project)?.roles ?? 0), 0);
-  const handTotal = () =>
-    projects().reduce(
-      (sum, project) => sum + (known(project)?.handCount ?? 0),
-      0,
-    );
+  const handTotals = createMemo(() => {
+    let single = 0;
+    let team = 0;
+    for (const project of projects()) {
+      const count = known(project)?.handCount ?? 0;
+      if (isSingle(project)) single += count;
+      else team += count;
+    }
+    return { single, team };
+  });
+  const handTotal = () => handTotals().single + handTotals().team;
   const withRoles = () =>
     projects().filter((project) => (known(project)?.roles ?? 0) > 0).length;
   // Every project's read has settled, failed ones included.
@@ -601,9 +607,14 @@ export function GlobalRoster() {
         </Show>
         <Show when={total() > 0 || handTotal() > 0}>
           <p class="muted global-roster-summary">
-            {total() > 0 ? global.summary(total(), withRoles()) : ""}
-            {total() > 0 && handTotal() > 0 ? " · " : ""}
-            {handTotal() > 0 ? global.handSummary(handTotal()) : ""}
+            {[
+              total() > 0 && global.summary(total(), withRoles()),
+              handTotals().single > 0 &&
+                global.handSummary(handTotals().single, true),
+              handTotals().team > 0 && global.handSummary(handTotals().team),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </p>
         </Show>
         <Show when={!settled()}>

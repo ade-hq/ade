@@ -2558,8 +2558,8 @@ export const ru: typeof en = {
       adoptionHint: "Терминал остановится, а агент проекта продолжит диалог.",
       adoptionFreshHint:
         "Терминал остановится, а агент проекта начнёт новую сессию с тем же клиентом, аккаунтом и в той же папке.",
-      handSummary: (agents: number) =>
-        `${counted(agents, { one: "агент", few: "агента", many: "агентов", other: "агента" })} вне ролей`,
+      handSummary: (agents: number, single = false) =>
+        `${counted(agents, { one: "агент", few: "агента", many: "агентов", other: "агента" })} ${single ? (plural.select(agents) === "one" ? "запущен вручную" : "запущены вручную") : "вне ролей"}`,
       failed: "Роли не прочитаны",
       retry: "Повторить",
     },
@@ -3243,7 +3243,6 @@ export const ru: typeof en = {
       noAgent: "агент не запущен",
       firstMessage: "ждёт первого сообщения",
       agentState: {
-        standalone: "вне роли",
         starting: "запускается",
         running: "работает",
         waiting_input: "ждёт вас",

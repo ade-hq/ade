@@ -26,6 +26,7 @@ const project: Common_Project = {
   common_dir: "/projects/fixture/.git",
   default_branch: "main",
   state: "ok",
+  agent_mode: "team",
   summary: {
     worktrees: {
       total: 0,

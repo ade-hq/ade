@@ -20,6 +20,7 @@ import {
   type Project,
 } from "../data/projects-source";
 import type { Common_Terminal } from "../ipc/wire.generated";
+import { ChevronRight } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { clientNames } from "../terminal/agents";
@@ -220,11 +221,12 @@ export function ProjectWithoutRoles(props: {
         >
           <button
             type="button"
-            class="quiet"
+            class="quiet role-tab-team"
             disabled={controls.busy() || mode.running()}
             onClick={switchMode}
           >
             {strings.terminal.single.team}
+            <ChevronRight />
           </button>
         </Show>
       </div>

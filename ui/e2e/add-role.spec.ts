@@ -9,6 +9,7 @@ import {
   accounts,
   ago,
   epoch,
+  keyAccount,
   mainAccount,
   roles,
   teamProject,
@@ -23,6 +24,7 @@ const newTerminalId = "01a254bc-f780-7002-8002-5eed0000000b";
 const newRoleId = "01a254bc-f780-7003-8003-5eed0000000c";
 const conversationId = "72af47dc-b5ed-4185-a9fc-265bb51405b3";
 const model = "claude-opus-5-5";
+const codexLabel = "Codex, основной";
 
 type HandSession = NonNullable<Common_Terminal["hand_session"]>;
 
@@ -520,6 +522,9 @@ async function openProject(
     ...first,
     title: "Codex",
     shell: { program: "codex", args: [] },
+    accounts: [
+      { client: "codex", account_id: keyAccount, resolved_by: "role" },
+    ],
     agent: {
       ...first.agent!,
       client: "codex",
@@ -534,7 +539,7 @@ async function openProject(
       name: "ADE",
       agent_mode: single ? "single" : "team",
     },
-    agentTemplate: codex,
+    agentTemplate: first,
     roleTemplate: role,
     role:
       standaloneOnly || singleOverview
@@ -606,7 +611,37 @@ async function openProject(
                 }
               : account,
           )
-      : accounts,
+      : accounts.map((account) =>
+          account.id === keyAccount
+            ? {
+                ...account,
+                label: codexLabel,
+                kind: "subscription",
+                sign_in: { ...account.sign_in, method: "chatgpt" },
+                limits: {
+                  source: "codex_app_server",
+                  read_at: ago(1),
+                  verdict: "room",
+                  windows: [
+                    {
+                      name: "five hour",
+                      used_percent: 34,
+                      reached: false,
+                      resets_at: ago(-60),
+                      window_minutes: 300,
+                    },
+                    {
+                      name: "weekly",
+                      used_percent: 72,
+                      reached: false,
+                      resets_at: ago(-1440),
+                      window_minutes: 10080,
+                    },
+                  ],
+                },
+              }
+            : account,
+        ),
     epoch,
     at: ago(1),
     model,
@@ -905,6 +940,9 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
         }),
       ).toBeVisible();
       const header = page.locator(".role-tab-header[data-standalone]");
+      await expect(header.locator(".terminal-standalone")).toHaveText(
+        ru ? "Вне роли проекта" : "Outside a project role",
+      );
       await expect(
         header.getByRole("button", {
           name: ru ? "Сделать ролью" : "Make a role",
@@ -962,6 +1000,11 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
         .click();
       await expect(row.getByRole("status")).toContainText(
         ru ? "обычном терминале" : "plain terminal",
+      );
+      await expect(row.getByRole("status")).toContainText(
+        ru
+          ? "Можно запустить новую роль с тем же клиентом."
+          : "You can start a new role with the same client.",
       );
       await expect(row.locator(".agent-row-adopt button")).toHaveCount(1);
       await expect(
@@ -1133,6 +1176,7 @@ for (const width of [390, 1024, 1200, 1440, 2576]) {
           overview.getByText(ru ? "Режим: один агент" : "Mode: one agent"),
         ).toBeVisible();
         await expect(mode).toBeVisible();
+        await expect(mode).toHaveClass("quiet role-tab-team");
 
         if (scenario === "missing") {
           await expect(
@@ -1188,18 +1232,35 @@ for (const width of [390, 1024, 1200, 1440, 2576]) {
           });
           await expect(
             agent.getByText(
-              ru ? "Claude Code вне роли" : "Claude Code outside a role",
+              ru
+                ? "Claude Code запущен вручную"
+                : "Claude Code started by hand",
               { exact: true },
             ),
           ).toBeVisible();
           await expect(adopt).toBeEnabled();
           await expect(terminal).toBeEnabled();
           await capture(page, info, `ade-315-${scenario}-${width}-${language}`);
-          if (width === 1440) {
-            await terminal.click();
+          if (width > 390) {
             await expect(
-              page.getByRole("tab", { name: /Claude Code/, selected: true }),
-            ).toBeVisible();
+              page.locator(".project-item .project-item-state"),
+            ).toHaveText(
+              ru
+                ? "Claude Code запущен вручную"
+                : "Claude Code started by hand",
+            );
+          }
+          await terminal.click();
+          await expect(
+            page.getByRole("tab", { name: /Claude Code/, selected: true }),
+          ).toBeVisible();
+          await expect(
+            page.locator(
+              ".role-tab-header[data-standalone] .terminal-standalone",
+            ),
+          ).toHaveText(ru ? "Запущен вручную" : "Started by hand");
+          await capture(page, info, `ade-318-terminal-${width}-${language}`);
+          if (width === 1440) {
             await page
               .getByRole("tab", {
                 name: ru ? "Обзор" : "Overview",
@@ -1256,6 +1317,28 @@ for (const width of [390, 1024, 1200, 1440, 2576]) {
 }
 
 for (const language of ["ru", "en"] as const) {
+  test(`offers a new session from the single-agent overview in ${language}`, async ({
+    page,
+  }) => {
+    const ru = language === "ru";
+    await openProject(page, language, {
+      single: true,
+      singleOverview: "hand",
+      accountKnown: false,
+    });
+    const agent = page.locator(".single-agent-card");
+    await agent
+      .getByRole("button", {
+        name: ru ? "Сделать агентом" : "Make it the project agent",
+      })
+      .click();
+    await expect(agent.getByRole("status")).toContainText(
+      ru
+        ? "Можно начать новую сессию с этим клиентом."
+        : "You can start a new session with the same client.",
+    );
+  });
+
   test(`the owner without role control confirms a team switch in ${language}`, async ({
     page,
   }, info) => {
@@ -1285,6 +1368,15 @@ for (const language of ["ru", "en"] as const) {
       exact: true,
     });
     await expect(team).toHaveClass(/\bquiet\b/);
+    const limitBlock = overview.locator('[data-block="agent-limits"]');
+    await expect(overview.locator(".role-tab-account dd")).toHaveText(
+      codexLabel,
+    );
+    await expect(limitBlock.locator(".ov-limit-name")).toHaveText(codexLabel);
+    await expect(limitBlock.locator(".ov-limit-value")).toHaveText([
+      /34\s*%/,
+      /72\s*%/,
+    ]);
     await team.click();
     await expect(confirmation).toBeVisible();
     await expect(agents).toHaveCount(0);
@@ -1302,6 +1394,12 @@ for (const language of ["ru", "en"] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
       await showDesktopRails(page, width);
       await capture(page, info, `ade-315-owner-team-${width}-${language}`);
+      if (width === 390) {
+        await shot(limitBlock, {
+          path: info.outputPath(`ade-318-owner-limits-390-${language}.png`),
+          animations: "disabled",
+        });
+      }
     }
     await confirmation
       .getByRole("button", {

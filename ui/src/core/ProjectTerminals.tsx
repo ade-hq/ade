@@ -1076,7 +1076,11 @@ export function ProjectTerminals(props: {
                 class="terminal-standalone"
                 title={detected() ? undefined : current().shell.program}
               >
-                {detected() ? text.standalone : shellName()}
+                {detected()
+                  ? props.single
+                    ? strings.team.global.handStarted
+                    : text.standalone
+                  : shellName()}
               </span>
             </div>
             <Show when={detectedAccount()?.label}>
