@@ -660,28 +660,37 @@ pub(crate) fn preview(
     db: &SharedStore,
     args: &crate::wire::accounts::AccountPlanPreviewArgs,
 ) -> Result<crate::wire::JsonObject> {
-    use crate::wire::{agents::AdapterVerification, terminals::State};
+    use crate::wire::{
+        accounts::AccountPlanPreviewArgs, agents::AdapterVerification, terminals::State,
+    };
+
+    let (project_id, role_id, draft) = match args {
+        AccountPlanPreviewArgs::Role {
+            project_id,
+            role_id,
+            plan,
+        } => (project_id, Some(role_id.as_str()), plan.as_ref()),
+        AccountPlanPreviewArgs::Start { project_id, .. } => (project_id, None, None),
+    };
 
     let (role, plan, active, cwd, terminal_id) = {
         let store = db.lock().expect("store poisoned");
-        let role = args
-            .role_id
-            .as_deref()
+        let role = role_id
             .map(|id| super::roles::live_role(&store, id))
             .transpose()?;
         if let Some(role) = &role
-            && role.project_id != args.project_id
+            && role.project_id != *project_id
         {
             return Err(super::not_found("role", &role.id));
         }
-        let project = super::roles::role_project_record(&store, &args.project_id)?;
+        let project = super::roles::role_project_record(&store, project_id)?;
         let saved = store
-            .project_account_plan(&args.project_id)
+            .project_account_plan(project_id)
             .map_err(store_failure)?;
         let plan = EffectiveAccountPlan {
             source: AccountPlanSource::Project,
             revision: saved.revision,
-            plan: args.plan.clone().unwrap_or_else(|| saved.adoption_draft()),
+            plan: draft.cloned().unwrap_or_else(|| saved.adoption_draft()),
         };
         let terminal = role
             .as_ref()
@@ -734,10 +743,7 @@ pub(crate) fn preview(
             review,
         )
     } else {
-        (
-            new_start(&args.project_id, Kind::Implementation, true),
-            None,
-        )
+        (new_start(project_id, Kind::Implementation, true), None)
     };
     let scan = Scan {
         excluded: active_id.into_iter().map(str::to_owned).collect(),
@@ -745,7 +751,7 @@ pub(crate) fn preview(
     };
     let (policy, criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
     let store = db.lock().expect("store poisoned");
-    let limits = service.editor_plan_limits(&store, &args.project_id, &criteria.plan.plan)?;
+    let limits = service.editor_plan_limits(&store, project_id, &criteria.plan.plan)?;
     let snapshot = Snapshot::for_draft(&store, criteria.inputs.clone(), &criteria.plan)
         .map_err(store_failure)?;
     let decision =

@@ -2146,11 +2146,19 @@ export type Common_account_plan_set_args = {
   plan: Common_AccountPlan | null;
 };
 
-export type Common_account_plan_preview_args = {
-  project_id: Common_Uuid7;
-  role_id?: Common_Uuid7;
-  plan?: Common_AccountPlan;
-};
+export type Common_account_plan_preview_args =
+  | {
+      project_id: Common_Uuid7;
+      role_id: Common_Uuid7;
+      plan?: Common_AccountPlan;
+      target?: never;
+    }
+  | {
+      project_id: Common_Uuid7;
+      target: "new_agent";
+      role_id?: never;
+      plan?: never;
+    };
 
 export type Common_account_plan_preview_result = {
   outcome: Common_AccountPlanOutcome | null;
