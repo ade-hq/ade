@@ -174,3 +174,70 @@ async fn an_unregistered_default_home_never_falls_through_to_another_account() {
     assert_eq!(source["session_id"], launch.session);
     assert!(launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")).is_none());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_terminal_start_leaves_no_copy_on_the_target() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, file) = past(&core, &pair.first.home, Some(&pair.first.id));
+    let target = pair
+        .second
+        .home
+        .join(file.strip_prefix(&pair.first.home).unwrap());
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, Some(0))],
+        &[],
+        false,
+    );
+    let args = json!({
+        "cwd":{"kind":"project","project_id":pair.project},
+        "resume_past":source, "target_account_id":pair.second.id
+    });
+    let refused = owner
+        .mutation("terminal.create", args, Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["details"]["reason"], "share_reached");
+    assert!(file.exists());
+    assert!(!target.exists());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_selection_cannot_resume_the_older_claude_copy() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, file) = past(&core, &pair.first.home, Some(&pair.first.id));
+    let target = pair
+        .second
+        .home
+        .join(file.strip_prefix(&pair.first.home).unwrap());
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::copy(&file, &target).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        .unwrap();
+    let sessions = list(&mut owner, &pair.project).await;
+    assert_eq!(sessions["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(sessions["sessions"][0]["account_id"], pair.second.id);
+    let mut args = json!({"cwd":{"kind":"project","project_id":pair.project},"resume_past":source});
+    let stale = owner
+        .mutation("terminal.create", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(stale["error"]["details"]["reason"], "missing");
+    assert_no_launch(&core);
+    args["resume_past"]["account_id"] = json!(pair.second.id);
+    let response = owner
+        .mutation("terminal.create", args, Uuid::now_v7())
+        .await;
+    ok(&response);
+    let launch = last_launch(&core);
+    assert_home(&launch, &pair.second);
+    assert_eq!(launch.session, source["session_id"].as_str().unwrap());
+}
