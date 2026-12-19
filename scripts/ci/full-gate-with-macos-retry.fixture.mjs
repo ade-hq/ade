@@ -115,11 +115,11 @@ for (const [runId, macOSId] of [
       ["Desktop real-core e2e", "Desktop real-core e2e (${{ matrix.suite }})"],
       [
         "Browser e2e (WebKit)",
-        "Browser e2e (WebKit)${{ (((matrix.shard != 'all') && format(' shard {0}/2', matrix.shard)) || '') }}",
+        "Browser e2e (WebKit)${{ (((matrix.shard != 'all') && format(' shard {0}/3', matrix.shard)) || '') }}",
       ],
       [
         "Browser e2e (Chromium)",
-        "Browser e2e (Chromium)${{ (((matrix.shard != 'all') && format(' shard {0}/2', matrix.shard)) || '') }}",
+        "Browser e2e (Chromium)${{ (((matrix.shard != 'all') && format(' shard {0}/3', matrix.shard)) || '') }}",
       ],
     ];
     let planned = jobs.filter(
