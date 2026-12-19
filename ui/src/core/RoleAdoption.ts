@@ -114,12 +114,8 @@ export function createRoleAdoption(
       id,
       check,
       visible: () => !fallback() || freshAvailable(),
-      label: (initial = text.makeRole) =>
-        fallback()
-          ? single()
-            ? strings.terminal.role.newSession
-            : text.startNew
-          : initial,
+      label: (initial = text.makeRole, fresh = text.startNew) =>
+        fallback() ? fresh : initial,
       reason: () => {
         const failure = fallback();
         if (!failure) return undefined;
