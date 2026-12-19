@@ -671,6 +671,13 @@ impl Service {
             ));
         }
         let agents = call.agents;
+        if (!agents || !accounts)
+            && (matches!(request,Request::TerminalList(c) if c.args.past_sessions.is_some())
+                || matches!(request,Request::TerminalCreate(c) if c.args.resume_past.is_some())
+                || matches!(request,Request::AgentStart(c) if c.args.resume_past.is_some()))
+        {
+            return Err(unsupported(op));
+        }
         let create_project = call.create_project;
         let tasks = call.tasks;
         let window_close = call.features.window_close;
@@ -1263,6 +1270,15 @@ impl Service {
                     .transpose()?;
                 let mut list = self.pty.list(self, &store, &request.args)?;
                 list.adoption = adoption;
+                if let Some(query) = &request.args.past_sessions {
+                    list.past_sessions = Some(crate::pty::lifecycle::past_sessions(
+                        self,
+                        &store,
+                        principal,
+                        request.args.project_id.as_deref(),
+                        query,
+                    )?);
+                }
                 for terminal in &mut list.terminals {
                     terminal.filter_features(agents, accounts, window_close);
                 }

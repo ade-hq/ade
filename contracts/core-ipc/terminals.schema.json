@@ -19,6 +19,15 @@
           "properties": {
             "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
             "include_closed": { "type": "boolean" },
+            "past_sessions": {
+              "type": "object",
+              "required": ["client"],
+              "properties": {
+                "client": { "$ref": "common.schema.json#/$defs/AccountClient" },
+                "role_key": { "type": "string", "minLength": 1, "maxLength": 128 }
+              },
+              "additionalProperties": false
+            },
             "adoption": {
               "type": "object",
               "required": ["terminal_id", "expect_generation"],
@@ -42,6 +51,14 @@
           "type": "object",
           "required": ["terminals"],
           "properties": {
+            "past_sessions": {
+              "type": "object",
+              "required": ["sessions", "plan_account_id"],
+              "properties": {
+                "plan_account_id": { "oneOf": [{ "$ref": "common.schema.json#/$defs/Uuid7" }, { "type": "null" }] },
+                "sessions": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/PastSession" } }
+              }
+            },
             "terminals": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Terminal" } },
             "adoption": {
               "type": "object",
@@ -101,10 +118,26 @@
         "additionalProperties": false
       }
     },
+    "PastSession": {
+      "type": "object",
+      "required": ["client", "session_id", "account_id", "worktree_id", "title", "last_activity", "live", "can_move_to_plan"],
+      "properties": {
+        "client": { "$ref": "common.schema.json#/$defs/AccountClient" },
+        "session_id": { "$ref": "common.schema.json#/$defs/AdapterVendorSessionId" },
+        "account_id": { "oneOf": [{ "$ref": "common.schema.json#/$defs/Uuid7" }, { "type": "null" }] },
+        "worktree_id": { "oneOf": [{ "$ref": "common.schema.json#/$defs/Uuid7" }, { "type": "null" }] },
+        "title": { "type": "string", "maxLength": 120 },
+        "last_activity": { "$ref": "common.schema.json#/$defs/Timestamp" },
+        "live": { "type": "boolean" },
+        "can_move_to_plan": { "type": "boolean" }
+      }
+    },
     "create_args": {
       "type": "object",
       "required": ["cwd"],
       "properties": {
+        "resume_past": { "$ref": "common.schema.json#/$defs/PastSessionRef" },
+        "target_account_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
         "cwd": { "$ref": "#/$defs/Cwd" },
         "shell": { "$ref": "#/$defs/ShellArgs" },
         "env": { "$ref": "#/$defs/Env" },

@@ -1,6 +1,7 @@
 {
   "$comment": "Conformance cases for docs/contracts/core-ipc.md, family terminals. Each case must fail its ref (section 2.10).",
   "cases": [
+    {"name":"no caller supplied history path","ref":"terminals.schema.json#/$defs/create_request","message":{"t":"req","id":403,"op":"terminal.create","op_id":"01a254c1-8b60-7100-8100-5eed00000100","args":{"cwd":{"kind":"project","project_id":"01a254bc-f780-7001-8001-5eed00000001"},"resume_past":{"client":"claude_code","session_id":"7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a","account_id":null,"path":"/tmp/example"}}},"why":"Only a listed identity can name a session"},
     {"name": "input by terminal id instead of stream", "ref": "terminals.schema.json#/$defs/input_request", "why": "input targets a stream",
      "message": { "t": "req", "id": 35, "op": "terminal.input", "args": { "terminal_id": "01a254bc-f780-7006-8006-5eed00000006", "expect_generation": 1, "data": "bHMN" } }},
     {"name": "input without expect_generation", "ref": "terminals.schema.json#/$defs/input_request", "why": "expect_generation is required",

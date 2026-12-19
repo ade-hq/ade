@@ -1,6 +1,9 @@
 {
   "$comment": "Conformance cases for docs/contracts/core-ipc.md, family terminals. Each case must validate against its ref and the base envelope (section 2.10).",
   "cases": [
+    {"name":"resume a past terminal session","ref":"terminals.schema.json#/$defs/create_request","message":{"t":"req","id":401,"op":"terminal.create","op_id":"01a254c1-8b60-7100-8100-5eed00000100","args":{"cwd":{"kind":"project","project_id":"01a254bc-f780-7001-8001-5eed00000001"},"resume_past":{"client":"claude_code","session_id":"7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a","account_id":null}}}},
+    {"name":"past session from the default home","ref":"terminals.schema.json#/$defs/list_response","message":{"t":"res","id":400,"ok":true,"ev":70,"result":{"terminals":[],"past_sessions":{"plan_account_id":null,"sessions":[{"client":"claude_code","session_id":"7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a","account_id":null,"worktree_id":null,"title":"Build","last_activity":"2026-12-08T08:25:00.000Z","live":false,"can_move_to_plan":false}]}}}},
+    {"name":"past sessions for a project","ref":"terminals.schema.json#/$defs/list_request","message":{"t":"req","id":400,"op":"terminal.list","args":{"project_id":"01a254bc-f780-7001-8001-5eed00000001","past_sessions":{"client":"claude_code"}}}},
     {"name": "terminal.list request", "ref": "terminals.schema.json#/$defs/list_request",
      "message": { "t": "req", "id": 30, "op": "terminal.list", "args": { "project_id": "01a254bc-f780-7001-8001-5eed00000001" } }},
     {"name": "terminal.list response", "ref": "terminals.schema.json#/$defs/list_response",

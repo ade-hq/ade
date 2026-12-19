@@ -2903,6 +2903,16 @@
       "required": ["role_id", "project_id"],
       "properties": { "role_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" } }
     },
+    "PastSessionRef": {
+      "type": "object",
+      "required": ["client", "session_id", "account_id"],
+      "properties": {
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "session_id": { "$ref": "#/$defs/AdapterVendorSessionId" },
+        "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }
+      },
+      "additionalProperties": false
+    },
     "adapter_start_args": {
       "description": "agent.start (op_id, adapters.md 8 and 9): start a role with a new session or resume the session observed in a plain terminal.",
       "type": "object",
@@ -2920,6 +2930,7 @@
         },
         "cwd": { "$ref": "#/$defs/AdapterCwd" },
         "client": { "$ref": "#/$defs/AccountClient" },
+        "resume_past": { "$ref": "#/$defs/PastSessionRef" },
         "resume_from_session": {
           "type": "object",
           "required": ["terminal_id", "expect_generation", "session_id", "confirm_stop"],

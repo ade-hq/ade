@@ -1,6 +1,7 @@
 {
   "$comment": "Agents feature conformance cases (core IPC section 13).",
   "cases": [
+    {"name":"resume a past session in a role","ref":"agents.schema.json#/$defs/start_request","message":{"t":"req","id":402,"op":"agent.start","op_id":"01a254c1-8b60-7100-8100-5eed00000100","args":{"project_id":"01a254bc-f780-7001-8001-5eed00000001","role":{"key":"agent","title":"Agent"},"client":"claude_code","resume_past":{"client":"claude_code","session_id":"7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a","account_id":null}}}},
     {"name":"adapter.prompt_context request","ref":"agents.schema.json#/$defs/adapter_prompt_context_request","message":{"t":"req","id":162,"op":"adapter.prompt_context","args":{"terminal_id":"01a254bc-f780-7006-8006-5eed00000006","generation":2,"session_id":"7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a"}}},
     {"name":"adapter.prompt_context phone response","ref":"agents.schema.json#/$defs/adapter_prompt_context_response","message":{"t":"res","id":162,"ok":true,"ev":90,"result":{"phone":true}}},
     {"name":"adapter.prompt_context no hint response","ref":"agents.schema.json#/$defs/adapter_prompt_context_response","message":{"t":"res","id":162,"ok":true,"ev":90,"result":{"phone":false}}},
