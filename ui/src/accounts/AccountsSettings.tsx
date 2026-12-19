@@ -28,6 +28,7 @@ import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
 import { AccountPlanEditor } from "./AccountPlanEditor";
+import { accountSettingsId } from "./AccountPlanStatus";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
 import { GeneratorChoices } from "./GeneratorChoices";
@@ -354,6 +355,14 @@ function AccountItem(props: {
   const [signInTab, setSignInTab] = createSignal<{ id: string }>();
   const terminalHeading = createUniqueId();
   let heading: HTMLHeadingElement | undefined;
+  let accountRow: HTMLLIElement | undefined;
+  const rowId = () => accountSettingsId(account().id);
+  onSettled(() => {
+    if (location.hash !== `#${rowId()}`) return;
+    setDetails(true);
+    accountRow?.focus();
+    accountRow?.scrollIntoView({ block: "center" });
+  });
   const terminal = () => {
     const tab = signInTab();
     return tab ? props.core.terminal(tab.id) : undefined;
@@ -453,7 +462,13 @@ function AccountItem(props: {
   }
 
   return (
-    <li class="account" data-account-id={account().id}>
+    <li
+      class="account"
+      id={rowId()}
+      data-account-id={account().id}
+      tabindex={-1}
+      ref={(element) => (accountRow = element)}
+    >
       <div class="account-line">
         <button
           type="button"
@@ -628,6 +643,11 @@ function AccountItem(props: {
           remote={remote()}
           signInAvailable={canSignIn()}
         />
+        <Show when={canSignIn() && account().sign_in.state === "signed_out"}>
+          <button type="button" disabled={action.running()} onClick={signIn}>
+            {text.signInButton}
+          </button>
+        </Show>
         <Show when={canSignIn() && remote()}>
           <p class="muted">{text.signInOnHost}</p>
         </Show>

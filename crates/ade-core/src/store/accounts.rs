@@ -400,23 +400,13 @@ impl Store {
         Ok(())
     }
 
-    /// The project's own plan, or the owner's default when the project saved no accounts. An empty
-    /// plan stays empty: it never means every account.
+    /// The project's saved plan. Creation copies the owner's template into that plan.
+    /// An empty plan stays empty.
     pub fn effective_account_plan(
         &self,
         project: &str,
     ) -> Result<EffectiveAccountPlan, StoreError> {
         let saved = self.project_account_plan_in_snapshot(project)?;
-        if saved.mode == AccountPlanMode::Legacy && saved.plan.allowed.is_empty() {
-            let default = self.default_account_plan()?;
-            if let Some(plan) = default.plan {
-                return Ok(EffectiveAccountPlan {
-                    source: AccountPlanSource::Default,
-                    revision: default.revision,
-                    plan,
-                });
-            }
-        }
         Ok(EffectiveAccountPlan {
             source: match saved.mode {
                 AccountPlanMode::Managed => AccountPlanSource::Project,

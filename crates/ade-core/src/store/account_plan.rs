@@ -79,8 +79,6 @@ impl ProjectAccountPlan {
 pub enum AccountPlanSource {
     /// The plan saved for the project.
     Project,
-    /// The owner's default, for a project that saved nothing.
-    Default,
     /// The ordered list and share the project had before managed plans.
     Legacy,
 }

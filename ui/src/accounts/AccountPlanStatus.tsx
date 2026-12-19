@@ -8,11 +8,15 @@ import type {
   Common_AccountPlanGate as Gate,
   Common_Terminal,
 } from "../ipc/wire.generated";
-import { followInApp } from "../shell/section-list";
+import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import "./account-plan.css";
 
 const text = strings.accounts.plan;
+
+export function accountSettingsId(accountId: string) {
+  return `account-${accountId}`;
+}
 
 export function roleTitle(title: string) {
   const worker = /^(?:Worker|Воркер|Исполнитель) (\d+)$/.exec(title);
@@ -122,6 +126,7 @@ export function AccountPlanStatus(props: {
   role: string;
   name: (account: string) => string;
   showUsage?: boolean;
+  showBlocked?: boolean;
   editHref?: string;
 }) {
   return (
@@ -135,82 +140,99 @@ export function AccountPlanStatus(props: {
         {(error) => <ErrorMessage error={error()} plain />}
       </Show>
       <Show when={props.preview.result()}>
-        {(value) => (
-          <>
-            <Show when={value().active}>
-              {(active) => (
-                <div>
-                  <p>
-                    <span class="ov-badge">{text.current}</span>{" "}
-                    <ClientName client={active().client}>
-                      {props.name(active().account_id)}
-                    </ClientName>
-                  </p>
-                  <Show when={props.showUsage}>
-                    <For
-                      each={value()
-                        .limits.find(
-                          (row) => row.account_id === active().account_id,
-                        )
-                        ?.gates.filter(
+        {(value) => {
+          const activeLimit = () =>
+            value().limits.find(
+              (row) => row.account_id === value().active?.account_id,
+            );
+          const reason = () =>
+            props.showBlocked !== false ||
+            activeLimit()?.gates.some((gate) => gate.gate.state === "at")
+              ? value().reason
+              : undefined;
+          const actionHref = () => {
+            if (reason() !== "signed_out") return props.editHref;
+            const id = value().skipped.find(
+              (row) => row.reason === "signed_out",
+            )?.account_id;
+            const href = settingsHref("accounts");
+            return id ? `${href}#${accountSettingsId(id)}` : href;
+          };
+          return (
+            <>
+              <Show when={value().active}>
+                {(active) => (
+                  <div>
+                    <p>
+                      <span class="ov-badge">{text.current}</span>{" "}
+                      <ClientName client={active().client}>
+                        {props.name(active().account_id)}
+                      </ClientName>
+                    </p>
+                    <Show when={props.showUsage}>
+                      <For
+                        each={activeLimit()?.gates.filter(
                           (gate) =>
                             gate.kind === "project_share" ||
                             gate.kind === "five_hour_share" ||
                             gate.kind === "overflow_maximum",
                         )}
-                    >
-                      {(gate) => <PlanGate value={gate} />}
-                    </For>
-                  </Show>
-                </div>
-              )}
-            </Show>
-            <Show when={value().next}>
-              {(next) => (
-                <p>
-                  <span class="ov-badge">{text.next}</span>{" "}
-                  <ClientName client={next().client}>
-                    {props.name(next().account_id)}
-                  </ClientName>
-                  {" · "}
-                  {next().model}
-                  {" · "}
-                  {text[next().transition]}
-                </p>
-              )}
-            </Show>
-            <Show when={value().reason}>
-              {(reason) => (
-                <p role="status">
-                  {text.blocked(props.role, planReason(reason()))}
-                  <Show when={value().retry_at}>
-                    {(at) => (
-                      <>
-                        {" · "}
-                        {text.reset(
-                          new Date(at()).toLocaleString(strings.locale),
-                        )}
-                      </>
-                    )}
-                  </Show>
-                  <Show when={props.editHref}>
-                    {(href) => (
-                      <>
-                        {" · "}
-                        <a
-                          href={href()}
-                          onClick={(event) => followInApp(event, href())}
-                        >
-                          {text.edit}
-                        </a>
-                      </>
-                    )}
-                  </Show>
-                </p>
-              )}
-            </Show>
-          </>
-        )}
+                      >
+                        {(gate) => <PlanGate value={gate} />}
+                      </For>
+                    </Show>
+                  </div>
+                )}
+              </Show>
+              <Show when={value().next}>
+                {(next) => (
+                  <p>
+                    <span class="ov-badge">{text.next}</span>{" "}
+                    <ClientName client={next().client}>
+                      {props.name(next().account_id)}
+                    </ClientName>
+                    {" · "}
+                    {next().model}
+                    {" · "}
+                    {text[next().transition]}
+                  </p>
+                )}
+              </Show>
+              <Show when={reason()}>
+                {(reason) => (
+                  <p role="status">
+                    {text.blocked(props.role, planReason(reason()))}
+                    <Show when={value().retry_at}>
+                      {(at) => (
+                        <>
+                          {" · "}
+                          {text.reset(
+                            new Date(at()).toLocaleString(strings.locale),
+                          )}
+                        </>
+                      )}
+                    </Show>
+                    <Show when={actionHref()}>
+                      {(href) => (
+                        <>
+                          {" · "}
+                          <a
+                            href={href()}
+                            onClick={(event) => followInApp(event, href())}
+                          >
+                            {reason() === "signed_out"
+                              ? text.signIn
+                              : text.edit}
+                          </a>
+                        </>
+                      )}
+                    </Show>
+                  </p>
+                )}
+              </Show>
+            </>
+          );
+        }}
       </Show>
     </div>
   );
