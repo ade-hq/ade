@@ -177,12 +177,15 @@
   border-radius: var(--radius);
 }
 
-.palette-row:has(> .command-option[aria-selected="true"]) {
+.palette-row:has(
+  > .command-option[aria-selected="true"]:not([aria-disabled="true"])
+) {
   border-color: var(--border);
   background: var(--canvas);
 }
 
-.palette-row > .command-option[aria-selected="true"] {
+.palette-row
+  > .command-option[aria-selected="true"]:not([aria-disabled="true"]) {
   border-color: transparent;
 }
 
@@ -210,13 +213,13 @@
   transform: none;
 }
 
-.command-option[aria-selected="true"] {
+.command-option[aria-selected="true"]:not([aria-disabled="true"]) {
   border-color: var(--border);
   background: var(--canvas);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .command-option:hover {
+  .command-option:not([aria-disabled="true"]):hover {
     background: var(--canvas);
   }
 }

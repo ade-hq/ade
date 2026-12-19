@@ -42,6 +42,13 @@
   padding-block-end: var(--space-2);
   border-block-end: 1px solid var(--border);
 }
+.owner-pages-nav {
+  flex-wrap: nowrap;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
 .owner-pages-nav a,
 .owner-page-button {
   display: inline-flex;
@@ -63,6 +70,10 @@
   word-break: normal;
   overflow-wrap: normal;
   cursor: pointer;
+}
+.owner-pages-nav a {
+  flex: none;
+  white-space: nowrap;
 }
 .owner-pages-nav a[aria-current],
 .owner-pages .owner-page-button[aria-pressed="true"],

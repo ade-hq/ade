@@ -16,6 +16,7 @@ import type {
   Common_account_plan_result as Saved,
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
+import { ChevronDown, TrashIcon } from "../shell/icons";
 import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
 import {
@@ -399,22 +400,33 @@ export function AccountPlanEditor(props: {
                       <div class="account-plan-actions">
                         <button
                           type="button"
-                          class="quiet"
+                          class="icon-button quiet"
+                          data-move="-1"
+                          aria-label={text.up}
+                          title={text.up}
                           disabled={index() === 0}
                           onClick={() => move(list.pool, id, index() - 1)}
                         >
-                          {text.up}
+                          <ChevronDown />
                         </button>
                         <button
                           type="button"
-                          class="quiet"
+                          class="icon-button quiet"
+                          aria-label={text.down}
+                          title={text.down}
                           disabled={index() === ids().length - 1}
                           onClick={() => move(list.pool, id, index() + 1)}
                         >
-                          {text.down}
+                          <ChevronDown />
                         </button>
-                        <button type="button" class="quiet" onClick={remove}>
-                          {text.remove}
+                        <button
+                          type="button"
+                          class="icon-button quiet"
+                          aria-label={text.remove}
+                          title={text.remove}
+                          onClick={remove}
+                        >
+                          <TrashIcon />
                         </button>
                       </div>
                       <MoreMenu
