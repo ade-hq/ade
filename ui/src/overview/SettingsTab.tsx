@@ -11,6 +11,7 @@ import {
   ProjectCompaction,
   ProjectConsents,
   ProjectMode,
+  projectModeAvailable,
 } from "../core/ProjectControl";
 import type { CoreActions, Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
@@ -142,8 +143,7 @@ export function SettingsTab(props: {
       <Show
         when={
           !props.project.sandbox &&
-          (control() ||
-            props.core?.terminalClient()?.welcome.principal.kind === "owner")
+          projectModeAvailable(control(), props.core?.terminalClient())
         }
       >
         <ProjectMode

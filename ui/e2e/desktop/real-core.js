@@ -874,10 +874,10 @@
       ).click();
       await until("the agent's card", () => shown(header()));
     }
-    /** ADE-73: before its start the agent is one row; «Запустить» opens the form. */
+    /** Before its first start, «Запустить агента» opens the form. */
     async function startAgent() {
-      const open = await until("the agent's «Запустить»", () =>
-        button("Запустить", agent()),
+      const open = await until("the agent's «Запустить агента»", () =>
+        button("Запустить агента", agent()),
       );
       if (open.getAttribute("aria-expanded") !== "true") open.click();
       await press("Запустить Claude Code", agent());
@@ -910,7 +910,7 @@
     async function working() {
       await until(
         "the agent or its start",
-        () => header() || button("Запустить", agent()),
+        () => header() || button("Запустить агента", agent()),
         20_000,
       );
       if (!header()) await startAgent();
@@ -977,7 +977,7 @@
         );
         toTop();
         await shot(`single-agent-idle-${width}`);
-        const open = button("Запустить", agent());
+        const open = button("Запустить агента", agent());
         if (open?.getAttribute("aria-expanded") !== "true") open?.click();
         await until("the start form", () =>
           button("Запустить Claude Code", agent()),
@@ -1004,21 +1004,44 @@
       },
     );
     await separately(
-      `a second role is refused with its reason at ${width}px`,
+      `a single agent has a mode link to Settings at ${width}px`,
       async () => {
         await more();
         if (button("Добавить агента", header()))
           throw new Error("the single-agent menu offered to add another agent");
-        const second = button("Собрать команду", header());
-        const reason = document.getElementById(
-          second?.getAttribute("aria-describedby") ?? "",
+        const mode = () => agent()?.querySelector(".role-tab-mode-name");
+        if (!shown(mode()) || text(mode()) !== "Режим: один агент")
+          throw new Error("the Overview is missing its single-agent mode row");
+        const link = agent()?.querySelector("a.quiet.role-tab-team");
+        if (!shown(link) || text(link) !== "Собрать команду")
+          throw new Error("the Overview is missing its quiet mode link");
+        link.click();
+        await until("the Settings switch still in single-agent mode", () => {
+          const control = document.querySelector(
+            '.project-settings .control-project-mode button[role="combobox"]',
+          );
+          return (
+            shown(control) &&
+            !control.disabled &&
+            text(control) === "Один агент"
+          );
+        });
+        const overview = await until("the Overview tab", () =>
+          all('[role="tab"]').find(
+            (tab) => shown(tab) && text(tab) === "Обзор",
+          ),
+        );
+        overview.click();
+        await until(
+          "the unchanged mode on Overview",
+          () => shown(mode()) && text(mode()) === "Режим: один агент",
         );
         if (
-          !second?.disabled ||
-          text(reason) !==
-            "В этом проекте работает один агент. Второй появится вместе с командным режимом."
+          all('[role="tab"]').some(
+            (tab) => shown(tab) && text(tab) === "Агенты",
+          )
         )
-          throw new Error(`second role: ${text(reason) || "no reason"}`);
+          throw new Error("opening the mode setting enabled team mode");
       },
     );
     await separately(
@@ -2498,7 +2521,7 @@
 
     const shell = activeTerminal();
     await check("start Claude from the project terminal controls", async () => {
-      await pressLaunch("Запустить Claude");
+      await pressLaunch("Запустить Claude Code отдельно от агента проекта");
       terminalPanel().scrollIntoView({ block: "start" });
       await shellOutput("ADE18-CLAUDE-alpha-1");
       command(await shellInput(), "remember");
@@ -2530,7 +2553,7 @@
     await check(
       "a failed Codex launch offers the vendor installation link",
       async () => {
-        await pressLaunch("Запустить Codex");
+        await pressLaunch("Запустить Codex отдельно от агента проекта");
         const link = await until("the Codex installation link", () => {
           const alert = terminalPanel().querySelector(
             '.core-error[role="alert"]',

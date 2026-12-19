@@ -1127,7 +1127,6 @@ export const ru: typeof en = {
       /** ADE-73: the agent before its start, one row; «Запустить» opens the form. */
       open: "Запустить агента",
       idle: "Не запущен",
-      handRunning: "Работает отдельно от агента проекта",
       openTerminal: (title: string) => `Открыть терминал «${title}»`,
       adopt: "Сделать агентом",
       startNew: "Запустить нового агента",
