@@ -467,6 +467,7 @@ type RunSetup = FixtureBuild & {
   agentStarts?: "hold" | "refuse" | "no_account";
   /** The core offers the owner's pages: «Агенты» has its sections. */
   ownerPages?: boolean;
+  sandbox?: boolean;
   thread?: {
     task: Common_TaskDetail;
     message: Common_TaskMail;
@@ -719,6 +720,7 @@ function runBridge(setup: RunSetup) {
             ).concat(
               setup.ownerPages ? ["owner_pages"] : [],
               setup.thread ? ["tasks"] : [],
+              setup.sandbox ? ["sandbox"] : [],
             ),
             limits,
             principal: setup.phone
@@ -2608,6 +2610,31 @@ const raceBridge = {
 };
 const racePalette = (page: Page) =>
   page.getByRole("dialog", { name: words.ru.palette });
+
+test("a palette sandbox action returns to its button at 390px (review B1)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  await addCoreBridge(page, runBridge, { ...raceBridge, sandbox: true });
+  await ready(page);
+  const sandbox = page.locator('[data-action="project.sandbox"]');
+  await expect(sandbox).toBeVisible();
+  await page.locator(`.rail [data-project-id="${raceProject.id}"]`).click();
+  await expect(page).toHaveURL(
+    new RegExp(`[?&]project=${raceProject.id}(?:&|$)`),
+  );
+  await expect(sandbox).toBeHidden();
+
+  await page.keyboard.press("Control+K");
+  const palette = racePalette(page);
+  await palette.getByRole("combobox").fill("Создать песочницу");
+  await pick(palette, "Создать песочницу");
+  await expect(palette).toBeHidden();
+  await expect(page).not.toHaveURL(/[?&]project=/);
+  await expect(sandbox).toBeFocused();
+  await frames(page);
+  await expect(sandbox).toBeFocused();
+});
 
 test("wizard to an explicit tab keeps the Projects rail scrolled (B39)", async ({
   page,
