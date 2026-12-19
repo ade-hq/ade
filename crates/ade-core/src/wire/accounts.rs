@@ -1153,7 +1153,8 @@ pub struct AccountPlanGetArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_id: Option<Uuid7>,
 }
-args!(AccountPlanPreviewArgs { project_id: Uuid7, role_id: Uuid7 } optional {
+args!(AccountPlanPreviewArgs { project_id: Uuid7 } optional {
+    role_id: Uuid7,
     plan: crate::store::account_plan::AccountPlan
 });
 

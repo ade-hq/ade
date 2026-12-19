@@ -139,10 +139,28 @@ export function SettingsTab(props: {
           </Show>
         </div>
       </section>
-      <Show when={!props.project.sandbox && props.core && control()}>
-        {(actions) => (
-          <ProjectMode project={props.project} actions={actions()} />
-        )}
+      <Show
+        when={
+          !props.project.sandbox &&
+          (control() ||
+            props.core?.terminalClient()?.welcome.principal.kind === "owner")
+        }
+      >
+        <ProjectMode
+          project={props.project}
+          setMode={(mode) => {
+            const actions = control();
+            if (actions) return actions.setAgentMode(props.project.id, mode);
+            const client = props.core?.terminalClient();
+            if (client?.welcome.principal.kind !== "owner")
+              return Promise.reject(new Error("The core is disconnected"));
+            return client.request("settings.set", {
+              id: "agent_mode",
+              value: mode,
+              project_id: props.project.id,
+            });
+          }}
+        />
       </Show>
       <Show when={props.core && control()?.localRoleSettings()}>
         <ProjectCompaction projectId={props.project.id} core={props.core!} />

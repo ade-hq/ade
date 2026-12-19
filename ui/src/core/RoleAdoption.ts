@@ -26,7 +26,6 @@ export function createRoleAdoption(controls: ProjectTerminalActions) {
     terminal: () => Common_Terminal,
     client: () => Common_AccountClient,
     open: (button: HTMLButtonElement, defaults: RoleLaunchDefaults) => void,
-    prepare?: () => Promise<boolean>,
   ) {
     const id = createUniqueId();
     const facts = () => terminal().hand_session;
@@ -66,7 +65,6 @@ export function createRoleAdoption(controls: ProjectTerminalActions) {
         sessionKey() === checkedSession;
       setChecking(true);
       try {
-        if (prepare && !(await prepare())) return;
         if (!stillCurrent()) return;
         const observedClient = client();
         if (
@@ -111,8 +109,8 @@ export function createRoleAdoption(controls: ProjectTerminalActions) {
       id,
       check,
       visible: () => !fallback() || freshAvailable(),
-      label: (initial = text.makeRole) =>
-        fallback() ? text.startNew : initial,
+      label: (initial = text.makeRole, fresh = text.startNew) =>
+        fallback() ? fresh : initial,
       reason: () => {
         const failure = fallback();
         if (!failure) return undefined;

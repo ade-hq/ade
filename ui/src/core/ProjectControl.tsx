@@ -246,7 +246,7 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
 /** «Режим проекта»: «Один агент» or «Команда». */
 export function ProjectMode(props: {
   project: Project;
-  actions: ControlActions;
+  setMode: (mode: Common_AdapterAgentMode) => Promise<unknown>;
 }) {
   const notice = useNotice();
   const labelId = createUniqueId();
@@ -260,7 +260,7 @@ export function ProjectMode(props: {
     setBusy(true);
     setError(null);
     try {
-      await props.actions.setAgentMode(props.project.id, next);
+      await props.setMode(next);
       notice.say(text.mode.changed(text.mode[next]));
     } catch (cause) {
       setError({ cause });

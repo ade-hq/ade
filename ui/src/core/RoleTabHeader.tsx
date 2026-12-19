@@ -26,7 +26,6 @@ import { awaitsFirstMessage } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import {
   ChatIcon,
-  ChevronRight,
   GearIcon,
   MemoryIcon,
   MoreIcon,
@@ -35,7 +34,6 @@ import {
   TrashIcon,
   PlayIcon,
   StopIcon,
-  UsersIcon,
 } from "../shell/icons";
 import { placeUnder } from "../shell/MoreMenu";
 import {
@@ -947,7 +945,6 @@ export function RoleTabHeader(props: {
       compact
     />
   );
-  const teamReason = createUniqueId();
 
   const restoreNote = () => (
     <Show when={restored()}>
@@ -1708,28 +1705,6 @@ export function RoleTabHeader(props: {
           >
             {text.cancel}
           </button>
-        </div>
-      </Show>
-      {/* As v3-single: the mode under the agent, and the way to a team. */}
-      <Show when={props.single}>
-        <div class="role-tab-mode">
-          <span class="role-tab-mode-name">
-            <UsersIcon />
-            {strings.terminal.single.mode}
-          </span>
-          <button
-            type="button"
-            class="quiet role-tab-team"
-            disabled
-            title={strings.terminal.single.secondRole}
-            aria-describedby={teamReason}
-          >
-            {strings.terminal.single.team}
-            <ChevronRight />
-          </button>
-          <span id={teamReason} class="visually-hidden">
-            {strings.terminal.single.secondRole}
-          </span>
         </div>
       </Show>
       {props.launchers}

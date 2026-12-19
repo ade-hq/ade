@@ -438,10 +438,7 @@ impl Manager {
                 .as_ref()
                 .zip(scan)
                 .map(|(request, scan)| {
-                    if mode != AdapterAgentMode::Team
-                        || existing.is_some()
-                        || project.origin == ProjectOrigin::Sandbox
-                    {
+                    if existing.is_some() || project.origin == ProjectOrigin::Sandbox {
                         return Err(invalid("/args/resume_from_session"));
                     }
                     let source = adoption::Source::read(
@@ -583,7 +580,7 @@ impl Manager {
             args.managed
         };
         let account_pick = if let Some(plan) = managed_plan {
-            use crate::pick::{Intent, ReviewInput};
+            use crate::pick::ReviewInput;
             use crate::wire::tasks::{TaskDispatchPurpose, TaskSubject, TaskSubjectRef};
             let mut kind = super::managed_plan::kind(&role);
             let offered = args
@@ -626,17 +623,7 @@ impl Manager {
                 })
                 .transpose()?
                 .flatten();
-            let request = crate::pick::Request {
-                project_id: project.id.clone(),
-                kind,
-                risk: None,
-                needs: Default::default(),
-                image_attachments: false,
-                intent: Intent::New {
-                    unbound_worker: role.session.is_none() && kind != crate::pick::Kind::Standing,
-                },
-                limit_stops: Vec::new(),
-            };
+            let request = super::managed_plan::new_start(&project.id, kind, role.session.is_none());
             let pick = super::managed_plan::choose(
                 service,
                 store,

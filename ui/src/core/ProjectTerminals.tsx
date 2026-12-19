@@ -621,6 +621,8 @@ export function ProjectTerminals(props: {
   controls: ProjectTerminalActions;
   open: boolean;
   sandbox?: true;
+  single?: boolean;
+  agentEntry?: () => JSX.Element;
   roleEntry?: () => JSX.Element;
   standaloneAction?: (
     terminal: () => Common_Terminal,
@@ -704,7 +706,11 @@ export function ProjectTerminals(props: {
   // ADE-73: the agent starts on «Обзор» or «Агенты»; here a terminal, plain
   // or running a client's CLI with the account the line under it names.
   const launchName = (program: AgentProgram) =>
-    strings.shell.palette.actions[agents[program].command];
+    props.single
+      ? text.single.separateAgent(
+          strings.accounts.clients[agents[program].client],
+        )
+      : strings.shell.palette.actions[agents[program].command];
   const markOf = (item: Common_Terminal) =>
     item.agent?.client ?? terminalClient(item);
   let tablist: HTMLDivElement | undefined;
@@ -1213,6 +1219,7 @@ export function ProjectTerminals(props: {
         {text.projectTitle}
       </h4>
       <Show when={!props.sandbox}>
+        {props.agentEntry?.()}
         <Show when={!terminal()}>{newBar(true)}</Show>
         <Show when={props.controls.accounts()}>
           <div class="visually-hidden">
@@ -1249,7 +1256,11 @@ export function ProjectTerminals(props: {
         when={props.sandbox}
         fallback={
           <Show when={!terminal() && client() && !action.running()}>
-            <p class="muted terminals-empty">{text.empty(props.agentTab)}</p>
+            <p class="muted terminals-empty">
+              {props.single
+                ? text.single.terminalsEmpty
+                : text.empty(props.agentTab)}
+            </p>
           </Show>
         }
       >

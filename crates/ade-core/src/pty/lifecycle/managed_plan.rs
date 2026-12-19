@@ -259,6 +259,20 @@ impl Pick {
     }
 }
 
+pub(super) fn new_start(project_id: &str, kind: Kind, unbound: bool) -> pick::Request {
+    pick::Request {
+        project_id: project_id.into(),
+        kind,
+        risk: None,
+        needs: BTreeSet::new(),
+        image_attachments: false,
+        intent: pick::Intent::New {
+            unbound_worker: unbound && kind != Kind::Standing,
+        },
+        limit_stops: Vec::new(),
+    }
+}
+
 pub(super) fn successor(
     role: &AdapterRole,
     kind: Kind,
@@ -650,9 +664,15 @@ pub(crate) fn preview(
 
     let (role, plan, active, cwd, terminal_id) = {
         let store = db.lock().expect("store poisoned");
-        let role = super::roles::live_role(&store, &args.role_id)?;
-        if role.project_id != args.project_id {
-            return Err(super::not_found("role", &args.role_id));
+        let role = args
+            .role_id
+            .as_deref()
+            .map(|id| super::roles::live_role(&store, id))
+            .transpose()?;
+        if let Some(role) = &role
+            && role.project_id != args.project_id
+        {
+            return Err(super::not_found("role", &role.id));
         }
         let project = super::roles::role_project_record(&store, &args.project_id)?;
         let saved = store
@@ -664,8 +684,8 @@ pub(crate) fn preview(
             plan: args.plan.clone().unwrap_or_else(|| saved.adoption_draft()),
         };
         let terminal = role
-            .terminal_id
-            .as_deref()
+            .as_ref()
+            .and_then(|role| role.terminal_id.as_deref())
             .map(|id| store.terminal(id))
             .transpose()
             .map_err(store_failure)?
@@ -676,7 +696,9 @@ pub(crate) fn preview(
                 .claude_generation(&row.id, row.generation)
                 .map_err(store_failure)?
             && adapter.binding.session.verification == AdapterVerification::Verified
-            && adapter.binding.role_id == role.id
+            && role
+                .as_ref()
+                .is_some_and(|role| adapter.binding.role_id == role.id)
             && service
                 .pty
                 .get(&row.id)
@@ -692,19 +714,31 @@ pub(crate) fn preview(
         let cwd = terminal
             .as_ref()
             .map(|row| row.cwd_canonical.clone())
-            .or(match role.worktree_id.as_deref() {
-                Some(id) => store
-                    .worktree(id)
-                    .map_err(store_failure)?
-                    .and_then(|row| row.canonical_path),
-                None => None,
-            })
+            .or(
+                match role.as_ref().and_then(|role| role.worktree_id.as_deref()) {
+                    Some(id) => store
+                        .worktree(id)
+                        .map_err(store_failure)?
+                        .and_then(|row| row.canonical_path),
+                    None => None,
+                },
+            )
             .unwrap_or(project.canonical_path);
         (role, plan, active, cwd, terminal.map(|row| row.id))
     };
-    let (kind, review) = active_route(db, &role)?;
     let active_id = active.as_ref().map(|row| row.account_id.as_str());
-    let request = successor(&role, kind, active_id.unwrap_or_default(), active.is_some());
+    let (request, review) = if let Some(role) = &role {
+        let (kind, review) = active_route(db, role)?;
+        (
+            successor(role, kind, active_id.unwrap_or_default(), active.is_some()),
+            review,
+        )
+    } else {
+        (
+            new_start(&args.project_id, Kind::Implementation, true),
+            None,
+        )
+    };
     let scan = Scan {
         excluded: active_id.into_iter().map(str::to_owned).collect(),
         refresh: false,
@@ -759,7 +793,8 @@ pub(crate) fn preview(
 
     let outcome = terminal_id
         .as_deref()
-        .map(|terminal| switch_outcome(&store, &role, terminal))
+        .zip(role.as_ref())
+        .map(|(terminal, role)| switch_outcome(&store, role, terminal))
         .transpose()?
         .flatten();
 

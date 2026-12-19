@@ -104,9 +104,7 @@ export interface Project {
  * The card names an active role, a live standalone agent, or a stopped role,
  * in that order. Within each group the first tab comes first.
  */
-export function leadingAgent(
-  terminals: readonly Common_Terminal[],
-): ProjectAgent | null {
+export function leadingAgentTerminal(terminals: readonly Common_Terminal[]) {
   const ordered = [...terminals].sort((a, b) => a.position - b.position);
   const roles = ordered.filter(
     (terminal) => terminal.agent && terminal.state !== "closed",
@@ -116,16 +114,24 @@ export function leadingAgent(
       (terminal.state === "starting" || terminal.state === "running") &&
       terminal.agent?.state !== "ended",
   );
-  if (!activeRole) {
-    const client = ordered.find(
+  return (
+    activeRole ??
+    ordered.find(
       (terminal) =>
         terminal.state === "running" &&
         !terminal.agent &&
         terminal.hand_session?.client,
-    )?.hand_session?.client;
-    if (client) return { client, state: "standalone" };
-  }
-  const chosen = activeRole ?? roles[0];
+    ) ??
+    roles[0]
+  );
+}
+
+export function leadingAgent(
+  terminals: readonly Common_Terminal[],
+): ProjectAgent | null {
+  const chosen = leadingAgentTerminal(terminals);
+  const client = chosen?.hand_session?.client;
+  if (client && !chosen?.agent) return { client, state: "standalone" };
   const agent = chosen?.agent;
   if (!chosen || !agent) return null;
   return {
