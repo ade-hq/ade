@@ -454,7 +454,9 @@ function HandAgent(props: {
           <span class="single-agent-row-client">
             <ClientName client={client()}>
               {strings.accounts.clients[client()]}{" "}
-              {strings.team.global.handStarted.toLocaleLowerCase()}
+              {strings.team.global.handStarted.toLocaleLowerCase(
+                strings.locale,
+              )}
             </ClientName>
           </span>
           <button type="button" class="quiet" onClick={props.onOpen}>
@@ -511,8 +513,8 @@ function HandAgent(props: {
               >
                 <p>
                   {resume().session_id
-                    ? live.adoptionHint
-                    : live.adoptionFreshHint}
+                    ? strings.team.global.adoptionHint
+                    : strings.team.global.adoptionFreshHint}
                 </p>
                 <label class="choice">
                   <input

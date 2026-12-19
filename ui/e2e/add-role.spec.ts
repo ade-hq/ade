@@ -1260,14 +1260,23 @@ for (const width of [390, 1024, 1200, 1440, 2576]) {
             ),
           ).toHaveText(ru ? "Запущен вручную" : "Started by hand");
           await capture(page, info, `ade-318-terminal-${width}-${language}`);
+          await page
+            .getByRole("tab", {
+              name: ru ? "Обзор" : "Overview",
+              exact: true,
+            })
+            .click();
+          await adopt.click();
+          await expect(
+            agent.getByText(
+              ru
+                ? "Терминал остановится, а агент проекта продолжит диалог."
+                : "The terminal will stop, and the project agent will resume the conversation.",
+              { exact: true },
+            ),
+          ).toBeVisible();
+          await capture(page, info, `ade-318-adoption-${width}-${language}`);
           if (width === 1440) {
-            await page
-              .getByRole("tab", {
-                name: ru ? "Обзор" : "Overview",
-                exact: true,
-              })
-              .click();
-            await adopt.click();
             await agent.getByRole("checkbox").check();
             await adopt.click();
             await expect(agent.locator(".role-tab-header")).toBeVisible();
@@ -1337,6 +1346,31 @@ for (const language of ["ru", "en"] as const) {
         ? "Можно начать новую сессию с этим клиентом."
         : "You can start a new session with the same client.",
     );
+  });
+
+  test(`confirms a fresh adoption for the project agent in ${language}`, async ({
+    page,
+  }) => {
+    const ru = language === "ru";
+    await openProject(page, language, {
+      single: true,
+      singleOverview: "hand",
+      adoption: "fresh",
+    });
+    const agent = page.locator(".single-agent-card");
+    await agent
+      .getByRole("button", {
+        name: ru ? "Сделать агентом" : "Make it the project agent",
+      })
+      .click();
+    await expect(
+      agent.getByText(
+        ru
+          ? "Терминал остановится, а агент проекта начнёт новую сессию с тем же клиентом, аккаунтом и в той же папке."
+          : "The terminal will stop, and the project agent will start a new session with the same client, account, and folder.",
+        { exact: true },
+      ),
+    ).toBeVisible();
   });
 
   test(`the owner without role control confirms a team switch in ${language}`, async ({

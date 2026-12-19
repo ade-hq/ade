@@ -122,7 +122,9 @@ function ProjectLine(props: { project: Project }) {
               if (firstMessage) return cardText.firstMessage;
               if (state !== "standalone") return cardText.agentState[state];
               return singleAgentMode(props.project, Boolean(core))
-                ? strings.team.global.handStarted.toLocaleLowerCase()
+                ? strings.team.global.handStarted.toLocaleLowerCase(
+                    strings.locale,
+                  )
                 : strings.team.global.outsideRole;
             };
             return (
