@@ -4,9 +4,8 @@
 // the demo's agents and for every role's task (`project-team.ts`), and with
 // a core the role tabs and the roles that wait for their first start
 // (`CoreRoster.tsx`). A row opens the project's «Агенты» on its role
-// (`roster-target.ts`). Projects without roles follow in one list, a line
-// each; a project whose roles cannot be read says why in its own place, and
-// the others still show.
+// (`roster-target.ts`). Projects without roles follow with their launch
+// actions. A project whose roles cannot be read says why in its own place.
 import {
   Errored,
   For,
@@ -35,7 +34,11 @@ import {
   createProjectTerminals,
   type ProjectTerminalActions,
 } from "../core/ProjectTerminals";
-import { roleStateLabel, UnreadMail } from "../core/RoleTabHeader";
+import {
+  RoleTabHeader,
+  roleStateLabel,
+  UnreadMail,
+} from "../core/RoleTabHeader";
 import {
   ProjectsSourceContext,
   singleAgentMode,
@@ -48,6 +51,11 @@ import type {
 } from "../ipc/wire.generated";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
+import {
+  ProjectWithoutRoles,
+  RosterOperation,
+  StandaloneAgents,
+} from "./GlobalRosterActions";
 import { ChevronRight } from "./icons";
 import {
   AgentRowName,
@@ -68,11 +76,12 @@ const global = text.global;
 const columns = text.roster.columns;
 
 /**
- * Roles a group reported once its read settled; null for one that could not
- * read them. A group not in the map is still reading.
+ * A group's roles and hand-started terminals once the read settled.
+ * Null roles indicate a failed read. An absent group is still reading.
  */
-type Counts = ReadonlyMap<string, number | null>;
-type Report = (projectId: string, count: number | null | undefined) => void;
+type ProjectRead = { roles: number | null; hand: readonly Common_Terminal[] };
+type Counts = ReadonlyMap<string, ProjectRead>;
+type Report = (projectId: string, count: ProjectRead | undefined) => void;
 
 /** One role's line: the roster's row, as a link to its project's «Агенты». */
 function RosterRow(props: {
@@ -227,7 +236,7 @@ function DemoGroup(props: {
   const agents = (): readonly Agent[] => props.session?.team.agents ?? [];
   createEffect(
     () => agents().length,
-    (count) => props.report(props.project.id, count),
+    (count) => props.report(props.project.id, { roles: count, hand: [] }),
   );
   return (
     <Show when={agents().length > 0}>
@@ -267,6 +276,7 @@ function CoreTabRow(props: {
   task: RoleTask | null;
   href: (roleId: string) => string;
   projectTitle: string;
+  sandbox?: true;
 }) {
   const agent = () => props.terminal.agent!;
   const { bound, account } = createRoleAccount(
@@ -274,22 +284,36 @@ function CoreTabRow(props: {
     () => props.terminal,
   );
   return (
-    <RosterRow
-      href={props.href(agent().role_id)}
-      projectTitle={props.projectTitle}
-      roleId={agent().role_id}
-      name={props.terminal.title}
-      tone={rosterTone(props.terminal)}
-      client={agent().client}
-      model={rosterModel(agent())}
-      modelId={agent().model ?? null}
-      account={account() ?? text.noAccount}
-      accountMissing={!bound()}
-      state={roleStateLabel(props.terminal)}
-      unreadMail={props.terminal.unread_mail}
-      task={props.task}
-      activity=""
-    />
+    <>
+      <RosterRow
+        href={props.href(agent().role_id)}
+        projectTitle={props.projectTitle}
+        roleId={agent().role_id}
+        name={props.terminal.title}
+        tone={rosterTone(props.terminal)}
+        client={agent().client}
+        model={rosterModel(agent())}
+        modelId={agent().model ?? null}
+        account={account() ?? text.noAccount}
+        accountMissing={!bound()}
+        state={roleStateLabel(props.terminal)}
+        unreadMail={props.terminal.unread_mail}
+        task={props.task}
+        activity=""
+      />
+      <Show
+        when={props.terminal.state === "lost" && props.controls.roleAvailable()}
+      >
+        <div class="global-roster-relaunch">
+          <RoleTabHeader
+            terminal={props.terminal}
+            controls={props.controls}
+            sandbox={props.sandbox}
+            startOnly
+          />
+        </div>
+      </Show>
+    </>
   );
 }
 
@@ -336,6 +360,17 @@ function CoreGroup(props: {
     () => props.core.liveRoles?.(projectId) ?? null,
   );
   const taskOf = (roleId: string) => roleTask(props.team.settled(), roleId);
+  const single = () => singleAgentMode(props.project, true);
+  const hand = createMemo(() =>
+    controls
+      .terminals()
+      .filter(
+        (terminal) =>
+          terminal.state === "running" &&
+          !terminal.agent &&
+          terminal.hand_session?.client,
+      ),
+  );
   const failure = () => {
     const read = roster.read();
     return read.state === "failed" ? read : null;
@@ -346,7 +381,12 @@ function CoreGroup(props: {
     roster.read().state !== "pending" ||
     (Boolean(controls.client()) && !controls.roleAvailable());
   createEffect(
-    () => (failure() ? null : settled() ? roster.count() : undefined),
+    () =>
+      failure()
+        ? { roles: null, hand: [] }
+        : settled()
+          ? { roles: roster.count(), hand: hand() }
+          : undefined,
     (count) => props.report(projectId, count),
   );
   return (
@@ -368,6 +408,7 @@ function CoreGroup(props: {
                     task={taskOf(item().agent?.role_id ?? "")}
                     href={props.href}
                     projectTitle={titleId}
+                    sandbox={props.project.sandbox}
                   />
                 </li>
               )}
@@ -384,7 +425,25 @@ function CoreGroup(props: {
                 </li>
               )}
             </For>
+            <Show when={hand().length}>
+              <li class="roster-item global-roster-standalone-item">
+                <StandaloneAgents
+                  controls={controls}
+                  terminals={hand()}
+                  single={single()}
+                  canAdopt={controls.roleAvailable() && !single()}
+                  roleNames={roster
+                    .roles()
+                    .flatMap((role) =>
+                      role.removed_at === null
+                        ? [{ name: role.title, state: "idle" as const }]
+                        : [],
+                    )}
+                />
+              </li>
+            </Show>
           </Group>
+          <RosterOperation controls={controls} />
         </Show>
       }
     >
@@ -412,7 +471,7 @@ function Failed(props: {
   const reason = () => describeError(props.error);
   createEffect(
     () => props.project.id,
-    (id) => props.report(id, null),
+    (id) => props.report(id, { roles: null, hand: [] }),
   );
   return (
     <p
@@ -446,15 +505,19 @@ function ProjectGroup(props: { project: Project; report: Report }) {
   const project = props.project;
   // A live session this page starts ends with the page (project-team.ts).
   const team = createProjectTeam(() => project.id, true);
-  const single = singleAgentMode(project, Boolean(core));
-  const href = (roleId: string) => rosterTargetHref(project.id, roleId, single);
+  const href = (roleId: string) =>
+    rosterTargetHref(
+      project.id,
+      roleId,
+      singleAgentMode(props.project, Boolean(core)),
+    );
   // Gone from the list: it no longer counts.
   onCleanup(() => props.report(project.id, undefined));
   if (core)
     return (
       <CoreGroup
         core={core}
-        project={project}
+        project={props.project}
         team={team}
         href={href}
         report={props.report}
@@ -485,16 +548,24 @@ export function GlobalRoster() {
       return next;
     });
   const known = (project: Project) => counts().get(project.id);
-  const teamless = () => projects().filter((project) => known(project) === 0);
+  const teamless = () =>
+    projects().filter((project) => known(project)?.roles === 0);
   const total = () =>
-    projects().reduce((sum, project) => sum + (known(project) ?? 0), 0);
+    projects().reduce((sum, project) => sum + (known(project)?.roles ?? 0), 0);
+  const handTotal = () =>
+    projects().reduce(
+      (sum, project) => sum + (known(project)?.hand.length ?? 0),
+      0,
+    );
   const withRoles = () =>
-    projects().filter((project) => (known(project) ?? 0) > 0).length;
+    projects().filter((project) => (known(project)?.roles ?? 0) > 0).length;
   // Every project's read has settled, failed ones included.
   const settled = () => projects().every((project) => counts().has(project.id));
   // No project has a role: every one of them said so once read.
   const empty = () =>
-    settled() && projects().every((project) => known(project) === 0);
+    settled() &&
+    handTotal() === 0 &&
+    projects().every((project) => known(project)?.roles === 0);
 
   return (
     <div class="global-roster">
@@ -511,9 +582,11 @@ export function GlobalRoster() {
             <p class="muted">{global.emptyText}</p>
           </div>
         </Show>
-        <Show when={total() > 0}>
+        <Show when={total() > 0 || handTotal() > 0}>
           <p class="muted global-roster-summary">
-            {global.summary(total(), withRoles())}
+            {total() > 0 ? global.summary(total(), withRoles()) : ""}
+            {total() > 0 && handTotal() > 0 ? " · " : ""}
+            {handTotal() > 0 ? global.handSummary(handTotal()) : ""}
           </p>
         </Show>
         <Show when={!settled()}>
@@ -563,7 +636,20 @@ export function GlobalRoster() {
                     >
                       {project().name}
                     </span>
-                    <span class="muted">{global.noRoles}</span>
+                    <Show when={source.core}>
+                      {(core) => (
+                        <ProjectWithoutRoles
+                          project={project()}
+                          core={core()}
+                          hand={known(project())?.hand ?? []}
+                        />
+                      )}
+                    </Show>
+                    <Show when={!known(project())?.hand.length}>
+                      <span class="muted global-roster-no-roles">
+                        {global.noRoles}
+                      </span>
+                    </Show>
                   </li>
                 )}
               </For>

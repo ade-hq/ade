@@ -230,6 +230,7 @@ type LiveRoleFormProps = {
   labelledBy: string;
   team: readonly RoleMember[];
   busy: boolean;
+  fixedName?: string;
   submitLabel?: string;
   children: JSX.Element;
   onSubmit: (role: { area: RoleArea; name: string }) => void;
@@ -279,6 +280,10 @@ function LiveRoleForm(props: LiveRoleFormProps) {
       onSubmit={(event) => {
         event.preventDefault();
         if (props.busy) return;
+        if (props.fixedName) {
+          props.onSubmit({ area: "other", name: props.fixedName });
+          return;
+        }
         setChecked(true);
         if (problem()) {
           event.currentTarget
@@ -289,15 +294,17 @@ function LiveRoleForm(props: LiveRoleFormProps) {
         props.onSubmit({ area: area(), name: name().trim() });
       }}
     >
-      <RoleIdentity
-        ids={ids}
-        area={area()}
-        name={name()}
-        error={error()}
-        customName
-        onArea={chooseArea}
-        onName={setName}
-      />
+      <Show when={!props.fixedName}>
+        <RoleIdentity
+          ids={ids}
+          area={area()}
+          name={name()}
+          error={error()}
+          customName
+          onArea={chooseArea}
+          onName={setName}
+        />
+      </Show>
       {props.children}
       <div class="role-form-actions">
         <button type="button" disabled={props.busy} onClick={props.onCancel}>

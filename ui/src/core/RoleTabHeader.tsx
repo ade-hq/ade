@@ -208,6 +208,8 @@ export function ManagedLaunchNotice(props: {
 }
 
 export function RoleTabHeader(props: {
+  /** The global roster shows only the stopped role's start action. */
+  startOnly?: boolean;
   terminal: Common_Terminal;
   controls: ProjectTerminalActions;
   sandbox?: true;
@@ -886,7 +888,13 @@ export function RoleTabHeader(props: {
   const managedNoteId = createUniqueId();
   const startAction = () => (
     <RoleAction
-      label={text.start}
+      label={
+        props.startOnly
+          ? startsResume()
+            ? text.resume
+            : text.newSession
+          : text.start
+      }
       icon={<PlayIcon />}
       reason={
         managedFallback()
@@ -896,13 +904,16 @@ export function RoleTabHeader(props: {
             : busyReason()
       }
       describedBy={
-        [
-          limitNote()?.describes ? limitNoteId : undefined,
-          managedFallback() ? managedNoteId : undefined,
-        ]
-          .filter(Boolean)
-          .join(" ") || undefined
+        props.startOnly
+          ? undefined
+          : [
+              limitNote()?.describes ? limitNoteId : undefined,
+              managedFallback() ? managedNoteId : undefined,
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined
       }
+      showReason={props.startOnly}
       run={closeThen(() => {
         const fallback = managedFallback();
         if (fallback) {
@@ -918,6 +929,7 @@ export function RoleTabHeader(props: {
       compact
     />
   );
+  if (props.startOnly) return startAction();
   const changeAccount = (
     event: MouseEvent & { currentTarget: HTMLButtonElement },
   ) => {

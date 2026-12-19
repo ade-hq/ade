@@ -2522,10 +2522,19 @@ export const en = {
           other: "projects",
         })}`,
       empty: "No roles yet",
-      emptyText:
-        "Roles appear here once you add them to a project on its Agents tab.",
+      emptyText: "Start an agent in a project to see it here.",
       teamless: "Projects without roles",
       noRoles: "no roles",
+      openProject: "Open project",
+      outsideRole: "outside a role",
+      makeAgent: "Make project agent",
+      makeAgentAlternative: "You can start a new session with the same client.",
+      adoptionHint:
+        "The terminal will stop, and the project agent will resume the conversation.",
+      adoptionFreshHint:
+        "The terminal will stop, and the project agent will start a new session with the same client, account, and folder.",
+      handSummary: (agents: number) =>
+        `${counted(agents, { one: "agent", few: "agents", many: "agents", other: "agents" })} outside roles`,
       failed: "The roles could not be read",
       retry: "Try again",
     },

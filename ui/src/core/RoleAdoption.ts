@@ -19,7 +19,10 @@ import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.team.roster.live;
 
-export function createRoleAdoption(controls: ProjectTerminalActions) {
+export function createRoleAdoption(
+  controls: ProjectTerminalActions,
+  single = () => false,
+) {
   const [checking, setChecking] = createSignal(false);
 
   function forTerminal(
@@ -112,12 +115,18 @@ export function createRoleAdoption(controls: ProjectTerminalActions) {
       check,
       visible: () => !fallback() || freshAvailable(),
       label: (initial = text.makeRole) =>
-        fallback() ? text.startNew : initial,
+        fallback()
+          ? single()
+            ? strings.terminal.role.newSession
+            : text.startNew
+          : initial,
       reason: () => {
         const failure = fallback();
         if (!failure) return undefined;
         const next = freshAvailable()
-          ? text.makeRoleAlternative
+          ? single()
+            ? strings.team.global.makeAgentAlternative
+            : text.makeRoleAlternative
           : text.launchUnavailable(clientNames[client()]);
         return `${failure} ${next}`;
       },
