@@ -1112,6 +1112,27 @@ export const en = {
         unknown: "State unknown",
       },
     },
+    past: {
+      session: "Session",
+      resume: "Continue a past session",
+      fresh: "New session",
+      recent: "Recent sessions",
+      submit: "Continue session",
+      untitled: "Untitled session",
+      live: "Already running",
+      defaultHome: "Client’s default profile",
+      loading: "Looking for recent sessions…",
+      failed: "Couldn’t load recent sessions. You can still start a new one.",
+      outside:
+        "Close this session in any terminal outside adehq before continuing.",
+      projectAgent: "Continuing this session makes it the project agent.",
+      different: (source: string, plan: string) =>
+        `This session is on ${source}. The project plan would use ${plan}.`,
+      stay: (account: string) => `Stay on ${account}`,
+      copy: (account: string) => `Copy history and continue on ${account}`,
+      only: (account: string) =>
+        `This session can continue only on ${account}, where its history is.`,
+    },
     single: {
       title: "Project agent",
       terminals: "All terminals",

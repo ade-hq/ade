@@ -47,6 +47,7 @@ import { useRoleAccountPlan } from "../accounts/AccountPlanStatus";
 import { DialoguePane, type DialogueBlock } from "../dialogue/DialoguePane";
 import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { createWide } from "../dialogue/wide";
+import { TerminalSessionDialog } from "./PastSessions";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
@@ -605,11 +606,20 @@ export function createProjectTerminals(
         undefined,
         onCreated,
       ),
-    // Review B1: a plain agent CLI tab; the project's role starts only from
-    // «Обзор» or «Агенты».
-    launch: (program: AgentProgram) =>
+    // A fresh CLI is separate. The core binds a single-agent resume to the project role.
+    launch: (
+      program: AgentProgram,
+      resume?: Args<"terminal.create">["resume_past"],
+      target?: string,
+    ) =>
       create(
-        agentLaunchRequest(program, projectId(), worktreeId() || null),
+        resume
+          ? {
+              cwd: { kind: "project", project_id: projectId() },
+              resume_past: resume,
+              ...(target ? { target_account_id: target } : {}),
+            }
+          : agentLaunchRequest(program, projectId(), worktreeId() || null),
         program,
       ),
   };
@@ -637,11 +647,15 @@ export function ProjectTerminals(props: {
   const tabId = (terminalId: string) => `${panelId}-${terminalId}`;
   // The project keeps the user's choices while the terminal stream is closed.
   const detachedTerminals = new Map<string, number>();
+  const [choosing, setChoosing] = createSignal<AgentProgram>();
   const [shellToFocus, setShellToFocus] = createSignal<string>();
   createEffect(
     () => props.open,
     (open) => {
-      if (!open) setShellToFocus(undefined);
+      if (!open) {
+        setShellToFocus(undefined);
+        setChoosing(undefined);
+      }
     },
   );
   const { action, busy, terminal, terminals, client } = props.controls;
@@ -908,7 +922,9 @@ export function ProjectTerminals(props: {
             return (
               <button
                 type="button"
-                disabled={busy() || launchBlocked(program)}
+                disabled={
+                  busy() || Boolean(choosing()) || launchBlocked(program)
+                }
                 aria-describedby={
                   launchBlocked(program)
                     ? lineId(agents[program].client)
@@ -917,7 +933,7 @@ export function ProjectTerminals(props: {
                       : undefined
                 }
                 aria-label={launchName(program)}
-                onClick={() => props.controls.launch(program)}
+                onClick={() => setChoosing(program)}
               >
                 <ClientMark client={agents[program].client} />
                 <span class="terminal-launch-text">
@@ -1220,6 +1236,26 @@ export function ProjectTerminals(props: {
       </h4>
       <Show when={!props.sandbox}>
         {props.agentEntry?.()}
+        <Show when={choosing()} keyed>
+          {(program) => (
+            <TerminalSessionDialog
+              controls={props.controls}
+              client={agents[program].client}
+              single={Boolean(props.single)}
+              freshLabel={launchName(program)}
+              close={() => setChoosing(undefined)}
+              start={(picker) => {
+                if (props.open && !busy() && !launchBlocked(program))
+                  props.controls.launch(
+                    program,
+                    picker.resume(),
+                    picker.destination(),
+                  );
+                setChoosing(undefined);
+              }}
+            />
+          )}
+        </Show>
         <Show when={!terminal()}>{newBar(true)}</Show>
         <Show when={props.controls.accounts()}>
           <div class="visually-hidden">
