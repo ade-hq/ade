@@ -584,8 +584,9 @@ export function createProjectTerminals(
     // Review B42: a terminal chosen after the owner's key or pointer is
     // their own move, which a palette action's late reply leaves alone.
     setChosen: (id: string) => {
+      const changed = id !== terminal()?.id;
       setChosen(id);
-      noteMove();
+      if (changed) noteMove();
     },
     roleView,
     setRoleView,

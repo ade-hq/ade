@@ -8,6 +8,7 @@ import {
   createSignal,
   createUniqueId,
   lazy,
+  onCleanup,
   onSettled,
   useContext,
 } from "solid-js";
@@ -23,7 +24,7 @@ import { ProjectsSourceContext } from "./data/projects-source";
 import { isRendered } from "./format";
 import { createNavigation, type Navigation } from "./navigation";
 import { actionEntry } from "./actions/registry";
-import { focusQuietly } from "./actions/arrival";
+import { arriving, cancelArrival, focusQuietly } from "./actions/arrival";
 import { detectPlatform, shortcutOf } from "./actions/keys";
 import type { Surface } from "./actions/types";
 import { desktopWindow } from "./desktop";
@@ -237,6 +238,7 @@ export function App(props: {
   /** The paired phone's page, where the palette is a sheet (ADE-281). */
   surface?: Surface;
 }) {
+  onCleanup(cancelArrival);
   const projectScroll = new Map<string, number>();
   const navigation = createNavigation((id) => {
     if (document.getElementById("project-title")) {
@@ -427,7 +429,7 @@ export function App(props: {
   createEffect(
     () => wizardOpen(),
     (open, before) => {
-      if (before !== true || open) return;
+      if (before !== true || open || arriving()) return;
       const button = document.querySelector<HTMLElement>("[data-new-project]");
       if (button && isRendered(button)) button.focus();
     },

@@ -2,14 +2,23 @@
 // its reason, a project's actions, the phone's sheet, and its four states at
 // four widths in both languages for the PM's read.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { fileURLToPath } from "node:url";
 import type { Result } from "../src/ipc/wire";
 import type {
   Common_AdapterRole,
   Common_Project,
+  Common_TaskDetail,
+  Common_TaskMail,
   Common_Terminal,
   Projects_run_binding,
+  Search_hit,
 } from "../src/ipc/wire.generated";
-import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import {
+  addCoreBridge,
+  FIXTURE_BUILD,
+  shot,
+  type FixtureBuild,
+} from "./support/core-build";
 import {
   addControlCore,
   singleId,
@@ -449,14 +458,21 @@ type RunSetup = FixtureBuild & {
   terminals?: Common_Terminal[];
   /** A start waits for `answerStart()`, which opens the first terminal. */
   holdStarts?: boolean;
+  runTerminal?: Common_Terminal;
   /** The shell a `terminal.create` opens: added, then answered with. */
   created?: Common_Terminal;
   /** The projects' agents; the core then has the agents feature. */
   roles?: Common_AdapterRole[];
   /** How the core meets an agent's start: kept waiting, or refused. */
-  agentStarts?: "hold" | "refuse";
+  agentStarts?: "hold" | "refuse" | "no_account";
   /** The core offers the owner's pages: «Агенты» has its sections. */
   ownerPages?: boolean;
+  thread?: {
+    task: Common_TaskDetail;
+    message: Common_TaskMail;
+    hit: Search_hit;
+  };
+  phone?: boolean;
 };
 
 declare global {
@@ -480,6 +496,15 @@ declare global {
       release(): void;
       /** The held start succeeds: the core opened its terminal. */
       answerStart(): void;
+      threadReads: number;
+      answerThread(refused?: boolean): void;
+      updateThread(): void;
+      phoneStream(): {
+        send_frame(bytes: Uint8Array): Promise<unknown>;
+        receive_frame(): Promise<Uint8Array>;
+        close(): void;
+      };
+      revoke(): void;
     };
     /** What the desktop window was asked to open in an editor (ADE-268). */
     adePaletteEditor: { opened: Record<string, unknown>[] };
@@ -543,6 +568,8 @@ function runBridge(setup: RunSetup) {
   let held = setup.held === true;
   const holding: (() => void)[] = [];
   const starting: (() => void)[] = [];
+  const readingThread: ((refused: boolean) => void)[] = [];
+  let threadAvailable = false;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -570,6 +597,7 @@ function runBridge(setup: RunSetup) {
     respawns: [],
     closes: [],
     agents: [],
+    threadReads: 0,
     goLive(projectId) {
       runs.set(projectId, going());
       updated(projectId);
@@ -592,8 +620,58 @@ function runBridge(setup: RunSetup) {
     answerStart() {
       for (const answer of starting.splice(0)) answer();
     },
+    answerThread(refused = false) {
+      for (const answer of readingThread.splice(0)) answer(refused);
+    },
+    updateThread() {
+      threadAvailable = true;
+      ++ev;
+      for (const sub of subscriptions)
+        send({
+          t: "evt",
+          sub,
+          ev,
+          name: "mail.updated",
+          data: { message: setup.thread?.message },
+        });
+    },
+    phoneStream() {
+      const frames: Uint8Array[] = [];
+      let read: ((frame: Uint8Array) => void) | undefined;
+      channel = (event) => {
+        const { message } = event as { message: Uint8Array };
+        if (!read) frames.push(message);
+        else {
+          const deliver = read;
+          read = undefined;
+          deliver(message);
+        }
+      };
+      return {
+        send_frame: (bytes) =>
+          desktop.__TAURI_INTERNALS__.invoke("core_send", bytes),
+        receive_frame: () =>
+          new Promise((resolve) => {
+            const first = frames.shift();
+            if (first) resolve(first);
+            else read = resolve;
+          }),
+        close() {
+          channel = undefined;
+          read = undefined;
+        },
+      };
+    },
+    revoke() {
+      send({
+        t: "bye",
+        code: "capability_revoked",
+        message: "Fixture revocation",
+        reconnect_after_ms: null,
+      });
+    },
   };
-  Object.assign(window, {
+  const desktop = {
     isTauri: true,
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
@@ -638,9 +716,14 @@ function runBridge(setup: RunSetup) {
             features: (setup.roles
               ? ["project_run", "agents", "control"]
               : ["project_run"]
-            ).concat(setup.ownerPages ? ["owner_pages"] : []),
+            ).concat(
+              setup.ownerPages ? ["owner_pages"] : [],
+              setup.thread ? ["tasks"] : [],
+            ),
             limits,
-            principal: { kind: "owner", via: "peer" },
+            principal: setup.phone
+              ? { kind: "phone", via: "phone-session" }
+              : { kind: "owner", via: "peer" },
             grants: [{ ops: ["*"], scope: { kind: "all" } }],
           });
           return null;
@@ -707,6 +790,44 @@ function runBridge(setup: RunSetup) {
           case "worktree.list":
             reply({ worktrees: [] });
             break;
+          case "task.list":
+            reply({
+              tasks:
+                setup.thread?.task.project_id === projectId
+                  ? [setup.thread.task]
+                  : [],
+              next: null,
+            });
+            break;
+          case "task.get":
+            reply({ task: setup.thread?.task });
+            break;
+          case "task.events":
+            reply({ events: [], next: null });
+            break;
+          case "mail.list": {
+            const message = setup.thread?.message;
+            if (!message || data.args.task_id !== message.task_id) {
+              reply({ messages: [], next: null });
+            } else if (threadAvailable) {
+              reply({ messages: [message], next: null });
+            } else {
+              window.adePaletteRun.threadReads++;
+              readingThread.push((refused) =>
+                refused
+                  ? refuse("unavailable", false)
+                  : reply({ messages: [message], next: null }),
+              );
+            }
+            break;
+          }
+          case "search.query":
+            reply({
+              hits: setup.thread ? [setup.thread.hit] : [],
+              skipped: [],
+              truncated: [],
+            });
+            break;
           case "project.run.show": {
             const answer = () =>
               reply({
@@ -723,9 +844,23 @@ function runBridge(setup: RunSetup) {
             const binding = bindings.get(projectId);
             if (binding)
               bindings.set(projectId, { ...binding, confirmed: true });
-            const terminal = setup.terminals?.[0];
+            const terminal = setup.runTerminal ?? setup.terminals?.[0];
             if (setup.holdStarts && terminal)
-              starting.push(() => reply({ terminal }));
+              starting.push(() => {
+                if (setup.runTerminal) {
+                  setup.terminals?.push(terminal);
+                  ++ev;
+                  for (const sub of subscriptions)
+                    send({
+                      t: "evt",
+                      sub,
+                      ev,
+                      name: "terminal.added",
+                      data: { terminal },
+                    });
+                }
+                reply({ terminal });
+              });
             else refuse("unavailable", true);
             break;
           }
@@ -757,6 +892,7 @@ function runBridge(setup: RunSetup) {
           case "agent.relaunch":
             window.adePaletteRun.agents.push({ op: data.op, args: data.args });
             if (setup.agentStarts === "refuse") refuse("unavailable", false);
+            if (setup.agentStarts === "no_account") refuse("no_account", false);
             break;
           case "project.run.stop": {
             window.adePaletteRun.stops.push(data.args);
@@ -773,7 +909,8 @@ function runBridge(setup: RunSetup) {
         return null;
       },
     },
-  });
+  };
+  if (!setup.phone) Object.assign(window, desktop);
 }
 
 /** The desktop rails open, as the owner runs adehq (shots rule). */
@@ -2448,3 +2585,383 @@ for (const width of [390, 800]) {
       });
   });
 }
+
+const raceAt = "2026-12-18T02:00:00.000Z";
+const raceProject = runProject(fixture.reverie, "reverie", "Reverie", raceAt);
+const raceShell = endedShell(raceProject, raceAt);
+const runTerminal = {
+  ...openedShell(raceProject, raceAt),
+  title: "Dev server",
+  state: "exited" as const,
+  exit: raceShell.exit,
+};
+const raceBridge = {
+  locale: "ru" as const,
+  at: raceAt,
+  projects: [raceProject],
+  bindings: {
+    [raceProject.id]: runBinding(raceProject, "Dev server", raceAt, true),
+  },
+  terminals: [raceShell],
+  holdStarts: true,
+  runTerminal,
+};
+const racePalette = (page: Page) =>
+  page.getByRole("dialog", { name: words.ru.palette });
+
+test("wizard to an explicit tab keeps the Projects rail scrolled (B39)", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1440, height: 700 });
+  await ready(page, "/?new=name");
+  await expect(page.locator("#wizard-title")).toBeVisible();
+  const scrollRoom = await page.addStyleTag({
+    content: ".rail { padding-block-end: 150vh; overflow-anchor: none; }",
+  });
+  const rail = page.locator(".rail");
+  const before = await rail.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  });
+  expect(before).toBeGreaterThan(0);
+
+  await page.keyboard.press("Control+K");
+  const palette = racePalette(page);
+  const field = palette.getByRole("combobox");
+  await field.fill("лот");
+  await expect(
+    palette.getByRole("option", { name: project, exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await field.press("ArrowRight");
+  await expect(palette.locator(".palette-crumb")).toHaveText(`${project} ›`);
+  await field.fill("Код");
+  await pick(palette, "Код");
+  await expect(page.locator("#wizard-title")).toBeHidden();
+  await expect(page).toHaveURL(/[?&]tab=code(?:&|$)/);
+  await expect.poll(() => landed(page, null, false)).toBe(true);
+  await frames(page);
+  expect(await rail.evaluate((element) => element.scrollTop)).toBe(before);
+  await scrollRoom.evaluate((style) => {
+    style.parentNode?.removeChild(style);
+  });
+  for (const width of [1440, 1200, 1024]) {
+    await page.setViewportSize({ width, height: 700 });
+    await openRails(page, width);
+    await shot(page, { path: info.outputPath(`wizard-to-code-${width}.png`) });
+  }
+});
+
+test("Back and Forward cancel the navigation of a held Run reply (B38)", async ({
+  page,
+}) => {
+  await addCoreBridge(page, runBridge, raceBridge);
+  await ready(page);
+  await page
+    .locator(".rail .project-item")
+    .filter({ hasText: "Reverie" })
+    .click();
+  const here = new RegExp(`[?&]project=${raceProject.id}(?:&|$)`);
+  await expect(page).toHaveURL(here);
+  await page.keyboard.press("Control+K");
+  await heldRun(racePalette(page), page);
+
+  await page.goBack();
+  await expect(page).not.toHaveURL(here);
+  await page.goForward();
+  await expect(page).toHaveURL(here);
+  await expect(projectTab(page, "Обзор")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await answerStart(page);
+  await frames(page);
+  await expect(projectTab(page, "Обзор")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
+for (const activate of ["click", "Home"] as const) {
+  test(`${activate} on the selected terminal lets the held Run reply open its tab (B43)`, async ({
+    page,
+  }) => {
+    await addCoreBridge(page, runBridge, raceBridge);
+    await ready(page, `/?project=${raceProject.id}&tab=terminals`);
+    const current = page.locator(
+      `.project-terminals [role="tab"][data-terminal="${raceShell.id}"]`,
+    );
+    await expect(current).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Control+K");
+    await heldRun(racePalette(page), page);
+
+    if (activate === "click") await current.click();
+    else await current.press("Home");
+    await expect(current).toHaveAttribute("aria-selected", "true");
+    await answerStart(page);
+    await expect(
+      page.locator(
+        `.project-terminals [role="tab"][data-terminal="${runTerminal.id}"]`,
+      ),
+    ).toHaveAttribute("aria-selected", "true");
+  });
+}
+
+test("refusal from an Agents sub-tab leaves focus on the Roles heading (B46)", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  const team = reverieRoles(raceProject, raceAt);
+  await addCoreBridge(page, runBridge, {
+    ...raceBridge,
+    roles: team.roles,
+    terminals: [...raceBridge.terminals, team.tab],
+    agentStarts: "no_account",
+    ownerPages: true,
+  });
+  await ready(page, `/?project=${raceProject.id}&tab=agents&team=status`);
+  // The fixture has no project.ci reply, so Status offers its Retry control.
+  const source = page.locator(".project-panel-agents [role=alert] button");
+  await expect(source).toBeVisible();
+  await source.focus();
+  await page.keyboard.press("Control+K");
+  await step(racePalette(page), "Запустить агента", "Лид");
+  await reached(page, "agents");
+  await expect(page).not.toHaveURL(/[?&]team=/);
+  await expect(page.locator(".owner-pages-roster [role=alert]")).toBeVisible();
+  await expect(
+    page.locator(".owner-pages-roster .team-section-head [data-view-title]"),
+  ).toBeFocused();
+  await shot(page, { path: info.outputPath("refused-role-390.png") });
+});
+
+const threadTask: Common_TaskDetail = {
+  id: "01a254bc-f780-7004-8001-b22000000001",
+  project_id: raceProject.id,
+  key: "REV-1",
+  title: "Проверить новый экран",
+  kind: "implementation",
+  state: "open",
+  step: "pm",
+  status: "waiting",
+  holder: null,
+  parent_id: null,
+  worktree_id: null,
+  branch: null,
+  head: null,
+  report_id: null,
+  stacked_on: null,
+  review: null,
+  ci: "none",
+  outcome: null,
+  created_at: raceAt,
+  updated_at: raceAt,
+  body: "Сверить результат с макетом.",
+  words: [],
+  max_review_rounds: 2,
+  created_by: { kind: "owner" },
+  assignments: [],
+  reviews: [],
+  verifications: [],
+  findings: [],
+  same_maker: [],
+  checks: [],
+  merge: null,
+  close: null,
+  earlier_closes: [],
+};
+const threadMessage: Common_TaskMail = {
+  id: "01a254bc-f780-7005-8001-b22000000001",
+  project_id: raceProject.id,
+  task_id: threadTask.id,
+  origin: { installation_id: "01a254bc-f780-7000-8000-b22000000000" },
+  from: { kind: "owner" },
+  to: { kind: "owner" },
+  kind: "note",
+  notice: null,
+  text: "Сообщение из поиска",
+  reply_to: null,
+  sent_at: raceAt,
+  delivery: {
+    state: "delivered",
+    reach: "owner",
+    deliveries: 1,
+    delivered_at: raceAt,
+    acked_at: null,
+    nudge: null,
+    failed: null,
+  },
+};
+const threadHit: Search_hit = {
+  kind: "mail",
+  project_id: raceProject.id,
+  id: threadMessage.id,
+  title: threadMessage.text,
+  detail: null,
+  state: "note",
+  task_id: threadTask.id,
+  task_key: threadTask.key,
+  role_id: null,
+  matched: "body",
+  at: raceAt,
+};
+
+for (const scenario of ["refusal", "expiry", "focus moved"] as const) {
+  test(`a found message leaves focus and scroll alone after ${scenario} (B41)`, async ({
+    page,
+  }) => {
+    if (scenario === "expiry") await page.clock.install();
+    await addCoreBridge(page, runBridge, {
+      ...raceBridge,
+      thread: { task: threadTask, message: threadMessage, hit: threadHit },
+    });
+    await ready(page, `/?project=${raceProject.id}`);
+    await page.addStyleTag({
+      content:
+        ".task-messages { margin-block-start: 150vh; } * { overflow-anchor: none; }",
+    });
+    await page.keyboard.press("Control+K");
+    const palette = racePalette(page);
+    await palette.getByRole("combobox").fill(threadMessage.text);
+    await pick(palette, threadMessage.text);
+    const title = page.locator(".task-detail [data-view-title]");
+    await expect(title).toBeFocused();
+    await expect
+      .poll(() => page.evaluate(() => window.adePaletteRun.threadReads))
+      .toBe(1);
+    await markScroller(page);
+    const back = page.locator(".task-detail .team-back");
+    if (scenario === "focus moved") {
+      await page.keyboard.press("Shift+Tab");
+      await expect(back).toBeFocused();
+    }
+    const focused = scenario === "focus moved" ? back : title;
+    const before = await layout(page);
+    if (scenario === "refusal") {
+      await page.evaluate(() => window.adePaletteRun.answerThread(true));
+      await frames(page);
+      await expect(focused).toBeFocused();
+      // A later mail event refreshes the thread after the failed read.
+      await page.evaluate(() => window.adePaletteRun.updateThread());
+    } else {
+      if (scenario === "expiry") await page.clock.fastForward(16_000);
+      await page.evaluate(() => window.adePaletteRun.answerThread());
+    }
+    await expect(
+      page.locator(`[data-message="${threadMessage.id}"]`),
+    ).toBeVisible();
+    await frames(page);
+    await expect(focused).toBeFocused();
+    expect(await layout(page)).toEqual(before);
+  });
+}
+
+test("phone revocation disconnects the waiting arrival observer in the same document (B44)", async ({
+  page,
+}) => {
+  // The browser suite serves the desktop bundle. Build the real phone entry
+  // here so the test exercises its disposer with a fake transport.
+  const { build } = await import("vite");
+  const result = await build({
+    configFile: fileURLToPath(new URL("../vite.config.ts", import.meta.url)),
+    mode: "phone-app",
+    logLevel: "silent",
+    build: { write: false },
+  });
+  for (const bundle of Array.isArray(result) ? result : [result]) {
+    if (!("output" in bundle)) throw new Error("No phone bundle");
+    for (const asset of bundle.output) {
+      const body = asset.type === "chunk" ? asset.code : asset.source;
+      await page.route(`**/palette-phone-assets/${asset.fileName}`, (route) =>
+        route.fulfill({
+          contentType: asset.fileName.endsWith(".css")
+            ? "text/css"
+            : "text/javascript",
+          body: typeof body === "string" ? body : Buffer.from(body),
+        }),
+      );
+    }
+  }
+  await page.route("**/ade_phone.js", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `
+        export default async function init() {}
+        export const PhoneEndpoint = {
+          bind: async () => ({
+            connect: async () => window.adePaletteRun.phoneStream(),
+            close() {},
+          }),
+        };
+      `,
+    }),
+  );
+  await page.route(/\/palette-phone(?:\?|$)/, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/palette-phone-assets/app.css"><div id="app"></div>',
+    }),
+  );
+  await addCoreBridge(page, runBridge, { ...raceBridge, phone: true });
+  await page.addInitScript(() => {
+    const NativeObserver = window.MutationObserver;
+    const watching = new Set<MutationObserver>();
+    const size = () =>
+      document.documentElement.setAttribute(
+        "data-arrival-watches",
+        String(watching.size),
+      );
+    window.MutationObserver = class extends NativeObserver {
+      override observe(target: Node, options?: MutationObserverInit) {
+        super.observe(target, options);
+        if (
+          target === document.body &&
+          options?.attributeFilter?.includes("hidden")
+        ) {
+          watching.add(this);
+          size();
+        }
+      }
+      override disconnect() {
+        super.disconnect();
+        if (watching.delete(this)) size();
+      }
+    };
+  });
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.goto(`/palette-phone?project=${raceProject.id}`);
+  await page.evaluate(async (buildId) => {
+    const entry = "/palette-phone-assets/app.js";
+    const { mountPhoneApp } = (await import(
+      entry
+    )) as typeof import("../src/phone/app");
+    type Session = Parameters<typeof mountPhoneApp>[1];
+    const root = document.getElementById("app");
+    if (!root) throw new Error("Missing phone root");
+    const app = mountPhoneApp(root, {
+      carrier: { close() {} } as Session["carrier"],
+      welcome: { core: { build: buildId } } as Session["welcome"],
+      core: { endpoint: "fixture", relay: "fixture" },
+      key: new Uint8Array(32),
+      revoked() {
+        app.dispose();
+        root.setAttribute("data-phone-revoked", "");
+      },
+    });
+  }, FIXTURE_BUILD);
+  await expect(page.locator("#project-title")).toHaveText("Reverie");
+  // Keep the requested destination off screen until the core revokes.
+  await page.addStyleTag({
+    content: ".project-panel-code { display: none !important; }",
+  });
+  await page.getByRole("button", { name: words.ru.palette }).click();
+  const palette = racePalette(page);
+  await palette.getByRole("combobox").fill("Код");
+  await pick(palette, "Код");
+  await expect(page).toHaveURL(/[?&]tab=code(?:&|$)/);
+  const documentRoot = page.locator("html");
+  await expect(documentRoot).toHaveAttribute("data-arrival-watches", "1");
+  await page.evaluate(() => window.adePaletteRun.revoke());
+  await expect(page.locator("[data-phone-revoked]")).toBeAttached();
+  await expect(page.locator(".project-page")).toHaveCount(0);
+  expect(await documentRoot.getAttribute("data-arrival-watches")).toBe("0");
+});

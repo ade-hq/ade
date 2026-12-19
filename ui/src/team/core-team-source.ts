@@ -131,7 +131,7 @@ interface Feed {
   /** Tasks open on screen: their whole record stays fresh. */
   opened: Set<string>;
   /** A message a task's thread reaches back to, by task id (ADE-281). */
-  reach: Map<string, string>;
+  reach: Map<string, { message: string; didRead?: (found: boolean) => void }>;
   watchers: Set<Apply>;
   team: Promise<Team | null> | null;
   pending: Map<string, ReturnType<typeof setTimeout>>;
@@ -456,7 +456,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       client
         .request("task.events", { task_id: id, limit: EVENTS })
         .catch(() => undefined),
-      readThread(client, feed.projectId, id, feed.reach.get(id)).catch(
+      readThread(client, feed.projectId, id, feed.reach.get(id)?.message).catch(
         (): Common_TaskMail[] => [],
       ),
       detail.state === "open" && (detail.head || detail.report_id)
@@ -524,11 +524,25 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         feed.pending.delete(id);
         const client = untrack(core.currentClient);
         if (!client || !feed.opened.has(id)) return;
+        const reach = feed.reach.get(id);
+        const finished = (found: boolean) => {
+          if (!reach || feed.reach.get(id) !== reach) return;
+          const didRead = reach.didRead;
+          reach.didRead = undefined;
+          didRead?.(found);
+        };
         readDetail(client, feed, id).then(
           (task) => {
-            if (task) emit(feed, { kind: "task", task });
+            if (!task) return;
+            emit(feed, { kind: "task", task });
+            if (reach?.didRead)
+              finished(
+                task.messages.some((message) => message.id === reach.message),
+              );
           },
-          () => undefined,
+          () => {
+            if (!closed(client)) finished(false);
+          },
         );
       }, SETTLE_MS),
     );
@@ -930,11 +944,14 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           }
         }
       },
-      open(key, message) {
+      open(key, message, didRead) {
         const id = feed.byKey.get(key);
-        if (!id) return;
+        if (!id) {
+          didRead?.(false);
+          return;
+        }
         feed.opened.add(id);
-        if (message) feed.reach.set(id, message);
+        if (message) feed.reach.set(id, { message, didRead });
         refreshDetail(feed, id);
       },
       async report(reportId) {
