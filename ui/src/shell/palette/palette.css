@@ -218,6 +218,11 @@
   background: var(--canvas);
 }
 
+.command-option[aria-selected="true"][aria-disabled="true"] {
+  outline: 1px solid var(--text-muted);
+  outline-offset: -1px;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .command-option:not([aria-disabled="true"]):hover {
     background: var(--canvas);

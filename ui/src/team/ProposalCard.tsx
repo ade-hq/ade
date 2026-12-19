@@ -222,9 +222,9 @@ export function ProposalCard(props: {
                   {[
                     ownerTopicName(proposal().area),
                     proposal().asked_by.label,
-                    `${text.round} ${round().number}`,
-                  ].join(" · ")}
-                  {" · "}
+                    `${text.round}\u00a0${round().number}`,
+                  ].join("\u00a0· ")}
+                  {"\u00a0· "}
                   <time datetime={round().submitted_at}>
                     {ownerPageDate(round().submitted_at)}
                   </time>
