@@ -20,6 +20,11 @@
 //   destination panel: on what the destination focused itself, else on the
 //   action's own target when it can take the focus, else on the panel's
 //   heading.
+// - The address names the destination at once, but the page can show it
+//   later: Solid holds a change whose new content still loads (the code of
+//   a lazy view, as the first opening of «Терминалы» needs) and shows the
+//   tab before until it is in. The focus settles once the page shows the
+//   destination, in the same task as the change (reviews B33, B37).
 // An action that stays on its tab, a plain opening of a project, and
 // navigation that does not come from the palette keep their own focus and
 // scroll.
@@ -73,6 +78,10 @@ interface Arrival {
   /** Dialogs open before the action ran; one it opens is part of it. */
   dialogs: ReadonlySet<Element>;
   frame: number;
+  /** Until when the focus waits for the page to show the destination. */
+  showBy: number;
+  /** Looks for the destination on every change of the page while it waits. */
+  watch?: MutationObserver;
 }
 
 let current: Arrival | undefined;
@@ -81,6 +90,8 @@ let current: Arrival | undefined;
 const settleFrames = 4;
 /** The longest wait for a view's own late read (`expectArrival`). */
 const pendingMs = 15000;
+/** The longest wait for the page to show where the address points. */
+const showMs = 10000;
 
 const controls =
   'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
@@ -94,15 +105,33 @@ function usable(element: HTMLElement): boolean {
   );
 }
 
+/** The project page on screen. */
+function shownPage(): HTMLElement | undefined {
+  return [...document.querySelectorAll<HTMLElement>(".project-page")].find(
+    isRendered,
+  );
+}
+
 /** The panel of the project tab on screen. */
 function shownPanel(): HTMLElement | null {
-  const page = [
-    ...document.querySelectorAll<HTMLElement>(".project-page"),
-  ].find(isRendered);
-  const panel = page?.querySelector<HTMLElement>(
+  const panel = shownPage()?.querySelector<HTMLElement>(
     ".project-panel:not([hidden])",
   );
   return panel && isRendered(panel) ? panel : null;
+}
+
+/**
+ * The page shows the project and the tab the address names. The project's
+ * page names its project (`data-project-page`, ProjectPage), and a panel's
+ * id ends with its tab (`createProjectTabs`).
+ */
+function placeShown(place: Place): boolean {
+  const panel = shownPanel();
+  return (
+    shownPage()?.dataset.projectPage === place.project &&
+    panel !== null &&
+    panel.id.endsWith(`-panel-${place.tab || "overview"}`)
+  );
 }
 
 /** The panel's heading, focusable by script; else the panel or a control. */
@@ -163,6 +192,66 @@ function schedule(arrival: Arrival) {
     arrival.frame = requestAnimationFrame(() => tick(arrival));
 }
 
+/** What the action's step opens in its turn is the action's own. */
+function follow(arrival: Arrival, here: Place) {
+  if (!arrival.armed || samePlace(here, arrival.own)) return;
+  arrival.own = here;
+  arrival.frames = 0;
+  arrival.showBy = performance.now() + showMs;
+}
+
+/**
+ * Settles the focus in the destination once the page shows it; false while
+ * it waits for that, up to `showMs` after the action's last step. While it
+ * waits, each change of the page looks again, so the focus settles in the
+ * task that shows the destination, before the browser drops the focus the
+ * tab before held (reviews B33, B37).
+ */
+function land(arrival: Arrival, here: Place): boolean {
+  // A dialog the action opened (a confirmation) keeps its own focus.
+  if (
+    !arrival.armed ||
+    dialogOpened(arrival) ||
+    samePlace(here, arrival.from) ||
+    !onProject(here)
+  ) {
+    unwatch(arrival);
+    return true;
+  }
+  if (!placeShown(here) && performance.now() < arrival.showBy) {
+    watch(arrival);
+    return false;
+  }
+  unwatch(arrival);
+  settle(arrival);
+  return true;
+}
+
+function watch(arrival: Arrival) {
+  if (arrival.watch) return;
+  const watching = new MutationObserver(() => {
+    if (arrival.ended || arrival.watch !== watching) return;
+    const here = placeNow();
+    follow(arrival, here);
+    if (!land(arrival, here)) return;
+    // The destination's own frames start now.
+    arrival.frames = 0;
+    schedule(arrival);
+  });
+  watching.observe(document.body, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["hidden"],
+  });
+  arrival.watch = watching;
+}
+
+function unwatch(arrival: Arrival) {
+  arrival.watch?.disconnect();
+  arrival.watch = undefined;
+}
+
 function tick(arrival: Arrival) {
   arrival.frame = 0;
   if (arrival.ended) return;
@@ -171,26 +260,23 @@ function tick(arrival: Arrival) {
     return;
   }
   const here = placeNow();
-  // What the action's step opens in its turn is the action's own.
-  if (arrival.armed && !samePlace(here, arrival.own)) {
-    arrival.own = here;
+  follow(arrival, here);
+  if (!land(arrival, here)) {
+    // The destination's own frames start once the page shows it.
     arrival.frames = 0;
+    schedule(arrival);
+    return;
   }
-  // A dialog the action opened (a confirmation) keeps its own focus.
-  const dialog = dialogOpened(arrival);
-  if (
-    arrival.armed &&
-    !dialog &&
-    !samePlace(here, arrival.from) &&
-    onProject(here)
-  )
-    settle(arrival);
   arrival.frames += 1;
   const now = performance.now();
   arrival.pending = arrival.pending.filter(
     (each) => now < each.until && each.check(),
   );
-  if (arrival.frames < settleFrames || dialog || arrival.pending.length > 0)
+  if (
+    arrival.frames < settleFrames ||
+    dialogOpened(arrival) ||
+    arrival.pending.length > 0
+  )
     schedule(arrival);
   // Requests still out keep the ticket; their steps wake it.
   else if (arrival.holds === 0) endArrival(arrival, false);
@@ -217,6 +303,7 @@ function endArrival(arrival: Arrival, superseded: boolean) {
   arrival.superseded = superseded;
   cancelAnimationFrame(arrival.frame);
   arrival.frame = 0;
+  unwatch(arrival);
   if (current !== arrival) return;
   current = undefined;
   window.removeEventListener("pointerdown", onInput, true);
@@ -267,6 +354,7 @@ function ticketOf(arrival: Arrival): ArrivalTicket {
       step();
       arrival.own = placeNow();
       arrival.frames = 0;
+      arrival.showBy = performance.now() + showMs;
       schedule(arrival);
     },
     hold() {
@@ -304,6 +392,7 @@ export function beginArrival(): ArrivalTicket {
     pending: [],
     dialogs: new Set(document.querySelectorAll("dialog[open]")),
     frame: 0,
+    showBy: 0,
   };
   current = arrival;
   window.addEventListener("pointerdown", onInput, true);

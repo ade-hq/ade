@@ -296,6 +296,7 @@ export function ProjectPage(props: {
     <article
       class="project-page"
       aria-labelledby="project-title"
+      data-project-page={projectId}
       ref={(element) => (article = element)}
     >
       <BackButton onBack={props.navigation.back} />
