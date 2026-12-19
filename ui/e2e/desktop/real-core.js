@@ -503,7 +503,7 @@
         const parts = all("span", quiet).filter(shown);
         const tops = parts.map((part) => part.getBoundingClientRect().top);
         if (
-          !text(quiet).endsWith("нет ролей") ||
+          !text(quiet).endsWith("Агент не запущен") ||
           parts.length !== 2 ||
           Math.max(...tops) - Math.min(...tops) > 6
         )
