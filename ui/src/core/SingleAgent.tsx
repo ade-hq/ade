@@ -937,31 +937,36 @@ export function StartForm(props: {
           const effort = String(values.get("effort") ?? "");
           const folder = String(values.get("folder") ?? "");
           const selected = client();
-          props.controls.mutateRole("agent.start", {
-            project_id: props.controls.projectId(),
-            role: {
-              key: "agent",
-              title:
-                selected === "codex"
-                  ? strings.accounts.clients.codex
-                  : strings.terminal.role.title,
+          props.controls.mutateRole(
+            "agent.start",
+            {
+              project_id: props.controls.projectId(),
+              role: {
+                key: "agent",
+                title:
+                  selected === "codex"
+                    ? strings.accounts.clients.codex
+                    : strings.terminal.role.title,
+              },
+              client: selected,
+              ...(selected === "claude_code" && managed()
+                ? { managed: true }
+                : {}),
+              ...(resume
+                ? { resume_past: resume }
+                : {
+                    cwd: folder
+                      ? { kind: "worktree" as const, worktree_id: folder }
+                      : { kind: "project" as const },
+                  }),
+              ...(account ? { account_id: account } : {}),
+              ...(model ? { model } : {}),
+              ...(effort ? { effort } : {}),
             },
-            client: selected,
-            ...(selected === "claude_code" && managed()
-              ? { managed: true }
-              : {}),
-            ...(resume
-              ? { resume_past: resume }
-              : {
-                  cwd: folder
-                    ? { kind: "worktree" as const, worktree_id: folder }
-                    : { kind: "project" as const },
-                }),
-            ...(account ? { account_id: account } : {}),
-            ...(model ? { model } : {}),
-            ...(effort ? { effort } : {}),
-          });
-          props.onStarted?.();
+            resume ? props.onStarted : undefined,
+            resume ? past.refresh : undefined,
+          );
+          if (!resume) props.onStarted?.();
         }}
       >
         <div class="single-agent-start-head">
