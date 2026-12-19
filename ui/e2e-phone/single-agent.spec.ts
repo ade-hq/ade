@@ -3,10 +3,10 @@
 // (fake-claude.mjs), which reports through ADE's real hooks. The owner opens
 // the project and presses one button; the agent's tab starts and shows
 // waiting for you, working, waiting again with the run's tokens. A second
-// role is unavailable and the Overview links to the project mode setting.
-// The actions that stop a working agent
-// ask first while it works (ADE-58 N2), bound to the run they were asked
-// about (review B1). Screens at 1440 and 390 px.
+// role is unavailable and the Overview shows the mode without a link on
+// this core without role control. The actions that stop a working agent ask
+// first while it works (ADE-58 N2), bound to the run they were asked about
+// (review B1). Screens at 1440 and 390 px.
 //
 // The tests run in order on one core and one agent, and each pairs this
 // browser anew. The first four follow the start; from the fifth on, each
@@ -213,7 +213,7 @@ test("the agent works, then waits for you, with this run's tokens", async ({
   await expect(roleHeader(agent).getByText(/^1\s234$/)).toBeVisible();
 });
 
-test("a single agent has a mode link to Settings", async ({
+test("a single agent shows its mode without role control", async ({
   page,
   request,
 }) => {
@@ -228,16 +228,15 @@ test("a single agent has a mode link to Settings", async ({
   await expect(
     agent.getByText("Режим: один агент", { exact: true }),
   ).toBeVisible();
-  const link = agent.getByRole("link", {
-    name: "Собрать команду",
-    exact: true,
-  });
-  await expect(link).toHaveClass(/\bquiet\b/);
-  await link.click();
+  await expect(
+    agent.getByRole("link", { name: "Собрать команду", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("tab", { name: "Настройки", exact: true }).click();
   const settings = page.getByRole("tabpanel", { name: "Настройки" });
-  const mode = settings.locator(".control-project-mode").getByRole("combobox");
-  await expect(mode).toBeEnabled();
-  await expect(mode).toHaveText("Один агент");
+  await expect(settings).toBeVisible();
+  await expect(
+    settings.getByRole("combobox", { name: "Режим проекта", exact: true }),
+  ).toHaveCount(0);
   await page.getByRole("tab", { name: "Обзор", exact: true }).click();
   await expect(
     agent.getByText("Режим: один агент", { exact: true }),

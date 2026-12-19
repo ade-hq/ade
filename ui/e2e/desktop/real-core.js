@@ -1004,7 +1004,7 @@
       },
     );
     await separately(
-      `a single agent has a mode link to Settings at ${width}px`,
+      `a single agent shows its mode without role control at ${width}px`,
       async () => {
         await more();
         if (button("Добавить агента", header()))
@@ -1012,20 +1012,20 @@
         const mode = () => agent()?.querySelector(".role-tab-mode-name");
         if (!shown(mode()) || text(mode()) !== "Режим: один агент")
           throw new Error("the Overview is missing its single-agent mode row");
-        const link = agent()?.querySelector("a.quiet.role-tab-team");
-        if (!shown(link) || text(link) !== "Собрать команду")
-          throw new Error("the Overview is missing its quiet mode link");
-        link.click();
-        await until("the Settings switch still in single-agent mode", () => {
-          const control = document.querySelector(
-            '.project-settings .control-project-mode button[role="combobox"]',
-          );
-          return (
-            shown(control) &&
-            !control.disabled &&
-            text(control) === "Один агент"
-          );
+        if (agent()?.querySelector(".role-tab-mode a"))
+          throw new Error("the Overview shows a mode link without control");
+        const settings = await until("the Settings tab", () =>
+          all('[role="tab"]').find(
+            (tab) => shown(tab) && text(tab) === "Настройки",
+          ),
+        );
+        settings.click();
+        const panel = await until("the project Settings panel", () => {
+          const current = document.querySelector(".project-settings");
+          return shown(current) ? current : null;
         });
+        if (panel.querySelector(".control-project-mode"))
+          throw new Error("Settings shows a mode switch without control");
         const overview = await until("the Overview tab", () =>
           all('[role="tab"]').find(
             (tab) => shown(tab) && text(tab) === "Обзор",

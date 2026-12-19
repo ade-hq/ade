@@ -68,6 +68,7 @@ function bridge(
     max_sub_pending: 2000,
     hello_timeout_ms: 5000,
   };
+  const controlAvailable = Boolean(setup.singleOverview);
   const status = {
     core,
     store: {
@@ -103,7 +104,11 @@ function bridge(
       send({ t: "res", id, ev, ok: true, result });
     switch (op) {
       case "core.status":
-        return reply({ ...status, limits });
+        return reply({
+          ...status,
+          limits,
+          ...(controlAvailable ? { control: { available: true } } : {}),
+        });
       case "events.subscribe":
         return reply({
           sub: 1,
@@ -311,6 +316,16 @@ function bridge(
         event("project.updated", { project });
         return reply({ value: "team" });
       }
+      case "project.set_agent_mode": {
+        const args = input as Args<"project.set_agent_mode">;
+        requests.push({ op, args });
+        if (!controlAvailable || args.project_id !== project.id) break;
+        project.agent_mode = args.mode;
+        event("project.updated", { project });
+        return reply({ project });
+      }
+      case "control.overage.list":
+        return reply({ consents: [] });
       case "agent.start": {
         const args = input as Args<"agent.start">;
         if (
@@ -454,6 +469,7 @@ function bridge(
                 features: [
                   "agents",
                   "accounts",
+                  ...(controlAvailable ? ["control"] : []),
                   ...(setup.singleOverview === "plan" ? ["account_plan"] : []),
                 ],
                 limits,

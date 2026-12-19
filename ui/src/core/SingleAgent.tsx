@@ -44,7 +44,6 @@ import {
   useControlActions,
 } from "./ApprovalRows";
 import { ErrorMessage, Progress } from "./parts";
-import { projectModeAvailable } from "./ProjectControl";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
 import { adoptionReason, type RoleLaunchDefaults } from "./CoreRoleForm";
@@ -194,7 +193,7 @@ export function SingleAgent(props: {
               <UsersIcon />
               {text.mode}
             </span>
-            <Show when={projectModeAvailable(control(), client())}>
+            <Show when={control()}>
               <a
                 class="quiet role-tab-team"
                 href={props.modeHref}
@@ -292,16 +291,18 @@ export function AgentIdle(props: {
           {text.open}
         </button>
       </div>
-      <StartForm
-        controls={props.controls}
-        open={props.open}
-        onTerminals={props.onTerminals}
-        selectedClient={props.client}
-        selection={props.selection}
-        onClient={props.onClient}
-        id={formId}
-        collapsed={!shown()}
-      />
+      <Show when={props.open}>
+        <StartForm
+          controls={props.controls}
+          open={props.open}
+          onTerminals={props.onTerminals}
+          selectedClient={props.client}
+          selection={props.selection}
+          onClient={props.onClient}
+          id={formId}
+          collapsed={!shown()}
+        />
+      </Show>
     </div>
   );
 }
