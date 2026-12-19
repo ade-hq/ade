@@ -127,47 +127,56 @@
   grid-column: 1 / -1;
 }
 
-/* Leave room for selected values after the number, buttons and card insets. */
-@container pick-rules (min-width: 41rem) {
-  .pick-rule-columns,
-  .pick-rule-row {
-    --pick-action-size: 2rem;
-    display: grid;
-    grid-template-columns:
-      3ch minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.1fr)
-      calc(3 * var(--pick-action-size) + 2 * var(--space-1));
-    align-items: center;
-    gap: var(--space-2);
+/* Keep cards at tablet widths, where the sections drawer leaves a wider form
+   than the persistent rail does at 1200px. */
+@media (min-width: 66rem) {
+  @container pick-rules (min-width: 34rem) {
+    .pick-rule-columns,
+    .pick-rule-row {
+      --pick-action-size: 2rem;
+      display: grid;
+      grid-template-columns:
+        3ch minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.1fr)
+        calc(3 * var(--pick-action-size) + 2 * var(--space-1));
+      align-items: center;
+      gap: var(--space-2);
+    }
+
+    .pick-rule-columns {
+      padding-inline: calc(var(--space-2) + 1px);
+      margin-block-end: var(--space-1);
+      color: var(--text-muted);
+      font-size: var(--text-xs);
+      font-weight: 600;
+    }
+
+    .pick-rule-columns > :first-child {
+      grid-column-start: 2;
+    }
+
+    .pick-rule-number {
+      text-align: center;
+    }
+
+    .pick-rule-field label {
+      display: none;
+    }
+
+    .pick-rule-field .dropdown-button {
+      gap: var(--space-1);
+      padding-inline: var(--space-2);
+    }
+
+    .pick-rule-actions .icon-button {
+      min-inline-size: var(--pick-action-size);
+      min-block-size: var(--pick-action-size);
+    }
   }
 
-  .pick-rule-columns {
-    padding-inline: calc(var(--space-2) + 1px);
-    margin-block-end: var(--space-1);
-    color: var(--text-muted);
-    font-size: var(--text-xs);
-    font-weight: 600;
-  }
-
-  .pick-rule-columns > :first-child {
-    grid-column-start: 2;
-  }
-
-  .pick-rule-number {
-    text-align: center;
-  }
-
-  .pick-rule-field label {
-    display: none;
-  }
-
-  .pick-rule-field .dropdown-button {
-    gap: var(--space-1);
-    padding-inline: var(--space-2);
-  }
-
-  .pick-rule-actions .icon-button {
-    min-inline-size: var(--pick-action-size);
-    min-block-size: var(--pick-action-size);
+  @container pick-rules (34rem <= width < 41rem) {
+    .pick-rule-field .dropdown-value {
+      white-space: normal;
+    }
   }
 }
 
