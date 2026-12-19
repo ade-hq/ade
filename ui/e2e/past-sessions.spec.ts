@@ -23,7 +23,10 @@ type Launch =
   | { op: "agent.start"; args: Args<"agent.start"> }
   | { op: "terminal.create"; args: Args<"terminal.create"> };
 
+type Scenario = "blockedPlan" | "sharedCodex" | "stale" | "staleLast";
+
 type Setup = FixtureBuild & {
+  scenario?: Scenario;
   locale: Locale;
   project: typeof singleProject;
   accounts: typeof accounts;
@@ -90,6 +93,20 @@ function bridge(setup: Setup) {
   function answer(id: number, op: string, args: Record<string, unknown>) {
     const reply = (result: object) =>
       send({ t: "res", id, ev: 1, ok: true, result });
+    const refuse = (code: string, reason: string) =>
+      send({
+        t: "res",
+        id,
+        ev: 1,
+        ok: false,
+        error: {
+          code,
+          message: reason,
+          retryable: false,
+          admitted: false,
+          details: { reason },
+        },
+      });
     switch (op) {
       case "core.status":
         return reply({ ...status, limits, control: { available: true } });
@@ -113,15 +130,23 @@ function bridge(setup: Setup) {
         return reply({ accounts });
       case "account.resolve": {
         const account = accounts.find(
-          (row) => row.client === args.client && row.is_default,
+          (row) =>
+            row.client === args.client &&
+            (args.account_id ? row.id === args.account_id : row.is_default),
         );
+        if (setup.scenario === "blockedPlan" && account?.is_default) {
+          return refuse(
+            "account_unusable",
+            args.account_id ? "vendor_limit_reached" : "client_not_installed",
+          );
+        }
         if (!account) break;
         return reply({
           account,
           binding: {
             account_id: account.id,
             client: account.client,
-            resolved_by: "client_default",
+            resolved_by: args.account_id ? "explicit" : "client_default",
           },
         });
       }
@@ -159,6 +184,14 @@ function bridge(setup: Setup) {
       case "terminal.create":
       case "agent.start":
         calls.push({ op, args });
+        if (
+          calls.length === 1 &&
+          (setup.scenario === "stale" || setup.scenario === "staleLast")
+        ) {
+          setup.sessions =
+            setup.scenario === "stale" ? setup.sessions.slice(1) : [];
+          return refuse("not_resumable", "missing");
+        }
         return reply({
           terminal: setup.terminal,
           ...(op === "agent.start" ? { role: setup.role } : {}),
@@ -237,6 +270,7 @@ async function open(
   tab: "overview" | "terminals",
   locale: Locale = "en",
   empty = false,
+  scenario?: Scenario,
 ) {
   const ru = locale === "ru";
   const recent: Terminals_PastSession = {
@@ -250,6 +284,7 @@ async function open(
     can_move_to_plan: true,
   };
   await addCoreBridge<Setup>(page, bridge, {
+    scenario,
     locale,
     epoch,
     project: { ...singleProject, name: "Notes" },
@@ -268,7 +303,10 @@ async function open(
       return {
         ...row,
         label: "Home",
-        home: { ...row.home, origin: "adopted" },
+        home: {
+          ...row.home,
+          origin: scenario === "sharedCodex" ? "created" : "adopted",
+        },
       };
     }),
     sessions: empty
@@ -295,7 +333,7 @@ async function open(
             session_id: "f4786ef0-be9a-430d-8f3a-93302523c7aa",
             client: "codex",
             account_id: keyAccount,
-            can_move_to_plan: false,
+            can_move_to_plan: scenario === "sharedCodex",
             title: "Import markdown",
           },
         ],
@@ -587,3 +625,114 @@ for (const locale of ["ru", "en"] as const) {
     });
   }
 }
+
+async function openClaudeDialog(page: Page) {
+  await page.getByRole("button", { name: "Terminal with an agent" }).click();
+  await page
+    .getByRole("button", { name: "Start Claude Code as a separate agent" })
+    .click();
+  return page.getByRole("dialog", { name: "Claude Code" });
+}
+
+test("the chevron checks the source and copy target independently of the fresh launch", async ({
+  page,
+}) => {
+  await open(page, "terminals", "en", false, "blockedPlan");
+  await page.getByRole("button", { name: "Terminal with an agent" }).click();
+  const entry = page.getByRole("button", {
+    name: "Start Claude Code as a separate agent",
+  });
+  await expect(entry).toContainText(/not installed/);
+  await entry.click();
+  const dialog = page.getByRole("dialog", { name: "Claude Code" });
+  const submit = dialog.getByRole("button", {
+    name: "Continue session",
+    exact: true,
+  });
+  await expect(submit).toBeEnabled();
+  await dialog
+    .getByRole("button", { name: "Copy history and continue on Studio" })
+    .click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "The account reached its vendor limit.",
+  );
+  await expect(submit).toBeDisabled();
+  await dialog.getByRole("button", { name: "Stay on Personal" }).click();
+  await submit.click();
+  const request = await launch(page);
+  expect(request).toMatchObject({
+    op: "terminal.create",
+    args: { resume_past: source },
+  });
+  expect(request.args).not.toHaveProperty("target_account_id");
+});
+
+test("shared Codex history stays on its own account without offering a plan change", async ({
+  page,
+}) => {
+  await open(page, "terminals", "en", false, "sharedCodex");
+  const form = await startForm(page);
+  await form.getByRole("combobox", { name: "Client" }).click();
+  await page.getByRole("option", { name: "Codex", exact: true }).click();
+  await expect(
+    form.getByRole("button", { name: /Import markdown.*Home/ }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    form.getByText(/project plan would use|only on Home/),
+  ).toHaveCount(0);
+  await expect(form.getByRole("button", { name: /Copy history/ })).toHaveCount(
+    0,
+  );
+  await form
+    .getByRole("button", { name: "Continue session", exact: true })
+    .click();
+  const request = await launch(page);
+  expect(request).toMatchObject({
+    op: "agent.start",
+    args: { resume_past: { client: "codex", account_id: keyAccount } },
+  });
+  expect(request.args).not.toHaveProperty("account_id");
+});
+
+test("a refused managed resume refreshes the open overview form", async ({
+  page,
+}) => {
+  await open(page, "overview", "en", false, "stale");
+  const form = await startForm(page);
+  await expect(
+    form.getByRole("button", { name: /Add search/ }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await form.getByRole("switch").check();
+  await form
+    .getByRole("button", { name: "Continue session", exact: true })
+    .click();
+  await expect(
+    form.getByRole("button", { name: /Check export/ }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(form.getByRole("button", { name: /Add search/ })).toHaveCount(0);
+  expect(await launch(page)).toMatchObject({
+    op: "agent.start",
+    args: { resume_past: source, managed: true },
+  });
+});
+
+test("a stale last session leaves the chevron dialog open without launching fresh", async ({
+  page,
+}) => {
+  await open(page, "terminals", "en", false, "staleLast");
+  const dialog = await openClaudeDialog(page);
+  await dialog
+    .getByRole("button", { name: "Continue session", exact: true })
+    .click();
+  await expect(dialog.getByRole("alert")).toContainText("missing");
+  await expect(
+    dialog.getByRole("button", {
+      name: "Start Claude Code as a separate agent",
+    }),
+  ).toBeEnabled();
+  await expect(dialog.locator(".past-sessions")).toHaveCount(0);
+  expect(await launch(page)).toMatchObject({
+    op: "terminal.create",
+    args: { resume_past: source },
+  });
+});
