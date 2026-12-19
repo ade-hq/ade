@@ -360,6 +360,11 @@ fn response(example: &Example) -> Value {
         | "accounts.schema.json#/$defs/project_set_response" => {
             round_trip::<Success<accounts::AccountProjectResult>>(example)
         }
+        "accounts.schema.json#/$defs/plan_get_response"
+        | "accounts.schema.json#/$defs/plan_set_response"
+        | "accounts.schema.json#/$defs/plan_preview_response" => {
+            round_trip::<Success<ade_core::wire::JsonObject>>(example)
+        }
         "accounts.schema.json#/$defs/projection_get_response"
         | "accounts.schema.json#/$defs/projection_apply_response"
         | "accounts.schema.json#/$defs/projection_rollback_response" => {
