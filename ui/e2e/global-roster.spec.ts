@@ -837,12 +837,27 @@ function requests(page: Page) {
   );
 }
 
+test("the empty roster describes single-agent projects as not started", async ({
+  page,
+}) => {
+  await addCore(page, [], { projects: [solo] });
+  await openAgents(page, "/?section=agents");
+  await expect(page.locator(".global-roster-empty .empty-title")).toHaveText(
+    "Агенты не запущены",
+  );
+  await expect(group(page, "Проекты без настроенных агентов")).toBeVisible();
+});
+
 test("single-agent project actions open the overview, start form and project mode", async ({
   page,
 }) => {
   await actionCore(page);
   await openAgents(page, "/?section=agents");
   const entry = projectWithoutRoles(page, solo.key);
+  await expect(group(page, "Проекты без настроенных агентов")).toBeVisible();
+  await expect(
+    entry.getByText("Агент не запущен", { exact: true }),
+  ).toBeVisible();
   const launch = entry.getByRole("button", {
     name: "Запустить агента",
     exact: true,
@@ -869,9 +884,12 @@ test("single-agent project actions open the overview, start form and project mod
   await expect(form.getByRole("combobox", { name: "Клиент" })).toBeVisible();
   await expect(form.getByRole("combobox", { name: "Аккаунт" })).toBeVisible();
   await expect(form.getByText("Модель", { exact: true })).toBeVisible();
-  await form
-    .getByRole("button", { name: "Запустить Claude Code", exact: true })
-    .click();
+  const submit = form.getByRole("button", {
+    name: "Запустить Claude Code",
+    exact: true,
+  });
+  await expect(submit).toBeFocused();
+  await submit.click();
   await expect(row(page, "Агент", solo.name)).toBeVisible();
   expect(await requests(page)).toContainEqual({
     op: "agent.start",
@@ -906,7 +924,9 @@ test("a project's hand-started Claude Code becomes its single agent", async ({
   await openAgents(page, "/?section=agents");
   const entry = projectWithoutRoles(page, handProject.key);
   await expect(entry.getByText("Claude Code", { exact: true })).toBeVisible();
-  await expect(entry.getByText("вне роли", { exact: true })).toBeVisible();
+  await expect(
+    entry.getByText("Запущен вручную", { exact: true }),
+  ).toBeVisible();
   await expect(page.locator(".global-roster-summary")).toContainText(
     "1 агент вне ролей",
   );
@@ -975,7 +995,8 @@ for (const locale of ["ru", "en"] as const) {
       await expect(page.locator("[data-ui-ready]")).toBeVisible();
       await expect(
         projectWithoutRoles(page, handProject.key).getByRole("button", {
-          name: locale === "ru" ? "Сделать агентом" : "Make project agent",
+          name:
+            locale === "ru" ? "Сделать агентом" : "Make it the project agent",
           exact: true,
         }),
       ).toBeVisible();
