@@ -75,6 +75,9 @@
   flex: none;
   white-space: nowrap;
 }
+.owner-pages-nav a:focus-visible {
+  outline-offset: -2px;
+}
 .owner-pages-nav a[aria-current],
 .owner-pages .owner-page-button[aria-pressed="true"],
 .owner-page-dialog .owner-page-primary,

@@ -363,4 +363,22 @@ test("real role CLI and paired phone share proposals, verdict mail and decision 
     agents.getByRole("button", { name: "Добавить роль", exact: true }),
   ).toHaveCount(0);
   await shots(page, info, "roles");
+
+  await page.setViewportSize({ width: 390, height: 980 });
+  await agents.getByRole("link", { name: "Роли", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  const focused = agents.getByRole("link", {
+    name: "Предложения",
+    exact: true,
+  });
+  await expect(focused).toBeFocused();
+  const outline = await focused.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      width: parseFloat(style.outlineWidth),
+      offset: parseFloat(style.outlineOffset),
+    };
+  });
+  expect(outline.width).toBeGreaterThan(0);
+  expect(outline.width + outline.offset).toBeLessThanOrEqual(0);
 });
