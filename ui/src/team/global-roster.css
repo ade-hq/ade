@@ -95,7 +95,8 @@
 }
 
 .global-roster-teamless-list > li {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
   gap: var(--space-3);
   min-inline-size: 0;
@@ -107,13 +108,53 @@
   border-block-start: 1px solid var(--border);
 }
 
-.global-roster-teamless-name {
-  flex: 0 1 auto;
+.global-roster-teamless-name,
+.global-roster-no-roles {
+  grid-row: 1;
 }
 
-.global-roster-teamless-list .muted {
-  flex: none;
-  margin-inline-start: auto;
+.global-roster-no-roles {
+  grid-column: 2;
+}
+
+.global-roster-project-controls,
+.global-roster .global-roster-standalone-item {
+  grid-column: 1 / -1;
+}
+
+.global-roster-actions,
+.global-roster-standalone-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-inline-size: 0;
+}
+
+.global-roster-actions :is(button, a),
+.global-roster-relaunch button {
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.global-roster-standalone {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.global-roster-standalone-row {
+  padding-block: var(--space-2);
+}
+
+.global-roster-standalone-name {
+  margin-inline-end: auto;
+}
+
+.global-roster-relaunch {
+  grid-column: 1 / -1;
+  justify-self: end;
 }
 
 /* The roster's table, with no «⋯» column: a row takes the whole line, and

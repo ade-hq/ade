@@ -48,6 +48,7 @@ export function CoreRoleForm(props: {
   controls: ProjectTerminalActions;
   team: readonly RoleMember[];
   defaults?: RoleLaunchDefaults;
+  single?: boolean;
   onClose: () => void;
 }) {
   const text = strings.terminal.single;
@@ -91,18 +92,27 @@ export function CoreRoleForm(props: {
   return (
     <div class="core-role-form">
       <h4 id={title} tabindex="-1" ref={(element) => (heading = element)}>
-        {resume() ? live.makeRole : strings.team.roleForm.title}
+        {props.single
+          ? strings.team.global.makeAgent
+          : resume()
+            ? live.makeRole
+            : strings.team.roleForm.title}
       </h4>
       <RoleForm
         place="live"
         labelledBy={title}
         team={props.team}
         busy={busy()}
+        fixedName={props.single ? strings.terminal.role.title : undefined}
         submitLabel={
           resume()
             ? startsFresh()
-              ? live.startNew
-              : live.resumeAsRole
+              ? props.single
+                ? strings.terminal.role.newSession
+                : live.startNew
+              : props.single
+                ? strings.terminal.role.resume
+                : live.resumeAsRole
             : undefined
         }
         onCancel={props.onClose}
@@ -117,7 +127,7 @@ export function CoreRoleForm(props: {
             "agent.start",
             {
               project_id: props.controls.projectId(),
-              role: { key, title: name },
+              role: { key: props.single ? "agent" : key, title: name },
               client: client(),
               ...(source
                 ? { resume_from_session: { ...source, confirm_stop: true } }
@@ -145,7 +155,15 @@ export function CoreRoleForm(props: {
                 )}
               </Show>
             </p>
-            <p>{startsFresh() ? live.adoptionFreshHint : live.adoptionHint}</p>
+            <p>
+              {props.single
+                ? startsFresh()
+                  ? strings.team.global.adoptionFreshHint
+                  : strings.team.global.adoptionHint
+                : startsFresh()
+                  ? live.adoptionFreshHint
+                  : live.adoptionHint}
+            </p>
             <label class="choice">
               <input
                 type="checkbox"
