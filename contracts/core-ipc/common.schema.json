@@ -3719,7 +3719,7 @@
         "role_id": {"$ref": "#/$defs/Uuid7"},
         "plan": {"$ref": "#/$defs/AccountPlan"}
       },
-      "required": ["project_id", "role_id"],
+      "required": ["project_id"],
       "additionalProperties": false
     },
     "account_plan_result": {

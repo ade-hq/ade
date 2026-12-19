@@ -302,9 +302,7 @@ impl Manager {
         let project = project.ok_or_else(|| invalid("/args/project_id"))?;
         let scan = Scan::read(self, service, &query.terminal_id, query.expect_generation);
         let store = store.lock().expect("store poisoned");
-        if role_project_record(&store, project)?.origin == ProjectOrigin::Sandbox
-            || store.agent_mode(project).map_err(store_failure)? != Some(AdapterAgentMode::Team)
-        {
+        if role_project_record(&store, project)?.origin == ProjectOrigin::Sandbox {
             return Err(invalid("/args/adoption"));
         }
         let source = Source::read(

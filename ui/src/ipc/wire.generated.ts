@@ -2148,7 +2148,7 @@ export type Common_account_plan_set_args = {
 
 export type Common_account_plan_preview_args = {
   project_id: Common_Uuid7;
-  role_id: Common_Uuid7;
+  role_id?: Common_Uuid7;
   plan?: Common_AccountPlan;
 };
 

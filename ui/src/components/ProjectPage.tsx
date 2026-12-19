@@ -3,7 +3,6 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  createUniqueId,
   onSettled,
   useContext,
 } from "solid-js";
@@ -32,16 +31,22 @@ import {
 } from "../core/CoreRoster";
 import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
 import { createRoleAdoption } from "../core/RoleAdoption";
-import { useControlActions } from "../core/ApprovalRows";
-import { ErrorMessage, createAction } from "../core/parts";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
-import { AgentLimits, SingleAgent, StartForm } from "../core/SingleAgent";
+import {
+  AgentIdle,
+  AgentLimits,
+  SingleAgent,
+  StartForm,
+  createSingleStartSelection,
+} from "../core/SingleAgent";
 import { CoreWorktreeTab } from "../core/WorktreePanel";
 import {
   ProjectsSourceContext,
+  leadingAgentTerminal,
   singleAgentMode,
   type Project,
 } from "../data/projects-source";
+import type { Common_AccountClient } from "../ipc/wire.generated";
 import { desktopWindow } from "../desktop";
 import { folderName, isRendered } from "../format";
 import { hasDemoMeetings } from "../meetings/demo";
@@ -130,48 +135,43 @@ export function ProjectPage(props: {
   let openTeam: ((target: TeamTarget) => void) | undefined;
   const links = createOverviewLinks(tabs, (target) => openTeam?.(target));
   const terminals = core && createProjectTerminals(core, () => projectId);
+  const [chosenSingleClient, setSingleClient] =
+    createSignal<Common_AccountClient>();
+  const singleTerminal = createMemo(() =>
+    leadingAgentTerminal(terminals?.terminals() ?? []),
+  );
+  const singleClient = () =>
+    chosenSingleClient() ?? singleTerminal()?.agent?.client ?? "claude_code";
+  const overviewOpen = () => props.active && tabs.selected() === "overview";
+  const terminalsOpen = () => props.active && tabs.selected() === "terminals";
+  const canStartFromTerminals = () =>
+    singleTerminal()?.state !== "running" &&
+    singleTerminal()?.state !== "starting";
+  const singleStart =
+    terminals &&
+    createSingleStartSelection(
+      terminals,
+      singleClient,
+      () =>
+        single() &&
+        ((overviewOpen() && !singleTerminal()) ||
+          (terminalsOpen() && canStartFromTerminals())),
+    );
   const roleAdoption = terminals && createRoleAdoption(terminals);
   const roster =
     terminals &&
     createCoreRoster(terminals, () => core?.liveRoles?.(projectId) ?? null);
-  const controls = useControlActions();
-  const modeChange = createAction(core);
-  const enableTeamHint = createUniqueId();
   const [adding, setAdding] = createSignal(false);
   const [terminalDefaults, setTerminalDefaults] =
     createSignal<RoleLaunchDefaults>();
   const [openingFromTerminals, setOpeningFromTerminals] = createSignal<{
     defaults?: RoleLaunchDefaults;
   }>();
-  const ownerConnection = () =>
-    terminals && terminals.client()?.welcome.principal.kind === "owner";
-  const canAddRole = () =>
-    terminals?.roleAvailable() &&
-    (!single() || controls() || ownerConnection());
-  const enableTeam = async () => {
-    if (!single()) return true;
-    const connected = terminals?.client();
-    const control = controls();
-    if (!connected || (!control && !ownerConnection())) return false;
-    return modeChange.run(() =>
-      control
-        ? control.setAgentMode(projectId, "team")
-        : connected.request("settings.set", {
-            id: "agent_mode",
-            value: "team",
-            project_id: projectId,
-          }),
-    );
-  };
+  const canAddRole = () => !single() && terminals?.roleAvailable();
   const openAddRole = () => {
     if (!terminals?.client() || !canAddRole()) return;
     terminals.action.clear();
     setOpeningFromTerminals({});
-    if (single()) {
-      void enableTeam().then((ok) => {
-        if (!ok) setOpeningFromTerminals(undefined);
-      });
-    }
   };
   createEffect(
     () => !single() && openingFromTerminals(),
@@ -413,14 +413,28 @@ export function ProjectPage(props: {
             }
             links={links}
             ci={ci?.()}
-            open={props.active && tabs.selected() === "overview"}
+            open={overviewOpen()}
             single={single()}
             agent={
-              terminals && single()
+              terminals && roleAdoption && single()
                 ? (blocks) => (
                     <SingleAgent
                       controls={terminals}
-                      open={props.active && tabs.selected() === "overview"}
+                      open={overviewOpen()}
+                      terminal={singleTerminal()}
+                      startClient={singleClient()}
+                      startSelection={singleStart?.()}
+                      onStartClient={setSingleClient}
+                      adoption={roleAdoption}
+                      modeHref={props.navigation.href(projectId, "settings")}
+                      onMode={() => {
+                        focusWhen(() =>
+                          article?.querySelector<HTMLButtonElement>(
+                            ".control-project-mode button",
+                          ),
+                        );
+                      }}
+                      onOpenTerminal={(id) => openTerminal(id, "terminal")}
                       onTerminals={() => links.onTab("terminals")}
                     >
                       {blocks}
@@ -430,7 +444,11 @@ export function ProjectPage(props: {
             }
             agentLimits={
               terminals && single() ? (
-                <AgentLimits controls={terminals} />
+                <AgentLimits
+                  controls={terminals}
+                  terminal={singleTerminal()}
+                  selection={singleStart?.()}
+                />
               ) : undefined
             }
           />
@@ -486,13 +504,29 @@ export function ProjectPage(props: {
         <Show when={terminals}>
           {(terminalControls) => (
             <TabSlot tab="terminals" tabs={tabs}>
-              <Show when={modeChange.error()}>
-                {(error) => <ErrorMessage error={error()} />}
-              </Show>
               <ProjectTerminals
                 controls={terminalControls()}
-                open={props.active && tabs.selected() === "terminals"}
+                open={terminalsOpen()}
                 sandbox={props.project.sandbox}
+                single={single()}
+                agentEntry={() => (
+                  <Show
+                    when={
+                      single() &&
+                      terminalControls().roleAvailable() &&
+                      canStartFromTerminals()
+                    }
+                  >
+                    <AgentIdle
+                      controls={terminalControls()}
+                      open={terminalsOpen()}
+                      client={singleClient()}
+                      selection={singleStart?.()}
+                      onClient={setSingleClient}
+                      compact
+                    />
+                  </Show>
+                )}
                 standaloneAction={(terminal, client) => {
                   if (!roleAdoption) return;
                   const adoption = roleAdoption.forTerminal(
@@ -502,7 +536,6 @@ export function ProjectPage(props: {
                       terminalControls().action.clear();
                       setOpeningFromTerminals({ defaults });
                     },
-                    enableTeam,
                   );
                   return (
                     <Show when={canAddRole()}>
@@ -512,7 +545,6 @@ export function ProjectPage(props: {
                           class="terminal-adopt ov-button"
                           disabled={
                             adding() ||
-                            modeChange.running() ||
                             terminalControls().busy() ||
                             roleAdoption.checking()
                           }
@@ -523,11 +555,7 @@ export function ProjectPage(props: {
                             void adoption.check(event.currentTarget)
                           }
                         >
-                          {adoption.label(
-                            single()
-                              ? strings.team.roster.live.enableTeamAdoption
-                              : undefined,
-                          )}
+                          {adoption.label()}
                         </button>
                       </Show>
                       <Show when={adoption.reason()}>
@@ -551,22 +579,12 @@ export function ProjectPage(props: {
                         type="button"
                         class="ov-button"
                         disabled={
-                          modeChange.running() ||
-                          terminalControls().busy() ||
-                          roleAdoption?.checking()
+                          terminalControls().busy() || roleAdoption?.checking()
                         }
-                        aria-describedby={single() ? enableTeamHint : undefined}
                         onClick={openAddRole}
                       >
-                        {single()
-                          ? strings.team.roster.live.enableTeam
-                          : strings.team.roster.add}
+                        {strings.team.roster.add}
                       </button>
-                      <Show when={single()}>
-                        <p class="muted" id={enableTeamHint}>
-                          {strings.team.roster.live.enableTeamHint}
-                        </p>
-                      </Show>
                     </div>
                   </Show>
                 )}

@@ -32,6 +32,8 @@ function bridge(
     project: typeof teamProject;
     terminals: Common_Terminal[];
     role?: (typeof roles)[number];
+    agentTemplate: Common_Terminal;
+    roleTemplate: (typeof roles)[number];
     roleId: string;
     terminalId: string;
     accounts: typeof accounts;
@@ -40,6 +42,7 @@ function bridge(
     model: string;
     adoptionSession?: string | null;
     windows?: boolean;
+    singleOverview?: "default" | "missing" | "hand" | "plan";
   },
 ) {
   const { project, terminals, accounts, epoch, at } = setup;
@@ -117,7 +120,6 @@ function bridge(
         const args = input as Args<"terminal.list">;
         const query = args.adoption;
         if (!query) return reply({ terminals });
-        if (project.agent_mode !== "team") break;
         if (setup.windows) {
           return send({
             t: "res",
@@ -235,6 +237,62 @@ function bridge(
         return reply({ worktrees: [] });
       case "account.list":
         return reply({ accounts });
+      case "account.resolve": {
+        if (!setup.singleOverview) break;
+        const { client } = input as Args<"account.resolve">;
+        const account = accounts.find(
+          (row) => row.client === client && row.is_default,
+        );
+        if (account)
+          return reply({
+            account,
+            binding: {
+              client,
+              account_id: account.id,
+              resolved_by: "client_default",
+            },
+          });
+        return send({
+          t: "res",
+          id,
+          ev,
+          ok: false,
+          error: {
+            code: "no_account",
+            message: "No account",
+            retryable: false,
+            admitted: false,
+            details: { client },
+          },
+        });
+      }
+      case "account.plan.get":
+        return reply({
+          mode: "managed",
+          revision: 1,
+          plan: null,
+          roles: [],
+          limits: [],
+        });
+      case "account.plan.preview": {
+        const args = input as Args<"account.plan.preview">;
+        if (args.project_id !== project.id || args.role_id) break;
+        return reply({
+          active: null,
+          outcome: null,
+          next: {
+            account_id: accounts[1]!.id,
+            client: "claude_code",
+            model: setup.model,
+            transition: "start",
+          },
+          reason: null,
+          retry_at: null,
+          limits: [],
+          auto_move: false,
+          skipped: [],
+        });
+      }
       case "account.model_options":
         return reply({
           default_model: setup.model,
@@ -253,9 +311,13 @@ function bridge(
       }
       case "agent.start": {
         const args = input as Args<"agent.start">;
-        if (project.agent_mode !== "team" || !setup.role) break;
+        if (
+          project.agent_mode === "single" &&
+          (args.role.key !== "agent" || roles.length)
+        )
+          break;
         requests.push({ op, args });
-        const existing = terminals[0]!;
+        const existing = setup.agentTemplate;
         const binding = existing.agent!;
         const resume = args.resume_from_session;
         const sourceIndex = terminals.findIndex(
@@ -273,7 +335,7 @@ function bridge(
         }
         const terminalId = source?.id ?? setup.terminalId;
         const role = {
-          ...setup.role,
+          ...(setup.role ?? setup.roleTemplate),
           id: setup.roleId,
           ...args.role,
           client: args.client,
@@ -287,6 +349,15 @@ function bridge(
           title_user: role.title,
           generation: source ? source.generation + 1 : 1,
           position: source?.position ?? terminals.length,
+          accounts: source?.hand_session?.account_id
+            ? [
+                {
+                  client: role.client,
+                  account_id: source.hand_session.account_id,
+                  resolved_by: "explicit",
+                },
+              ]
+            : existing.accounts,
           agent: {
             ...binding,
             role_id: role.id,
@@ -378,7 +449,11 @@ function bridge(
                 t: "welcome",
                 protocol: 1,
                 core,
-                features: ["agents", "accounts"],
+                features: [
+                  "agents",
+                  "accounts",
+                  ...(setup.singleOverview === "plan" ? ["account_plan"] : []),
+                ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -407,6 +482,7 @@ async function openProject(
     accountKnown?: boolean;
     windows?: boolean;
     standaloneOnly?: boolean;
+    singleOverview?: "default" | "missing" | "hand" | "plan";
   } = {},
 ) {
   const {
@@ -415,6 +491,7 @@ async function openProject(
     accountKnown = true,
     windows = false,
     standaloneOnly = false,
+    singleOverview,
   } = options;
   await page.addInitScript(
     (value) => localStorage.setItem("ade.ui.language.v1", value),
@@ -439,40 +516,83 @@ async function openProject(
       name: "ADE",
       agent_mode: single ? "single" : "team",
     },
-    role: standaloneOnly
-      ? undefined
-      : { ...role, title: codex.title, client: "codex", session: null },
+    agentTemplate: codex,
+    roleTemplate: role,
+    role:
+      standaloneOnly || singleOverview
+        ? undefined
+        : { ...role, title: codex.title, client: "codex", session: null },
     terminals: [
-      ...(standaloneOnly ? [] : [codex]),
-      {
-        ...first,
-        id: plainId,
-        position: 1,
-        agent: undefined,
-        accounts: undefined,
-        shell: { program: "/bin/bash", args: [] },
-        title: "Claude Code",
-        title_user: null,
-        title_program: "Claude Code",
-        hand_session: windows
-          ? undefined
-          : {
-              client: "claude_code",
-              model,
-              account_id: accountKnown ? mainAccount : undefined,
-              ...(adoption === "resume"
-                ? { session_id: "0898aad5-7913-4fc5-b400-808fd31bff1b" }
-                : {}),
-            },
-      },
+      ...(standaloneOnly || singleOverview ? [] : [codex]),
+      ...(singleOverview && singleOverview !== "hand"
+        ? []
+        : [
+            {
+              ...first,
+              id: plainId,
+              position: 1,
+              agent: undefined,
+              accounts: undefined,
+              shell: { program: "/bin/bash", args: [] },
+              title: "Claude Code",
+              title_user: null,
+              title_program: "Claude Code",
+              hand_session: windows
+                ? undefined
+                : {
+                    client: "claude_code",
+                    model,
+                    account_id: accountKnown ? mainAccount : undefined,
+                    ...(adoption === "resume"
+                      ? { session_id: "0898aad5-7913-4fc5-b400-808fd31bff1b" }
+                      : {}),
+                  },
+            } satisfies Common_Terminal,
+          ]),
     ],
     roleId: newRoleId,
     terminalId: newTerminalId,
-    accounts,
+    accounts: singleOverview
+      ? accounts
+          .filter(
+            (account) =>
+              singleOverview !== "missing" || account.client !== "claude_code",
+          )
+          .map((account) =>
+            account.id === mainAccount ||
+            (singleOverview === "plan" && account.id === accounts[1]?.id)
+              ? {
+                  ...account,
+                  limits: {
+                    source: "claude_usage_control",
+                    read_at: ago(1),
+                    verdict: "room",
+                    windows: [
+                      {
+                        name: "five hour",
+                        used_percent: 20,
+                        reached: false,
+                        resets_at: ago(-60),
+                        window_minutes: 300,
+                      },
+                      {
+                        name: "weekly",
+                        used_percent: 65,
+                        reached: false,
+                        resets_at: ago(-1440),
+                        window_minutes: 10080,
+                      },
+                    ],
+                  },
+                }
+              : account,
+          )
+      : accounts,
     epoch,
     at: ago(1),
     model,
     windows,
+    singleOverview,
     adoptionSession:
       adoption === "resume"
         ? conversationId
@@ -481,7 +601,7 @@ async function openProject(
           : undefined,
   });
   await page.goto(
-    `/?project=${teamProject.id}&tab=${single || standaloneOnly ? "terminals" : "agents"}`,
+    `/?project=${teamProject.id}&tab=${singleOverview ? "overview" : single || standaloneOnly ? "terminals" : "agents"}`,
   );
 }
 
@@ -965,5 +1085,233 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
         ]);
       });
     }
+  }
+}
+
+for (const width of [390, 1024, 1200, 1440, 2576]) {
+  for (const language of ["ru", "en"] as const) {
+    const ru = language === "ru";
+    for (const scenario of ["default", "missing", "hand"] as const) {
+      test(`single-agent overview, ${scenario}, at ${width}px in ${language}`, async ({
+        page,
+      }, info) => {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 950,
+        });
+        await openProject(page, language, {
+          single: true,
+          singleOverview: scenario,
+          adoption: scenario === "hand" ? "resume" : undefined,
+        });
+        await showDesktopRails(page, width);
+        const overview = page.getByRole("tabpanel", {
+          name: ru ? "Обзор" : "Overview",
+        });
+        const limits = overview.locator('[data-block="agent-limits"]');
+        const mode = overview.getByRole("link", {
+          name: ru ? "Собрать команду" : "Build a team",
+        });
+        await expect(
+          overview.getByText(ru ? "Режим: один агент" : "Mode: one agent"),
+        ).toBeVisible();
+        await expect(mode).toBeVisible();
+
+        if (scenario === "missing") {
+          await expect(
+            limits.getByText(
+              ru
+                ? "Нет аккаунта для Claude Code."
+                : "No account for Claude Code.",
+            ),
+          ).toBeVisible();
+          await expect(
+            limits.getByRole("link", {
+              name: ru ? "Настройки аккаунтов" : "Account settings",
+            }),
+          ).toHaveAttribute("href", /[?&]settings=accounts/);
+        } else {
+          await expect(
+            limits.getByText(accounts[0]!.label, { exact: true }),
+          ).toBeVisible();
+          await expect(limits.locator(".ov-limit-value")).toHaveText([
+            /20\s*%/,
+            /65\s*%/,
+          ]);
+        }
+
+        if (width === 2576 && scenario === "default") {
+          // The limits content stays at its intrinsic height when a tall CI
+          // card expands the grid area next to it.
+          const ci = overview.locator('[data-block="ci"]');
+          await expect(ci).toBeVisible();
+          await ci.evaluate((cell) => {
+            cell.style.minBlockSize = "480px";
+          });
+          const limitsBottom = await limits.evaluate(
+            (cell) => cell.getBoundingClientRect().bottom,
+          );
+          const ciBottom = await ci.evaluate((cell) => {
+            const bottom = cell.getBoundingClientRect().bottom;
+            cell.style.removeProperty("min-block-size");
+            return bottom;
+          });
+          expect(limitsBottom).toBeLessThan(ciBottom);
+        }
+
+        if (scenario === "hand") {
+          const agent = overview.locator(".single-agent-card");
+          const adopt = agent.getByRole("button", {
+            name: ru ? "Сделать агентом" : "Make it the project agent",
+          });
+          const terminal = agent.getByRole("button", {
+            name: ru
+              ? "Открыть терминал «Claude Code»"
+              : "Open terminal “Claude Code”",
+          });
+          await expect(
+            agent.getByText(
+              ru
+                ? "Работает отдельно от агента проекта"
+                : "Running outside the project agent",
+            ),
+          ).toBeVisible();
+          await expect(adopt).toBeEnabled();
+          await expect(terminal).toBeEnabled();
+          await capture(page, info, `ade-315-${scenario}-${width}-${language}`);
+          if (width === 1440) {
+            await terminal.click();
+            await expect(
+              page.getByRole("tab", { name: /Claude Code/, selected: true }),
+            ).toBeVisible();
+            await page
+              .getByRole("tab", {
+                name: ru ? "Обзор" : "Overview",
+                exact: true,
+              })
+              .click();
+            await adopt.click();
+            await agent.getByRole("checkbox").check();
+            await adopt.click();
+            await expect(agent.locator(".role-tab-header")).toBeVisible();
+            expect(await requests(page)).toEqual([
+              {
+                op: "agent.start",
+                args: expect.objectContaining({
+                  role: { key: "agent", title: expect.any(String) },
+                  client: "claude_code",
+                  resume_from_session: {
+                    terminal_id: plainId,
+                    expect_generation: terminals.find(
+                      ({ id }) => id === workerTerminal,
+                    )!.generation,
+                    session_id: conversationId,
+                    confirm_stop: true,
+                  },
+                }),
+              },
+            ]);
+            await expect(
+              page.getByRole("tab", {
+                name: ru ? "Агенты" : "Agents",
+                exact: true,
+              }),
+            ).toHaveCount(0);
+          }
+        } else {
+          await capture(page, info, `ade-315-${scenario}-${width}-${language}`);
+          if (width === 1440 && scenario === "default") {
+            await mode.click();
+            const settings = page.getByRole("tabpanel", {
+              name: ru ? "Настройки" : "Settings",
+            });
+            const modeSwitch = settings
+              .locator(".control-project-mode")
+              .getByRole("combobox");
+            await expect(modeSwitch).toBeVisible();
+            await modeSwitch.click();
+            await expect(
+              page.getByRole("option", { name: ru ? /^Команда/ : /^Team/ }),
+            ).toBeVisible();
+            expect(await requests(page)).toEqual([]);
+          }
+        }
+      });
+    }
+  }
+}
+
+test("a managed account plan supplies the first-start limits", async ({
+  page,
+}) => {
+  await openProject(page, "en", { single: true, singleOverview: "plan" });
+  const limits = page.locator('[data-block="agent-limits"]');
+  await expect(
+    limits.getByText(accounts[1]!.label, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    limits.getByText(accounts[0]!.label, { exact: true }),
+  ).toHaveCount(0);
+  await expect(limits.locator(".ov-limit-value")).toHaveCount(2);
+  await page
+    .getByRole("button", { name: "Start the agent", exact: true })
+    .click();
+  await expect(
+    page
+      .locator(".single-agent-start")
+      .getByRole("combobox", { name: "Account" }),
+  ).toContainText(accounts[1]!.label);
+});
+
+for (const width of [390, 1024, 1200, 1440]) {
+  for (const language of ["ru", "en"] as const) {
+    test(`single-agent terminal entry points at ${width}px in ${language}`, async ({
+      page,
+    }, info) => {
+      const ru = language === "ru";
+      const term = ru ? "Терминалы" : "Terminals";
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
+      await openProject(page, language, {
+        single: true,
+        singleOverview: "default",
+      });
+      await page.getByRole("tab", { name: term, exact: true }).click();
+      await showDesktopRails(page, width);
+
+      const panel = page.getByRole("tabpanel", { name: term });
+      const start = panel.getByRole("button", {
+        name: ru ? "Запустить агента" : "Start the agent",
+        exact: true,
+      });
+      await expect(start).toHaveClass(/\bprimary\b/);
+      await expect(
+        panel.getByRole("button", {
+          name: ru ? /командный режим/ : /team mode/i,
+        }),
+      ).toHaveCount(0);
+      await capture(page, info, `ade-315-terminals-${width}-${language}`);
+      await start.click();
+      const form = panel.locator(".single-agent-start");
+      await expect(form).toBeVisible();
+      await expect(
+        form.getByRole("combobox", { name: ru ? "Клиент" : "Client" }),
+      ).toBeVisible();
+      await expect(
+        form.getByRole("combobox", { name: ru ? "Аккаунт" : "Account" }),
+      ).toBeVisible();
+
+      const separate = panel.getByRole("button", {
+        name: ru ? "Терминал с агентом" : "Terminal with an agent",
+      });
+      await separate.click();
+      await expect(
+        page.getByRole("button", {
+          name: ru
+            ? "Запустить Claude Code отдельно от агента проекта"
+            : "Start Claude Code as a separate agent",
+        }),
+      ).toBeVisible();
+      await capture(page, info, `ade-315-terminals-menu-${width}-${language}`);
+    });
   }
 }
