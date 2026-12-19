@@ -101,7 +101,12 @@ export function StandaloneAgents(props: {
                           void entry.check(event.currentTarget)
                         }
                       >
-                        {entry.label(props.single ? text.makeAgent : undefined)}
+                        {entry.label(
+                          props.single ? text.makeAgent : undefined,
+                          props.single
+                            ? strings.terminal.role.newSession
+                            : undefined,
+                        )}
                       </button>
                     </Show>
                   </div>

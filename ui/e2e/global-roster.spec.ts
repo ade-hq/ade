@@ -543,13 +543,14 @@ function coreBridge(setup: Setup) {
             tab.agent?.role_id === args.role_id &&
             tab.generation === args.expect_generation,
         );
-        if (!found || found.state !== "lost" || !found.agent)
+        const role = setup.roles.find((role) => role.id === args.role_id);
+        if (!found || found.state !== "lost" || !found.agent || !role)
           return refuse(id, "invalid", {});
         rosterRequests.push({ op, args });
-        const role = setup.roles.find((role) => role.id === args.role_id);
         found.state = "running";
         found.generation++;
         found.agent.state = "running";
+        role.state = "running";
         publish("terminal.updated", { terminal: found });
         return reply(id, { terminal: found, role });
       }
@@ -651,7 +652,11 @@ async function addCore(
     terminals: [
       ...roles
         .map(terminalOf)
-        .filter((item): item is Common_Terminal => item !== null),
+        .filter(
+          (item): item is Common_Terminal =>
+            item !== null &&
+            !options.terminals?.some((tab) => tab.id === item.id),
+        ),
       ...(options.terminals ?? []),
     ],
     roles: roles.map(roleOf),
@@ -815,7 +820,7 @@ const lostTab = {
 } satisfies Common_Terminal;
 
 function actionCore(page: Page) {
-  return addCore(page, [], {
+  return addCore(page, [interrupted], {
     projects: [solo, handProject, recoveryProject],
     terminals: [plainTab, lostTab],
     starts: [soloStart, adopted],
