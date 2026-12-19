@@ -85,7 +85,7 @@ export default class BrowserReporter implements Reporter {
     suite: Suite;
     testRun: TestRun;
   }) {
-    if (config.shard?.total !== 2) return;
+    if (!config.shard) return;
     this.baseline = suite.allTests().map((test) => test.id);
     const webkit = suite.suites[0]?.title === "webkit";
     const weighted = suite.suites
@@ -98,19 +98,24 @@ export default class BrowserReporter implements Reporter {
           : undefined;
         return { fileSuite, seconds: span ?? fileSuite.allTests().length };
       });
-    const first = { seconds: 0, files: [] as Suite[] };
-    const second = { seconds: 0, files: [] as Suite[] };
+    const bins = Array.from({ length: config.shard.total }, () => ({
+      seconds: 0,
+      files: [] as Suite[],
+    }));
     for (const { fileSuite, seconds } of weighted.sort(
       (a, b) => b.seconds - a.seconds,
     )) {
-      const next = first.seconds <= second.seconds ? first : second;
+      const next = bins.reduce((lightest, bin) =>
+        bin.seconds < lightest.seconds ? bin : lightest,
+      );
       next.files.push(fileSuite);
       next.seconds += seconds;
     }
     testRun.skipSharding();
     // Excluding whole file suites preserves discovery order and skip annotations.
-    const other = config.shard.current === 1 ? second : first;
-    for (const fileSuite of other.files) testRun.exclude(fileSuite);
+    for (const [index, bin] of bins.entries())
+      if (index !== config.shard.current - 1)
+        for (const fileSuite of bin.files) testRun.exclude(fileSuite);
   }
 
   onBegin(config: FullConfig, suite: Suite) {
