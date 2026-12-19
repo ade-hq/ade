@@ -222,6 +222,10 @@
   .command-option:not([aria-disabled="true"]):hover {
     background: var(--canvas);
   }
+
+  .command-option[aria-disabled="true"]:hover {
+    background: transparent;
+  }
 }
 
 .palette-mark {
