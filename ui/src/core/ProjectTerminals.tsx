@@ -370,7 +370,7 @@ export function createProjectTerminals(
     setManagedLaunch(undefined);
     setAttemptedAgent(agent);
     setActivity(agent ? "launching" : "creating");
-    void action.run(async (track) => {
+    return action.run(async (track) => {
       const created = await core.createTerminal(input, track);
       setChosen(created.id);
       onCreated?.(created.id);
@@ -922,9 +922,7 @@ export function ProjectTerminals(props: {
             return (
               <button
                 type="button"
-                disabled={
-                  busy() || Boolean(choosing()) || launchBlocked(program)
-                }
+                disabled={busy() || Boolean(choosing())}
                 aria-describedby={
                   launchBlocked(program)
                     ? lineId(agents[program].client)
@@ -1244,19 +1242,13 @@ export function ProjectTerminals(props: {
           {(program) => (
             <TerminalSessionDialog
               controls={props.controls}
-              client={agents[program].client}
+              program={program}
               single={Boolean(props.single)}
               freshLabel={launchName(program)}
+              freshBlock={
+                launchBlocked(program) ? launchHint(program) : undefined
+              }
               close={() => setChoosing(undefined)}
-              start={(picker) => {
-                if (props.open && !busy() && !launchBlocked(program))
-                  props.controls.launch(
-                    program,
-                    picker.resume(),
-                    picker.destination(),
-                  );
-                setChoosing(undefined);
-              }}
             />
           )}
         </Show>

@@ -241,3 +241,101 @@ async fn a_stale_selection_cannot_resume_the_older_claude_copy() {
     assert_home(&launch, &pair.second);
     assert_eq!(launch.session, source["session_id"].as_str().unwrap());
 }
+
+// The managed Claude package is qualified on Linux x64 and arm64 only.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_dialogue_resumes_the_selected_claude_session_on_its_source() {
+    use crate::runtime_packages::{
+        NpmPackage, Store,
+        tests::{install_npm_fixture, linux_platform},
+    };
+
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, true).await;
+    core.service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .apply(&[Change::SetAgentMode {
+            project: &pair.project,
+            mode: AdapterAgentMode::Single,
+        }])
+        .unwrap();
+    let (source, _) = past(&core, &pair.first.home, Some(&pair.first.id));
+
+    // Install through the loopback registry before dispatch so the managed
+    // launcher has its qualified runtime without consulting a public registry.
+    let version = include_str!("../../../../../runtime/claude-managed-version.txt").trim();
+    let package = NpmPackage {
+        runtime: "claude-code",
+        version,
+        name: "@anthropic-ai/claude-code",
+        native: if cfg!(target_arch = "aarch64") {
+            "@anthropic-ai/claude-code-linux-arm64"
+        } else {
+            "@anthropic-ai/claude-code-linux-x64"
+        },
+        executable: std::path::Path::new("package/claude"),
+    };
+    let mut installer = core.machine.another_instance();
+    installer.machine_load = linux_platform(&core.root.path().join("native"))
+        .unwrap()
+        .machine_load;
+    let program = install_npm_fixture(&installer, &package).await;
+    assert_eq!(
+        Store::new(&core.service().platform)
+            .cached_npm(&package)
+            .unwrap(),
+        program
+    );
+
+    let (send, receive) = mpsc::channel();
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                    .unwrap();
+                return;
+            }
+            let init = protocol_line(&ctx, &mut Vec::new()).expect("managed initialization");
+            send.send((args, init)).unwrap();
+            while let Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) =
+                ctx.next_event(true, BOUND)
+            {}
+        }),
+    );
+    let response = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id": pair.project, "client": "claude_code",
+                "role": {"key":"agent","title":"Agent"}, "resume_past": source, "managed": true
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let result = ok(&response);
+    assert_account(result, &pair.first);
+    let agent = &result["terminal"]["agent"];
+    assert_eq!(agent["session_mode"], "resume");
+    assert!(
+        agent["notes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("managed_dialogue"))
+    );
+    let (args, init) = receive.recv_timeout(BOUND).unwrap();
+    assert!(
+        args.windows(2)
+            .any(|arg| arg[0] == "--resume" && arg[1] == source["session_id"].as_str().unwrap())
+    );
+    assert_eq!(init["request"]["subtype"], "initialize");
+    assert_no_launch(&core);
+}

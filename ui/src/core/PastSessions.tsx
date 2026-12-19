@@ -13,6 +13,8 @@ import type {
   Terminals_PastSession,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { agents, type AgentProgram } from "../terminal/agents";
+import { ErrorMessage } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 type History = NonNullable<Result<"terminal.list">["past_sessions"]>;
@@ -23,13 +25,18 @@ const text = strings.terminal.past;
 export function createPastSessions(
   controls: ProjectTerminalActions,
   client: () => Common_AccountClient | undefined,
-  onEmpty?: () => void,
 ) {
+  const [revision, refresh] = createSignal(0);
   const scope = createMemo(() => {
     const selected = client();
     const core = controls.client();
     if (!selected || !core) return;
-    return { selected, core, project: controls.projectId() };
+    return {
+      selected,
+      core,
+      project: controls.projectId(),
+      revision: revision(),
+    };
   });
   const [answer, setAnswer] = createSignal<{
     request: ReturnType<typeof scope>;
@@ -67,7 +74,6 @@ export function createPastSessions(
         setFresh(!newest);
         setCarry(false);
         setAnswer({ request, history });
-        if (!history?.sessions.length) onEmpty?.();
       },
       () => {
         if (current) setAnswer({ request, failed: true });
@@ -96,6 +102,8 @@ export function createPastSessions(
       ?.list()
       .find((item) => item.id === id);
   return {
+    refresh: () => refresh((value) => value + 1),
+    ready: () => Boolean(result()),
     loading: () => Boolean(scope() && !result()),
     failed: () => result()?.failed,
     rows: () => history()?.sessions,
@@ -200,7 +208,7 @@ export function PastSessions(props: { picker: Picker; disabled: boolean }) {
           <Show when={picker.selected()} keyed>
             {(row) => (
               <>
-                <Show when={picker.plan()}>
+                <Show when={row.client === "claude_code" && picker.plan()}>
                   {(plan) => (
                     <p>
                       {text.different(
@@ -258,28 +266,96 @@ export function PastSessions(props: { picker: Picker; disabled: boolean }) {
 /** A chevron launch remains one click when there is no session to offer. */
 export function TerminalSessionDialog(props: {
   controls: ProjectTerminalActions;
-  client: Common_AccountClient;
+  program: AgentProgram;
   single: boolean;
   freshLabel: string;
+  freshBlock?: string;
   close: () => void;
-  start: (picker: Picker) => void;
 }) {
   const heading = createUniqueId();
-  const picker = createPastSessions(
-    props.controls,
-    () => props.client,
-    () => props.start(picker),
-  );
+  const client = () => agents[props.program].client;
+  const picker = createPastSessions(props.controls, client);
+  const [refused, setRefused] = createSignal(false);
   let dialog: HTMLDialogElement | undefined;
-  createEffect(
-    () => Boolean(picker.rows()?.length || picker.failed()),
-    (show) => {
-      if (show)
-        onSettled(() => {
-          if (dialog?.isConnected && !dialog.open) dialog.showModal();
-        });
-    },
-  );
+
+  // The fresh account can be different from both the source and the copy
+  // target. The unregistered client profile has no account to resolve.
+  const gate = createMemo(() => {
+    const id = picker.destination() ?? picker.selected()?.account_id;
+    const actions = props.controls.accounts();
+    if (!id || !actions) return;
+    return {
+      actions,
+      id,
+      revision: actions.projectRevision(props.controls.projectId()),
+      accounts: actions.list(),
+    };
+  });
+  const [checked, setChecked] = createSignal<{
+    request: ReturnType<typeof gate>;
+    error?: unknown;
+  }>();
+  createEffect(gate, (request) => {
+    if (!request) return;
+    let current = true;
+    void request.actions
+      .resolve({
+        project_id: props.controls.projectId(),
+        client: client(),
+        account_id: request.id,
+      })
+      .then(
+        () => {
+          if (current) setChecked({ request });
+        },
+        (error: unknown) => {
+          if (current) setChecked({ request, error });
+        },
+      );
+    return () => {
+      current = false;
+    };
+  });
+  const gateError = () =>
+    gate() && checked()?.request === gate() ? checked()?.error : undefined;
+  const freshBlock = () => !picker.selected() && props.freshBlock;
+  const blocked = () =>
+    !picker.ready() ||
+    props.controls.busy() ||
+    Boolean(
+      freshBlock() || gateError() || (gate() && gate() !== checked()?.request),
+    );
+  const showDialog = () =>
+    onSettled(() => {
+      if (dialog?.isConnected && !dialog.open) dialog.showModal();
+    });
+  const submit = async () => {
+    if (blocked()) return;
+    const resume = picker.resume();
+    const started = await props.controls.launch(
+      props.program,
+      resume,
+      picker.destination(),
+    );
+    if (!dialog?.isConnected) return;
+    if (started) props.close();
+    else {
+      setRefused(true);
+      if (resume) picker.refresh();
+      showDialog();
+    }
+  };
+  // Only the first lookup can trigger a fresh launch. A refused resume
+  // followed by an empty refresh must never start a different conversation.
+  let first = true;
+  createEffect(picker.ready, (ready) => {
+    if (!ready) return;
+    const immediate =
+      first && !picker.failed() && !picker.rows()?.length && !blocked();
+    first = false;
+    if (immediate) void submit();
+    else showDialog();
+  });
   return (
     <dialog
       class="core-dialog"
@@ -291,20 +367,24 @@ export function TerminalSessionDialog(props: {
         class="core-form"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!picker.loading() && !props.controls.busy()) props.start(picker);
+          void submit();
         }}
       >
-        <h2 id={heading}>{strings.accounts.clients[props.client]}</h2>
+        <h2 id={heading}>{strings.accounts.clients[client()]}</h2>
         <PastSessions picker={picker} disabled={props.controls.busy()} />
         <Show when={props.single && picker.selected()}>
           <p>{text.projectAgent}</p>
         </Show>
+        <Show when={freshBlock()}>
+          {(message) => <p role="alert">{message()}</p>}
+        </Show>
+        <Show
+          when={gateError() || (refused() && props.controls.operationError())}
+        >
+          {(error) => <ErrorMessage error={error()} />}
+        </Show>
         <div class="core-form-actions">
-          <button
-            type="submit"
-            class="primary"
-            disabled={props.controls.busy() || picker.loading()}
-          >
+          <button type="submit" class="primary" disabled={blocked()}>
             {picker.selected() ? text.submit : props.freshLabel}
           </button>
           <button type="button" class="quiet" onClick={props.close}>
