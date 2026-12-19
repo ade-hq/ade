@@ -8,6 +8,7 @@ import {
   useContext,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { arriving, arrivalTicket, expectArrival } from "../actions/arrival";
 import {
   focusWhen,
   projectHosts,
@@ -265,11 +266,27 @@ export function ProjectPage(props: {
         tabs.select("tasks");
         return;
       }
-      openTeam(
-        messageId
-          ? { kind: "task", id: taskKey, message: messageId }
-          : { kind: "task", id: taskKey },
-      );
+      if (!messageId) {
+        openTeam({ kind: "task", id: taskKey });
+        return;
+      }
+      let arrival;
+      if (arrivalTicket()) {
+        let waiting = true;
+        const active = expectArrival({ pending: () => waiting });
+        arrival = {
+          quiet: arriving(),
+          active: () => waiting && active(),
+          finish: () => {
+            waiting = false;
+          },
+        };
+      }
+      openTeam({
+        kind: "task",
+        id: taskKey,
+        message: { id: messageId, arrival },
+      });
     },
     busy: () => (terminals ? terminals.busy() : false),
     openEditor() {
@@ -294,9 +311,8 @@ export function ProjectPage(props: {
           host.openRole(roleId);
           return;
         }
-        startWaitingRole(terminals, role);
         // The row becomes the agent's row once its tab comes.
-        focusWhen(() => {
+        const cancelFocus = focusWhen(() => {
           const tab = roster
             .terminals()
             .find((terminal) => terminal.agent?.role_id === roleId);
@@ -306,6 +322,7 @@ export function ProjectPage(props: {
               )
             : null;
         }, 10000);
+        startWaitingRole(terminals, role, cancelFocus);
       });
     },
     openRole(roleId) {

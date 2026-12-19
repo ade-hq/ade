@@ -109,7 +109,11 @@ export interface TeamSession {
    * Read a task's whole record when it opens; the demo has it already. With
    * `message`, the thread reaches back to that message.
    */
-  openTask(taskId: string, message?: string): void;
+  openTask(
+    taskId: string,
+    message?: string,
+    didRead?: (found: boolean) => void,
+  ): void;
   /**
    * A task the team does not hold yet, read by key: true once it does,
    * false when the core has no such task; rejects when the read was
@@ -332,8 +336,8 @@ export function createTeamSession(
     notice: (agentId) => notices[agentId] ?? null,
     live: Boolean(initial.live),
 
-    openTask(taskId, message) {
-      link?.open(taskId, message);
+    openTask(taskId, message, didRead) {
+      link?.open(taskId, message, didRead);
     },
 
     findTask(taskId) {

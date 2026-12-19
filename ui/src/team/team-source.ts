@@ -631,9 +631,14 @@ export interface TeamLink {
   watch(apply: (change: TeamChange) => void): () => void;
   /**
    * Read the whole record of a task opened on screen; with `message`, its
-   * thread reaches back to that message.
+   * thread reaches back to that message. `didRead` reports whether that
+   * read found the message when it completes or fails on a live connection.
    */
-  open(taskId: string, message?: string): void;
+  open(
+    taskId: string,
+    message?: string,
+    didRead?: (found: boolean) => void,
+  ): void;
   /**
    * A task the board's window does not hold, as a search finds an older
    * one: its row read by key. True once the team has it (review B19), false

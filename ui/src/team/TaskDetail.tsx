@@ -552,20 +552,19 @@ function TaskBody(props: {
 }) {
   const titleId = createUniqueId();
   const problem = () => holderProblem(props.session, props.task);
-  // A task from the core reads its whole record when it opens.
+  // A search result can name a message older than the newest thread page.
   createEffect(
-    () => props.task.id,
-    (id) => props.session.openTask(id),
-  );
-  // A message opened from a search may be older than the thread's first read.
-  createEffect(
-    () => props.message,
-    (ask) => {
-      if (ask)
-        props.session.openTask(
-          untrack(() => props.task.id),
-          ask.id,
-        );
+    () => [props.task.id, props.message] as const,
+    ([id, ask]) => {
+      const finish = ask?.arrival?.finish;
+      props.session.openTask(
+        id,
+        ask?.id,
+        finish &&
+          ((found) => {
+            if (!found) finish();
+          }),
+      );
     },
   );
   const solo = () =>
@@ -694,6 +693,7 @@ function TaskBody(props: {
 function TaskLookup(props: {
   session: TeamSession;
   taskId: string;
+  message?: MessageAsk;
   backLabel: string;
   onBack: () => void;
 }) {
@@ -712,9 +712,15 @@ function TaskLookup(props: {
       setLookup({ id, state: "looking" });
       props.session.findTask(id).then(
         (found) => {
-          if (!found) setLookup({ id, state: "missing" });
+          if (!found) {
+            if (props.taskId === id) props.message?.arrival?.finish();
+            setLookup({ id, state: "missing" });
+          }
         },
-        () => setLookup({ id, state: "failed" }),
+        () => {
+          if (props.taskId === id) props.message?.arrival?.finish();
+          setLookup({ id, state: "failed" });
+        },
       );
     },
   );
@@ -764,6 +770,7 @@ export function TaskDetail(props: {
         <TaskLookup
           session={props.session}
           taskId={props.taskId}
+          message={props.message}
           backLabel={props.backLabel}
           onBack={props.onBack}
         />
