@@ -331,6 +331,13 @@ export function AccountPlanEditor(props: {
                 plan().overflow.find((row) => row.account_id === id);
               const client = () =>
                 account(id)?.client ?? primary()?.client ?? overflow()?.client;
+              const hasFiveHourWindow = () =>
+                account(id)?.limits?.windows.some(
+                  (window) =>
+                    window.window_minutes === 300 ||
+                    (window.window_minutes === null &&
+                      window.name === "five_hour"),
+                );
               const projected = () => status(id);
               const reason = () => rowStatus(id, projected());
               const editing = () => !!draft() && !action.running();
@@ -465,38 +472,45 @@ export function AccountPlanEditor(props: {
                         >
                           {(gate) => <PlanGate value={gate} />}
                         </For>
-                        <details>
-                          <summary>{text.advanced}</summary>
-                          <Show
-                            when={draft()}
-                            fallback={
-                              <p>
-                                {text.short} ·{" "}
-                                {formatPercent(row().five_hour_share_percent)}
-                              </p>
-                            }
-                          >
-                            <PercentField
-                              label={text.short}
-                              value={row().five_hour_share_percent}
-                              disabled={action.running()}
-                              change={(value) =>
-                                patchPrimary(
-                                  id,
-                                  "five_hour_share_percent",
-                                  value,
-                                )
+                        <Show
+                          when={
+                            hasFiveHourWindow() ||
+                            row().five_hour_share_percent !== null
+                          }
+                        >
+                          <details>
+                            <summary>{text.advanced}</summary>
+                            <Show
+                              when={draft() && hasFiveHourWindow()}
+                              fallback={
+                                <p>
+                                  {text.short} ·{" "}
+                                  {formatPercent(row().five_hour_share_percent)}
+                                </p>
                               }
-                            />
-                          </Show>
-                          <For
-                            each={projected()?.gates.filter(
-                              (gate) => gate.kind === "five_hour_share",
-                            )}
-                          >
-                            {(gate) => <PlanGate value={gate} />}
-                          </For>
-                        </details>
+                            >
+                              <PercentField
+                                label={text.short}
+                                value={row().five_hour_share_percent}
+                                disabled={action.running()}
+                                change={(value) =>
+                                  patchPrimary(
+                                    id,
+                                    "five_hour_share_percent",
+                                    value,
+                                  )
+                                }
+                              />
+                            </Show>
+                            <For
+                              each={projected()?.gates.filter(
+                                (gate) => gate.kind === "five_hour_share",
+                              )}
+                            >
+                              {(gate) => <PlanGate value={gate} />}
+                            </For>
+                          </details>
+                        </Show>
                       </>
                     )}
                   </Show>

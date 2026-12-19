@@ -4381,6 +4381,7 @@ export const en = {
       unavailable: "Account unavailable",
       removed: "Account removed",
       signedOut: "Sign-in required",
+      signIn: "Sign in",
       metered: "Subscription required",
       spent: "Limit or share reached",
       noWindow: "No usable reading for this window",
