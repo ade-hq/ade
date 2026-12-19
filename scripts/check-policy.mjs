@@ -941,8 +941,8 @@ function requireBrowserShardGate(jobs) {
     const matrix = jobs[id]?.strategy?.matrix;
     assert.deepEqual(
       browserMatrixShards(matrix, "full"),
-      ["1", "2"],
-      `${id} must use two shards in the full lane`,
+      ["1", "2", "3"],
+      `${id} must use three shards in the full lane`,
     );
     assert.deepEqual(
       browserMatrixShards(matrix, "dispatch"),
@@ -1003,7 +1003,7 @@ function checkBrowserShardGate(file, jobs) {
   };
   assert.throws(
     () => requireBrowserShardGate(oneShard),
-    /browser-webkit must use two shards/,
+    /browser-webkit must use three shards/,
   );
 
   const missingDownload = structuredClone(jobs);
