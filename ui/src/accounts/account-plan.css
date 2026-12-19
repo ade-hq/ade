@@ -61,6 +61,18 @@
   margin-inline-start: auto;
 }
 
+.account-plan-actions {
+  gap: var(--space-1);
+}
+
+.account-plan-actions .icon-button:disabled {
+  opacity: 0.45;
+}
+
+.account-plan-actions [data-move="-1"] .icon {
+  rotate: 180deg;
+}
+
 .account-plan .account-plan-menu {
   display: none;
 }

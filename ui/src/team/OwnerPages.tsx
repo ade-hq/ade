@@ -24,6 +24,7 @@ import {
   ProposalCard,
   OwnerLinks,
   ownerPageDate,
+  ownerTopicName,
   type Draft,
   type VerdictOperation,
 } from "./ProposalCard";
@@ -68,6 +69,20 @@ export function OwnerPages(props: {
   const [proposalVersion, proposalsChanged] = createSignal(0);
   const [decisionVersion, decisionsChanged] = createSignal(0);
   const [statusVersion, statusChanged] = createSignal(0);
+  let nav: HTMLElement | undefined;
+  function revealSection() {
+    const link = nav?.querySelector('[aria-current="page"]');
+    if (!nav?.clientWidth || !link) return;
+    const viewport = nav.getBoundingClientRect();
+    const target = link.getBoundingClientRect();
+    if (target.left < viewport.left)
+      nav.scrollLeft += target.left - viewport.left;
+    else if (target.right > viewport.right)
+      nav.scrollLeft += target.right - viewport.right;
+  }
+  const navSize = new ResizeObserver(revealSection);
+  onCleanup(() => navSize.disconnect());
+  createEffect(() => [props.active, props.section], revealSection);
   createEffect(
     () => [client(), reconnect()] as const,
     ([live]) => {
@@ -131,7 +146,14 @@ export function OwnerPages(props: {
         }
       >
         <div class="owner-pages-header">
-          <nav aria-label={text.sections} class="owner-pages-nav">
+          <nav
+            aria-label={text.sections}
+            class="owner-pages-nav"
+            ref={(element) => {
+              nav = element;
+              navSize.observe(element);
+            }}
+          >
             <For each={teamSections}>
               {(value) => (
                 <a
@@ -442,10 +464,7 @@ function DecisionLog(props: {
             <For each={topics()}>
               {(topic) => (
                 <section class="owner-pages-stack">
-                  <h2>
-                    {topic.charAt(0).toUpperCase() +
-                      topic.slice(1).replaceAll("-", " ")}
-                  </h2>
+                  <h2>{ownerTopicName(topic)}</h2>
                   <For
                     each={page
                       .items()
@@ -585,7 +604,11 @@ function ProjectStatus(props: {
             <Show when={role.control}>
               {(control) => <span>{text.sets[control().set]}</span>}
             </Show>
-            <span>{text.states[role.state] ?? role.state}</span>
+            <span>
+              {role.state === "waiting_input"
+                ? strings.terminal.role.state.waiting_input
+                : (text.states[role.state] ?? role.state)}
+            </span>
           </p>
         </div>
         <Show when={terminal()}>
