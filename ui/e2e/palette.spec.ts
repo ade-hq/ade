@@ -2747,7 +2747,9 @@ test("refusal from an Agents sub-tab leaves focus on the Roles heading (B46)", a
   });
   await ready(page, `/?project=${raceProject.id}&tab=agents&team=status`);
   // The fixture has no project.ci reply, so Status offers its Retry control.
-  const source = page.locator(".project-panel-agents [role=alert] button");
+  const source = page.locator(
+    '[role="tabpanel"][id$="-panel-agents"] .owner-pages [role="alert"] button',
+  );
   await expect(source).toBeVisible();
   await source.focus();
   await page.keyboard.press("Control+K");
@@ -2761,16 +2763,23 @@ test("refusal from an Agents sub-tab leaves focus on the Roles heading (B46)", a
   await shot(page, { path: info.outputPath("refused-role-390.png") });
 });
 
+const threadTaskId = "01a254bc-f780-7004-8001-b22000000001";
+const threadAssignmentId = "01a254bc-f780-7006-8001-b22000000001";
+const threadHolder = { kind: "cli", session: "thread-worker" } as const;
 const threadTask: Common_TaskDetail = {
-  id: "01a254bc-f780-7004-8001-b22000000001",
+  id: threadTaskId,
   project_id: raceProject.id,
   key: "REV-1",
   title: "Проверить новый экран",
   kind: "implementation",
   state: "open",
-  step: "pm",
-  status: "waiting",
-  holder: null,
+  step: "worker",
+  status: "working",
+  holder: {
+    holder: threadHolder,
+    purpose: "work",
+    assignment_id: threadAssignmentId,
+  },
   parent_id: null,
   worktree_id: null,
   branch: null,
@@ -2786,7 +2795,26 @@ const threadTask: Common_TaskDetail = {
   words: [],
   max_review_rounds: 2,
   created_by: { kind: "owner" },
-  assignments: [],
+  assignments: [
+    {
+      id: threadAssignmentId,
+      task_id: threadTaskId,
+      parent_id: null,
+      holder: threadHolder,
+      purpose: "work",
+      attempt: 1,
+      by: { kind: "owner" },
+      note: null,
+      subject: null,
+      continues: null,
+      same_maker_id: null,
+      state: "open",
+      end: null,
+      worker_ended: null,
+      generations: [],
+      started_at: raceAt,
+    },
+  ],
   reviews: [],
   verifications: [],
   findings: [],
@@ -2801,7 +2829,7 @@ const threadMessage: Common_TaskMail = {
   project_id: raceProject.id,
   task_id: threadTask.id,
   origin: { installation_id: "01a254bc-f780-7000-8000-b22000000000" },
-  from: { kind: "owner" },
+  from: threadHolder,
   to: { kind: "owner" },
   kind: "note",
   notice: null,
@@ -2843,8 +2871,11 @@ for (const scenario of ["refusal", "expiry", "focus moved"] as const) {
     });
     await ready(page, `/?project=${raceProject.id}`);
     await page.addStyleTag({
-      content:
-        ".task-messages { margin-block-start: 150vh; } * { overflow-anchor: none; }",
+      content: `
+        .task-detail { min-block-size: 300vh; }
+        .task-messages { margin-block-start: 150vh; }
+        * { overflow-anchor: none; }
+      `,
     });
     await page.keyboard.press("Control+K");
     const palette = racePalette(page);
@@ -2865,7 +2896,8 @@ for (const scenario of ["refusal", "expiry", "focus moved"] as const) {
     const before = await layout(page);
     if (scenario === "refusal") {
       await page.evaluate(() => window.adePaletteRun.answerThread(true));
-      await frames(page);
+      // The Messages part mounts once the task detail read finishes.
+      await expect(page.locator(".task-detail .task-messages")).toBeVisible();
       await expect(focused).toBeFocused();
       // A later mail event refreshes the thread after the failed read.
       await page.evaluate(() => window.adePaletteRun.updateThread());
