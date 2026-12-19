@@ -71,6 +71,8 @@ interface Arrival {
   armed: boolean;
   /** The owner's keys and pointers since the action began. */
   inputs: number;
+  /** App-initiated history traversals still waiting for their popstate. */
+  historyMoves: number;
   /** A newer palette action or the owner's own move took over. */
   superseded: boolean;
   ended: boolean;
@@ -341,8 +343,22 @@ export function cancelArrival(): void {
 function onHistory(event: PopStateEvent) {
   // Browser history can move without sending input to the page. The app
   // also dispatches synthetic popstate events to sync its own navigation.
-  if (event.isTrusted) cancelArrival();
-  else noteMove();
+  if (event.isTrusted) {
+    const arrival = current;
+    if (!arrival) return;
+    if (arrival.historyMoves === 0) {
+      endArrival(arrival, true);
+      return;
+    }
+    arrival.historyMoves -= 1;
+  }
+  noteMove();
+}
+
+/** Traverse an app-owned history entry and account for its asynchronous popstate. */
+export function traverseHistory(delta: number): void {
+  history.go(delta);
+  if (current?.armed) current.historyMoves += 1;
 }
 
 /**
@@ -419,6 +435,7 @@ export function beginArrival(): ArrivalTicket {
     own: here,
     armed: true,
     inputs: 0,
+    historyMoves: 0,
     superseded: false,
     ended: false,
     frames: 0,
