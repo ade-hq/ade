@@ -1004,47 +1004,6 @@
       },
     );
     await separately(
-      `a single agent shows its mode without role control at ${width}px`,
-      async () => {
-        await more();
-        if (button("Добавить агента", header()))
-          throw new Error("the single-agent menu offered to add another agent");
-        const mode = () => agent()?.querySelector(".role-tab-mode-name");
-        if (!shown(mode()) || text(mode()) !== "Режим: один агент")
-          throw new Error("the Overview is missing its single-agent mode row");
-        if (agent()?.querySelector(".role-tab-mode a"))
-          throw new Error("the Overview shows a mode link without control");
-        const settings = await until("the Settings tab", () =>
-          all('[role="tab"]').find(
-            (tab) => shown(tab) && text(tab) === "Настройки",
-          ),
-        );
-        settings.click();
-        const panel = await until("the project Settings panel", () => {
-          const current = document.querySelector(".project-settings");
-          return shown(current) ? current : null;
-        });
-        if (panel.querySelector(".control-project-mode"))
-          throw new Error("Settings shows a mode switch without control");
-        const overview = await until("the Overview tab", () =>
-          all('[role="tab"]').find(
-            (tab) => shown(tab) && text(tab) === "Обзор",
-          ),
-        );
-        overview.click();
-        await until(
-          "the unchanged mode on Overview",
-          () => shown(mode()) && text(mode()) === "Режим: один агент",
-        );
-        if (
-          all('[role="tab"]').some(
-            (tab) => shown(tab) && text(tab) === "Агенты",
-          )
-        )
-          throw new Error("opening the mode setting enabled team mode");
-      },
-    );
-    await separately(
       `«Остановить» asks first while the agent works at ${width}px`,
       async () => {
         await working();
@@ -1080,6 +1039,60 @@
           "Перезапустить ту же сессию",
           "Да, перезапустить ту же сессию",
         ),
+    );
+    await separately(
+      `the owner confirms team mode from Overview without role control at ${width}px`,
+      async () => {
+        await more();
+        if (button("Добавить агента", header()))
+          throw new Error("the single-agent menu offered to add another agent");
+        await press("Ещё действия", header());
+        const tab = (label) =>
+          all('[role="tab"]').find(
+            (item) => shown(item) && text(item) === label,
+          );
+        (await until("the Settings tab", () => tab("Настройки"))).click();
+        const panel = await until("the project Settings panel", () => {
+          const current = document.querySelector(".project-settings");
+          return shown(current) ? current : null;
+        });
+        if (panel.querySelector(".control-project-mode"))
+          throw new Error("Settings shows a mode switch without control");
+        (await until("the Overview tab", () => tab("Обзор"))).click();
+        const mode = await until("the single-agent mode row", () => {
+          const row = agent()?.querySelector(".role-tab-mode");
+          return shown(row) ? row : null;
+        });
+        if (
+          text(mode.querySelector(".role-tab-mode-name")) !==
+          "Режим: один агент"
+        )
+          throw new Error("the Overview is missing its single-agent mode");
+        if (!button("Собрать команду", mode)?.classList.contains("quiet"))
+          throw new Error("the owner is missing the quiet mode action");
+        const confirm = () => mode.querySelector(".core-confirm");
+        await press("Собрать команду", mode);
+        const prompt = await until("the team-mode confirmation", confirm);
+        if (
+          text(prompt.querySelector("p")) !==
+          "В проекте можно будет запускать несколько ролей. Запущенные агенты продолжат работу."
+        )
+          throw new Error("the confirmation does not describe team mode");
+        if (tab("Агенты"))
+          throw new Error("team mode started before confirmation");
+        await press("Отмена", prompt);
+        await until("the team-mode confirmation closes", () => !confirm());
+        if (tab("Агенты"))
+          throw new Error("cancelling the confirmation enabled team mode");
+        await press("Собрать команду", mode);
+        await press(
+          "Перейти в командный режим",
+          await until("the team-mode confirmation reopens", confirm),
+        );
+        await until("the Agents tab after switching modes", () =>
+          tab("Агенты"),
+        );
+      },
     );
   }
 

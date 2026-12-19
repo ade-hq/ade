@@ -213,7 +213,7 @@ test("the agent works, then waits for you, with this run's tokens", async ({
   await expect(roleHeader(agent).getByText(/^1\s234$/)).toBeVisible();
 });
 
-test("a single agent shows its mode without role control", async ({
+test("a paired phone without role control shows the mode without a team action", async ({
   page,
   request,
 }) => {
@@ -229,7 +229,9 @@ test("a single agent shows its mode without role control", async ({
     agent.getByText("Режим: один агент", { exact: true }),
   ).toBeVisible();
   await expect(
-    agent.getByRole("link", { name: "Собрать команду", exact: true }),
+    agent
+      .getByRole("link", { name: "Собрать команду", exact: true })
+      .or(agent.getByRole("button", { name: "Собрать команду", exact: true })),
   ).toHaveCount(0);
   await page.getByRole("tab", { name: "Настройки", exact: true }).click();
   const settings = page.getByRole("tabpanel", { name: "Настройки" });

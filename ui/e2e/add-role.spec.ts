@@ -1255,6 +1255,70 @@ for (const width of [390, 1024, 1200, 1440, 2576]) {
   }
 }
 
+for (const language of ["ru", "en"] as const) {
+  test(`the owner without role control confirms a team switch in ${language}`, async ({
+    page,
+  }, info) => {
+    const ru = language === "ru";
+    const overviewName = ru ? "Обзор" : "Overview";
+    const settingsName = ru ? "Настройки" : "Settings";
+    await page.setViewportSize({ width: 390, height: 844 });
+    // This fixture has an owner connection and no negotiated role control.
+    await openProject(page, language, { single: true });
+    await page.getByRole("tab", { name: settingsName, exact: true }).click();
+    const settings = page.getByRole("tabpanel", { name: settingsName });
+    await expect(settings).toBeVisible();
+    await expect(settings.locator(".control-project-mode")).toHaveCount(0);
+
+    await page.getByRole("tab", { name: overviewName, exact: true }).click();
+    const overview = page.getByRole("tabpanel", { name: overviewName });
+    const team = overview.getByRole("button", {
+      name: ru ? "Собрать команду" : "Build a team",
+      exact: true,
+    });
+    const confirmation = overview.getByRole("group", {
+      name: ru ? "Перейти в командный режим?" : "Switch to team mode?",
+      exact: true,
+    });
+    const agents = page.getByRole("tab", {
+      name: ru ? "Агенты" : "Agents",
+      exact: true,
+    });
+    await expect(team).toHaveClass(/\bquiet\b/);
+    await team.click();
+    await expect(confirmation).toBeVisible();
+    await expect(agents).toHaveCount(0);
+    expect(await requests(page)).toEqual([]);
+    await confirmation
+      .getByRole("button", { name: ru ? "Отмена" : "Cancel", exact: true })
+      .click();
+    await expect(confirmation).toHaveCount(0);
+    await expect(team).toBeFocused();
+    await expect(agents).toHaveCount(0);
+    expect(await requests(page)).toEqual([]);
+
+    await team.click();
+    for (const width of [390, 1200, 1440, 1024]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
+      await showDesktopRails(page, width);
+      await capture(page, info, `ade-315-owner-team-${width}-${language}`);
+    }
+    await confirmation
+      .getByRole("button", {
+        name: ru ? "Перейти в командный режим" : "Switch to team mode",
+        exact: true,
+      })
+      .click();
+    await expect(agents).toBeVisible();
+    expect(await requests(page)).toEqual([
+      {
+        op: "settings.set",
+        args: { id: "agent_mode", value: "team", project_id: teamProject.id },
+      },
+    ]);
+  });
+}
+
 test("a managed account plan supplies the first-start limits", async ({
   page,
 }) => {

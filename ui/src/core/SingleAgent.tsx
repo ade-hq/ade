@@ -31,7 +31,7 @@ import type { AccountActions, ControlActions } from "../data/projects-source";
 import { LimitRing } from "../overview/LimitRing";
 import { Card } from "../overview/parts";
 import { planReason } from "../accounts/AccountPlanStatus";
-import { CoreError } from "../ipc/client";
+import { CoreError, type CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
 import { followInApp, settingsHref } from "../shell/section-list";
@@ -43,7 +43,7 @@ import {
   keptConsents,
   useControlActions,
 } from "./ApprovalRows";
-import { ErrorMessage, Progress } from "./parts";
+import { createAction, ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
 import { adoptionReason, type RoleLaunchDefaults } from "./CoreRoleForm";
@@ -102,6 +102,12 @@ export function SingleAgent(props: {
   const waiting = () => waitingFor(roleTab());
   // control.md section 10: the approvals agents need wait here too.
   const control = useControlActions();
+  const owner = () => {
+    const connected = client();
+    return connected?.welcome.principal.kind === "owner"
+      ? connected
+      : undefined;
+  };
   const approvals = createMemo(() => {
     const actions = control();
     return actions
@@ -193,7 +199,19 @@ export function SingleAgent(props: {
               <UsersIcon />
               {text.mode}
             </span>
-            <Show when={control()}>
+            <Show
+              when={control()}
+              fallback={
+                <Show when={owner()} keyed>
+                  {(connected) => (
+                    <OwnerTeamSwitch
+                      client={connected}
+                      projectId={props.controls.projectId()}
+                    />
+                  )}
+                </Show>
+              }
+            >
               <a
                 class="quiet role-tab-team"
                 href={props.modeHref}
@@ -230,6 +248,90 @@ export function SingleAgent(props: {
       </div>
       {props.children}
     </section>
+  );
+}
+
+function OwnerTeamSwitch(props: { client: CoreClient; projectId: string }) {
+  const [confirming, setConfirming] = createSignal(false);
+  const action = createAction(undefined);
+  const confirmationId = createUniqueId();
+  let trigger: HTMLButtonElement | undefined;
+  let cancel: HTMLButtonElement | undefined;
+
+  function dismiss() {
+    if (action.running()) return;
+    action.clear();
+    setConfirming(false);
+    onSettled(() => trigger?.focus());
+  }
+
+  async function enableTeam() {
+    if (action.running()) return;
+    const changed = await action.run(() =>
+      props.client.request("settings.set", {
+        id: "agent_mode",
+        value: "team",
+        project_id: props.projectId,
+      }),
+    );
+    if (changed) setConfirming(false);
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        class="quiet role-tab-team"
+        ref={(element) => (trigger = element)}
+        aria-expanded={confirming() ? "true" : "false"}
+        aria-controls={confirming() ? confirmationId : undefined}
+        disabled={action.running()}
+        onClick={() => {
+          if (confirming()) dismiss();
+          else {
+            setConfirming(true);
+            onSettled(() => cancel?.focus());
+          }
+        }}
+      >
+        {text.team}
+        <ChevronRight />
+      </button>
+      <Show when={confirming()}>
+        <div
+          class="core-confirm"
+          id={confirmationId}
+          role="group"
+          aria-label={text.teamQuestion}
+          aria-busy={action.running() ? "true" : "false"}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") dismiss();
+          }}
+        >
+          <p>{text.teamEffect}</p>
+          <button
+            type="button"
+            class="primary"
+            disabled={action.running()}
+            onClick={() => void enableTeam()}
+          >
+            {text.teamConfirm}
+          </button>
+          <button
+            type="button"
+            class="quiet"
+            ref={(element) => (cancel = element)}
+            disabled={action.running()}
+            onClick={dismiss}
+          >
+            {strings.terminal.role.cancel}
+          </button>
+          <Show when={action.error()}>
+            {(error) => <ErrorMessage error={error()} plain />}
+          </Show>
+        </div>
+      </Show>
+    </>
   );
 }
 

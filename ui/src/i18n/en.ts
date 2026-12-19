@@ -1141,6 +1141,10 @@ export const en = {
       waitingNone: "Waiting for you: nothing",
       mode: "Mode: one agent",
       team: "Build a team",
+      teamQuestion: "Switch to team mode?",
+      teamEffect:
+        "You can start several roles in this project. Running agents will keep working.",
+      teamConfirm: "Switch to team mode",
       waiting: {
         waiting_input: "Answer the agent",
         waiting_approval: "Approve the agent's action",
