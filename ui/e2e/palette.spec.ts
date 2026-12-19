@@ -455,6 +455,8 @@ type RunSetup = FixtureBuild & {
   roles?: Common_AdapterRole[];
   /** How the core meets an agent's start: kept waiting, or refused. */
   agentStarts?: "hold" | "refuse";
+  /** The core offers the owner's pages: «Агенты» has its sections. */
+  ownerPages?: boolean;
 };
 
 declare global {
@@ -633,9 +635,10 @@ function runBridge(setup: RunSetup) {
             protocol: 1,
             core,
             // Roles reach the client through the control topic.
-            features: setup.roles
+            features: (setup.roles
               ? ["project_run", "agents", "control"]
-              : ["project_run"],
+              : ["project_run"]
+            ).concat(setup.ownerPages ? ["owner_pages"] : []),
             limits,
             principal: { kind: "owner", via: "peer" },
             grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -1575,6 +1578,8 @@ type Arrival = {
   firstUse?: boolean;
   /** Run fixture: Reverie's agents, and how the core meets their starts. */
   agents?: "hold" | "refuse";
+  /** Run fixture: the core offers the owner's pages (review B45). */
+  ownerPages?: boolean;
   /**
    * What comes first: another project left scrolled, whose layout is the
    * one to keep, or a start still waiting.
@@ -1720,6 +1725,12 @@ const projectTab = (page: Page, name: string) =>
   page
     .locator(".project-page > .project-tabs-frame")
     .getByRole("tab", { name, exact: true });
+
+/** The section of «Агенты» named `name`, among its links. */
+const ownerSection = (page: Page, name: string) =>
+  page
+    .locator(".project-page .owner-pages-nav")
+    .getByRole("link", { name, exact: true });
 
 /** «Ревьюер»'s tab among Reverie's terminals. */
 const reviewerTab = (page: Page) =>
@@ -1953,6 +1964,39 @@ const terminalArrivals: Arrival[] = [
       await pick(palette, "Код");
     },
     to: { project: fixture.reverie, tab: "code" },
+  },
+  {
+    // «Агенты» on «Статус»: the palette's «Агенты» opens «Роли» as the tab
+    // bar's button does, and the focus goes from the section links above
+    // into «Роли» (review B45).
+    name: "«Агенты» from a section of «Агенты» (review B45)",
+    core: "run",
+    project: fixture.reverie,
+    tab: "agents",
+    agents: "hold",
+    ownerPages: true,
+    before: async (page) => {
+      await ownerSection(page, "Статус").click();
+      await expect(page).toHaveURL(/[?&]team=status(?:&|$)/);
+      await expect(page.locator(".owner-pages-roster")).toBeHidden();
+    },
+    choose: async (palette) => {
+      await palette.getByRole("combobox").fill("Агенты");
+      const row = palette
+        .locator('[data-group="commands"]')
+        .getByRole("option", { name: "Агенты", exact: true });
+      await expect(row).not.toHaveAttribute("aria-disabled", "true");
+      await row.click();
+    },
+    after: async (page) => {
+      await expect(page).not.toHaveURL(/[?&]team=/);
+      await expect(ownerSection(page, "Роли")).toHaveAttribute(
+        "aria-current",
+        "page",
+      );
+    },
+    to: { project: fixture.reverie, tab: "agents" },
+    focus: ".owner-pages-roster *",
   },
   {
     // Atlas was left scrolled on «Обзор»: it opens where it was.
@@ -2191,6 +2235,7 @@ for (const width of [390, 800]) {
             holdStarts: true,
             created: openedShell(reverie, at),
             ...(team ? { roles: team.roles, agentStarts: row.agents } : {}),
+            ...(row.ownerPages ? { ownerPages: true } : {}),
           });
         } else {
           await addControlCore(page, {

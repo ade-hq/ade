@@ -355,15 +355,17 @@ export function createPaletteContext(deps: {
    * Opens the project, at `tab` when given. Where the focus lands and that
    * nothing scrolls on the way is the palette's arrival (arrival.ts,
    * reviews B30 to B36); the project opened as it was left is an ordinary
-   * opening, and only a tab chosen there afterwards is a move.
+   * opening, and only a tab chosen there afterwards is a move. A tab of the
+   * project on screen opens as its button in the tab bar opens it, even the
+   * tab already chosen: «Агенты» on one of its sections opens «Роли»
+   * (review B45).
    */
   const openProject = (projectId: string, tab?: string) => {
     sections.open("projects");
     if (navigation.projectId() !== projectId) {
       deps.wizard()?.dismiss();
       navigation.open(projectId, tab);
-    } else if (tab && navigation.tab(projectId) !== tab)
-      navigation.selectTab(projectId, tab);
+    } else if (tab) navigation.selectTab(projectId, tab);
     if (!tab) rebaseArrival();
   };
 

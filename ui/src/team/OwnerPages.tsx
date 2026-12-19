@@ -215,7 +215,13 @@ export function OwnerPages(props: {
           </Show>
         </Show>
       </div>
-      <div class="owner-pages-roster" hidden={props.section !== "roles"}>
+      {/* A palette action that opens «Роли» leaves the focus in it, not on
+          the section links above (arrival.ts, review B45). */}
+      <div
+        class="owner-pages-roster"
+        data-panel-part
+        hidden={props.section !== "roles"}
+      >
         {props.roles()}
       </div>
     </>

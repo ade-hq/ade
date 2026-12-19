@@ -14,12 +14,14 @@
 //   what the action started in the core goes on (review B42).
 // - While no key or pointer of the owner's has come since the action's last
 //   step, and the address shows another project tab than the one the
-//   action started on, the destination's views focus and scroll through
-//   `focusQuietly` and `revealQuietly`, which never scroll: the page and its
-//   tab bar stay where they were. The focus then ends inside the
-//   destination panel: on what the destination focused itself, else on the
-//   action's own target when it can take the focus, else on the panel's
-//   heading.
+//   action started on (or another section of «Агенты», review B45), the
+//   destination's views focus and scroll through `focusQuietly` and
+//   `revealQuietly`, which never scroll: the page and its tab bar stay where
+//   they were. The focus then ends inside the destination panel, in the
+//   part of it on screen when the panel has parts (`data-panel-part`, as
+//   «Роли» among the sections of «Агенты»): on what the destination focused
+//   itself, else on the action's own target when it can take the focus,
+//   else on the part's heading.
 // - The address names the destination at once, but the page can show it
 //   later: Solid holds a change whose new content still loads (the code of
 //   a lazy view, as the first opening of «Терминалы» needs) and shows the
@@ -35,6 +37,8 @@ interface Place {
   section: string;
   project: string;
   tab: string;
+  /** The section of «Агенты» (navigation.ts), «Роли» when none. */
+  team: string;
 }
 
 function placeNow(): Place {
@@ -43,11 +47,15 @@ function placeNow(): Place {
     section: params.get("section") ?? "",
     project: params.get("project") ?? "",
     tab: params.get("tab") ?? "",
+    team: params.get("team") ?? "",
   };
 }
 
 const samePlace = (a: Place, b: Place) =>
-  a.section === b.section && a.project === b.project && a.tab === b.tab;
+  a.section === b.section &&
+  a.project === b.project &&
+  a.tab === b.tab &&
+  a.team === b.team;
 
 /** A project's page is what `place` shows. */
 const onProject = (place: Place) =>
@@ -149,29 +157,43 @@ function headingOf(panel: HTMLElement): HTMLElement | null {
   );
 }
 
+/**
+ * The part of the panel on screen, when the panel shows one of its parts at
+ * a time (`data-panel-part`): «Роли» among the sections of «Агенты», whose
+ * links stay above them (review B45). Else the whole panel.
+ */
+function shownPart(panel: HTMLElement): HTMLElement {
+  return (
+    [...panel.querySelectorAll<HTMLElement>("[data-panel-part]")].find(
+      isRendered,
+    ) ?? panel
+  );
+}
+
 /** Puts the focus inside the destination panel without a scroll. */
 function settle(arrival: Arrival) {
   const panel = shownPanel();
   if (!panel) return;
+  const part = shownPart(panel);
   const active = document.activeElement;
   if (
     active instanceof HTMLElement &&
     active !== arrival.placed &&
-    panel.contains(active) &&
+    part.contains(active) &&
     usable(active)
   )
     return;
   const target = arrival.target?.();
-  if (target && panel.contains(target) && usable(target)) {
+  if (target && part.contains(target) && usable(target)) {
     target.focus({ preventScroll: true });
     if (document.activeElement === target) {
       arrival.placed = undefined;
       return;
     }
   }
-  if (arrival.placed && active === arrival.placed && panel.contains(active))
+  if (arrival.placed && active === arrival.placed && part.contains(active))
     return;
-  const heading = headingOf(panel);
+  const heading = headingOf(part);
   if (!heading) return;
   heading.focus({ preventScroll: true });
   arrival.placed = heading;
