@@ -160,6 +160,13 @@ test.describe("the palette's rows", () => {
     expect(await colour(".palette-reason")).toBe(
       await colour(".palette-label"),
     );
+    await row.hover();
+    await expect(row).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(
+      palette.locator(".palette-row").filter({
+        has: page.getByRole("option", { name: text.clear }),
+      }),
+    ).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     // Enter on it runs nothing and reads the reason out.
     await page.keyboard.press("Enter");
     await expect(palette).toBeVisible();
@@ -1072,6 +1079,9 @@ for (const language of ["ru", "en"] as const) {
           `${run.asks} · ${run.computer}`,
         );
         await expect(bound).not.toHaveAttribute("aria-disabled", "true");
+        await expect(
+          palette.locator(".palette-group:not(:has([role=option]))"),
+        ).toHaveCount(0);
         await capture("run");
         await bound.click();
         await expect(palette).toBeHidden();

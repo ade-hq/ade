@@ -573,6 +573,23 @@ for (const language of ["en", "ru"] as const) {
           return top + height / 2;
         };
         if (width === 1200) {
+          for (const [control, label] of [
+            [client, "Claude Code"],
+            [model, "Claude Opus 5.5"],
+          ] as const) {
+            const value = control.locator(".dropdown-value");
+            await expect(value).toHaveText(label);
+            expect(
+              await value.evaluate((element) => {
+                const range = document.createRange();
+                range.selectNodeContents(element);
+                return new Set(
+                  Array.from(range.getClientRects(), (rect) => rect.top),
+                ).size;
+              }),
+              label,
+            ).toBe(1);
+          }
           for (const rule of await rules.all()) {
             const controls = await rule
               .getByRole("combobox")

@@ -73,7 +73,9 @@ export function Palette(props: {
   const [shown, setShown] = createSignal(false);
   const groups = createMemo(() =>
     shown()
-      ? paletteGroups(props.ctx, query(), scope(), view(), expanded())
+      ? paletteGroups(props.ctx, query(), scope(), view(), expanded()).filter(
+          (group) => group.rows.length > 0,
+        )
       : [],
   );
   const rows = createMemo(() => flatRows(groups()));

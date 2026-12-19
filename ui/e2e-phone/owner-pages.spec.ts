@@ -20,6 +20,8 @@ const text = {
     proposals: "Proposals",
     decisions: "Decisions",
     status: "Status",
+    waiting: "Waiting for you",
+    round: "Round",
   },
   ru: {
     tab: "Агенты",
@@ -28,6 +30,8 @@ const text = {
     proposals: "Предложения",
     decisions: "Решения",
     status: "Статус",
+    waiting: "Ждёт вас",
+    round: "Раунд",
   },
 } as const;
 
@@ -85,16 +89,37 @@ async function shots(
     await view
       .getByRole("link", { name: text[lang][section], exact: true })
       .click();
-    if (section === "roles")
+    if (section === "roles") {
       await expect(
         view.getByRole("button", { name: text[lang].addRole, exact: true }),
       ).toBeVisible();
-    else if (content) {
+      await expect(
+        view.locator(".owner-pages-roster .agent-row-state"),
+      ).toHaveText(text[lang].waiting);
+    } else if (content) {
       const ready =
         section === "status"
           ? view.getByRole("heading", { name: content, exact: true, level: 3 })
           : view.getByText(content, { exact: true });
       await expect(ready).toBeVisible();
+    }
+    if (section === "status") {
+      await expect(
+        view
+          .locator(".owner-page-status-role")
+          .filter({
+            has: page.getByRole("heading", { name: content, exact: true }),
+          })
+          .getByText(text[lang].waiting, { exact: true }),
+      ).toBeVisible();
+    }
+    if (section === "proposals") {
+      const meta = view.locator(".owner-page-card header .owner-pages-meta");
+      const date = await meta.locator("time").textContent();
+      expect(date?.trim()).toBeTruthy();
+      await expect(meta).toHaveText(
+        `Release · Release PM · ${text[lang].round} 1 · ${date}`,
+      );
     }
     await desktopRails(page);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -109,6 +134,16 @@ async function shots(
         (element) => element.scrollWidth <= element.clientWidth + 1,
       );
       expect(widthFits, `${lang} ${section} at ${width}`).toBe(true);
+      if (width === 390) {
+        const nav = view.locator(".owner-pages-nav");
+        const tops = await nav
+          .getByRole("link")
+          .evaluateAll((links) =>
+            links.map((link) => link.getBoundingClientRect().top),
+          );
+        expect(new Set(tops).size).toBe(1);
+        await expect(nav).toHaveCSS("overflow-x", "auto");
+      }
       if (section === "proposals") {
         const image = view.getByRole("img", { name: "Phone capture" });
         await view.locator(".owner-pages-media").scrollIntoViewIfNeeded();

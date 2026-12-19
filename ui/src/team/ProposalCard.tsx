@@ -19,6 +19,10 @@ import { language, strings } from "../strings";
 
 const text = strings.ownerPages;
 
+export function ownerTopicName(topic: string) {
+  return topic.charAt(0).toUpperCase() + topic.slice(1).replaceAll("-", " ");
+}
+
 export function ownerPageDate(value: string | number) {
   const date = new Date(value);
   const dayOnly =
@@ -214,14 +218,17 @@ export function ProposalCard(props: {
             <header class="owner-pages-stack tight">
               <h3>{proposal().title}</h3>
               <div class="owner-pages-meta">
-                <span>{proposal().area}</span>
-                <span>{proposal().asked_by.label}</span>
                 <span>
-                  {text.round} {round().number}
+                  {[
+                    ownerTopicName(proposal().area),
+                    proposal().asked_by.label,
+                    `${text.round} ${round().number}`,
+                  ].join(" · ")}
+                  {" · "}
+                  <time datetime={round().submitted_at}>
+                    {ownerPageDate(round().submitted_at)}
+                  </time>
                 </span>
-                <time datetime={round().submitted_at}>
-                  {ownerPageDate(round().submitted_at)}
-                </time>
               </div>
             </header>
             <Show when={round().verdict}>

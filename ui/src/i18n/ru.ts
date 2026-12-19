@@ -1617,7 +1617,6 @@ export const ru: typeof en = {
       interrupted: "Прерван",
       starting: "Запускается",
       running: "Работает",
-      waiting_input: "Ждёт ввода",
       waiting_approval: "Ждёт подтверждения",
       at_limit: "Достигнут лимит",
       ended: "Завершён",
@@ -4440,7 +4439,7 @@ export const ru: typeof en = {
       start: "Начнёт новую сессию",
       total: (value: string) => `Всего у аккаунта ${value}\u00a0%`,
       use: (name: string, value: string, cap: string | null) =>
-        `На этом проекте (${name}): ${value}\u00a0%${cap === null ? "" : ` из ${cap}\u00a0%`}`,
+        `На этом проекте (${name.toLowerCase()}): ${value}\u00a0%${cap === null ? "" : ` из ${cap}\u00a0%`}`,
       reset: (when: string) => `Сброс: ${when}`,
       skipped: (model: string) =>
         `Пропущен: для этой роли выбрана модель ${model}`,

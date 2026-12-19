@@ -1628,7 +1628,6 @@ export const en = {
       interrupted: "Interrupted",
       starting: "Starting",
       running: "Running",
-      waiting_input: "Waiting for input",
       waiting_approval: "Waiting for approval",
       at_limit: "At limit",
       ended: "Ended",
@@ -4418,7 +4417,7 @@ export const en = {
       start: "Starts a new session",
       total: (value: string) => `Account total ${value}%`,
       use: (name: string, value: string, cap: string | null) =>
-        `This project (${name}): ${value}%${cap === null ? "" : ` of ${cap}%`}`,
+        `This project (${name.toLowerCase()}): ${value}%${cap === null ? "" : ` of ${cap}%`}`,
       reset: (when: string) => `Reset: ${when}`,
       skipped: (model: string) => `Skipped: this role uses a ${model} model`,
       blocked: (role: string, why: string) => `${role}: ${why}`,

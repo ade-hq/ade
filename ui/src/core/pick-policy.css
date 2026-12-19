@@ -136,7 +136,8 @@
       --pick-action-size: 2rem;
       display: grid;
       grid-template-columns:
-        3ch var(--pick-client-column, minmax(0, 1fr)) minmax(0, 1.2fr)
+        var(--pick-number-column, 3ch) var(--pick-client-column, minmax(0, 1fr))
+        minmax(0, 1.2fr)
         var(--pick-effort-column, minmax(0, 1.1fr))
         calc(3 * var(--pick-action-size) + 2 * var(--space-1));
       align-items: center;
@@ -177,9 +178,10 @@
   @container pick-rules (34rem <= width < 41rem) {
     .pick-rule-columns,
     .pick-rule-row {
-      /* Leave room for single-word labels such as «Максимальное». */
+      /* Give the client and model room while keeping «Максимальное» legible. */
+      --pick-number-column: 2ch;
       --pick-client-column: minmax(6.5rem, 1fr);
-      --pick-effort-column: minmax(8.75rem, 1.1fr);
+      --pick-effort-column: minmax(8.25rem, 0.95fr);
       column-gap: var(--space-1);
     }
 
