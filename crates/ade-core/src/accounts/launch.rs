@@ -428,3 +428,19 @@ impl Service {
         Ok(row)
     }
 }
+
+impl Service {
+    /// Resolve shared history without provisioning folders during discovery.
+    pub(crate) fn shared_history(&self, row: &AccountRecord) -> Option<PathBuf> {
+        let folder = match row.account.client {
+            AccountClient::Codex
+                if self.codex_store_home(row).ok()? && self.codex_links_intact(row) =>
+            {
+                CODEX_STORE_FOLDER
+            }
+            AccountClient::QwenCode if !plain_home(&row.account) => QWEN_RUNTIME_FOLDER,
+            _ => return None,
+        };
+        Some(self.accounts_dir().join(folder))
+    }
+}

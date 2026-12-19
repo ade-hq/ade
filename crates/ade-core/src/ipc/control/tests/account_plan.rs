@@ -1,5 +1,7 @@
 //! Managed account plans through the role dispatcher and fake vendor processes.
 
+mod past_sessions;
+
 use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Instant,

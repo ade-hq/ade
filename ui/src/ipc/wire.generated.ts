@@ -320,12 +320,20 @@ export type Wire = {
       args: {
         project_id?: Common_Uuid7;
         include_closed?: boolean;
+        past_sessions?: {
+          client: Common_AccountClient;
+          role_key?: string;
+        };
         adoption?: {
           terminal_id: Common_Uuid7;
           expect_generation: Terminals_Generation;
         };
       };
       result: {
+        past_sessions?: {
+          plan_account_id: Common_Uuid7 | null;
+          sessions: Terminals_PastSession[];
+        };
         terminals: Common_Terminal[];
         adoption?: {
           client: Common_AccountClient;
@@ -1838,14 +1846,27 @@ export type Worktrees_BranchOutcome = {
   detail?: string;
 };
 
-export type Terminals_Generation = number;
-
 export type Common_AccountClient =
   "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
+
+export type Terminals_Generation = number;
+
+export type Terminals_PastSession = {
+  client: Common_AccountClient;
+  session_id: Common_AdapterVendorSessionId;
+  account_id: Common_Uuid7 | null;
+  worktree_id: Common_Uuid7 | null;
+  title: string;
+  last_activity: Common_Timestamp;
+  live: boolean;
+  can_move_to_plan: boolean;
+};
 
 export type Common_AdapterVendorSessionId = string;
 
 export type Terminals_create_args = {
+  resume_past?: Common_PastSessionRef;
+  target_account_id?: Common_Uuid7;
   cwd: Terminals_Cwd;
   shell?: Terminals_ShellArgs;
   env?: Terminals_Env;
@@ -1934,6 +1955,7 @@ export type Common_adapter_start_args = {
   };
   cwd?: Common_AdapterCwd;
   client: Common_AccountClient;
+  resume_past?: Common_PastSessionRef;
   resume_from_session?: {
     terminal_id: Common_Uuid7;
     expect_generation: Common_Seq;
@@ -3947,6 +3969,12 @@ export type Common_WorktreeStatus = {
   ahead: number | null;
   behind: number | null;
   computed_at: Common_Timestamp;
+};
+
+export type Common_PastSessionRef = {
+  client: Common_AccountClient;
+  session_id: Common_AdapterVendorSessionId;
+  account_id: Common_Uuid7 | null;
 };
 
 export type Terminals_Cwd =
