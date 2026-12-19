@@ -330,7 +330,19 @@ function endArrival(arrival: Arrival, superseded: boolean) {
   current = undefined;
   window.removeEventListener("pointerdown", onInput, true);
   window.removeEventListener("keydown", onInput, true);
-  window.removeEventListener("popstate", noteMove);
+  window.removeEventListener("popstate", onHistory, true);
+}
+
+/** Cancels the current action's UI work when its app goes away. */
+export function cancelArrival(): void {
+  if (current) endArrival(current, true);
+}
+
+function onHistory(event: PopStateEvent) {
+  // Browser history can move without sending input to the page. The app
+  // also dispatches synthetic popstate events to sync its own navigation.
+  if (event.isTrusted) cancelArrival();
+  else noteMove();
 }
 
 /**
@@ -400,7 +412,7 @@ function ticketOf(arrival: Arrival): ArrivalTicket {
  * The palette runs the action itself through the ticket's `act`.
  */
 export function beginArrival(): ArrivalTicket {
-  if (current) endArrival(current, true);
+  cancelArrival();
   const here = placeNow();
   const arrival: Arrival = {
     from: here,
@@ -419,8 +431,7 @@ export function beginArrival(): ArrivalTicket {
   current = arrival;
   window.addEventListener("pointerdown", onInput, true);
   window.addEventListener("keydown", onInput, true);
-  // The app's links to a section move through `popstate`.
-  window.addEventListener("popstate", noteMove);
+  window.addEventListener("popstate", onHistory, true);
   schedule(arrival);
   return ticketOf(arrival);
 }
@@ -436,21 +447,31 @@ export function arrivalTicket(): ArrivalTicket | undefined {
 
 /**
  * The control the action means to leave the focus on, and a view's own
- * late read the focus waits for (up to 15 s); outside an arrival, nothing.
+ * late read the focus waits for (up to 15 s). The returned check tells the
+ * view whether it can still focus when its read arrives.
  */
 export function expectArrival(expected: {
   target?: () => HTMLElement | null | undefined;
   pending?: () => boolean;
-}): void {
+}): () => boolean {
   const arrival = current;
-  if (!arrival) return;
+  const inputs = arrival?.inputs;
+  const until = performance.now() + pendingMs;
+  const active = () =>
+    arrival !== undefined &&
+    !arrival.ended &&
+    arrival.inputs === inputs &&
+    performance.now() < until;
+  if (!arrival) return active;
   if (expected.target) arrival.target = expected.target;
-  if (expected.pending)
+  const pending = expected.pending;
+  if (pending)
     arrival.pending.push({
-      check: expected.pending,
-      until: performance.now() + pendingMs,
+      check: () => active() && pending(),
+      until,
     });
   schedule(arrival);
+  return active;
 }
 
 /**

@@ -414,10 +414,11 @@ export function createPaletteContext(deps: {
   const openProject = (projectId: string, tab?: string) => {
     sections.open("projects");
     if (navigation.projectId() !== projectId) {
-      deps.wizard()?.dismiss();
       navigation.open(projectId, tab);
+      if (!tab) rebaseArrival();
+      deps.wizard()?.dismiss();
     } else if (tab) navigation.selectTab(projectId, tab);
-    if (!tab) rebaseArrival();
+    else rebaseArrival();
   };
 
   /** «Настройки» at `page`, as its own links open it. */
@@ -482,21 +483,6 @@ export function createPaletteContext(deps: {
 
   const openTask = (projectId: string, taskKey: string, messageId?: string) => {
     openProject(projectId, "tasks");
-    if (messageId) {
-      // The message takes the focus once its thread is read; until then the
-      // task's title has it, and nothing scrolls (review B36).
-      const message = () =>
-        activePage()?.querySelector<HTMLElement>(
-          `.project-panel:not([hidden]) [data-message="${CSS.escape(messageId)}"]`,
-        );
-      expectArrival({
-        target: message,
-        pending: () => {
-          const element = message();
-          return !element || document.activeElement !== element;
-        },
-      });
-    }
     projectHosts.whenShown(projectId, (host) =>
       host.openTask(taskKey, messageId),
     );

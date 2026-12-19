@@ -15,10 +15,11 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { arriving, revealQuietly } from "../actions/arrival";
+import { revealQuietly } from "../actions/arrival";
 import { ChevronDown } from "../components/icons";
 import { ErrorMessage } from "../core/parts";
 import { CoreNotReady } from "../data/core-source";
+import { isRendered } from "../format";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { Badge, RichText, type Tone } from "./parts";
@@ -49,6 +50,11 @@ const detail = text.task;
  */
 export interface MessageAsk {
   id: string;
+  arrival?: {
+    quiet: boolean;
+    active(): boolean;
+    finish(): void;
+  };
 }
 
 /** A phone's width: the task's parts fold to a line each. */
@@ -451,17 +457,18 @@ export function MessagesBody(props: {
     (ask) => {
       if (!ask || ask === shown) return;
       shown = ask;
-      // A message the palette opened from another tab keeps the page where
-      // it was, however late the thread comes (arrival.ts, review B36).
-      const quiet = arriving();
       // After the part has opened and the thread is drawn.
       requestAnimationFrame(() => {
+        if (props.found !== ask || (ask.arrival && !ask.arrival.active()))
+          return;
         const element = thread?.querySelector<HTMLElement>(
           `[data-message="${CSS.escape(ask.id)}"]`,
         );
-        if (!element) return;
-        revealQuietly(element, { block: "center" }, quiet || arriving());
-        element.focus({ preventScroll: true });
+        if (element && isRendered(element)) {
+          revealQuietly(element, { block: "center" }, ask.arrival?.quiet);
+          element.focus({ preventScroll: true });
+        }
+        ask.arrival?.finish();
       });
     },
   );
