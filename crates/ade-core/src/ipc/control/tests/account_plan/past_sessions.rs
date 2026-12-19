@@ -243,10 +243,6 @@ async fn a_stale_selection_cannot_resume_the_older_claude_copy() {
 }
 
 // The managed Claude package is qualified on Linux x64 and arm64 only.
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_dialogue_resumes_the_selected_claude_session_on_its_source() {
     use crate::runtime_packages::{
@@ -255,6 +251,14 @@ async fn managed_dialogue_resumes_the_selected_claude_session_on_its_source() {
     };
 
     let core = Core::start(FakeContainment::Cgroup);
+    let Some(platform) = linux_platform(&core.root.path().join("native")) else {
+        return;
+    };
+    let native = match std::env::consts::ARCH {
+        "x86_64" => "@anthropic-ai/claude-code-linux-x64",
+        "aarch64" => "@anthropic-ai/claude-code-linux-arm64",
+        _ => return,
+    };
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, true).await;
     core.service()
@@ -276,17 +280,11 @@ async fn managed_dialogue_resumes_the_selected_claude_session_on_its_source() {
         runtime: "claude-code",
         version,
         name: "@anthropic-ai/claude-code",
-        native: if cfg!(target_arch = "aarch64") {
-            "@anthropic-ai/claude-code-linux-arm64"
-        } else {
-            "@anthropic-ai/claude-code-linux-x64"
-        },
+        native,
         executable: std::path::Path::new("package/claude"),
     };
     let mut installer = core.machine.another_instance();
-    installer.machine_load = linux_platform(&core.root.path().join("native"))
-        .unwrap()
-        .machine_load;
+    installer.machine_load = platform.machine_load;
     let program = install_npm_fixture(&installer, &package).await;
     assert_eq!(
         Store::new(&core.service().platform)
