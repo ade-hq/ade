@@ -17,6 +17,8 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { SettingsSwitch } from "../components/SettingsSwitch";
+import { PastSessions, createPastSessions } from "./PastSessions";
 import { NoAccount } from "../accounts/NoAccount";
 import { createStarts } from "../accounts/StartAccounts";
 import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
@@ -378,14 +380,17 @@ export function AgentIdle(props: {
           onClick={() => {
             const opening = !shown();
             setShown(opening);
-            // The form takes the focus on its own start button.
+            // During discovery the submit button is disabled. Focus the client instead.
             if (opening)
               onSettled(() =>
-                box
-                  ?.querySelector<HTMLElement>(
-                    '.single-agent-start button[type="submit"]',
+                (
+                  box?.querySelector<HTMLElement>(
+                    '.single-agent-start button[type="submit"]:enabled',
+                  ) ??
+                  box?.querySelector<HTMLElement>(
+                    '.single-agent-start [role="combobox"]',
                   )
-                  ?.focus(),
+                )?.focus(),
               );
           }}
         >
@@ -853,6 +858,9 @@ export function StartForm(props: {
     props.initialClient ?? "claude_code",
   );
   const client = () => props.selectedClient ?? ownClient();
+  const past = createPastSessions(props.controls, () =>
+    props.open && !props.collapsed ? client() : undefined,
+  );
   const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
   const ids = {
@@ -896,10 +904,16 @@ export function StartForm(props: {
     const start = resolved();
     if (start?.kind === "notInstalled") {
       if (client() === "claude_code" && managed())
-        return accounts(client()).length === 0 ? text.noAccount : undefined;
+        return !past.selected() && accounts(client()).length === 0
+          ? text.noAccount
+          : undefined;
       return text.notInstalled;
     }
-    if (start?.kind === "none" && accounts(client()).length === 0)
+    if (
+      !past.selected() &&
+      start?.kind === "none" &&
+      accounts(client()).length === 0
+    )
       return text.noAccount;
     return undefined;
   };
@@ -916,7 +930,11 @@ export function StartForm(props: {
         onSubmit={(event) => {
           event.preventDefault();
           const values = new FormData(event.currentTarget);
-          const account = String(values.get("account") ?? "");
+          if (past.loading()) return;
+          const resume = past.resume();
+          const account = resume
+            ? past.destination()
+            : String(values.get("account") ?? "");
           const model = String(values.get("model") ?? "").trim();
           const effort = String(values.get("effort") ?? "");
           const folder = String(values.get("folder") ?? "");
@@ -931,12 +949,16 @@ export function StartForm(props: {
                   : strings.terminal.role.title,
             },
             client: selected,
-            ...(selected === "claude_code" && values.has("managed")
+            ...(selected === "claude_code" && managed()
               ? { managed: true }
               : {}),
-            cwd: folder
-              ? { kind: "worktree", worktree_id: folder }
-              : { kind: "project" },
+            ...(resume
+              ? { resume_past: resume }
+              : {
+                  cwd: folder
+                    ? { kind: "worktree" as const, worktree_id: folder }
+                    : { kind: "project" as const },
+                }),
             ...(account ? { account_id: account } : {}),
             ...(model ? { model } : {}),
             ...(effort ? { effort } : {}),
@@ -992,31 +1014,37 @@ export function StartForm(props: {
                   ? {
                       client: selected,
                       project_id: props.controls.projectId(),
-                      account_id: account() || undefined,
+                      account_id: past.selected()
+                        ? (past.destination() ??
+                          past.selected()?.account_id ??
+                          undefined)
+                        : account() || undefined,
                     }
                   : undefined,
               );
               return (
                 <>
-                  <div class="single-agent-field">
-                    <label for={ids.account}>{text.account}</label>
-                    <Dropdown
-                      id={ids.account}
-                      class="start-account"
-                      label={text.account}
-                      name="account"
-                      value={account()}
-                      disabled={busy()}
-                      options={[
-                        { value: "", label: launchOrder() },
-                        ...accounts(selected).map((entry) => ({
-                          value: entry.id,
-                          label: entry.label,
-                        })),
-                      ]}
-                      onChange={setAccount}
-                    />
-                  </div>
+                  <Show when={!past.selected()}>
+                    <div class="single-agent-field">
+                      <label for={ids.account}>{text.account}</label>
+                      <Dropdown
+                        id={ids.account}
+                        class="start-account"
+                        label={text.account}
+                        name="account"
+                        value={account()}
+                        disabled={busy()}
+                        options={[
+                          { value: "", label: launchOrder() },
+                          ...accounts(selected).map((entry) => ({
+                            value: entry.id,
+                            label: entry.label,
+                          })),
+                        ]}
+                        onChange={setAccount}
+                      />
+                    </div>
+                  </Show>
                   <ModelPicker
                     live={options}
                     model={model()}
@@ -1035,50 +1063,53 @@ export function StartForm(props: {
             }}
           </Show>
           <Show when={client() === "claude_code"}>
-            <label class="single-agent-field">
-              <input
-                type="checkbox"
-                name="managed"
-                checked={managed()}
-                onChange={(event) => setManaged(event.currentTarget.checked)}
-              />
-              {strings.terminal.dialogue.composer.enable}
-            </label>
+            <SettingsSwitch
+              class="single-agent-managed"
+              label={strings.terminal.dialogue.composer.enable}
+              checked={managed()}
+              onChange={setManaged}
+              disabled={busy()}
+            />
           </Show>
-          {/* The worktrees arrive on their own; the field waits for them
+          <Show when={!past.selected()}>
+            {/* The worktrees arrive on their own; the field waits for them
               alone. */}
-          <Loading fallback={null}>
-            <div class="single-agent-field">
-              <label for={ids.folder}>{strings.terminal.checkout}</label>
-              <Dropdown
-                id={ids.folder}
-                label={strings.terminal.checkout}
-                name="folder"
-                value={folder()}
-                disabled={busy()}
-                options={[
-                  { value: "", label: strings.terminal.mainCheckout },
-                  ...props.controls.worktrees().map((worktree) => ({
-                    value: worktree.id,
-                    label: worktree.path,
-                  })),
-                ]}
-                onChange={setFolder}
-              />
-            </div>
-          </Loading>
+            <Loading fallback={null}>
+              <div class="single-agent-field">
+                <label for={ids.folder}>{strings.terminal.checkout}</label>
+                <Dropdown
+                  id={ids.folder}
+                  label={strings.terminal.checkout}
+                  name="folder"
+                  value={folder()}
+                  disabled={busy()}
+                  options={[
+                    { value: "", label: strings.terminal.mainCheckout },
+                    ...props.controls.worktrees().map((worktree) => ({
+                      value: worktree.id,
+                      label: worktree.path,
+                    })),
+                  ]}
+                  onChange={setFolder}
+                />
+              </div>
+            </Loading>
+          </Show>
         </div>
+        <PastSessions picker={past} disabled={busy()} />
         <div class="core-form-actions">
           <button
             type="submit"
             class="primary"
-            disabled={busy() || Boolean(blocked())}
+            disabled={busy() || past.loading() || Boolean(blocked())}
             aria-describedby={blocked() ? ids.reason : undefined}
           >
             <ClientMark client={client()} />
-            {client() === "codex"
-              ? strings.shell.palette.actions.launchCodex
-              : text.start}
+            {past.selected()
+              ? strings.terminal.past.submit
+              : client() === "codex"
+                ? strings.shell.palette.actions.launchCodex
+                : text.start}
           </button>
         </div>
       </form>
