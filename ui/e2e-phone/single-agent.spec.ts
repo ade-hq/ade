@@ -3,7 +3,8 @@
 // (fake-claude.mjs), which reports through ADE's real hooks. The owner opens
 // the project and presses one button; the agent's tab starts and shows
 // waiting for you, working, waiting again with the run's tokens. A second
-// role is refused with its reason, and the actions that stop a working agent
+// role is unavailable and the Overview links to the project mode setting.
+// The actions that stop a working agent
 // ask first while it works (ADE-58 N2), bound to the run they were asked
 // about (review B1). Screens at 1440 and 390 px.
 //
@@ -212,7 +213,10 @@ test("the agent works, then waits for you, with this run's tokens", async ({
   await expect(roleHeader(agent).getByText(/^1\s234$/)).toBeVisible();
 });
 
-test("a second role is refused with its reason", async ({ page, request }) => {
+test("a single agent has a mode link to Settings", async ({
+  page,
+  request,
+}) => {
   const agent = await openAgent(page, request);
   const header = roleHeader(agent);
   await openMore(agent);
@@ -220,11 +224,26 @@ test("a second role is refused with its reason", async ({ page, request }) => {
   await expect(
     menu.getByRole("button", { name: "Добавить агента" }),
   ).toHaveCount(0);
-  const second = header.getByRole("button", { name: "Собрать команду" });
-  await expect(second).toBeDisabled();
-  await expect(second).toHaveAccessibleDescription(
-    "В этом проекте работает один агент. Второй появится вместе с командным режимом.",
-  );
+  await expect(
+    agent.getByText("Режим: один агент", { exact: true }),
+  ).toBeVisible();
+  const link = agent.getByRole("link", {
+    name: "Собрать команду",
+    exact: true,
+  });
+  await expect(link).toHaveClass(/\bquiet\b/);
+  await link.click();
+  const settings = page.getByRole("tabpanel", { name: "Настройки" });
+  const mode = settings.locator(".control-project-mode").getByRole("combobox");
+  await expect(mode).toBeEnabled();
+  await expect(mode).toHaveText("Один агент");
+  await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+  await expect(
+    agent.getByText("Режим: один агент", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("tab", { name: "Агенты", exact: true }),
+  ).toHaveCount(0);
 });
 
 /** Start a new generation, asking for a fresh session when Start would resume. */

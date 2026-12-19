@@ -17,6 +17,7 @@ import type {
   CoreActions,
   Project,
 } from "../data/projects-source";
+import type { CoreClient } from "../ipc/client";
 import type {
   Common_AdapterAgentMode,
   Common_ControlConsent,
@@ -241,6 +242,13 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
       </Show>
     </form>
   );
+}
+
+export function projectModeAvailable(
+  control: ControlActions | null,
+  client: CoreClient | null | undefined,
+): boolean {
+  return control !== null || client?.welcome.principal.kind === "owner";
 }
 
 /** «Режим проекта»: «Один агент» or «Команда». */

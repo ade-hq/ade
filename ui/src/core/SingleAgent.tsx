@@ -27,7 +27,7 @@ import type {
   Common_ControlApproval,
   Common_Terminal,
 } from "../ipc/wire.generated";
-import type { ControlActions } from "../data/projects-source";
+import type { AccountActions, ControlActions } from "../data/projects-source";
 import { LimitRing } from "../overview/LimitRing";
 import { Card } from "../overview/parts";
 import { planReason } from "../accounts/AccountPlanStatus";
@@ -44,6 +44,7 @@ import {
   useControlActions,
 } from "./ApprovalRows";
 import { ErrorMessage, Progress } from "./parts";
+import { projectModeAvailable } from "./ProjectControl";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
 import { adoptionReason, type RoleLaunchDefaults } from "./CoreRoleForm";
@@ -193,17 +194,19 @@ export function SingleAgent(props: {
               <UsersIcon />
               {text.mode}
             </span>
-            <a
-              class="quiet role-tab-team"
-              href={props.modeHref}
-              onClick={(event) => {
-                followInApp(event, props.modeHref);
-                if (event.defaultPrevented) props.onMode();
-              }}
-            >
-              {text.team}
-              <ChevronRight />
-            </a>
+            <Show when={projectModeAvailable(control(), client())}>
+              <a
+                class="quiet role-tab-team"
+                href={props.modeHref}
+                onClick={(event) => {
+                  followInApp(event, props.modeHref);
+                  if (event.defaultPrevented) props.onMode();
+                }}
+              >
+                {text.team}
+                <ChevronRight />
+              </a>
+            </Show>
           </div>
           <Show when={!anyWaiting()}>
             {/* Where focus goes once the last approval leaves «Ждёт вас». */}
@@ -347,10 +350,10 @@ function HandAgent(props: {
         <div class="single-agent-row-who">
           <span class="single-agent-row-client">
             <ClientName client={client()}>
-              {strings.accounts.clients[client()]}
+              {strings.accounts.clients[client()]}{" "}
+              {strings.shell.card.agentState.standalone}
             </ClientName>
           </span>
-          <span>{text.handRunning}</span>
           <button type="button" class="quiet" onClick={props.onOpen}>
             {text.openTerminal(props.terminal.title)}
           </button>
@@ -544,6 +547,8 @@ export function createSingleStartSelection(
 ) {
   const [selection, setSelection] = createSignal<StartSelection>();
   const { accounts, projectId } = controls;
+  let previousActions: AccountActions | null = null;
+  let previousClient: Common_AccountClient | undefined;
   createEffect(
     () => ({
       actions: open() ? accounts() : null,
@@ -552,7 +557,11 @@ export function createSingleStartSelection(
       accounts: accounts()?.list(),
     }),
     ({ actions, client }) => {
-      setSelection(undefined);
+      // Account and plan events refresh the selection without clearing the rings.
+      if (actions !== previousActions || client !== previousClient)
+        setSelection(undefined);
+      previousActions = actions;
+      previousClient = client;
       if (!actions) return;
       let active = true;
       async function select() {

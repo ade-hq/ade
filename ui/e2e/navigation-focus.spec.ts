@@ -152,7 +152,7 @@ for (const width of [390, 1440]) {
       await expectKeyboardRing(inactive);
 
       await expect(
-        page.getByRole("button", { name: "Start", exact: true }),
+        page.getByRole("button", { name: "Start the agent", exact: true }),
       ).toBeHidden();
     });
   });

@@ -1133,7 +1133,6 @@ export const en = {
       /** ADE-73: the agent before its start, one row; Start opens the form. */
       open: "Start the agent",
       idle: "Not started",
-      handRunning: "Running outside the project agent",
       openTerminal: (title: string) => `Open terminal “${title}”`,
       adopt: "Make it the project agent",
       startNew: "Start a new agent",

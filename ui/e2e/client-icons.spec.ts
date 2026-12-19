@@ -421,7 +421,7 @@ for (const width of [390, 1440]) {
     // ADE-73: before its start the agent is one row; «Запустить» opens the form.
     await page
       .locator(".single-agent")
-      .getByRole("button", { name: "Запустить", exact: true })
+      .getByRole("button", { name: "Запустить агента", exact: true })
       .click();
     const form = page.locator(".single-agent-start");
     const start = form.getByRole("button", {
@@ -533,7 +533,7 @@ for (const width of [390, 1440]) {
     // ADE-73: before its start the agent is one row; «Запустить» opens the form.
     await page
       .locator(".single-agent")
-      .getByRole("button", { name: "Запустить", exact: true })
+      .getByRole("button", { name: "Запустить агента", exact: true })
       .click();
     await expect(
       page.locator(".single-agent-start").getByRole("button", {
