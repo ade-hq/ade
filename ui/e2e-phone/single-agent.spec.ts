@@ -224,6 +224,7 @@ test("a single agent has a mode link to Settings", async ({
   await expect(
     menu.getByRole("button", { name: "Добавить агента" }),
   ).toHaveCount(0);
+  await header.getByRole("button", { name: "Ещё действия" }).click();
   await expect(
     agent.getByText("Режим: один агент", { exact: true }),
   ).toBeVisible();
