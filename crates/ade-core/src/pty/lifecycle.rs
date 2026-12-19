@@ -5,6 +5,8 @@ mod gates;
 mod handovers;
 pub(crate) mod managed_plan;
 mod moves;
+mod past;
+pub(crate) use past::list as past_sessions;
 mod queued_dispatch;
 mod reap;
 mod roles;
@@ -89,6 +91,7 @@ struct Start<'a> {
 }
 
 enum Accounts {
+    Past(Box<past::Selection>),
     Disabled,
     Shell(Option<Vec<AccountBinding>>),
     SignIn(AccountBinding),
@@ -121,6 +124,12 @@ impl Manager {
         args: &CreateArgs,
         accounts: bool,
     ) -> Result<JsonObject> {
+        if let Some(source) = &args.resume_past {
+            return self.create_past(service, store, receipt, args, source);
+        }
+        if args.target_account_id.is_some() {
+            return Err(invalid("/args/target_account_id"));
+        }
         self.start(
             service,
             store,
@@ -346,6 +355,7 @@ impl Manager {
             row.state = State::Starting;
             row.updated_at = at;
             let bindings = match &start.accounts {
+                Accounts::Past(selection) => selection.bindings(),
                 Accounts::Disabled => Vec::new(),
                 Accounts::Shell(explicit) => service.shell_bindings(
                     &store,
@@ -437,6 +447,9 @@ impl Manager {
                 }
             }
             let bindings = service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?;
+            if let Accounts::Past(selection) = &start.accounts {
+                selection.check_shell(service, &store, &row, &mut spec.env)?;
+            }
             for entry in &start.env {
                 spec.env.set(&entry.name, &entry.value);
             }
@@ -902,7 +915,9 @@ impl Manager {
                     object(SignInResult {
                         terminal_id: row.id.clone(),
                     })
-                } else if let Some(agent) = &view.agent {
+                } else if let Some(agent) = &view.agent
+                    && receipt.is_none_or(|receipt| receipt.request.op != "terminal.create")
+                {
                     let mut role = store
                         .role(&agent.role_id)
                         .map_err(store_failure)?

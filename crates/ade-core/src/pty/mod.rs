@@ -807,6 +807,7 @@ impl Manager {
             .collect::<Result<_>>()?;
         Ok(ListResult {
             terminals,
+            past_sessions: None,
             adoption: None,
         })
     }

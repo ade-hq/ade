@@ -875,3 +875,78 @@ fn switch_outcome(
         "done": done, "share_percent": share, "failure": failure,
     })))
 }
+
+/// A read-only hint for a new start. Never change the chosen client on resume.
+pub(super) fn start_hint(
+    service: &Service,
+    db: &SharedStore,
+    project: &str,
+    key: &str,
+    client: AccountClient,
+) -> Result<Option<String>> {
+    let (plan, role, cwd) = {
+        let store = db.lock().expect("store poisoned");
+        let role = store
+            .roles(Some(project), false)
+            .map_err(store_failure)?
+            .into_iter()
+            .find(|role| role.key == key);
+        let Some(plan) = read(&store, project)? else {
+            let (id, _) = crate::accounts::select(
+                &store,
+                &ResolveArgs {
+                    project_id: Some(project.into()),
+                    role_id: role.map(|r| r.id),
+                    client,
+                    account_id: None,
+                },
+            )?;
+            return Ok(Some(id));
+        };
+        (
+            plan,
+            role,
+            super::roles::role_project_record(&store, project)?.canonical_path,
+        )
+    };
+    let kind = role.as_ref().map_or_else(
+        || match ControlSet::for_owner_key(key) {
+            ControlSet::Pm | ControlSet::Lead | ControlSet::Duty => Kind::Standing,
+            _ => Kind::Implementation,
+        },
+        kind,
+    );
+    let request = pick::Request {
+        project_id: project.into(),
+        kind,
+        risk: None,
+        needs: Default::default(),
+        image_attachments: false,
+        intent: pick::Intent::New {
+            unbound_worker: role.as_ref().is_none_or(|r| r.session.is_none())
+                && kind != Kind::Standing,
+        },
+        limit_stops: Vec::new(),
+    };
+    let (policy, criteria) = prepare(
+        service,
+        db,
+        plan,
+        request,
+        None,
+        cwd.as_path(),
+        Scan {
+            excluded: BTreeSet::new(),
+            refresh: false,
+        },
+    )?;
+    let store = db.lock().expect("store poisoned");
+    Ok(
+        match criteria.evaluate(&store, &policy, None, None)?.outcome {
+            pick::Outcome::Selected(selected) if selected.tuple.client == client => {
+                Some(selected.account_id)
+            }
+            _ => None,
+        },
+    )
+}
