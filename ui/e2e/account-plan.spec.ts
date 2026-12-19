@@ -293,11 +293,14 @@ async function open(
       },
     },
   };
-  const [first, second] = roles;
-  if (!first || !second) throw new Error("Role fixtures are missing");
+  const worker = roles.find((role) => role.id === agent.role_id);
+  const reviewer = roles.find(
+    (role) => role.project_id === teamProject.id && role.id !== agent.role_id,
+  );
+  if (!worker || !reviewer) throw new Error("Role fixtures are missing");
   const team = [
-    { ...first, title: "Worker 1" },
-    { ...second, title: "Reviewer 1" },
+    { ...worker, title: "Worker 1" },
+    { ...reviewer, title: "Reviewer 1" },
   ];
   const observed: Read["limits"] = [
     {
