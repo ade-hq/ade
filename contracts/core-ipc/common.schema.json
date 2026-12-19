@@ -3713,14 +3713,30 @@
       "additionalProperties": false
     },
     "account_plan_preview_args": {
-      "type": "object",
-      "properties": {
-        "project_id": {"$ref": "#/$defs/Uuid7"},
-        "role_id": {"$ref": "#/$defs/Uuid7"},
-        "plan": {"$ref": "#/$defs/AccountPlan"}
-      },
-      "required": ["project_id"],
-      "additionalProperties": false
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "project_id": {"$ref": "#/$defs/Uuid7"},
+            "role_id": {"$ref": "#/$defs/Uuid7"},
+            "plan": {"$ref": "#/$defs/AccountPlan"},
+            "target": false
+          },
+          "required": ["project_id", "role_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "project_id": {"$ref": "#/$defs/Uuid7"},
+            "target": {"const": "new_agent"},
+            "role_id": false,
+            "plan": false
+          },
+          "required": ["project_id", "target"],
+          "additionalProperties": false
+        }
+      ]
     },
     "account_plan_result": {
       "type": "object",

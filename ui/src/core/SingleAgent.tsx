@@ -563,7 +563,10 @@ export function createSingleStartSelection(
             const saved = await actions.getPlan(project_id);
             if (!active) return;
             if (saved.mode === "managed") {
-              const preview = await actions.previewPlan({ project_id });
+              const preview = await actions.previewPlan({
+                project_id,
+                target: "new_agent",
+              });
               if (active) {
                 setSelection({
                   managed: true,

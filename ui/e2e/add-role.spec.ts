@@ -276,7 +276,8 @@ function bridge(
         });
       case "account.plan.preview": {
         const args = input as Args<"account.plan.preview">;
-        if (args.project_id !== project.id || args.role_id) break;
+        if (args.project_id !== project.id || args.target !== "new_agent")
+          break;
         return reply({
           active: null,
           outcome: null,

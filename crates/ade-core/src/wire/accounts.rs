@@ -1153,10 +1153,26 @@ pub struct AccountPlanGetArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_id: Option<Uuid7>,
 }
-args!(AccountPlanPreviewArgs { project_id: Uuid7 } optional {
-    role_id: Uuid7,
-    plan: crate::store::account_plan::AccountPlan
-});
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountPlanPreviewTarget {
+    NewAgent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum AccountPlanPreviewArgs {
+    Role {
+        project_id: Uuid7,
+        role_id: Uuid7,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        plan: Option<crate::store::account_plan::AccountPlan>,
+    },
+    Start {
+        project_id: Uuid7,
+        target: AccountPlanPreviewTarget,
+    },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
