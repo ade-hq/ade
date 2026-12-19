@@ -554,7 +554,7 @@ for (const language of ["en", "ru"] as const) {
           );
         expect(fields[0]).toBeLessThan(fields[1]!);
         expect(fields[1]).toBeLessThan(fields[2]!);
-      } else if (width === 1024 || width === 1200) {
+      } else if (width === 1024) {
         await expect(columns).toBeHidden();
         await expect(middle.locator(".pick-rule-field label")).toHaveText([
           text.client,
@@ -572,9 +572,24 @@ for (const language of ["en", "ru"] as const) {
           const { top, height } = element.getBoundingClientRect();
           return top + height / 2;
         };
-        const baseline = await client.evaluate(center);
-        for (const control of [model, effort, up, down, remove])
-          expect(await control.evaluate(center)).toBeCloseTo(baseline, 0);
+        if (width === 1200) {
+          for (const rule of await rules.all()) {
+            const controls = await rule
+              .getByRole("combobox")
+              .or(rule.getByRole("button"))
+              .all();
+            expect(controls).toHaveLength(6);
+            const baseline = await rule
+              .locator(".pick-rule-number")
+              .evaluate(center);
+            for (const control of controls)
+              expect(await control.evaluate(center)).toBeCloseTo(baseline, 0);
+          }
+        } else {
+          const baseline = await client.evaluate(center);
+          for (const control of [model, effort, up, down, remove])
+            expect(await control.evaluate(center)).toBeCloseTo(baseline, 0);
+        }
       }
       const actionTop = await up.evaluate(
         (element) => element.getBoundingClientRect().top,
