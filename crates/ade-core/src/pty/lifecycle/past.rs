@@ -338,6 +338,25 @@ impl Selection {
         self.account_id != self.origin.row.account_id
     }
 
+    pub(super) fn carries_file(&self) -> bool {
+        self.moving() && self.binding.client == AccountClient::ClaudeCode
+    }
+
+    pub(super) fn copy_history(&self, target: &Path) -> Result<()> {
+        let origin = &self.origin;
+        let route = carry::route(&origin.root, target, &origin.row.session_id)
+            .map_err(moves::carry_failure)?;
+        if route.source != origin.path {
+            return Err(not_resumable("missing"));
+        }
+        let carried = carry::carry(&route).map_err(moves::carry_failure)?;
+        if carry::digest(&carried.path).map_err(|_| internal())? != (carried.bytes, carried.sha256)
+        {
+            return Err(moves::unsupported("history_conflict"));
+        }
+        Ok(())
+    }
+
     pub(super) fn prepare(
         &self,
         service: &Service,
@@ -377,14 +396,13 @@ impl Selection {
             confirm_spend: false,
             billing: None,
         })?;
-        if source.client == AccountClient::ClaudeCode {
-            let home = service.account_home(&target).ok_or_else(internal)?;
-            copy_history(&self.origin, &home)?;
-        } else if service
-            .shared_history(&target)
-            .and_then(|root| root.canonicalize().ok())
-            .as_ref()
-            != Some(&self.origin.root)
+        // The actual Claude copy waits for the launch-time gate checks.
+        if !self.carries_file()
+            && service
+                .shared_history(&target)
+                .and_then(|root| root.canonicalize().ok())
+                .as_ref()
+                != Some(&self.origin.root)
         {
             return Err(moves::unsupported("plain_home"));
         }
@@ -392,17 +410,18 @@ impl Selection {
     }
 }
 
-fn copy_history(origin: &Candidate, target: &Path) -> Result<()> {
-    let route =
-        carry::route(&origin.root, target, &origin.row.session_id).map_err(moves::carry_failure)?;
-    if route.source != origin.path {
-        return Err(not_resumable("missing"));
-    }
-    let carried = carry::carry(&route).map_err(moves::carry_failure)?;
-    if carry::digest(&carried.path).map_err(|_| internal())? != (carried.bytes, carried.sha256) {
-        return Err(moves::unsupported("history_conflict"));
-    }
-    Ok(())
+pub(super) fn project_mode(store: &Store, project: &str) -> Result<AdapterAgentMode> {
+    store
+        .agent_mode(project)
+        .map_err(store_failure)?
+        .ok_or_else(|| {
+            error(
+                ErrorCode::Conflict,
+                "The project has no agent mode",
+                false,
+                json!({"reason":"agent_mode_unset"}),
+            )
+        })
 }
 
 impl Manager {
@@ -430,8 +449,7 @@ impl Manager {
             let project = resolve_location(service, &store, &args.cwd)?
                 .project
                 .ok_or_else(|| invalid("/args/cwd"))?;
-            let single = store.agent_mode(&project).map_err(store_failure)?
-                == Some(AdapterAgentMode::Single);
+            let single = project_mode(&store, &project)? == AdapterAgentMode::Single;
             (project, single)
         };
         if single {
@@ -520,12 +538,17 @@ impl Selection {
         env: &mut Environment,
     ) -> Result<()> {
         self.check(service, store)?;
-        if row.cwd_canonical.as_path() != self.origin.cwd
-            || store
-                .agent_mode(row.project_id.as_deref().ok_or_else(internal)?)
-                .map_err(store_failure)?
-                != Some(AdapterAgentMode::Team)
+        if project_mode(store, row.project_id.as_deref().ok_or_else(internal)?)?
+            != AdapterAgentMode::Team
         {
+            return Err(error(
+                ErrorCode::Conflict,
+                "The agent mode changed during launch",
+                true,
+                json!({"reason":"agent_mode_changed"}),
+            ));
+        }
+        if row.cwd_canonical.as_path() != self.origin.cwd {
             return Err(not_resumable("missing"));
         }
         if let Some(id) = &self.account_id {
@@ -548,6 +571,10 @@ impl Selection {
             .map_err(store_failure)?
             {
                 return Err(refusal);
+            }
+            if self.carries_file() {
+                let target = service.account_home(&account).ok_or_else(internal)?;
+                self.copy_history(&target)?;
             }
         } else if let Some(name) = self.binding.client.home_variable() {
             env.remove(OsStr::new(name));

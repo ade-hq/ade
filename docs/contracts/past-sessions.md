@@ -11,12 +11,14 @@ no pick means null. Without a managed plan the ordinary account order applies.
 
 Return at most 20 rows for the requested client, newest file modification
 first, across live accounts and the client default. An adopted default appears
-once. Shared history is one conversation per id. Prefer a known ADE binding
+once. For Claude Code, offer only the newest copy of each id across homes,
+including after a carry. A stale selection of the older copy fails on rediscovery.
+Shared history is one conversation per id. Prefer a known ADE binding
 for its account when available. A row has
 
 - `client`, `session_id`, `account_id` (null for an unregistered default),
   `worktree_id` (null for the main checkout),
-- `title` (at most 120 characters of the first owner prompt's first line,
+- `title` (at most 120 characters of the first owner prompt's first non-empty line,
   empty if unavailable), `last_activity` (UTC), `live` (an ADE terminal
   holds or reports the id), and `can_move_to_plan` (history is portable to
   the distinct proposed account, subject to launch checks).
@@ -27,8 +29,14 @@ worktrees. A folder slug alone can collide. Claude Code uses
 Windows drive colon and separators replaced by hyphens. Codex identifies
 a rollout under `sessions` by its first `session_meta`. Qwen Code uses
 `projects/<project>/chats/<uuid>.jsonl` in the effective runtime. Ignore
-unreadable and malformed records. Read bounded prefixes and never return
-transcript paths, tool data, later turns or environment details in these rows.
+unreadable files and files with malformed complete records before the prompt.
+Open at most the 200 newest candidates per home, ordered by modification
+time. Read at most 2 MiB per file. Skip rows larger than 256 KiB through
+the next newline. A partial row at the byte limit does not invalidate earlier
+records. Claude Code and Qwen can establish the id and cwd from a later user
+or assistant row. Codex requires a complete initial metadata row. Once the
+id and cwd are known, return an empty title if no prompt fits. Never return
+transcript paths, tool data or environment details in these rows.
 
 ## Start
 
@@ -51,7 +59,25 @@ an expected id only. The adapter still verifies the launched generation by
 Both paths are owner/phone only. Omit the target to stay in the source home
 even when the plan recommends another. No history moves in that case.
 An explicit change uses [accounts section 5.5](accounts.md#55-history-per-client-what-a-move-carries-and-the-sharing-research).
-Claude Code copies one file and verifies the copy before launch. Codex and
+Claude Code copies one file and verifies the copy after the start gates pass and before launch. Codex and
 Qwen require shared history on both ends. The form offers no move from a
 plain Codex or Qwen home and explains that the session can continue only
 on the account that holds its history. A failed start never deletes history.
+
+## Refusals
+
+The normal project, account and launch checks still apply. For the session
+picker, use the error code and `details.reason` unless the table names
+`details.at`.
+
+| Code | Reason or location | Meaning |
+| --- | --- | --- |
+| `permission_denied` | `owner_only` | Only the owner and paired phone can list or start past sessions. |
+| `not_resumable` | `missing` | The selected copy, checkout or session is no longer available or uniquely identifiable. Refresh the list. |
+| `not_resumable` | `lease_held` | An ADE terminal holds the session or an earlier process may still be running. |
+| `not_resumable` | `outside_authority` | An outside launcher owns recovery for this session. |
+| `move_not_supported` | `plain_home` | Codex or Qwen history is unavailable on the other account. Continue on the source. |
+| `move_not_supported` | `history_conflict` | Claude history is ambiguous, divergent or failed copy verification. |
+| `invalid_argument` | `details.at` = `/args/resume_past` | The selector conflicts with the start arguments. |
+| `invalid_argument` | `details.at` = `/args/target_account_id` | A terminal target needs a past session. |
+| `conflict` | `agent_mode_unset` or `agent_mode_changed` | The project has no agent mode or changed mode during terminal launch. Refresh the project. |
