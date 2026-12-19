@@ -417,6 +417,18 @@ for (const language of ["ru", "en"] as const) {
       ).toBeVisible();
       await expect(account(claude.id)).toContainText(text.skipped("Codex"));
       await editor.getByRole("button", { name: text.edit }).click();
+      if (width === 1440) {
+        const actions = account(active.id).locator(".account-plan-actions");
+        for (const name of [text.up, text.down, text.remove]) {
+          const button = actions.getByRole("button", { name, exact: true });
+          await expect(button.locator("svg")).toBeVisible();
+        }
+      }
+      await expect(
+        account(active.id).locator(".account-plan-usage"),
+      ).toContainText(
+        language === "ru" ? "На этом проекте (неделя)" : "This project (week)",
+      );
       const unlimited = account(active.id)
         .getByLabel(text.unlimited, { exact: true })
         .first();
@@ -532,7 +544,10 @@ test("Phone row menu and named blocked role", async ({ page }) => {
   const editor = page.locator(".account-plan");
   await editor.getByRole("button", { name: text.edit }).click();
   const row = editor.locator(`[data-account-id="${active.id}"]`);
+  await expect(row.locator(".account-plan-actions")).toBeHidden();
   await row.getByRole("button", { name: `${text.actions} · Codex 1` }).click();
+  for (const name of [text.up, text.down, text.remove])
+    await expect(row.getByRole("button", { name, exact: true })).toBeVisible();
   await row.getByRole("button", { name: text.up, exact: true }).press("Enter");
   await expect(editor.locator(".account-plan-row").first()).toHaveAttribute(
     "data-account-id",
