@@ -785,6 +785,29 @@ for (const language of ["en", "ru"] as const) {
   }
 }
 
+test("shows the full max effort label at 1200px in ru", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  const text = labels.ru;
+  const policy = shortPolicy();
+  policy.kinds.standing = [{ ...policy.kinds.standing![0]!, effort: "max" }];
+  const editor = await open(page, "ru", "valid", { policy });
+  const standing = editor.locator('[data-pick-kind="standing"]');
+  await expect(standing.locator(".pick-rule-columns")).toBeVisible();
+  const effort = standing.getByRole("combobox", { name: text.effort });
+  const value = effort.locator(".dropdown-value");
+  await expect(value).toBeVisible();
+  await expect(value).toHaveText("Максимальное");
+  await page.evaluate(() => document.fonts.ready);
+  const { visibleWidth, textWidth } = await value.evaluate((element) => ({
+    visibleWidth: element.clientWidth,
+    textWidth: element.scrollWidth,
+  }));
+  expect(textWidth).toBeLessThanOrEqual(visibleWidth);
+  await capture(page, info, "ru-1200-max-effort", standing);
+});
+
 test("saves one policy with edits from both the form and JSON", async ({
   page,
 }) => {
