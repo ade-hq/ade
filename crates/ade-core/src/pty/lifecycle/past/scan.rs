@@ -1,8 +1,10 @@
 //! Read only enough of each candidate to establish its identity and first prompt.
 use std::{
-    collections::{HashMap, HashSet},
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap, HashSet},
+    ffi::OsStr,
     fs,
-    io::{BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Take},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -13,7 +15,9 @@ use uuid::Uuid;
 
 use super::AccountClient;
 
-const PREFIX: u64 = 512 * 1024;
+const LINE_BYTES: usize = 256 * 1024;
+const FILE_BYTES: u64 = 2 * 1024 * 1024;
+const CANDIDATES_PER_HOME: usize = 200;
 const LIMIT: usize = 20;
 
 pub(super) struct Home {
@@ -97,6 +101,50 @@ fn prompt(client: AccountClient, row: &Value) -> Option<String> {
     }
 }
 
+enum Line {
+    Complete,
+    Oversize,
+    End,
+}
+
+// Never feed a budget-truncated record to the JSON parser. Large image rows
+// are discarded through the next newline without allocating their full size.
+fn read_line(reader: &mut Take<impl BufRead>, line: &mut Vec<u8>) -> io::Result<Line> {
+    line.clear();
+    let size = reader
+        .by_ref()
+        .take(LINE_BYTES as u64 + 1)
+        .read_until(b'\n', line)?;
+    if size == 0 {
+        return Ok(Line::End);
+    }
+    if line.last() == Some(&b'\n') {
+        return Ok(Line::Complete);
+    }
+    if size > LINE_BYTES {
+        reader.skip_until(b'\n')?;
+        return Ok(Line::Oversize);
+    }
+    // A final JSON record need not end in a newline.
+    Ok(if reader.limit() == 0 {
+        Line::End
+    } else {
+        Line::Complete
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct RolloutHeader {
+    r#type: String,
+    payload: RolloutMeta,
+}
+
+#[derive(serde::Deserialize)]
+struct RolloutMeta {
+    id: String,
+    cwd: String,
+}
+
 fn header(
     path: &Path,
     client: AccountClient,
@@ -108,16 +156,17 @@ fn header(
             .map(|path| path.to_path_buf())
     };
     let file = open_regular_nofollow(path).ok()?;
-    let mut lines = BufReader::new(file.take(PREFIX)).split(b'\n');
+    let mut reader = BufReader::new(file).take(FILE_BYTES);
+    let mut line = Vec::new();
     let (id, mut cwd) = if client == AccountClient::Codex {
-        let meta: Value = serde_json::from_slice(&lines.next()?.ok()?).ok()?;
-        if meta["type"] != "session_meta" {
+        if !matches!(read_line(&mut reader, &mut line).ok()?, Line::Complete) {
             return None;
         }
-        (
-            meta["payload"]["id"].as_str()?.to_owned(),
-            Some(checkout(meta["payload"]["cwd"].as_str()?)?),
-        )
+        let meta: RolloutHeader = serde_json::from_slice(&line).ok()?;
+        if meta.r#type != "session_meta" {
+            return None;
+        }
+        (meta.payload.id, Some(checkout(&meta.payload.cwd)?))
     } else {
         (path.file_stem()?.to_str()?.to_owned(), None)
     };
@@ -125,8 +174,12 @@ fn header(
         return None;
     }
     let mut title = String::new();
-    for line in lines {
-        let line = line.ok()?;
+    loop {
+        match read_line(&mut reader, &mut line).ok()? {
+            Line::End => break,
+            Line::Oversize => continue,
+            Line::Complete => {}
+        }
         let row: Value = serde_json::from_slice(&line).ok()?;
         if client != AccountClient::Codex {
             if row["isSidechain"] == true
@@ -144,9 +197,9 @@ fn header(
         if let Some(prompt) = prompt(client, &row) {
             title = prompt
                 .lines()
-                .next()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
                 .unwrap_or_default()
-                .trim()
                 .chars()
                 .filter(|c| !c.is_control())
                 .take(120)
@@ -161,7 +214,9 @@ fn directory(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !is_link(&m))
 }
 
-fn collect(folder: &Path, depth: usize, files: &mut Vec<(SystemTime, PathBuf)>) {
+type Newest = BinaryHeap<Reverse<(SystemTime, PathBuf)>>;
+
+fn collect(folder: &Path, depth: usize, client: AccountClient, files: &mut Newest) {
     if !directory(folder) {
         return;
     }
@@ -175,12 +230,21 @@ fn collect(folder: &Path, depth: usize, files: &mut Vec<(SystemTime, PathBuf)>) 
             continue;
         }
         if meta.is_dir() && depth > 0 {
-            collect(&path, depth - 1, files);
+            collect(&path, depth - 1, client, files);
         } else if meta.is_file()
             && path.extension().is_some_and(|s| s == "jsonl")
+            && let Some(stem) = path.file_stem().and_then(OsStr::to_str)
+            && (if client == AccountClient::Codex {
+                stem.starts_with("rollout-")
+            } else {
+                Uuid::parse_str(stem).is_ok()
+            })
             && let Ok(at) = meta.modified()
         {
-            files.push((at, path));
+            files.push(Reverse((at, path)));
+            if files.len() > CANDIDATES_PER_HOME {
+                files.pop();
+            }
         }
     }
 }
@@ -192,32 +256,31 @@ pub(super) fn recent(client: AccountClient, homes: &[Home], checkouts: &[PathBuf
         .collect();
     let mut candidates = Vec::new();
     for (index, home) in homes.iter().enumerate() {
-        let mut files = Vec::new();
+        let mut files = Newest::new();
         let projects = home.root.join("projects");
         match client {
             AccountClient::ClaudeCode if directory(&projects) => {
                 for folder in checkouts.iter().filter_map(|p| slug(p)) {
-                    collect(&projects.join(folder), 0, &mut files);
+                    collect(&projects.join(folder), 0, client, &mut files);
                 }
             }
             AccountClient::Codex => {
-                collect(&home.root.join("sessions"), 3, &mut files);
-                files.retain(|(_, p)| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with("rollout-"))
-                });
+                collect(&home.root.join("sessions"), 3, client, &mut files);
             }
             AccountClient::QwenCode if directory(&projects) => {
                 if let Ok(dirs) = fs::read_dir(projects) {
                     for dir in dirs.flatten().filter(|d| directory(&d.path())) {
-                        collect(&dir.path().join("chats"), 0, &mut files);
+                        collect(&dir.path().join("chats"), 0, client, &mut files);
                     }
                 }
             }
             _ => continue,
         }
-        candidates.extend(files.into_iter().map(|(at, path)| (at, path, index)));
+        candidates.extend(
+            files
+                .into_iter()
+                .map(|Reverse((at, path))| (at, path, index)),
+        );
     }
     candidates.sort_unstable_by(|a, b| b.cmp(a));
     let mut seen = HashSet::new();
@@ -225,7 +288,10 @@ pub(super) fn recent(client: AccountClient, homes: &[Home], checkouts: &[PathBuf
         .into_iter()
         .filter_map(|(modified, path, home)| {
             let (id, cwd, title) = header(&path, client, &paths)?;
-            if !seen.insert((home, id.clone())) {
+            // A Claude carry leaves the source in place. Only the newest
+            // transcript can be offered, including on start-time rediscovery.
+            let scope = (client != AccountClient::ClaudeCode).then_some(home);
+            if !seen.insert((scope, id.clone())) {
                 return None;
             }
             Some(Entry {

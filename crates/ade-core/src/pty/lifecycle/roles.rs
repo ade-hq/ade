@@ -425,10 +425,14 @@ impl Manager {
             }
             let project = role_project_record(&store, &args.project_id)?;
             // The stored mode decides (core-ipc 15.4): a team project takes any role key.
-            let mode = store
-                .agent_mode(&args.project_id)
-                .map_err(store_failure)?
-                .ok_or_else(|| not_found("project", &args.project_id))?;
+            let mode = if past.is_some() {
+                past::project_mode(&store, &args.project_id)?
+            } else {
+                store
+                    .agent_mode(&args.project_id)
+                    .map_err(store_failure)?
+                    .ok_or_else(|| not_found("project", &args.project_id))?
+            };
             let roles = store
                 .roles(Some(&args.project_id), false)
                 .map_err(store_failure)?;
@@ -815,7 +819,7 @@ impl Manager {
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
             },
-            past.is_some() && account_id.is_none(),
+            past.as_ref(),
         )?;
         launch.non_metered = past.as_ref().is_some_and(past::Selection::moving);
         launch.past = past;
@@ -1569,6 +1573,9 @@ impl Manager {
                 None => crate::supervisor::duty::supersede(&store, &role.id, now())
                     .map_err(store_failure)?,
             };
+            if let Some(selection) = past.as_ref().filter(|s| s.carries_file()) {
+                selection.copy_history(&plan.generation.home)?;
+            }
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)
                 .map_err(store_failure)?;
@@ -2104,7 +2111,7 @@ pub(super) fn plan_role(
     project: &ProjectRecord,
     options: LaunchOptions<'_>,
 ) -> Result<RoleLaunch> {
-    plan_start(service, role, row, location, project, options, false)
+    plan_start(service, role, row, location, project, options, None)
 }
 
 fn plan_start(
@@ -2114,8 +2121,9 @@ fn plan_start(
     location: Location,
     project: &ProjectRecord,
     options: LaunchOptions<'_>,
-    unregistered: bool,
+    past: Option<&past::Selection>,
 ) -> Result<RoleLaunch> {
+    let unregistered = past.is_some() && options.account_id.is_none();
     crate::accounts::require_launch_available(role.client, "agent.start")?;
     let client = role.client.definition();
     if project.origin == ProjectOrigin::Sandbox && !client.capabilities.sandbox_replay {
@@ -2198,6 +2206,7 @@ fn plan_start(
     if let Some(session) = options
         .resume
         .filter(|_| role.client != AccountClient::OpenCode2)
+        .filter(|_| !past.is_some_and(past::Selection::carries_file))
     {
         let home = resume_home(role.client, &env, cwd, owner_home, account.home.as_deref());
         check_transcript(&home, session)?;

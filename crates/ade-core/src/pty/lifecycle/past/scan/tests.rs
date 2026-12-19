@@ -129,3 +129,108 @@ fn qwen_requires_the_chat_cwd_and_skips_non_owner_messages() {
         "Start here"
     );
 }
+
+#[test]
+fn large_first_user_rows_preserve_the_next_identity_and_prompt() {
+    let temp = tempfile::tempdir().unwrap();
+    let homes = [home(temp.path().to_owned())];
+    let cwd = "/work/project";
+    let paths = [PathBuf::from(cwd)];
+    let id = Uuid::now_v7();
+    let image = "a".repeat(3 * LINE_BYTES);
+    let large = json!({"type":"user","cwd":cwd,"sessionId":id,
+        "message":{"content":[{"type":"image","source":{"data":image}}]}});
+    let reply = json!({"type":"assistant","cwd":cwd,"sessionId":id});
+    let file = homes[0]
+        .root
+        .join(format!("projects/-work-project/{id}.jsonl"));
+    put(&file, &format!("{large}\n{reply}\n"), 1);
+    let rows = recent(AccountClient::ClaudeCode, &homes, &paths);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, id.to_string());
+    assert!(rows[0].title.is_empty());
+
+    let meta = json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}});
+    let large = json!({"type":"response_item","payload":{"role":"user","type":"message",
+        "content":[{"type":"input_image","image_url":image}]}});
+    let prompt = json!({"type":"event_msg","payload":{"type":"user_message","message":" \n\n  Inspect screenshot  \nsecond line"}});
+    let file = homes[0].root.join(format!("sessions/rollout-{id}.jsonl"));
+    put(&file, &format!("{meta}\n{large}\n{prompt}\n"), 1);
+    let rows = recent(AccountClient::Codex, &homes, &paths);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, id.to_string());
+    assert_eq!(rows[0].title, "Inspect screenshot");
+}
+
+#[test]
+fn a_record_cut_by_the_file_budget_is_not_a_malformed_record() {
+    let temp = tempfile::tempdir().unwrap();
+    let homes = [home(temp.path().to_owned())];
+    let cwd = "/work/project";
+    let paths = [PathBuf::from(cwd)];
+    let id = Uuid::now_v7();
+    let meta = json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}});
+    let file = homes[0].root.join(format!("sessions/rollout-{id}.jsonl"));
+    let mut content = format!("{meta}\n");
+    let skip = format!("{}\n", json!({"padding":"x".repeat(LINE_BYTES)}));
+    while content.len() + skip.len() < FILE_BYTES as usize {
+        content.push_str(&skip);
+    }
+    content.push_str(&" ".repeat(FILE_BYTES as usize - content.len() - 10));
+    content.push_str("{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"outside\"}}\n");
+    put(&file, &content, 1);
+    let rows = recent(AccountClient::Codex, &homes, &paths);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].title.is_empty());
+    put(&file, &format!("{meta}\nmalformed\n"), 2);
+    assert!(recent(AccountClient::Codex, &homes, &paths).is_empty());
+}
+
+#[test]
+fn newest_claude_copy_wins_across_homes() {
+    let temp = tempfile::tempdir().unwrap();
+    let homes = [
+        home(temp.path().join("destination")),
+        home(temp.path().join("source")),
+    ];
+    let cwd = "/work/project";
+    let id = Uuid::now_v7();
+    let file = format!("projects/-work-project/{id}.jsonl");
+    let row = json!({"type":"user","sessionId":id,"cwd":cwd,"message":{"content":"\n  First line  \nSecond"}});
+    for (index, home) in homes.iter().enumerate() {
+        put(&home.root.join(&file), &row.to_string(), 2 - index as u64);
+    }
+    let rows = recent(AccountClient::ClaudeCode, &homes, &[PathBuf::from(cwd)]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].home, 0);
+    assert_eq!(rows[0].title, "First line");
+}
+
+#[test]
+fn codex_candidate_budget_is_per_home_and_precedes_project_filtering() {
+    let temp = tempfile::tempdir().unwrap();
+    let homes = [
+        home(temp.path().join("busy")),
+        home(temp.path().join("quiet")),
+    ];
+    let cwd = "/work/project";
+    let rollout = |index: usize, at: u64, path: &str| {
+        let id = Uuid::now_v7();
+        let meta = json!({"type":"session_meta","payload":{"id":id,"cwd":path}});
+        put(
+            &homes[index]
+                .root
+                .join(format!("sessions/rollout-{id}.jsonl")),
+            &meta.to_string(),
+            at,
+        );
+    };
+    rollout(0, 0, cwd);
+    rollout(1, 0, cwd);
+    for at in 1..=CANDIDATES_PER_HOME {
+        rollout(0, at as u64, "/work/other");
+    }
+    let rows = recent(AccountClient::Codex, &homes, &[PathBuf::from(cwd)]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].home, 1);
+}
