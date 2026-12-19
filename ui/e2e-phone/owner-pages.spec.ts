@@ -89,8 +89,13 @@ async function shots(
       await expect(
         view.getByRole("button", { name: text[lang].addRole, exact: true }),
       ).toBeVisible();
-    else if (content)
-      await expect(view.getByText(content, { exact: true })).toBeVisible();
+    else if (content) {
+      const ready =
+        section === "status"
+          ? view.getByRole("heading", { name: content, exact: true, level: 3 })
+          : view.getByText(content, { exact: true });
+      await expect(ready).toBeVisible();
+    }
     await desktopRails(page);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     for (const width of [390, 1024, 1200, 1440]) {
