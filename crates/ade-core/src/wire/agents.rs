@@ -391,7 +391,18 @@ pub struct ResumeFromSession {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PastSessionRef {
+    pub client: AccountClient,
+    pub session_id: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub account_id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StartArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_past: Option<PastSessionRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<bool>,
     pub project_id: Uuid7,

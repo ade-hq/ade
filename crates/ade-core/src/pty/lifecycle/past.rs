@@ -1,0 +1,557 @@
+//! Owner-selected conversations. All paths come from the store and the client layout.
+mod scan;
+
+use super::*;
+use crate::{
+    accounts::moves::TargetRequest,
+    claude::carry,
+    store::AccountRecord,
+    supervisor::timestamp,
+    wire::{
+        agents::{
+            AccountClient, AdapterAgentMode, AdapterSession, AdapterVerification, PastSessionRef,
+            RoleName, StartArgs,
+        },
+        common::{Principal, PrincipalKind},
+        projects::ProjectOrigin,
+        terminals::{PastQuery, PastSession, PastSessions},
+    },
+};
+use roles::not_resumable;
+use scan::Home;
+
+pub(super) fn owner(principal: &Principal) -> Result<()> {
+    if !matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
+        return Err(error(
+            ErrorCode::PermissionDenied,
+            "Only the owner can browse or resume past sessions",
+            false,
+            json!({"reason":"owner_only"}),
+        ));
+    }
+    Ok(())
+}
+
+struct Candidate {
+    row: PastSession,
+    root: PathBuf,
+    path: PathBuf,
+    cwd: PathBuf,
+    shared: bool,
+}
+
+fn roots(
+    service: &Service,
+    client: AccountClient,
+    accounts: &[AccountRecord],
+    paths: &[PathBuf],
+) -> Result<Vec<Home>> {
+    let owner = service.platform.paths.home();
+    let default = owner.join(client.plain_home());
+    let env = terminal_environment(service)?;
+    let mut homes = Vec::<Home>::new();
+    let mut add = |root: PathBuf, account: Option<&AccountRecord>, shared: bool| {
+        let root = root.canonicalize().unwrap_or(root);
+        let id = account.map(|a| a.account.id.clone());
+        if let Some(existing) = homes.iter_mut().find(|home| home.root == root) {
+            if let Some(id) = id
+                && !existing.accounts.contains(&id)
+            {
+                existing.accounts.push(id);
+            }
+            return;
+        }
+        homes.push(Home {
+            root,
+            accounts: id.into_iter().collect(),
+            shared,
+        });
+    };
+    for account in accounts
+        .iter()
+        .filter(|a| a.account.client == client)
+        .map(Some)
+        .chain([None])
+    {
+        if let Some(row) = account
+            && let Some(root) = service.shared_history(row)
+        {
+            add(root, account, true);
+            continue;
+        }
+        let home = account.map_or(default.as_path(), |a| a.canonical.as_path());
+        if client == AccountClient::QwenCode {
+            for cwd in paths {
+                add(
+                    client
+                        .definition()
+                        .resume_home(&env, cwd, owner, Some(home)),
+                    account,
+                    false,
+                );
+            }
+        } else {
+            add(home.to_owned(), account, false);
+        }
+    }
+    Ok(homes)
+}
+
+fn discover(
+    service: &Service,
+    db: &SharedStore,
+    project: &str,
+    client: AccountClient,
+    plan: Option<&str>,
+) -> Result<Vec<Candidate>> {
+    let (accounts, paths, worktrees) = {
+        let store = db.lock().expect("store poisoned");
+        let row = roles::role_project_record(&store, project)?;
+        if row.origin == ProjectOrigin::Sandbox {
+            return Err(invalid("/args/project_id"));
+        }
+        let mut paths = vec![row.canonical_path.as_path().to_owned()];
+        let mut worktrees = std::collections::HashMap::new();
+        for tree in store.worktrees(project).map_err(store_failure)? {
+            if tree.state == worktrees::State::Ready
+                && tree.location != worktrees::Location::Main
+                && let Some(path) = tree.canonical_path
+            {
+                paths.push(path.as_path().to_owned());
+                worktrees.insert(path.as_path().to_owned(), tree.id);
+            }
+        }
+        (store.accounts().map_err(store_failure)?, paths, worktrees)
+    };
+    let homes = roots(service, client, &accounts, &paths)?;
+    let entries = scan::recent(client, &homes, &paths);
+    let store = db.lock().expect("store poisoned");
+    let terminals = store.terminals(None, false).map_err(store_failure)?;
+    let roles = store.roles(Some(project), false).map_err(store_failure)?;
+    let mut result = Vec::new();
+    for entry in entries {
+        let home = &homes[entry.home];
+        let mut account_id = home.accounts.first().cloned();
+        if home.accounts.len() > 1
+            && let Some(terminal) = roles
+                .iter()
+                .find(|r| {
+                    r.session.as_ref().is_some_and(|session| {
+                        session.client == client && session.id.as_deref() == Some(entry.id.as_str())
+                    })
+                })
+                .and_then(|r| r.terminal_id.as_deref())
+            && let Some(row) = store.terminal(terminal).map_err(store_failure)?
+            && let Some(binding) = store
+                .claude_account(terminal, row.generation)
+                .map_err(store_failure)?
+            && home.accounts.contains(&binding.account_id)
+        {
+            account_id = Some(binding.account_id);
+        }
+        let live = store
+            .claude_lease(&entry.id, "", client)
+            .map_err(store_failure)?
+            .is_some_and(|l| l.active)
+            || plain_live(service, &terminals, client, &entry.id);
+        let can_move_to_plan = plan.is_some_and(|target| {
+            Some(target) != account_id.as_deref()
+                && (client == AccountClient::ClaudeCode
+                    || (home.shared && home.accounts.iter().any(|id| id == target)))
+        });
+        result.push(Candidate {
+            row: PastSession {
+                client,
+                session_id: entry.id,
+                account_id,
+                worktree_id: worktrees.get(&entry.cwd).cloned(),
+                title: entry.title,
+                last_activity: timestamp(
+                    chrono::DateTime::<chrono::Utc>::from(entry.modified).timestamp_millis(),
+                ),
+                live,
+                can_move_to_plan,
+            },
+            root: home.root.clone(),
+            path: entry.path,
+            cwd: entry.cwd,
+            shared: home.shared,
+        });
+    }
+    Ok(result)
+}
+
+fn plain_live(
+    service: &Service,
+    terminals: &[TerminalRecord],
+    client: AccountClient,
+    id: &str,
+) -> bool {
+    terminals
+        .iter()
+        .filter(|row| matches!(row.state, State::Starting | State::Running))
+        .any(|row| {
+            let program = Path::new(&row.shell.program)
+                .file_stem()
+                .and_then(OsStr::to_str);
+            let option = if client == AccountClient::Codex {
+                "resume"
+            } else {
+                "--resume"
+            };
+            if program.is_some_and(|name| name.eq_ignore_ascii_case(client.program()))
+                && row
+                    .shell
+                    .args
+                    .windows(2)
+                    .any(|args| args[0] == option && args[1] == id)
+            {
+                return true;
+            }
+            service
+                .pty
+                .get(&row.id)
+                .and_then(|session| session.running())
+                .is_some_and(|process| {
+                    process.hand_session.as_ref().is_some_and(|monitor| {
+                        monitor
+                            .current
+                            .lock()
+                            .expect("hand session snapshot poisoned")
+                            .as_ref()
+                            .is_some_and(|o| {
+                                o.client == client && o.file.as_ref().is_some_and(|f| f.id == id)
+                            })
+                    })
+                })
+        })
+}
+
+pub(crate) fn list(
+    service: &Service,
+    db: &SharedStore,
+    principal: &Principal,
+    project: Option<&str>,
+    query: &PastQuery,
+) -> Result<PastSessions> {
+    owner(principal)?;
+    let project = project.ok_or_else(|| invalid("/args/project_id"))?;
+    // The picker is advisory. A missing policy or no eligible account must
+    // not hide conversations the owner can still continue in place.
+    let plan_account_id = managed_plan::start_hint(
+        service,
+        db,
+        project,
+        query.role_key.as_deref().unwrap_or("agent"),
+        query.client,
+    )
+    .ok()
+    .flatten();
+    let sessions = discover(
+        service,
+        db,
+        project,
+        query.client,
+        plan_account_id.as_deref(),
+    )?
+    .into_iter()
+    .map(|c| c.row)
+    .collect();
+    Ok(PastSessions {
+        sessions,
+        plan_account_id,
+    })
+}
+
+pub(super) struct Selection {
+    pub binding: AdapterSession,
+    pub account_id: Option<String>,
+    pub cwd: Cwd,
+    origin: Candidate,
+}
+
+impl Selection {
+    pub(super) fn read(
+        service: &Service,
+        db: &SharedStore,
+        project: &str,
+        source: &PastSessionRef,
+        target: Option<&str>,
+    ) -> Result<Self> {
+        let origin = discover(service, db, project, source.client, None)?
+            .into_iter()
+            .find(|c| {
+                c.row.session_id == source.session_id && c.row.account_id == source.account_id
+            })
+            .ok_or_else(|| not_resumable("missing"))?;
+        let selection = Self {
+            // As with plain-tab adoption, this is the checked input to the
+            // adapter. Its new generation starts pending until a trusted hook.
+            binding: AdapterSession {
+                client: source.client,
+                id: Some(source.session_id.clone()),
+                bound_by: None,
+                verification: AdapterVerification::Verified,
+                resumable: true,
+                bound_at: None,
+            },
+            account_id: target
+                .map(str::to_owned)
+                .or_else(|| source.account_id.clone()),
+            cwd: origin.row.worktree_id.as_ref().map_or_else(
+                || roles::project_cwd(project),
+                |id| Cwd::Worktree {
+                    worktree_id: id.clone(),
+                },
+            ),
+            origin,
+        };
+        selection.check(service, &db.lock().expect("store poisoned"))?;
+        Ok(selection)
+    }
+
+    pub(super) fn check(&self, service: &Service, store: &Store) -> Result<()> {
+        let row = &self.origin.row;
+        if store
+            .outside_recovery(row.client, &row.session_id)
+            .map_err(store_failure)?
+        {
+            return Err(not_resumable("outside_authority"));
+        }
+        if store
+            .claude_lease(&row.session_id, "", row.client)
+            .map_err(store_failure)?
+            .is_some()
+            || plain_live(
+                service,
+                &store.terminals(None, false).map_err(store_failure)?,
+                row.client,
+                &row.session_id,
+            )
+        {
+            return Err(not_resumable("lease_held"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn moving(&self) -> bool {
+        self.account_id != self.origin.row.account_id
+    }
+
+    pub(super) fn prepare(
+        &self,
+        service: &Service,
+        project: &str,
+        role: &str,
+        cwd: &Path,
+    ) -> Result<()> {
+        if cwd != self.origin.cwd {
+            return Err(not_resumable("missing"));
+        }
+        let source = &self.origin.row;
+        if !self.moving() {
+            if source.client != AccountClient::Codex {
+                let found = crate::claude::Transcript::find_for(
+                    source.client,
+                    &self.origin.root,
+                    &source.session_id,
+                )
+                .ok()
+                .flatten();
+                if !found.is_some_and(|file| file.path == self.origin.path) {
+                    return Err(not_resumable("missing"));
+                }
+            }
+            return Ok(());
+        }
+        if source.client != AccountClient::ClaudeCode && !self.origin.shared {
+            return Err(moves::unsupported("plain_home"));
+        }
+        let target = service.admit_move_target(&TargetRequest {
+            role_key: role,
+            source: source.account_id.as_deref().unwrap_or_default(),
+            target: self.account_id.as_deref().ok_or_else(internal)?,
+            client: source.client,
+            cwd,
+            project: Some(project),
+            confirm_spend: false,
+            billing: None,
+        })?;
+        if source.client == AccountClient::ClaudeCode {
+            let home = service.account_home(&target).ok_or_else(internal)?;
+            copy_history(&self.origin, &home)?;
+        } else if service
+            .shared_history(&target)
+            .and_then(|root| root.canonicalize().ok())
+            .as_ref()
+            != Some(&self.origin.root)
+        {
+            return Err(moves::unsupported("plain_home"));
+        }
+        Ok(())
+    }
+}
+
+fn copy_history(origin: &Candidate, target: &Path) -> Result<()> {
+    let route =
+        carry::route(&origin.root, target, &origin.row.session_id).map_err(moves::carry_failure)?;
+    if route.source != origin.path {
+        return Err(not_resumable("missing"));
+    }
+    let carried = carry::carry(&route).map_err(moves::carry_failure)?;
+    if carry::digest(&carried.path).map_err(|_| internal())? != (carried.bytes, carried.sha256) {
+        return Err(moves::unsupported("history_conflict"));
+    }
+    Ok(())
+}
+
+impl Manager {
+    pub(super) fn create_past(
+        &self,
+        service: &Arc<Service>,
+        db: &SharedStore,
+        receipt: &Receipt,
+        args: &CreateArgs,
+        source: &PastSessionRef,
+    ) -> Result<JsonObject> {
+        owner(&receipt.request.principal)?;
+        if args.shell.is_some()
+            || args.env.is_some()
+            || args.accounts.is_some()
+            || matches!(args.cwd, Cwd::Path { .. })
+        {
+            return Err(invalid("/args/resume_past"));
+        }
+        let (project, single) = {
+            let store = db.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let project = resolve_location(service, &store, &args.cwd)?
+                .project
+                .ok_or_else(|| invalid("/args/cwd"))?;
+            let single = store.agent_mode(&project).map_err(store_failure)?
+                == Some(AdapterAgentMode::Single);
+            (project, single)
+        };
+        if single {
+            return self.start_role(
+                service,
+                db,
+                receipt,
+                &StartArgs {
+                    project_id: project,
+                    role: RoleName {
+                        key: "agent".into(),
+                        title: args
+                            .title
+                            .clone()
+                            .unwrap_or_else(|| source.client.program().into()),
+                    },
+                    client: source.client,
+                    resume_past: Some(source.clone()),
+                    account_id: args.target_account_id.clone(),
+                    size: args.size,
+                    managed: None,
+                    resume_from_session: None,
+                    cwd: None,
+                    model: None,
+                    effort: None,
+                    prompt: None,
+                    control: None,
+                    task: None,
+                },
+            );
+        }
+        let operations = self.project_role_operations(&project);
+        let _order = operations.lock().expect("role operations poisoned");
+        let selection = Selection::read(
+            service,
+            db,
+            &project,
+            source,
+            args.target_account_id.as_deref(),
+        )?;
+        selection.prepare(service, &project, "", &selection.origin.cwd)?;
+        let option = if source.client == AccountClient::Codex {
+            "resume"
+        } else {
+            "--resume"
+        };
+        self.start(
+            service,
+            db,
+            receipt,
+            Start {
+                cwd: selection.cwd.clone(),
+                shell: Some(ShellArgs {
+                    program: Some(source.client.program().into()),
+                    args: Some(vec![option.into(), source.session_id.clone()]),
+                }),
+                accounts: Accounts::Past(Box::new(selection)),
+                env: Vec::new(),
+                project_run: None,
+                target: Target::New {
+                    title: args.title.clone(),
+                    size: args.size.unwrap_or(DEFAULT_SIZE),
+                },
+            },
+        )
+    }
+}
+
+impl Selection {
+    pub(super) fn bindings(&self) -> Vec<AccountBinding> {
+        self.account_id
+            .iter()
+            .map(|id| AccountBinding {
+                account_id: id.clone(),
+                client: self.binding.client,
+                resolved_by: ResolvedBy::Explicit,
+            })
+            .collect()
+    }
+
+    pub(super) fn check_shell(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+        env: &mut Environment,
+    ) -> Result<()> {
+        self.check(service, store)?;
+        if row.cwd_canonical.as_path() != self.origin.cwd
+            || store
+                .agent_mode(row.project_id.as_deref().ok_or_else(internal)?)
+                .map_err(store_failure)?
+                != Some(AdapterAgentMode::Team)
+        {
+            return Err(not_resumable("missing"));
+        }
+        if let Some(id) = &self.account_id {
+            let account = store
+                .account(id)
+                .map_err(store_failure)?
+                .ok_or_else(|| not_found("account", id))?;
+            if self.moving()
+                && let Some(refusal) = crate::accounts::moves::metered_refusal(&account)
+            {
+                return Err(refusal);
+            }
+            if let Some(refusal) = crate::accounts::gate::start_refusal(
+                store,
+                &account,
+                row.project_id.as_deref(),
+                now(),
+                service.accounts.limits.fresh_ms,
+            )
+            .map_err(store_failure)?
+            {
+                return Err(refusal);
+            }
+        } else if let Some(name) = self.binding.client.home_variable() {
+            env.remove(OsStr::new(name));
+        }
+        Ok(())
+    }
+}
