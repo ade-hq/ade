@@ -70,6 +70,7 @@ fn reduced_pin_requires_approval_and_preserves_native_plan_edits() {
     )
     .unwrap();
 
+    let db_path = platform.paths.dirs().state.join("ade.sqlite3");
     let core = Core::start(platform, machine.another_instance());
     let mut stream = core.connect();
     let mut greeting = hello();
@@ -222,6 +223,7 @@ fn reduced_pin_requires_approval_and_preserves_native_plan_edits() {
 
     args["choices"]["pins"][0]["quotas"] =
         json!([{"source_id":"two","limit_share_percent":null,"five_hour_share_percent":0}]);
+    let mut live_args = args.clone();
     let clear = send("account.import.preview", args);
     let remaining = clear["result"]["pins"][0]["plan"]["candidates"]
         .as_array()
@@ -237,4 +239,59 @@ fn reduced_pin_requires_approval_and_preserves_native_plan_edits() {
     edited["allowed"][0]["limit_share_percent"] = Value::Null;
     edited["allowed"][0]["five_hour_share_percent"] = json!(0);
     assert_eq!(send("account.plan.get", get)["result"]["plan"], edited);
+
+    // A role's next session takes the first account to its burst cap while
+    // the owner reviews a new quota. No saved account or pin changes.
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    let terminal = uuid::Uuid::now_v7().to_string();
+    let at = chrono::Utc::now().timestamp_millis();
+    let account_id = account("two")["id"].as_str().unwrap();
+    let burst = ade_core::pick::ActivePolicy::release()
+        .account_rule(account_id)
+        .burst_max;
+    db.execute(
+        "INSERT INTO terminals (id, project_id, cwd, cwd_canonical, shell_program, shell_args,
+          env_names, cols, rows, state, generation, position, created_at, updated_at)
+         VALUES (?1, ?2, '/fixture', '/fixture', '/fixture/shell', '[]', '[]', 80, 24,
+          'exited', ?3, 0, ?4, ?4)",
+        rusqlite::params![terminal, PROJECT, burst, at],
+    )
+    .unwrap();
+    let record_start = |n: u32| {
+        db.execute(
+            "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+              core_instance, started_at, ended_at, end_reason, launch)
+             VALUES (?1, ?2, 'ended', 'fixture', 'unknown', '/fixture', ?1, ?3, ?3, 'exited',
+              json_object('account_id', ?4))",
+            rusqlite::params![terminal, n, at, account_id],
+        )
+        .unwrap();
+    };
+    for n in 1..burst {
+        record_start(n);
+    }
+    live_args["choices"]["pins"][0]["quotas"][0]["five_hour_share_percent"] = json!(19);
+    let implementation_order = |reply: &Value| {
+        reply["result"]["pins"][0]["plan"]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == "implementation")
+            .unwrap()["accounts"]
+            .clone()
+    };
+    let before_start = send("account.import.preview", live_args.clone());
+    assert_eq!(implementation_order(&before_start), json!(["two", "one"]));
+    record_start(burst);
+    let after_start = send("account.import.preview", live_args);
+    assert_eq!(implementation_order(&after_start), json!(["one"]));
+    assert_eq!(
+        send("account.import.confirm", confirm(&before_start))["result"]["pins"],
+        1
+    );
+    edited["allowed"][0]["five_hour_share_percent"] = json!(19);
+    assert_eq!(
+        send("account.plan.get", json!({"project_id":PROJECT}))["result"]["plan"],
+        edited
+    );
 }

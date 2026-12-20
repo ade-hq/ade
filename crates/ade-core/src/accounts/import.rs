@@ -88,6 +88,16 @@ struct Prepared {
     unchanged: bool,
 }
 
+// A session can start while the owner reviews quotas. Only the live ranking
+// can drift without changing what the owner agreed to write.
+fn clear_live_candidates(view: &mut ImportPreview) {
+    for pin in &mut view.pins {
+        if let Some(plan) = &mut pin.plan {
+            plan.candidates.clear();
+        }
+    }
+}
+
 const LIFETIME: Duration = Duration::from_secs(15 * 60);
 const MAX_PREVIEWS: usize = 8;
 
@@ -122,7 +132,9 @@ impl Service {
                 return Err(ImportError::Decision("destination_changed"));
             }
             let plan = plan::build(self, &store, &inputs, &ids, &args.choices)?;
-            let view = plan.view;
+            let mut view = plan.view;
+            let displayed = view.clone();
+            clear_live_candidates(&mut view);
             let mut previews = self.accounts.imports.0.lock().expect("previews poisoned");
             previews.retain(|item| item.at.elapsed() < LIFETIME);
             if previews.len() >= MAX_PREVIEWS {
@@ -134,11 +146,11 @@ impl Service {
                 sources: inputs.digest,
                 destination,
                 ids,
-                view: view.clone(),
+                view,
                 paths: plan.paths,
                 unchanged: false,
             });
-            Ok(view)
+            Ok(displayed)
         })()
         .map_err(ImportError::wire)
     }
@@ -181,7 +193,8 @@ impl Service {
             if store.import_destination()? != preview.destination {
                 return Err(ImportError::Decision("destination_changed"));
             }
-            let plan = plan::build(self, &store, &inputs, &preview.ids, &preview.args.choices)?;
+            let mut plan = plan::build(self, &store, &inputs, &preview.ids, &preview.args.choices)?;
+            clear_live_candidates(&mut plan.view);
             if plan.view != preview.view || plan.paths != preview.paths {
                 return Err(ImportError::Decision("destination_changed"));
             }

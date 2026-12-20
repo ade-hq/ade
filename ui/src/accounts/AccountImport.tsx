@@ -61,11 +61,16 @@ function restoreChoices(before: Preview, after: Preview, pending: Choices) {
     (row) => row.source_id,
     same,
   );
+  // Live usage can reorder candidates without changing the pin or its quotas.
+  const pinSettings = (row: Preview["pins"][number]) => ({
+    ...row,
+    plan: row.plan && { ...row.plan, candidates: [] },
+  });
   const pins = matchRows(
     before.pins,
     after.pins,
     (row) => JSON.stringify([row.name, row.project_id]),
-    same,
+    (old, current) => same(pinSettings(old), pinSettings(current)),
   );
   const roles = matchRows(
     before.roles,
@@ -187,6 +192,7 @@ function percentage(value: number | null | undefined): string {
 }
 
 function ImportPlan(props: {
+  accounts: Preview["accounts"];
   plan: NonNullable<Preview["pins"][number]["plan"]>;
   currentShare: number | null;
   choice?: PinChoice;
@@ -229,13 +235,22 @@ function ImportPlan(props: {
       </Show>
       <For each={props.plan.quotas}>
         {(quota) => {
+          const label = () =>
+            props.accounts.find(
+              (account) => account.source_id === quota.source_id,
+            )?.label ?? quota.source_id;
           const current = () =>
             props.choice?.quotas?.find(
               (entry) => entry.source_id === quota.source_id,
             ) ?? quota;
           return (
             <div class="import-quota">
-              <strong>{quota.source_id}</strong>
+              <strong>
+                {label()}
+                <Show when={label() !== quota.source_id}>
+                  <small class="muted"> ({quota.source_id})</small>
+                </Show>
+              </strong>
               <PercentField
                 label={strings.accounts.plan.weekly}
                 value={current().limit_share_percent}
@@ -932,6 +947,7 @@ export function AccountImport(props: { actions: AccountActions }) {
                                 >
                                   {(plan) => (
                                     <ImportPlan
+                                      accounts={result().accounts}
                                       plan={plan()}
                                       currentShare={row.current_share}
                                       choice={picked()}
