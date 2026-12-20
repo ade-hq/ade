@@ -4501,9 +4501,9 @@ export const en = {
         "A zero ceiling is a persistent hold. Change it in Accounts to resume use.",
       change: (before: string, after: string) => `Preview ${before} → ${after}`,
       pinPolicy:
-        "Applying an order saves a managed plan. Only accounts in that plan can start automatically. A ceiling can stop a running generation. The import skips overflow rules, grant routing and timed holds.",
-      adoptPlan: "Applying this list turns on managed mode",
-      keepPlan: "Managed mode stays on",
+        "Applying this order saves it as the project's account plan. Roles can start automatically only on accounts in the plan. A ceiling can stop a running generation. The import skips overflow rules, credit rules and timed holds.",
+      adoptPlan: "Applying this list sets up the project's account plan",
+      keepPlan: "The project keeps using its account plan",
       oldShare: (share: string) =>
         `The old project share (${share}) also covered other windows. Check the separate 5-hour share.`,
       switchChange: (before: boolean, after: boolean): string =>

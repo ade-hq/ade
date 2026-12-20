@@ -57,6 +57,7 @@ function bridge(setup: Setup) {
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   let selected = 0;
+  let expired = false;
   let reviewed: Common_AccountPlan | undefined;
   const project = setup.project;
   const send = (frame: object) => {
@@ -119,15 +120,16 @@ function bridge(setup: Setup) {
         const pin = choices?.pins?.[0];
         const approved = !!(pin?.apply && pin.reduced);
         const auto_move = pin?.auto_move ?? false;
-        const quotas = setup.accounts.map(
-          ({ label }) =>
-            pin?.quotas?.find((q) => q.source_id === label) ?? {
-              source_id: label,
+        const sources = ["codex-work", "Studio"];
+        const quotas = sources.map(
+          (source_id) =>
+            pin?.quotas?.find((q) => q.source_id === source_id) ?? {
+              source_id,
               limit_share_percent: null,
               five_hour_share_percent: null,
             },
         );
-        const labels = quotas.map((q) => q.source_id);
+        const labels = setup.accounts.map((row) => row.label);
         const ready = approved && !!choices?.holds_reviewed;
         reviewed = ready
           ? {
@@ -147,8 +149,8 @@ function bridge(setup: Setup) {
             ? "01a254bc-f780-7000-8000-5eed00000002"
             : "01a254bc-f780-7000-8000-5eed00000001",
           ready,
-          accounts: setup.accounts.map((row) => ({
-            source_id: row.label,
+          accounts: setup.accounts.map((row, i) => ({
+            source_id: sources[i]!,
             label: row.label,
             client: row.client,
             home: row.home.path,
@@ -178,8 +180,8 @@ function bridge(setup: Setup) {
               project_id: project.id,
               disposition: approved ? "update" : "keep",
               issue: approved ? null : "confirm_reduced_pin",
-              original: [labels[0]!, "Archive", labels[1]!],
-              reduced: labels,
+              original: [sources[0]!, "Archive", sources[1]!],
+              reduced: sources,
               current: [],
               current_share: null,
               share: null,
@@ -192,7 +194,7 @@ function bridge(setup: Setup) {
                   {
                     kind: "implementation",
                     model: "gpt-6.2-sol",
-                    accounts: labels,
+                    accounts: expired ? labels.slice(1) : labels,
                   },
                   { kind: "routine", model: "gpt-6.1-terra", accounts: labels },
                   { kind: "standing", model: null, accounts: [] },
@@ -204,6 +206,23 @@ function bridge(setup: Setup) {
       }
       case "account.import.confirm":
         if (!reviewed) throw new Error("Missing reduced-list approval");
+        // The refreshed preview has the same settings but different live candidates.
+        if (!expired) {
+          expired = true;
+          return send({
+            t: "res",
+            id: frame.id,
+            ev: 1,
+            ok: false,
+            error: {
+              code: "invalid_argument",
+              message: "Preview expired",
+              retryable: false,
+              admitted: false,
+              details: { reason: "preview_expired" },
+            },
+          });
+        }
         sessionStorage.setItem("imported-plan", JSON.stringify(reviewed));
         return reply({ accounts: 0, pins: 1, roles: 0 });
       default:
@@ -300,6 +319,8 @@ for (const locale of ["ru", "en"] as const) {
       await dialog.getByLabel(text.applyReduced).check();
       await dialog.getByLabel(plan.automatic).check();
       const work = dialog.locator(".import-quota").first();
+      await expect(work.locator("strong")).toContainText("Work (codex-work)");
+      await expect(work.locator("small.muted")).toHaveText("(codex-work)");
       const unlimited = work.getByRole("checkbox", { name: plan.unlimited });
       await unlimited.first().uncheck();
       await work.getByLabel(plan.weekly).fill("35");
@@ -339,6 +360,16 @@ for (const locale of ["ru", "en"] as const) {
         .locator("dl")
         .evaluate((node) => node.scrollIntoView({ block: "center" }));
       await capture("candidates");
+      await confirm.click();
+      await expect(dialog.getByRole("status")).toContainText(text.refreshed);
+      const implementation = preview.locator("dd").first();
+      await expect(implementation).toContainText("Studio");
+      await expect(implementation).not.toContainText("Work");
+      await expect(dialog.getByLabel(text.applyReduced)).toBeChecked();
+      await expect(dialog.getByLabel(plan.automatic)).toBeChecked();
+      await expect(work.getByLabel(plan.weekly)).toHaveValue("35");
+      await expect(work.getByLabel(plan.short)).toHaveValue("12");
+      await expect(confirm).toBeEnabled();
       await confirm.click();
       await expect(dialog.getByRole("status")).toContainText(
         locale === "ru" ? "Сохранено" : "Saved",
