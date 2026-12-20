@@ -10,71 +10,83 @@ import "./menus.css";
  * Places an open panel under its button, inside the window: fixed, so no
  * column's edge or scroll cuts it, and moved along when a column scrolls.
  * Where it fits neither below nor above, it takes the larger side, capped to
- * it, and scrolls inside (ADE-73 review B4). The role's «Ещё действия» uses
- * it too (fix round 2, B2).
+ * it, and scrolls inside (ADE-73 review B4). An expanded editor can use the
+ * viewport when neither side fits it.
  */
 export function placeUnder(
   open: () => boolean,
   toggle: () => HTMLElement | undefined,
   panel: () => HTMLElement | undefined,
-  { fixedWhileOpen = false } = {},
+  {
+    fixedWhileOpen = false,
+    expanded,
+  }: { fixedWhileOpen?: boolean; expanded?: () => boolean } = {},
 ) {
-  createEffect(open, (shown) => {
-    if (!shown) return;
-    const place = () => {
-      const button = toggle();
-      const box = panel();
-      if (!button || !box) return;
-      const margin = 8;
-      const at = button.getBoundingClientRect();
-      // Its whole height, read without lifting the cap: lifting it would
-      // reset the panel's own scroll (review 2, N1).
-      const width = box.offsetWidth;
-      const height = box.scrollHeight + box.offsetHeight - box.clientHeight;
-      const left = Math.min(
-        Math.max(margin, at.right - width),
-        window.innerWidth - margin - width,
-      );
-      const below = at.bottom + 4;
-      const roomBelow = window.innerHeight - margin - below;
-      const roomAbove = at.top - 4 - margin;
-      const whole = window.innerHeight - 2 * margin;
-      const [top, cap] =
-        height <= roomBelow
-          ? [below, roomBelow]
-          : height <= roomAbove
-            ? [at.top - 4 - height, roomAbove]
-            : Math.max(roomBelow, roomAbove) < 120
-              ? [margin, whole]
-              : roomBelow >= roomAbove
-                ? [below, roomBelow]
-                : [margin, roomAbove];
-      box.style.left = `${Math.max(margin, left)}px`;
-      box.style.top = `${top}px`;
-      box.style.maxBlockSize = `${Math.min(cap, whole)}px`;
-    };
-    place();
-    window.addEventListener("resize", place);
-    // A role's header can reflow while a pointer is on a row. Keep that panel
-    // fixed in the viewport until close, and refit it on a viewport resize.
-    if (fixedWhileOpen)
-      return () => window.removeEventListener("resize", place);
-
-    // A column's scroll moves the button; the panel's own scroll does not.
-    const scrolled = (event: Event) => {
-      const box = panel();
-      if (box && event.target instanceof Node && box.contains(event.target))
-        return;
+  createEffect(
+    () => (open() ? { expanded: expanded?.() } : undefined),
+    (state) => {
+      if (!state) return;
+      const place = () => {
+        const button = toggle();
+        const box = panel();
+        if (!button || !box) return;
+        const margin = 8;
+        const at = button.getBoundingClientRect();
+        // Its whole height, read without lifting the cap: lifting it would
+        // reset the panel's own scroll (review 2, N1).
+        const width = box.offsetWidth;
+        const height = box.scrollHeight + box.offsetHeight - box.clientHeight;
+        const left = Math.min(
+          Math.max(margin, at.right - width),
+          window.innerWidth - margin - width,
+        );
+        const below = Math.max(margin, at.bottom + 4);
+        const above = Math.min(window.innerHeight - margin, at.top - 4);
+        const roomBelow = window.innerHeight - margin - below;
+        const roomAbove = above - margin;
+        const whole = window.innerHeight - 2 * margin;
+        const [top, cap] =
+          height <= roomBelow
+            ? [below, roomBelow]
+            : height <= roomAbove
+              ? [above - height, roomAbove]
+              : state.expanded || Math.max(roomBelow, roomAbove) < 120
+                ? [margin, whole]
+                : roomBelow >= roomAbove
+                  ? [below, roomBelow]
+                  : [margin, roomAbove];
+        box.style.left = `${Math.max(margin, left)}px`;
+        box.style.top = `${top}px`;
+        box.style.maxBlockSize = `${Math.min(cap, whole)}px`;
+      };
       place();
-    };
-    const frame = requestAnimationFrame(place);
-    window.addEventListener("scroll", scrolled, true);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("scroll", scrolled, true);
-      window.removeEventListener("resize", place);
-    };
-  });
+      window.addEventListener("resize", place);
+      // A role menu stays fixed during live header updates. Opening or closing
+      // its editor explicitly refits it after the menu content changes.
+      if (fixedWhileOpen) {
+        const frame = expanded ? requestAnimationFrame(place) : undefined;
+        return () => {
+          if (frame !== undefined) cancelAnimationFrame(frame);
+          window.removeEventListener("resize", place);
+        };
+      }
+
+      // A column's scroll moves the button; the panel's own scroll does not.
+      const scrolled = (event: Event) => {
+        const box = panel();
+        if (box && event.target instanceof Node && box.contains(event.target))
+          return;
+        place();
+      };
+      const frame = requestAnimationFrame(place);
+      window.addEventListener("scroll", scrolled, true);
+      return () => {
+        cancelAnimationFrame(frame);
+        window.removeEventListener("scroll", scrolled, true);
+        window.removeEventListener("resize", place);
+      };
+    },
+  );
 }
 
 /** Closes `open` on a press outside `root` while it is open. */

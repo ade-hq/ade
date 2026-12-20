@@ -169,7 +169,7 @@ jobs:
           cargo check --locked --workspace --all-targets
 
   browser-webkit:
-    name: Browser e2e (WebKit)${{ matrix.shard != 'all' && format(' shard {0}/2', matrix.shard) || '' }}
+    name: Browser e2e (WebKit)${{ matrix.shard != 'all' && format(' shard {0}/3', matrix.shard) || '' }}
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
@@ -181,7 +181,7 @@ jobs:
     strategy: &browser-strategy
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.lane == 'full' && '["1","2"]' || '["all"]') }}
+        shard: ${{ fromJSON(needs.plan.outputs.lane == 'full' && '["1","2","3"]' || '["all"]') }}
     env:
       PLAYWRIGHT_PROJECT: webkit
       # The pinned Playwright container, as on the maintainers' machines, under Docker here.
@@ -221,7 +221,7 @@ jobs:
             args+=('/(projects|(concept|research)-[^/]+)\.spec\.ts$')
           fi
           if [[ $ADE_BROWSER_SHARD != all ]]; then
-            args+=("--shard=$ADE_BROWSER_SHARD/2")
+            args+=("--shard=$ADE_BROWSER_SHARD/3")
           fi
           bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${args[@]}"
 
@@ -247,7 +247,7 @@ jobs:
           overwrite: true
 
   browser-chromium:
-    name: Browser e2e (Chromium)${{ matrix.shard != 'all' && format(' shard {0}/2', matrix.shard) || '' }}
+    name: Browser e2e (Chromium)${{ matrix.shard != 'all' && format(' shard {0}/3', matrix.shard) || '' }}
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (

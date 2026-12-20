@@ -8,6 +8,7 @@ import {
   createSignal,
   createUniqueId,
   lazy,
+  onCleanup,
   onSettled,
   useContext,
 } from "solid-js";
@@ -16,15 +17,21 @@ import { DesktopWindowClose } from "./core/DesktopWindowClose";
 import { CoreStatus } from "./core/CoreStatus";
 import { syncPreferences } from "./core/settings-preferences";
 import { CreateSandbox } from "./core/SettingsPanel";
-import type { TerminalCommands } from "./core/ProjectTerminals";
 import { BackButton, ProjectPage } from "./components/ProjectPage";
 import { ProjectsRail } from "./components/ProjectsRail";
 import type { DataChoice } from "./data/source-choice";
 import { ProjectsSourceContext } from "./data/projects-source";
 import { isRendered } from "./format";
 import { createNavigation, type Navigation } from "./navigation";
-import { CommandPalette } from "./shell/CommandPalette";
-import { createCommands } from "./shell/commands";
+import { actionEntry } from "./actions/registry";
+import { arriving, cancelArrival, focusQuietly } from "./actions/arrival";
+import { detectPlatform, shortcutOf } from "./actions/keys";
+import type { Surface } from "./actions/types";
+import { desktopWindow } from "./desktop";
+import { createPaletteContext } from "./shell/palette/live";
+import { FoundMail } from "./shell/palette/FoundMail";
+import { Palette } from "./shell/palette/Palette";
+import { TeamSourceContext } from "./team/team-source";
 import { NoticeProvider } from "./shell/notice";
 import { SectionPage } from "./shell/SectionPage";
 import { SectionsDrawer, SectionsRail } from "./shell/Sections";
@@ -99,13 +106,11 @@ function NoProject(props: { title: string; text: string; onBack: () => void }) {
 
 function Shell(props: {
   navigation: Navigation;
-  query: string;
   /** «Новый проект», where the source offers it: the demo, or a core with `create_project`. */
   wizard: WizardNav | null;
   onNewProject?: () => void;
   /** Opens a creation the Projects list shows in the wizard. */
   onOpenCreation?: (creation: Common_ProjectCreation) => void;
-  registerTerminalCommands(commands: TerminalCommands): () => void;
 }) {
   const source = useContext(ProjectsSourceContext);
   const projects = createMemo(() => source.listProjects());
@@ -150,7 +155,6 @@ function Shell(props: {
           props.wizard?.dismiss();
           props.navigation.open(id);
         }}
-        query={props.query}
         onNewProject={props.onNewProject}
         onOpenCreation={props.onOpenCreation}
         sandboxAction={
@@ -179,7 +183,6 @@ function Shell(props: {
                 project={project()}
                 active={active()}
                 navigation={props.navigation}
-                registerTerminalCommands={props.registerTerminalCommands}
               />
             );
             return <Show when={active()}>{page}</Show>;
@@ -232,7 +235,10 @@ function Shell(props: {
 export function App(props: {
   demo: DataChoice | null;
   showDemoSwitch?: boolean;
+  /** The paired phone's page, where the palette is a sheet (ADE-281). */
+  surface?: Surface;
 }) {
+  onCleanup(cancelArrival);
   const projectScroll = new Map<string, number>();
   const navigation = createNavigation((id) => {
     if (document.getElementById("project-title")) {
@@ -243,7 +249,9 @@ export function App(props: {
         ?.close();
     }
   });
-  const core = useContext(ProjectsSourceContext).core;
+  const source = useContext(ProjectsSourceContext);
+  const team = useContext(TeamSourceContext);
+  const core = source.core;
   syncPreferences(core);
   // The wizard is a concept on demo data. On the real source it creates on a
   // core with `create_project` (projects.md); without it the source adds by path.
@@ -255,12 +263,10 @@ export function App(props: {
   const terminalDemo =
     Boolean(props.demo && props.demo !== "core") &&
     new URLSearchParams(location.search).get("terminal") === "demo";
-  const [query, setQuery] = createSignal("");
   const [menuOpen, setMenuOpen] = createSignal(false);
-  const [paletteOpen, setPaletteOpen] = createSignal(false);
-  const [searchRequest, setSearchRequest] = createSignal(0);
-  const [terminalCommands, setTerminalCommands] =
-    createSignal<TerminalCommands>();
+  // Each press of Ctrl+K or the palette button asks the palette to open.
+  const [paletteAsked, setPaletteAsked] = createSignal(0);
+  const askPalette = () => setPaletteAsked((count) => count + 1);
   const menuId = createUniqueId();
   const paletteId = createUniqueId();
   const startWizard = () => {
@@ -286,48 +292,88 @@ export function App(props: {
     nav.go("plan");
     onSettled(() => document.getElementById("wizard-title")?.focus());
   };
-  const commands = createCommands(
-    new Set(sections.entries.map((entry) => entry.id)),
-    sections.open,
-    {
-      searchProjects: {
-        available: () => !terminalDemo,
-        run: () => {
-          sections.open("projects");
-          setSearchRequest((request) => request + 1);
-        },
+  const surface: Surface =
+    props.surface ?? (desktopWindow() ? "window" : "browser");
+  const platform = detectPlatform(navigator);
+  /** «Новый проект»: the wizard, or the source's own way to add a folder. */
+  const newProject = () => {
+    if (terminalDemo) return null;
+    return {
+      label:
+        core && !core.creation()
+          ? strings.core.newProject.title
+          : strings.shell.palette.actions.newProject,
+      ready: wizard() !== null || core?.connection().state === "live",
+      run() {
+        if (wizard()) {
+          startWizard();
+          return;
+        }
+        sections.open("projects");
+        onSettled(() =>
+          document
+            .querySelector<HTMLButtonElement>("[data-new-project]")
+            ?.click(),
+        );
       },
-      newProject: {
-        title: () =>
-          core && !core.creation()
-            ? strings.core.newProject.title
-            : strings.shell.palette.actions.newProject,
-        available: () =>
-          !terminalDemo &&
-          (wizard() !== null || core?.connection().state === "live"),
-        run: () => {
-          if (wizard()) {
-            startWizard();
-            return;
-          }
-          sections.open("projects");
-          onSettled(() =>
-            document
-              .querySelector<HTMLButtonElement>("[data-new-project]")
-              ?.click(),
-          );
-        },
-      },
-      launchClaude: {
-        available: () => terminalCommands()?.available() ?? false,
-        run: () => terminalCommands()?.launch("claude"),
-      },
-      launchCodex: {
-        available: () => terminalCommands()?.available() ?? false,
-        run: () => terminalCommands()?.launch("codex"),
-      },
+    };
+  };
+  const palette = createPaletteContext({
+    surface,
+    platform,
+    navigation,
+    sections,
+    source,
+    team,
+    wizard,
+    newProject,
+    developer: {
+      tools: Boolean(
+        props.demo && (props.showDemoSwitch || props.demo !== "core"),
+      ),
+      shown: Boolean(props.demo && props.demo !== "core"),
     },
-  );
+  });
+  // ADE-281: Ctrl+K (⌘K) opens the palette, Ctrl+, (⌘,) «Настройки»;
+  // in the window Ctrl+Shift+T (⌘T) opens a terminal in the open project.
+  onSettled(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const shortcut = shortcutOf(event, platform, surface);
+      if (!shortcut) return;
+      // Another dialog keeps its keys; the palette's own chord closes it.
+      const open = document.querySelector("dialog[open]");
+      if (open && !open.classList.contains("command-palette")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (shortcut === "palette") {
+        if (open) (open as HTMLDialogElement).close();
+        else askPalette();
+        return;
+      }
+      if (open) (open as HTMLDialogElement).close();
+      if (shortcut === "settings") {
+        sections.open("settings");
+        return;
+      }
+      const projectId = palette.ctx.place.projectId;
+      const entry = actionEntry("terminal.new");
+      if (!projectId || !entry) return;
+      const target = { kind: "project", projectId } as const;
+      if (
+        entry
+          .targets(palette.ctx)
+          .some(
+            (each) => each.kind === "project" && each.projectId === projectId,
+          ) &&
+        entry.state(palette.ctx, target).kind === "ready"
+      )
+        entry.run(palette.ctx, target);
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () =>
+      window.removeEventListener("keydown", onKey, { capture: true });
+  });
   const inProjects = () => sections.section() === "projects";
   const sectionEntry = () =>
     sections.entries.find((entry) => entry.id === sections.section());
@@ -354,6 +400,7 @@ export function App(props: {
       if (previous === undefined) return;
       settleFocus(next, previous);
       if (next === null) return;
+      palette.recordVisit(next);
       // History traversal can restore document scroll after popstate.
       const frame = requestAnimationFrame(() => {
         const scroller = projectScroller();
@@ -367,13 +414,14 @@ export function App(props: {
     () => sections.section(),
     (section, previous) => {
       if (previous === undefined || section === previous) return;
-      // The section's own title, or the Projects heading on the way back.
+      // The section's own title, or the Projects heading on the way back;
+      // on the palette's way to a project's tab, without a scroll.
       const target =
         section === "projects"
           ? (document.getElementById("project-title") ??
             document.getElementById("projects-heading"))
           : document.getElementById("section-title");
-      if (target && isRendered(target)) target.focus();
+      if (target && isRendered(target)) focusQuietly(target);
     },
   );
   const wizardOpen = () => Boolean(wizard()?.step());
@@ -381,7 +429,7 @@ export function App(props: {
   createEffect(
     () => wizardOpen(),
     (open, before) => {
-      if (before !== true || open) return;
+      if (before !== true || open || arriving()) return;
       const button = document.querySelector<HTMLElement>("[data-new-project]");
       if (button && isRendered(button)) button.focus();
     },
@@ -442,11 +490,9 @@ export function App(props: {
                 : strings.skipToList}
         </a>
         <TopBar
-          query={query()}
-          onQuery={setQuery}
-          searchRequest={searchRequest()}
+          platform={platform}
           paletteId={paletteId}
-          onPalette={() => setPaletteOpen(true)}
+          onPalette={askPalette}
           menuId={menuId}
           menuOpen={menuOpen()}
           onMenu={() => setMenuOpen(true)}
@@ -462,13 +508,29 @@ export function App(props: {
             </>
           }
         />
-        <CommandPalette
+        <Palette
           id={paletteId}
-          open={paletteOpen()}
-          onOpen={() => setPaletteOpen(true)}
-          onClose={() => setPaletteOpen(false)}
-          commands={commands}
+          asked={paletteAsked()}
+          ctx={palette.ctx}
+          onShow={palette.refresh}
+          onQuery={palette.query}
+          record={palette.record}
         />
+        <Show when={core}>
+          {(actions) => (
+            <FoundMail
+              item={palette.mail.shown()}
+              read={(projectId, id) => actions().mail(projectId, id)}
+              onClose={palette.mail.close}
+              onOpenAgent={(projectId, roleId) =>
+                palette.ctx.do.openRole(projectId, roleId)
+              }
+              onOpenProject={(projectId) =>
+                palette.ctx.do.openProject(projectId)
+              }
+            />
+          )}
+        </Show>
         <SectionsRail
           entries={sections.entries}
           current={sections.section()}
@@ -528,17 +590,9 @@ export function App(props: {
                   >
                     <Shell
                       navigation={navigation}
-                      query={query()}
                       wizard={wizard()}
                       onNewProject={wizard() ? startWizard : undefined}
                       onOpenCreation={openCreation}
-                      registerTerminalCommands={(commands) => {
-                        setTerminalCommands(commands);
-                        return () =>
-                          setTerminalCommands((current) =>
-                            current === commands ? undefined : current,
-                          );
-                      }}
                     />
                   </Show>
                 }

@@ -920,6 +920,9 @@ pub(in crate::ipc) fn welcome(
         })
         .collect();
     }
+    let owner_pages = features.owner_pages
+        && principal.kind == PrincipalKind::Role
+        && principal.via == AuthScheme::RoleCapability;
     let solo_planner = features.tasks
         && principal.kind == PrincipalKind::Cli
         && principal.session.is_some()
@@ -934,6 +937,33 @@ pub(in crate::ipc) fn welcome(
             })
         });
     let mut grants: Vec<Grant> = Vec::new();
+    if owner_pages
+        && let Some(project) = &principal.project_id
+        && let Some(set) = principal.set
+    {
+        let scope = Scope::Project {
+            project_id: project.clone(),
+        };
+        let can_write = matches!(set, ControlSet::Pm | ControlSet::Lead)
+            || (set == ControlSet::Agent
+                && service.store_handle().is_some_and(|store| {
+                    store
+                        .lock()
+                        .expect("store poisoned")
+                        .agent_mode(project)
+                        .ok()
+                        .flatten()
+                        == Some(crate::wire::agents::AdapterAgentMode::Single)
+                }));
+        for op in ["proposal.list", "proposal.get", "decision.list"] {
+            add_grant(&mut grants, op, &scope);
+        }
+        if can_write {
+            for op in crate::wire::owner_pages::WRITES {
+                add_grant(&mut grants, op, &scope);
+            }
+        }
+    }
     for op in TABLE.iter().flat_map(|row| row.ops.iter().copied()) {
         if op == "agent.start with task" || !feature_enabled(features, op) {
             continue;
@@ -1308,7 +1338,7 @@ pub(super) mod tests {
     fn the_terminal_history_setting_is_owner_only_for_every_delegated_seat() {
         use crate::wire::common::PrincipalKind;
 
-        // ADE-193 (core-ipc 23.1): the local owner changes it; a role tab or an
+        // ADE-193 (core-ipc 24.1): the local owner changes it; a role tab or an
         // external CLI session of any seat is refused.
         for (op, args) in [
             (

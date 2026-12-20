@@ -5,11 +5,11 @@ use std::{collections::VecDeque, num::NonZeroU16};
 use crate::wire::common::Size;
 
 /// Lines of terminal history of a terminal without a project, and the default
-/// of a project's setting (core-ipc 5.1, 23.1).
+/// of a project's setting (core-ipc 5.1, 24.1).
 pub(crate) const DEFAULT_HISTORY: usize = 1_000;
 
 /// The most lines of terminal history a project can set: every terminal's
-/// history stays in the core's memory (core-ipc 23.1, ADE-193).
+/// history stays in the core's memory (core-ipc 24.1, ADE-193).
 pub(crate) const MAX_HISTORY: usize = 10_000;
 
 #[derive(Default)]

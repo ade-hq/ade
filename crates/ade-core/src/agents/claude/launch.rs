@@ -99,27 +99,11 @@ impl LaunchAccount {
             let (program, version) = Self::qualified_opencode(platform, cwd, &scoped)?;
             (program, Some(version))
         } else {
-            let preferred = (args.client == AccountClient::Codex)
-                .then(|| service.preferred_codex_launcher())
-                .flatten();
-            let program = preferred
-                .map_or_else(
-                    || {
-                        platform
-                            .shells
-                            .resolve_program(OsStr::new(client.executable), env)
-                    },
-                    Ok,
-                )
-                .map_err(|_| client_not_installed(args.client))?;
             // Kept Codex accounts use launch-scoped hooks on supported clients.
             let probe = client.launch_version_probe
                 || (args.client == AccountClient::Codex
                     && account.projection != crate::wire::accounts::Projection::Ade);
-            let version = probe
-                .then(|| detect_version(platform, &program, cwd, env))
-                .flatten();
-            (program, version)
+            Self::program(service, args.client, cwd, env, probe)?
         };
         Ok(Self {
             account_id: resolution.binding.account_id,
@@ -127,6 +111,57 @@ impl LaunchAccount {
             program,
             home,
             kind: account.kind,
+            client_version,
+        })
+    }
+
+    fn program(
+        service: &Service,
+        client: AccountClient,
+        cwd: &Path,
+        env: &Environment,
+        probe: bool,
+    ) -> Result<(PathBuf, Option<String>), Error<ErrorCode>> {
+        let platform = &service.platform;
+        let preferred = (client == AccountClient::Codex)
+            .then(|| service.preferred_codex_launcher())
+            .flatten();
+        let program = preferred
+            .map_or_else(
+                || {
+                    platform
+                        .shells
+                        .resolve_program(OsStr::new(client.program()), env)
+                },
+                Ok,
+            )
+            .map_err(|_| client_not_installed(client))?;
+
+        let version = probe
+            .then(|| detect_version(platform, &program, cwd, env))
+            .flatten();
+        Ok((program, version))
+    }
+
+    /// An owner can continue a default-home session before registering that home.
+    pub(crate) fn unregistered(
+        service: &Service,
+        client: AccountClient,
+        cwd: &Path,
+        env: &Environment,
+        managed: bool,
+    ) -> Result<Self, Error<ErrorCode>> {
+        let (program, client_version) = if managed {
+            super::managed_package::launch_program(service, cwd, env)?
+        } else {
+            Self::program(service, client, cwd, env, true)?
+        };
+        Ok(Self {
+            account_id: String::new(),
+            resolved_by: ResolvedBy::ClientDefault,
+            kind: AccountKind::Subscription,
+            program,
+            home: None,
             client_version,
         })
     }

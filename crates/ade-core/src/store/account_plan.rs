@@ -12,7 +12,8 @@ use super::{
 };
 use crate::wire::accounts::{AccountClient, AccountProjectEntry, AccountProjectSettings};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AccountPlanMode {
     #[default]
     Legacy,
@@ -78,8 +79,6 @@ impl ProjectAccountPlan {
 pub enum AccountPlanSource {
     /// The plan saved for the project.
     Project,
-    /// The owner's default, for a project that saved nothing.
-    Default,
     /// The ordered list and share the project had before managed plans.
     Legacy,
 }
@@ -130,32 +129,12 @@ impl Store {
         &mut self,
         project: &str,
         expected_revision: i64,
-        mut plan: AccountPlan,
+        plan: AccountPlan,
     ) -> Result<ProjectAccountPlan, StoreError> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let saved = read_project(&tx, project)?;
-        require_revision(expected_revision, saved.revision)?;
-        validate(&tx, &mut plan, Some(&saved.plan))?;
-        if saved.mode == AccountPlanMode::Managed && plan == saved.plan {
-            tx.commit()?;
-            return Ok(saved);
-        }
-        let legacy = saved.legacy_policy.or_else(|| {
-            (saved.mode == AccountPlanMode::Legacy).then(|| AccountProjectSettings {
-                project_id: project.into(),
-                auto_move: saved.plan.auto_move,
-                limit_share_percent: saved.legacy_share_percent,
-                allowed: saved
-                    .plan
-                    .allowed
-                    .into_iter()
-                    .map(|entry| entry.account)
-                    .collect(),
-            })
-        });
-        write_project(&tx, project, &plan, legacy.as_ref())?;
+        replace_in_transaction(&tx, project, expected_revision, plan)?;
         let stored = read_project(&tx, project)?;
         tx.commit()?;
         Ok(stored)
@@ -390,6 +369,35 @@ fn validate_account<'a>(
         return Err(StoreError::InvalidData("account plan client mismatch"));
     }
     Ok(client)
+}
+
+pub(super) fn replace_in_transaction(
+    tx: &rusqlite::Transaction<'_>,
+    project: &str,
+    expected_revision: i64,
+    mut plan: AccountPlan,
+) -> Result<(), StoreError> {
+    let saved = read_project(tx, project)?;
+    require_revision(expected_revision, saved.revision)?;
+    validate(tx, &mut plan, Some(&saved.plan))?;
+    if saved.mode == AccountPlanMode::Managed && plan == saved.plan {
+        return Ok(());
+    }
+    let legacy = saved.legacy_policy.or_else(|| {
+        (saved.mode == AccountPlanMode::Legacy).then(|| AccountProjectSettings {
+            project_id: project.into(),
+            auto_move: saved.plan.auto_move,
+            limit_share_percent: saved.legacy_share_percent,
+            allowed: saved
+                .plan
+                .allowed
+                .into_iter()
+                .map(|entry| entry.account)
+                .collect(),
+        })
+    });
+    write_project(tx, project, &plan, legacy.as_ref())?;
+    Ok(())
 }
 
 fn write_project(

@@ -45,4 +45,6 @@ for project in "${projects[@]}"; do
   node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" single-agent
   # ADE-167: approvals on a core with role control, in a delegated scope of the user manager.
   node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" control
+  # ADE-309: real role CLI, verdict on the paired phone and Team screenshots.
+  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" owner-pages
 done

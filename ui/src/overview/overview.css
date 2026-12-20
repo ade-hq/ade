@@ -43,7 +43,7 @@
      runs down to the last of them, so both columns end level. */
   .ov-cell[data-block="waiting"],
   .ov-cell[data-block="ci"],
-  .ov-cell[data-tall] {
+  .ov-cell[data-tall]:not([data-block="agent-limits"]) {
     align-self: stretch;
   }
 }
@@ -2019,7 +2019,7 @@
 }
 
 /* «Терминалы» on a paired phone: the value the owner set, without the field
-   (core-ipc 23.1). */
+   (core-ipc 24.1). */
 .project-settings .settings-history-value {
   flex-shrink: 0;
   font-family: var(--font-terminal);

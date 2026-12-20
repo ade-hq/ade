@@ -1094,7 +1094,7 @@ test.describe("Frame keyboard at 1440px", () => {
     }
     const names = reached.map((entry) => entry.name);
     const expected = [
-      "input:search",
+      "Поиск и команды",
       "Проекты",
       "Агенты",
       "Обзор",
@@ -1118,18 +1118,19 @@ test.describe("Frame keyboard at 1440px", () => {
       "controls without a focus ring",
     ).toEqual([]);
 
-    // The palette opens project search; the query narrows the projects.
+    // ADE-281: the palette finds a project by the start of its name.
     await page.keyboard.press("Control+K");
-    const commands = page.getByRole("combobox", { name: "Поиск команд" });
+    const commands = page.getByRole("combobox", { name: "Поиск и команды" });
     await expect(commands).toBeFocused();
-    await commands.fill("Поиск проектов");
-    await commands.press("Enter");
-    const search = page.getByRole("searchbox", { name: "Поиск" });
-    await expect(search).toBeFocused();
-    await page.keyboard.type("гран");
-    const list = page.getByRole("list", { name: "Список проектов" });
-    await expect(list.getByRole("listitem")).toHaveCount(1);
-    await expect(list).toContainText("Гранит");
+    await commands.fill("гран");
+    const found = page
+      .getByRole("group", { name: "Проекты", exact: true })
+      .getByRole("option");
+    // One result, named by the project; its chip and detail describe it.
+    await expect(found).toHaveCount(1);
+    await expect(found).toHaveAccessibleName("Гранит");
+    await page.keyboard.press("Escape");
+    await expect(commands).toBeHidden();
 
     // A section link opens its page and focuses its title.
     await page

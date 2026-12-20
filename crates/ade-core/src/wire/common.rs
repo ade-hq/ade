@@ -23,7 +23,8 @@ wire_enum!(Topic {
     Accounts,
     Usage,
     Control,
-    Tasks
+    Tasks,
+    OwnerPages
 });
 
 wire_enum!(ErrorCode {

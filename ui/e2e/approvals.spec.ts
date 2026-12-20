@@ -1416,7 +1416,7 @@ for (const width of [390, 1024, 1200, 1440]) {
 }
 
 // ADE-193 fix round 3 (B4): the guard of the setting is `owner_only` and a
-// paired phone's grants have no `settings.*` (core-ipc 23.1), so the phone
+// paired phone's grants have no `settings.*` (core-ipc 24.1), so the phone
 // reads the value without the field and «Сохранить».
 test("a paired phone reads the terminal history without the field", async ({
   page,

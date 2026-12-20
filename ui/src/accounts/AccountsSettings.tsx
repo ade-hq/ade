@@ -27,6 +27,8 @@ import { strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
+import { AccountPlanEditor } from "./AccountPlanEditor";
+import { accountSettingsId } from "./AccountPlanStatus";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
 import { GeneratorChoices } from "./GeneratorChoices";
@@ -117,6 +119,9 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
         </button>
       </div>
       <p class="muted">{text.lead}</p>
+      <Show when={props.actions.planAvailable()}>
+        <AccountPlanEditor core={props.core} actions={props.actions} />
+      </Show>
       <Show when={canPickFolder()}>
         <AccountImport actions={props.actions} />
       </Show>
@@ -343,6 +348,7 @@ function AccountItem(props: {
   const [editing, setEditing] = createSignal(false);
   // The folder, billing and the vendor's steps open under the line.
   const [details, setDetails] = createSignal(false);
+  const [openedFromLink, setOpenedFromLink] = createSignal(false);
   const detailsId = createUniqueId();
   const [activity, setActivity] = createSignal<
     "settingDefault" | "removing" | "openingSignIn" | "checkingSignIn"
@@ -350,6 +356,15 @@ function AccountItem(props: {
   const [signInTab, setSignInTab] = createSignal<{ id: string }>();
   const terminalHeading = createUniqueId();
   let heading: HTMLHeadingElement | undefined;
+  let accountRow: HTMLLIElement | undefined;
+  const rowId = () => accountSettingsId(account().id);
+  onSettled(() => {
+    if (location.hash !== `#${rowId()}`) return;
+    setOpenedFromLink(true);
+    setDetails(true);
+    accountRow?.focus();
+    accountRow?.scrollIntoView({ block: "center" });
+  });
   const terminal = () => {
     const tab = signInTab();
     return tab ? props.core.terminal(tab.id) : undefined;
@@ -390,6 +405,11 @@ function AccountItem(props: {
     !["apiKey", "api_key", "api_key_helper", "third_party"].includes(
       account().sign_in.method ?? "",
     );
+  const showInlineSignIn = () =>
+    openedFromLink() &&
+    details() &&
+    canSignIn() &&
+    account().sign_in.state === "signed_out";
 
   // Focus after the terminal has rendered, including when the core returns
   // the same tab on a second request.
@@ -449,7 +469,13 @@ function AccountItem(props: {
   }
 
   return (
-    <li class="account" data-account-id={account().id}>
+    <li
+      class="account"
+      id={rowId()}
+      data-account-id={account().id}
+      tabindex={-1}
+      ref={(element) => (accountRow = element)}
+    >
       <div class="account-line">
         <button
           type="button"
@@ -474,7 +500,7 @@ function AccountItem(props: {
           {text.signIn[account().sign_in.state]}
         </span>
         <MoreMenu label={text.more(account().label)}>
-          <Show when={canSignIn()}>
+          <Show when={canSignIn() && !showInlineSignIn()}>
             <button type="button" disabled={action.running()} onClick={signIn}>
               <ClientMark client={account().client} />
               {text.signInButton}
@@ -624,6 +650,11 @@ function AccountItem(props: {
           remote={remote()}
           signInAvailable={canSignIn()}
         />
+        <Show when={showInlineSignIn()}>
+          <button type="button" disabled={action.running()} onClick={signIn}>
+            {text.signInButton}
+          </button>
+        </Show>
         <Show when={canSignIn() && remote()}>
           <p class="muted">{text.signInOnHost}</p>
         </Show>

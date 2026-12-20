@@ -11,14 +11,14 @@ const workflow = ".github/workflows/gate.yml";
 const acquisitionFailure =
   "The job was not acquired by Runner of type hosted even after multiple attempts";
 const jobsThePlanMaySkip =
-  /^(?:Check Windows and macOS targets|Browser e2e \((?:WebKit|Chromium)\) shard [12]\/2|Build phone wasm and run phone e2e|Desktop smoke|Desktop real-core e2e \((?:scenarios|display)\)|Unit tests(?: \(loopback and desktop\))?)$/;
+  /^(?:Check Windows and macOS targets|Browser e2e \((?:WebKit|Chromium)\) shard [123]\/3|Build phone wasm and run phone e2e|Desktop smoke|Desktop real-core e2e \((?:scenarios|display)\)|Unit tests(?: \(loopback and desktop\))?)$/;
 // GitHub uses the unexpanded job names when the job's if skips its matrix.
 const skippedMatrixNames = new Set([
   "matrix.name",
   "Desktop real-core e2e (${{ matrix.suite }})",
   ...["WebKit", "Chromium"].map(
     (engine) =>
-      `Browser e2e (${engine})\${{ (((matrix.shard != 'all') && format(' shard {0}/2', matrix.shard)) || '') }}`,
+      `Browser e2e (${engine})\${{ (((matrix.shard != 'all') && format(' shard {0}/3', matrix.shard)) || '') }}`,
   ),
 ]);
 

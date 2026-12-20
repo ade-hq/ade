@@ -13,7 +13,7 @@ use ade_core::wire::{
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
     lan, local_models, meetings, projects, remote,
     requests::EmptyArgs,
-    session, sprints, tasks,
+    search, session, sprints, tasks,
     telemetry::ProjectCiResponse,
     terminals, usage, worktrees,
 };
@@ -360,6 +360,11 @@ fn response(example: &Example) -> Value {
         | "accounts.schema.json#/$defs/project_set_response" => {
             round_trip::<Success<accounts::AccountProjectResult>>(example)
         }
+        "accounts.schema.json#/$defs/plan_get_response"
+        | "accounts.schema.json#/$defs/plan_set_response"
+        | "accounts.schema.json#/$defs/plan_preview_response" => {
+            round_trip::<Success<ade_core::wire::JsonObject>>(example)
+        }
         "accounts.schema.json#/$defs/projection_get_response"
         | "accounts.schema.json#/$defs/projection_apply_response"
         | "accounts.schema.json#/$defs/projection_rollback_response" => {
@@ -551,6 +556,9 @@ fn response(example: &Example) -> Value {
         }
         "usage.schema.json#/$defs/models_response" => {
             round_trip::<usage::UsageModelsResponse>(example)
+        }
+        "search.schema.json#/$defs/query_response" => {
+            round_trip::<Success<search::QueryResult>>(example)
         }
         "local_models.schema.json#/$defs/get_response"
         | "local_models.schema.json#/$defs/action_response" => {
@@ -803,8 +811,8 @@ fn core_ipc_conformance() {
         }
     }
     examples.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(schemas.len(), 18);
-    assert_eq!(examples.len(), 30);
+    assert_eq!(schemas.len(), 19);
+    assert_eq!(examples.len(), 32);
 
     let mut open_registry = SchemaRegistry::new(&schemas);
     let mut strict_registry = SchemaRegistry::new(&strict_output_schemas(&schemas));

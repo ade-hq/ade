@@ -12,7 +12,13 @@ const [fixtureBinary, project, build, coreBinary, suite] =
   process.argv.slice(2);
 // ADE-57 accounts; ADE-65 single-agent; ADE-72 size-owner; ADE-167 control: each on a real core
 // of its own.
-const suites = ["accounts", "single-agent", "size-owner", "control"];
+const suites = [
+  "accounts",
+  "single-agent",
+  "size-owner",
+  "control",
+  "owner-pages",
+];
 if (
   !fixtureBinary ||
   !build ||
@@ -20,7 +26,7 @@ if (
   (suite !== undefined && (!suites.includes(suite) || !coreBinary))
 )
   throw new Error(
-    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control]]",
+    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control|owner-pages]]",
   );
 
 const site = resolve(".tmp/phone-site");
@@ -139,6 +145,20 @@ const server = createServer(async (request, response) => {
       }
       return;
     }
+    if (
+      request.method === "POST" &&
+      pathname === "/_phone-e2e/owner-pages" &&
+      suite === "owner-pages" &&
+      core
+    ) {
+      const action = new URL(request.url, "http://localhost").searchParams.get(
+        "action",
+      );
+      const result = await core.ownerPagesAction(action);
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(result));
+      return;
+    }
     // ADE-72: the core's trace of the sizes it gave a terminal's PTY.
     if (
       request.method === "POST" &&
@@ -227,9 +247,13 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   if (coreBinary) {
     core = await startRealCore(coreBinary, origin, relay, {
-      accounts: suite === "accounts" || suite === "single-agent",
-      claudeAccount: suite === "single-agent",
-      control: suite === "control",
+      accounts:
+        suite === "accounts" ||
+        suite === "single-agent" ||
+        suite === "owner-pages",
+      claudeAccount: suite === "single-agent" || suite === "owner-pages",
+      control: suite === "control" || suite === "owner-pages",
+      ownerPages: suite === "owner-pages",
     });
     if (core.build !== build)
       throw new Error("Browser build differs from the core's welcome");

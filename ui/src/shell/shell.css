@@ -57,7 +57,7 @@ button.primary .icon {
   margin-inline-start: var(--space-2);
 }
 
-.topbar-search > .icon {
+.topbar-search-field > .icon {
   position: absolute;
   inset-block-start: 50%;
   inset-inline-start: 0.75rem;
@@ -65,23 +65,29 @@ button.primary .icon {
   pointer-events: none;
 }
 
-.topbar-search input {
+/* ADE-281: a field to look at, a button to press; it opens the palette. */
+.topbar-search-field {
+  display: flex;
+  align-items: center;
   inline-size: 100%;
   min-block-size: var(--touch-target);
   padding: 0 5.5rem 0 2.75rem;
   border: 1px solid var(--glass-edge);
   border-radius: 999px;
   background: var(--glass-button);
-  color: var(--text);
-  font: inherit;
+  color: var(--text-muted);
   font-size: 16px;
-  -webkit-appearance: none;
-  appearance: none;
+  font-weight: 400;
+  text-align: start;
 }
 
-.topbar-search input::placeholder {
-  color: var(--text-muted);
-  opacity: 1;
+.topbar-search-field:not(:disabled):active {
+  transform: none;
+}
+
+.topbar-search-text {
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .topbar-kbd {
@@ -117,10 +123,6 @@ button.primary .icon {
   display: flex;
   gap: 2px;
   margin-inline-start: auto;
-}
-
-.topbar-search-toggle {
-  display: none;
 }
 
 .topbar-bell {
@@ -230,23 +232,9 @@ button.primary .icon {
 }
 
 @media (max-width: 43.99rem) {
-  .topbar-kbd,
-  .topbar-search:not([data-open]) {
-    display: none;
-  }
-
-  .topbar-search-toggle {
-    display: inline-grid;
-  }
-
+  /* The palette's button stands for the field here. */
   .topbar-search {
-    order: 1;
-    flex-basis: 100%;
-    max-inline-size: none;
-  }
-
-  .topbar-search input {
-    padding-inline-end: var(--space-3);
+    display: none;
   }
 
   .topbar-demo {
@@ -254,26 +242,11 @@ button.primary .icon {
     flex-basis: 100%;
   }
 
-  /* The search and the data switch take whole rows below the first here, so
-     in the window's own header they run on beneath the buttons' column. */
-  .topbar[data-own-frame] .topbar-search,
+  /* The data switch takes a whole row below the first here, so in the
+     window's own header it runs on beneath the buttons' column. */
   .topbar[data-own-frame] .topbar-demo {
     flex-basis: calc(100% + var(--window-reserve) - var(--space-4));
     margin-inline-end: calc(var(--space-4) - var(--window-reserve));
-  }
-
-  /* So that the icons share the first row with the window buttons, as in the
-     top bar under a system title bar, search collapses into the command
-     palette's button: Ctrl+K opens the palette, and its «Поиск проектов»
-     command opens the project search. */
-  .topbar[data-own-frame] .topbar-search-toggle {
-    display: none;
-  }
-}
-
-@media (max-width: 22rem) {
-  .topbar-search-toggle {
-    display: none;
   }
 }
 
@@ -936,13 +909,19 @@ article.project-page > .back {
     justify-self: start;
   }
 
-  /* Plain wrapping text: a line breaks after a separator, never before. */
+  /* Plain wrapping text: a line breaks after a separator, never before. It
+     always takes its two lines, so a terminal that starts or stops does not
+     move the tabs and the panel under the header (ADE-307). A line is a
+     whole 18px: WebKit lays a 1.35 line of 14px text at 18px, and a reserve
+     of 37.8px would put everything under it on a fraction of a pixel. */
   .project-head-kind {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
+    min-block-size: 2.25rem;
     max-block-size: none;
     font-size: var(--text-sm);
+    line-height: 1.125rem;
   }
 
   .project-head-kind > *,
@@ -1079,75 +1058,6 @@ article.project-page > .back {
   .section-link {
     transition: none;
   }
-}
-
-.command-palette {
-  inset-block-start: min(10vh, 5rem);
-  margin: 0 auto;
-  inline-size: min(32rem, calc(100% - 2rem));
-  max-block-size: 80dvh;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text);
-}
-
-.command-palette::backdrop {
-  background: var(--overlay);
-}
-
-.command-palette-body {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
-}
-
-.command-palette-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.command-palette-heading h2 {
-  font-size: var(--text-lg);
-}
-
-.command-palette input {
-  min-inline-size: 0;
-  min-block-size: var(--touch-target);
-  padding-inline: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--canvas);
-  color: var(--text);
-  font: inherit;
-  font-size: 16px;
-}
-
-.command-palette-results {
-  display: grid;
-  gap: var(--space-1);
-  max-block-size: 45dvh;
-  overflow-y: auto;
-}
-
-.command-option {
-  min-block-size: var(--touch-target);
-  padding-inline: var(--space-3);
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  text-align: start;
-}
-
-.command-option:hover,
-.command-option[aria-selected="true"] {
-  border-color: var(--border);
-  background: var(--canvas);
 }
 
 /* «Настройки» in sections (ADE-73): the list beside the open section from

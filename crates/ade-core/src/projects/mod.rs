@@ -489,7 +489,7 @@ pub(crate) fn set_agent_mode(
     Ok(SetAgentModeResult { project })
 }
 
-/// The `terminal_history_lines` setting (core-ipc 20, 23.1): the registry holds
+/// The `terminal_history_lines` setting (core-ipc 20, 24.1): the registry holds
 /// the value to its bound; terminals started after the change take it.
 pub(crate) fn set_terminal_history(
     service: &crate::supervisor::Service,

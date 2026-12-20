@@ -80,7 +80,7 @@ export function mountPhoneApp(
         <OverviewSourceContext value={createCoreOverviewSource(source)}>
           <UsageSourceContext value={createCoreUsageSource(source)}>
             <TeamSourceContext value={createCoreTeamSource(source)}>
-              <App demo="core" />
+              <App demo="core" surface="phone" />
             </TeamSourceContext>
           </UsageSourceContext>
         </OverviewSourceContext>

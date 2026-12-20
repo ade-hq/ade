@@ -145,7 +145,7 @@ impl Store {
         )
     }
 
-    /// A project's terminal history, read from its column (core-ipc 23.1).
+    /// A project's terminal history, read from its column (core-ipc 24.1).
     /// `None` for an unknown project.
     pub fn terminal_history(&self, project_id: &str) -> Result<Option<u32>, StoreError> {
         read_one(
@@ -157,7 +157,7 @@ impl Store {
     }
 
     /// The terminal history of every project by id, a removed one's included,
-    /// since `project.register` can restore it (core-ipc 23.2).
+    /// since `project.register` can restore it (core-ipc 24.2).
     pub fn terminal_histories(&self) -> Result<Vec<(String, u32)>, StoreError> {
         read_many(
             &self.connection,
@@ -332,6 +332,16 @@ pub(super) fn apply_changes(
             }
             Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
             Change::PutMail(mail) => super::tasks::insert_mail(connection, mail)?,
+            Change::OwnerRound(proposal) => super::owner_pages::insert_round(connection, proposal)?,
+            Change::OwnerVerdict(id, round, verdict, mail) => {
+                super::owner_pages::insert_verdict(connection, id, *round, verdict, *mail)?
+            }
+            Change::OwnerDecision(decision) => {
+                super::owner_pages::insert_decision(connection, decision)?
+            }
+            Change::OwnerImport(project, source, at) => {
+                super::owner_pages::mark_import(connection, project, source, at)?
+            }
             Change::SetPickHold(hold, until) => super::pick::set_hold(connection, hold, *until)?,
             Change::LiftPickHold(hold, at) => super::pick::lift_hold(connection, hold, *at)?,
             Change::PutPickException(record) => super::pick::record_exception(connection, record)?,

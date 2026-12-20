@@ -60,7 +60,7 @@ enum Exit {
 
 type Step<T = ()> = std::result::Result<T, Exit>;
 
-fn unsupported(reason: &str) -> Failure {
+pub(super) fn unsupported(reason: &str) -> Failure {
     error(
         ErrorCode::MoveNotSupported,
         "This session cannot be moved now",
@@ -2345,7 +2345,7 @@ fn rollback(exit: Exit) -> Exit {
     }
 }
 
-fn carry_failure(cause: carry::CarryError) -> Failure {
+pub(super) fn carry_failure(cause: carry::CarryError) -> Failure {
     match cause {
         carry::CarryError::Missing => not_resumable("missing"),
         carry::CarryError::Conflict => unsupported("history_conflict"),

@@ -3,7 +3,7 @@
 mod hand_session;
 mod input;
 mod launch_state;
-mod lifecycle;
+pub(crate) mod lifecycle;
 pub(crate) use lifecycle::RecoveryAttempt;
 pub(crate) use lifecycle::terminal_environment;
 mod managed;
@@ -87,7 +87,7 @@ pub(crate) struct Manager {
     pub(crate) wait_changed: Arc<tokio::sync::Notify>,
     wait_count: Arc<std::sync::atomic::AtomicUsize>,
     /// Lines of terminal history by project id, read from the store when it
-    /// opens and on `settings.set` (core-ipc 23.2, ADE-193).
+    /// opens and on `settings.set` (core-ipc 24.2, ADE-193).
     histories: Mutex<HashMap<String, usize>>,
 }
 
@@ -644,7 +644,7 @@ impl Manager {
 
     /// Takes every project's terminal history from the store as it opens,
     /// removed projects included, before recovery restores a terminal
-    /// (core-ipc 23.2).
+    /// (core-ipc 24.2).
     pub(crate) fn set_histories(&self, histories: Vec<(String, u32)>) {
         let histories: HashMap<_, _> = histories
             .into_iter()
@@ -654,7 +654,7 @@ impl Manager {
     }
 
     /// A project's new terminal history, for the terminals whose emulator
-    /// starts after it; a running terminal keeps its own (core-ipc 23.1).
+    /// starts after it; a running terminal keeps its own (core-ipc 24.1).
     pub(crate) fn set_history(&self, project: &str, lines: u32) {
         self.histories
             .lock()
@@ -768,7 +768,7 @@ impl Manager {
     }
 
     fn new_session(&self, row: &TerminalRecord) -> Arc<Session> {
-        // The project's terminal history when the emulator starts (core-ipc 5.1, 23.1).
+        // The project's terminal history when the emulator starts (core-ipc 5.1, 24.1).
         let history = self.history(row.project_id.as_deref());
         Arc::new(Session {
             id: row.id.clone(),
@@ -844,7 +844,11 @@ impl Manager {
                     .map_err(store_failure)
             })
             .collect::<Result<_>>()?;
-        Ok(ListResult { terminals })
+        Ok(ListResult {
+            terminals,
+            past_sessions: None,
+            adoption: None,
+        })
     }
 
     pub(crate) fn view(

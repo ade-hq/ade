@@ -12,6 +12,7 @@ import {
   onSettled,
   useContext,
 } from "solid-js";
+import { dynamic } from "@solidjs/web";
 import { ClientMark } from "../clients/ClientMark";
 import { Bar, usageTone } from "../overview/parts";
 import { language, strings } from "../strings";
@@ -125,6 +126,140 @@ function StaleChip(props: { account: LimitsAccount }) {
   );
 }
 
+function signedOut(account: LimitsAccount): boolean {
+  return (
+    account.sign_in === "signed_out" ||
+    account.sign_in === "expired" ||
+    (account.reading.state === "none" && account.reading.why === "signed_out")
+  );
+}
+
+function showApiBudget(account: LimitsAccount): boolean {
+  return account.kind !== "subscription" && !signedOut(account);
+}
+
+function limitStatus(account: LimitsAccount) {
+  const { reading } = account;
+  if (
+    showApiBudget(account) &&
+    reading.state === "none" &&
+    (reading.why === "probe_not_eligible" ||
+      reading.why === "no_reading" ||
+      reading.why === "claude_platform_unsupported")
+  )
+    return null;
+  return readingText(reading);
+}
+
+function AccountObservations(props: { account: LimitsAccount }) {
+  const labels = text.observations;
+  const fields = () => {
+    const account = props.account;
+    const grant = account.api_grant;
+    if (account.kind !== "subscription" && !grant) {
+      return [{ label: labels.budget, value: labels.noData }];
+    }
+    if (signedOut(account)) return [];
+    if (showApiBudget(account) && grant) {
+      return [
+        { label: labels.remaining, value: usd(grant.remaining_usd) },
+        { label: labels.spent, value: usd(grant.spent_usd) },
+        {
+          label: labels.grantExpiry,
+          value: grant.expires_at
+            ? observationTime(grant.expires_at)
+            : undefined,
+        },
+        { label: labels.spendPace, value: usd(grant.spend_usd_per_day) },
+      ].filter((field) => field.value !== undefined);
+    }
+    const credits = account.codex_credits;
+    const resets = account.codex_reset_grants;
+    const resetExpiry = resets?.earliest_reported_expires_at;
+    return [
+      {
+        label: labels.codexCredits,
+        value: credits?.unlimited
+          ? labels.unlimited
+          : creditBalance(credits?.balance),
+      },
+      { label: labels.fullResets, value: decimal(resets?.available_count) },
+      {
+        label: labels.resetExpiry,
+        value: resetExpiry ? observationTime(resetExpiry) : undefined,
+      },
+    ].filter((field) => field.value !== undefined);
+  };
+  return (
+    <Show when={fields().length}>
+      <dl class="usage-observations">
+        <For each={fields()}>
+          {(field) => (
+            <div class="usage-observation">
+              <dt>{field.label}</dt>
+              <dd>{field.value}</dd>
+            </div>
+          )}
+        </For>
+      </dl>
+    </Show>
+  );
+}
+
+function decimal(value: number | undefined): string | undefined {
+  return value === undefined
+    ? undefined
+    : new Intl.NumberFormat(language(), { maximumFractionDigits: 2 }).format(
+        value,
+      );
+}
+
+function creditBalance(value: number | undefined): string | undefined {
+  return value !== undefined && value > 0 && value < 0.005
+    ? `< ${decimal(0.01)}`
+    : decimal(value);
+}
+
+function usd(value: number | undefined): string | undefined {
+  return value === undefined
+    ? undefined
+    : new Intl.NumberFormat(language(), {
+        style: "currency",
+        currency: "USD",
+      }).format(value);
+}
+
+function observationTime(value: string): string {
+  const date = new Date(value);
+  if (date.getFullYear() === new Date().getFullYear()) {
+    return strings.usage.moment(value);
+  }
+  return new Intl.DateTimeFormat(language(), {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
+}
+
+function grantUpdate(account: LimitsAccount): string | undefined {
+  const grant = account.api_grant;
+  return showApiBudget(account) && grant
+    ? text.observations.recorded(observationTime(grant.observed_at))
+    : undefined;
+}
+
+function canExpand(account: LimitsAccount): boolean {
+  const { reading } = account;
+  return (
+    account.kind === "subscription" ||
+    ("windows" in reading && reading.windows.length > 0) ||
+    account.projects.length > 0
+  );
+}
+
 function budgetText(cap: Common_AccountSpendCap): string {
   const format = new Intl.NumberFormat(language(), {
     style: "currency",
@@ -149,7 +284,8 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
     const current = reading();
     return "windows" in current ? current : null;
   };
-  const why = () => readingText(reading());
+  const why = () =>
+    signedOut(props.account) ? null : limitStatus(props.account);
   const shown = () =>
     allProjects()
       ? props.account.projects
@@ -184,7 +320,15 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
               <For each={current().windows}>
                 {(window) => (
                   <li data-window={window.name}>
-                    <span class="usage-window-name">
+                    <span
+                      class="usage-window-name"
+                      data-scoped={
+                        window.name.startsWith("seven_day_scoped.")
+                          ? ""
+                          : undefined
+                      }
+                      title={window.model}
+                    >
                       {windowName(window, current().windows)}
                     </span>
                     <div>
@@ -209,6 +353,9 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
           </>
         )}
       </Show>
+      <Show when={grantUpdate(props.account)}>
+        {(update) => <p class="muted">{update()}</p>}
+      </Show>
       <Show when={props.account.ceiling}>
         {(ceiling) => (
           <p data-basis={ceiling().basis}>
@@ -216,10 +363,10 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
           </p>
         )}
       </Show>
-      <Show when={metered()}>
+      <Show when={metered() && props.account.kind === "subscription"}>
         <div class="usage-budget">
           <Show
-            when={props.account.kind !== "subscription" || hasCap()}
+            when={hasCap()}
             fallback={
               <p class="muted">{text.budget.balanceAndCycleUnavailable}</p>
             }
@@ -286,14 +433,22 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
       <Show when={hasCap()}>
         <p class="muted">{text.budget.informational}</p>
       </Show>
-      <p class="muted usage-note">{text.note}</p>
+      <Show when={props.account.kind === "subscription" || hasCap()}>
+        <p class="muted usage-note">{text.note}</p>
+      </Show>
       <Show when={props.watch.readFailed(props.account.account_id)}>
         <p role="alert">{text.readFailed}</p>
       </Show>
       <Show when={qwen()}>
         <QwenConsoleAction account={props.account} />
       </Show>
-      <Show when={!qwen() && !needsQwenConsole(props.account)}>
+      <Show
+        when={
+          !qwen() &&
+          !needsQwenConsole(props.account) &&
+          !(showApiBudget(props.account) && bar())
+        }
+      >
         <div class="usage-read">
           <button
             type="button"
@@ -334,6 +489,8 @@ type Cut = ReturnType<typeof createCuts>;
 
 /** One line: mark, label, the headline window, then its end or the reason. */
 function AccountLine(props: RowProps & { cut: Cut }) {
+  const expandable = () => canExpand(props.account);
+  const Control = dynamic(() => (expandable() ? "button" : "div"));
   const window = () => rowWindow(props.account.reading);
   const view = () => {
     const current = window();
@@ -350,23 +507,28 @@ function AccountLine(props: RowProps & { cut: Cut }) {
     const primary = window();
     if (primary?.name === "month") return windowName(primary);
     return (
-      readingText(props.account.reading)?.text ??
+      limitStatus(props.account)?.text ??
       strings.usage.list(
-        [current?.note ?? null, current?.end ?? null].filter(
-          (part) => part !== null,
-        ),
+        [
+          primary?.model ? windowName(primary) : null,
+          current?.note ?? null,
+          current?.end ?? null,
+        ].filter((part) => part !== null),
       )
     );
   };
   return (
     <li class="usage-item" data-account={props.account.account_id}>
-      <button
-        type="button"
+      <Control
+        type={expandable() ? "button" : undefined}
+        tabindex={expandable() ? undefined : -1}
         class="usage-row usage-limit"
         data-usage-row
         data-state={props.account.reading.state}
-        aria-expanded={props.open ? "true" : "false"}
-        onClick={() => props.onToggle()}
+        aria-expanded={
+          expandable() ? (props.open ? "true" : "false") : undefined
+        }
+        onClick={expandable() ? props.onToggle : undefined}
       >
         <ClientMark client={props.account.client} />
         <span class="usage-name" translate="no" title={props.account.label}>
@@ -389,15 +551,19 @@ function AccountLine(props: RowProps & { cut: Cut }) {
             </span>
           )}
         </Show>
-        <span class="usage-limit-text" title={said()}>
-          {busy() ? text.reading : said()}
-        </span>
+        <Show when={busy() || said()}>
+          <span class="usage-limit-text">{busy() ? text.reading : said()}</span>
+        </Show>
         <StaleChip account={props.account} />
-      </button>
+      </Control>
+      <AccountObservations account={props.account} />
+      <Show when={!expandable() && grantUpdate(props.account)}>
+        {(update) => <p class="muted usage-grant-update">{update()}</p>}
+      </Show>
       <Show when={needsQwenConsole(props.account)}>
         <QwenConsoleAction account={props.account} hint />
       </Show>
-      <Show when={props.open}>
+      <Show when={expandable() && props.open}>
         <AccountDetail account={props.account} watch={props.watch} />
       </Show>
     </li>
@@ -436,8 +602,14 @@ function AccountList(props: {
   const [all, setAll] = createSignal(false);
   const [others, setOthers] = createSignal(false);
   let list: HTMLDivElement | undefined;
-  const own = () =>
-    props.accounts.filter((account) => account.place !== "other");
+  const own = createMemo(() => {
+    const accounts = props.accounts.filter(
+      (account) => account.place !== "other",
+    );
+    return props.scoped
+      ? accounts
+      : groupsOf(accounts, false).flatMap((group) => group.accounts);
+  });
   const rest = () =>
     props.accounts.filter((account) => account.place === "other");
   const cut = createCuts(() => props.accounts.map((account) => account.label));
@@ -448,15 +620,24 @@ function AccountList(props: {
       <Show when={props.scoped && own().length === 0}>
         <p class="muted">{text.noneInProject}</p>
       </Show>
-      <ul aria-label={text.listLabel}>
-        <AccountLines
-          accounts={shown()}
-          watch={props.watch}
-          cut={cut}
-          open={props.open}
-          onToggle={props.onToggle}
-        />
-      </ul>
+      <For each={groupsOf(shown(), props.scoped)} keyed={(group) => group.id}>
+        {(group) => (
+          <>
+            <Show when={group().title}>
+              {(title) => <h3 class="usage-group-line">{title()}</h3>}
+            </Show>
+            <ul aria-label={group().title ?? text.listLabel}>
+              <AccountLines
+                accounts={group().accounts}
+                watch={props.watch}
+                cut={cut}
+                open={props.open}
+                onToggle={props.onToggle}
+              />
+            </ul>
+          </>
+        )}
+      </For>
       <Show when={hidden() > 0}>
         <More
           name="accounts"
@@ -496,19 +677,40 @@ function AccountList(props: {
   );
 }
 
-const columns = 6;
-
-function AccountCells(props: RowProps) {
+function AccountCells(
+  props: RowProps & {
+    showOther: boolean;
+    showProjects: boolean;
+  },
+) {
+  const expandable = () => canExpand(props.account);
+  const Control = dynamic(() => (expandable() ? "button" : "div"));
   const reading = () => props.account.reading;
+  const status = () => limitStatus(props.account);
+  const budgetInWindowCells = () =>
+    showApiBudget(props.account) && reading().state === "none" && !status();
+  const windowColumns = () => (props.showOther ? 3 : 2);
   const cell = (kind: "five_hour" | "week" | "other") => {
     const window = () => classWindow(reading(), kind);
     return (
       <Show
         when={window()}
-        fallback={<span class="muted">{text.noWindow}</span>}
+        fallback={
+          <span class="muted" aria-label={text.noWindow}>
+            {"\u2014"}
+          </span>
+        }
       >
         {(current) => (
-          <WindowValue window={current()} muted={reading().state === "stale"} />
+          <div class="usage-window-cell">
+            <Show when={kind === "other" || current().model}>
+              <span>{windowName(current())}</span>
+            </Show>
+            <WindowValue
+              window={current()}
+              muted={reading().state === "stale"}
+            />
+          </div>
         )}
       </Show>
     );
@@ -520,21 +722,29 @@ function AccountCells(props: RowProps) {
         class="usage-line"
         data-account={props.account.account_id}
         data-state={reading().state}
-        data-open={props.open ? "" : undefined}
+        data-expandable={expandable() ? "" : undefined}
+        data-open={expandable() && props.open ? "" : undefined}
         onClick={(event) => {
           const target = event.target;
-          if (target instanceof Element && target.closest("button, a")) return;
+          if (
+            !expandable() ||
+            (target instanceof Element && target.closest("button, a"))
+          )
+            return;
           props.onToggle();
         }}
       >
         <th scope="row">
-          <button
-            type="button"
+          <Control
+            type={expandable() ? "button" : undefined}
+            tabindex={expandable() ? undefined : -1}
             class="usage-open"
             data-usage-row
-            aria-expanded={props.open ? "true" : "false"}
+            aria-expanded={
+              expandable() ? (props.open ? "true" : "false") : undefined
+            }
             title={props.account.label}
-            onClick={() => props.onToggle()}
+            onClick={expandable() ? props.onToggle : undefined}
           >
             <ClientMark client={props.account.client} />
             <span class="usage-name" translate="no">
@@ -543,35 +753,37 @@ function AccountCells(props: RowProps) {
             <span class="visually-hidden">
               {clientName(props.account.client)}
             </span>
-          </button>
+          </Control>
+          <Show when={!budgetInWindowCells()}>
+            <AccountObservations account={props.account} />
+          </Show>
+          <Show when={!status() && needsQwenConsole(props.account)}>
+            <QwenConsoleAction account={props.account} hint />
+          </Show>
         </th>
         <Show
-          when={readingText(reading())}
+          when={status()}
           fallback={
-            <>
-              <td>{cell("five_hour")}</td>
-              <td>{cell("week")}</td>
-              <td>
-                <Show when={classWindow(reading(), "other")}>
-                  {(other) => (
-                    <span class="usage-other">
-                      <span>{windowName(other())}</span>
-                      <WindowValue
-                        window={other()}
-                        muted={reading().state === "stale"}
-                      />
-                    </span>
-                  )}
-                </Show>
-                <Show when={props.account.qwen_console_why}>
-                  <QwenConsoleAction account={props.account} hint />
-                </Show>
+            <Show
+              when={budgetInWindowCells()}
+              fallback={
+                <>
+                  <td>{cell("five_hour")}</td>
+                  <td>{cell("week")}</td>
+                  <Show when={props.showOther}>
+                    <td>{cell("other")}</td>
+                  </Show>
+                </>
+              }
+            >
+              <td colspan={windowColumns()} class="usage-api-budget">
+                <AccountObservations account={props.account} />
               </td>
-            </>
+            </Show>
           }
         >
           {(said) => (
-            <td colspan="3" class="muted">
+            <td colspan={windowColumns()} class="muted">
               {said().text}
               <Show when={needsQwenConsole(props.account)}>
                 <QwenConsoleAction account={props.account} hint />
@@ -584,24 +796,31 @@ function AccountCells(props: RowProps) {
             when={!props.watch.reading(props.account.account_id)}
             fallback={text.reading}
           >
-            <ReadTime account={props.account} />{" "}
+            <Show
+              when={!expandable() && grantUpdate(props.account)}
+              fallback={<ReadTime account={props.account} />}
+            >
+              {(update) => update()}
+            </Show>{" "}
             <StaleChip account={props.account} />
           </Show>
         </td>
-        <td>
-          {strings.usage.list([
-            ...projects()
-              .slice(0, cellProjects)
-              .map((project) => project.name),
-            ...(projects().length > cellProjects
-              ? [strings.overview.more(projects().length - cellProjects)]
-              : []),
-          ])}
-        </td>
+        <Show when={props.showProjects}>
+          <td>
+            {strings.usage.list([
+              ...projects()
+                .slice(0, cellProjects)
+                .map((project) => project.name),
+              ...(projects().length > cellProjects
+                ? [strings.overview.more(projects().length - cellProjects)]
+                : []),
+            ])}
+          </td>
+        </Show>
       </tr>
-      <Show when={props.open}>
+      <Show when={expandable() && props.open}>
         <tr class="usage-detail-line">
-          <td colspan={columns}>
+          <td colspan={2 + windowColumns() + Number(props.showProjects)}>
             <AccountDetail account={props.account} watch={props.watch} />
           </td>
         </tr>
@@ -619,7 +838,6 @@ function ReadTime(props: { account: LimitsAccount }) {
 
 interface Group {
   id: string;
-  client: LimitsAccount["client"] | null;
   title: string | null;
   accounts: readonly LimitsAccount[];
 }
@@ -633,24 +851,21 @@ function groupsOf(
     const own = accounts.filter((account) => account.place !== "other");
     const others = accounts.filter((account) => account.place === "other");
     return [
-      { id: "own", client: null, title: null, accounts: own },
-      { id: "others", client: null, title: text.othersTitle, accounts: others },
+      { id: "own", title: null, accounts: own },
+      { id: "others", title: text.othersTitle, accounts: others },
     ].filter((group) => group.accounts.length > 0);
   }
-  const groups: Group[] = [];
+  const byClient = new Map<LimitsAccount["client"], LimitsAccount[]>();
   for (const account of accounts) {
-    const last = groups.at(-1);
-    if (last && last.client === account.client)
-      last.accounts = [...last.accounts, account];
-    else
-      groups.push({
-        id: account.client,
-        client: account.client,
-        title: clientName(account.client),
-        accounts: [account],
-      });
+    const group = byClient.get(account.client);
+    if (group) group.push(account);
+    else byClient.set(account.client, [account]);
   }
-  return groups;
+  return Array.from(byClient, ([client, accounts]) => ({
+    id: client,
+    title: clientName(client),
+    accounts,
+  }));
 }
 
 function AccountTable(props: {
@@ -661,16 +876,33 @@ function AccountTable(props: {
   onToggle: (id: string) => void;
 }) {
   const groups = createMemo(() => groupsOf(props.accounts, props.scoped));
+  const showOther = createMemo(() =>
+    props.accounts.some((account) => classWindow(account.reading, "other")),
+  );
+  const showProjects = createMemo(() =>
+    props.accounts.some((account) => account.projects.length > 0),
+  );
+  const columns = () => 4 + Number(showOther()) + Number(showProjects());
   return (
     <table class="usage-table usage-limits-table" aria-label={text.listLabel}>
       <thead>
         <tr>
-          <th scope="col">{text.columns.account}</th>
+          <th scope="col" data-column="account">
+            {text.columns.account}
+          </th>
           <th scope="col">{text.classes.five_hour}</th>
           <th scope="col">{text.classes.week}</th>
-          <th scope="col">{text.columns.other}</th>
-          <th scope="col">{text.columns.read}</th>
-          <th scope="col">{text.columns.projects}</th>
+          <Show when={showOther()}>
+            <th scope="col">{text.columns.other}</th>
+          </Show>
+          <th scope="col" data-column="read">
+            {text.columns.read}
+          </th>
+          <Show when={showProjects()}>
+            <th scope="col" data-column="projects">
+              {text.columns.projects}
+            </th>
+          </Show>
         </tr>
       </thead>
       <For each={groups()} keyed={(group) => group.id}>
@@ -681,7 +913,7 @@ function AccountTable(props: {
             <Show when={group().title}>
               {(title) => (
                 <tr class="usage-group-line">
-                  <th colspan={columns} scope="rowgroup">
+                  <th colspan={columns()} scope="rowgroup">
                     {title()}
                   </th>
                 </tr>
@@ -694,6 +926,8 @@ function AccountTable(props: {
               {(account) => (
                 <AccountCells
                   account={account()}
+                  showOther={showOther()}
+                  showProjects={showProjects()}
                   watch={props.watch}
                   open={props.open === account().account_id}
                   onToggle={() => props.onToggle(account().account_id)}

@@ -90,6 +90,7 @@ export function windowName(
 ): string {
   if (window.class !== "other") {
     const name = limits.classes[window.class];
+    if (window.model) return `${name} (${window.model})`;
     // Two weeks of one account, as a model's own: the client's name tells them.
     return among.filter((other) => other.class === window.class).length > 1
       ? `${name} (${window.name})`

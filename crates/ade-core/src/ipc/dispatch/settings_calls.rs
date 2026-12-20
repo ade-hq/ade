@@ -234,7 +234,7 @@ impl Service {
                 }
             }
             "terminal_history_lines" => {
-                // core-ipc 23.1: a new value applies to terminals started after it.
+                // core-ipc 24.1: a new value applies to terminals started after it.
                 let project_id = project.ok_or_else(internal)?;
                 let store = self.store_handle().ok_or_else(internal)?;
                 if let Some(value) = change {

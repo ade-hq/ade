@@ -882,7 +882,7 @@ fn native_terminal_keeps_the_history_its_project_had_when_it_started() {
     let listed = success(&core, &mut *owner, 2);
     assert_eq!(listed["projects"][0]["terminal_history_lines"], 1000);
 
-    // Past the bound of core-ipc 23.1 the setting refuses it (core-ipc 20).
+    // Past the bound of core-ipc 24.1 the setting refuses it (core-ipc 20).
     core.write(&mut *owner, &set_history(3, &project, 10_001));
     let refused = loop {
         if let Frame::Text(message) = read(&core, &mut *owner)
@@ -915,7 +915,7 @@ fn native_terminal_keeps_the_history_its_project_had_when_it_started() {
     });
     transcript.until(&core, &mut *owner, "row-199");
 
-    // A later value is for terminals started after it (core-ipc 23.1).
+    // A later value is for terminals started after it (core-ipc 24.1).
     core.write(&mut *owner, &set_history(8, &project, 60));
     success(&core, &mut *owner, 8);
     assert_eq!(history_lines(&core, id), 40);

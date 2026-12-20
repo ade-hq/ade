@@ -14,8 +14,8 @@ import type { TeamTarget } from "./TeamWork";
 const roleParam = "role";
 
 /**
- * The project's «Агенты» on `roleId`; a project in single-agent mode has no
- * such tab, so its link opens «Обзор», where its one agent is.
+ * The project's «Агенты» on `roleId`; a single-agent project's link opens
+ * «Обзор», where its one agent is.
  */
 export function rosterTargetHref(
   projectId: string,
@@ -23,7 +23,14 @@ export function rosterTargetHref(
   single: boolean,
 ): string {
   const url = withoutWizard(new URL(location.href));
-  for (const name of ["section", "settings", "terminal", "tab", roleParam])
+  for (const name of [
+    "section",
+    "settings",
+    "terminal",
+    "tab",
+    "team",
+    roleParam,
+  ])
     url.searchParams.delete(name);
   dropUsageParams(url);
   url.searchParams.set("project", projectId);

@@ -2,6 +2,7 @@ import registry from "../../../crates/ade-core/src/settings/registry.json";
 import { language } from "../strings";
 
 export const settingsRegistry = registry;
+export const pickPolicySetting = "pick_policy";
 
 export function settingText(
   id: string,

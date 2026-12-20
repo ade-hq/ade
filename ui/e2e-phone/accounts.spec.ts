@@ -115,10 +115,10 @@ async function openLaunches(terminals: Locator) {
 /** ADE-73: the project's agent starts from its card on «Обзор». */
 async function startAgentFromCard(page: Page) {
   await page.getByRole("tab", { name: "Обзор", exact: true }).click();
-  // Before its start the agent is one row; «Запустить» opens the form.
+  // Before its first start, «Запустить агента» opens the form.
   await page
     .locator(".single-agent")
-    .getByRole("button", { name: "Запустить", exact: true })
+    .getByRole("button", { name: "Запустить агента", exact: true })
     .click();
   await page
     .locator(".single-agent-start")
@@ -796,7 +796,10 @@ test("starts Claude in the home of the account shown beside the start", async ({
   // Review B1: the fake claude prints the home it was started with (3.2).
   await openLaunches(terminals);
   await terminals
-    .getByRole("button", { name: "Запустить Claude", exact: true })
+    .getByRole("button", {
+      name: "Запустить Claude Code отдельно от агента проекта",
+      exact: true,
+    })
     .click();
   await expect(screenText).toContainText(
     `ADE57 CLAUDE_CONFIG_DIR=${claudeHome}`,
@@ -826,7 +829,7 @@ test("starts Codex in the home of the account shown beside the start", async ({
   // The fake codex prints the home it was started with (3.2).
   await openLaunches(terminals);
   const launch = terminals.getByRole("button", {
-    name: "Запустить Codex",
+    name: "Запустить Codex отдельно от агента проекта",
     exact: true,
   });
   // Review B2: the launch names the account it uses.
@@ -893,7 +896,10 @@ for (const state of ["running", "exited"] as const) {
     } else {
       await openLaunches(terminals);
       await terminals
-        .getByRole("button", { name: "Запустить Codex", exact: true })
+        .getByRole("button", {
+          name: "Запустить Codex отдельно от агента проекта",
+          exact: true,
+        })
         .click();
     }
 
@@ -987,7 +993,7 @@ test("disables a start button while its client's program is missing", async ({
     )
     .toHaveText(notInstalled);
   const start = terminals.getByRole("button", {
-    name: "Запустить Claude",
+    name: "Запустить Claude Code отдельно от агента проекта",
     exact: true,
   });
   await openLaunches(terminals);
@@ -995,7 +1001,10 @@ test("disables a start button while its client's program is missing", async ({
   await expect.soft(start).toHaveAccessibleDescription(notInstalled);
   await expect
     .soft(
-      terminals.getByRole("button", { name: "Запустить Codex", exact: true }),
+      terminals.getByRole("button", {
+        name: "Запустить Codex отдельно от агента проекта",
+        exact: true,
+      }),
     )
     .toBeEnabled();
   await terminals.screenshot({
@@ -1016,7 +1025,7 @@ test("enables the start button again once the client's program is back", async (
     .getByRole("listitem")
     .first();
   const start = terminals.getByRole("button", {
-    name: "Запустить Claude",
+    name: "Запустить Claude Code отдельно от агента проекта",
     exact: true,
   });
   await openLaunches(terminals);
@@ -1135,7 +1144,10 @@ test("opens the tab without a signed-out account it picked itself", async ({
   // The launch itself: no account home for the program, no binding on the tab.
   await openLaunches(terminals);
   await terminals
-    .getByRole("button", { name: "Запустить Claude", exact: true })
+    .getByRole("button", {
+      name: "Запустить Claude Code отдельно от агента проекта",
+      exact: true,
+    })
     .click();
   await expect(terminals.locator(".xterm-accessibility-tree")).toContainText(
     "ADE57 CLAUDE_CONFIG_DIR=(unset)",
@@ -1404,8 +1416,8 @@ test("links a start with no account to the accounts, where the found folders are
   await page.getByRole("tab", { name: "Обзор", exact: true }).click();
   const overview = page.getByRole("tabpanel", { name: "Обзор" });
   const line = overview
-    .locator(".no-account")
-    .filter({ hasText: "Нет аккаунта Claude Code" });
+    .locator('[data-block="agent-limits"] .no-account')
+    .filter({ hasText: "Нет аккаунта для Claude Code." });
   await expect(line).toBeVisible({ timeout: 30_000 });
   await expect(overview.locator(".candidate")).toHaveCount(0);
   await expect(terminals.locator(".candidate")).toHaveCount(0);
@@ -1413,7 +1425,7 @@ test("links a start with no account to the accounts, where the found folders are
 
   // Adding the found folder there gives the start its account.
   await line
-    .getByRole("link", { name: "Добавить аккаунт Claude Code", exact: true })
+    .getByRole("link", { name: "Настройки аккаунтов", exact: true })
     .click();
   const claude = client(
     page.getByRole("region", { name: "Аккаунты агентов" }),
@@ -1483,10 +1495,10 @@ test("links to the accounts where the scan found nothing for a start", async ({
   await page.getByRole("tab", { name: "Обзор", exact: true }).click();
   const overview = page.getByRole("tabpanel", { name: "Обзор" });
   const line = overview
-    .locator(".no-account")
-    .filter({ hasText: "Нет аккаунта Claude Code" });
+    .locator('[data-block="agent-limits"] .no-account')
+    .filter({ hasText: "Нет аккаунта для Claude Code." });
   const addLink = line.getByRole("link", {
-    name: "Добавить аккаунт Claude Code",
+    name: "Настройки аккаунтов",
     exact: true,
   });
   await expect(addLink).toBeVisible({ timeout: 30_000 });

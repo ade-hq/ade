@@ -4,10 +4,13 @@
 // owner's change of the set from the role's menu (`role.set_control`).
 import { For, Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import type {
+  Common_AdapterAgentMode,
   Common_ControlLaunch,
   Common_ControlRole,
   Common_ControlSet,
 } from "../ipc/wire.generated";
+import { focusQuietly } from "../actions/arrival";
+import type { ControlActions } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { useControlActions } from "./ApprovalRows";
@@ -109,14 +112,18 @@ const sets: readonly Common_ControlSet[] = [
   "agent",
 ];
 
+/** The sets a role of a project in `mode` may take. */
+export function roleSetsOf(
+  mode: Common_AdapterAgentMode | undefined,
+): readonly Common_ControlSet[] {
+  if (mode === "single") return ["agent"];
+  if (mode === "team") return sets.filter((set) => set !== "agent");
+  return sets;
+}
+
 export function useRoleSets(projectId: () => string) {
   const actions = useControlActions();
-  return () => {
-    const mode = actions()?.agentMode(projectId());
-    if (mode === "single") return ["agent"] as const;
-    if (mode === "team") return sets.filter((set) => set !== "agent");
-    return sets;
-  };
+  return () => roleSetsOf(actions()?.agentMode(projectId()));
 }
 
 export function RoleSetOptions(props: {
@@ -133,11 +140,12 @@ export function RoleSetOptions(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   let form: HTMLFormElement | undefined;
+  // From the palette's other tab, without a scroll (arrival.ts).
   onSettled(() =>
-    (
+    focusQuietly(
       form?.querySelector<HTMLElement>("input:checked") ??
-      form?.querySelector<HTMLElement>("input")
-    )?.focus(),
+        form?.querySelector<HTMLElement>("input"),
+    ),
   );
   const save = async () => {
     const control = actions();
@@ -208,21 +216,25 @@ export function RoleSetOptions(props: {
   );
 }
 
+/** The role in `set` may have its compaction settings changed here. */
+export function compactionEditable(
+  control: ControlActions | undefined,
+  roleId: string,
+  set: Common_ControlSet | undefined,
+): boolean {
+  return (
+    !!control?.localRoleSettings() &&
+    set !== undefined &&
+    ((set !== "worker" && set !== "reviewer") || control.standingRole(roleId))
+  );
+}
+
 export function useRoleCompaction(
   roleId: () => string,
   set: () => Common_ControlSet | undefined,
 ) {
   const actions = useControlActions();
-  return () => {
-    const control = actions();
-    const current = set();
-    return (
-      !!control?.localRoleSettings() &&
-      current !== undefined &&
-      ((current !== "worker" && current !== "reviewer") ||
-        control.standingRole(roleId()))
-    );
-  };
+  return () => compactionEditable(actions() ?? undefined, roleId(), set());
 }
 
 export function RoleCompactionForm(props: {
@@ -246,7 +258,7 @@ export function RoleCompactionForm(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   let checkbox: HTMLInputElement | undefined;
-  onSettled(() => checkbox?.focus());
+  onSettled(() => focusQuietly(checkbox));
 
   const save = async () => {
     const control = actions();

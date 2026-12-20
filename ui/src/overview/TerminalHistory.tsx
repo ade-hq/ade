@@ -1,9 +1,9 @@
-// Project «Настройки», «Терминалы» (core-ipc 23.1, ADE-193): how many lines of
+// Project «Настройки», «Терминалы» (core-ipc 24.1, ADE-193): how many lines of
 // history the core keeps for each terminal of the project. The core holds the
 // bound; the field holds it too, and the hint says that a new value applies to
 // terminals opened after the change. Only the local owner changes it: a paired
 // phone has no `settings.*` in its grants, so it reads the value without the
-// field (core-ipc 23.1, ADE-193 fix round 3).
+// field (core-ipc 24.1, ADE-193 fix round 3).
 import { Show, createSignal, createUniqueId } from "solid-js";
 import { ErrorMessage } from "../core/parts";
 import { settingText } from "../core/settings-registry";
@@ -13,10 +13,10 @@ import { strings } from "../strings";
 
 const text = strings.overview.settings;
 
-/** The history of a project that never changed it (core-ipc 23.1). */
+/** The history of a project that never changed it (core-ipc 24.1). */
 const DEFAULT_HISTORY = 1_000;
 
-/** The most lines a project can keep per terminal (core-ipc 23.1). */
+/** The most lines a project can keep per terminal (core-ipc 24.1). */
 const MAX_HISTORY = 10_000;
 
 export function TerminalHistorySettings(props: {
@@ -30,7 +30,7 @@ export function TerminalHistorySettings(props: {
   const hintId = createUniqueId();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
-  // The guard of the setting is `owner_only` (core-ipc 23.1): a connection
+  // The guard of the setting is `owner_only` (core-ipc 24.1): a connection
   // that is not the local owner's would only see its save refused.
   const owner = () =>
     props.core.terminalClient()?.welcome.principal.kind === "owner";

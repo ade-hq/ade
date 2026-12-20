@@ -90,6 +90,8 @@ impl Policy {
             read_at: timestamp(at),
             verdict,
             windows,
+            codex_credits: None,
+            codex_reset_grants: None,
         };
         self.refresh_verdict(&mut reading, at, false);
         reading
@@ -206,6 +208,8 @@ impl Service {
         }
         let timeout = self.accounts.vendor_timeout;
         let idle_claude = source == LimitSource::ClaudeUsageCommand;
+        let mut credits = None;
+        let mut reset_grants = None;
         let (source, windows, failure, block_version) = if idle_claude {
             let (outcome, version) = match claude_usage::prepare(&self.platform, &row, timeout) {
                 Ok(probe) => {
@@ -243,11 +247,15 @@ impl Service {
                 claude_usage::Outcome::Block(why) => (source, None, Some(why), version),
             }
         } else {
-            let windows = codex::read_limits(&self.platform, &row, timeout).filter(|windows| {
-                windows.len() <= 32
+            let windows = codex::read_report(&self.platform, &row, timeout).and_then(|reading| {
+                let windows = reading.windows;
+                credits = reading.credits;
+                reset_grants = reading.reset_grants;
+                (windows.len() <= 32
                     && windows.iter().all(|window| {
                         window.name.chars().count() <= 64 && window.window_minutes != Some(0)
-                    })
+                    }))
+                .then_some(windows)
             });
             (source, windows, None, None)
         };
@@ -275,10 +283,12 @@ impl Service {
                 store.save_claude_limit_failure(&mut current, why, at)
             } else {
                 let complete = windows.is_some();
-                let reading =
+                let mut reading =
                     self.accounts
                         .limits
                         .reading(source, windows.unwrap_or_default(), complete, at);
+                reading.codex_credits = credits;
+                reading.codex_reset_grants = reset_grants;
                 store.save_account_limits(&mut current, Some(reading), at)
             };
             if changed.map_err(store_error)? {
@@ -382,6 +392,7 @@ pub(crate) fn apply_qwen_effect(
             // The 402 carries no reset time that the CLI keeps (adapters.md 6.4).
             let window = AccountLimitWindow {
                 name: "quota".into(),
+                model: None,
                 used_percent: None,
                 resets_at: None,
                 window_minutes: None,
@@ -482,6 +493,7 @@ fn claude_windows(rate_limits: &serde_json::Map<String, Value>) -> (Vec<AccountL
         complete &= !body.contains_key("resets_at") || resets_at.is_some();
         windows.push(AccountLimitWindow {
             name: name.into(),
+            model: None,
             used_percent,
             resets_at,
             window_minutes: None,
@@ -662,6 +674,7 @@ mod qwen_tests {
     fn a_successful_turn_leaves_a_reading_of_another_source_alone() {
         let mut fx = fixture();
         let window = AccountLimitWindow {
+            model: None,
             name: "quota".into(),
             used_percent: None,
             resets_at: None,

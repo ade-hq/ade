@@ -458,6 +458,7 @@ export interface DialogueEntry {
 
 /** The area of a standing role added by hand. */
 export const roleAreas = [
+  "development",
   "design",
   "marketing",
   "content",
@@ -628,8 +629,24 @@ export interface TeamLink {
   sprints?: SprintActions;
   /** Changes from now on; returns the way to stop them. */
   watch(apply: (change: TeamChange) => void): () => void;
-  /** Read the whole record of a task opened on screen. */
-  open(taskId: string): void;
+  /**
+   * Read the whole record of a task opened on screen; with `message`, its
+   * thread reaches back to that message. `didRead` reports whether that
+   * read found the message when it completes or fails on a live connection.
+   */
+  open(
+    taskId: string,
+    message?: string,
+    didRead?: (found: boolean) => void,
+  ): void;
+  /**
+   * A task the board's window does not hold, as a search finds an older
+   * one: its row read by key. True once the team has it (review B19), false
+   * only when the core says it has no such task; a read the connection
+   * drops is made again on the next one, and a refusal on a connection
+   * still open rejects, the core's or the client's own (review B21).
+   */
+  find(taskId: string): Promise<boolean>;
   /** The text of a report, to read on tap. */
   report(reportId: string): Promise<string | null>;
   answer(

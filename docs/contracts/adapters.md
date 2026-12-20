@@ -638,8 +638,33 @@ Events: the topic `roles` (`AdapterTopic`) with `role.added`, `role.updated` (`a
 - In `single` mode the project has at most one role, key `agent`. `agent.start` for another key is refused (`single_agent_project`).
 - The project page shows that role's tab in the place where team mode shows the team: the agent's terminal with its header (agent CLI, account, model, effort, state, limit, usage today) and the actions Start, Resume, New session, Restart with another model or account, Replace with another agent CLI, Stop. The [built-in task board](task-board.md) stays available alongside the plain shell tabs. Team blocks and the roster are specific to team mode.
 - The first start asks for the agent CLI, then the account and model, each defaulting by the launch order of the account record (ADE-14), so with one account the owner presses one button.
-- A plain agent tab started before S2 (ADE-18: `terminal.create` with `claude` or `codex`) is not a role. S2-10 adopts it explicitly (section 11).
 - Switching to `team` (S3) keeps the single role and its tab as they are: no restart, no new tab. S3 decides which team seat that role takes. Switching back to `single` is allowed only when one role is left.
+
+### Adding a role from the project
+
+The live Agents tab starts a new role with `agent.start`, using the chosen role title, client, model, effort and account. The role key includes its area and a unique suffix. Terminals links to the same form. From a single-agent project's Terminals tab the owner can explicitly switch to team mode before adding another role. The window uses the existing `settings.set` entry for `agent_mode` when the connection does not offer `project.set_agent_mode`.
+
+Team projects offer Make a role in the Agents roster and the terminal header, with the same confirmation form in Agents. A single-agent project's Overview offers Make it the project agent while the project has no role. The action asks for an adoption preview via `terminal.list` with `project_id` and `adoption: {terminal_id, expect_generation}`. The owner or paired phone gets `adoption: {client, account_id, session_id}`. The preview inspects the live foreground Claude Code or Codex independently of the display monitor. It scans transcripts from the foreground client's home and working directory written since the process started. For Codex, the scan starts at the terminal's start date minus one day to allow for time zones. Files that disappear during the scan are skipped. Under the store lock the core excludes every session recorded for a role of that client in any project, including ended generations, and selects the most recently written remaining transcript. Another live plain terminal with the same client, home and directory that could have written that transcript makes ownership ambiguous. A null session ID means no eligible transcript was found. The form then offers to take over the same tab with a fresh session.
+
+`agent.start` accepts optional `resume_from_session: {terminal_id, expect_generation, session_id, confirm_stop}` for an owner or paired phone creating a new role. A single-agent project uses the key `agent` and must have no existing role. The session ID must match the preview, including null for adoption before a transcript exists. The core takes the client, account, working directory, and available model and effort from the observed process and transcript. The request client must match. The directory must be a project or worktree root, and a managed project plan must list the observed account. The launch uses that account explicitly with the usual start gates and approvals.
+
+Plain clients provide no authoritative idle signal. The form asks the owner to wait for the current reply to finish if they want to keep it and requires confirmation before stopping. The core repeats the foreground, transcript, checkout, account, plan and lease checks before the stop and requires proof that the old process tree is empty. The role takes the tab's terminal ID and position. A resume verifies the expected session in the new generation through section 5.2. If the resume fails, the transcript stays on disk and the operation reports the failure.
+
+| Code | Reason or argument | When |
+| --- | --- | --- |
+| `permission_denied` | `owner_only` | The caller is neither the owner nor a paired phone. |
+| `invalid_argument` | `/args/project_id`, `/args/adoption`, `/args/adoption/terminal_id`, `/args/resume_from_session/terminal_id`, or `/args/resume_from_session` | Missing preview project, mismatched terminal project, sandbox, existing role key, or a conflicting launch override. |
+| `generation_mismatch`, `not_found` | Standard terminal and project errors | The named generation changed, or the terminal or project is missing. |
+| `not_idle` | `adoption_confirm_stop` | The start lacks permission to stop the plain terminal. |
+| `not_resumable` | `adoption_foreground_unavailable`, `adoption_windows` | A supported foreground agent is unavailable, or the core is on Windows where foreground observation is absent. |
+| `not_resumable` | `adoption_source_changed` | The terminal, foreground identity, expected session or checkout changed after observation. |
+| `not_resumable` | `adoption_transcript_unavailable`, `adoption_session_ambiguous` | The transcript search cannot be completed, or another live plain terminal could own the latest transcript. |
+| `not_resumable` | `adoption_account_unknown`, `adoption_checkout_root`, `adoption_account_outside_plan` | No registered account matches the CLI home, the foreground directory is outside a checkout root, or the managed plan lacks the account. |
+| `not_resumable` | `adoption_hooks_unavailable`, `adoption_survivors` | Codex cannot verify the resumed binding with scoped hooks, or the old process tree may still be alive after the stop. |
+| `not_resumable` | `outside_authority`, `lease_held`, `missing`, `unverified` | Existing adapter resume checks reject the lease, transcript or binding. |
+| `session_busy` | Standard session lease error | Another role holds the session lease. |
+
+The normal start refusals for account admission, approvals, shutdown and spawn apply as well. The UI offers a separate fresh role when the agent's account or foreground session cannot be identified.
 
 ## 10. Recovery, open choices and risks
 
@@ -660,6 +685,7 @@ Recovery. After a core crash or a reboot every role tab is `lost` (core-ipc 1.6)
 | R4 | `--no-daemon` disappears or changes meaning. | Stopping a Codex tab may no longer stop the turn; S2-5 has a fixture that stops a tab mid-turn and checks that no Codex process of that generation remains. |
 | R5 | ADE-14's account record changes after this contract. | This contract uses `AccountClient`, `AccountBinding`, `AccountKind`, `role_accounts` and an account id as `docs/contracts/accounts.md` defines them; S2-1 rechecks them against main when it starts. |
 | R6 | Claude Code sends no `idle_prompt` at the limit prompt, or sends it in a case where a wait still runs. | The first: moves stay unavailable in the first S10 cards. The second would contradict the documented "doesn't send `idle_prompt` while it waits"; S2-2's recordings check both before moves are enabled. |
+| R7 | An agent launched outside adehq with the same account (CLI home) and working directory can own the newest transcript. | The core cannot attribute that transcript to the external process, and the adoption form does not name the transcript it will resume. The risk is accepted as unlikely because it requires the external agent to share both the account and folder and write the newest transcript. |
 
 ## 11. S2 task list after this contract
 

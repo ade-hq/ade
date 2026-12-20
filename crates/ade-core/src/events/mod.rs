@@ -53,6 +53,7 @@ struct Subscription {
     create_project: bool,
     control: bool,
     tasks: bool,
+    owner_pages: bool,
     topics: Vec<Topic>,
     project: Option<String>,
     written: Seq,
@@ -69,6 +70,7 @@ impl Subscription {
                 | Topic::Usage
                 | Topic::Control
                 | Topic::Tasks
+                | Topic::OwnerPages
         ) || matches!(&entry.data, SubscriptionData::ProjectCiUpdated { .. });
         self.topics.contains(&entry.topic)
             && (self.control || entry.topic != Topic::Control)
@@ -109,6 +111,7 @@ struct Outbox {
     control: bool,
     local_owner: bool,
     tasks: bool,
+    owner_pages: bool,
     /// The connection negotiated feature `size-owner` (core-ipc 4.5.6).
     size_owner: bool,
     notify: Arc<Notify>,
@@ -259,6 +262,12 @@ impl Hub {
     pub(crate) fn enable_tasks(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.tasks = true;
+        }
+    }
+
+    pub(crate) fn enable_owner_pages(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.owner_pages = true;
         }
     }
 
@@ -481,6 +490,7 @@ impl Hub {
             SprintChanged { project_id, .. } | SprintMembershipChanged { project_id } => {
                 (Topic::Tasks, Some(project_id.clone()))
             }
+            OwnerPagesChanged { project_id, .. } => (Topic::OwnerPages, Some(project_id.clone())),
             MailUpdated(data) => (Topic::Tasks, Some(data.message.project_id.clone())),
             AccountAdded { .. }
             | AccountUpdated { .. }
@@ -581,6 +591,7 @@ impl Hub {
             create_project: outbox.create_project,
             control: outbox.control,
             tasks: outbox.tasks,
+            owner_pages: outbox.owner_pages,
             topics: args.topics,
             project: args.project_id,
             written: start,
@@ -666,9 +677,17 @@ impl Outbox {
             window_close,
             create_project,
             control,
+            owner_pages,
             ..
         } = *subscription;
         let visible = match &entry.data {
+            SubscriptionData::MailUpdated(update)
+                if !owner_pages && update.message.proposal_verdict.is_some() =>
+            {
+                let mut update = update.clone();
+                update.message.proposal_verdict = None;
+                Some(SubscriptionData::MailUpdated(update))
+            }
             // Without feature `create_project` a project shows no creation (core-ipc 15.4).
             SubscriptionData::ProjectAdded { project }
                 if !create_project && project.creation.is_some() =>

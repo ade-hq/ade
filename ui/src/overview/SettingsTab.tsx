@@ -2,6 +2,7 @@
 // shows. Removing a project from the list comes with `project.remove`.
 import type { JSX } from "@solidjs/web";
 import { Show, createMemo, createUniqueId } from "solid-js";
+import { AccountPlanEditor } from "../accounts/AccountPlanEditor";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
 import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
 import { createAction, ErrorMessage } from "../core/parts";
@@ -169,13 +170,25 @@ export function SettingsTab(props: {
       <Show
         when={props.open && !props.project.sandbox && props.core?.accounts()}
       >
-        {(actions) => (
-          <ProjectAccounts
-            core={props.core!}
-            actions={actions()}
-            projectId={props.project.id}
-          />
-        )}
+        {(actions) => {
+          const legacy = () => (
+            <ProjectAccounts
+              core={props.core!}
+              actions={actions()}
+              projectId={props.project.id}
+            />
+          );
+          return (
+            <Show when={actions().planAvailable()} fallback={legacy()}>
+              <AccountPlanEditor
+                core={props.core!}
+                actions={actions()}
+                projectId={props.project.id}
+                legacy={legacy}
+              />
+            </Show>
+          );
+        }}
       </Show>
       <Show when={!props.project.sandbox && control()}>
         {(actions) => (

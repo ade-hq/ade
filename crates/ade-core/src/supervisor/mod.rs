@@ -147,6 +147,7 @@ pub(crate) struct Service {
     pub(crate) self_weak: std::sync::OnceLock<std::sync::Weak<Service>>,
     pub(crate) runtime_handle: std::sync::OnceLock<tokio::runtime::Handle>,
     pub(crate) mail: crate::tasks::mail::Mail,
+    pub(crate) owner_pages_previews: crate::ipc::dispatch::owner_pages::import::Previews,
     pub(crate) git: GitRunner,
     pub(crate) repositories: RepositoryQueue,
     pub(crate) pty: Manager,
@@ -299,6 +300,7 @@ impl Service {
             ci: crate::ci::Cache::default(),
             ci_receipts: crate::tasks::ci_receipts::Reader::default(),
             task_status: crate::tasks::status::Coalescer::default(),
+            owner_pages_previews: Default::default(),
             task_status_last: Mutex::new(std::collections::HashMap::new()),
             self_weak: std::sync::OnceLock::new(),
             runtime_handle: std::sync::OnceLock::new(),
@@ -516,7 +518,7 @@ impl Service {
             let status = store.status()?;
             let installation_id = store.installation_id();
             // Store recovery observes the same opened connection later lent to the dispatcher.
-            // Project terminal histories, before recovery restores a terminal (core-ipc 23.2).
+            // Project terminal histories, before recovery restores a terminal (core-ipc 24.2).
             self.pty.set_histories(store.terminal_histories()?);
             let store = Arc::new(Mutex::new(store));
             recovery::recover(self, &store)?;
@@ -742,7 +744,7 @@ impl Config {
             move_confirm_ms: number("move_confirm_ms", 120_000, 1, i64::MAX)?,
             ring_bytes: number("ring_bytes", 2_097_152, 262_144, 67_108_864)? as usize,
             // A snapshot carries at most the lines the terminal's emulator
-            // keeps, and by default all of them (core-ipc 5.2, 23.1).
+            // keeps, and by default all of them (core-ipc 5.2, 24.1).
             snapshot_lines: number(
                 "snapshot_lines",
                 crate::pty::MAX_HISTORY as i64,

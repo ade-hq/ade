@@ -863,7 +863,7 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { project: found });
       }
       case "settings.set": {
-        // core-ipc 23.1: the bridge answers the terminal history only.
+        // core-ipc 24.1: the bridge answers the terminal history only.
         if (args.id !== "terminal_history_lines")
           return refuse(id, "unsupported", { what: op });
         const found = projects.find((item) => item.id === args.project_id);

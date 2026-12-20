@@ -4,7 +4,7 @@
 compile_error!("test-loopback cannot be enabled in a release build");
 
 pub(crate) mod control;
-mod dispatch;
+pub(crate) mod dispatch;
 pub(crate) use dispatch::recover_policy;
 mod local;
 pub(crate) mod receipts;
@@ -305,6 +305,7 @@ pub(crate) const PHONE_OPS: &[&str] = &[
     "operation.get",
     "local_models.get",
     "local_models.action",
+    "search.query",
     "project.list",
     "project.ci",
     "project.register",
@@ -349,12 +350,14 @@ struct Features {
     agents: bool,
     accounts: bool,
     account_model_catalog: bool,
+    account_plan: bool,
     create_project: bool,
     usage: bool,
     control: bool,
     tasks: bool,
     window_close: bool,
     project_run: bool,
+    owner_pages: bool,
 }
 
 impl Features {
@@ -365,12 +368,14 @@ impl Features {
             accounts: has(crate::wire::accounts::FEATURE),
             account_model_catalog: has(crate::wire::accounts::FEATURE)
                 && has(crate::wire::accounts::MODEL_CATALOG_FEATURE),
+            account_plan: has(crate::wire::accounts::PLAN_FEATURE),
             create_project: has(crate::wire::projects::CREATE_FEATURE),
             usage: has(crate::wire::usage::FEATURE),
             control: has(crate::wire::control::FEATURE),
             tasks: has(crate::wire::tasks::FEATURE),
             window_close: has(crate::wire::session::WINDOW_CLOSE_FEATURE),
             project_run: has(crate::wire::project_run::FEATURE),
+            owner_pages: has("owner_pages"),
         }
     }
 }
@@ -381,12 +386,14 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         agents,
         accounts,
         account_model_catalog,
+        account_plan: _,
         create_project,
         usage,
         tasks,
         control,
         window_close,
         project_run,
+        owner_pages,
     } = features;
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
@@ -432,7 +439,14 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                     )
             })
             .filter(|op| project_run || !crate::wire::project_run::OPS.contains(op))
+            .chain(
+                (owner_pages && principal.kind == PrincipalKind::Phone)
+                    .then_some(dispatch::owner_pages::PHONE_OPS)
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(usage_ops)
+            // The account grant describes authority; dispatch also checks the negotiated feature.
             .chain(account_ops)
             .chain(
                 (account_model_catalog && principal.kind == PrincipalKind::Phone)
@@ -481,6 +495,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let agents = requested.agents && extension_caller;
     let accounts = requested.accounts && extension_caller;
     let account_model_catalog = requested.account_model_catalog && accounts && owner;
+    let account_plan = requested.account_plan && accounts && owner;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
         owner && requested.create_project && agents && accounts && service.offers_create_project();
@@ -493,6 +508,11 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
         && agents
         && accounts
         && (service.control_availability.available || principal.via == AuthScheme::LoopbackToken);
+    let owner_pages = requested.owner_pages
+        && (owner
+            || (control
+                && principal.kind == PrincipalKind::Role
+                && principal.via == AuthScheme::RoleCapability));
     Welcome {
         t: WelcomeTag::Welcome,
         protocol: 1,
@@ -505,10 +525,12 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 account_model_catalog
                     .then(|| crate::wire::accounts::MODEL_CATALOG_FEATURE.to_owned()),
             )
+            .chain(account_plan.then(|| crate::wire::accounts::PLAN_FEATURE.to_owned()))
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
             .chain(control.then(|| crate::wire::control::FEATURE.to_owned()))
+            .chain(owner_pages.then(|| "owner_pages".to_owned()))
             .chain(project_run.then(|| crate::wire::project_run::FEATURE.to_owned()))
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .collect(),
@@ -520,12 +542,14 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 agents,
                 accounts,
                 account_model_catalog,
+                account_plan,
                 create_project,
                 usage,
                 tasks,
                 control,
                 window_close,
                 project_run,
+                owner_pages,
             },
         ),
         session: None,
@@ -781,6 +805,9 @@ pub(crate) async fn connection(
     }
     if features.tasks {
         service.hub.enable_tasks(id);
+    }
+    if features.owner_pages {
+        service.hub.enable_owner_pages(id);
     }
     if features.create_project {
         service.hub.enable_create_project(id);

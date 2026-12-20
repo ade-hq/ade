@@ -6,6 +6,7 @@ import { useCore } from "../core/parts";
 import {
   leadingAgent,
   linkedWorktreeCount,
+  singleAgentMode,
   type Project,
 } from "../data/projects-source";
 import { ClientMark } from "../clients/ClientMark";
@@ -102,7 +103,11 @@ function ProjectLine(props: { project: Project }) {
   // The client shows as its mark, its name is read; the state is the words.
   return (
     <span class="project-item-line">
-      <span class="project-item-branch" translate="no">
+      <span
+        class="project-item-branch"
+        translate="no"
+        title={props.project.default_branch ?? undefined}
+      >
         {props.project.default_branch ?? cardText.noBranch}
       </span>
       <span class="project-item-agent">
@@ -111,19 +116,33 @@ function ProjectLine(props: { project: Project }) {
           when={agent()}
           fallback={<span class="project-item-state">{cardText.noAgent}</span>}
         >
-          {(current) => (
-            <>
-              <ClientMark client={current().client} />
-              <span class="visually-hidden">
-                {`${strings.accounts.clients[current().client]} `}
-              </span>
-              <span class="project-item-state">
-                {current().firstMessage
-                  ? cardText.firstMessage
-                  : cardText.agentState[current().state]}
-              </span>
-            </>
-          )}
+          {(current) => {
+            const label = () => {
+              const { state, firstMessage } = current();
+              if (firstMessage) return cardText.firstMessage;
+              if (state !== "standalone") return cardText.agentState[state];
+              return singleAgentMode(props.project, Boolean(core))
+                ? strings.team.global.handStarted.toLocaleLowerCase(
+                    strings.locale,
+                  )
+                : strings.team.global.outsideRole;
+            };
+            return (
+              <>
+                <ClientMark client={current().client} />
+                <span class="project-item-state">
+                  <span
+                    class={{
+                      "visually-hidden": current().state !== "standalone",
+                    }}
+                  >
+                    {`${strings.accounts.clients[current().client]} `}
+                  </span>
+                  {label()}
+                </span>
+              </>
+            );
+          }}
         </Show>
       </span>
     </span>
@@ -262,14 +281,6 @@ function ProjectItem(props: {
 type ProjectFilter = "all" | "active" | "archive";
 const filters: readonly ProjectFilter[] = ["all", "active", "archive"];
 
-function matches(project: Project, query: string): boolean {
-  const needle = query.trim().toLocaleLowerCase(strings.locale);
-  if (!needle) return true;
-  return [project.name, project.path].some((field) =>
-    field.toLocaleLowerCase(strings.locale).includes(needle),
-  );
-}
-
 function FilterEmpty(props: { title: string; text?: string }) {
   return (
     <div class="filter-empty" role="status">
@@ -284,8 +295,6 @@ export function ProjectsRail(props: {
   selectedId: string | null;
   href: (projectId: string) => string;
   onOpen: (projectId: string) => void;
-  /** The top bar's search text; it narrows every filter. */
-  query: string;
   /** Opens «Новый проект»; without it the button waits for its card. */
   onNewProject?: () => void;
   /** Opens a creation in «Новый проект». */
@@ -299,9 +308,6 @@ export function ProjectsRail(props: {
   const creations = () =>
     (core?.creation()?.list() ?? []).filter((item) => item.state !== "done");
   const [filter, setFilter] = createSignal<ProjectFilter>("all");
-  const found = createMemo(() =>
-    props.projects.filter((project) => matches(project, props.query)),
-  );
   const counts = createMemo((): Record<ProjectFilter, number> => ({
     all: props.projects.length,
     active: props.projects.filter((project) =>
@@ -314,8 +320,10 @@ export function ProjectsRail(props: {
     const current = filter();
     if (current === "archive") return [];
     return current === "active"
-      ? found().filter((project) => isActiveProject(project, running(project)))
-      : found();
+      ? props.projects.filter((project) =>
+          isActiveProject(project, running(project)),
+        )
+      : props.projects;
   });
 
   return (
@@ -420,10 +428,6 @@ export function ProjectsRail(props: {
               <FilterEmpty
                 title={filterText.archiveEmpty}
                 text={filterText.archiveText}
-              />
-            ) : props.query.trim() ? (
-              <FilterEmpty
-                title={strings.shell.search.noResults(props.query.trim())}
               />
             ) : (
               <FilterEmpty

@@ -64,7 +64,7 @@
         "device.pair"
       ]
     },
-    "Topic": { "oneOf": [{ "enum": ["core", "projects", "worktrees", "terminals", "operations", "machine"] }, { "$ref": "#/$defs/AdapterTopic" }, { "$ref": "#/$defs/AccountTopic" }, { "$ref": "#/$defs/UsageTopic" }, { "$ref": "#/$defs/ControlTopic" }, { "$ref": "#/$defs/TaskTopic" }] },
+    "Topic": { "oneOf": [{ "enum": ["core", "projects", "worktrees", "terminals", "operations", "machine", "owner_pages"] }, { "$ref": "#/$defs/AdapterTopic" }, { "$ref": "#/$defs/AccountTopic" }, { "$ref": "#/$defs/UsageTopic" }, { "$ref": "#/$defs/ControlTopic" }, { "$ref": "#/$defs/TaskTopic" }] },
     "ErrorCodeSyntax": { "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9_]*$" },
     "ErrorCode": {
       "description": "The closed v1 vocabulary (section 2.9). approval_required, approval_invalid and session_expired are reserved for S7 and S12; capability_revoked and pairing_code_invalid come with the LAN access of section 4.7.",
@@ -1964,13 +1964,13 @@
           "$ref": "#/$defs/ProjectCreationRef"
         },
         "terminal_history_lines": {
-          "description": "The terminal history of the project's terminals (core-ipc 5.1, 23.1). Absent from a core of an older build.",
+          "description": "The terminal history of the project's terminals (core-ipc 5.1, 24.1). Absent from a core of an older build.",
           "$ref": "#/$defs/TerminalHistoryLines"
         }
       }
     },
     "TerminalHistoryLines": {
-      "description": "Lines of scrollback the core keeps for each terminal of a project (core-ipc 23.1): at most 10,000, because every terminal's history stays in the core's memory.",
+      "description": "Lines of scrollback the core keeps for each terminal of a project (core-ipc 24.1): at most 10,000, because every terminal's history stays in the core's memory.",
       "type": "integer",
       "minimum": 0,
       "maximum": 10000
@@ -2124,7 +2124,8 @@
             "model": { "type": "string", "minLength": 1, "maxLength": 200 },
             "effort": { "type": "string", "minLength": 1, "maxLength": 200 },
             "account_id": { "$ref": "#/$defs/Uuid7" },
-            "transcript_path": { "$ref": "#/$defs/DisplayPath" }
+            "transcript_path": { "$ref": "#/$defs/DisplayPath" },
+            "session_id": { "$ref": "#/$defs/AdapterVendorSessionId" }
           },
           "additionalProperties": false
         },
@@ -2912,8 +2913,18 @@
       "required": ["role_id", "project_id"],
       "properties": { "role_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" } }
     },
+    "PastSessionRef": {
+      "type": "object",
+      "required": ["client", "session_id", "account_id"],
+      "properties": {
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "session_id": { "$ref": "#/$defs/AdapterVendorSessionId" },
+        "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }
+      },
+      "additionalProperties": false
+    },
     "adapter_start_args": {
-      "description": "agent.start (op_id, adapters.md 8): create the role if new, its tab, and a new vendor session.",
+      "description": "agent.start (op_id, adapters.md 8 and 9): start a role with a new session or resume the session observed in a plain terminal.",
       "type": "object",
       "required": ["project_id", "role", "client"],
       "properties": {
@@ -2929,6 +2940,18 @@
         },
         "cwd": { "$ref": "#/$defs/AdapterCwd" },
         "client": { "$ref": "#/$defs/AccountClient" },
+        "resume_past": { "$ref": "#/$defs/PastSessionRef" },
+        "resume_from_session": {
+          "type": "object",
+          "required": ["terminal_id", "expect_generation", "session_id", "confirm_stop"],
+          "properties": {
+            "terminal_id": { "$ref": "#/$defs/Uuid7" },
+            "expect_generation": { "$ref": "#/$defs/Seq" },
+            "session_id": { "oneOf": [{ "$ref": "#/$defs/AdapterVendorSessionId" }, { "type": "null" }] },
+            "confirm_stop": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "model": { "$ref": "#/$defs/AdapterModel" },
         "effort": { "$ref": "#/$defs/AdapterEffort" },
@@ -3423,7 +3446,35 @@
         "source": { "$ref": "#/$defs/AccountLimitSource" },
         "read_at": { "$ref": "#/$defs/Timestamp" },
         "verdict": { "enum": ["room", "full", "unknown"] },
-        "windows": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/AccountLimitWindow" } }
+        "windows": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/AccountLimitWindow" } },
+        "codex_credits": { "$ref": "#/$defs/CodexCredits" },
+        "codex_reset_grants": { "$ref": "#/$defs/CodexResetGrants" }
+      }
+    },
+    "CodexCredits": {
+      "type": "object",
+      "properties": {
+        "balance": { "type": "number" },
+        "unlimited": { "type": "boolean" }
+      }
+    },
+    "CodexResetGrants": {
+      "type": "object",
+      "required": ["available_count"],
+      "properties": {
+        "available_count": { "type": "integer", "minimum": 0 },
+        "earliest_reported_expires_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+    "ApiGrantObservation": {
+      "type": "object",
+      "required": ["observed_at"],
+      "properties": {
+        "observed_at": { "$ref": "#/$defs/Timestamp" },
+        "expires_at": { "$ref": "#/$defs/Timestamp" },
+        "remaining_usd": { "type": "number", "minimum": 0 },
+        "spent_usd": { "type": "number", "minimum": 0 },
+        "spend_usd_per_day": { "type": "number", "minimum": 0 }
       }
     },
     "AccountLimitGate": {
@@ -3487,6 +3538,7 @@
       "required": ["name", "used_percent", "resets_at", "window_minutes", "reached"],
       "properties": {
         "name": { "description": "The client's name for the window or bucket, such as five_hour, seven_day, codex or a model group.", "type": "string", "minLength": 1, "maxLength": 64 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 128 },
         "used_percent": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
         "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
         "window_minutes": { "type": ["integer", "null"], "minimum": 1 },
@@ -3601,6 +3653,152 @@
         "client": { "$ref": "#/$defs/AccountClient" },
         "spend_cap": { "oneOf": [{ "$ref": "#/$defs/AccountSpendCap" }, { "type": "null" }] }
       }
+    },
+    "AccountPlan": {
+      "type": "object",
+      "properties": {
+        "auto_move": {"type": "boolean"},
+        "allowed": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanEntry"}, "maxItems": 64},
+        "overflow": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanOverflow"}, "maxItems": 64}
+      },
+      "required": ["auto_move", "allowed", "overflow"],
+      "additionalProperties": false
+    },
+    "AccountPlanEntry": {
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "client": {"$ref": "#/$defs/AccountClient"},
+        "spend_cap": {"anyOf": [{"$ref": "#/$defs/AccountSpendCap"}, {"type": "null"}]},
+        "limit_share_percent": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 100}, {"type": "null"}]},
+        "five_hour_share_percent": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 100}, {"type": "null"}]}
+      },
+      "required": ["account_id", "spend_cap", "limit_share_percent", "five_hour_share_percent"],
+      "additionalProperties": false
+    },
+    "AccountPlanOverflow": {
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "client": {"anyOf": [{"$ref": "#/$defs/AccountClient"}, {"type": "null"}]},
+        "maximum": {"anyOf": [{"type": "object", "properties": {"window": {"type": "string", "minLength": 1, "maxLength": 128}, "max_percent": {"type": "integer", "minimum": 0, "maximum": 100}}, "required": ["window", "max_percent"], "additionalProperties": false}, {"type": "null"}]}
+      },
+      "required": ["account_id", "client", "maximum"],
+      "additionalProperties": false
+    },
+    "AccountPlanRole": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/Uuid7"},
+        "title": {"type": "string"}
+      },
+      "required": ["id", "title"],
+      "additionalProperties": false
+    },
+    "AccountPlanBinding": {
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "client": {"$ref": "#/$defs/AccountClient"}
+      },
+      "required": ["account_id", "client"],
+      "additionalProperties": false
+    },
+    "AccountPlanChoice": {
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "client": {"$ref": "#/$defs/AccountClient"},
+        "model": {"type": "string"},
+        "transition": {"enum": ["start", "resume", "handover"]}
+      },
+      "required": ["account_id", "client", "model", "transition"],
+      "additionalProperties": false
+    },
+    "account_plan_get_args": {
+      "type": "object",
+      "properties": {
+        "project_id": {"$ref": "#/$defs/Uuid7"}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "account_plan_set_args": {
+      "type": "object",
+      "properties": {
+        "project_id": {"$ref": "#/$defs/Uuid7"},
+        "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "plan": {"anyOf": [{"$ref": "#/$defs/AccountPlan"}, {"type": "null"}]}
+      },
+      "required": ["revision", "plan"],
+      "additionalProperties": false
+    },
+    "account_plan_preview_args": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "project_id": {"$ref": "#/$defs/Uuid7"},
+            "role_id": {"$ref": "#/$defs/Uuid7"},
+            "plan": {"$ref": "#/$defs/AccountPlan"},
+            "target": false
+          },
+          "required": ["project_id", "role_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "project_id": {"$ref": "#/$defs/Uuid7"},
+            "target": {"const": "new_agent"},
+            "role_id": false,
+            "plan": false
+          },
+          "required": ["project_id", "target"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "account_plan_result": {
+      "type": "object",
+      "properties": {
+        "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "mode": {"enum": ["legacy", "managed", "template"]},
+        "plan": {"anyOf": [{"$ref": "#/$defs/AccountPlan"}, {"type": "null"}]},
+        "roles": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanRole"}},
+        "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}}
+      },
+      "required": ["revision", "mode", "plan", "roles", "limits"],
+      "additionalProperties": false
+    },
+    "AccountPlanOutcome": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/Uuid7"},
+        "from_account_id": {"anyOf": [{"$ref": "#/$defs/Uuid7"}, {"type": "null"}]},
+        "to_account_id": {"anyOf": [{"$ref": "#/$defs/Uuid7"}, {"type": "null"}]},
+        "transition": {"enum": ["resume", "handover"]},
+        "done": {"type": "boolean"},
+        "share_percent": {"type": ["integer", "null"]},
+        "failure": {"enum": ["moved", "rolled_back", "old_lost",null]}
+      },
+      "required": ["id", "from_account_id", "to_account_id", "transition", "done", "share_percent", "failure"],
+      "additionalProperties": false
+    },
+    "account_plan_preview_result": {
+      "type": "object",
+      "properties": {
+        "outcome": {"anyOf": [{"$ref": "#/$defs/AccountPlanOutcome"}, {"type": "null"}]},
+        "active": {"anyOf": [{"$ref": "#/$defs/AccountPlanBinding"}, {"type": "null"}]},
+        "next": {"anyOf": [{"$ref": "#/$defs/AccountPlanChoice"}, {"type": "null"}]},
+        "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "retry_at": {"anyOf": [{"$ref": "#/$defs/Timestamp"}, {"type": "null"}]},
+        "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}},
+        "auto_move": {"type": "boolean"},
+        "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}}, "required": ["account_id", "reason"], "additionalProperties": false}}
+      },
+      "required": ["outcome", "active", "next", "reason", "retry_at", "limits", "auto_move", "skipped"],
+      "additionalProperties": false
     },
     "AccountProjectSettings": {
       "description": "A project's accounts (accounts.md 3.4, 5.3): allowed accounts in preference order (the first allowed account of a client is the project's preferred one, and the list is the only source of automatic move targets) and the per-project switch for automatic moves.",
@@ -4483,7 +4681,7 @@
       "required": ["area", "reason"],
       "properties": {
         "area": {
-          "enum": ["design", "marketing", "content", "outreach", "devops", "other"]
+          "enum": ["development", "design", "marketing", "content", "outreach", "devops", "other"]
         },
         "reason": {
           "enum": ["account", "channel", "schedule", "queue", "approval"]
@@ -4929,12 +5127,12 @@
     "UsageRateId": {"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,99}$"},
     "UsageRateIds": {"description":"Rate entries that priced at least one bucket of a row, in id order (usage.md 3.4).","type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/UsageRateId"}},
     "UsageForecast": {"oneOf":[{"type":"object","required":["verdict"],"properties":{"verdict":{"const":"not_enough_data"},"boundary":{"enum":["reset","gap","discontinuity"]}},"additionalProperties":false},{"type":"object","required":["verdict","rate_pp_per_hour","sample_span_ms","runs_out_at","uncertainty"],"properties":{"verdict":{"enum":["lasts_until_reset","runs_out_before_reset"]},"boundary":{"enum":["reset","gap","discontinuity"]},"rate_pp_per_hour":{"type":"number","minimum":0},"sample_span_ms":{"type":"integer","minimum":1800000},"runs_out_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"uncertainty":{"enum":["approximate","variable"]}},"additionalProperties":false}]},
-    "UsageLimitWindow": {"description":"A window of the stored reading as stored, with its class, its end and whether that end has passed (usage.md 2.3).","type":"object","required":["name","class","used_percent","reached","resets_at","window_minutes","ends_at","ends_by","state"],"properties":{"name":{"type":"string","minLength":1,"maxLength":64},"class":{"$ref":"#/$defs/UsageWindowClass"},"used_percent":{"type":["number","null"],"minimum":0,"maximum":100},"reached":{"type":"boolean"},"resets_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"window_minutes":{"type":["integer","null"],"minimum":1},"ends_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"ends_by":{"description":"reset: resets_at; length: read_at plus the window's length, inferred; none: no known end.","enum":["reset","length","none"]},"state":{"enum":["current","reset","ended"]},"forecast":{"$ref":"#/$defs/UsageForecast"}}},
+    "UsageLimitWindow": {"description":"A window of the stored reading as stored, with its class, its end and whether that end has passed (usage.md 2.3).","type":"object","required":["name","class","used_percent","reached","resets_at","window_minutes","ends_at","ends_by","state"],"properties":{"name":{"type":"string","minLength":1,"maxLength":64},"class":{"$ref":"#/$defs/UsageWindowClass"},"used_percent":{"type":["number","null"],"minimum":0,"maximum":100},"reached":{"type":"boolean"},"resets_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"window_minutes":{"type":["integer","null"],"minimum":1},"ends_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"ends_by":{"description":"reset: resets_at; length: read_at plus the window's length, inferred; none: no known end.","enum":["reset","length","none"]},"state":{"enum":["current","reset","ended"]},"model":{"type":"string","minLength":1,"maxLength":128},"forecast":{"$ref":"#/$defs/UsageForecast"}}},
     "UsageNoneWhy": {"enum":["signed_out","quota_only","probe_blocked","probe_not_eligible","claude_platform_unsupported","claude_client_missing","claude_version_unsupported","claude_auth_unverified","claude_plan_unsupported","claude_output_unrecognised","claude_probe_failed","claude_model_call","claude_capture_incomplete","codex_no_windows","agy_no_windows","no_reading","qwen_console_closed","qwen_console_loading","qwen_console_sign_in","qwen_console_unavailable"]},
     "UsageLimitsReading": {"description":"usage.md 2.2. none: no stored reading, why says what the store shows; empty: a stored reading with no window.","oneOf":[{"type":"object","required":["state","why"],"properties":{"state":{"const":"none"},"why":{"$ref":"#/$defs/UsageNoneWhy"},"checked_at":{"description":"With agy_no_windows only.","$ref":"#/$defs/Timestamp"}}},{"type":"object","required":["state","source","read_at"],"properties":{"state":{"const":"empty"},"source":{"$ref":"#/$defs/AccountLimitSource"},"read_at":{"$ref":"#/$defs/Timestamp"},"why":{"$ref":"#/$defs/UsageNoneWhy"}}},{"type":"object","required":["state","source","read_at","completeness","headline","windows"],"properties":{"state":{"enum":["fresh","stale"]},"source":{"$ref":"#/$defs/AccountLimitSource"},"read_at":{"$ref":"#/$defs/Timestamp"},"completeness":{"enum":["complete","incomplete","unknown"]},"headline":{"type":["string","null"],"minLength":1,"maxLength":64},"windows":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/UsageLimitWindow"}}}}]},
     "UsageLimitShare": {"description":"An owner's limit with its gate (accounts.md 3.4, 4.4; usage.md 2.5). limit_percent is null only on a project's share without a configured limit; a ceiling always has one.","type":"object","required":["limit_percent","gate","basis","inferred_end"],"properties":{"limit_percent":{"type":["integer","null"],"minimum":0,"maximum":100},"gate":{"$ref":"#/$defs/AccountLimitGate"},"basis":{"enum":["zero_limit","reached","observed","no_current_window","unknown"]},"inferred_end":{"type":"boolean"}}},
     "UsageLimitsProject": {"type":"object","required":["project_id","name","relations"],"properties":{"project_id":{"$ref":"#/$defs/Uuid7"},"name":{"type":"string","minLength":1,"maxLength":255},"relations":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"enum":["allowed","bound","saved","used"]}},"share":{"description":"Legacy share on a subscription, or the weekly share of a managed primary entry.","$ref":"#/$defs/UsageLimitShare"},"plan_limits":{"$ref":"#/$defs/AccountPlanLimits"},"spend_cap":{"$ref":"#/$defs/AccountSpendCap"}}},
-    "UsageLimitsAccount": {"type":"object","required":["account_id","client","label","kind","is_default","sign_in","reading","projects"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"client":{"$ref":"#/$defs/AccountClient"},"label":{"type":"string","minLength":1,"maxLength":80},"kind":{"$ref":"#/$defs/AccountKind"},"is_default":{"type":"boolean"},"sign_in":{"enum":["signed_in","signed_out","expired","configured","unknown"]},"place":{"description":"Present exactly when the request named a project (usage.md 2.4).","enum":["allowed","bound","saved","used","other"]},"reading":{"$ref":"#/$defs/UsageLimitsReading"},"qwen_console_why":{"description":"Why the console has no monthly reading when the row shows the stored CLI quota error.","$ref":"#/$defs/UsageNoneWhy"},"ceiling":{"$ref":"#/$defs/UsageLimitShare"},"projects":{"description":"Every live related project; no cap (usage.md 5.9).","type":"array","items":{"$ref":"#/$defs/UsageLimitsProject"}},"metered":{"type":"boolean"}}},
+    "UsageLimitsAccount": {"type":"object","required":["account_id","client","label","kind","is_default","sign_in","reading","projects"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"client":{"$ref":"#/$defs/AccountClient"},"label":{"type":"string","minLength":1,"maxLength":80},"kind":{"$ref":"#/$defs/AccountKind"},"is_default":{"type":"boolean"},"sign_in":{"enum":["signed_in","signed_out","expired","configured","unknown"]},"place":{"description":"Present exactly when the request named a project (usage.md 2.4).","enum":["allowed","bound","saved","used","other"]},"reading":{"$ref":"#/$defs/UsageLimitsReading"},"qwen_console_why":{"description":"Why the console has no monthly reading when the row shows the stored CLI quota error.","$ref":"#/$defs/UsageNoneWhy"},"ceiling":{"$ref":"#/$defs/UsageLimitShare"},"projects":{"description":"Every live related project; no cap (usage.md 5.9).","type":"array","items":{"$ref":"#/$defs/UsageLimitsProject"}},"metered":{"type":"boolean"},"codex_credits":{"$ref":"#/$defs/CodexCredits"},"codex_reset_grants":{"$ref":"#/$defs/CodexResetGrants"},"api_grant":{"$ref":"#/$defs/ApiGrantObservation"}}},
     "usage_limits_args": {"type":"object","properties":{"project_id":{"$ref":"#/$defs/Uuid7"}},"additionalProperties":false},
     "usage_limits_result": {"type":"object","required":["as_of","fresh_ms","next_change_at","accounts"],"properties":{"as_of":{"$ref":"#/$defs/Timestamp"},"fresh_ms":{"type":"integer","minimum":1},"next_change_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"accounts":{"description":"Every live account; no cap (usage.md 5.9).","type":"array","items":{"$ref":"#/$defs/UsageLimitsAccount"}}}},
     "UsageSpendKey": {"description":"What a row counts (usage.md 3.2, 3.3). no_account and no_model are unallocated rows; rest sums the rows past limit, rows of them.","oneOf":[{"type":"object","required":["kind","id","label","removed"],"properties":{"kind":{"const":"project"},"id":{"$ref":"#/$defs/Uuid7"},"label":{"type":"string","minLength":1,"maxLength":255},"removed":{"type":"boolean"}}},{"type":"object","required":["kind","id","label","client","removed"],"properties":{"kind":{"const":"account"},"id":{"$ref":"#/$defs/Uuid7"},"label":{"type":"string","minLength":1,"maxLength":80},"client":{"$ref":"#/$defs/AccountClient"},"removed":{"type":"boolean"}}},{"type":"object","required":["kind","client","model"],"properties":{"kind":{"const":"model"},"client":{"$ref":"#/$defs/AccountClient"},"model":{"type":"string","minLength":1,"maxLength":200}}},{"type":"object","required":["kind","id","key","label","project_id","project_label","removed"],"properties":{"kind":{"const":"role"},"id":{"$ref":"#/$defs/Uuid7"},"key":{"$ref":"#/$defs/Slug"},"label":{"type":"string","minLength":1,"maxLength":80},"project_id":{"$ref":"#/$defs/Uuid7"},"project_label":{"type":"string","minLength":1,"maxLength":255},"removed":{"type":"boolean"}}},{"type":"object","required":["kind","client"],"properties":{"kind":{"enum":["no_account","no_model"]},"client":{"$ref":"#/$defs/AccountClient"}}},{"type":"object","required":["kind","rows"],"properties":{"kind":{"const":"rest"},"rows":{"type":"integer","minimum":1}}}]},
@@ -5205,6 +5403,7 @@
       "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
       "origin": { "description": "core-ipc 7: the installation the message was written on, kept when another forwards it.", "type": "object", "required": ["installation_id"], "properties": { "installation_id": { "$ref": "#/$defs/Uuid7" } } },
       "from": { "$ref": "#/$defs/TaskActor" },
+      "proposal_verdict": { "type": "object", "required": ["proposal_id", "round", "revision", "option_id"], "properties": { "proposal_id": { "$ref": "#/$defs/Uuid7" }, "round": { "type": "integer", "minimum": 1, "maximum": 4294967295 }, "revision": { "type": "integer", "minimum": 1, "maximum": 4294967295 }, "option_id": { "type": "string", "maxLength": 32, "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$" } }, "additionalProperties": false },
       "owner_source": { "description": "Core-assigned sender source for this owner message. Absent for an unknown source or non-owner mail.", "enum": ["computer", "phone"] },
       "to": { "oneOf": [{ "$ref": "#/$defs/TaskHolder" }, { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "owner" } }, "additionalProperties": false }] },
       "kind": { "enum": ["note", "question", "answer", "notice"] }, "notice": { "description": "Set when kind is notice.", "oneOf": [{ "$ref": "#/$defs/TaskNotice" }, { "type": "null" }] }, "text": { "$ref": "#/$defs/TaskMailText" },

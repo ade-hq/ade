@@ -201,6 +201,34 @@ impl Store {
             .transpose()
     }
 
+    /// Adoption excludes role conversations for the lifetime of their stored records.
+    pub(crate) fn role_session_ids(
+        &self,
+        client: AccountClient,
+    ) -> Result<BTreeSet<String>, StoreError> {
+        let mut query = self.connection.prepare(
+            "WITH launches AS (
+                 SELECT g.launch FROM generations g JOIN terminals t ON t.id = g.terminal_id
+                 WHERE t.role_id IS NOT NULL AND json_extract(g.launch, '$.client') = ?1
+             ), ids AS (
+                 SELECT json_extract(launch, '$.session_id') AS id FROM launches
+                 UNION ALL
+                 SELECT json_extract(launch, '$.adapter.binding.session.id') FROM launches
+                 UNION ALL
+                 SELECT lease.value FROM launches, json_each(launch, '$.adapter.leased_sessions') lease
+                 UNION ALL
+                 SELECT json_extract(session, '$.id') FROM roles
+                 WHERE json_extract(session, '$.client') = ?1
+                 UNION ALL
+                 SELECT json_extract(entry.value, '$.id') FROM roles, json_each(history) entry
+                 WHERE json_extract(entry.value, '$.client') = ?1
+             ) SELECT DISTINCT id FROM ids WHERE typeof(id) = 'text'",
+        )?;
+        Ok(query
+            .query_map([super::entities::enum_text(client)?], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
     /// Persist the adapter state and the role row it drives. A state that is
     /// already stored writes nothing, and the role row is rewritten only when
     /// one of its own columns changes.

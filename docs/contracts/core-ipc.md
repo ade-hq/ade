@@ -716,6 +716,8 @@ Defaults: size 100 x 30, bounds 2-500 columns and 1-500 rows; `stop_grace_ms` 3,
 
 `{project_id?, include_closed?}` returns `{terminals}`. Errors: `not_found`. Events: none.
 
+The owner or paired phone can include `adoption: {terminal_id, expect_generation}` with `project_id` to preview turning a live plain terminal into a role. The response adds `adoption: {client, account_id, session_id}`. The preview performs no stop or launch. Its selection and refusal rules are in [adapters.md §9](adapters.md#adding-a-role-from-the-project).
+
 #### 4.5.3 `terminal.create` (`op_id`)
 
 `{cwd, shell?, env?, size?, title?, accounts?}` returns `{terminal}`. The optional `accounts` bindings require the `accounts` feature and follow [accounts.md 3.3](accounts.md#33-ades-shell-tabs).
@@ -939,7 +941,7 @@ With the feature negotiated, `core.status` includes optional `close_behavior` an
 - Generation fence (platform.md 1.4.3). Each spawn gets a new sink. Before the core fixes a generation's `final_seq` (4.5.9, 4.5.10) it calls that spawn's `PtyControl::detach_output()`: when it returns, the platform is in no sink call and makes none afterwards, `closed` and `Settled` included, and it drops what it still reads (traced as `DroppedAfterDetach`). A spawn that returned `Timeout` is abandoned by the platform: its sink gets `closed(OutputEnd::Abandoned)` and never `bytes`, and the core has already failed that spawn (4.5.3). So no output of a generation lands after its `final_seq` or among the next generation's bytes.
 - Every terminal has one output position `seq`: the number of bytes read from its PTY since `output_epoch` began. `output_epoch` is the core's `instance_id`; positions restart at 0 in a new core instance and continue across generations within one.
 - The ring holds the last `ring_bytes` of output (default 2 MiB, configurable from 256 KiB to 64 MiB). `seq_base` is the position of its oldest byte, `seq_head` the position after its newest.
-- Each terminal has one headless terminal emulator (the MIT-licensed `vt100` crate, lead decision 62), fed from the ring in order: screen, modes, cursor and the terminal history, the lines of scrollback of the terminal's project (`Project.terminal_history_lines`, default 1,000, from 0 to 10,000, 23.1; ADE-193). The core reads the project's value when it creates the terminal's emulator, at the terminal's first start or restore in this core instance, and the emulator keeps that value until the terminal closes or the core stops; a terminal without a project keeps 1,000 lines. The terminal history is one value per terminal (ADE-39): the emulator keeps that many lines, a snapshot carries at most that many (`snapshot_lines`, 5.2), and a view keeps that many lines in its own scrollback, which it takes from `history_lines` in the `terminal.attach` result (4.5.4) instead of holding its own copy of the number. So a reattach restores up to the lines the core holds while the snapshot cap of 5.2 allows, newest lines first, and the core holds no line a view cannot show. It records the last position at which its parser was in the ground state, with no escape sequence or UTF-8 character begun and unfinished. If the ring overwrites bytes it has not read, it resets, goes on from `seq_base`, and the core logs `emulator_overrun`; later snapshots show what the program draws after that. The PTY card measures that the emulator keeps up.
+- Each terminal has one headless terminal emulator (the MIT-licensed `vt100` crate, lead decision 62), fed from the ring in order: screen, modes, cursor and the terminal history, the lines of scrollback of the terminal's project (`Project.terminal_history_lines`, default 1,000, from 0 to 10,000, 24.1; ADE-193). The core reads the project's value when it creates the terminal's emulator, at the terminal's first start or restore in this core instance, and the emulator keeps that value until the terminal closes or the core stops; a terminal without a project keeps 1,000 lines. The terminal history is one value per terminal (ADE-39): the emulator keeps that many lines, a snapshot carries at most that many (`snapshot_lines`, 5.2), and a view keeps that many lines in its own scrollback, which it takes from `history_lines` in the `terminal.attach` result (4.5.4) instead of holding its own copy of the number. So a reattach restores up to the lines the core holds while the snapshot cap of 5.2 allows, newest lines first, and the core holds no line a view cannot show. It records the last position at which its parser was in the ground state, with no escape sequence or UTF-8 character begun and unfinished. If the ring overwrites bytes it has not read, it resets, goes on from `seq_base`, and the core logs `emulator_overrun`; later snapshots show what the program draws after that. The PTY card measures that the emulator keeps up.
 - Marks: beside the ring the core keeps the position of every size change and every generation start, up to 1,024 per terminal. `replay_base` is the oldest position replay can start from: `seq_base`, raised past any mark the core has dropped.
 
 ### 5.2 Snapshots
@@ -1924,7 +1926,7 @@ available in English and Russian.
   See [control 7.4](control.md#74-idle-compaction-and-reread-r7).
 - The local owner reads and writes `terminal_history_lines` under a project ID,
   an integer from 0 to 10,000. Other seats receive `permission_denied` with
-  `owner_only`. See 23.
+  `owner_only`. See 24.
 - Task review and CI policy, account records, subscription overage consent and
   catalogue workflows name their existing screens or commands. Their domain
   APIs retain their existing authorization and consent checks.
@@ -1974,20 +1976,30 @@ keeps pending session IDs, selected clients and accounts, languages, and ordered
 in its private store. The local owner preview displays the pending session ID. Native role
 and event frames have no pending session or role read paths. The receipt contains counts only.
 
-## 23. Terminal history as a project setting (ADE-193)
+## 23. Project owner pages (ADE-309)
+
+The [owner pages contract](owner-pages.md) adds project proposals with owner verdicts,
+the decision log and a status view fed by existing role, terminal, Run and CI state. It defines the
+`owner_pages` feature, its grants and event topic, and the one-time desktop import.
+
+The proposal round holds ADE-stored media with authenticated byte reads. Decision entries
+keep replacement and withdrawal history, including imported legacy IDs. Verdicts write
+a message through the role mailbox in the same commit as the answer or revision.
+
+## 24. Terminal history as a project setting (ADE-193)
 
 Task ADE-193, 2026-12-14. The terminal history of 5.1 becomes a setting of each project, which the owner changes on the project's «Настройки».
 
-### 23.1 The value and its bound
+### 24.1 The value and its bound
 
 - `Project.terminal_history_lines`: an integer from 0 to 10,000, default 1,000. `project.list`, `project.register` and `project.updated` carry it. A core of an older build does not send it, and the window then does not show the field.
 - Bound: the core keeps the history of every terminal in its own memory for as long as the terminal lives, one row of cells per line at the terminal's width, and a project can have many terminals. So the most a project can ask for is 10,000 lines per terminal, the history every terminal had before ADE-39, and the core's memory grows by at most that much for each terminal. Event: before ADE-39 each terminal held 10,000 lines while a view showed 1,000.
 - The settings registry (20) holds it as `terminal_history_lines`: scope `project`, kind `integer`, from 0 to 10,000, default 1,000, guard `owner_only`. `settings.set` and `settings.reset` change it; a value outside the range returns `invalid_argument` with `details.expected`. Only the local owner changes it. A role tab, a delegated seat and an external CLI session receive `permission_denied` with `owner_only`. A paired phone (4.7, 4.8) has no `settings.*` in its grants, so the project's «Настройки» on the phone shows the value without the field and without «Сохранить». Event: the field on a paired phone sent `settings.set`, and every save failed. A change publishes `project.updated`.
 - A terminal that runs keeps its history; terminals whose emulator the core creates after the change get the new value (5.1). `snapshot_lines` (5.2) and the view's scrollback (4.5.4) follow the history of each terminal.
 
-### 23.2 Store
+### 24.2 Store
 
-One migration step to schema version 27 (6.4):
+One migration step to schema version 28 (6.4):
 
 ```sql
 ALTER TABLE projects ADD COLUMN terminal_history_lines INTEGER NOT NULL DEFAULT 1000

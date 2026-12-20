@@ -1,0 +1,1058 @@
+// The bridge supplies owner IPC replies because Vite preview runs without a
+// desktop core. The schema and policy engine have their own native tests.
+import { readFileSync } from "node:fs";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
+import type { ClientFrame } from "../src/ipc/wire";
+import type { Pick_hold, Pick_policy_policy } from "../src/ipc/wire.generated";
+import { accounts, singleProject, teamProject } from "./support/control-core";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+
+const defaultPolicy = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../crates/ade-core/src/pick/default-policy.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+) as Pick_policy_policy;
+
+const labels = {
+  en: {
+    heading: "Model selection",
+    advanced: "Rules as JSON, for advanced users",
+    document: "Policy JSON",
+    save: "Validate and save",
+    unchanged: "Edit the policy to enable saving.",
+    reload: "Discard draft and reload",
+    conflict: "The saved policy changed while you were editing.",
+    currentPolicy: "Current saved policy",
+    repaired: "Policy saved.",
+    repair: "Save repair",
+    add: "Add hold",
+    account: "Account",
+    until: "Until (local time)",
+    reason: "Reason",
+    holdReason: "Migration",
+    set: "Place hold",
+    confirm: "Confirm hold",
+    impact: "Confirm last subscription hold",
+    affectedProjects: "Projects without a subscription:",
+    lift: "Lift hold",
+    project: "Project",
+    confirmLift: "Confirm lift",
+    client: "Client",
+    model: "Model",
+    effort: "Effort",
+    addRule: "Add rule",
+    removeRule: "Remove",
+    moveUp: "Move up",
+    moveDown: "Move down",
+    row: "Rule",
+    modelError: "Choose a model",
+    returnToForm: "Close the JSON view to return to the form.",
+  },
+  ru: {
+    heading: "Выбор моделей",
+    advanced: "Правила в JSON, для опытных",
+    document: "Правила в JSON",
+    save: "Проверить и сохранить",
+    unchanged: "Чтобы сохранить правила, внесите изменения.",
+    reload: "Сбросить черновик и загрузить правила",
+    conflict: "Сохранённые правила изменились, пока вы их редактировали.",
+    currentPolicy: "Текущие сохранённые правила",
+    repaired: "Правила сохранены.",
+    repair: "Сохранить исправление",
+    add: "Поставить на паузу",
+    account: "Аккаунт",
+    until: "До (местное время)",
+    reason: "Причина",
+    holdReason: "Миграция",
+    set: "Включить паузу",
+    confirm: "Подтвердить паузу",
+    impact: "Подтвердите паузу последней подписки",
+    affectedProjects: "Проекты без подписки:",
+    lift: "Снять паузу",
+    project: "Проект",
+    confirmLift: "Подтвердить снятие паузы",
+    client: "Клиент",
+    model: "Модель",
+    effort: "Усилие",
+    addRule: "Добавить правило",
+    removeRule: "Удалить",
+    moveUp: "Выше",
+    moveDown: "Ниже",
+    row: "Правило",
+    modelError: "Выберите модель",
+    returnToForm: "Закройте JSON, чтобы вернуться к форме.",
+  },
+} as const;
+
+const primaryAccount = accounts[0]!;
+const pausedAccount = accounts[1]!;
+
+type Setup = FixtureBuild & {
+  language: keyof typeof labels;
+  policy: typeof defaultPolicy;
+  projects: [typeof teamProject, typeof singleProject];
+  accounts: [typeof primaryAccount, typeof pausedAccount];
+  policyState: "valid" | "invalid" | "unavailable";
+  collide?: boolean;
+  inspectInvalidDraft?: boolean;
+};
+
+function bridge(setup: Setup) {
+  localStorage.setItem("ade.ui.language.v1", setup.language);
+  const at = new Date().toISOString();
+  const epoch = "01a254bc-f780-7008-8006-5eed00000001";
+  const core = {
+    build: setup.build,
+    version: "0.1.0",
+    instance_id: epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: at,
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    limits,
+    store: { state: "ok" },
+    git: { available: true, version: null },
+    environment: { source: "inherited", warning: null, read_at: at },
+    projects_root: "/projects",
+  };
+  const holdUntil = new Date(Date.now() + 86400000).toISOString();
+  let holds: Pick_hold[] = [
+    {
+      hold_id: "01a254bc-f780-7008-8006-5eed00000004",
+      account_id: setup.accounts[1].id,
+      issuer: { kind: "owner" },
+      issued_at: at,
+      until: holdUntil,
+      why:
+        setup.language === "en"
+          ? "Subscription maintenance"
+          : "Обслуживание подписки",
+    },
+  ];
+  let invalid = setup.policyState === "invalid";
+  let failLoad = setup.policyState === "unavailable";
+  let policy: object = setup.policy;
+  let revision = { policy: "1".repeat(64), engine: 1 };
+  let collide = setup.collide ?? !invalid;
+  const impact = "a".repeat(64);
+  const callbacks = new Map<number, (message: unknown) => void>();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+
+  function send(frame: object) {
+    const bytes = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(bytes.length + 1);
+    message.set(bytes, 1);
+    channel?.({ index: index++, message });
+  }
+
+  function answer(frame: Extract<ClientFrame, { t: "req" }>) {
+    const { id, op } = frame;
+    const args = frame.args as Record<string, unknown>;
+    const reply = (result: object) =>
+      send({ t: "res", id, ev: 1, ok: true, result });
+    const refuse = (code: string, details: object = {}) =>
+      send({
+        t: "res",
+        id,
+        ev: 1,
+        ok: false,
+        error: {
+          code,
+          message: code,
+          retryable: false,
+          admitted: false,
+          details,
+        },
+      });
+    switch (op) {
+      case "core.status":
+        return reply(status);
+      case "events.subscribe":
+        return reply({
+          sub: 1,
+          cursor: { epoch, ev: 1 },
+          snapshot: {
+            core: status,
+            projects: setup.projects,
+            accounts: setup.accounts,
+            operations: [],
+            terminals: [],
+            worktrees: [],
+          },
+        });
+      case "project.list":
+        return reply({ root: "/projects", projects: setup.projects });
+      case "account.model_options":
+        return reply({
+          default_model: null,
+          models:
+            args.client === "claude_code"
+              ? [
+                  {
+                    id: "claude-sonnet-5-5",
+                    display_name: "Fixture Claude",
+                    output_micros_per_mtok: null,
+                    efforts: ["medium", "high", "xhigh"],
+                  },
+                  {
+                    id: "fixture-unrated-model",
+                    display_name: "Fixture Unrated",
+                    output_micros_per_mtok: null,
+                    efforts: ["medium", "high", "xhigh"],
+                  },
+                  {
+                    id: "fixture-sonnet-model",
+                    display_name: "Claude Sonnet 5.5",
+                    output_micros_per_mtok: null,
+                    efforts: ["medium", "high", "xhigh"],
+                  },
+                ]
+              : [],
+          efforts: ["medium", "high", "xhigh"],
+        });
+      case "pick.policy.get":
+        if (failLoad) {
+          failLoad = false;
+          return refuse("os_error");
+        }
+        return invalid
+          ? refuse("invalid_pick_policy", {
+              pointer: "/version",
+              reason: "unknown_version",
+              revision,
+            })
+          : reply({ policy, revision });
+      case "pick.policy.replace": {
+        if (!frame.op_id) return refuse("invalid_argument");
+        const expected = args.expected_revision as typeof revision;
+        if (collide) {
+          collide = false;
+          revision = { ...revision, policy: "2".repeat(64) };
+          policy = {
+            ...setup.policy,
+            fallback_kind: "design",
+            claude_reserve: { weekly_floor_pct: 65 },
+          };
+        }
+        if (
+          expected.policy !== revision.policy ||
+          expected.engine !== revision.engine
+        )
+          return refuse("conflict", { revision });
+        if (setup.inspectInvalidDraft) {
+          Object.assign(window, { pickPolicyReplacement: args.policy });
+          return refuse("invalid_pick_policy", {
+            pointer: "/kinds/future_kind",
+            reason: "unknown_field",
+          });
+        }
+        if (!args.policy || !(args.policy as { kinds?: unknown }).kinds)
+          return refuse("invalid_pick_policy", {
+            pointer: "/kinds",
+            reason: "missing_field",
+          });
+        const kinds = (
+          args.policy as { kinds: Record<string, { model: string }[]> }
+        ).kinds;
+        for (const [kind, rows] of Object.entries(kinds)) {
+          const index = rows.findIndex((row) => !row.model);
+          if (index !== -1)
+            return refuse("invalid_pick_policy", {
+              pointer: `/kinds/${kind}/${index}/model`,
+              reason: "invalid_format",
+            });
+        }
+        invalid = false;
+        policy = args.policy as object;
+        revision = { ...revision, policy: "3".repeat(64) };
+        return reply({ revision });
+      }
+      case "pick.hold.list":
+        return reply({ holds });
+      case "pick.hold.set": {
+        if (
+          !frame.op_id ||
+          args.project_id !== setup.projects[0].id ||
+          args.account_id !== setup.accounts[0].id ||
+          typeof args.until !== "string" ||
+          typeof args.why !== "string"
+        )
+          return refuse("invalid_argument");
+        if (args.confirm_impact !== impact)
+          return refuse("hold_last_room", {
+            confirm_impact: impact,
+            plans: setup.projects.map((project) => ({
+              project_id: project.id,
+              revision: 1,
+              source: "project",
+            })),
+            outside_scope_count: 0,
+          });
+        const hold: Pick_hold = {
+          hold_id: "01a254bc-f780-7008-8006-5eed00000005",
+          account_id: args.account_id,
+          issuer: { kind: "owner" },
+          issued_at: at,
+          until: args.until,
+          why: args.why,
+        };
+        holds = [hold, ...holds];
+        return reply({ hold });
+      }
+      case "pick.hold.lift": {
+        const hold = holds.find(
+          (item) =>
+            item.hold_id === args.hold_id &&
+            item.account_id === args.account_id,
+        );
+        if (!frame.op_id || !hold || args.project_id !== setup.projects[1].id)
+          return refuse("conflict");
+        holds = holds.filter((item) => item !== hold);
+        return reply({ hold });
+      }
+      default:
+        return reply({});
+    }
+  }
+
+  Object.assign(window, {
+    isTauri: true,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "desktop_build":
+            return setup.desktop;
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "core_send": {
+            const frame = JSON.parse(
+              decoder.decode((args as Uint8Array).subarray(1)),
+            ) as ClientFrame;
+            if (frame.t === "hello")
+              send({
+                t: "welcome",
+                protocol: 1,
+                core,
+                features: ["accounts", "account_model_catalog"],
+                limits,
+                principal: { kind: "owner", via: "peer" },
+                grants: [{ ops: ["*"], scope: { kind: "all" } }],
+              });
+            if (frame.t === "req") answer(frame);
+            return null;
+          }
+          default:
+            return null;
+        }
+      },
+    },
+  });
+}
+
+async function open(
+  page: Page,
+  language: Setup["language"],
+  policyState: Setup["policyState"] = "valid",
+  options?: Pick<Setup, "policy" | "collide" | "inspectInvalidDraft">,
+) {
+  await addCoreBridge<Setup>(page, bridge, {
+    language,
+    policy: defaultPolicy,
+    projects: [teamProject, singleProject],
+    accounts: [primaryAccount, pausedAccount],
+    policyState,
+    ...options,
+  });
+  await page.goto("/?section=settings&settings=pick_policy");
+  await expect(page.locator("html")).toHaveAttribute("lang", language);
+  const editor = page.locator('[data-settings="pick_policy"]');
+  await expect(
+    editor.getByRole("heading", { name: labels[language].heading }),
+  ).toBeVisible();
+  return editor;
+}
+
+async function openAdvanced(
+  editor: Locator,
+  text: (typeof labels)[keyof typeof labels],
+) {
+  const disclosure = editor.locator(".pick-policy-advanced");
+  await expect(disclosure).toHaveJSProperty("open", false);
+  const summary = disclosure.locator("summary");
+  await expect(summary).toHaveText(text.advanced);
+  await summary.click();
+  await expect(
+    disclosure.getByRole("textbox", { name: text.document }),
+  ).toBeVisible();
+  return disclosure;
+}
+
+async function choose(field: Locator, option: string, page: Page) {
+  await field.click();
+  await page.getByRole("option", { name: option, exact: true }).click();
+}
+
+function shortPolicy() {
+  return {
+    ...defaultPolicy,
+    kinds: {
+      ...defaultPolicy.kinds,
+      standing: defaultPolicy.kinds.standing!.slice(0, 2),
+      client: defaultPolicy.kinds.client!.slice(0, 1),
+    },
+  } satisfies Pick_policy_policy;
+}
+
+async function capture(
+  page: Page,
+  info: TestInfo,
+  name: string,
+  target?: Locator,
+) {
+  const width = page.viewportSize()?.width;
+  await page.evaluate(() => document.fonts.ready);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    width,
+  );
+  if (width === 390) {
+    // Full-page images need the sticky header back at the top of the document.
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  } else {
+    await target?.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+  }
+  // Below the persistent rail's 1200px breakpoint, the menu opens the
+  // sections drawer. Capture the actual navigation at this desktop width.
+  const drawer = page.locator("dialog.drawer[open]");
+  if (width === 1024) {
+    await page.locator(".topbar-menu").click();
+    await expect(drawer).toBeInViewport();
+  } else if (width !== 390) {
+    await expect(page.locator(".sections")).toBeInViewport();
+  }
+  await shot(page, {
+    path: info.outputPath(`${info.project.name}-pick-policy-${name}.png`),
+    animations: "disabled",
+    fullPage: width === 390,
+  });
+  if (width === 1024) {
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+  }
+}
+
+for (const language of ["en", "ru"] as const) {
+  const text = labels[language];
+  for (const width of [390, 1024, 1200, 1440]) {
+    test(`Three numbered pick rules at ${width}px in ${language}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const policy = shortPolicy();
+      policy.kinds.standing = defaultPolicy.kinds.standing!.slice(0, 3);
+      policy.kinds.standing[2] = {
+        ...policy.kinds.standing[2]!,
+        model: "fixture-sonnet-model",
+      };
+      const editor = await open(page, language, "valid", { policy });
+      const standing = editor.locator('[data-pick-kind="standing"]');
+      const rules = standing.getByRole("group", {
+        name: new RegExp(`^${text.row} [1-3]$`),
+      });
+      await expect(rules).toHaveCount(3);
+      await expect(rules.locator(".pick-rule-number")).toHaveText([
+        "1",
+        "2",
+        "3",
+      ]);
+
+      const middle = rules.nth(1);
+      const client = middle.getByRole("combobox", { name: text.client });
+      const model = middle.getByRole("combobox", { name: text.model });
+      const effort = middle.getByRole("combobox", { name: text.effort });
+      const up = middle.getByRole("button", { name: text.moveUp, exact: true });
+      const down = middle.getByRole("button", {
+        name: text.moveDown,
+        exact: true,
+      });
+      const remove = middle.getByRole("button", {
+        name: text.removeRule,
+        exact: true,
+      });
+      await expect(effort).toBeEnabled();
+      await expect(
+        rules.last().getByRole("combobox", { name: text.model }),
+      ).toHaveText("Claude Sonnet 5.5");
+      await expect(
+        rules.first().getByRole("combobox", { name: text.effort }),
+      ).toHaveText(language === "ru" ? "Очень высокое" : "Extra high");
+      await page.evaluate(() => document.fonts.ready);
+      const clippedValues = await rules
+        .getByRole("combobox")
+        .locator(".dropdown-value")
+        .evaluateAll((values) =>
+          values
+            .filter((value) => value.scrollWidth > value.clientWidth)
+            .map((value) => value.textContent),
+        );
+      expect(clippedValues).toEqual([]);
+      await expect(
+        rules.first().getByRole("button", { name: text.moveUp, exact: true }),
+      ).toBeDisabled();
+      await expect(
+        rules.last().getByRole("button", { name: text.moveDown, exact: true }),
+      ).toBeDisabled();
+
+      const columns = standing.locator(".pick-rule-columns");
+      if (width === 390) {
+        await expect(columns).toBeHidden();
+        const fields = await middle
+          .getByRole("combobox")
+          .evaluateAll((items) =>
+            items.map((item) => item.getBoundingClientRect().top),
+          );
+        expect(fields[0]).toBeLessThan(fields[1]!);
+        expect(fields[1]).toBeLessThan(fields[2]!);
+      } else if (width === 1024) {
+        await expect(columns).toBeHidden();
+        await expect(middle.locator(".pick-rule-field label")).toHaveText([
+          text.client,
+          text.model,
+          text.effort,
+        ]);
+      } else {
+        await expect(columns).toBeVisible();
+        await expect(columns.locator("span")).toHaveText([
+          text.client,
+          text.model,
+          text.effort,
+        ]);
+        const center = (element: Element) => {
+          const { top, height } = element.getBoundingClientRect();
+          return top + height / 2;
+        };
+        if (width === 1200) {
+          for (const [control, label] of [
+            [client, "Claude Code"],
+            [model, "Claude Opus 5.5"],
+          ] as const) {
+            const value = control.locator(".dropdown-value");
+            await expect(value).toHaveText(label);
+            expect(
+              await value.evaluate((element) => {
+                const range = document.createRange();
+                range.selectNodeContents(element);
+                return new Set(
+                  Array.from(range.getClientRects(), (rect) => rect.top),
+                ).size;
+              }),
+              label,
+            ).toBe(1);
+          }
+          for (const rule of await rules.all()) {
+            const controls = await rule
+              .getByRole("combobox")
+              .or(rule.getByRole("button"))
+              .all();
+            expect(controls).toHaveLength(6);
+            const baseline = await rule
+              .locator(".pick-rule-number")
+              .evaluate(center);
+            for (const control of controls)
+              expect(await control.evaluate(center)).toBeCloseTo(baseline, 0);
+          }
+        } else {
+          const baseline = await client.evaluate(center);
+          for (const control of [model, effort, up, down, remove])
+            expect(await control.evaluate(center)).toBeCloseTo(baseline, 0);
+        }
+      }
+      const actionTop = await up.evaluate(
+        (element) => element.getBoundingClientRect().top,
+      );
+      for (const button of [down, remove])
+        expect(
+          await button.evaluate(
+            (element) => element.getBoundingClientRect().top,
+          ),
+        ).toBe(actionTop);
+
+      await capture(page, info, `${language}-${width}-three-rules`, standing);
+
+      await client.focus();
+      for (const control of [model, effort, up, down, remove]) {
+        await page.keyboard.press("Tab");
+        await expect(control).toBeFocused();
+      }
+
+      await standing
+        .getByRole("button", { name: text.addRule, exact: true })
+        .click();
+      const emptyRule = standing.getByRole("group", { name: `${text.row} 4` });
+      const placeholders = emptyRule
+        .getByRole("combobox")
+        .locator(".dropdown-value");
+      await expect(placeholders).toHaveCount(3);
+      const clippedPlaceholders = await placeholders.evaluateAll((values) =>
+        values
+          .filter((value) => value.scrollWidth > value.clientWidth)
+          .map((value) => value.textContent),
+      );
+      expect(clippedPlaceholders).toEqual([]);
+    });
+
+    test(`Pick rules form at ${width}px in ${language}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const editor = await open(page, language, "valid", {
+        collide: false,
+        policy: shortPolicy(),
+      });
+      const standing = editor.locator('[data-pick-kind="standing"]');
+      const client = editor.locator('[data-pick-kind="client"]');
+      const first = standing.getByRole("group", { name: `${text.row} 1` });
+      const second = standing.getByRole("group", { name: `${text.row} 2` });
+      const firstModel = first.getByRole("combobox", { name: text.model });
+      await expect(firstModel).toBeVisible();
+      await expect(
+        client.getByRole("combobox", { name: text.model }),
+      ).toBeVisible();
+      await capture(page, info, `${language}-${width}-rule-form`, standing);
+
+      await choose(
+        second.getByRole("combobox", { name: text.model }),
+        "Fixture Claude",
+        page,
+      );
+      await second
+        .getByRole("button", { name: text.moveUp, exact: true })
+        .press("Enter");
+      await expect(firstModel).toHaveText("Fixture Claude");
+      await expect(first.locator('[data-move="1"]')).toBeFocused();
+      await capture(page, info, `${language}-${width}-rule-reorder`, first);
+
+      await standing
+        .getByRole("button", { name: text.addRule, exact: true })
+        .click();
+      const third = standing.getByRole("group", { name: `${text.row} 3` });
+      await choose(
+        third.getByRole("combobox", { name: text.client }),
+        "Claude Code",
+        page,
+      );
+      await editor.getByRole("button", { name: text.save }).click();
+      const alert = third.getByRole("alert");
+      await expect(alert).toContainText(text.modelError);
+      await expect(
+        third.getByRole("combobox", { name: text.model }),
+      ).toHaveAccessibleDescription(text.modelError);
+      await capture(page, info, `${language}-${width}-rule-error`, alert);
+      if (width === 390 || width === 1440)
+        await shot(third.locator("xpath=.."), {
+          path: info.outputPath(
+            `${info.project.name}-pick-policy-${language}-${width}-rule-error-item.png`,
+          ),
+          animations: "disabled",
+        });
+      await third
+        .getByRole("button", { name: text.removeRule, exact: true })
+        .click();
+      await expect(third).toHaveCount(0);
+
+      const advanced = await openAdvanced(editor, text);
+      await expect(standing).toBeHidden();
+      await expect(
+        advanced.getByText(text.returnToForm, { exact: true }),
+      ).toBeVisible();
+      const json = advanced.getByRole("textbox", { name: text.document });
+      await expect(json).toHaveValue(
+        /"standing":\s*\[\s*\{[^}]*"model": "claude-sonnet-5-5"/,
+      );
+      await capture(
+        page,
+        info,
+        `${language}-${width}-form-draft-json`,
+        advanced,
+      );
+    });
+
+    test(`Pick policy and last-room confirmation at ${width}px in ${language}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const editor = await open(page, language);
+      const holds = editor.locator("[data-pick-holds]");
+      await expect(holds).toContainText(pausedAccount.label);
+      await expect(editor.locator("#pick-policy-document")).toBeHidden();
+      await capture(page, info, `${language}-${width}-settings`);
+
+      await holds.getByRole("button", { name: text.add, exact: true }).click();
+      await holds.getByRole("combobox", { name: text.account }).click();
+      await page
+        .getByRole("option", { name: primaryAccount.label, exact: true })
+        .click();
+      const tomorrow = new Date(Date.now() + 86400000);
+      const day = String(tomorrow.getDate()).padStart(2, "0");
+      const month = String(tomorrow.getMonth() + 1).padStart(2, "0");
+      const year = tomorrow.getFullYear();
+      const expiry =
+        language === "ru"
+          ? `${day}.${month}.${year} 12:00`
+          : `${year}-${month}-${day} 12:00`;
+      await holds.getByLabel(text.until).fill(expiry);
+      await holds.getByLabel(text.reason).fill(text.holdReason);
+      if (width === 390 || width === 1440)
+        await capture(
+          page,
+          info,
+          `${language}-${width}-hold-form`,
+          holds.locator("form"),
+        );
+      await holds.getByRole("button", { name: text.set, exact: true }).click();
+      const impact = holds.getByRole("group", { name: text.impact });
+      await expect(
+        impact.getByText(
+          `${text.affectedProjects} ${teamProject.name}, ${singleProject.name}`,
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(
+        holds.getByRole("listitem").filter({ hasText: text.holdReason }),
+      ).toHaveCount(0);
+      await capture(page, info, `${language}-${width}-last-room`, impact);
+      await impact.getByRole("button", { name: text.confirm }).click();
+      const newHold = holds
+        .getByRole("listitem")
+        .filter({ hasText: text.holdReason });
+      await expect(newHold).toContainText(primaryAccount.label);
+      await newHold.getByRole("button", { name: text.lift }).click();
+      const lift = holds.getByRole("group", { name: text.lift, exact: true });
+      const confirmLift = lift.getByRole("button", { name: text.confirmLift });
+      await expect(confirmLift).toBeDisabled();
+      await lift.getByRole("combobox", { name: text.project }).click();
+      await page
+        .getByRole("option", { name: singleProject.name, exact: true })
+        .click();
+      await confirmLift.click();
+      await expect(newHold).toHaveCount(0);
+
+      const advanced = await openAdvanced(editor, text);
+      const document = advanced.getByRole("textbox", { name: text.document });
+      const save = editor.getByRole("button", { name: text.save });
+      await expect(document).toHaveValue(/"version": 1/);
+      await expect(save).toBeDisabled();
+      await expect(save).toHaveAccessibleDescription(text.unchanged);
+      await capture(page, info, `${language}-${width}-editor`, advanced);
+
+      await document.fill(
+        JSON.stringify({ ...defaultPolicy, fallback_kind: "review" }, null, 2),
+      );
+      await expect(save).toBeEnabled();
+      await save.click();
+      await expect(
+        editor.getByRole("status").filter({ hasText: text.conflict }),
+      ).toBeVisible();
+      await expect(
+        editor.getByRole("textbox", { name: text.currentPolicy }),
+      ).toHaveValue(/"fallback_kind": "design"/);
+      await capture(page, info, `${language}-${width}-conflict`, advanced);
+    });
+  }
+}
+
+test("shows the full max effort label at 1200px in ru", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  const text = labels.ru;
+  const policy = shortPolicy();
+  policy.kinds.standing = [{ ...policy.kinds.standing![0]!, effort: "max" }];
+  const editor = await open(page, "ru", "valid", { policy });
+  const standing = editor.locator('[data-pick-kind="standing"]');
+  await expect(standing.locator(".pick-rule-columns")).toBeVisible();
+  const effort = standing.getByRole("combobox", { name: text.effort });
+  const value = effort.locator(".dropdown-value");
+  await expect(value).toBeVisible();
+  await expect(value).toHaveText("Максимальное");
+  await page.evaluate(() => document.fonts.ready);
+  const { visibleWidth, textWidth } = await value.evaluate((element) => ({
+    visibleWidth: element.clientWidth,
+    textWidth: element.scrollWidth,
+  }));
+  expect(textWidth).toBeLessThanOrEqual(visibleWidth);
+  await capture(page, info, "ru-1200-max-effort", standing);
+});
+
+test("saves one policy with edits from both the form and JSON", async ({
+  page,
+}) => {
+  const text = labels.en;
+  const policy = shortPolicy();
+  const editor = await open(page, "en", "valid", { policy, collide: false });
+  const rule = editor
+    .locator('[data-pick-kind="standing"]')
+    .getByRole("group", { name: "Rule 1" });
+  await choose(
+    rule.getByRole("combobox", { name: text.model }),
+    "Fixture Claude",
+    page,
+  );
+  await expect(rule.getByRole("spinbutton")).toHaveCount(0);
+  const advanced = await openAdvanced(editor, text);
+  const json = advanced.getByRole("textbox", { name: text.document });
+  const derived = JSON.parse(await json.inputValue()) as typeof policy;
+  expect(derived.kinds.standing[0]).toMatchObject({
+    model: "claude-sonnet-5-5",
+    tier: 3,
+  });
+  await advanced.locator("summary").click();
+  await choose(
+    rule.getByRole("combobox", { name: text.model }),
+    "Fixture Unrated",
+    page,
+  );
+  const strength = rule.getByRole("spinbutton", {
+    name: "Model strength for retries",
+  });
+  await expect(strength).toHaveValue("");
+  await strength.fill("2");
+  await choose(
+    rule.getByRole("combobox", { name: text.effort }),
+    "Chosen by adehq",
+    page,
+  );
+  await openAdvanced(editor, text);
+  const formDraft = JSON.parse(await json.inputValue()) as typeof policy;
+  const expected = {
+    ...policy,
+    kinds: {
+      ...policy.kinds,
+      standing: [
+        {
+          ...policy.kinds.standing[0]!,
+          model: "fixture-unrated-model",
+          tier: 2,
+          effort: null,
+        },
+        policy.kinds.standing[1]!,
+      ],
+    },
+  };
+  expect(formDraft).toEqual(expected);
+
+  expected.kinds.standing[0] = {
+    ...expected.kinds.standing[0]!,
+    effort: "medium",
+  };
+  const edited = {
+    ...expected,
+    claude_reserve: { weekly_floor_pct: 65 },
+  };
+  await json.fill(JSON.stringify(edited));
+  await advanced.locator("summary").click();
+  await expect(rule.getByRole("combobox", { name: text.effort })).toHaveText(
+    "Medium",
+  );
+  await editor.getByRole("button", { name: text.save }).click();
+  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
+  await editor
+    .getByRole("button", { name: "Reload policy", exact: true })
+    .click();
+  await openAdvanced(editor, text);
+  await expect(json).toHaveValue(JSON.stringify(edited, null, 2));
+});
+
+test("form save preserves entries that only JSON can represent", async ({
+  page,
+}) => {
+  const text = labels.en;
+  const policy = shortPolicy();
+  const editor = await open(page, "en", "valid", {
+    policy,
+    collide: false,
+    inspectInvalidDraft: true,
+  });
+  const standing = policy.kinds.standing[0]!;
+  const draft = {
+    ...policy,
+    kinds: {
+      ...policy.kinds,
+      standing: [{ ...standing, extra_row_field: { value: 7 } }, null],
+      future_kind: [{ ...standing }],
+    },
+    extra_policy_field: [1, 2],
+  };
+  const advanced = await openAdvanced(editor, text);
+  const json = advanced.getByRole("textbox", { name: text.document });
+  await json.fill(JSON.stringify(draft));
+  await advanced.locator("summary").click();
+
+  const rule = editor
+    .locator('[data-pick-kind="standing"]')
+    .getByRole("group", { name: "Rule 1" });
+  await choose(
+    rule.getByRole("combobox", { name: text.model }),
+    "Fixture Claude",
+    page,
+  );
+  await editor.getByRole("button", { name: text.save }).click();
+  await expect(
+    editor.getByText("/kinds/future_kind · This field is not supported."),
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => Reflect.get(window, "pickPolicyReplacement") as unknown,
+      ),
+    )
+    .toEqual({
+      ...draft,
+      kinds: {
+        ...draft.kinds,
+        standing: [
+          { ...draft.kinds.standing[0], model: "claude-sonnet-5-5", tier: 3 },
+          null,
+        ],
+      },
+    });
+});
+
+test("rebases a draft, reviews overlapping edits and confirms discard", async ({
+  page,
+}) => {
+  const editor = await open(page, "en");
+  const text = labels.en;
+  await openAdvanced(editor, text);
+  const document = editor.getByRole("textbox", { name: text.document });
+  const save = editor.getByRole("button", { name: text.save });
+  await expect(document).toBeVisible();
+  const duplicate = '{"version":1,"version":1}';
+  await document.fill(duplicate);
+  await save.click();
+  await expect(editor.getByRole("alert")).toContainText("appears twice");
+  const draft = JSON.stringify({
+    ...defaultPolicy,
+    fallback_kind: "review",
+    owner: { ...defaultPolicy.owner, effort_ceiling: "max" },
+  });
+  await document.fill(draft);
+  await save.click();
+  await expect(
+    editor.getByRole("status").filter({ hasText: text.conflict }),
+  ).toBeVisible();
+  await expect(document).toHaveValue(draft);
+  const latest = editor.getByRole("textbox", { name: text.currentPolicy });
+  await expect(latest).toHaveValue(/"fallback_kind": "design"/);
+  await expect(save).toBeDisabled();
+  await editor.getByRole("button", { name: text.reload }).click();
+  const discard = editor.getByRole("group", { name: text.reload });
+  await expect(discard).toBeVisible();
+  await expect(document).toHaveValue(draft);
+  await discard.getByRole("button", { name: "Keep editing" }).click();
+  await editor.getByRole("button", { name: "Rebase draft" }).click();
+  await expect(document).toHaveValue(/"fallback_kind": "review"/);
+  await expect(document).toHaveValue(/"weekly_floor_pct": 65/);
+  await expect(document).toHaveValue(/"effort_ceiling": "max"/);
+  await expect(editor.locator(".pick-rebase-review code")).toHaveText(
+    "/fallback_kind",
+  );
+  await expect(latest).toHaveValue(/"fallback_kind": "design"/);
+  const rebased = await document.inputValue();
+  await document.fill('{"version":1}');
+  await save.click();
+  await expect(editor.getByRole("alert")).toContainText(
+    "/kinds · A required field is missing.",
+  );
+  await document.fill(rebased);
+  await save.click();
+  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
+  await expect(save).toBeDisabled();
+  await document.fill(draft);
+  await editor.getByRole("button", { name: text.reload }).click();
+  await discard.getByRole("button", { name: "Discard changes" }).click();
+  await expect(document).toHaveValue(rebased);
+});
+
+test("repairs an invalid file with its repair revision", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const editor = await open(page, "en", "invalid");
+  const text = labels.en;
+  const disclosure = editor.locator(".pick-policy-advanced");
+  const notice = editor.locator("div:has(+ .pick-policy-advanced)");
+  await expect(disclosure).toHaveJSProperty("open", true);
+  await expect(notice.getByRole("alert")).toContainText(
+    "/version · This policy version is not supported.",
+  );
+  const document = editor.getByRole("textbox", { name: text.document });
+  await expect(document).toHaveValue(/"version": 1/);
+  await capture(page, info, "en-1440-invalid-file", notice);
+  await editor.getByRole("button", { name: text.repair }).click();
+  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
+  await expect(editor.getByRole("alert")).toHaveCount(0);
+});
+
+test("shows a failed policy load and opens the editor for retry", async ({
+  page,
+}) => {
+  const editor = await open(page, "en", "unavailable");
+  const disclosure = editor.locator(".pick-policy-advanced");
+  const notice = editor.locator("div:has(+ .pick-policy-advanced)");
+  await expect(disclosure).toHaveJSProperty("open", true);
+  await expect(notice.getByRole("alert")).toContainText(
+    "Operating system error",
+  );
+  await disclosure.locator("summary").click();
+  await expect(disclosure).toHaveJSProperty("open", false);
+  await expect(notice.getByRole("alert")).toBeVisible();
+  await disclosure.locator("summary").click();
+  await editor.getByRole("button", { name: "Reload policy" }).click();
+  await expect(
+    disclosure.getByRole("textbox", { name: labels.en.document }),
+  ).toHaveValue(/"version": 1/);
+  await expect(editor.getByRole("alert")).toHaveCount(0);
+  await expect(disclosure).toHaveJSProperty("open", true);
+});
