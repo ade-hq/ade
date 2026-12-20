@@ -100,7 +100,7 @@ function bridge(setup: Setup) {
   function answer(id: number, op: string, args: Record<string, unknown>) {
     const reply = (result: object) =>
       send({ t: "res", id, ev: 1, ok: true, result });
-    const refuse = (code: string, reason: string) =>
+    const refuse = (code: string, reason: string, accountId?: string) =>
       send({
         t: "res",
         id,
@@ -111,7 +111,7 @@ function bridge(setup: Setup) {
           message: reason,
           retryable: false,
           admitted: false,
-          details: { reason },
+          details: { reason, account_id: accountId },
         },
       });
     switch (op) {
@@ -141,14 +141,16 @@ function bridge(setup: Setup) {
             row.client === args.client &&
             (args.account_id ? row.id === args.account_id : row.is_default),
         );
+        if (!account) break;
+        // A default lookup has no input account_id. Like the core, name the
+        // account selected before the launch gate refused it.
         if (
           setup.scenario === "missingProgram" &&
           args.client === "claude_code"
         )
-          return refuse("account_unusable", "client_not_installed");
-        if (setup.scenario === "blockedPlan" && account?.is_default)
-          return refuse("account_unusable", "vendor_limit_reached");
-        if (!account) break;
+          return refuse("account_unusable", "client_not_installed", account.id);
+        if (setup.scenario === "blockedPlan" && account.is_default)
+          return refuse("account_unusable", "vendor_limit_reached", account.id);
         return reply({
           account,
           binding: {
