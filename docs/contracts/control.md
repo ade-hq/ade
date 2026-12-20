@@ -300,6 +300,7 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 | `agent.start` * | P | T | no | no | no | no | ask |
 | `agent.relaunch` * | P | T | P | no | no | no | ask |
 | `agent.stop`, `role.remove` | P | T | no | no | no | no | ask |
+| `role.set_sandbox` | P | T | no | no | no | no | no |
 | `role.keep`, `role.reap` | P | T | P | no | no | no | ask |
 | `role.recovery.history` | no | no | P | no | no | no | all |
 | `worktree.create` | P | P | no | no | no | no | ask |
@@ -426,7 +427,7 @@ The family is `control` (`control.schema.json`). Definitions are `control_<name>
 | `control.session.list` | read | none | none needed | `{}` | `{sessions}` | none |
 | `control.session.end` | write | session | by value | `{name}` | `{session}` | `not_found` |
 | `role.set_control` | write | role | by value | `{role_id, set}` (R7 adds the optional fields in 7.4 and allows the update to omit `set`) | `{role}` | `not_found`, `invalid_argument` (`agent` in a team project, another set in a single one, or invalid R7 policy) |
-| `role.set_sandbox` | write | role | by value | `{role_id, sandbox: off \| worktree}` | `{role}` | `not_found`, `invalid_argument`, `permission_denied` (`self`, `outside_scope`, `not_in_set`, `owner_only`, `sandbox_set_by_other`) |
+| `role.set_sandbox` | write | role | by value | `{role_id, sandbox: off \| worktree}` | `{role}` | `not_found`, `invalid_argument`, `permission_denied` (`self`, `outside_scope`, `not_in_set`, `owner_only`, `sandbox_set_by_owner`, `sandbox_set_by_other`) |
 | `project.set_agent_mode` | write | project | by value | `{project_id, mode}` | `{project}` | `not_found`, `conflict` (`state: "several_roles"` for `single` with more than one live role) |
 | `role.keep` | write | role | by value | `{role_id, keep: true, until?}` or `{role_id, keep: false}` | `{role}` | `not_found` |
 | `role.reap` | write | project | by value | section 8 | section 8 | `not_found`, `invalid_argument` |
@@ -444,7 +445,7 @@ No new code. The reserved codes of core-ipc 2.9 come into use, and `DetailsByCod
 
 | Code | Details |
 | --- | --- |
-| `permission_denied` | optional `reason`: `not_in_set`, `outside_scope`, `self`, `owner_only`, `capability_required`, `sandbox_set_by_other`; `set` when the caller has one |
+| `permission_denied` | optional `reason`: `not_in_set`, `outside_scope`, `self`, `owner_only`, `capability_required`, `sandbox_set_by_owner`, `sandbox_set_by_other`; `set` when the caller has one |
 | `unauthenticated` (`bye`) | optional `reason`: `capability_unknown`, `capability_required`, `session_unknown`, `peer_gone`, `control_unavailable` with `cause` |
 | `approval_required` | `approval_id`, `reasons`, `expires_at` |
 | `approval_invalid` | `approval_id`, `reason`: `pending`, `denied`, `expired`, `used`, `mismatch` (another caller, operation or arguments), `terms_changed` (with `changed`, the field names), `unknown` |

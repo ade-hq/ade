@@ -194,6 +194,7 @@ impl Call {
                 | Request::ProjectRegister(_)
                 | Request::ProjectRemove(_)
                 | Request::ProjectSetAgentMode(_)
+                | Request::RoleSetSandbox(_)
                 | Request::RoleSetControl(_)
                 | Request::RoleRecoverySet(_)
                 | Request::RoleKeep(_)
@@ -873,6 +874,9 @@ impl Service {
                 state,
                 limits: self.limits.clone(),
                 control: Some(self.control_availability.clone()),
+                sandbox: Some(crate::wire::session::SandboxAvailability {
+                    worktree: crate::pty::worktree_sandbox_availability(self),
+                }),
             }),
             Request::CoreAutostart(_) => autostart_result(self.platform.lifetime.autostart())?,
             Request::CoreSetAutostart(call) => {
@@ -1808,6 +1812,10 @@ fn dispatch_module(
                 service, context, principal, &call.args,
             ))
         }),
+        Request::RoleSetSandbox(call) => service
+            .pty
+            .set_role_sandbox(service, store, principal, &call.args)
+            .map(object),
         Request::RoleSetControl(call) => service
             .pty
             .set_role_control(service, store, principal, &call.args)

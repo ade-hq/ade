@@ -20,8 +20,8 @@ use crate::{
         accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy},
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
-            AdapterSession, AdapterSessionMode, AdapterVerification, RelaunchArgs, StartArgs,
-            StopArgs,
+            AdapterSession, AdapterSessionMode, AdapterVerification, RelaunchArgs, SandboxMode,
+            SetSandboxArgs, StartArgs, StopArgs,
         },
         common::{CoreState, Principal},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
@@ -42,6 +42,8 @@ pub(super) struct RoleLaunch {
     pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
     pub(super) task_start: Option<TaskStart>,
     pub(super) approval: Option<LaunchApproval>,
+    pub(super) sandbox: SandboxMode,
+    pub(super) sandbox_override: Option<SandboxMode>,
     /// An explicit account becomes the role's saved account (accounts.md 3.4).
     /// A move writes it in its own `done` transaction instead (5.4).
     pub(super) saves_account: bool,
@@ -76,6 +78,9 @@ impl RoleLaunch {
     ) -> LaunchApproval {
         LaunchApproval {
             request: ApprovalRequest::for_receipt(&receipt.request, approval_id),
+            principal: receipt.request.principal.clone(),
+            op: receipt.request.op.clone(),
+            sandbox_override: self.sandbox_override,
             selection: self.account.as_ref().map(|_| ResolveArgs {
                 client: self.role.client,
                 account_id,
@@ -142,7 +147,107 @@ fn control_invalid(pointer: &str, reason: &str) -> Failure {
     )
 }
 
+pub(crate) fn worktree_sandbox_availability(
+    service: &Service,
+) -> crate::wire::session::WorktreeSandboxAvailability {
+    let available =
+        service.platform.sandbox.capability() == ade_platform::SandboxCapability::Simulated;
+    crate::wire::session::WorktreeSandboxAvailability {
+        available,
+        reason: (!available).then(|| ade_platform::worktree_sandbox_unavailable_reason().into()),
+    }
+}
+
+pub(super) fn sandbox_preflight(
+    service: &Service,
+    mode: SandboxMode,
+    store: &Store,
+    worktree: Option<&str>,
+) -> Result<()> {
+    if mode == SandboxMode::Off {
+        return Ok(());
+    }
+    let capability = worktree_sandbox_availability(service);
+    if !capability.available {
+        return if capability.reason.as_deref() == Some("sandbox_launcher_pending") {
+            Err(error(
+                ErrorCode::SpawnFailed,
+                "Worktree sandbox launch is unavailable",
+                false,
+                json!({"platform_code": "sandbox_launcher_pending"}),
+            ))
+        } else {
+            Err(error(
+                ErrorCode::Unsupported,
+                "Worktree sandbox is unavailable on this platform",
+                false,
+                json!({"what": "sandbox_platform_unavailable"}),
+            ))
+        };
+    }
+    let linked = worktree
+        .map(|id| store.worktree(id))
+        .transpose()
+        .map_err(store_failure)?
+        .flatten()
+        .is_some_and(|tree| {
+            tree.location != worktrees::Location::Main && tree.state == worktrees::State::Ready
+        });
+    if !linked {
+        return Err(error(
+            ErrorCode::SpawnFailed,
+            "Worktree sandbox needs a linked worktree",
+            false,
+            json!({"platform_code": "sandbox_linked_worktree_required"}),
+        ));
+    }
+    Ok(())
+}
+
 impl Manager {
+    pub(crate) fn set_role_sandbox(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        principal: &Principal,
+        args: &SetSandboxArgs,
+    ) -> Result<RoleResult> {
+        let project = role_project(store, &args.role_id)?;
+        let operations = self.project_role_operations(&project);
+        let _order = operations.lock().expect("role operations poisoned");
+        let mut store = store.lock().expect("store poisoned");
+        let _pass = service
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+        let mut role = live_role(&store, &args.role_id)?;
+        let preference = crate::ipc::control::grants::sandbox_preference(
+            &store,
+            principal,
+            "role.set_sandbox",
+            &role,
+            Some(args.sandbox),
+        )?;
+        if preference != role.sandbox_preference() {
+            let at = now();
+            store
+                .apply(&[Change::SetRoleSandbox(&role.id, &preference, at)])
+                .map_err(store_failure)?;
+            role.sandbox = Some(preference.mode);
+            role.sandbox_by = preference.by;
+            role.updated_at = timestamp(at);
+            self.live_role_view(&store, &mut role);
+            service.hub.publish(
+                SubscriptionData::RoleUpdated { role: role.clone() },
+                Some(project),
+            );
+        } else {
+            self.live_role_view(&store, &mut role);
+        }
+        Ok(RoleResult { role })
+    }
+
     pub(crate) fn set_role_control(
         &self,
         service: &Service,
@@ -505,6 +610,15 @@ impl Manager {
             if existing.is_none() && mode == AdapterAgentMode::Single && set != ControlSet::Agent {
                 return Err(control_invalid("/args/control/set", "single_agent_project"));
             }
+            if let Some(role) = &existing {
+                crate::ipc::control::grants::sandbox_preference(
+                    &store,
+                    principal,
+                    "agent.start",
+                    role,
+                    args.sandbox,
+                )?;
+            }
             let previous = existing
                 .as_ref()
                 .filter(|role| role.terminal_id.is_some())
@@ -556,6 +670,8 @@ impl Manager {
                 _ => None,
             };
             let role = existing.unwrap_or_else(|| AdapterRole {
+                sandbox: None,
+                sandbox_by: None,
                 id: Uuid::now_v7().to_string(),
                 project_id: args.project_id.clone(),
                 key: args.role.key.clone(),
@@ -581,6 +697,21 @@ impl Manager {
                 }),
                 recovery: None,
             });
+            let preference = crate::ipc::control::grants::sandbox_preference(
+                &store,
+                principal,
+                "agent.start",
+                &role,
+                args.sandbox,
+            )?;
+            if approval_id.is_none() {
+                sandbox_preflight(
+                    service,
+                    preference.mode,
+                    &store,
+                    location.worktree.as_deref(),
+                )?;
+            }
             let previous = adoption
                 .as_ref()
                 .map(|source| source.row.clone())
@@ -818,6 +949,7 @@ impl Manager {
             launch.account_pick = Some(Arc::new(pick));
         }
         launch.task_start = task_start;
+        launch.sandbox_override = args.sandbox;
         launch.approval = Some(
             launch.approval_check(
                 receipt,
@@ -858,6 +990,13 @@ impl Manager {
         // recovery.md: an integrated duty's recovery request goes through the
         // recovery admission of the role's open episode, never this relaunch.
         if let Some(revision) = args.recovery_revision {
+            if args.sandbox.is_some() {
+                return Err(crate::ipc::control::grants::denied(
+                    receipt.request.principal.set,
+                    "agent.relaunch",
+                    "not_in_set",
+                ));
+            }
             return crate::supervisor::duty::duty_relaunch(service, store, receipt, args, revision);
         }
         refuse_handover_arguments(args)?;
@@ -923,6 +1062,16 @@ impl Manager {
             super::handovers::refuse(&store, &role.id)?;
             let row = role_terminal(&store, &role)?;
             expect_generation(row.generation, Some(args.expect_generation))?;
+            let preference = crate::ipc::control::grants::sandbox_preference(
+                &store,
+                &receipt.request.principal,
+                "agent.relaunch",
+                &role,
+                args.sandbox,
+            )?;
+            if approval_id.is_none() {
+                sandbox_preflight(service, preference.mode, &store, row.worktree_id.as_deref())?;
+            }
             let resume = if args.session == AdapterSessionMode::Resume {
                 let binding = verified_binding(&role)?;
                 if args.client.is_some_and(|client| client != binding.client) {
@@ -1019,6 +1168,7 @@ impl Manager {
         if resume.is_some() {
             launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
         }
+        launch.sandbox_override = args.sandbox;
         let mut approval = launch.approval_check(
             receipt,
             approval_id,
@@ -1046,14 +1196,18 @@ impl Manager {
                     .approvals
                     .check(service, &store, &approval.request, terms.clone())?;
             LaunchApproval::require_planned_account(&terms, launch.account.as_ref())?;
+            sandbox_preflight(
+                service,
+                terms.subject.terms.sandbox.unwrap_or_default(),
+                &store,
+                launch.row.worktree_id.as_deref(),
+            )?;
             if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(result);
             }
             service.approvals.consume(service, &checked);
-            if approval_id.is_some() {
-                approval.checked = Some(checked);
-                launch.approval = Some(approval);
-            }
+            approval.checked = Some(checked);
+            launch.approval = Some(approval);
             publish_receipt(service, &store, &receipt)?;
         }
         let result = (|| {
@@ -1464,13 +1618,15 @@ impl Manager {
         let RoleLaunch {
             mut role,
             row,
-            plan,
+            mut plan,
             trust_project,
             account,
             task,
             task_cause,
             task_start,
             approval,
+            sandbox,
+            sandbox_override,
             saves_account,
             gated,
             rollback,
@@ -1492,6 +1648,7 @@ impl Manager {
         let mut progress = progress("spawning");
         let prepared;
         let assignment_id;
+        let save_sandbox;
         {
             let mut store = store.lock().expect("store poisoned");
             if service.window_close_pending() {
@@ -1563,6 +1720,34 @@ impl Manager {
             if let Some(selection) = past.as_ref().filter(|s| s.carries_file()) {
                 selection.copy_history(&plan.generation.home)?;
             }
+            let checked = if let Some(approval) = &approval {
+                if admitted {
+                    approval.recheck(service, &store, &role, &row)?;
+                    None
+                } else {
+                    let terms = approval.terms(&store, &role, &row)?;
+                    let checked = service.approvals.check(
+                        service,
+                        &store,
+                        &approval.request,
+                        terms.clone(),
+                    )?;
+                    LaunchApproval::require_planned_account(&terms, account.as_ref())?;
+                    Some(checked)
+                }
+            } else {
+                None
+            };
+            let preference = approval
+                .as_ref()
+                .map(|approval| approval.sandbox(&store, &role))
+                .transpose()?;
+            let mode = preference
+                .as_ref()
+                .map_or(sandbox, |preference| preference.mode);
+            sandbox_preflight(service, mode, &store, row.worktree_id.as_deref())?;
+            save_sandbox = sandbox_override.and(preference);
+            plan.recorded["sandbox"] = json!(mode);
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)
                 .map_err(store_failure)?;
@@ -1716,24 +1901,6 @@ impl Manager {
             if let Some((task, planned)) = &task_change {
                 changes.push(Change::MutateTask(task, &planned.mutation));
             }
-            let checked = if let Some(approval) = &approval {
-                if admitted {
-                    approval.recheck(service, &store, &role, &row)?;
-                    None
-                } else {
-                    let terms = approval.terms(&store, &role, &row)?;
-                    let checked = service.approvals.check(
-                        service,
-                        &store,
-                        &approval.request,
-                        terms.clone(),
-                    )?;
-                    LaunchApproval::require_planned_account(&terms, account.as_ref())?;
-                    Some(checked)
-                }
-            } else {
-                None
-            };
             let _dispatch_fence = if task_start
                 .as_ref()
                 .is_some_and(|start| start.queued.is_some())
@@ -1839,6 +2006,7 @@ impl Manager {
                 }),
                 recovery,
                 account_pick,
+                save_sandbox,
             },
         );
         match &receipt {
@@ -2310,6 +2478,8 @@ fn plan_start(
         resolved_by: account.resolved_by,
     });
     Ok(RoleLaunch {
+        sandbox: role.sandbox.unwrap_or_default(),
+        sandbox_override: None,
         role,
         row,
         plan,

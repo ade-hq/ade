@@ -113,6 +113,8 @@ impl Fixture {
             ..from.clone()
         };
         let role = AdapterRole {
+            sandbox: None,
+            sandbox_by: None,
             id: Uuid::now_v7().to_string(),
             project_id: Uuid::now_v7().to_string(),
             key: "worker".into(),

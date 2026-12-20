@@ -126,6 +126,7 @@ pub(crate) struct Terms {
     pub reasons: Vec<Reason>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Checked {
     id: Option<String>,
     terms: Terms,
@@ -133,10 +134,21 @@ pub(crate) struct Checked {
 
 impl Checked {
     pub(crate) fn recheck(&self, service: &Service, current: &Terms) -> Result<()> {
+        let changed = self.terms.changed(current);
         let Some(id) = &self.id else {
+            if changed
+                .iter()
+                .any(|field| matches!(field.as_str(), "sandbox" | "sandbox_by"))
+            {
+                return Err(error(
+                    ErrorCode::Conflict,
+                    "The worktree sandbox preference changed",
+                    true,
+                    json!({"state": "terms_changed"}),
+                ));
+            }
             return Ok(());
         };
-        let changed = self.terms.changed(current);
         if changed.is_empty() {
             return Ok(());
         }

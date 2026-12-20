@@ -1676,6 +1676,28 @@ impl Run {
             .expect("PTY lifecycle poisoned");
         self.begin_step()?;
         let started = Instant::now();
+        {
+            let db = self.store.lock().expect("store poisoned");
+            let mut role = live_role(&db, &self.record.role_key).map_err(Exit::Failed)?;
+            let row = role_terminal(&db, &role).map_err(Exit::Failed)?;
+            let mode = if let Some(relaunch) = &self.relaunch {
+                relaunch.preferences(&mut role, false);
+                let approval = relaunch
+                    .approval
+                    .as_ref()
+                    .ok_or_else(|| Exit::Failed(internal()))?;
+                approval
+                    .recheck(&self.service, &db, &role, &row)
+                    .map_err(Exit::Failed)?;
+                approval.sandbox(&db, &role).map_err(Exit::Failed)?.mode
+            } else {
+                db.generation_sandbox(&row.id, self.record.generation)
+                    .map_err(store_failure)
+                    .map_err(Exit::Failed)?
+            };
+            super::roles::sandbox_preflight(&self.service, mode, &db, row.worktree_id.as_deref())
+                .map_err(Exit::Failed)?;
+        }
         if let Some(pick) = &self.plan_pick
             && self.automatic.is_some()
         {
@@ -1805,7 +1827,7 @@ impl Run {
         };
         // The planning resolves the account through the store: it runs
         // without the store's lock held.
-        let (mut role, row, binding, project, location) = {
+        let (mut role, row, binding, project, location, source_sandbox) = {
             let store = self.store.lock().expect("store poisoned");
             let role = live_role(&store, &self.record.role_key).map_err(Exit::Failed)?;
             let row = role_terminal(&store, &role).map_err(Exit::Failed)?;
@@ -1822,7 +1844,11 @@ impl Run {
             let project = role_project_record(&store, &self.project).map_err(Exit::Failed)?;
             let location = role_location(&self.service, &store, &self.project, &role_cwd(&row))
                 .map_err(Exit::Failed)?;
-            (role, row, binding, project, location)
+            let source_sandbox = store
+                .generation_sandbox(&row.id, self.record.generation)
+                .map_err(store_failure)
+                .map_err(Exit::Failed)?;
+            (role, row, binding, project, location, source_sandbox)
         };
         let plan_pick = self.plan_pick.as_ref().filter(|_| !rollback);
         let saved_preferences = self
@@ -1881,11 +1907,12 @@ impl Run {
         launch.non_metered = !rollback;
         launch.move_preferences = saved_preferences;
         launch.account_pick = plan_pick.cloned();
+        launch.sandbox = source_sandbox;
         if !rollback {
             launch.approval = self
                 .relaunch
-                .as_mut()
-                .and_then(|launch| launch.approval.take());
+                .as_ref()
+                .and_then(|launch| launch.approval.clone());
         }
         let generation = launch.row.generation;
         self.manager()
@@ -2157,6 +2184,19 @@ impl Run {
             }
             changes.extend(departure.map(Change::PutDeparture));
             if let Some(relaunch) = &self.relaunch {
+                let sandbox = relaunch
+                    .approval
+                    .as_ref()
+                    .filter(|approval| approval.sandbox_override.is_some())
+                    .map(|approval| {
+                        approval.recheck(&self.service, &store, &role, &row)?;
+                        approval.sandbox(&store, &role)
+                    })
+                    .transpose()
+                    .map_err(Exit::Rollback)?;
+                if let Some(sandbox) = &sandbox {
+                    changes.push(Change::SetRoleSandbox(&role.id, sandbox, at));
+                }
                 changes.push(Change::PutRole(&role, at));
                 store
                     .complete_operation(

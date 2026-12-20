@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 
 use crate::{
     supervisor::timestamp,
-    wire::{agents::AccountClient, control::ControlSet},
+    wire::{
+        agents::{AccountClient, SandboxMode},
+        control::ControlSet,
+    },
 };
 
 use super::{
@@ -44,6 +47,10 @@ pub(super) enum Write {
         generation: Option<u64>,
     },
     Remove(String),
+    SetSandbox {
+        name: String,
+        mode: SandboxMode,
+    },
     Keep {
         name: String,
         off: bool,
@@ -61,6 +68,7 @@ pub(super) struct Launch {
     model: Option<String>,
     effort: Option<String>,
     brief: Option<String>,
+    sandbox: Option<SandboxMode>,
 }
 
 impl Write {
@@ -81,6 +89,7 @@ impl Write {
                         "--account",
                         "--model",
                         "--effort",
+                        "--sandbox",
                         "--brief",
                         "--task",
                         "--for",
@@ -145,7 +154,14 @@ impl Write {
             "relaunch" => {
                 let options = Options::parse(
                     words,
-                    &["--account", "--model", "--effort", "--brief", "--wait-rest"],
+                    &[
+                        "--account",
+                        "--model",
+                        "--effort",
+                        "--sandbox",
+                        "--brief",
+                        "--wait-rest",
+                    ],
                     &["--resume", "--new"],
                 )?;
                 let name = options.one_name()?;
@@ -188,6 +204,15 @@ impl Write {
                 })
             }
             "remove" => Ok(Self::Remove(Options::parse(words, &[], &[])?.one_name()?)),
+            "set-sandbox" => {
+                let [name, mode] = words else {
+                    return Err(Failure::usage("Use role set-sandbox ROLE off|worktree"));
+                };
+                Ok(Self::SetSandbox {
+                    name: (*name).into(),
+                    mode: sandbox_mode(mode)?,
+                })
+            }
             "keep" => {
                 let options = Options::parse(words, &[], &["--off"])?;
                 let off = options.has("--off");
@@ -224,12 +249,18 @@ impl Write {
     }
 }
 
+fn sandbox_mode(value: &str) -> Result<SandboxMode, Failure> {
+    serde_json::from_value(json!(value))
+        .map_err(|_| Failure::usage("Sandbox mode must be off or worktree"))
+}
+
 impl Launch {
     fn parse(options: &Options<'_>) -> Result<Self, Failure> {
         Ok(Self {
             account: options.value("--account").map(str::to_owned),
             model: options.value("--model").map(str::to_owned),
             effort: options.value("--effort").map(str::to_owned),
+            sandbox: options.value("--sandbox").map(sandbox_mode).transpose()?,
             brief: options.value("--brief").map(read_brief).transpose()?,
         })
     }
@@ -264,6 +295,9 @@ impl Launch {
                 id
             };
             args["account_id"] = json!(id);
+        }
+        if let Some(mode) = self.sandbox {
+            args["sandbox"] = json!(mode);
         }
         for (field, value) in [
             ("model", &self.model),
@@ -408,6 +442,19 @@ pub(super) async fn execute(
                 .await?;
             if !args.json {
                 println!("Removed {name} ({})", field(&result, "role_id"));
+            }
+            result
+        }
+        Write::SetSandbox { name, mode } => {
+            let target = role(client, &scope, name).await?;
+            let result = client
+                .call(
+                    "role.set_sandbox",
+                    json!({"role_id":target["id"],"sandbox":mode}),
+                )
+                .await?;
+            if !args.json {
+                println!("{}: {}", name, field(&result["role"], "sandbox"));
             }
             result
         }

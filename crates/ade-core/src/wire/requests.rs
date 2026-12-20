@@ -86,6 +86,7 @@ requests! {
     ControlSessionOpen(Call<control::SessionOpenArgs>) => "control.session.open", "control", "session_open_request";
     ControlSessionList(Call<EmptyArgs>) => "control.session.list", "control", "session_list_request";
     ControlSessionEnd(Call<control::SessionEndArgs>) => "control.session.end", "control", "session_end_request";
+    RoleSetSandbox(Call<agents::SetSandboxArgs>) => "role.set_sandbox", "agents", "role_set_sandbox_request";
     RoleSetControl(Call<control::SetControlArgs>) => "role.set_control", "control", "role_set_control_request";
     AdapterCompactionContext(Call<control::CompactionContextArgs>) => "adapter.compaction_context", "control", "adapter_compaction_context_request";
     AdapterPromptContext(Call<agents::PromptContextArgs>) => "adapter.prompt_context", "agents", "adapter_prompt_context_request";

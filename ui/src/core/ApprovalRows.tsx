@@ -250,6 +250,13 @@ function ApprovalFacts(props: {
       <Show when={terms().set}>
         {(set) => <Fact label={facts.set}>{strings.control.sets[set()]}</Fact>}
       </Show>
+      <Show when={terms().sandbox}>
+        {(mode) => (
+          <Fact label={strings.worktreeSandbox.label}>
+            {strings.worktreeSandbox[mode()]}
+          </Fact>
+        )}
+      </Show>
       <Show when={terms().client}>
         {(client) => (
           <Fact label={facts.client}>

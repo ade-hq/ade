@@ -921,3 +921,67 @@ async fn clients_without_control_receive_filtered_events_and_receipts() {
     assert!(role.is_object());
     assert!(role.get("control").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegated_role_sandbox_authority_is_target_scoped_and_cannot_change_self() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let (pm, process) = core
+        .launch(&mut owner, &project, &account, "pm", "pm")
+        .await;
+    let (child, _) = core
+        .launch(&mut owner, &project, &account, "worker", "worker")
+        .await;
+    let (mut caller, welcome) = core.capability(&process).await;
+    assert!(welcome["grants"].as_array().unwrap().iter().any(|grant| {
+        grant["ops"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("role.set_sandbox"))
+    }));
+    let preference =
+        |target: &Value, mode: &str| json!({"role_id":target["role"]["id"],"sandbox":mode});
+    reason(
+        &caller
+            .req("role.set_sandbox", preference(&pm, "worktree"))
+            .await,
+        "self",
+    );
+    reason(
+        &caller
+            .mutation(
+                "agent.start",
+                json!({"project_id":project,"role":{"key":"pm","title":"PM"},
+        "client":"claude_code","sandbox":"off"}),
+                Uuid::now_v7(),
+            )
+            .await,
+        "self",
+    );
+    assert_eq!(
+        ok(&caller
+            .req("role.set_sandbox", preference(&child, "worktree"))
+            .await)["role"]["sandbox"],
+        "worktree"
+    );
+    assert_eq!(
+        ok(&caller
+            .req("role.set_sandbox", preference(&child, "off"))
+            .await)["role"]["sandbox"],
+        "off"
+    );
+    ok(&caller
+        .req("role.set_sandbox", preference(&child, "worktree"))
+        .await);
+    ok(&owner
+        .req("role.set_sandbox", preference(&child, "worktree"))
+        .await);
+    reason(
+        &caller
+            .req("role.set_sandbox", preference(&child, "off"))
+            .await,
+        "sandbox_set_by_owner",
+    );
+}

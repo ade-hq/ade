@@ -211,7 +211,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const [restoredRoles, setRestoredRoles] = createSignal<
     readonly Session_RestoreEntry[]
   >([]);
+  const [worktreeSandbox, setWorktreeSandbox] =
+    createSignal<NonNullable<Session_status_result["sandbox"]>["worktree"]>();
   function updateCloseStatus(status: Session_status_result) {
+    setWorktreeSandbox(status.sandbox?.worktree);
     setCloseBehavior(status.close_behavior);
     setRestoreSummary(status.restore_summary ?? []);
     if (status.restore_summary) setRestoredRoles(status.restore_summary);
@@ -618,6 +621,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     liveRoles,
     connection,
     coreState: () => store.core()?.core.state ?? null,
+    worktreeSandbox,
     retry() {
       wake.resolve();
     },

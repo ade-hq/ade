@@ -975,6 +975,8 @@ impl<'a, 'c> Run<'a, 'c> {
             let at = now();
             let stamp = crate::supervisor::timestamp(at);
             let role = AdapterRole {
+                sandbox: None,
+                sandbox_by: None,
                 id: id.clone(),
                 project_id: project_id.clone(),
                 key: wanted.key.clone(),
@@ -1074,6 +1076,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 .find(|role| role.key == wanted.key)
                 .and_then(|role| role.account_id.clone());
             let start = StartArgs {
+                sandbox: None,
                 managed: None,
                 project_id: project_id.clone(),
                 role: RoleName {

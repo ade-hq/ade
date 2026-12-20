@@ -603,6 +603,8 @@ fn an_older_store_migrates_with_every_role_off() {
              ALTER TABLE project_accounts DROP COLUMN five_hour_share_percent;
              ALTER TABLE project_accounts DROP COLUMN limit_share_percent;
              DROP TABLE project_compaction_settings;
+             ALTER TABLE roles DROP COLUMN sandbox_by;
+             ALTER TABLE roles DROP COLUMN sandbox;
              ALTER TABLE roles DROP COLUMN corrections_path;
              ALTER TABLE roles DROP COLUMN restart_path;
              ALTER TABLE roles DROP COLUMN idle_compaction;
@@ -614,7 +616,7 @@ fn an_older_store_migrates_with_every_role_off() {
         .unwrap();
     let platform = fixture.machine.another_instance();
     (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
-    assert_eq!(fixture.count("PRAGMA user_version"), 27);
+    assert_eq!(fixture.count("PRAGMA user_version"), 28);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
     assert!(fixture.role_view(&role).get("recovery").is_none());
 

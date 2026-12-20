@@ -4,7 +4,9 @@ mod hand_session;
 mod input;
 mod launch_state;
 pub(crate) mod lifecycle;
+
 pub(crate) use lifecycle::RecoveryAttempt;
+pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
 mod managed;
 pub(crate) use lifecycle::window_close;
@@ -898,7 +900,10 @@ impl Manager {
             terminal.accounts = store
                 .claude_account(&terminal.id, terminal.generation)?
                 .map(|binding| vec![binding]);
-            terminal.agent = Some(adapter.binding);
+            terminal.agent = Some(crate::wire::terminals::TerminalAgent {
+                binding: adapter.binding,
+                sandbox: Some(store.generation_sandbox(&terminal.id, terminal.generation)?),
+            });
         }
         Ok(terminal)
     }

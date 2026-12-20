@@ -116,6 +116,7 @@ function coreBridge({
   modelWithoutEffort,
   catalogState,
   terminalSnapshot,
+  worktreeSandbox,
   build,
   desktop,
 }: FixtureBuild & {
@@ -142,6 +143,7 @@ function coreBridge({
   modelWithoutEffort?: boolean;
   catalogState?: "current" | "refreshing" | "offline" | "built-in";
   terminalSnapshot?: string;
+  worktreeSandbox?: boolean;
 }) {
   const core = {
     version: "0.1.0",
@@ -305,6 +307,18 @@ function coreBridge({
                   ...status,
                   limits,
                   ...(roles.length ? { control: { available: true } } : {}),
+                  ...(worktreeSandbox === undefined
+                    ? {}
+                    : {
+                        sandbox: {
+                          worktree: worktreeSandbox
+                            ? { available: true }
+                            : {
+                                available: false,
+                                reason: "sandbox_launcher_pending",
+                              },
+                        },
+                      }),
                 });
                 break;
               case "events.subscribe":
@@ -3816,4 +3830,127 @@ for (const width of [390, 1024, 1200, 1440, 1974]) {
       header.getByRole("button", { name: "Ещё действия" }),
     ).toBeFocused();
   });
+}
+
+for (const language of ["ru", "en"] as const) {
+  for (const available of [false, true]) {
+    test(`worktree sandbox start option and role mark in ${language} with capability ${available}`, async ({
+      page,
+    }, info) => {
+      const ru = language === "ru";
+      const heading = ru ? "Добавить роль" : "Add role";
+      const field = ru ? "Песочница рабочей копии" : "Worktree sandbox";
+      const mark = ru ? "Рабочая копия в песочнице" : "Worktree sandbox on";
+      const active: Common_Terminal = {
+        ...terminal,
+        state: "running",
+        exit: null,
+        agent: { ...terminal.agent!, state: "running", sandbox: "worktree" },
+      };
+      await page.addInitScript((locale) => {
+        localStorage.setItem("ade.ui.language.v1", locale);
+      }, language);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await addCoreBridge(page, coreBridge, {
+        project: { ...project, agent_mode: "team" },
+        terminal: active,
+        epoch,
+        at,
+        worktreeSandbox: available,
+      });
+      await page.goto(`/?project=${projectId}&tab=agents`);
+      await expect(
+        page.locator(".agent-row .worktree-sandbox-mark"),
+      ).toHaveText(mark);
+      await page.getByRole("button", { name: heading, exact: true }).click();
+      const sandbox = page.getByRole("combobox", { name: field });
+      await expect(sandbox).toHaveValue("off");
+      const on = sandbox.locator("option[value=worktree]");
+      if (available) {
+        await expect(on).toBeEnabled();
+        await sandbox.selectOption("worktree");
+        await expect(
+          page.getByRole("button", {
+            name: ru ? "Запустить" : "Start",
+            exact: true,
+          }),
+        ).toBeDisabled();
+      } else {
+        await expect(on).toBeDisabled();
+        await expect(sandbox).toHaveAccessibleDescription(
+          ru
+            ? "Запуск в песочнице рабочей копии пока недоступен на Linux."
+            : "The worktree sandbox launcher is not available on Linux yet.",
+        );
+      }
+      for (const width of [390, 1024, 1200, 1440]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        const rails =
+          width === 1024
+            ? await page.addStyleTag({
+                content: `
+          .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+          .sections { grid-row: 2; grid-column: 1; display: flex; }
+          .shell { grid-row: 2; grid-column: 2; }
+          .topbar-menu { display: none; }
+        `,
+              })
+            : undefined;
+        if (width > 390) {
+          await expect(page.locator(".workspace > .sections")).toBeVisible();
+          await expect(page.locator(".shell > .rail")).toBeVisible();
+        }
+        await sandbox.scrollIntoViewIfNeeded();
+        await page.evaluate(() => document.fonts.ready);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-324-start-${language}-${width}-${available ? "available" : "unavailable"}.png`,
+          ),
+          animations: "disabled",
+        });
+        await rails?.evaluate((element) =>
+          element.parentNode?.removeChild(element),
+        );
+      }
+      if (available) {
+        await page.goto(
+          `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+        );
+        await expect(
+          page.locator(".role-tab-header .worktree-sandbox-mark"),
+        ).toHaveText(mark);
+        for (const width of [390, 1024, 1200, 1440]) {
+          await page.setViewportSize({
+            width,
+            height: width === 390 ? 844 : 900,
+          });
+          const rails =
+            width === 1024
+              ? await page.addStyleTag({
+                  content: `
+            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+            .sections { grid-row: 2; grid-column: 1; display: flex; }
+            .shell { grid-row: 2; grid-column: 2; }
+            .topbar-menu { display: none; }
+          `,
+                })
+              : undefined;
+          if (width > 390) {
+            await expect(page.locator(".workspace > .sections")).toBeVisible();
+            await expect(page.locator(".shell > .rail")).toBeVisible();
+          }
+          await shot(page, {
+            path: info.outputPath(`ade-324-mark-${language}-${width}.png`),
+            animations: "disabled",
+          });
+          await rails?.evaluate((element) =>
+            element.parentNode?.removeChild(element),
+          );
+        }
+      }
+    });
+  }
 }

@@ -9,7 +9,7 @@ mod past;
 pub(crate) use past::list as past_sessions;
 mod queued_dispatch;
 mod reap;
-mod roles;
+pub(crate) mod roles;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
 pub(crate) use roles::recovery::Attempt as RecoveryAttempt;
 pub(crate) use roles::window_close;
@@ -107,6 +107,7 @@ struct Spawn {
     generation: GenerationRecord,
     spec: LaunchSpec,
     role: Option<LaunchPlan>,
+    save_sandbox: Option<crate::wire::agents::SandboxPreference>,
     trust_project: Option<CanonicalPath>,
     assignment_id: Option<String>,
     sign_in_account: Option<String>,
@@ -497,6 +498,7 @@ impl Manager {
                 generation,
                 spec,
                 role: None,
+                save_sandbox: None,
                 trust_project: None,
                 assignment_id: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
@@ -519,6 +521,7 @@ impl Manager {
             mut generation,
             mut spec,
             mut role,
+            save_sandbox,
             trust_project,
             assignment_id,
             sign_in_account,
@@ -910,7 +913,12 @@ impl Manager {
                 }
                 self.record_handover(service, &mut store, receipt, &row, &generation, commit)
             } else {
+                let role_plan = &role;
                 let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
+                let mut changes = vec![
+                    Change::PutGeneration(&generation),
+                    Change::PutTerminal(&row),
+                ];
                 let result = if signing_in {
                     object(SignInResult {
                         terminal_id: row.id.clone(),
@@ -922,6 +930,17 @@ impl Manager {
                         .role(&agent.role_id)
                         .map_err(store_failure)?
                         .ok_or_else(internal)?;
+                    if let Some(preference) = &save_sandbox {
+                        role.sandbox = Some(preference.mode);
+                        role.updated_at = crate::supervisor::timestamp(row.updated_at);
+                        let id = &role_plan
+                            .as_ref()
+                            .ok_or_else(internal)?
+                            .generation
+                            .binding
+                            .role_id;
+                        changes.push(Change::SetRoleSandbox(id, preference, row.updated_at));
+                    }
                     if let Some(control) = &mut role.control {
                         control.launch = launch_view;
                     }
@@ -935,10 +954,6 @@ impl Manager {
                 } else {
                     object(TerminalResult { terminal: view })
                 };
-                let changes = [
-                    Change::PutGeneration(&generation),
-                    Change::PutTerminal(&row),
-                ];
                 match receipt {
                     Some(receipt) => settle(
                         &mut store,
@@ -1023,6 +1038,13 @@ impl Manager {
             Change::PutClaudeLaunch(&commit.prepared),
             Change::PutHandover(&commit.row),
         ];
+        if let Some(preference) = &commit.row.request.sandbox {
+            changes.push(Change::SetRoleSandbox(
+                &commit.role.id,
+                preference,
+                row.updated_at,
+            ));
+        }
         if let Some(account) = &commit.account {
             changes.push(Change::PutRoleAccount {
                 role: &commit.role.id,

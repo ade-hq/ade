@@ -20,6 +20,7 @@ pub(crate) const OPS: &[&str] = &[
     "agent.stop",
     "agent.usage",
     "role.list",
+    "role.set_sandbox",
     "role.remove",
     "dialogue.read",
     "dialogue.configure_codex",
@@ -193,8 +194,41 @@ pub struct AdapterBinding {
     pub gate_stop: Option<AccountGateStop>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxMode {
+    #[default]
+    Off,
+    Worktree,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SandboxAuthority {
+    Owner,
+    Role { role_id: Uuid7 },
+    Session { project_id: Uuid7, name: String },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxPreference {
+    pub mode: SandboxMode,
+    pub by: Option<SandboxAuthority>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetSandboxArgs {
+    pub role_id: Uuid7,
+    pub sandbox: SandboxMode,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdapterRole {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxMode>,
+    #[serde(skip)]
+    pub sandbox_by: Option<SandboxAuthority>,
     pub id: Uuid7,
     pub project_id: Uuid7,
     pub key: String,
@@ -230,6 +264,13 @@ pub struct AdapterRole {
 }
 
 impl AdapterRole {
+    pub(crate) fn sandbox_preference(&self) -> SandboxPreference {
+        SandboxPreference {
+            mode: self.sandbox.unwrap_or_default(),
+            by: self.sandbox_by.clone(),
+        }
+    }
+
     pub(crate) fn filter_control(&mut self, control: bool, local_owner: bool) {
         if !control {
             self.control = None;
@@ -402,6 +443,8 @@ pub struct PastSessionRef {
 #[serde(deny_unknown_fields)]
 pub struct StartArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_past: Option<PastSessionRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<bool>,
@@ -431,6 +474,8 @@ pub struct StartArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelaunchArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<bool>,
     pub role_id: Uuid7,

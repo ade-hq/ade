@@ -1354,3 +1354,44 @@ for (const language of ["ru", "en"] as const) {
     }
   });
 }
+
+for (const language of ["ru", "en"] as const) {
+  test(`the worktree sandbox mode appears on the approval in ${language}`, async ({
+    page,
+  }, info) => {
+    const ru = language === "ru";
+    const approval = eachReason().overage_account;
+    approval.subject.terms.sandbox = "worktree";
+    await page.addInitScript((locale) => {
+      localStorage.setItem("ade.ui.language.v1", locale);
+    }, language);
+    await open(page, 390, "/", { approvals: [approval] });
+    const card = page.getByRole("region", {
+      name: ru ? "Ждёт вас" : "Waiting for you",
+    });
+    await approvalRow(card, approval.id).click();
+    const item = approvalItem(card, approval.id);
+    const fact = item.locator(".approval-facts > div").filter({
+      hasText: ru ? "Песочница рабочей копии" : "Worktree sandbox",
+    });
+    await expect(fact.locator("dd")).toHaveText(ru ? "Включено" : "On");
+    for (const width of [390, 1024, 1200, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const rails = width === 1024 ? await showTabletRails(page) : undefined;
+      if (width > 390) {
+        await expect(page.locator(".workspace > .sections")).toBeVisible();
+        await expect(page.locator(".shell > .rail")).toBeVisible();
+      }
+      await item.scrollIntoViewIfNeeded();
+      await page.evaluate(() => document.fonts.ready);
+      await noSideScroll(page, width);
+      await shot(page, {
+        path: info.outputPath(`ade-324-approval-${language}-${width}.png`),
+        animations: "disabled",
+      });
+      await rails?.evaluate((element) =>
+        element.parentNode?.removeChild(element),
+      );
+    }
+  });
+}

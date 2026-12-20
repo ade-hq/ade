@@ -524,7 +524,7 @@ impl Manager {
                 account_id: args.account_id.clone(),
                 session: AdapterSessionMode::New,
             };
-            let (role, terminal, snapshot, location) = {
+            let (role, terminal, snapshot, location, sandbox) = {
                 let db = store.lock().expect("store poisoned");
                 if let Some(result) = receipt.check(&*db)? {
                     return Ok(result);
@@ -541,7 +541,31 @@ impl Manager {
                 if matches!(args.effort, Some(None)) {
                     snapshot.to.effort = None;
                 }
-                (role, terminal, snapshot, location)
+                if !matches!(
+                    receipt.request.principal.kind,
+                    crate::wire::common::PrincipalKind::Owner
+                        | crate::wire::common::PrincipalKind::Phone
+                ) {
+                    return Err(crate::ipc::control::grants::denied(
+                        receipt.request.principal.set,
+                        "agent.relaunch",
+                        "owner_only",
+                    ));
+                }
+                let sandbox = crate::ipc::control::grants::sandbox_preference(
+                    &db,
+                    &receipt.request.principal,
+                    "agent.relaunch",
+                    &role,
+                    args.sandbox,
+                )?;
+                super::roles::sandbox_preflight(
+                    service,
+                    sandbox.mode,
+                    &db,
+                    location.worktree.as_deref(),
+                )?;
+                (role, terminal, snapshot, location, sandbox)
             };
             let session = self.session(&terminal)?;
             super::moves::refuse_moving(&session)?;
@@ -564,6 +588,8 @@ impl Manager {
             let mut request_record =
                 HandoverRequestRecord::new(snapshot.from, snapshot.to, request, confirm);
             request_record.explicit_account = args.account_id.is_some();
+            request_record.sandbox = Some(sandbox);
+            request_record.sandbox_saved = Some(role.sandbox_preference());
             let receipt = role_receipt(receipt, &terminal, &role, location.task);
             let mut row = HandoverRecord {
                 id: id.to_string(),
@@ -819,6 +845,37 @@ impl Flow<'_> {
         Err(cause)
     }
 
+    fn check_sandbox(
+        &self,
+        store: &Store,
+        role: &AdapterRole,
+    ) -> Result<crate::wire::agents::SandboxMode> {
+        let saved = role.sandbox_preference();
+        if self
+            .row
+            .request
+            .sandbox_saved
+            .as_ref()
+            .is_some_and(|expected| expected != &saved)
+        {
+            return Err(error(
+                ErrorCode::Conflict,
+                "The worktree sandbox preference changed",
+                true,
+                json!({"state": "terms_changed"}),
+            ));
+        }
+        let mode = self.row.request.sandbox.as_ref().unwrap_or(&saved).mode;
+        let terminal = role_terminal(store, role)?;
+        super::roles::sandbox_preflight(
+            self.service,
+            mode,
+            store,
+            terminal.worktree_id.as_deref(),
+        )?;
+        Ok(mode)
+    }
+
     fn begin_stop(&mut self, wait: Duration) -> Result<()> {
         let deadline = Instant::now() + wait;
         loop {
@@ -832,6 +889,7 @@ impl Flow<'_> {
                     .expect("PTY lifecycle poisoned");
                 let mut db = self.store.lock().expect("store poisoned");
                 self.row = active(&db, &self.row)?;
+                self.check_sandbox(&db, &live_role(&db, &self.row.role_id)?)?;
                 let process = self
                     .session
                     .running()
@@ -895,6 +953,12 @@ impl Flow<'_> {
         {
             let mut db = self.store.lock().expect("store poisoned");
             active(&db, &self.row)?;
+            if let Err(cause) = self.check_sandbox(&db, &live_role(&db, &self.row.role_id)?) {
+                if let Some(process) = &process {
+                    process.writer.release_handover_hold();
+                }
+                return Err(cause);
+            }
             if let (Some(stop), Some(pick)) = (&self.source_stop, &self.pick) {
                 let mut adapter = db
                     .claude_generation(&self.row.terminal_id, self.row.from_generation)
@@ -1115,7 +1179,7 @@ impl Flow<'_> {
         let turn = repository_turn(self.service, self.store, &project).map_err(|_| stale())?;
         let session = self.session.clone();
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let (mut role, terminal, location, project_record) = {
+        let (mut role, terminal, location, project_record, sandbox) = {
             let db = self.store.lock().expect("store poisoned");
             active(&db, &self.row)?;
             let role = live_role(&db, &self.row.role_id).map_err(|_| stale())?;
@@ -1136,7 +1200,8 @@ impl Flow<'_> {
                 return Err(stale());
             }
             let project = role_project_record(&db, &project).map_err(|_| stale())?;
-            (role, terminal, location, project)
+            let sandbox = self.check_sandbox(&db, &role)?;
+            (role, terminal, location, project, sandbox)
         };
         let to = &self.row.request.to;
         role.client = to.client;
@@ -1213,6 +1278,7 @@ impl Flow<'_> {
             launch.non_metered = true;
             launch.account_pick = Some(pick.clone());
         }
+        launch.sandbox = sandbox;
         launch.handover = Some(self.row.clone());
         launch.recovery = self.recovery.take();
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Handover;

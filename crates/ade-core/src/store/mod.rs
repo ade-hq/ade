@@ -418,6 +418,7 @@ pub enum Change<'a> {
     },
     /// A handover row, inserted or updated with the writes that go with it (core-ipc 16.4).
     PutHandover(&'a HandoverRecord),
+    SetRoleSandbox(&'a str, &'a crate::wire::agents::SandboxPreference, Millis),
     PutClaudeLaunch(&'a claude::PreparedLaunch),
     PutMove(&'a MoveRecord),
     PutDeparture(Departure<'a>),

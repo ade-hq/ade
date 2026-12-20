@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn connect_control(fixture: &Fixture, auth: Value) -> Box<dyn IpcStream> {
     let mut connection = fixture.core.connect();
@@ -408,4 +409,303 @@ fn a_new_standing_role_and_api_account_ask_but_a_metered_resume_move_is_refused(
         None,
     ));
     assert_eq!(started["role"]["control"]["set"], "lead");
+}
+
+#[test]
+fn unavailable_worktree_sandbox_leaves_the_old_generation_running() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let capability = ok(fixture.read("core.status", json!({})))["sandbox"]["worktree"].clone();
+    assert_eq!(capability["available"], false);
+    assert!(
+        capability["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty())
+    );
+    assert_eq!(
+        capability["reason"],
+        ade_platform::worktree_sandbox_unavailable_reason()
+    );
+    let code = if capability["reason"] == "sandbox_launcher_pending" {
+        "spawn_failed"
+    } else {
+        "unsupported"
+    };
+    let mut start = fixture.start_args();
+    start["sandbox"] = json!("worktree");
+    let details = failed(fixture.write("agent.start", start), code, false);
+    if code == "spawn_failed" {
+        assert_eq!(details["platform_code"], capability["reason"]);
+    } else {
+        assert_eq!(details["what"], "sandbox_platform_unavailable");
+    }
+    assert!(fixture.listed().is_empty());
+    let first = fixture.start();
+    failed(
+        fixture.relaunch(&first, "new", json!({"sandbox":"worktree"})),
+        code,
+        false,
+    );
+    fixture.assert_identity(&first, &first);
+    let tab = fixture.listed().remove(0);
+    assert_eq!(tab["state"], "running");
+    assert_eq!(tab["agent"]["sandbox"], "off");
+    assert_eq!(tab["process"], first["terminal"]["process"]);
+    let role = ok(fixture.read("role.list", json!({})))["roles"][0].clone();
+    assert_eq!(role["sandbox"], "off");
+}
+
+#[test]
+fn outside_approval_is_invalidated_when_the_saved_launch_mode_changes() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    let account = fixture.account();
+    allowed(&mut fixture, &account);
+    let first = fixture.start();
+    let mut owner = connect_control(&fixture, json!({"scheme":"peer"}));
+    let mut outside = connect_control(&fixture, json!({"scheme":"cli-approval"}));
+    let mut args = target(&first);
+    args["session"] = json!("new");
+    let details = failed(
+        send(&fixture, &mut *outside, "agent.relaunch", &args, None),
+        "approval_required",
+        false,
+    );
+    let approvals = ok(fixture
+        .core
+        .request(&mut *owner, 40, "control.approval.list", json!({})));
+    assert_eq!(
+        approvals["approvals"][0]["subject"]["terms"]["sandbox"],
+        "off"
+    );
+    decide(&fixture, &mut *owner, &details["approval_id"]);
+    let set = json!({"role_id":first["role"]["id"],"sandbox":"worktree"});
+    let saved = ok(fixture
+        .core
+        .request(&mut *owner, 42, "role.set_sandbox", set));
+    assert_eq!(saved["role"]["sandbox"], "worktree");
+    let refusal = failed(
+        send(
+            &fixture,
+            &mut *outside,
+            "agent.relaunch",
+            &args,
+            Some(&details["approval_id"]),
+        ),
+        "approval_invalid",
+        false,
+    );
+    assert_eq!(refusal["reason"], "terms_changed");
+    assert!(
+        refusal["changed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("sandbox"))
+    );
+    assert_eq!(fixture.listed()[0]["agent"]["sandbox"], "off");
+    assert_eq!(fixture.listed()[0]["state"], "running");
+}
+
+#[test]
+fn a_named_cli_session_cannot_clear_an_owner_sandbox() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let project = fixture.project.clone();
+    ok(fixture.read(
+        "project.set_agent_mode",
+        json!({"project_id":project,"mode":"team"}),
+    ));
+    let mut args = fixture.start_args();
+    args["role"] = json!({"key":"worker","title":"Worker"});
+    args["control"] = json!({"set":"worker"});
+    let started = ok(fixture.write("agent.start", args));
+    let role = &started["role"]["id"];
+    let mut owner = connect_control(&fixture, json!({"scheme":"peer"}));
+    let mut outside = connect_control(&fixture, json!({"scheme":"cli-approval"}));
+    let mut session = open_session(&fixture, &mut *owner, &mut *outside);
+    let call = |connection: &mut dyn IpcStream, mode| {
+        fixture.core.request(
+            connection,
+            42,
+            "role.set_sandbox",
+            json!({"role_id":role,"sandbox":mode}),
+        )
+    };
+    assert_eq!(
+        ok(call(&mut *session, "worktree"))["role"]["sandbox"],
+        "worktree"
+    );
+    assert_eq!(ok(call(&mut *session, "off"))["role"]["sandbox"], "off");
+    ok(call(&mut *owner, "worktree"));
+    ok(call(&mut *session, "worktree"));
+    let refused = failed(call(&mut *session, "off"), "permission_denied", false);
+    assert_eq!(refused["reason"], "sandbox_set_by_owner");
+    let mut replace = target(&started);
+    replace["session"] = json!("new");
+    replace["sandbox"] = json!("off");
+    let refused = failed(
+        send(&fixture, &mut *session, "agent.relaunch", &replace, None),
+        "permission_denied",
+        false,
+    );
+    assert_eq!(refused["reason"], "sandbox_set_by_owner");
+}
+
+struct SimulatedWorktreeSandbox;
+
+impl ade_platform::Sandbox for SimulatedWorktreeSandbox {
+    fn capability(&self) -> ade_platform::SandboxCapability {
+        ade_platform::SandboxCapability::Simulated
+    }
+
+    fn wrap(
+        &self,
+        _: &ade_platform::LaunchSpec,
+        _: &ade_platform::SandboxProfile,
+    ) -> Result<ade_platform::LaunchSpec, ade_platform::PlatformError> {
+        panic!("the fake PTY needs no sandbox wrapper");
+    }
+}
+
+fn linked_checkout(fixture: &Fixture) -> String {
+    let tree = Uuid::now_v7().to_string();
+    let folder = fixture.account_home.with_file_name("linked-checkout");
+    fs::create_dir_all(&folder).unwrap();
+    let canonical = fixture
+        .machine
+        .another_instance()
+        .paths
+        .canonicalize(&folder)
+        .unwrap();
+    fixture.db().execute(
+        "INSERT INTO worktrees (id, project_id, path, canonical_path, location, origin, branch, state, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?3, 'sibling', 'ade', 'sandbox-fixture', 'ready', 1, 1)",
+        params![tree, fixture.project, canonical.as_str()],
+    ).unwrap();
+    tree
+}
+
+#[test]
+fn simulated_worktree_launch_keeps_generation_mode_across_limit_and_core_recovery() {
+    let mut fixture = Fixture::with_core(
+        FakeContainment::Cgroup,
+        None,
+        |_| {},
+        None,
+        |mut platform, machine, _| {
+            platform.sandbox = Arc::new(SimulatedWorktreeSandbox);
+            Core::start(platform, machine.another_instance())
+        },
+    );
+    fixture.account();
+    assert_eq!(
+        ok(fixture.read("core.status", json!({})))["sandbox"]["worktree"]["available"],
+        true
+    );
+    let tree = linked_checkout(&fixture);
+    let mut args = fixture.start_args();
+    args["sandbox"] = json!("worktree");
+    let no_link = failed(
+        fixture.write("agent.start", args.clone()),
+        "spawn_failed",
+        false,
+    );
+    assert_eq!(no_link["platform_code"], "sandbox_linked_worktree_required");
+    args["cwd"] = json!({"kind":"worktree","worktree_id":tree});
+    let first = ok(fixture.write("agent.start", args));
+    assert_eq!(first["role"]["sandbox"], "worktree");
+    assert_eq!(first["terminal"]["agent"]["sandbox"], "worktree");
+    fixture.verify(&first, "startup");
+    let terminal = &first["terminal"];
+    let payload = json!({"hook_event_name":"StopFailure","error":"rate_limit","session_id":terminal["agent"]["session"]["id"]});
+    fixture.core.write(&mut *fixture.connection, &json!({
+        "t":"ntf","op":"adapter.report","args":{
+            "terminal_id":terminal["id"],"generation":terminal["generation"],"source":"claude_hook",
+            "event":"StopFailure","payload_bytes":payload.to_string().len(),"payload":payload,"truncated":false
+        }
+    }));
+    let deadline = Instant::now() + BOUND;
+    let limited = loop {
+        let tab = fixture.listed().remove(0);
+        if tab["agent"]["state"] == "at_limit" {
+            break tab;
+        }
+        assert!(Instant::now() < deadline, "limit report did not arrive");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(limited["agent"]["sandbox"], "worktree");
+
+    fixture.recover(&first, false, || {});
+    let recovered = fixture.listed().remove(0);
+    assert_eq!(recovered["id"], terminal["id"]);
+    assert_eq!(recovered["generation"], terminal["generation"]);
+    assert_eq!(recovered["agent"]["sandbox"], "worktree");
+    let role = ok(fixture.read("role.list", json!({})))["roles"][0].clone();
+    assert_eq!(role["sandbox"], "worktree");
+}
+
+struct FailingSpawn {
+    pty: Arc<dyn ade_platform::PtySystem>,
+    next: Arc<AtomicBool>,
+}
+
+impl ade_platform::PtySystem for FailingSpawn {
+    fn has_cgroup_containment(&self) -> bool {
+        self.pty.has_cgroup_containment()
+    }
+
+    fn spawn(
+        &self,
+        spec: &ade_platform::LaunchSpec,
+        size: ade_platform::PtySize,
+        output: Arc<dyn ade_platform::PtyOutput>,
+    ) -> Result<ade_platform::PtyChild, PlatformError> {
+        if self.next.swap(false, Ordering::SeqCst) {
+            return Err(PlatformError::Containment {
+                reason: "fixture refusal".into(),
+            });
+        }
+        self.pty.spawn(spec, size, output)
+    }
+}
+
+#[test]
+fn admitted_relaunch_spawn_failure_rolls_back_the_explicit_preference() {
+    let fail = Arc::new(AtomicBool::new(false));
+    let mut fixture = Fixture::with_core(
+        FakeContainment::Cgroup,
+        None,
+        |_| {},
+        None,
+        |mut platform, machine, _| {
+            platform.sandbox = Arc::new(SimulatedWorktreeSandbox);
+            platform.pty = Arc::new(FailingSpawn {
+                pty: platform.pty,
+                next: fail.clone(),
+            });
+            Core::start(platform, machine.another_instance())
+        },
+    );
+    fixture.account();
+    let tree = linked_checkout(&fixture);
+    let mut args = fixture.start_args();
+    args["cwd"] = json!({"kind":"worktree","worktree_id":tree});
+    args["sandbox"] = json!("worktree");
+    let first = ok(fixture.write("agent.start", args));
+
+    fail.store(true, Ordering::SeqCst);
+    failed(
+        fixture.relaunch(&first, "new", json!({"sandbox":"off"})),
+        "spawn_failed",
+        true,
+    );
+    assert!(!fail.load(Ordering::SeqCst));
+    let role = ok(fixture.read("role.list", json!({})))["roles"][0].clone();
+    assert_eq!(role["sandbox"], "worktree");
+    let latest = fixture.listed().remove(0);
+    let restored = ok(fixture.relaunch(&json!({"role":role,"terminal":latest}), "new", json!({})));
+    assert_eq!(restored["role"]["sandbox"], "worktree");
+    assert_eq!(restored["terminal"]["agent"]["sandbox"], "worktree");
+    let off = ok(fixture.relaunch(&restored, "new", json!({"sandbox":"off"})));
+    assert_eq!(off["role"]["sandbox"], "off");
+    assert_eq!(off["terminal"]["agent"]["sandbox"], "off");
 }

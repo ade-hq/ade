@@ -152,6 +152,15 @@ function RoleRow(props: {
         <Show when={control()}>
           {(current) => <RoleControlLine control={current()} id={controlId} />}
         </Show>
+        <Show
+          when={
+            props.terminal.state === "running" && agent().sandbox === "worktree"
+          }
+        >
+          <span class="worktree-sandbox-mark">
+            {strings.worktreeSandbox.mark}
+          </span>
+        </Show>
       </span>
       <span id={detailsId} class="agent-row-details">
         <span class="agent-row-model" {...modelIdAttributes(agent().model)}>

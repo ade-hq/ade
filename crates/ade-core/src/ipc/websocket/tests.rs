@@ -723,6 +723,20 @@ fn control_sets_mode_and_consent_over_the_owner_connection() {
         json!({"role_id":role_id,"set":"lead"}),
     );
     assert_eq!(role["role"]["control"]["set"], "lead");
+    let status = read_ok(&mut control, "core.status", json!({}));
+    assert_eq!(status["sandbox"]["worktree"]["available"], false);
+    let enabled = read_ok(
+        &mut control,
+        "role.set_sandbox",
+        json!({"role_id":role_id,"sandbox":"worktree"}),
+    );
+    assert_eq!(enabled["role"]["sandbox"], "worktree");
+    let disabled = read_ok(
+        &mut plain,
+        "role.set_sandbox",
+        json!({"role_id":role_id,"sandbox":"off"}),
+    );
+    assert_eq!(disabled["role"]["sandbox"], "off");
     let keep = read_ok(
         &mut control,
         "role.keep",
