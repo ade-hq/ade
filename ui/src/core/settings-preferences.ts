@@ -75,7 +75,9 @@ export function syncPreferences(core: CoreActions | undefined) {
               active &&
               started === revision &&
               core?.terminalClient() === client &&
-              result.configured
+              // The theme's copy follows a reset too, or the next start
+              // would show the choice that was reset (ADE-204).
+              (result.configured || id === "theme")
             )
               apply[id](result.value);
           }),

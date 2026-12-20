@@ -7,7 +7,7 @@
 // owner's theme choice resolves as ADE-204 says.
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { isThemeChoice, resolveTheme, themes } from "./themes";
+import { isThemeChoice, resolveTheme, systemScheme, themes } from "./themes";
 
 type Rgb = readonly [number, number, number];
 /** A colour and its opacity, 0 to 1. */
@@ -281,6 +281,40 @@ describe("theme light terminal", () => {
     expect(
       contrast(opaque(name), opaque("--terminal-background")),
     ).toBeGreaterThanOrEqual(text);
+  });
+});
+
+describe("theme light controls", () => {
+  const values = tokens("light");
+
+  // The dropdown's button and a switch that is off have no other edge.
+  test.each(["--canvas", "--surface", "--surface-raised"])(
+    "--border on %s meets 3:1",
+    (background) => {
+      const edge = values.get("--border");
+      const under = values.get(background);
+      if (!edge || !under) throw new Error(`light: no ${background} pair`);
+      expect(
+        contrast([edge[0], edge[1], edge[2]], [under[0], under[1], under[2]]),
+      ).toBeGreaterThanOrEqual(part);
+    },
+  );
+});
+
+describe("the system's scheme", () => {
+  test("no preference stated by the desktop wins over a light media query", () => {
+    expect(systemScheme("none", "light")).toBeNull();
+    expect(resolveTheme("system", systemScheme("none", "light"))).toBe("dark");
+  });
+
+  test("a scheme the desktop states wins over the media query", () => {
+    expect(systemScheme("light", "dark")).toBe("light");
+    expect(systemScheme("dark", "light")).toBe("dark");
+  });
+
+  test("the media query decides where the desktop states nothing", () => {
+    expect(systemScheme(null, "light")).toBe("light");
+    expect(systemScheme(null, null)).toBeNull();
   });
 });
 

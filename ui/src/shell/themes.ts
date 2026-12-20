@@ -4,10 +4,12 @@
 // default, which follows the system's colour scheme and falls back to dark
 // when the system states none. The choice is the registry setting `theme`,
 // which the core keeps with the other interface settings (core-ipc 20). The
-// device keeps the last choice it applied in its own storage, so the boot
-// script in `index.html` applies it before the first paint by the same rule,
-// before the core answers; this module takes over once the app loads.
+// device keeps the last choice it applied in its own storage, so the script
+// `theme-boot.js` in each entry page applies it before the first paint by the
+// same rule, before the core answers; this module takes over once the app
+// loads.
 import { createSignal } from "solid-js";
+import { desktopWindow, isStatedScheme, type StatedScheme } from "../desktop";
 import "./themes/dark.css";
 import "./themes/light.css";
 
@@ -26,7 +28,7 @@ export const themeChoices = ["dark", "light", "system"] as const;
 
 export type ThemeChoice = (typeof themeChoices)[number];
 
-/** This device's copy of the choice, which `index.html` reads first. */
+/** This device's copy of the choice, which `theme-boot.js` reads first. */
 export const themeKey = "ade.ui.theme.v1";
 
 export function isThemeChoice(value: unknown): value is ThemeChoice {
@@ -45,31 +47,47 @@ export function resolveTheme(
   return system ?? defaultTheme;
 }
 
+/**
+ * The system's colour scheme, or `null` where it states none. The desktop
+ * window says which it is. A page alone cannot tell: its media query answers
+ * light both for light and for no preference.
+ */
+export function systemScheme(
+  stated: StatedScheme | null,
+  media: ThemeId | null,
+): ThemeId | null {
+  if (stated === "none") return null;
+  return stated ?? media;
+}
+
 const schemeQueries: readonly [ThemeId, string][] = [
   ["dark", "(prefers-color-scheme: dark)"],
   ["light", "(prefers-color-scheme: light)"],
 ];
 
-/** The system's colour scheme, or `null` where it states none. */
+let stated = desktopWindow()?.colorScheme ?? null;
+
 function systemTheme(): ThemeId | null {
-  if (typeof matchMedia !== "function") return null;
-  return (
-    schemeQueries.find(([, query]) => matchMedia(query).matches)?.[0] ?? null
-  );
+  const media =
+    typeof matchMedia === "function"
+      ? schemeQueries.find(([, query]) => matchMedia(query).matches)?.[0]
+      : undefined;
+  return systemScheme(stated, media ?? null);
 }
 
-function savedChoice(): ThemeChoice {
+/** The device's copy, or `null` where it has none or cannot be read. */
+function savedChoice(): ThemeChoice | null {
   try {
     const saved = localStorage.getItem(themeKey);
     if (isThemeChoice(saved)) return saved;
   } catch {
     // Storage can be unavailable in the webview or browser.
   }
-  return "system";
+  return null;
 }
 
 // Plain values for the rule, signals for the screens that show the result.
-let choice = savedChoice();
+let choice: ThemeChoice = savedChoice() ?? "system";
 let system = systemTheme();
 let watching = false;
 
@@ -85,7 +103,26 @@ export { activeTheme };
 function show(): void {
   const theme = resolveTheme(choice, system);
   document.documentElement.dataset.theme = theme;
+  // The browser's own parts of the page: its bars, scrollbars and controls.
+  setMeta("color-scheme", theme);
+  setMeta("theme-color", themeToken("--canvas"));
   selectActiveTheme(theme);
+}
+
+function setMeta(name: string, content: string): void {
+  if (content)
+    document
+      .querySelector(`meta[name="${name}"]`)
+      ?.setAttribute("content", content);
+}
+
+// The phone's first page and the app it loads each hold this module, so the
+// choice is read again: the other copy may have changed it.
+function systemChanged(): void {
+  choice = savedChoice() ?? choice;
+  selectThemeChoice(choice);
+  system = systemTheme();
+  show();
 }
 
 /**
@@ -97,10 +134,15 @@ export function applyTheme(): void {
   if (watching || typeof matchMedia !== "function") return;
   watching = true;
   for (const [, query] of schemeQueries)
-    matchMedia(query).addEventListener("change", () => {
-      system = systemTheme();
-      show();
-    });
+    matchMedia(query).addEventListener("change", systemChanged);
+  // The desktop window sends the scheme it reads from the system, once the
+  // page has loaded and on each change (app/src-tauri/src/window_frame.rs).
+  window.addEventListener("ade-color-scheme", (event) => {
+    const detail: unknown = event instanceof CustomEvent ? event.detail : null;
+    if (!isStatedScheme(detail)) return;
+    stated = detail;
+    systemChanged();
+  });
 }
 
 /** Shows the owner's choice at once and keeps this device's copy of it. */
