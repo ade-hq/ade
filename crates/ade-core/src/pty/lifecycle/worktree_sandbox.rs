@@ -7,11 +7,8 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, Read, Write},
-    os::unix::{fs::FileTypeExt, net::UnixStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use ade_platform::{
@@ -45,7 +42,7 @@ pub(super) struct Bindings<'a> {
 
 pub(super) struct Prepared {
     pub profile: SandboxProfile,
-    pub proxy: Option<Proxy>,
+    pub proxy: Option<Box<dyn ade_platform::SandboxProxy>>,
 }
 
 fn canonical(path: &Path) -> io::Result<()> {
@@ -245,7 +242,7 @@ impl Bindings<'_> {
                 access: ReadWrite,
             });
         }
-        if !self.socket.symlink_metadata()?.file_type().is_socket() {
+        if !platform.sandbox.is_socket(self.socket) {
             return Err(io::Error::other("ADE socket unavailable"));
         }
         bind(&mut mounts, self.socket, ReadOnly)?;
@@ -276,8 +273,10 @@ impl Bindings<'_> {
                     ));
                 }
             }
-            let proxy = Proxy::start()?;
-            bind(&mut mounts, &proxy.socket, ReadOnly)?;
+            let proxy = platform
+                .sandbox
+                .secret_service(&Uuid::now_v7().to_string())?;
+            bind(&mut mounts, proxy.socket(), ReadOnly)?;
             spec.env.set("DBUS_SESSION_BUS_ADDRESS", proxy.address()?);
             Some(proxy)
         } else {
@@ -317,71 +316,6 @@ pub(super) fn needs_proxy(client: AccountClient, home: &Path) -> io::Result<bool
             }
         }
         _ => Ok(false),
-    }
-}
-
-/// System helper (LGPL-2.1-or-later, https://github.com/flatpak/xdg-dbus-proxy).
-/// Its lifetime fd also goes away on a core crash.
-pub(super) struct Proxy {
-    child: Child,
-    lifetime: UnixStream,
-    socket: PathBuf,
-}
-
-impl Proxy {
-    fn start() -> io::Result<Self> {
-        let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS")
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| io::Error::other("Secret Service requires the session bus"))?;
-        let directory = PathBuf::from(format!("/tmp/ade-bus-{}", Uuid::now_v7()));
-        let socket = directory.join("bus");
-        let (lifetime, remote) = UnixStream::pair()?;
-        lifetime.set_read_timeout(Some(Duration::from_secs(3)))?;
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(&directory)?;
-        let child = Command::new("/usr/bin/xdg-dbus-proxy")
-            .arg("--fd=0")
-            .arg(bus)
-            .arg(&socket)
-            .args(["--filter", "--talk=org.freedesktop.secrets"])
-            .stdin(Stdio::from(std::os::fd::OwnedFd::from(remote)))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| {
-                let _ = fs::remove_dir(&directory);
-                io::Error::other("Install xdg-dbus-proxy for Secret Service sign-in")
-            })?;
-        let mut proxy = Self {
-            child,
-            lifetime,
-            socket,
-        };
-        proxy
-            .lifetime
-            .read_exact(&mut [0])
-            .map_err(|_| io::Error::other("Secret Service proxy did not become ready"))?;
-        Ok(proxy)
-    }
-
-    fn address(&self) -> io::Result<String> {
-        Ok(format!(
-            "unix:path={}",
-            self.socket
-                .to_str()
-                .ok_or_else(|| io::Error::other("Invalid proxy path"))?
-        ))
-    }
-}
-
-impl Drop for Proxy {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = fs::remove_file(&self.socket);
-        if let Some(dir) = self.socket.parent() {
-            let _ = fs::remove_dir(dir);
-        }
     }
 }
 

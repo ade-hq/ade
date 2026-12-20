@@ -6,7 +6,18 @@ use std::{fs::File, path::PathBuf, sync::Arc};
 use crate::error::PlatformError;
 use crate::types::LaunchSpec;
 
+pub trait SandboxProxy: Send + Sync {
+    fn socket(&self) -> &std::path::Path;
+    fn address(&self) -> std::io::Result<String>;
+}
+
 pub trait Sandbox: Send + Sync {
+    fn is_socket(&self, _path: &std::path::Path) -> bool {
+        false
+    }
+    fn secret_service(&self, _id: &str) -> std::io::Result<Box<dyn SandboxProxy>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// A real PTY probe, including namespace creation, before replacing a running role.
     fn preflight(&self, _pty: &dyn PtySystem) -> Result<(), PlatformError> {
         Err(PlatformError::unsupported("sandbox"))

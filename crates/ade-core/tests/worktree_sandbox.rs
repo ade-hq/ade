@@ -1,7 +1,9 @@
 //! Real platform and Git with disposable repositories and client fixtures.
-#[cfg(not(target_os = "linux"))]
 #[test]
 fn worktree_sandbox_refuses_on_other_platforms() {
+    if ade_platform::host_os() == ade_platform::HostOs::Linux {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let platform = ade_platform::native(ade_platform::PlatformConfig {
         root_override: Some(root.path().into()),
@@ -22,13 +24,10 @@ fn worktree_sandbox_refuses_on_other_platforms() {
     );
 }
 
-#[cfg(target_os = "linux")]
 use ade_core::{git, wire};
-#[cfg(target_os = "linux")]
 #[path = "../src/pty/lifecycle/worktree_sandbox.rs"]
 mod sandbox;
 
-#[cfg(target_os = "linux")]
 mod linux {
     use super::sandbox::{self, Bindings, Checkout};
     use ade_core::{
@@ -45,10 +44,6 @@ mod linux {
         fs,
         io::{Read, Write},
         net::TcpListener,
-        os::unix::{
-            fs::{PermissionsExt, symlink},
-            net::{UnixListener, UnixStream},
-        },
         path::{Path, PathBuf},
         process::Command,
         sync::{Arc, Mutex},
@@ -79,7 +74,8 @@ mod linux {
         admin: PathBuf,
         runtime: PathBuf,
         socket: PathBuf,
-        listener: UnixListener,
+        listener: Option<Box<dyn ade_platform::IpcListener>>,
+        _guard: ade_platform::InstanceGuard,
         generation: PathBuf,
         state: PathBuf,
     }
@@ -106,8 +102,7 @@ mod linux {
 
     fn executable(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        ade_platform::fixture_fs::write_script(path, text, 0o700).unwrap();
     }
 
     impl Fixture {
@@ -132,7 +127,7 @@ mod linux {
             ] {
                 fs::create_dir_all(dir).unwrap();
             }
-            let listener = UnixListener::bind(&socket).unwrap();
+
             fs::write(runtime.join("unrelated"), "desktop").unwrap();
             fs::write(generation.join("settings"), "fixture").unwrap();
             fs::write(generation.join("control"), "fixture-only").unwrap();
@@ -145,7 +140,8 @@ mod linux {
                 &home.join("tools/client"),
                 "#!/bin/sh\nexec /bin/sh -ec \"$1\"\n",
             );
-            symlink("tools", home.join("bin")).unwrap();
+            ade_platform::fixture_fs::link_directory(Path::new("tools"), &home.join("bin"))
+                .unwrap();
             git(&main, &["init", "-b", "main"]);
             fs::write(main.join("tracked"), "original").unwrap();
             git(&main, &["add", "tracked"]);
@@ -166,6 +162,15 @@ mod linux {
                 })
                 .unwrap(),
             );
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            let listener = platform.ipc.bind(&guard).unwrap();
+            let ade_platform::EndpointAddress::UnixSocket(endpoint) =
+                platform.ipc.address().unwrap()
+            else {
+                panic!("Linux socket")
+            };
+            // Expose the same listener at the standard XDG rendezvous inside the mount namespace.
+            fs::hard_link(endpoint, &socket).unwrap();
             let runner = GitRunner::new(platform.clone(), Arc::new(Mutex::new(UnitKind::Unknown)));
             refresh_git(
                 &runner,
@@ -186,7 +191,8 @@ mod linux {
                 admin,
                 runtime,
                 socket,
-                listener,
+                listener: Some(listener),
+                _guard: guard,
                 generation,
                 state,
             }
@@ -280,6 +286,9 @@ mod linux {
 
     #[test]
     fn commit_reaches_host_ref_and_runs_global_hook_with_owner_identity() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
         let f = Fixture::new();
         f.run("echo change > file; git add file; git commit -m assigned; test -f ran-hook");
         assert_eq!(
@@ -292,6 +301,9 @@ mod linux {
 
     #[test]
     fn sibling_checkout_index_loose_refs_and_shared_config_are_read_only() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
         let f = Fixture::new();
         f.run(r#"
         for path in ../sibling/tracked ../main/tracked .git "$ADMIN/gitdir" "$ADMIN/commondir" "$ADMIN/config.worktree" \
@@ -314,6 +326,9 @@ mod linux {
 
     #[test]
     fn new_loose_ref_can_shadow_a_packed_sibling_in_the_same_directory() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
         let f = Fixture::new();
         let packed = fs::read(f.common.join("packed-refs")).unwrap();
         assert!(!f.common.join("refs/heads/team/packed").exists());
@@ -331,6 +346,9 @@ mod linux {
 
     #[test]
     fn fetch_updates_tracking_and_fetch_head_rebase_and_push_update_both_refs() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
         let f = Fixture::new();
         // The disposable remote lives inside the granted checkout, so local receive-pack
         // needs no extra filesystem grant.
@@ -364,6 +382,9 @@ mod linux {
 
     #[test]
     fn private_home_and_tmp_refresh_between_generations() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
         let f = Fixture::new();
         let marker = format!("ade-{}", Uuid::now_v7());
         f.run(&format!(
@@ -384,6 +405,9 @@ mod linux {
 
     #[test]
     fn atomic_metadata_replacement_merges_both_trust_entries_and_retains_conflicts() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
         let f = Fixture::new();
         let host = f.home.join(".claude.json");
         let main = f.main.to_str().unwrap();
@@ -434,22 +458,21 @@ mod linux {
         );
     }
 
-    fn receive(stream: &mut UnixStream) -> Value {
-        let mut header = [0; 5];
-        stream.read_exact(&mut header).unwrap();
-        let len = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
-        assert!(header[4] == 0 && (1..=65536).contains(&len));
+    async fn receive(stream: &mut dyn ade_platform::IpcStream) -> Value {
+        use tokio::io::AsyncReadExt;
+        let len = stream.read_u32().await.unwrap() as usize;
+        assert!((1..=65536).contains(&len));
+        assert_eq!(stream.read_u8().await.unwrap(), 0);
         let mut body = vec![0; len - 1];
-        stream.read_exact(&mut body).unwrap();
+        stream.read_exact(&mut body).await.unwrap();
         serde_json::from_slice(&body).unwrap()
     }
-    fn send(stream: &mut UnixStream, value: Value) {
+    async fn send(stream: &mut dyn ade_platform::IpcStream, value: Value) {
+        use tokio::io::AsyncWriteExt;
         let bytes = serde_json::to_vec(&value).unwrap();
-        stream
-            .write_all(&((bytes.len() + 1) as u32).to_be_bytes())
-            .unwrap();
-        stream.write_all(&[0]).unwrap();
-        stream.write_all(&bytes).unwrap();
+        stream.write_u32((bytes.len() + 1) as u32).await.unwrap();
+        stream.write_u8(0).await.unwrap();
+        stream.write_all(&bytes).await.unwrap();
     }
 
     fn accept<T>(mut f: impl FnMut() -> std::io::Result<T>) -> T {
@@ -467,33 +490,33 @@ mod linux {
 
     // Exercise the installed protocol clients. The listener is a fixture, separate
     // from the full lifecycle's cgroup admission and grant checks.
-    fn serve(listener: &UnixListener, source: &str) {
-        listener.set_nonblocking(true).unwrap();
+    async fn serve(mut listener: Box<dyn ade_platform::IpcListener>, source: &str) {
         for hook in [true, false] {
-            let (mut stream, _) = accept(|| listener.accept());
-            stream.set_read_timeout(Some(WAIT)).unwrap();
-            let hello = receive(&mut stream);
+            let peer = listener.accept().await.unwrap();
+            assert!(peer.peer.pid.is_some_and(|pid| pid > 0));
+            let mut stream = peer.stream;
+            let hello = receive(&mut *stream).await;
             let scheme = if hook { "peer" } else { "role-capability" };
             assert_eq!(hello["auth"]["scheme"], scheme);
             if !hook {
                 assert!(hello["auth"]["proof"] == "fixture-only");
             }
             send(
-                &mut stream,
+                &mut *stream,
                 json!({
                     "t":"welcome","protocol":1,"core":{"version":"1","instance_id":Uuid::now_v7().to_string(),
                         "boot":"fixture","state":"ready","started_at":"2026-01-01T00:00:00Z"},
                     "features":["control","agents"],"limits":ade_core::ipc::default_limits(),
                     "principal":{"kind":"role","via":scheme,"generation":1},"grants":[]
                 }),
-            );
+            ).await;
             if hook {
-                let report = receive(&mut stream);
+                let report = receive(&mut *stream).await;
                 assert_eq!(report["op"], "adapter.report");
                 assert_eq!(report["args"]["source"], source);
                 assert_eq!(report["args"]["generation"], 1);
             }
-            let request = receive(&mut stream);
+            let request = receive(&mut *stream).await;
             assert_eq!(
                 request["op"],
                 if hook {
@@ -503,14 +526,14 @@ mod linux {
                 }
             );
             send(
-                &mut stream,
+                &mut *stream,
                 json!({"t":"res","id":request["id"],"ok":true,"ev":1,"result":{"principal":{"kind":"role"}}}),
-            );
+            ).await;
         }
     }
 
     fn qualify(client: AccountClient, source: &str, script: &str) {
-        let f = Fixture::new();
+        let mut f = Fixture::new();
         let home = f.home.join(client.plain_home());
         fs::create_dir_all(&home).unwrap();
         fs::write(home.join("fixture-login"), "signed-in").unwrap();
@@ -538,7 +561,7 @@ mod linux {
                     if name == "sqlite" {
                         spec.env.set("CODEX_SQLITE_HOME", &grant);
                     } else {
-                        symlink(&grant, home.join(name)).unwrap();
+                        ade_platform::fixture_fs::link_directory(&grant, &home.join(name)).unwrap();
                     }
                     storage.push(grant);
                 }
@@ -553,7 +576,18 @@ mod linux {
             _ => (),
         }
         std::thread::scope(|scope| {
-            scope.spawn(|| serve(&f.listener, source));
+            let listener = f.listener.take().unwrap();
+            scope.spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        tokio::time::timeout(WAIT, serve(listener, source))
+                            .await
+                            .unwrap();
+                    });
+            });
             f.client(client, spec, storage);
         });
         assert!(home.join("session").is_file());
@@ -561,6 +595,9 @@ mod linux {
 
     #[test]
     fn claude_forwarder_and_scoped_cli() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
         qualify(
             AccountClient::ClaudeCode,
             "claude_hook",
@@ -569,6 +606,9 @@ mod linux {
     }
     #[test]
     fn codex_shared_session_links_and_sqlite_keep_parent_read_only() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
         qualify(
             AccountClient::Codex,
             "codex_hook",
@@ -580,6 +620,9 @@ mod linux {
     }
     #[test]
     fn qwen_runtime_and_client_home_are_both_writable() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
         qualify(
             AccountClient::QwenCode,
             "qwen_hook",
@@ -588,6 +631,9 @@ mod linux {
     }
     #[test]
     fn antigravity_uses_filtered_secret_service() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
         if std::env::var_os("ADE_FIXTURE_PRIVATE_BUS").is_none() {
             let root = tempfile::tempdir().unwrap();
             let status=Command::new("dbus-run-session").args(["--","sh","-ec",r#"
@@ -617,6 +663,9 @@ mod linux {
 
     #[test]
     fn client_network_reaches_a_host_http_endpoint() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
         let f = Fixture::new();
         let listener = TcpListener::bind(("127.0.0.1", 47189)).unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -644,9 +693,12 @@ mod linux {
 
     #[test]
     fn redirected_git_directory_and_detached_checkout_are_refused() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
         let f = Fixture::new();
         let target = f.common.join("refs/remotes");
-        symlink(&f.home, &target).unwrap();
+        ade_platform::fixture_fs::link_directory(&f.home, &target).unwrap();
         let mut spec = f.spec("exit 0");
         let storage = vec![f.home.join(".claude")];
         let bindings = Bindings {

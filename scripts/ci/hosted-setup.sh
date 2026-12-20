@@ -13,6 +13,7 @@
 #   cross        MinGW, Clang and LLVM for the Windows GNU and macOS cross checks (Ubuntu)
 #   display      Weston and Xvfb for the desktop window runs (Ubuntu)
 #   keyring      GNOME Keyring and the D-Bus tools the secret-store tests start (Ubuntu)
+#   sandbox      Bubblewrap and the filtered Secret Service proxy for worktree tests (Ubuntu)
 #   locales      the Russian, Thai and US English locales the desktop runs switch between (Ubuntu)
 #   user-bus     a systemd user manager and session bus for the runner account (Ubuntu)
 #   fedora       in the Fedora container of the RPM job: the build packages, rpm-build and a
@@ -193,6 +194,7 @@ for step in "$@"; do
     cross) packages+=(gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 clang llvm) ;;
     display) packages+=(weston xvfb xauth) ;;
     keyring) packages+=(gnome-keyring dbus libglib2.0-bin) ;;
+    sandbox) packages+=(bubblewrap xdg-dbus-proxy) ;;
     locales) packages+=(locales) ;;
     # The per-user D-Bus socket at /run/user/<uid>/bus.
     user-bus) packages+=(dbus-user-session) ;;
@@ -210,6 +212,14 @@ for step in "$@"; do
     gitleaks) install_gitleaks ;;
     cargo-deny) install_cargo_deny ;;
     locales) sudo locale-gen ru_RU.UTF-8 th_TH.UTF-8 en_US.UTF-8 >/dev/null ;;
+    sandbox)
+      # Ubuntu can block the unprivileged namespaces Bubblewrap needs. Limit
+      # the runtime change to this disposable hosted job. Leave AppArmor enabled.
+      if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] &&
+        [[ $(< /proc/sys/kernel/apparmor_restrict_unprivileged_userns) != 0 ]]; then
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      fi
+      ;;
     user-bus) start_user_bus ;;
   esac
 done
