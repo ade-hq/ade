@@ -779,3 +779,52 @@ fn sandbox_linux_qualifies_the_slave_and_rejects_failed_exec() {
         })
     ));
 }
+
+#[test]
+fn sandbox_confirms_piped_client_and_returns_its_host_pid() {
+    use ade_platform::{NetworkPolicy, PipedStdio, SandboxProfile, Signal};
+    let env = suite::harness::native("sandbox_confirms_piped_client_and_returns_its_host_pid");
+    let platform = &env.platform;
+    let sandbox = &platform.sandbox;
+    assert_eq!(
+        sandbox.worktree_unavailable(platform.pty.as_ref(), false),
+        None
+    );
+    let mut spec = env.spec(&[]);
+    spec.program = "/usr/bin/cat".into();
+    spec.args.clear();
+    spec.cwd = "/".into();
+    let wrapped = sandbox
+        .wrap(
+            &spec,
+            &SandboxProfile {
+                mounts: vec![],
+                network: NetworkPolicy::Host,
+                die_with_parent: false,
+            },
+        )
+        .unwrap();
+    let child = platform
+        .processes
+        .spawn_piped(
+            &wrapped,
+            PipedStdio {
+                stdin: true,
+                stdout: true,
+                stderr: false,
+            },
+        )
+        .unwrap();
+    let pid = sandbox
+        .confirm(&wrapped, child.tree.as_ref())
+        .unwrap()
+        .unwrap();
+    let executable = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+    let local = sandbox.namespace_pid(pid);
+    let _ = child
+        .tree
+        .stop(Signal::Terminate, std::time::Duration::ZERO);
+    assert_ne!(pid, child.tree.identity().pid);
+    assert_eq!(executable, spec.program.canonicalize().unwrap());
+    assert!(local.is_some_and(|pid| pid > 1));
+}

@@ -3904,6 +3904,11 @@ for (const language of ["ru", "en"] as const) {
           await expect(page.locator(".shell > .rail")).toBeVisible();
         }
         await sandbox.scrollIntoViewIfNeeded();
+        await expect(sandbox).toBeInViewport();
+        if (available) {
+          await expect(sandbox).toHaveValue("worktree");
+          await expect(on).toBeEnabled();
+        }
         await page.evaluate(() => document.fonts.ready);
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth),
@@ -3948,6 +3953,9 @@ for (const language of ["ru", "en"] as const) {
           expect(
             await page.evaluate(() => document.documentElement.scrollWidth),
           ).toBeLessThanOrEqual(width);
+          await expect(
+            page.locator(".role-tab-header .worktree-sandbox-mark"),
+          ).toBeInViewport();
           await shot(page, {
             path: info.outputPath(`ade-324-mark-${language}-${width}.png`),
             animations: "disabled",

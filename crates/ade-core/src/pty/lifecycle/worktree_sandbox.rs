@@ -21,6 +21,19 @@ use uuid::Uuid;
 
 use crate::{git::GitRunner, wire::agents::AccountClient};
 
+#[derive(Debug)]
+pub(super) struct SetupError(pub &'static str);
+impl std::fmt::Display for SetupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for SetupError {}
+
+fn setup(reason: &'static str) -> io::Error {
+    io::Error::other(SetupError(reason))
+}
+
 pub(super) struct Checkout<'a> {
     pub project: &'a Path,
     pub common: &'a Path,
@@ -47,7 +60,7 @@ pub(super) struct Prepared {
 
 fn canonical(path: &Path) -> io::Result<()> {
     if !path.is_absolute() || path.canonicalize()? != path || path.parent().is_none() {
-        return Err(io::Error::other("A sandbox path was moved or redirected"));
+        return Err(setup("A sandbox path was moved or redirected"));
     }
     Ok(())
 }
@@ -78,7 +91,7 @@ fn directory(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     let mut path = root.to_owned();
     for component in relative.iter() {
         if component == ".." {
-            return Err(io::Error::other("Invalid Git directory"));
+            return Err(setup("Invalid Git directory"));
         }
         path.push(component);
         match fs::create_dir(&path) {
@@ -88,7 +101,7 @@ fn directory(root: &Path, relative: &Path) -> io::Result<PathBuf> {
         }
         canonical(&path)?;
         if !path.is_dir() {
-            return Err(io::Error::other("Expected a Git directory"));
+            return Err(setup("Expected a Git directory"));
         }
     }
     Ok(path)
@@ -99,9 +112,8 @@ impl Checkout<'_> {
         for p in [self.project, self.path, self.common, self.admin] {
             canonical(p)?;
         }
-        let invalid = || {
-            io::Error::other("The sandbox needs a ready linked worktree on its registered branch")
-        };
+        let invalid =
+            || setup("The sandbox needs a ready linked worktree on its registered branch");
         if self.path.starts_with(self.project)
             || self.project.starts_with(self.path)
             || self.common.starts_with(self.path)
@@ -149,7 +161,7 @@ impl Checkout<'_> {
                 canonical(&path)?;
                 if path == self.common.join(&own) {
                     if !entry.file_type()?.is_file() {
-                        return Err(io::Error::other("Invalid branch ref"));
+                        return Err(setup("Invalid branch ref"));
                     }
                 } else if entry.file_type()?.is_dir() {
                     bind(mounts, &path, ReadOnly)?;
@@ -174,16 +186,14 @@ impl Bindings<'_> {
             AccountClient::QwenCode => "QWEN_HOME",
             AccountClient::Antigravity => "",
             AccountClient::OpenCode2 => {
-                return Err(io::Error::other("OpenCode 2 requires its private server"));
+                return Err(setup("OpenCode 2 requires its private server"));
             }
         };
         let selected = variable(spec, key);
         let default = self.owner.join(self.client.plain_home());
         let effective = selected.unwrap_or(&default);
         let invalid = || {
-            io::Error::other(
-                "The client home does not match the selected account or overlaps the repository",
-            )
+            setup("The client home does not match the selected account or overlaps the repository")
         };
         canonical(self.owner)?;
         if variable(spec, "HOME") != Some(self.owner)
@@ -226,7 +236,13 @@ impl Bindings<'_> {
         let private = self.validate(spec, checkout)?;
         let mut mounts = Vec::new();
         if private {
-            seed(platform.paths.as_ref(), self.owner, self.state, &mut mounts)?;
+            let paths = platform.paths.as_ref();
+            seed(paths, self.owner, self.state, &mut mounts)?;
+            write_private(
+                paths,
+                &self.state.join("projects.json"),
+                &serde_json::to_vec(&[checkout.project, checkout.path])?,
+            )?;
         }
         for grant in self.storage {
             bind(&mut mounts, grant, ReadWrite)?;
@@ -234,7 +250,7 @@ impl Bindings<'_> {
         checkout.mounts(&mut mounts)?;
         if let Some(runtime) = variable(spec, "XDG_RUNTIME_DIR") {
             if !runtime.starts_with("/run/user") && !runtime.starts_with("/tmp") {
-                return Err(io::Error::other("Unsupported XDG runtime path"));
+                return Err(setup("Unsupported XDG runtime path"));
             }
             canonical(runtime)?;
             mounts.push(SandboxMount::Tmpfs {
@@ -243,7 +259,7 @@ impl Bindings<'_> {
             });
         }
         if !platform.sandbox.is_socket(self.socket) {
-            return Err(io::Error::other("ADE socket unavailable"));
+            return Err(setup("ADE socket unavailable"));
         }
         bind(&mut mounts, self.socket, ReadOnly)?;
         bind(&mut mounts, self.generation, ReadOnly)?;
@@ -255,27 +271,12 @@ impl Bindings<'_> {
         {
             let target = exe.canonicalize()?;
             if !target.is_file() {
-                return Err(io::Error::other("Missing client or ADE executable"));
+                return Err(setup("Missing client or ADE executable"));
             }
             bind(&mut mounts, &target, ReadOnly)?;
         }
         let proxy = if needs_proxy(self.client, &self.storage[0])? {
-            match platform.secrets.status() {
-                ade_platform::SecretStoreState::Available => (),
-                ade_platform::SecretStoreState::Locked => {
-                    return Err(io::Error::other(
-                        "Unlock the login keyring for this account",
-                    ));
-                }
-                _ => {
-                    return Err(io::Error::other(
-                        "Secret Service is unavailable for this account",
-                    ));
-                }
-            }
-            let proxy = platform
-                .sandbox
-                .secret_service(&Uuid::now_v7().to_string())?;
+            let proxy = start_proxy(platform)?;
             bind(&mut mounts, proxy.socket(), ReadOnly)?;
             spec.env.set("DBUS_SESSION_BUS_ADDRESS", proxy.address()?);
             Some(proxy)
@@ -296,11 +297,27 @@ impl Bindings<'_> {
     }
 }
 
+pub(super) fn start_proxy(
+    platform: &ade_platform::Platform,
+) -> io::Result<Box<dyn ade_platform::SandboxProxy>> {
+    match platform.secrets.status() {
+        ade_platform::SecretStoreState::Available => (),
+        ade_platform::SecretStoreState::Locked => {
+            return Err(setup("Unlock the login keyring for this account"));
+        }
+        _ => return Err(setup("Secret Service is unavailable for this account")),
+    }
+    platform
+        .sandbox
+        .secret_service(&Uuid::now_v7().to_string())
+        .map_err(|_| setup("Check xdg-dbus-proxy and the desktop session bus"))
+}
+
 pub(super) fn needs_proxy(client: AccountClient, home: &Path) -> io::Result<bool> {
     match client {
         AccountClient::Antigravity => Ok(true),
         AccountClient::Codex => {
-            let invalid = || io::Error::other("Unsupported Codex credential store setting");
+            let invalid = || setup("Unsupported Codex credential store setting");
             let config = match fs::read_to_string(home.join("config.toml")) {
                 Ok(text) => toml::from_str::<toml::Table>(&text).map_err(|_| invalid())?,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -379,7 +396,7 @@ fn seed(
 type Object = BTreeMap<String, Box<RawValue>>;
 type Conflicts = BTreeMap<String, Vec<String>>;
 fn parse(text: &[u8]) -> io::Result<Object> {
-    serde_json::from_slice(text).map_err(|_| io::Error::other("Invalid Claude Code metadata"))
+    serde_json::from_slice(text).map_err(|_| setup("Invalid Claude Code metadata"))
 }
 fn member(obj: &Object, key: &str) -> io::Result<Object> {
     obj.get(key)
@@ -447,7 +464,23 @@ fn merge(
 
 /// Called after the process tree ends, including on recovery. Keep unresolved
 /// changes with their base and key index; the notice never contains values.
-pub(super) fn reconcile(
+pub(super) fn recover(
+    paths: &dyn Paths,
+    lock: &Mutex<()>,
+    owner: &Path,
+    state: &Path,
+) -> io::Result<Option<String>> {
+    let Some(data) = read_optional(&state.join("projects.json"))? else {
+        return Ok(None);
+    };
+    if state.join("conflicts.json").try_exists()? {
+        return Ok(None);
+    }
+    let [project, checkout]: [PathBuf; 2] = serde_json::from_slice(&data)?;
+    reconcile(paths, lock, owner, state, &project, &checkout)
+}
+
+fn reconcile(
     paths: &dyn Paths,
     lock: &Mutex<()>,
     owner: &Path,
@@ -460,7 +493,7 @@ pub(super) fn reconcile(
     };
     let _guard = lock
         .lock()
-        .map_err(|_| io::Error::other("Claude Code metadata lock unavailable"))?;
+        .map_err(|_| setup("Claude Code metadata lock unavailable"))?;
     let base = member(&parse(&base)?, "projects")?;
     let private =
         read_optional(&state.join("home").join(METADATA))?.unwrap_or_else(|| b"{}".to_vec());
@@ -469,7 +502,7 @@ pub(super) fn reconcile(
     let entry = |path: &Path| {
         path.to_str()
             .map(str::to_owned)
-            .ok_or_else(|| io::Error::other("Invalid project path"))
+            .ok_or_else(|| setup("Invalid project path"))
     };
     let main = entry(project)?;
     let worktree = entry(checkout)?;
@@ -508,7 +541,7 @@ pub(super) fn reconcile(
             "Claude Code settings changed in both sessions ({worktree}) {index}"
         )));
     }
-    Err(io::Error::other(
+    Err(setup(
         "Claude Code settings kept changing during reconciliation",
     ))
 }

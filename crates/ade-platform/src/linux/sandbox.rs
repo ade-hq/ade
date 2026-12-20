@@ -25,10 +25,13 @@ use crate::{
 };
 
 pub(crate) fn sandbox(_ctx: &Arc<NativeContext>) -> Result<Arc<dyn Sandbox>, PlatformError> {
-    Ok(Arc::new(Bubblewrap))
+    Ok(Arc::new(Bubblewrap::default()))
 }
 
-struct Bubblewrap;
+#[derive(Default)]
+struct Bubblewrap {
+    last_probe: std::sync::Mutex<Option<(Instant, Option<&'static str>)>>,
+}
 const PROGRAM: &str = "/usr/bin/bwrap";
 const MISSING: &str = "Install Bubblewrap to use the worktree sandbox";
 const SETUP: &str = "Bubblewrap could not launch the client. Check user namespaces, mount permissions and the client executable";
@@ -133,6 +136,18 @@ fn mount(
 }
 
 impl Sandbox for Bubblewrap {
+    fn namespace_pid(&self, host: u32) -> Option<u32> {
+        let status = fs::read_to_string(format!("/proc/{host}/status")).ok()?;
+        let mut pids = status
+            .lines()
+            .find_map(|line| line.strip_prefix("NSpid:"))?
+            .split_whitespace();
+        if pids.next()?.parse::<u32>().ok()? != host {
+            return None;
+        }
+        pids.next_back()?.parse().ok()
+    }
+
     fn is_socket(&self, path: &Path) -> bool {
         path.symlink_metadata()
             .is_ok_and(|m| m.file_type().is_socket())
@@ -163,17 +178,6 @@ impl Sandbox for Bubblewrap {
         spec: &LaunchSpec,
         profile: &SandboxProfile,
     ) -> Result<LaunchSpec, PlatformError> {
-        Self::build(spec, profile, None)
-    }
-
-    fn spawn(
-        &self,
-        pty: &dyn PtySystem,
-        spec: &LaunchSpec,
-        profile: &SandboxProfile,
-        size: PtySize,
-        output: Arc<dyn PtyOutput>,
-    ) -> Result<PtyChild, PlatformError> {
         // A memory file lets the launcher write its final status even when our
         // startup observer has already returned. Closing a pipe could cause SIGPIPE.
         // SAFETY: constant C string, and a successful call returns a new owned fd.
@@ -185,16 +189,59 @@ impl Sandbox for Bubblewrap {
             ));
         }
         // SAFETY: fd is valid and has no other owner.
-        let reader = unsafe { File::from_raw_fd(fd) };
-        let writer = reader
-            .try_clone()
-            .map_err(|e| PlatformError::io("sandbox status", e))?;
-        let wrapped = Self::build(spec, profile, Some(writer))?;
+        let status = unsafe { File::from_raw_fd(fd) };
+        Self::build(spec, profile, status)
+    }
+
+    fn simulated(&self) -> bool {
+        false
+    }
+
+    fn worktree_unavailable(&self, pty: &dyn PtySystem, refresh: bool) -> Option<&'static str> {
+        let mut cache = self.last_probe.lock().expect("sandbox probe poisoned");
+        if !refresh
+            && let Some((at, reason)) = *cache
+            && at.elapsed() < Duration::from_secs(30)
+        {
+            return reason;
+        }
+        let reason = match self.preflight(pty) {
+            Ok(()) => None,
+            Err(PlatformError::NotFound {
+                what: "Bubblewrap", ..
+            }) => Some("bubblewrap_missing"),
+            Err(_) => Some("sandbox_setup_failed"),
+        };
+        *cache = Some((Instant::now(), reason));
+        reason
+    }
+
+    fn confirm(
+        &self,
+        spec: &LaunchSpec,
+        tree: &dyn crate::ProcessTree,
+    ) -> Result<Option<u32>, PlatformError> {
+        let reader = spec
+            .sandbox
+            .as_ref()
+            .and_then(|wrap| wrap.files.first())
+            .ok_or_else(|| failed(SETUP))?;
+        confirmed(reader, tree)
+    }
+
+    fn spawn(
+        &self,
+        pty: &dyn PtySystem,
+        spec: &LaunchSpec,
+        profile: &SandboxProfile,
+        size: PtySize,
+        output: Arc<dyn PtyOutput>,
+    ) -> Result<PtyChild, PlatformError> {
+        let wrapped = self.wrap(spec, profile)?;
         let child = pty.spawn(&wrapped, size, output)?;
-        drop(wrapped);
-        if !confirmed(&reader, &child) {
+        if let Err(err) = self.confirm(&wrapped, child.tree.as_ref()) {
             let _ = child.control.close(Duration::ZERO);
-            return Err(failed(SETUP));
+            return Err(err);
         }
         Ok(child)
     }
@@ -241,7 +288,7 @@ impl Bubblewrap {
     fn build(
         spec: &LaunchSpec,
         profile: &SandboxProfile,
-        status: Option<File>,
+        status: File,
     ) -> Result<LaunchSpec, PlatformError> {
         spec.check()?;
         if spec.sandbox.is_some() {
@@ -289,10 +336,9 @@ impl Bubblewrap {
             args.push("--unshare-net".into());
         }
         let mut files = Vec::new();
-        if let Some(file) = status {
-            args.push("--json-status-fd".into());
-            args.push(descriptor(&mut files, file));
-        }
+        // Keep the status file first for confirm(), before any bind descriptors.
+        args.push("--json-status-fd".into());
+        args.push(descriptor(&mut files, status));
         for item in &profile.mounts {
             mount(&mut args, &mut files, item)?;
         }
@@ -315,14 +361,14 @@ impl Bubblewrap {
 // The initial JSON record only identifies the namespace init. For an interactive
 // client wait until its child has actually exec'd. For a short-lived command
 // bwrap emits exit-code only after a successful exec, even for nonzero exits.
-fn confirmed(reader: &File, child: &PtyChild) -> bool {
+fn confirmed(reader: &File, tree: &dyn crate::ProcessTree) -> Result<Option<u32>, PlatformError> {
     let deadline = Instant::now() + SPAWN_BOUND;
     let wrapper = fs::canonicalize(PROGRAM).unwrap_or_else(|_| PROGRAM.into());
     while Instant::now() < deadline {
-        let finished = matches!(child.tree.try_wait(), Ok(Some(_)));
+        let finished = matches!(tree.try_wait(), Ok(Some(_)));
         let mut buf = [0; 2048];
         let Ok(n) = reader.read_at(&mut buf, 0) else {
-            return false;
+            return Err(failed(SETUP));
         };
         let mut pid = None;
         for line in buf[..n].split_inclusive(|&b| b == b'\n') {
@@ -330,27 +376,27 @@ fn confirmed(reader: &File, child: &PtyChild) -> bool {
                 break;
             }
             let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else {
-                return false;
+                return Err(failed(SETUP));
             };
             if record["exit-code"].is_number() {
-                return true;
+                return Ok(None);
             }
             pid = record["child-pid"].as_u64();
         }
         if finished {
-            return false;
+            return Err(failed(SETUP));
         }
         if let Some(init) = pid
             && let Ok(children) = fs::read_to_string(format!("/proc/{init}/task/{init}/children"))
-            && children.split_whitespace().any(|pid| {
+            && let Some(pid) = children.split_whitespace().find(|pid| {
                 fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe != wrapper)
             })
         {
-            return true;
+            return pid.parse().map(Some).map_err(|_| failed(SETUP));
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    false
+    Err(failed(SETUP))
 }
 
 struct Discard;

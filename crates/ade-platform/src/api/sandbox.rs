@@ -12,6 +12,10 @@ pub trait SandboxProxy: Send + Sync {
 }
 
 pub trait Sandbox: Send + Sync {
+    /// The PID of this host process as seen in its private namespace.
+    fn namespace_pid(&self, _host: u32) -> Option<u32> {
+        None
+    }
     fn is_socket(&self, _path: &std::path::Path) -> bool {
         false
     }
@@ -33,6 +37,25 @@ pub trait Sandbox: Send + Sync {
     ) -> Result<PtyChild, PlatformError> {
         Err(PlatformError::unsupported("sandbox"))
     }
+    fn simulated(&self) -> bool {
+        self.capability() == SandboxCapability::Simulated
+    }
+
+    /// A fresh check is mandatory before a running generation can be replaced.
+    fn worktree_unavailable(&self, _pty: &dyn PtySystem, _refresh: bool) -> Option<&'static str> {
+        (!self.simulated()).then(worktree_sandbox_unavailable_reason)
+    }
+
+    /// Confirm a wrapped PTY or piped launch and return the host PID of the
+    /// inner executable when it is still running.
+    fn confirm(
+        &self,
+        _spec: &LaunchSpec,
+        _tree: &dyn crate::ProcessTree,
+    ) -> Result<Option<u32>, PlatformError> {
+        Err(PlatformError::unsupported("sandbox"))
+    }
+
     fn capability(&self) -> SandboxCapability;
     /// A LaunchSpec that runs `spec` inside the sandbox (Linux: bwrap with arguments built from `profile`).
     fn wrap(

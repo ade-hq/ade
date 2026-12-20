@@ -108,7 +108,7 @@ jobs:
       - *setup-node
       - name: Install pinned Bun, the build libraries, the keyring and a user bus
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - &restore-bun
         name: Restore the Bun download cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

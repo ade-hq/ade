@@ -10,6 +10,7 @@ pub(crate) use past::list as past_sessions;
 mod queued_dispatch;
 mod reap;
 pub(crate) mod roles;
+mod worktree_sandbox;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
 pub(crate) use roles::recovery::Attempt as RecoveryAttempt;
 pub(crate) use roles::window_close;
@@ -46,7 +47,9 @@ use crate::{
     wire::{
         JsonObject,
         accounts::{AccountBinding, ResolvedBy, SignInResult},
-        agents::{AdapterNote, DialogueUpdated, LaunchResult, StopOutcome, StopResult},
+        agents::{
+            AdapterNote, DialogueUpdated, LaunchResult, SandboxMode, StopOutcome, StopResult,
+        },
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},
         terminals::{
@@ -107,6 +110,7 @@ struct Spawn {
     generation: GenerationRecord,
     spec: LaunchSpec,
     role: Option<LaunchPlan>,
+    sandbox: SandboxMode,
     save_sandbox: Option<crate::wire::agents::SandboxPreference>,
     trust_project: Option<CanonicalPath>,
     assignment_id: Option<String>,
@@ -498,6 +502,7 @@ impl Manager {
                 generation,
                 spec,
                 role: None,
+                sandbox: SandboxMode::Off,
                 save_sandbox: None,
                 trust_project: None,
                 assignment_id: None,
@@ -521,6 +526,7 @@ impl Manager {
             mut generation,
             mut spec,
             mut role,
+            sandbox,
             save_sandbox,
             trust_project,
             assignment_id,
@@ -607,6 +613,9 @@ impl Manager {
         if !signing_in {
             cli_environment(&service.platform.paths.dirs().data, &mut spec.env);
         }
+        let contained = real_sandbox(service, sandbox);
+        let mut inner_pid = None;
+        let mut proxy = None;
         let mut opencode = None;
         let mut managed_runtime = None;
         let child = role
@@ -635,6 +644,11 @@ impl Manager {
                             "Claude Code workspace trust could not be prepared",
                             false,
                             json!({"reason": "managed_dialogue_folder_trust"}),
+                        ));
+                    }
+                    if contained {
+                        return Err(sandbox_error(
+                            "Could not prepare the client's folder trust settings",
                         ));
                     }
                     service.trace("adapter.folder_trust_unavailable");
@@ -679,6 +693,14 @@ impl Manager {
                         pick.recheck(service, &store.lock().expect("store poisoned"), admitted_at)?;
                     pick.check_billing(service, &account, &spec)?;
                 }
+                let profile = if contained {
+                    let plan = role.as_ref().ok_or_else(internal)?;
+                    let prepared = prepare_sandbox(service, store, &row, plan, &mut spec)?;
+                    proxy = prepared.proxy;
+                    Some(prepared.profile)
+                } else {
+                    None
+                };
                 if let Some(plan) = role.as_ref().filter(|plan| {
                     plan.generation.binding.client == crate::wire::agents::AccountClient::OpenCode2
                 }) {
@@ -741,6 +763,27 @@ impl Manager {
                         .map(Child::from)
                         .map_err(spawn_failure)
                 };
+                // Wrap after control_roles supplies the final capability path.
+                let mut launch = |spec: &LaunchSpec| {
+                    let Some(profile) = &profile else {
+                        return spawn(spec);
+                    };
+                    let launcher = &service.platform.sandbox;
+                    let wrapped = launcher
+                        .wrap(spec, profile)
+                        .map_err(|_| sandbox_error("Could not build the Bubblewrap launch"))?;
+                    let child =
+                        spawn(&wrapped).map_err(|_| sandbox_error("Could not start Bubblewrap"))?;
+                    inner_pid = launcher
+                        .confirm(&wrapped, child.tree.as_ref())
+                        .map_err(|_| {
+                            let _ = child.control.close(Duration::ZERO);
+                            sandbox_error(
+                                "Check Bubblewrap mount permissions and the client executable",
+                            )
+                        })?;
+                    Ok(child)
+                };
                 match &role {
                     Some(plan) => service.control_roles.spawn(
                         service,
@@ -752,14 +795,17 @@ impl Manager {
                             row.generation,
                         ),
                         &mut spec,
-                        spawn,
+                        launch,
                     ),
-                    None => spawn(&spec),
+                    None => launch(&spec),
                 }
             });
         let child = match child {
             Ok(child) => child,
             Err(mut failure) => {
+                if contained {
+                    finish_sandbox(service, &row.id, row.generation);
+                }
                 failure.admitted = true;
                 let at = now();
                 row.state = State::Exited;
@@ -840,6 +886,11 @@ impl Manager {
                 return Err(failure);
             }
         };
+        if contained {
+            service
+                .control_roles
+                .track_sandbox(&row.id, row.generation, proxy);
+        }
         // Test build only: the platform created a role's process and neither
         // its result nor its tree is recorded yet (recovery.md, lost spawn
         // result). The point names the generation it spawned.
@@ -990,6 +1041,7 @@ impl Manager {
                     &row.id,
                     account_id,
                     launched_program.clone(),
+                    inner_pid,
                 );
             }
             self.publish_updated(service, &store, row.clone())?;
@@ -1599,6 +1651,180 @@ fn spawning(
         final_seq: None,
         survivors: Survivors::None,
     }
+}
+
+fn sandbox_error(message: &str) -> Failure {
+    error(
+        ErrorCode::SpawnFailed,
+        message,
+        false,
+        json!({"platform_code": "sandbox_setup_failed"}),
+    )
+}
+
+fn sandbox_io(err: std::io::Error) -> Failure {
+    // Only our own diagnostics are safe to pass through. Library errors
+    // (notably JSON/TOML parse errors) may contain private settings.
+    if let Some(message) = err
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<worktree_sandbox::SetupError>())
+    {
+        return sandbox_error(message.0);
+    }
+    sandbox_error("Check the sandbox paths, client settings and session bus")
+}
+
+fn real_sandbox(service: &Service, mode: SandboxMode) -> bool {
+    mode == SandboxMode::Worktree && !service.platform.sandbox.simulated()
+}
+
+fn sandbox_checkout<'a>(
+    service: &Service,
+    project: &'a crate::store::ProjectRecord,
+    tree: &'a crate::store::WorktreeRecord,
+) -> Result<worktree_sandbox::Checkout<'a>> {
+    let invalid = || {
+        error(
+            ErrorCode::SpawnFailed,
+            "The sandbox needs a ready linked worktree on its registered branch",
+            false,
+            json!({"platform_code": "sandbox_linked_worktree_required"}),
+        )
+    };
+    let checkout = worktree_sandbox::Checkout {
+        project: project.canonical_path.as_path(),
+        path: tree.canonical_path.as_ref().ok_or_else(invalid)?.as_path(),
+        common: project.common_dir.as_path(),
+        admin: tree.admin_dir.as_ref().ok_or_else(invalid)?.as_path(),
+        branch: tree.branch.as_deref().ok_or_else(invalid)?,
+    };
+    for (path, id) in [
+        (checkout.project, &project.file_id),
+        (checkout.common, &project.common_dir_file_id),
+        (checkout.path, tree.file_id.as_ref().ok_or_else(invalid)?),
+    ] {
+        if service.platform.paths.file_id(path).ok().as_ref() != Some(id) {
+            return Err(invalid());
+        }
+    }
+    Ok(checkout)
+}
+
+fn sandbox_state(service: &Service, terminal: &str, generation: u64) -> PathBuf {
+    service
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("worktree-sandbox")
+        .join(terminal)
+        .join(generation.to_string())
+}
+
+fn prepare_sandbox(
+    service: &Service,
+    store: &SharedStore,
+    row: &TerminalRecord,
+    plan: &LaunchPlan,
+    spec: &mut LaunchSpec,
+) -> Result<worktree_sandbox::Prepared> {
+    let platform = &service.platform;
+    let paths = platform.paths.as_ref();
+    let client = plan.generation.binding.client;
+    let (project, tree, account) = {
+        let db = store.lock().expect("store poisoned");
+        let tree = db
+            .worktree(row.worktree_id.as_deref().ok_or_else(internal)?)
+            .map_err(store_failure)?
+            .ok_or_else(internal)?;
+        let project = db
+            .project(&tree.project_id)
+            .map_err(store_failure)?
+            .ok_or_else(internal)?;
+        let account = plan.recorded["account_id"]
+            .as_str()
+            .map(|id| {
+                db.account(id)
+                    .map_err(store_failure)?
+                    .ok_or_else(|| sandbox_error("The selected account is missing"))
+            })
+            .transpose()?;
+        (project, tree, account)
+    };
+    if tree.state != worktrees::State::Ready
+        || tree.location == worktrees::Location::Main
+        || row.project_id.as_deref() != Some(project.id.as_str())
+    {
+        return Err(sandbox_error("The selected linked worktree changed"));
+    }
+    let checkout = sandbox_checkout(service, &project, &tree)?;
+    let storage = match account {
+        Some(record) if record.account.client == client => record
+            .sandbox_storage(paths, &spec.env, service.shared_history(&record).as_deref())
+            .map_err(|_| sandbox_error("The selected client home or shared storage changed"))?,
+        Some(_) => {
+            return Err(sandbox_error(
+                "The selected account belongs to another client",
+            ));
+        }
+        None => vec![paths.home().join(client.plain_home())],
+    };
+    let ade_platform::EndpointAddress::UnixSocket(socket) =
+        platform.ipc.address().map_err(spawn_failure)?
+    else {
+        return Err(sandbox_error("The ADE socket is unavailable"));
+    };
+    let directory = generation_directory(service, row);
+    paths
+        .ensure_private_dir(&directory)
+        .map_err(spawn_failure)?;
+    let mut executables = vec![std::env::current_exe().map_err(sandbox_io)?];
+    if let Some(cli) = spec.env.get(OsStr::new("ADE_CLI")) {
+        executables.push(PathBuf::from(cli));
+    }
+    if client == crate::wire::agents::AccountClient::Codex {
+        let hook = crate::homes::codex_hooks::forwarder(&paths.dirs().data);
+        if hook.is_file() {
+            executables.push(hook);
+        }
+    }
+    worktree_sandbox::Bindings {
+        client,
+        owner: paths.home(),
+        storage: &storage,
+        generation: &directory,
+        state: &sandbox_state(service, &row.id, row.generation),
+        socket: &socket,
+        executables: &executables,
+    }
+    .prepare(platform, &service.git, &checkout, spec)
+    .map_err(sandbox_io)
+}
+
+pub(crate) fn finish_sandbox(service: &Service, terminal: &str, generation: u64) {
+    let paths = service.platform.paths.as_ref();
+    let state = sandbox_state(service, terminal, generation);
+    let message = match worktree_sandbox::recover(
+        paths,
+        &crate::agents::folder_trust::CLAUDE_WRITE,
+        paths.home(),
+        &state,
+    ) {
+        Ok(None) => return,
+        Ok(Some(message)) => message,
+        Err(_) => {
+            service.trace("sandbox.claude_reconciliation_failed");
+            "Could not merge Claude Code settings. ADE retained the private copy.".into()
+        }
+    };
+    std::thread::spawn(move || {
+        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            runtime.block_on(ade_platform::desktop_notification("adehq", &message, None));
+        }
+    });
 }
 
 fn generation_directory(service: &Service, row: &TerminalRecord) -> PathBuf {
@@ -2371,6 +2597,7 @@ fn record_codex(
     terminal_id: &str,
     account_id: Option<String>,
     program: std::path::PathBuf,
+    inner_pid: Option<u32>,
 ) {
     use crate::{homes::codex_process, wire::agents::AdapterNote};
     let processes = service.codex_processes();
@@ -2378,7 +2605,7 @@ fn record_codex(
     // and PTY handles out of the poll so the core can finish stopping.
     let service = Arc::downgrade(service);
     let terminal_id = terminal_id.to_owned();
-    let root = process.tree.identity().pid;
+    let root = inner_pid.unwrap_or_else(|| process.tree.identity().pid);
     let process = Arc::downgrade(process);
     std::thread::spawn(move || {
         let recorded = codex_process::record(

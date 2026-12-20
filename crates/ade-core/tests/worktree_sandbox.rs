@@ -272,13 +272,11 @@ mod linux {
             );
         }
         fn reconcile(&self) -> Option<String> {
-            sandbox::reconcile(
+            sandbox::recover(
                 self.platform.paths.as_ref(),
                 &Mutex::new(()),
                 &self.home,
                 &self.state,
-                &self.main,
-                &self.work,
             )
             .unwrap()
         }
@@ -426,6 +424,10 @@ mod linux {
         base["top"] = json!("preserved");
         fs::write(&host, base.to_string()).unwrap();
         let notice = f.reconcile().unwrap();
+        assert!(
+            f.reconcile().is_none(),
+            "recovery must not replay a conflict"
+        );
         assert!(notice.contains("Claude Code settings changed in both sessions"));
         assert!(!notice.contains("private-value") && !notice.contains("host-value"));
         let index: Value =
@@ -490,7 +492,11 @@ mod linux {
 
     // Exercise the installed protocol clients. The listener is a fixture, separate
     // from the full lifecycle's cgroup admission and grant checks.
-    async fn serve(mut listener: Box<dyn ade_platform::IpcListener>, source: &str) {
+    async fn serve(
+        mut listener: Box<dyn ade_platform::IpcListener>,
+        source: &str,
+        sandbox: &dyn ade_platform::Sandbox,
+    ) {
         for hook in [true, false] {
             let peer = listener.accept().await.unwrap();
             assert!(peer.peer.pid.is_some_and(|pid| pid > 0));
@@ -515,6 +521,13 @@ mod linux {
                 assert_eq!(report["op"], "adapter.report");
                 assert_eq!(report["args"]["source"], source);
                 assert_eq!(report["args"]["generation"], 1);
+                if source == "codex_hook" {
+                    let parent =
+                        ade_core::homes::codex_process::parent_of(peer.peer.pid.unwrap()).unwrap();
+                    let pid = sandbox.namespace_pid(parent.pid).unwrap();
+                    assert_eq!(report["args"]["host"]["pid"], pid);
+                    assert_eq!(report["args"]["host"]["start"], parent.start);
+                }
             }
             let request = receive(&mut *stream).await;
             assert_eq!(
@@ -577,13 +590,14 @@ mod linux {
         }
         std::thread::scope(|scope| {
             let listener = f.listener.take().unwrap();
+            let sandbox = f.platform.sandbox.clone();
             scope.spawn(move || {
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .unwrap()
                     .block_on(async {
-                        tokio::time::timeout(WAIT, serve(listener, source))
+                        tokio::time::timeout(WAIT, serve(listener, source, sandbox.as_ref()))
                             .await
                             .unwrap();
                     });

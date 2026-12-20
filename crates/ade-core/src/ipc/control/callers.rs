@@ -46,8 +46,13 @@ impl From<PtyChild> for Child {
     }
 }
 
+struct SandboxGeneration {
+    _proxy: Option<Box<dyn ade_platform::SandboxProxy>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Roles {
+    sandboxes: Mutex<HashMap<GenerationKey, SandboxGeneration>>,
     live: Mutex<HashMap<GenerationKey, Generation>>,
     recovered: Mutex<HashMap<GenerationKey, String>>,
 }
@@ -156,6 +161,28 @@ impl Roles {
         Ok(child)
     }
 
+    pub(in crate::ipc) fn sandboxed(&self, key: &GenerationKey) -> bool {
+        self.sandboxes
+            .lock()
+            .expect("sandbox generations poisoned")
+            .contains_key(key)
+    }
+
+    pub(crate) fn track_sandbox(
+        &self,
+        terminal: &str,
+        generation: u64,
+        proxy: Option<Box<dyn ade_platform::SandboxProxy>>,
+    ) {
+        self.sandboxes
+            .lock()
+            .expect("sandbox generations poisoned")
+            .insert(
+                (terminal.to_owned(), generation),
+                SandboxGeneration { _proxy: proxy },
+            );
+    }
+
     pub(crate) fn end(&self, service: &Service, terminal: &str, generation: u64, empty: bool) {
         let mut roles = self.live.lock().expect("role capabilities poisoned");
         let key = (terminal.to_owned(), generation);
@@ -165,12 +192,24 @@ impl Roles {
                 service.hub.close(conn, Fault::CapabilityRevoked);
             }
         }
-        if empty {
-            roles.remove(&key);
-            self.recovered
-                .lock()
-                .expect("recovered roles poisoned")
-                .remove(&key);
+        if !empty {
+            return;
+        }
+        roles.remove(&key);
+        drop(roles);
+        let recovered = self
+            .recovered
+            .lock()
+            .expect("recovered roles poisoned")
+            .remove(&key);
+        let sandbox = self
+            .sandboxes
+            .lock()
+            .expect("sandbox generations poisoned")
+            .remove(&key);
+        if sandbox.is_some() || recovered.is_some() {
+            drop(sandbox);
+            crate::pty::lifecycle::finish_sandbox(service, terminal, generation);
         }
     }
 

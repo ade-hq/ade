@@ -204,6 +204,13 @@ impl Manager {
                 &db,
                 src.row.worktree_id.as_deref(),
             )?;
+            super::super::roles::sandbox_account_preflight(
+                service,
+                terms.subject.terms.sandbox.unwrap_or_default(),
+                &db,
+                src.binding.client,
+                Some(target),
+            )?;
             if let Some(result) = launch.receipt.admit(&mut db, &phase, &[])? {
                 return Ok(result);
             }

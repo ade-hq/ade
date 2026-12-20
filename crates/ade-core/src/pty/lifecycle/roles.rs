@@ -68,6 +68,24 @@ pub(super) struct RoleLaunch {
 }
 
 impl RoleLaunch {
+    fn preflight_replacement(
+        &self,
+        service: &Service,
+        store: &Store,
+        mode: SandboxMode,
+    ) -> Result<()> {
+        sandbox_preflight(service, mode, store, self.row.worktree_id.as_deref())?;
+        sandbox_account_preflight(
+            service,
+            mode,
+            store,
+            self.plan.generation.binding.client,
+            self.account
+                .as_ref()
+                .map(|account| account.account_id.as_str()),
+        )
+    }
+
     pub(super) fn approval_check(
         &self,
         receipt: &Receipt,
@@ -150,11 +168,13 @@ fn control_invalid(pointer: &str, reason: &str) -> Failure {
 pub(crate) fn worktree_sandbox_availability(
     service: &Service,
 ) -> crate::wire::session::WorktreeSandboxAvailability {
-    let available =
-        service.platform.sandbox.capability() == ade_platform::SandboxCapability::Simulated;
+    let reason = service
+        .platform
+        .sandbox
+        .worktree_unavailable(service.platform.pty.as_ref(), false);
     crate::wire::session::WorktreeSandboxAvailability {
-        available,
-        reason: (!available).then(|| ade_platform::worktree_sandbox_unavailable_reason().into()),
+        available: reason.is_none(),
+        reason: reason.map(str::to_owned),
     }
 }
 
@@ -167,39 +187,100 @@ pub(super) fn sandbox_preflight(
     if mode == SandboxMode::Off {
         return Ok(());
     }
-    let capability = worktree_sandbox_availability(service);
-    if !capability.available {
-        return if capability.reason.as_deref() == Some("sandbox_launcher_pending") {
-            Err(error(
-                ErrorCode::SpawnFailed,
-                "Worktree sandbox launch is unavailable",
-                false,
-                json!({"platform_code": "sandbox_launcher_pending"}),
-            ))
-        } else {
-            Err(error(
+    if let Some(reason) = service
+        .platform
+        .sandbox
+        .worktree_unavailable(service.platform.pty.as_ref(), true)
+    {
+        return Err(match reason {
+            "sandbox_macos_unavailable" | "sandbox_windows_unavailable" => error(
                 ErrorCode::Unsupported,
                 "Worktree sandbox is unavailable on this platform",
                 false,
                 json!({"what": "sandbox_platform_unavailable"}),
-            ))
-        };
+            ),
+            "sandbox_setup_failed" => sandbox_error(
+                "Bubblewrap could not open a PTY in a private namespace. Check user namespaces and mount permissions",
+            ),
+            _ => error(
+                ErrorCode::SpawnFailed,
+                "Install Bubblewrap to use the worktree sandbox",
+                false,
+                json!({"platform_code": reason}),
+            ),
+        });
     }
-    let linked = worktree
+    let tree = worktree
         .map(|id| store.worktree(id))
         .transpose()
         .map_err(store_failure)?
         .flatten()
-        .is_some_and(|tree| {
+        .filter(|tree| {
             tree.location != worktrees::Location::Main && tree.state == worktrees::State::Ready
-        });
-    if !linked {
-        return Err(error(
-            ErrorCode::SpawnFailed,
-            "Worktree sandbox needs a linked worktree",
-            false,
-            json!({"platform_code": "sandbox_linked_worktree_required"}),
-        ));
+        })
+        .ok_or_else(|| {
+            error(
+                ErrorCode::SpawnFailed,
+                "Worktree sandbox needs a linked worktree",
+                false,
+                json!({"platform_code": "sandbox_linked_worktree_required"}),
+            )
+        })?;
+    if real_sandbox(service, mode) {
+        let project = store
+            .project(&tree.project_id)
+            .map_err(store_failure)?
+            .ok_or_else(internal)?;
+        sandbox_checkout(service, &project, &tree)?
+            .validate(&service.git)
+            .map_err(|_| {
+                error(
+                    ErrorCode::SpawnFailed,
+                    "Check the registered branch and linked worktree paths",
+                    false,
+                    json!({"platform_code":"sandbox_linked_worktree_required"}),
+                )
+            })?;
+    }
+    Ok(())
+}
+
+pub(super) fn sandbox_account_preflight(
+    service: &Service,
+    mode: SandboxMode,
+    store: &Store,
+    client: AccountClient,
+    account: Option<&str>,
+) -> Result<()> {
+    if !real_sandbox(service, mode) {
+        return Ok(());
+    }
+    if client == AccountClient::OpenCode2 {
+        return Err(sandbox_error("OpenCode 2 requires its private server"));
+    }
+    let platform = &service.platform;
+    let paths = platform.paths.as_ref();
+    let home = if let Some(id) = account {
+        let record = store
+            .account(id)
+            .map_err(store_failure)?
+            .ok_or_else(|| sandbox_error("The selected account is missing"))?;
+        if record.account.client != client
+            || paths.file_id(record.canonical.as_path()).ok() != Some(record.file_id)
+            || paths
+                .canonicalize(Path::new(&record.account.home.path))
+                .ok()
+                .as_ref()
+                != Some(&record.canonical)
+        {
+            return Err(sandbox_error("The selected client home changed"));
+        }
+        record.canonical.as_path().to_owned()
+    } else {
+        paths.home().join(client.plain_home())
+    };
+    if worktree_sandbox::needs_proxy(client, &home).map_err(sandbox_io)? {
+        drop(worktree_sandbox::start_proxy(platform).map_err(sandbox_io)?);
     }
     Ok(())
 }
@@ -1196,11 +1277,10 @@ impl Manager {
                     .approvals
                     .check(service, &store, &approval.request, terms.clone())?;
             LaunchApproval::require_planned_account(&terms, launch.account.as_ref())?;
-            sandbox_preflight(
+            launch.preflight_replacement(
                 service,
-                terms.subject.terms.sandbox.unwrap_or_default(),
                 &store,
-                launch.row.worktree_id.as_deref(),
+                terms.subject.terms.sandbox.unwrap_or_default(),
             )?;
             if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(result);
@@ -1223,6 +1303,11 @@ impl Manager {
                     )?;
                     if let Some(approval) = &launch.approval {
                         approval.recheck(service, store, &launch.role, &launch.row)?;
+                        launch.preflight_replacement(
+                            service,
+                            store,
+                            approval.sandbox(store, &launch.role)?.mode,
+                        )?;
                     }
                     Ok(())
                 },
@@ -1649,6 +1734,7 @@ impl Manager {
         let prepared;
         let assignment_id;
         let save_sandbox;
+        let mode;
         {
             let mut store = store.lock().expect("store poisoned");
             if service.window_close_pending() {
@@ -1742,7 +1828,7 @@ impl Manager {
                 .as_ref()
                 .map(|approval| approval.sandbox(&store, &role))
                 .transpose()?;
-            let mode = preference
+            mode = preference
                 .as_ref()
                 .map_or(sandbox, |preference| preference.mode);
             sandbox_preflight(service, mode, &store, row.worktree_id.as_deref())?;
@@ -1995,6 +2081,7 @@ impl Manager {
                 generation,
                 spec,
                 role: Some(plan),
+                sandbox: mode,
                 trust_project,
                 sign_in_account: None,
                 assignment_id,

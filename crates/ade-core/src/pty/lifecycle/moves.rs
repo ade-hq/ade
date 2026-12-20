@@ -1712,6 +1712,14 @@ impl Run {
             };
             super::roles::sandbox_preflight(&self.service, mode, &db, row.worktree_id.as_deref())
                 .map_err(Exit::Failed)?;
+            super::roles::sandbox_account_preflight(
+                &self.service,
+                mode,
+                &db,
+                self.record.client,
+                Some(&self.record.to_account_id),
+            )
+            .map_err(Exit::Failed)?;
         }
         if let Some(pick) = &self.plan_pick
             && self.automatic.is_some()

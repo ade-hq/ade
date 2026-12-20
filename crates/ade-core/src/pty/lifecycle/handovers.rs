@@ -565,6 +565,13 @@ impl Manager {
                     &db,
                     location.worktree.as_deref(),
                 )?;
+                super::roles::sandbox_account_preflight(
+                    service,
+                    sandbox.mode,
+                    &db,
+                    snapshot.to.client,
+                    snapshot.to.account_id.as_deref(),
+                )?;
                 (role, terminal, snapshot, location, sandbox)
             };
             let session = self.session(&terminal)?;
@@ -845,11 +852,7 @@ impl Flow<'_> {
         Err(cause)
     }
 
-    fn check_sandbox(
-        &self,
-        store: &Store,
-        role: &AdapterRole,
-    ) -> Result<crate::wire::agents::SandboxMode> {
+    fn sandbox_mode(&self, role: &AdapterRole) -> Result<crate::wire::agents::SandboxMode> {
         let saved = role.sandbox_preference();
         if self
             .row
@@ -865,13 +868,29 @@ impl Flow<'_> {
                 json!({"state": "terms_changed"}),
             ));
         }
-        let mode = self.row.request.sandbox.as_ref().unwrap_or(&saved).mode;
+        Ok(self.row.request.sandbox.as_ref().unwrap_or(&saved).mode)
+    }
+
+    fn check_sandbox(
+        &self,
+        store: &Store,
+        role: &AdapterRole,
+    ) -> Result<crate::wire::agents::SandboxMode> {
+        let mode = self.sandbox_mode(role)?;
         let terminal = role_terminal(store, role)?;
         super::roles::sandbox_preflight(
             self.service,
             mode,
             store,
             terminal.worktree_id.as_deref(),
+        )?;
+        let to = &self.row.request.to;
+        super::roles::sandbox_account_preflight(
+            self.service,
+            mode,
+            store,
+            to.client,
+            to.account_id.as_deref(),
         )?;
         Ok(mode)
     }
@@ -889,7 +908,9 @@ impl Flow<'_> {
                     .expect("PTY lifecycle poisoned");
                 let mut db = self.store.lock().expect("store poisoned");
                 self.row = active(&db, &self.row)?;
-                self.check_sandbox(&db, &live_role(&db, &self.row.role_id)?)?;
+                // Recheck terms on each idle poll. The PTY and account
+                // probes run under the fence in stop(), before closing.
+                self.sandbox_mode(&live_role(&db, &self.row.role_id)?)?;
                 let process = self
                     .session
                     .running()

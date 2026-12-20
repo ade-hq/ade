@@ -1529,6 +1529,19 @@ impl Service {
         restricted: bool,
     ) {
         if message.get("op").and_then(Value::as_str) == Some(REPORT_OP) {
+            let mut message = message;
+            // Codex's hook observes its parent in the private PID namespace.
+            // Translate only an exact kernel mapping. Admission still requires
+            // both the socket peer's parent and the recorded native process.
+            if let Some(parent) = peer
+                && generation.is_some_and(|key| self.control_roles.sandboxed(key))
+                && message["args"]["source"] == "codex_hook"
+                && message["args"]["host"]["start"].as_u64() == Some(parent.start)
+                && let Some(pid) = self.platform.sandbox.namespace_pid(parent.pid)
+                && message["args"]["host"]["pid"].as_u64() == Some(u64::from(pid))
+            {
+                message["args"]["host"]["pid"] = Value::from(parent.pid);
+            }
             self.adapter_report(message, agents, peer, generation);
             return;
         }
