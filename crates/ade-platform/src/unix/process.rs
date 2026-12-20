@@ -20,6 +20,31 @@ pub(crate) fn command(spec: &LaunchSpec) -> Result<Command, PlatformError> {
         .current_dir(&spec.cwd)
         .env_clear()
         .envs(spec.env.iter());
+    #[cfg(target_os = "linux")]
+    {
+        let launch = spec.sandbox.clone();
+        // SAFETY: only async-signal-safe descriptor operations after fork. Keep the
+        // files alive in Command, including while the PTY worker owns it.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::syscall(
+                    libc::SYS_close_range,
+                    3u32,
+                    u32::MAX,
+                    libc::CLOSE_RANGE_CLOEXEC,
+                ) == -1
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                if let Some(launch) = &launch {
+                    for file in &launch.files {
+                        cvt(libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0))?;
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
     Ok(command)
 }
 
@@ -71,16 +96,6 @@ pub(crate) fn session(
             }
             join()?;
             reset_signals()?;
-            #[cfg(target_os = "linux")]
-            if libc::syscall(
-                libc::SYS_close_range,
-                3u32,
-                u32::MAX,
-                libc::CLOSE_RANGE_CLOEXEC,
-            ) == -1
-            {
-                return Err(io::Error::last_os_error());
-            }
             #[cfg(target_os = "macos")]
             for fd in 3..descriptor_limit {
                 if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1 {

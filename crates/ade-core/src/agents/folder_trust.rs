@@ -20,7 +20,7 @@ use crate::{homes::jsonc, wire::agents::AccountClient};
 pub(crate) const QWEN_TRUST_FILE: &str = "qwen-trusted-folders.json";
 const QWEN_TRUST_PATH: &str = "QWEN_CODE_TRUSTED_FOLDERS_PATH";
 const CLAUDE_TRUST_KEY: &str = "hasTrustDialogAccepted";
-static CLAUDE_WRITE: Mutex<()> = Mutex::new(());
+pub(crate) static CLAUDE_WRITE: Mutex<()> = Mutex::new(());
 
 pub(crate) fn prepare(
     paths: &dyn Paths,

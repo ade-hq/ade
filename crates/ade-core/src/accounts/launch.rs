@@ -444,3 +444,49 @@ impl Service {
         Some(self.accounts_dir().join(folder))
     }
 }
+
+impl AccountRecord {
+    /// Recheck the recorded identity after selection. Only ADE-managed storage may
+    /// extend a writable home. An inherited runtime or SQLite setting is not a grant.
+    pub fn sandbox_storage(
+        &self,
+        paths: &dyn ade_platform::Paths,
+        env: &Environment,
+        shared_history: Option<&Path>,
+    ) -> std::io::Result<Vec<PathBuf>> {
+        let moved = || std::io::Error::other("The selected client home or shared storage changed");
+        let home = self.canonical.as_path();
+        if paths.file_id(home).ok().as_ref() != Some(&self.file_id)
+            || paths
+                .canonicalize(Path::new(&self.account.home.path))
+                .ok()
+                .as_ref()
+                != Some(&self.canonical)
+        {
+            return Err(moved());
+        }
+        let mut grants = vec![home.to_owned()];
+        let Some(store) = shared_history else {
+            return Ok(grants);
+        };
+        let (key, runtime) = match self.account.client {
+            AccountClient::Codex => {
+                for name in CODEX_LINKED {
+                    let expected = store.join(name);
+                    if home.join(name).canonicalize()? != expected {
+                        return Err(moved());
+                    }
+                    grants.push(expected);
+                }
+                (CODEX_SQLITE_VARIABLE, store.join(CODEX_SQLITE_FOLDER))
+            }
+            AccountClient::QwenCode => (QWEN_RUNTIME_VARIABLE, store.to_owned()),
+            _ => return Err(moved()),
+        };
+        if env.get(OsStr::new(key)) != Some(runtime.as_os_str()) {
+            return Err(moved());
+        }
+        grants.push(runtime);
+        Ok(grants)
+    }
+}

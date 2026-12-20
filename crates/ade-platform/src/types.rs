@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::sandbox::SandboxProfile;
+use crate::api::sandbox::SandboxLaunch;
 use crate::error::PlatformError;
 use crate::portable::env::{self as env_rule, NameRule};
 
@@ -147,8 +147,8 @@ pub struct LaunchSpec {
     pub env: Environment,
     /// Opaque ADE ids (terminal id and generation) for traces and records.
     pub tag: String,
-    /// Must be None in S1; S2 sets it through Sandbox::wrap (section 7).
-    pub sandbox: Option<SandboxProfile>,
+    /// Set only by Sandbox::wrap (section 7).
+    pub sandbox: Option<SandboxLaunch>,
 }
 
 impl fmt::Debug for LaunchSpec {
@@ -167,7 +167,7 @@ impl fmt::Debug for LaunchSpec {
 
 impl LaunchSpec {
     /// The checks every implementation makes before it starts anything: an absolute program,
-    /// an absolute cwd, and no sandbox in S1 (section 7).
+    /// an absolute cwd, and a supported sandbox (section 7).
     pub(crate) fn check(&self) -> Result<(), PlatformError> {
         if !self.program.is_absolute() {
             return Err(PlatformError::InvalidInput {
@@ -181,10 +181,11 @@ impl LaunchSpec {
                 reason: "the working directory must be an absolute path".into(),
             });
         }
+        #[cfg(not(target_os = "linux"))]
         if self.sandbox.is_some() {
             return Err(PlatformError::InvalidInput {
                 what: "sandbox",
-                reason: "LaunchSpec::sandbox must be None in S1".into(),
+                reason: "sandbox unavailable on this platform".into(),
             });
         }
         Ok(())

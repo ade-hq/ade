@@ -754,3 +754,47 @@ pub(super) fn view(row: &WorktreeRecord, holders: Vec<Holder>) -> Worktree {
         updated_at: timestamp(row.updated_at),
     }
 }
+
+impl GitRunner {
+    /// Read the layout through the same supervised Git as registration. Do not let a
+    /// login shell's GIT_DIR or GIT_WORK_TREE select a different repository.
+    pub fn sandbox_branch(
+        &self,
+        project: &Path,
+        checkout: &Path,
+        common: &Path,
+        admin: &Path,
+    ) -> Result<String, Error> {
+        let _isolated = super::runner::IsolatedReads::enter();
+        let invalid = || git_failure("The sandbox needs a linked worktree on a local branch");
+        if admin.parent() != Some(common.join("worktrees").as_path())
+            || rev_path(self, project, "--show-toplevel")?.as_path() != project
+            || rev_path(self, project, "--git-common-dir")?.as_path() != common
+            || rev_path(self, checkout, "--show-toplevel")?.as_path() != checkout
+            || rev_path(self, checkout, "--git-common-dir")?.as_path() != common
+            || rev_path(self, checkout, "--git-dir")?.as_path() != admin
+            || common.join("reftable").exists()
+        {
+            return Err(invalid());
+        }
+        let head = git(
+            self,
+            checkout,
+            &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"],
+        )?
+        .checked()?;
+        let branch = std::str::from_utf8(&head)
+            .ok()
+            .and_then(|s| s.strip_suffix('\n'))
+            .and_then(|s| s.strip_prefix("refs/heads/"))
+            .filter(|s| {
+                !s.is_empty()
+                    && Path::new(s)
+                        .components()
+                        .all(|c| matches!(c, Component::Normal(_)))
+            })
+            .ok_or_else(invalid)?;
+        git(self, checkout, &["rev-parse", "--verify", "HEAD^{commit}"])?.checked()?;
+        Ok(branch.to_owned())
+    }
+}
