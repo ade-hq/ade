@@ -1812,10 +1812,14 @@ fn dispatch_module(
                 service, context, principal, &call.args,
             ))
         }),
-        Request::RoleSetSandbox(call) => service
-            .pty
-            .set_role_sandbox(service, store, principal, &call.args)
-            .map(object),
+        Request::RoleSetSandbox(call) => service.trace_control_refusal(
+            principal,
+            "role.set_sandbox",
+            service
+                .pty
+                .set_role_sandbox(service, store, principal, &call.args)
+                .map(object),
+        ),
         Request::RoleSetControl(call) => service
             .pty
             .set_role_control(service, store, principal, &call.args)

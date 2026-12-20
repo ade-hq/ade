@@ -777,6 +777,7 @@ export function RoleTabHeader(props: {
       .worktrees()
       .some((tree) => tree.id === props.terminal.worktree_id);
   const replaceSandboxBlock = () => {
+    if (props.sandbox) return undefined;
     const mode =
       replacementSandbox() ?? props.controls.savedSandbox(agent().role_id);
     if (mode !== "worktree") return undefined;
@@ -785,12 +786,13 @@ export function RoleTabHeader(props: {
       return (
         sandboxReason(capability?.reason) ?? strings.worktreeSandbox.unavailable
       );
-    if (!linkedCheckout()) return strings.worktreeSandbox.linked;
+    if (!linkedCheckout()) return strings.worktreeSandbox.sessionCheckout;
   };
   const replace = (request: HandoverSubmit) => {
     const sandbox = replacementSandbox();
     if (replaceSandboxBlock()) return;
-    if (sandbox) request = { ...request, args: { ...request.args, sandbox } };
+    if (!props.sandbox && sandbox)
+      request = { ...request, args: { ...request.args, sandbox } };
     const send = (at: RoleTarget) => {
       if (request.pack) {
         props.controls.runHandover(agent().role_id, "agent.relaunch", {
@@ -1266,6 +1268,7 @@ export function RoleTabHeader(props: {
             </ClientName>
             <Show
               when={
+                !props.sandbox &&
                 props.terminal.state === "running" &&
                 agent().sandbox === "worktree"
               }
@@ -1566,16 +1569,19 @@ export function RoleTabHeader(props: {
               />
             </Match>
             <Match when={replacing()}>
-              <WorktreeSandboxField
-                value={
-                  replacementSandbox() ??
-                  props.controls.savedSandbox(agent().role_id)
-                }
-                busy={props.controls.busy()}
-                capability={props.controls.worktreeSandbox()}
-                linked={linkedCheckout()}
-                change={setReplacementSandbox}
-              />
+              <Show when={!props.sandbox}>
+                <WorktreeSandboxField
+                  value={
+                    replacementSandbox() ??
+                    props.controls.savedSandbox(agent().role_id)
+                  }
+                  busy={props.controls.busy()}
+                  capability={props.controls.worktreeSandbox()}
+                  linked={linkedCheckout()}
+                  fixedCheckout
+                  change={setReplacementSandbox}
+                />
+              </Show>
               <HandoverPanel
                 terminal={props.terminal}
                 controls={props.controls}

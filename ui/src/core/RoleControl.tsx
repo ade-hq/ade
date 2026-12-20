@@ -27,6 +27,7 @@ export function WorktreeSandboxField(props: {
   capability?: Session_SandboxAvailability["worktree"];
   busy?: boolean;
   linked?: boolean;
+  fixedCheckout?: boolean;
   change: (value: Common_SandboxMode) => void;
 }) {
   const words = strings.worktreeSandbox;
@@ -35,7 +36,9 @@ export function WorktreeSandboxField(props: {
     !props.capability?.available
       ? (sandboxReason(props.capability?.reason) ?? words.unavailable)
       : props.value === "worktree" && props.linked === false
-        ? words.linked
+        ? props.fixedCheckout
+          ? words.sessionCheckout
+          : words.linked
         : undefined;
   return (
     <div class="single-agent-field worktree-sandbox-field">

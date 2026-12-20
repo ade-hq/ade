@@ -208,6 +208,9 @@ impl Write {
                 let [name, mode] = words else {
                     return Err(Failure::usage("Use role set-sandbox ROLE off|worktree"));
                 };
+                if name.starts_with('-') {
+                    return Err(Failure::usage("Use role set-sandbox ROLE off|worktree"));
+                }
                 Ok(Self::SetSandbox {
                     name: (*name).into(),
                     mode: sandbox_mode(mode)?,

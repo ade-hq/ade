@@ -220,6 +220,8 @@ export const en = {
     windows: "Worktree sandboxing is not available on Windows yet.",
     macos: "Worktree sandboxing is not available on macOS yet.",
     linked: "Choose a linked worktree to launch with the sandbox on.",
+    sessionCheckout:
+      "This session has no ready linked worktree. Choose Off to continue here.",
     bubblewrap:
       "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
   },

@@ -739,29 +739,30 @@ impl Manager {
         let turn = repository_turn(service, store, &exact.project.id)?;
         let session = self.session(&exact.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let target = {
+        let (target, mut role, location) = {
             let db = store.lock().expect("store poisoned");
             handovers::refuse(&db, &exact.role.id)?;
             moves::refuse_moving(&session)?;
             let current = terminal(&db, &exact.row.id)?;
             check_respawn(&current, exact.row.generation)?;
+            let role = live_role(&db, &exact.role.id)?;
+            sandbox_preflight(
+                service,
+                role.sandbox.unwrap_or_default(),
+                &db,
+                current.worktree_id.as_deref(),
+            )?;
+            let location = role_location(service, &db, &exact.project.id, &role_cwd(&current))?;
             // Check the same authority before writing into the successor's history.
             let mut next = current;
             next.generation += 1;
             admission.admit(service, &db, &next)?;
-            pick.recheck(service, &db, None)?
+            (pick.recheck(service, &db, None)?, role, location)
         };
         if let Err(cause) = moves::prepare_recovery_resume(service, adapter, &target, id) {
             return Ok(Err(cause));
         }
-        let mut role = exact.role.clone();
         pick.apply(&mut role);
-        let location = role_location(
-            service,
-            &store.lock().expect("store poisoned"),
-            &exact.project.id,
-            &role_cwd(&exact.row),
-        )?;
         let mut launch = match plan_role(
             service,
             role,

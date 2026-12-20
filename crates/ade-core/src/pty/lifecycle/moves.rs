@@ -860,6 +860,10 @@ impl Manager {
                 )
                 .map_err(unsupported)?;
             }
+            let mode = store
+                .generation_sandbox(&row.id, row.generation)
+                .map_err(store_failure)?;
+            super::roles::sandbox_preflight(service, mode, &store, row.worktree_id.as_deref())?;
             let source = source.ok_or_else(|| unsupported("no_resume"))?;
             (
                 row,
@@ -1190,6 +1194,15 @@ impl Manager {
                 );
                 self.publish_updated(service, &store, current)?;
                 if managed_transition {
+                    let mode = store
+                        .generation_sandbox(&row.id, row.generation)
+                        .map_err(store_failure)?;
+                    super::roles::sandbox_preflight(
+                        service,
+                        mode,
+                        &store,
+                        row.worktree_id.as_deref(),
+                    )?;
                     let held =
                         process
                             .as_ref()
@@ -1512,9 +1525,11 @@ impl Run {
 
     fn forward(&mut self, held: bool) -> Step {
         if !self.stopped_source {
-            if self.relaunch.is_none() && !held {
-                self.wait_turn_end()?;
-            }
+            let _hold = if self.relaunch.is_none() && !held {
+                Some(self.wait_turn_end()?)
+            } else {
+                None
+            };
             self.stop()?;
         }
         let carried = self.prepare().map_err(rollback)?;
@@ -1585,7 +1600,7 @@ impl Run {
 
     /// `waiting_turn_end`: a session at the limit prompt has ended its turn.
     /// The step ends by holding the tab's input.
-    fn wait_turn_end(&mut self) -> Step {
+    fn wait_turn_end(&mut self) -> Step<relaunch::InputHold> {
         let deadline = Instant::now() + self.service.accounts.moves.turn_wait;
         loop {
             self.begin_step()?;
@@ -1642,9 +1657,9 @@ impl Run {
                     return Err(Exit::Failed(unsupported("not_idle")));
                 }
                 if idle_at_limit(&adapter, true, last_write, now()).is_ok()
-                    && process.writer.stop_if_unchanged(last_write)
+                    && process.writer.check_handover_idle(last_write, true)
                 {
-                    return Ok(());
+                    return Ok(relaunch::InputHold::new(process));
                 }
                 if self.automatic.is_some() {
                     return Err(Exit::Failed(unsupported("not_idle")));

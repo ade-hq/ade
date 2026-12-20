@@ -709,3 +709,368 @@ fn admitted_relaunch_spawn_failure_rolls_back_the_explicit_preference() {
     assert_eq!(off["role"]["sandbox"], "off");
     assert_eq!(off["terminal"]["agent"]["sandbox"], "off");
 }
+
+fn sandbox_fixture() -> Fixture {
+    Fixture::with_core(
+        FakeContainment::Cgroup,
+        None,
+        |config| {
+            let dir = config.root.join("ade/config");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("config.toml"),
+                "recovery_confirm_ms = 5000\nrecovery_watch_ms = 300\nrecovery_retry_ms = 10\nmove_confirm_ms = 5000\n",
+            ).unwrap();
+        },
+        None,
+        start_simulated,
+    )
+}
+
+fn start_simulated(mut platform: Platform, machine: &Arc<FakeHandle>, _: &Path) -> Core {
+    platform.sandbox = Arc::new(SimulatedWorktreeSandbox);
+    Core::start(platform, machine.another_instance())
+}
+
+fn sandbox_start(fixture: &mut Fixture) -> Value {
+    let mut args = fixture.start_args();
+    args["cwd"] = json!({"kind":"worktree","worktree_id":linked_checkout(fixture)});
+    args["sandbox"] = json!("worktree");
+    ok(fixture.write("agent.start", args))
+}
+
+#[test]
+fn an_outside_cli_needs_approval_to_launch_and_the_owner_holds_the_approved_mode() {
+    let mut fixture = sandbox_fixture();
+    let account = fixture.account();
+    allowed(&mut fixture, &account);
+    let project = fixture.project.clone();
+    ok(fixture.read(
+        "project.set_agent_mode",
+        json!({"project_id":project,"mode":"team"}),
+    ));
+    let mut args = fixture.start_args();
+    args["role"] = json!({"key":"worker","title":"Worker"});
+    args["control"] = json!({"set":"worker"});
+    args["cwd"] = json!({"kind":"worktree","worktree_id":linked_checkout(&fixture)});
+    let first = ok(fixture.write("agent.start", args));
+    let role = &first["role"]["id"];
+    let mut owner = connect_control(&fixture, json!({"scheme":"peer"}));
+    let mut outside = connect_control(&fixture, json!({"scheme":"cli-approval"}));
+    let set = json!({"role_id":role,"sandbox":"worktree"});
+    assert_eq!(
+        failed(
+            fixture
+                .core
+                .request(&mut *outside, 42, "role.set_sandbox", set),
+            "permission_denied",
+            false
+        )["reason"],
+        "owner_only"
+    );
+
+    let mut replace = target(&first);
+    replace["session"] = json!("new");
+    replace["sandbox"] = json!("worktree");
+    let pending = failed(
+        send(&fixture, &mut *outside, "agent.relaunch", &replace, None),
+        "approval_required",
+        false,
+    );
+    decide(&fixture, &mut *owner, &pending["approval_id"]);
+    let launched = ok(send(
+        &fixture,
+        &mut *outside,
+        "agent.relaunch",
+        &replace,
+        Some(&pending["approval_id"]),
+    ));
+    assert_eq!(launched["terminal"]["agent"]["sandbox"], "worktree");
+    let mut delegate = open_session(&fixture, &mut *owner, &mut *outside);
+    let clear = fixture.core.request(
+        &mut *delegate,
+        43,
+        "role.set_sandbox",
+        json!({"role_id":role,"sandbox":"off"}),
+    );
+    assert_eq!(
+        failed(clear, "permission_denied", false)["reason"],
+        "sandbox_set_by_owner"
+    );
+}
+
+#[cfg(feature = "test-loopback")]
+#[test]
+fn ade_cli_parses_each_sandbox_command_and_rejects_invalid_values() {
+    let root = tempfile::tempdir().unwrap();
+    let brief = root.path().join("brief.txt");
+    fs::write(&brief, "Run the fixture role.\n").unwrap();
+    let run = |args: &[&str], exit, codes: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ade-core"))
+            .args(["--ade-cli", "--json", "--project", "fixture"])
+            .args(args)
+            .env_remove("ADE_CONTROL_FILE")
+            .env_remove("ADE_ROLE_ID")
+            .env("ADE_TEST_HOOK_ROOT", root.path())
+            .env("ADE_TEST_HOOK_INSTANCE", "sandboxcli")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(exit), "{args:?}: {stderr}");
+        let error: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+        assert!(
+            codes.contains(&error["code"].as_str().unwrap()),
+            "{args:?}: {error}"
+        );
+    };
+    for (base, flag) in [
+        (&["role", "set-sandbox", "worker"][..], false),
+        (
+            &[
+                "role",
+                "start",
+                "worker",
+                "--main",
+                "--client",
+                "claude_code",
+                "--brief",
+                brief.to_str().unwrap(),
+            ][..],
+            true,
+        ),
+        (&["role", "relaunch", "worker", "--new"][..], true),
+    ] {
+        let mut args = base.to_vec();
+        if flag {
+            args.push("--sandbox");
+        }
+        let unreachable = &["core_not_running", "core_unreachable"];
+        for (mode, exit, codes) in [
+            ("off", 7, &unreachable[..]),
+            ("worktree", 7, &unreachable[..]),
+            ("strict", 2, &["usage"][..]),
+        ] {
+            args.push(mode);
+            run(&args, exit, codes);
+            args.pop();
+        }
+    }
+    run(&["role", "set-sandbox", "--bad", "worktree"], 2, &["usage"]);
+}
+
+fn until<T>(what: &str, mut read: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        if let Some(value) = read() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn sandbox_reading(fixture: &Fixture, account: &Value, full: bool, source: &str) {
+    let now = chrono::Utc::now();
+    let reading = json!({
+        "source":source,"read_at":now.to_rfc3339(),
+        "verdict":if full {"full"} else {"room"},
+        "windows":[{"name":"five_hour","used_percent":if full {100} else {10},
+            "reached":full,"window_minutes":300,
+            "resets_at":(now + chrono::TimeDelta::seconds(if full {6} else {3600})).to_rfc3339()}],
+    });
+    fixture.db().execute(
+        "INSERT OR REPLACE INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)",
+        params![account.as_str().unwrap(), reading.to_string(), now.timestamp_millis()],
+    ).unwrap();
+}
+
+fn sandbox_fixture_client(fixture: &Fixture, crash: Arc<AtomicBool>) {
+    let default_home = fixture.account_home.clone();
+    fixture.machine.register_program(
+        fixture.bin.join("claude"),
+        Arc::new(move |process, args| {
+            if args == ["--version"] {
+                process.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if args == ["auth", "status"] {
+                let config = process
+                    .environment()
+                    .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+                    .map_or_else(|| default_home.clone(), PathBuf::from);
+                let status = json!({"configDirectory":config,"authMethod":"claude.ai"});
+                process.write_out(status.to_string().as_bytes()).unwrap();
+            } else {
+                process.write_out(b"ADE role fixture\n").unwrap();
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(60) {
+                    if crash.swap(false, Ordering::AcqRel) {
+                        process.exit(1);
+                        return;
+                    }
+                    if !matches!(process.sleep(Duration::from_millis(20)), Ok(None)) {
+                        return;
+                    }
+                }
+            }
+        }),
+    );
+}
+
+fn sandbox_report(fixture: &mut Fixture, tab: &Value, event: &str, payload: Value) {
+    fixture.core.write(&mut *fixture.connection, &json!({
+        "t":"ntf","op":"adapter.report","args":{
+            "terminal_id":tab["id"],"generation":tab["generation"],"source":"claude_hook",
+            "event":event,"payload_bytes":payload.to_string().len(),"payload":payload,"truncated":false,
+        }
+    }));
+}
+
+fn assert_sandbox_recovery(cause: &str) {
+    let mut fixture = sandbox_fixture();
+    let crash = Arc::new(AtomicBool::new(false));
+    if cause == "crash" {
+        sandbox_fixture_client(&fixture, crash.clone());
+    }
+    let account = fixture.account();
+    ok(fixture.read(
+        "account.update",
+        json!({"account_id":account,"overage":"none"}),
+    ));
+    let first = sandbox_start(&mut fixture);
+    fixture.verify(&first, "startup");
+    let role = &first["role"]["id"];
+    let mut policy = json!({"role_id":role,"on_reboot":cause == "reboot","on_reset":cause == "reset",
+        "on_crash":cause == "crash","authority":"ade","expect_revision":0});
+    if cause == "crash" {
+        policy["pm_role_id"] = role.clone();
+    }
+    ok(fixture.read("role.recovery.set", policy));
+    if cause == "reset" {
+        let tab = &first["terminal"];
+        sandbox_report(
+            &mut fixture,
+            tab,
+            "StopFailure",
+            json!({
+                "hook_event_name":"StopFailure","error":"rate_limit","session_id":tab["agent"]["session"]["id"],
+            }),
+        );
+        until("generation 1 at its limit", || {
+            (fixture.listed()[0]["agent"]["state"] == "at_limit").then_some(())
+        });
+    }
+    sandbox_reading(&fixture, &account, cause == "reset", "claude_statusline");
+    if cause == "crash" {
+        crash.store(true, Ordering::Release);
+    } else {
+        fixture.core.stop(&mut *fixture.connection);
+        (fixture.core, fixture.connection) = connect_with_core(
+            fixture.machine.another_instance(),
+            &fixture.machine,
+            &fixture.bin,
+            None,
+            start_simulated,
+        );
+        if cause == "reset" {
+            until("reset recovery waiting for room", || {
+                let view = ok(fixture.read("role.list", json!({})))["roles"][0].clone();
+                (view["recovery"]["waiting"] == "limit").then_some(())
+            });
+            assert_eq!(fixture.listed()[0]["generation"], 1);
+            sandbox_reading(&fixture, &account, false, "claude_statusline");
+        }
+    }
+
+    let tab = until("recovered generation 2", || {
+        fixture
+            .listed()
+            .into_iter()
+            .find(|tab| tab["generation"] == 2 && tab["state"] == "running")
+    });
+    assert_eq!(tab["id"], first["terminal"]["id"]);
+    assert_eq!(tab["agent"]["sandbox"], "worktree");
+    fixture.verify(&json!({"terminal":tab}), "resume");
+    let view = until("confirmed recovery", || {
+        let role = ok(fixture.read("role.list", json!({})))["roles"][0].clone();
+        (role["recovery"]["last"]["outcome"] == "recovered").then_some(role)
+    });
+    assert_eq!(view["recovery"]["last"]["cause"], cause);
+    assert_eq!(view["sandbox"], "worktree");
+}
+
+#[test]
+fn crash_recovery_launches_generation_two_in_the_worktree_sandbox() {
+    assert_sandbox_recovery("crash");
+}
+
+#[test]
+fn restart_recovery_launches_generation_two_in_the_worktree_sandbox() {
+    assert_sandbox_recovery("reboot");
+}
+
+#[test]
+fn limit_recovery_launches_generation_two_in_the_worktree_sandbox() {
+    assert_sandbox_recovery("reset");
+}
+
+#[test]
+fn an_account_move_from_worktree_to_off_restores_worktree_after_rollback() {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return; // This flow exercises the native Linux Claude usage reader.
+    }
+    let mut fixture = sandbox_fixture();
+    sandbox_fixture_client(&fixture, Arc::new(AtomicBool::new(false)));
+    let source = fixture.account();
+    let other_home = fixture.account_home.with_file_name("move-target");
+    fs::create_dir_all(&other_home).unwrap();
+    let target = ok(fixture.write("account.register", json!({
+        "client":"claude_code","kind":"subscription","label":"Move target","path":other_home,"overage":"none",
+    })))["account"]["id"].clone();
+    let sign_in = ok(fixture.read("account.check_sign_in", json!({"account_id":target})));
+    assert_eq!(sign_in["account"]["sign_in"]["state"], "signed_in");
+    sandbox_reading(&fixture, &target, false, "claude_usage_command");
+    let first = sandbox_start(&mut fixture);
+    fixture.verify(&first, "startup");
+    let transcript = fixture.transcript(&first);
+    fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
+    let session_id = &first["terminal"]["agent"]["session"]["id"];
+    let mut sender = connect_control(&fixture, json!({"scheme":"peer"}));
+    write(
+        &fixture,
+        &mut *sender,
+        "agent.relaunch",
+        &json!({
+            "role_id":first["role"]["id"],"expect_generation":1,"session":"resume","account_id":target,"sandbox":"off",
+        }),
+        None,
+        Uuid::now_v7(),
+    );
+
+    for (generation, mode, account) in [(2, "off", &target), (3, "worktree", &source)] {
+        let tab = until("the move generation", || {
+            fixture
+                .listed()
+                .into_iter()
+                .find(|tab| tab["generation"] == generation && tab["state"] == "running")
+        });
+        assert_eq!(tab["id"], first["terminal"]["id"]);
+        assert_eq!(tab["agent"]["sandbox"], mode);
+        assert_eq!(&tab["accounts"][0]["account_id"], account);
+        // Reporting the source transcript is wrong for the target and right for the rollback.
+        sandbox_report(
+            &mut fixture,
+            &tab,
+            "SessionStart",
+            json!({
+                "session_id":session_id,"source":"resume","transcript_path":transcript,
+            }),
+        );
+    }
+    let reply = fixture.core.read(&mut *sender);
+    assert_eq!(
+        failed(reply, "not_resumable", true)["outcome"],
+        "rolled_back"
+    );
+    assert_eq!(
+        ok(fixture.read("role.list", json!({})))["roles"][0]["sandbox"],
+        "worktree"
+    );
+}

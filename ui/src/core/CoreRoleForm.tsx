@@ -72,9 +72,17 @@ export function CoreRoleForm(props: {
   const mode = () =>
     sandbox() ?? (props.single ? props.controls.savedSandbox("agent") : "off");
   const resume = () => props.defaults?.resume;
+  const linked = () => {
+    const source = resume();
+    const id = source
+      ? props.controls.terminals().find((tab) => tab.id === source.terminal_id)
+          ?.worktree_id
+      : folder();
+    return props.controls.worktrees().some((tree) => tree.id === id);
+  };
   const sandboxBlocked = () =>
     mode() === "worktree" &&
-    (!props.controls.worktreeSandbox()?.available || !folder() || !!resume());
+    (!props.controls.worktreeSandbox()?.available || !linked());
   const startsFresh = () => resume()?.session_id === null;
   const submitLabel = () => {
     if (props.single)
@@ -246,7 +254,8 @@ export function CoreRoleForm(props: {
           value={mode()}
           busy={busy()}
           capability={props.controls.worktreeSandbox()}
-          linked={Boolean(folder()) && !resume()}
+          linked={linked()}
+          fixedCheckout={Boolean(resume())}
           change={setSandbox}
         />
         <Show

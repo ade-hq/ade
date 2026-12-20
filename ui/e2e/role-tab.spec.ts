@@ -3905,6 +3905,9 @@ for (const language of ["ru", "en"] as const) {
         }
         await sandbox.scrollIntoViewIfNeeded();
         await page.evaluate(() => document.fonts.ready);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
         await shot(page, {
           path: info.outputPath(
             `ade-324-start-${language}-${width}-${available ? "available" : "unavailable"}.png`,
@@ -3942,6 +3945,9 @@ for (const language of ["ru", "en"] as const) {
             await expect(page.locator(".workspace > .sections")).toBeVisible();
             await expect(page.locator(".shell > .rail")).toBeVisible();
           }
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
           await shot(page, {
             path: info.outputPath(`ade-324-mark-${language}-${width}.png`),
             animations: "disabled",

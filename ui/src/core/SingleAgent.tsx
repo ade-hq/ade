@@ -866,11 +866,14 @@ export function StartForm(props: {
   const [folder, setFolder] = createSignal("");
   const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
   const mode = () => sandbox() ?? props.controls.savedSandbox("agent");
+  const linked = () => {
+    const source = past.selected();
+    const id = source ? source.worktree_id : folder();
+    return props.controls.worktrees().some((tree) => tree.id === id);
+  };
   const sandboxBlocked = () =>
     mode() === "worktree" &&
-    (!props.controls.worktreeSandbox()?.available ||
-      !folder() ||
-      !!past.selected());
+    (!props.controls.worktreeSandbox()?.available || !linked());
   const ids = {
     title: createUniqueId(),
     lead: createUniqueId(),
@@ -1042,7 +1045,8 @@ export function StartForm(props: {
                     value={mode()}
                     capability={props.controls.worktreeSandbox()}
                     busy={busy()}
-                    linked={Boolean(folder()) && !past.selected()}
+                    linked={linked()}
+                    fixedCheckout={Boolean(past.selected())}
                     change={setSandbox}
                   />
                   <Show when={!past.selected()}>

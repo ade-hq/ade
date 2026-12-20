@@ -588,7 +588,7 @@ impl Manager {
             let mut request_record =
                 HandoverRequestRecord::new(snapshot.from, snapshot.to, request, confirm);
             request_record.explicit_account = args.account_id.is_some();
-            request_record.sandbox = Some(sandbox);
+            request_record.sandbox = args.sandbox.map(|_| sandbox);
             request_record.sandbox_saved = Some(role.sandbox_preference());
             let receipt = role_receipt(receipt, &terminal, &role, location.task);
             let mut row = HandoverRecord {

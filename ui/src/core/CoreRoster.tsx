@@ -115,6 +115,7 @@ export function createRoleAccount(
 function RoleRow(props: {
   controls: ProjectTerminalActions;
   terminal: Common_Terminal;
+  sandbox?: true;
   onOpen: (terminalId: string) => void;
 }) {
   const nameId = createUniqueId();
@@ -154,7 +155,9 @@ function RoleRow(props: {
         </Show>
         <Show
           when={
-            props.terminal.state === "running" && agent().sandbox === "worktree"
+            !props.sandbox &&
+            props.terminal.state === "running" &&
+            agent().sandbox === "worktree"
           }
         >
           <span class="worktree-sandbox-mark">
@@ -461,6 +464,7 @@ function RoleTaskLine(props: { task: RoleTask }) {
 export function CoreRoster(props: {
   controls: ProjectTerminalActions;
   roster: CoreProjectRoster;
+  sandbox?: true;
   adoption: RoleAdoption;
   /** Brings the role's terminal into view. */
   onOpen: (terminalId: string) => void;
@@ -567,6 +571,7 @@ export function CoreRoster(props: {
                   <RoleRow
                     controls={props.controls}
                     terminal={item()}
+                    sandbox={props.sandbox}
                     onOpen={props.onOpen}
                   />
                   <RosterLaunch
