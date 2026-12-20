@@ -1,16 +1,24 @@
 // «Код»: where the project's code is and what is beside it.
 import { Show } from "solid-js";
 import { linkedWorktreeCount, type Project } from "../data/projects-source";
-import { OpenIcon } from "../shell/icons";
-import { useNotice } from "../shell/notice";
-import { showPlaceholderControls } from "../shell/placeholder-controls";
+import { OpenInIde } from "../core/Editor";
+import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { TabPanel } from "./TabPanel";
 
 const text = strings.overview.code;
 
-export function CodeTab(props: { project: Project }) {
-  const notice = useNotice();
+export function CodeTab(props: {
+  project: Project;
+  editorFolder?: string;
+  folders: DropdownOption<string>[];
+  checkout: string;
+  selectCheckout: (id: string) => void;
+}) {
+  const checkoutName = () =>
+    props.folders.find((folder) => folder.value === props.checkout)?.label ??
+    strings.editor.projectFolder;
+
   return (
     <TabPanel title={text.title}>
       <dl class="facts">
@@ -32,17 +40,20 @@ export function CodeTab(props: { project: Project }) {
         </div>
       </dl>
       <p class="muted">{text.later}</p>
-      <Show when={showPlaceholderControls}>
-        <div class="tab-actions">
-          <button
-            type="button"
-            class="ov-button"
-            onClick={() => notice.say(strings.shell.later.ide)}
-          >
-            <OpenIcon />
-            {strings.shell.header.openIde}
-          </button>
-        </div>
+      <Show when={props.editorFolder}>
+        {(folder) => (
+          <div class="tab-actions">
+            <Show when={props.folders.length > 1}>
+              <Dropdown
+                label={strings.editor.folder}
+                value={props.checkout}
+                options={props.folders}
+                onChange={props.selectCheckout}
+              />
+            </Show>
+            <OpenInIde folder={folder()} targetName={checkoutName()} />
+          </div>
+        )}
       </Show>
     </TabPanel>
   );

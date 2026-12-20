@@ -1,0 +1,1853 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/owner-pages.schema.json",
+  "title": "ADE IPC v1: project owner pages",
+  "description": "Proposed in docs/contracts/owner-pages.md. Sibling family references resolve by their canonical schema IDs.",
+  "$defs": {
+    "topic": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z]+(?:-[a-z]+)*$"
+    },
+    "cursor": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "link": {
+      "type": "object",
+      "required": ["label", "url"],
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^https?://[^\\s]+$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "role_snapshot": {
+      "type": "object",
+      "required": ["role_id", "label"],
+      "properties": {
+        "role_id": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "additionalProperties": false
+    },
+    "option": {
+      "type": "object",
+      "required": ["id", "label"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "action": {
+          "enum": ["yes", "no", "rework", "later"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "media_input": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "path": {
+          "$ref": "common.schema.json#/$defs/AbsPath"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "view": {
+          "enum": ["phone", "desktop", "other"]
+        },
+        "before": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "media_attachment": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "media_type",
+        "size_bytes",
+        "label",
+        "view",
+        "before"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^/\\\\\\u0000]+$"
+        },
+        "media_type": {
+          "enum": [
+            "image/avif",
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "image/gif",
+            "video/mp4",
+            "video/webm",
+            "audio/mpeg",
+            "audio/ogg",
+            "audio/wav"
+          ]
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 134217728
+        },
+        "label": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "view": {
+          "enum": ["phone", "desktop", "other"]
+        },
+        "before": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "verdict_actor": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "surface"],
+          "properties": {
+            "kind": {
+              "const": "owner"
+            },
+            "surface": {
+              "const": "desktop"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "surface", "device_id"],
+          "properties": {
+            "kind": {
+              "const": "owner"
+            },
+            "surface": {
+              "const": "phone"
+            },
+            "device_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "verdict": {
+      "type": "object",
+      "required": ["revision", "option_id", "words", "at", "by"],
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "option_id": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+        },
+        "words": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000
+        },
+        "at": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        },
+        "by": {
+          "$ref": "#/$defs/verdict_actor"
+        }
+      },
+      "additionalProperties": false
+    },
+    "round": {
+      "type": "object",
+      "required": [
+        "number",
+        "submitted_at",
+        "description",
+        "options",
+        "links",
+        "media",
+        "verdict"
+      ],
+      "properties": {
+        "number": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "submitted_at": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20480
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/option"
+          },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/link"
+          },
+          "minItems": 0,
+          "maxItems": 8
+        },
+        "media": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/media_attachment"
+          },
+          "minItems": 0,
+          "maxItems": 32
+        },
+        "verdict": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/verdict"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "proposal": {
+      "type": "object",
+      "required": [
+        "id",
+        "project_id",
+        "title",
+        "area",
+        "asked_by",
+        "created_at",
+        "state",
+        "current_round"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "project_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "area": {
+          "$ref": "#/$defs/topic"
+        },
+        "asked_by": {
+          "$ref": "#/$defs/role_snapshot"
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        },
+        "state": {
+          "enum": ["open", "answered"]
+        },
+        "current_round": {
+          "$ref": "#/$defs/round"
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "state": {
+            "const": "open"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "current_round": {
+            "properties": {
+              "verdict": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "current_round": {
+            "properties": {
+              "verdict": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "required": [
+        "id",
+        "project_id",
+        "topics",
+        "title",
+        "words",
+        "date",
+        "links",
+        "recorded_by",
+        "created_at",
+        "source_reference",
+        "legacy_id",
+        "replaces",
+        "replaced_by",
+        "withdrawn",
+        "current"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "project_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "topics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/topic"
+          },
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "words": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 8000
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/link"
+          },
+          "minItems": 0,
+          "maxItems": 8
+        },
+        "recorded_by": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/role_snapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        },
+        "source_reference": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "legacy_id": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "replaces": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "replaced_by": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "withdrawn": {
+          "type": "boolean"
+        },
+        "current": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "withdrawn": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "replaces": {
+                "$ref": "common.schema.json#/$defs/Uuid7"
+              },
+              "current": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "withdrawn": {
+                "const": false
+              },
+              "replaced_by": {
+                "type": "null"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "current": {
+                "const": true
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "current": {
+                "const": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "preview_counts": {
+      "type": "object",
+      "required": [
+        "proposals",
+        "decisions",
+        "excluded_proposals",
+        "media_count",
+        "media_bytes"
+      ],
+      "properties": {
+        "proposals": {
+          "$ref": "common.schema.json#/$defs/U32"
+        },
+        "decisions": {
+          "$ref": "common.schema.json#/$defs/U32"
+        },
+        "excluded_proposals": {
+          "$ref": "common.schema.json#/$defs/U32"
+        },
+        "media_count": {
+          "$ref": "common.schema.json#/$defs/U32"
+        },
+        "media_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967296
+        }
+      },
+      "additionalProperties": false
+    },
+    "preview_candidate": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "card_id",
+            "title",
+            "area",
+            "round",
+            "media_count",
+            "media_bytes"
+          ],
+          "properties": {
+            "kind": {
+              "const": "proposal"
+            },
+            "card_id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{1,63}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "area": {
+              "$ref": "#/$defs/topic"
+            },
+            "round": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "media_count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 32
+            },
+            "media_bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 268435456
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "line",
+            "title",
+            "date",
+            "topics",
+            "legacy_id",
+            "replaces_legacy_id",
+            "current",
+            "withdrawn"
+          ],
+          "properties": {
+            "kind": {
+              "const": "decision"
+            },
+            "line": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4194304
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "date": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+            },
+            "topics": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/topic"
+              },
+              "minItems": 1,
+              "maxItems": 4,
+              "uniqueItems": true
+            },
+            "legacy_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "replaces_legacy_id": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "current": {
+              "type": "boolean"
+            },
+            "withdrawn": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "preview_issue": {
+      "type": "object",
+      "required": ["source", "reason"],
+      "properties": {
+        "source": {
+          "enum": ["decisions", "proposals", "verdicts"]
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4194304
+        },
+        "card_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{1,63}$"
+        },
+        "media_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194304
+        },
+        "field": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$"
+        },
+        "reason": {
+          "enum": [
+            "malformed_json",
+            "duplicate_key",
+            "duplicate_id",
+            "unsupported_version",
+            "required_field",
+            "invalid_type",
+            "invalid_date",
+            "invalid_value",
+            "limit_exceeded",
+            "invalid_path",
+            "unreadable",
+            "missing_source",
+            "invalid_media",
+            "missing_predecessor",
+            "forked_chain",
+            "cyclic_chain"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "submit_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "properties": {
+        "op": {
+          "const": "proposal.submit"
+        },
+        "args": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "project_id",
+                "title",
+                "area",
+                "description",
+                "options",
+                "links"
+              ],
+              "properties": {
+                "project_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "area": {
+                  "$ref": "#/$defs/topic"
+                },
+                "description": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 20480
+                },
+                "options": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/option"
+                  },
+                  "minItems": 1,
+                  "maxItems": 8
+                },
+                "links": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/link"
+                  },
+                  "minItems": 0,
+                  "maxItems": 8
+                },
+                "media": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/media_input"
+                  },
+                  "minItems": 0,
+                  "maxItems": 32
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "project_id",
+                "proposal_id",
+                "expected_round",
+                "expected_verdict_revision",
+                "description",
+                "options",
+                "links"
+              ],
+              "properties": {
+                "project_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "proposal_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "expected_round": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                },
+                "expected_verdict_revision": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                },
+                "description": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 20480
+                },
+                "options": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/option"
+                  },
+                  "minItems": 1,
+                  "maxItems": 8
+                },
+                "links": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/link"
+                  },
+                  "minItems": 0,
+                  "maxItems": 8
+                },
+                "media": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/media_input"
+                  },
+                  "minItems": 0,
+                  "maxItems": 32
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "submit_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["proposal"],
+          "properties": {
+            "proposal": {
+              "$ref": "#/$defs/proposal"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "proposal_list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "proposal.list"
+        },
+        "args": {
+          "type": "object",
+          "required": ["project_id", "state"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "state": {
+              "enum": ["open", "answered"]
+            },
+            "cursor": {
+              "$ref": "#/$defs/cursor"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "proposal_list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["proposals", "next_cursor"],
+          "properties": {
+            "proposals": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/proposal"
+              },
+              "minItems": 0,
+              "maxItems": 20
+            },
+            "next_cursor": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/cursor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "proposal_get_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "proposal.get"
+        },
+        "args": {
+          "type": "object",
+          "required": ["project_id", "proposal_id"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "proposal_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "round": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "verdict_cursor": {
+              "$ref": "#/$defs/cursor"
+            }
+          },
+          "additionalProperties": false,
+          "dependentRequired": {
+            "verdict_cursor": ["round"]
+          }
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "proposal_get_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": [
+            "proposal",
+            "round",
+            "verdict_history",
+            "next_verdict_cursor"
+          ],
+          "properties": {
+            "proposal": {
+              "$ref": "#/$defs/proposal"
+            },
+            "round": {
+              "$ref": "#/$defs/round"
+            },
+            "verdict_history": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/verdict"
+              },
+              "minItems": 0,
+              "maxItems": 10
+            },
+            "next_verdict_cursor": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/cursor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "media_read_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "proposal.media.read"
+        },
+        "args": {
+          "type": "object",
+          "required": ["project_id", "proposal_id", "round", "media_id"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "proposal_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "round": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "media_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 134217728
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "media_read_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["offset", "data", "next_offset"],
+          "properties": {
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 134217728
+            },
+            "data": {
+              "$ref": "common.schema.json#/$defs/Base64",
+              "maxLength": 1398104
+            },
+            "next_offset": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 134217728
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "verdict_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "properties": {
+        "op": {
+          "const": "proposal.verdict"
+        },
+        "args": {
+          "type": "object",
+          "required": [
+            "project_id",
+            "proposal_id",
+            "round",
+            "expected_verdict_revision",
+            "option_id",
+            "words"
+          ],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "proposal_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "round": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "expected_verdict_revision": {
+              "$ref": "common.schema.json#/$defs/U32"
+            },
+            "option_id": {
+              "type": "string",
+              "maxLength": 32,
+              "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+            },
+            "words": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 2000
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "verdict_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["proposal"],
+          "properties": {
+            "proposal": {
+              "$ref": "#/$defs/proposal"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "decision_add_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "properties": {
+        "op": {
+          "const": "decision.add"
+        },
+        "args": {
+          "type": "object",
+          "required": [
+            "project_id",
+            "topics",
+            "title",
+            "words",
+            "date",
+            "links"
+          ],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "topics": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/topic"
+              },
+              "minItems": 1,
+              "maxItems": 4,
+              "uniqueItems": true
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "words": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8000
+            },
+            "date": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+            },
+            "links": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/link"
+              },
+              "minItems": 0,
+              "maxItems": 8
+            },
+            "replaces": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "decision_add_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["decision"],
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/decision"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "decision_withdraw_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "properties": {
+        "op": {
+          "const": "decision.withdraw"
+        },
+        "args": {
+          "type": "object",
+          "required": ["project_id", "decision_id", "words", "date", "links"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "decision_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "words": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8000
+            },
+            "date": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+            },
+            "links": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/link"
+              },
+              "minItems": 0,
+              "maxItems": 8
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "decision_withdraw_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["decision"],
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/decision"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "decision_list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "decision.list"
+        },
+        "args": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["project_id"],
+              "properties": {
+                "project_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "topic": {
+                  "$ref": "#/$defs/topic"
+                },
+                "view": {
+                  "enum": ["current", "withdrawn"]
+                },
+                "cursor": {
+                  "$ref": "#/$defs/cursor"
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 20
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["project_id", "history_of"],
+              "properties": {
+                "project_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "history_of": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": ["decision_id"],
+                      "properties": {
+                        "decision_id": {
+                          "$ref": "common.schema.json#/$defs/Uuid7"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": ["legacy_id"],
+                      "properties": {
+                        "legacy_id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "cursor": {
+                  "$ref": "#/$defs/cursor"
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 20
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "decision_list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["decisions", "next_cursor"],
+          "properties": {
+            "decisions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/decision"
+              },
+              "minItems": 0,
+              "maxItems": 20
+            },
+            "next_cursor": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/cursor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "import_preview_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "owner_pages.import_preview"
+        },
+        "args": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["project_id", "decision_file"],
+              "properties": {
+                "project_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "decision_file": {
+                  "$ref": "common.schema.json#/$defs/PathArg"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["project_id", "proposal_folder", "verdict_journal"],
+              "properties": {
+                "project_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "decision_file": {
+                  "$ref": "common.schema.json#/$defs/PathArg"
+                },
+                "proposal_folder": {
+                  "$ref": "common.schema.json#/$defs/PathArg"
+                },
+                "verdict_journal": {
+                  "$ref": "common.schema.json#/$defs/PathArg"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "project_id",
+                "proposal_folder",
+                "no_verdict_journal"
+              ],
+              "properties": {
+                "project_id": {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                "decision_file": {
+                  "$ref": "common.schema.json#/$defs/PathArg"
+                },
+                "proposal_folder": {
+                  "$ref": "common.schema.json#/$defs/PathArg"
+                },
+                "no_verdict_journal": {
+                  "const": true
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "import_preview_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": [
+            "project_id",
+            "preview_id",
+            "decisions_found",
+            "proposals_found",
+            "verdict_source",
+            "counts",
+            "candidates",
+            "issues",
+            "more_issues"
+          ],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "preview_id": {
+              "oneOf": [
+                {
+                  "$ref": "common.schema.json#/$defs/Uuid7"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "decisions_found": {
+              "type": "boolean"
+            },
+            "proposals_found": {
+              "type": "boolean"
+            },
+            "verdict_source": {
+              "enum": ["journal", "declared_absent", "not_applicable"]
+            },
+            "counts": {
+              "$ref": "#/$defs/preview_counts"
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/preview_candidate"
+              },
+              "minItems": 0,
+              "maxItems": 2500
+            },
+            "issues": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/preview_issue"
+              },
+              "minItems": 0,
+              "maxItems": 100
+            },
+            "more_issues": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "import_confirm_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "properties": {
+        "op": {
+          "const": "owner_pages.import_confirm"
+        },
+        "args": {
+          "type": "object",
+          "required": ["project_id", "preview_id"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "preview_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "import_confirm_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": [
+            "project_id",
+            "imported_sources",
+            "imported_proposals",
+            "imported_decisions",
+            "imported_media"
+          ],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "imported_sources": {
+              "type": "array",
+              "items": {
+                "enum": ["decisions", "proposals"]
+              },
+              "minItems": 1,
+              "maxItems": 2,
+              "uniqueItems": true
+            },
+            "imported_proposals": {
+              "$ref": "common.schema.json#/$defs/U32"
+            },
+            "imported_decisions": {
+              "$ref": "common.schema.json#/$defs/U32"
+            },
+            "imported_media": {
+              "$ref": "common.schema.json#/$defs/U32"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "import_cancel_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "owner_pages.import_cancel"
+        },
+        "args": {
+          "type": "object",
+          "required": ["project_id", "preview_id"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "preview_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "import_cancel_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": [],
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    },
+    "subscribe_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "events.subscribe"
+        },
+        "args": {
+          "type": "object",
+          "required": ["project_id", "topics"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "topics": {
+              "type": "array",
+              "items": {
+                "const": "owner_pages"
+              },
+              "minItems": 1,
+              "maxItems": 1
+            },
+            "cursor": {
+              "$ref": "common.schema.json#/$defs/Cursor",
+              "unevaluatedProperties": false
+            },
+            "snapshot": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "not": {
+            "required": ["cursor", "snapshot"]
+          }
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "changed_event": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "required": ["name", "data"],
+      "properties": {
+        "name": {
+          "const": "owner_pages.changed"
+        },
+        "data": {
+          "type": "object",
+          "required": ["project_id", "section"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "section": {
+              "enum": ["proposals", "decisions", "all"]
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "verdict_mail": {
+      "$ref": "common.schema.json#/$defs/TaskMail",
+      "required": ["owner_source", "proposal_verdict"],
+      "properties": {
+        "task_id": {
+          "const": null
+        },
+        "from": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "const": "owner"
+            }
+          },
+          "additionalProperties": false
+        },
+        "to": {
+          "type": "object",
+          "required": ["kind", "role_id"],
+          "properties": {
+            "kind": {
+              "const": "role"
+            },
+            "role_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            }
+          },
+          "additionalProperties": false
+        },
+        "kind": {
+          "const": "note"
+        },
+        "notice": {
+          "const": null
+        },
+        "reply_to": {
+          "const": null
+        },
+        "proposal_verdict": {
+          "type": "object",
+          "required": ["proposal_id", "round", "revision", "option_id"],
+          "properties": {
+            "proposal_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "round": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "option_id": {
+              "type": "string",
+              "maxLength": 32,
+              "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "verdict_wait_response": {
+      "$ref": "tasks.schema.json#/$defs/event_wait_response",
+      "properties": {
+        "result": {
+          "properties": {
+            "state": {
+              "const": "met"
+            },
+            "messages": {
+              "contains": {
+                "$ref": "#/$defs/verdict_mail"
+              }
+            }
+          }
+        }
+      }
+    },
+    "owner_pages_error": {
+      "$ref": "envelope.schema.json#/$defs/error_response_v1",
+      "properties": {
+        "error": {
+          "oneOf": [
+            {
+              "properties": {
+                "code": {
+                  "const": "permission_denied"
+                },
+                "details": {
+                  "required": ["reason"],
+                  "properties": {
+                    "reason": {
+                      "enum": ["owner_only", "outside_scope", "not_in_set"]
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "properties": {
+                "code": {
+                  "const": "conflict"
+                },
+                "details": {
+                  "required": ["reason"],
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "stale_round",
+                        "stale_verdict",
+                        "round_open",
+                        "decision_not_head",
+                        "decision_withdrawn",
+                        "preview_expired",
+                        "source_changed",
+                        "destination_changed",
+                        "already_imported"
+                      ]
+                    },
+                    "source_kind": {
+                      "enum": ["decisions", "proposals"]
+                    }
+                  },
+                  "if": {
+                    "properties": {
+                      "reason": {
+                        "const": "already_imported"
+                      }
+                    }
+                  },
+                  "then": {
+                    "required": ["source_kind"]
+                  }
+                }
+              }
+            },
+            {
+              "properties": {
+                "code": {
+                  "const": "invalid_argument"
+                },
+                "details": {
+                  "required": ["reason"],
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "unknown_option",
+                        "invalid_media",
+                        "invalid_offset"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

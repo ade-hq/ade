@@ -55,8 +55,25 @@ const TABLE: &[Row] = &[
         cells: b"PPPPPPa",
     },
     Row {
+        ops: &[
+            "pick.hold.list",
+            "pick.hold.set",
+            "pick.hold.lift",
+            "pick.exception.record",
+        ],
+        cells: b"P------",
+    },
+    Row {
+        ops: &["pick.history"],
+        cells: b"PPPPPP-",
+    },
+    Row {
         ops: &["role.recovery.history"],
         cells: b"--P---a",
+    },
+    Row {
+        ops: &["project.run.show", "project.run.set", "project.run.clear"],
+        cells: b"PPPPPP-",
     },
     Row {
         ops: &["terminal.read", "dialogue.read"],
@@ -139,11 +156,11 @@ const TABLE: &[Row] = &[
     },
     Row {
         ops: &["mail.inbox", "mail.ack"],
-        cells: b"SSSSS--",
+        cells: b"SSSSSS-",
     },
     Row {
         ops: &["event.wait"],
-        cells: b"PPPPP--",
+        cells: b"PPPPPP-",
     },
     Row {
         ops: &["review.submit"],
@@ -699,6 +716,14 @@ pub(in crate::ipc) fn scope(
             op == "task.reopen",
         )?,
         Request::ProjectCi(_)
+        | Request::PickHoldList(_)
+        | Request::PickHoldSet(_)
+        | Request::PickHoldLift(_)
+        | Request::PickExceptionRecord(_)
+        | Request::PickHistory(_)
+        | Request::ProjectRunShow(_)
+        | Request::ProjectRunSet(_)
+        | Request::ProjectRunClear(_)
         | Request::RoleList(_)
         | Request::TerminalList(_)
         | Request::WorktreeList(_)
@@ -875,20 +900,29 @@ pub(in crate::ipc) fn welcome(
     features: Features,
 ) -> Vec<Grant> {
     if principal.via == AuthScheme::Peer {
-        return binding
-            .generation
-            .as_ref()
-            .filter(|_| features.agents)
-            .map(|(terminal_id, generation)| Grant {
-                ops: vec!["adapter.report".into()],
-                scope: Scope::Generation {
-                    terminal_id: terminal_id.clone(),
-                    generation: *generation,
-                },
-            })
-            .into_iter()
-            .collect();
+        let Some((terminal_id, generation)) = &binding.generation else {
+            return Vec::new();
+        };
+        let scope = Scope::Generation {
+            terminal_id: terminal_id.clone(),
+            generation: *generation,
+        };
+        return [
+            (features.agents, "adapter.report"),
+            (features.control, crate::wire::control::COMPACTION_OP),
+            (features.agents, crate::wire::agents::PROMPT_CONTEXT_OP),
+        ]
+        .into_iter()
+        .filter(|(enabled, _)| *enabled)
+        .map(|(_, op)| Grant {
+            ops: vec![op.into()],
+            scope: scope.clone(),
+        })
+        .collect();
     }
+    let owner_pages = features.owner_pages
+        && principal.kind == PrincipalKind::Role
+        && principal.via == AuthScheme::RoleCapability;
     let solo_planner = features.tasks
         && principal.kind == PrincipalKind::Cli
         && principal.session.is_some()
@@ -903,6 +937,33 @@ pub(in crate::ipc) fn welcome(
             })
         });
     let mut grants: Vec<Grant> = Vec::new();
+    if owner_pages
+        && let Some(project) = &principal.project_id
+        && let Some(set) = principal.set
+    {
+        let scope = Scope::Project {
+            project_id: project.clone(),
+        };
+        let can_write = matches!(set, ControlSet::Pm | ControlSet::Lead)
+            || (set == ControlSet::Agent
+                && service.store_handle().is_some_and(|store| {
+                    store
+                        .lock()
+                        .expect("store poisoned")
+                        .agent_mode(project)
+                        .ok()
+                        .flatten()
+                        == Some(crate::wire::agents::AdapterAgentMode::Single)
+                }));
+        for op in ["proposal.list", "proposal.get", "decision.list"] {
+            add_grant(&mut grants, op, &scope);
+        }
+        if can_write {
+            for op in crate::wire::owner_pages::WRITES {
+                add_grant(&mut grants, op, &scope);
+            }
+        }
+    }
     for op in TABLE.iter().flat_map(|row| row.ops.iter().copied()) {
         if op == "agent.start with task" || !feature_enabled(features, op) {
             continue;
@@ -1054,6 +1115,11 @@ pub(in crate::ipc) fn context(
                     | "usage.limits"
                     | "usage.spend"
                     | "usage.models"
+                    | "pick.hold.list"
+                    | "pick.hold.set"
+                    | "pick.hold.lift"
+                    | "pick.exception.record"
+                    | "pick.history"
                     | "dialogue.read"
                     | "agent.start"
                     | "agent.stop"
@@ -1383,6 +1449,7 @@ pub(super) mod tests {
             ) && (crate::ipc::PHONE_OPS.contains(&op)
                 || crate::wire::agents::OPS.contains(&op)
                 || crate::wire::accounts::OPS.contains(&op)
+                || op == "account.model_options_refresh" // Negotiated phone grant, core IPC §14.3.
                 || crate::wire::projects::CREATE_OPS.contains(&op)
                 || crate::wire::usage::OPS.contains(&op)
                 || crate::wire::tasks::OPS.contains(&op));

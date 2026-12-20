@@ -4,6 +4,428 @@
   "title": "ADE core IPC v1: projects family",
   "description": "project.list, project.register, project.remove, project.ci (section 4.3), project.create_sandbox and project.remove_sandbox, and the create_project feature: project.plan, project.create, project.create_choose_account, project.create_cancel, project.creation_dismiss (core-ipc 15, projects.md).",
   "$defs": {
+    "run_terms": {
+      "type": "object",
+      "required": ["cwd", "shell"],
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "shell": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "run_agent": {
+      "type": "object",
+      "required": ["role_id", "title", "client"],
+      "properties": {
+        "role_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "title": {
+          "type": "string"
+        },
+        "client": {
+          "$ref": "common.schema.json#/$defs/AccountClient"
+        }
+      },
+      "additionalProperties": false
+    },
+    "run_binding": {
+      "type": "object",
+      "required": [
+        "revision",
+        "label",
+        "command",
+        "worktree_id",
+        "bound_by",
+        "bound_at",
+        "terms",
+        "confirmed"
+      ],
+      "properties": {
+        "revision": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "label": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "worktree_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bound_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/run_agent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bound_at": {
+          "type": "integer"
+        },
+        "terms": {
+          "$ref": "#/$defs/run_terms"
+        },
+        "confirmed": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "run_result": {
+      "type": "object",
+      "required": [
+        "id",
+        "terminal_id",
+        "state",
+        "exit_code",
+        "signal",
+        "finished_at",
+        "start_error",
+        "delivery",
+        "recipient"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "terminal_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": ["active", "succeeded", "failed", "stopped", "interrupted"]
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "signal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "start_error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "delivery": {
+          "enum": ["none", "queued", "delivered", "offline", "failed"]
+        },
+        "recipient": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/run_agent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "run_show_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "project.run.show"
+        },
+        "args": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "run_show_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["binding", "run"],
+          "properties": {
+            "binding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/run_binding"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "run": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/run_result"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "run_clear_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "project.run.clear"
+        },
+        "args": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "run_clear_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": [],
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    },
+    "run_set_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "project.run.set"
+        },
+        "args": {
+          "type": "object",
+          "required": ["project_id", "label", "command", "checkout"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "command": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "checkout": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": {
+                      "const": "main"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": {
+                      "const": "caller_worktree"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "worktree_id"],
+                  "properties": {
+                    "kind": {
+                      "const": "worktree"
+                    },
+                    "worktree_id": {
+                      "$ref": "common.schema.json#/$defs/Uuid7"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "run_set_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": [],
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    },
+    "run_start_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "project.run.start"
+        },
+        "args": {
+          "type": "object",
+          "required": ["project_id", "revision"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "revision": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "confirm": {
+              "$ref": "#/$defs/run_terms"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "run_start_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "terminals.schema.json#/$defs/TerminalResult"
+        }
+      }
+    },
+    "run_stop_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "project.run.stop"
+        },
+        "args": {
+          "type": "object",
+          "required": ["project_id", "run_id"],
+          "properties": {
+            "project_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "run_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "run_stop_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["terminal", "outcome"],
+          "properties": {
+            "terminal": {
+              "$ref": "common.schema.json#/$defs/Terminal"
+            },
+            "outcome": {
+              "enum": [
+                "graceful",
+                "forced",
+                "already_exited",
+                "already_closed",
+                "ended_by_restart",
+                "spawn_failed"
+              ]
+            }
+          }
+        }
+      }
+    },
     "ci_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {
@@ -11,7 +433,9 @@
         "args": {
           "type": "object",
           "required": ["project_id"],
-          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "properties": {
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" }
+          },
           "additionalProperties": false
         },
         "op_id": false
@@ -20,13 +444,32 @@
     },
     "ci_run": {
       "type": "object",
-      "required": ["number", "workflow", "branch", "head_sha", "status", "started_at", "duration_seconds"],
+      "required": [
+        "number",
+        "workflow",
+        "branch",
+        "head_sha",
+        "status",
+        "started_at",
+        "duration_seconds"
+      ],
       "properties": {
         "number": { "type": "integer", "minimum": 1 },
         "workflow": { "type": "string" },
         "branch": { "type": "string" },
         "head_sha": { "type": "string" },
-        "status": { "enum": ["queued", "running", "passed", "failed", "skipped", "cancelled", "neutral", "unknown"] },
+        "status": {
+          "enum": [
+            "queued",
+            "running",
+            "passed",
+            "failed",
+            "skipped",
+            "cancelled",
+            "neutral",
+            "unknown"
+          ]
+        },
         "started_at": { "type": "string", "format": "date-time" },
         "duration_seconds": { "type": ["integer", "null"], "minimum": 0 },
         "jobs": { "type": "array", "items": { "$ref": "#/$defs/ci_job" } }
@@ -37,7 +480,18 @@
       "required": ["name", "status", "duration_seconds"],
       "properties": {
         "name": { "type": "string" },
-        "status": { "enum": ["queued", "running", "passed", "failed", "skipped", "cancelled", "neutral", "unknown"] },
+        "status": {
+          "enum": [
+            "queued",
+            "running",
+            "passed",
+            "failed",
+            "skipped",
+            "cancelled",
+            "neutral",
+            "unknown"
+          ]
+        },
         "duration_seconds": { "type": ["integer", "null"], "minimum": 0 }
       }
     },
@@ -46,14 +500,20 @@
         {
           "type": "object",
           "required": ["state"],
-          "properties": { "state": { "enum": ["not_github", "connect_github", "unavailable"] } }
+          "properties": {
+            "state": { "enum": ["not_github", "connect_github", "unavailable"] }
+          }
         },
         {
           "type": "object",
           "required": ["state", "runs"],
           "properties": {
             "state": { "const": "ready" },
-            "runs": { "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/ci_run" } }
+            "runs": {
+              "type": "array",
+              "maxItems": 10,
+              "items": { "$ref": "#/$defs/ci_run" }
+            }
           }
         }
       ]
@@ -63,7 +523,11 @@
       "properties": {
         "result": {
           "oneOf": [
-            { "type": "object", "required": ["state"], "properties": { "state": { "const": "loading" } } },
+            {
+              "type": "object",
+              "required": ["state"],
+              "properties": { "state": { "const": "loading" } }
+            },
             { "$ref": "#/$defs/ci_status" }
           ]
         }
@@ -71,7 +535,11 @@
     },
     "list_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
-      "properties": { "op": { "const": "project.list" }, "args": { "type": "object", "maxProperties": 0 }, "op_id": false },
+      "properties": {
+        "op": { "const": "project.list" },
+        "args": { "type": "object", "maxProperties": 0 },
+        "op_id": false
+      },
       "unevaluatedProperties": false
     },
     "list_response": {
@@ -82,7 +550,10 @@
           "required": ["root", "projects"],
           "properties": {
             "root": { "$ref": "common.schema.json#/$defs/AbsPath" },
-            "projects": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Project" } },
+            "projects": {
+              "type": "array",
+              "items": { "$ref": "common.schema.json#/$defs/Project" }
+            },
             "creations": {
               "description": "create_project feature (projects.md 2.6): every creation that is running, cancelling, failed or cancelled and not dismissed.",
               "type": "array",
@@ -104,7 +575,10 @@
     },
     "register_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
-      "properties": { "op": { "const": "project.register" }, "args": { "$ref": "#/$defs/register_args" } },
+      "properties": {
+        "op": { "const": "project.register" },
+        "args": { "$ref": "#/$defs/register_args" }
+      },
       "unevaluatedProperties": false,
       "required": ["op_id"]
     },
@@ -128,7 +602,9 @@
         "args": {
           "type": "object",
           "required": ["project_id"],
-          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "properties": {
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" }
+          },
           "additionalProperties": false
         }
       },
@@ -150,7 +626,9 @@
         "result": {
           "type": "object",
           "required": ["project"],
-          "properties": { "project": { "$ref": "common.schema.json#/$defs/Project" } }
+          "properties": {
+            "project": { "$ref": "common.schema.json#/$defs/Project" }
+          }
         }
       }
     },
@@ -177,7 +655,9 @@
         "result": {
           "type": "object",
           "required": ["project_id"],
-          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } }
+          "properties": {
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" }
+          }
         }
       }
     },
@@ -187,7 +667,9 @@
         "result": {
           "type": "object",
           "required": ["project_id"],
-          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } }
+          "properties": {
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" }
+          }
         }
       }
     },
@@ -197,7 +679,11 @@
         {
           "type": "object",
           "required": ["args"],
-          "properties": { "args": { "$ref": "common.schema.json#/$defs/ProjectCreateDraftArgs" } },
+          "properties": {
+            "args": {
+              "$ref": "common.schema.json#/$defs/ProjectCreateDraftArgs"
+            }
+          },
           "additionalProperties": false
         },
         { "$ref": "common.schema.json#/$defs/ProjectCreationContinue" }
@@ -205,7 +691,11 @@
     },
     "plan_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
-      "properties": { "op": { "const": "project.plan" }, "args": { "$ref": "#/$defs/plan_args" }, "op_id": false },
+      "properties": {
+        "op": { "const": "project.plan" },
+        "args": { "$ref": "#/$defs/plan_args" },
+        "op_id": false
+      },
       "unevaluatedProperties": false
     },
     "plan_response": {
@@ -254,7 +744,10 @@
     },
     "create_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
-      "properties": { "op": { "const": "project.create" }, "args": { "$ref": "#/$defs/create_args" } },
+      "properties": {
+        "op": { "const": "project.create" },
+        "args": { "$ref": "#/$defs/create_args" }
+      },
       "unevaluatedProperties": false,
       "required": ["op_id"]
     },
@@ -292,7 +785,9 @@
         "args": {
           "type": "object",
           "required": ["creation_id"],
-          "properties": { "creation_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "properties": {
+            "creation_id": { "$ref": "common.schema.json#/$defs/Uuid7" }
+          },
           "additionalProperties": false
         }
       },
@@ -305,7 +800,9 @@
         "result": {
           "type": "object",
           "required": ["creation"],
-          "properties": { "creation": { "$ref": "common.schema.json#/$defs/ProjectCreation" } }
+          "properties": {
+            "creation": { "$ref": "common.schema.json#/$defs/ProjectCreation" }
+          }
         }
       }
     },
@@ -316,7 +813,9 @@
         "args": {
           "type": "object",
           "required": ["creation_id"],
-          "properties": { "creation_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "properties": {
+            "creation_id": { "$ref": "common.schema.json#/$defs/Uuid7" }
+          },
           "additionalProperties": false
         },
         "op_id": false
@@ -329,7 +828,9 @@
         "result": {
           "type": "object",
           "required": ["creation_id"],
-          "properties": { "creation_id": { "$ref": "common.schema.json#/$defs/Uuid7" } }
+          "properties": {
+            "creation_id": { "$ref": "common.schema.json#/$defs/Uuid7" }
+          }
         }
       }
     }

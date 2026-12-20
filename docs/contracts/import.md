@@ -96,14 +96,17 @@ data folder after switching and an adopted account then loses its home.
 | <code>projects[].paused</code> | String or null | Null or absent means no source pause. A reason blocks the pin and its dependent role rows until the owner skips them or lifts the source pause and previews the files again. Drop the reason text. An ADE project share of zero cannot represent a whole-project pause. `crates/ade-core/src/accounts/gate.rs:355`, `crates/ade-core/src/accounts/gate.rs:373` |
 
 [Accounts §3.4](accounts.md#34-role-and-project-settings) and
-[§4.4](accounts.md#44-ceilings-and-project-shares-ade-75) define the ADE target policies. A pin
-imports a preference list. ADE resolves explicit selection, then the saved role account, then the
-first matching client in the project's list, then the client default if the preceding rules name
-no account. The preview explains this order before the owner replaces an existing list.
-`crates/ade-core/src/accounts/mod.rs:926`, `crates/ade-core/src/store/accounts.rs:279`
+[§4.4](accounts.md#44-ceilings-and-project-shares-ade-75) define the ADE target policies. Applying a pin adopts the [managed account plan](account-plan.md#c1-import).
+The preview shows the current and proposed orders, switching state, subscription shares and
+the first matching model and ordered accounts for each kind. A reduced pin lists each omitted
+source ID and why it was excluded (unmapped account, zero ceiling, existing overflow entry or
+duplicate). For an unmapped account, the account row gives the issue or skip decision if present.
+When no account matches, the preview lists the clients in the project's rules for that kind.
+These hints do not authorize a launch or prevent saving the plan. Only the managed lists participate
+in automatic selection. The legacy resolver still applies to projects that keep their legacy settings.
 
 Realistic event: a pin still lists an API account that C1 defers. Dropping that entry without the
-owner's decision can change the project's preferred account or leave it using the client default.
+owner's decision can change the project's first choice or leave it without an eligible account.
 
 - **Ceiling.** For a subscription with a finite <code>reservePct</code> in 0–100, suggest
   <code>floor(100 - reservePct)</code> when reserve is positive. A Claude switch threshold in 0–100 can be
@@ -115,9 +118,10 @@ owner's decision can change the project's preferred account or leave it using th
   showing the old and new values. `crates/ade-core/src/accounts/mod.rs:593`,
   `crates/ade-core/src/accounts/gate.rs:253`, `crates/ade-core/src/accounts/gate.rs:373`
 - **Share.** Neither input contains a project quota percentage. The account routing weight cannot be
-  converted to a per-project quota. Ask the owner for an optional whole-number project share of 0–100,
-  or keep the ADE setting. An unset share on a new project settings row means all subscription limits.
-  ADE calculates each project's usage on a subscription from its own usage records and the account
+  converted to a per-project quota. The owner can set weekly and five-hour
+  shares independently for each subscription. Both take whole percentages from 0 to 100 or
+  unlimited. A retained entry keeps its native shares and spend cap unless the owner confirms
+  a share change. New entries start unlimited. ADE calculates each project's usage on a subscription from its own usage records and the account
   reading. No usage history is imported. `crates/ade-core/src/wire/accounts.rs:456`,
   `crates/ade-core/src/accounts/gate.rs:355`
 - **Runtime holds.** Timed router account holds live in separate router state with `until` and `why`,

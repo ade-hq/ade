@@ -2,11 +2,16 @@
 // shows. Removing a project from the list comes with `project.remove`.
 import type { JSX } from "@solidjs/web";
 import { Show, createMemo, createUniqueId } from "solid-js";
+import { AccountPlanEditor } from "../accounts/AccountPlanEditor";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
 import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
 import { createAction, ErrorMessage } from "../core/parts";
 import { useControlActions } from "../core/ApprovalRows";
-import { ProjectConsents, ProjectMode } from "../core/ProjectControl";
+import {
+  ProjectCompaction,
+  ProjectConsents,
+  ProjectMode,
+} from "../core/ProjectControl";
 import type { CoreActions, Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { showPlaceholderControls } from "../shell/placeholder-controls";
@@ -25,6 +30,7 @@ export function SettingsTab(props: {
   open: boolean;
   /** The removal control provided by the project source. */
   remove?: JSX.Element;
+  run?: JSX.Element;
 }) {
   const notice = useNotice();
   const remove = createMemo(() => props.remove);
@@ -68,6 +74,7 @@ export function SettingsTab(props: {
           </div>
         </dl>
       </div>
+      {props.run}
       <section class="settings-section" aria-labelledby={overviewId}>
         <h4 id={overviewId}>{text.overview}</h4>
         <div class="settings-group">
@@ -137,6 +144,9 @@ export function SettingsTab(props: {
           <ProjectMode project={props.project} actions={actions()} />
         )}
       </Show>
+      <Show when={props.core && control()?.localRoleSettings()}>
+        <ProjectCompaction projectId={props.project.id} core={props.core!} />
+      </Show>
       {/* S3-T6: the merge policy, on the core and on demo data alike. */}
       <MergePolicySettings projectId={props.project.id} open={props.open} />
       {/* S11-f: on demo data until the catalogue's wire lands. */}
@@ -149,13 +159,25 @@ export function SettingsTab(props: {
       <Show
         when={props.open && !props.project.sandbox && props.core?.accounts()}
       >
-        {(actions) => (
-          <ProjectAccounts
-            core={props.core!}
-            actions={actions()}
-            projectId={props.project.id}
-          />
-        )}
+        {(actions) => {
+          const legacy = () => (
+            <ProjectAccounts
+              core={props.core!}
+              actions={actions()}
+              projectId={props.project.id}
+            />
+          );
+          return (
+            <Show when={actions().planAvailable()} fallback={legacy()}>
+              <AccountPlanEditor
+                core={props.core!}
+                actions={actions()}
+                projectId={props.project.id}
+                legacy={legacy}
+              />
+            </Show>
+          );
+        }}
       </Show>
       <Show when={!props.project.sandbox && control()}>
         {(actions) => (

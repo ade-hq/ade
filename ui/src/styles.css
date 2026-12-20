@@ -508,7 +508,7 @@ select {
   overflow-wrap: anywhere;
 }
 
-/* «main · Claude Code работает»: a long branch gives way first. */
+/* Keep the branch readable when the agent label needs to shorten. */
 .project-item-line {
   display: flex;
   color: var(--text-muted);
@@ -524,11 +524,10 @@ select {
 }
 
 .project-item-branch {
-  flex: 0 2 auto;
+  flex: 0 0 auto;
+  max-inline-size: 100%;
 }
 
-/* The agent's part is short (a mark and a state) and keeps its words; the
-   branch gives way first. */
 .project-item-agent {
   display: inline-flex;
   flex: 0 1 auto;
@@ -720,6 +719,12 @@ select {
 
 .empty-list p {
   color: var(--text-muted);
+}
+
+/* The first-run card or the creation rows above it keep their distance
+   (PM note on the empty projects page at 390). */
+:is(.first-run, .creation-rows) + .empty-list {
+  margin-block-start: var(--space-4);
 }
 
 /* Project page */

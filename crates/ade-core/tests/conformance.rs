@@ -13,7 +13,7 @@ use ade_core::wire::{
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
     lan, local_models, meetings, projects, remote,
     requests::EmptyArgs,
-    session, sprints, tasks,
+    search, session, sprints, tasks,
     telemetry::ProjectCiResponse,
     terminals, usage, worktrees,
 };
@@ -183,6 +183,9 @@ fn round_trip<T: DeserializeOwned + Serialize>(example: &Example) -> Value {
 
 fn response(example: &Example) -> Value {
     match example.reference.as_str() {
+        "agents.schema.json#/$defs/adapter_prompt_context_response" => {
+            round_trip::<Success<agents::PromptContextResult>>(example)
+        }
         "tasks.schema.json#/$defs/task_list_response" => {
             round_trip::<Success<tasks::TaskListResult>>(example)
         }
@@ -335,7 +338,8 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/sign_in_response" => {
             round_trip::<Success<accounts::SignInResult>>(example)
         }
-        "accounts.schema.json#/$defs/model_options_response" => {
+        "accounts.schema.json#/$defs/model_options_response"
+        | "accounts.schema.json#/$defs/model_options_refresh_response" => {
             round_trip::<Success<accounts::ModelOptionsResult>>(example)
         }
         "accounts.schema.json#/$defs/resolve_response" => {
@@ -355,6 +359,11 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/project_get_response"
         | "accounts.schema.json#/$defs/project_set_response" => {
             round_trip::<Success<accounts::AccountProjectResult>>(example)
+        }
+        "accounts.schema.json#/$defs/plan_get_response"
+        | "accounts.schema.json#/$defs/plan_set_response"
+        | "accounts.schema.json#/$defs/plan_preview_response" => {
+            round_trip::<Success<ade_core::wire::JsonObject>>(example)
         }
         "accounts.schema.json#/$defs/projection_get_response"
         | "accounts.schema.json#/$defs/projection_apply_response"
@@ -461,6 +470,19 @@ fn response(example: &Example) -> Value {
             round_trip::<session::NotificationStatusResponse>(example)
         }
         "projects.schema.json#/$defs/ci_response" => round_trip::<ProjectCiResponse>(example),
+        "projects.schema.json#/$defs/run_show_response" => {
+            round_trip::<Success<ade_core::wire::JsonObject>>(example)
+        }
+        "projects.schema.json#/$defs/run_set_response"
+        | "projects.schema.json#/$defs/run_clear_response" => {
+            round_trip::<Success<EmptyArgs>>(example)
+        }
+        "projects.schema.json#/$defs/run_start_response" => {
+            round_trip::<Success<terminals::TerminalResult>>(example)
+        }
+        "projects.schema.json#/$defs/run_stop_response" => {
+            round_trip::<Success<terminals::CloseResult>>(example)
+        }
         "projects.schema.json#/$defs/list_response" => {
             round_trip::<projects::ListResponse>(example)
         }
@@ -535,6 +557,9 @@ fn response(example: &Example) -> Value {
         "usage.schema.json#/$defs/models_response" => {
             round_trip::<usage::UsageModelsResponse>(example)
         }
+        "search.schema.json#/$defs/query_response" => {
+            round_trip::<Success<search::QueryResult>>(example)
+        }
         "local_models.schema.json#/$defs/get_response"
         | "local_models.schema.json#/$defs/action_response" => {
             round_trip::<Success<local_models::View>>(example)
@@ -586,6 +611,9 @@ fn response(example: &Example) -> Value {
         }
         "control.schema.json#/$defs/session_end_response" => {
             round_trip::<Success<control::SessionResult>>(example)
+        }
+        "control.schema.json#/$defs/adapter_compaction_context_response" => {
+            round_trip::<Success<control::CompactionContextResult>>(example)
         }
         "control.schema.json#/$defs/role_set_control_response" => {
             round_trip::<Success<control::RoleResult>>(example)
@@ -783,8 +811,8 @@ fn core_ipc_conformance() {
         }
     }
     examples.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(schemas.len(), 16);
-    assert_eq!(examples.len(), 28);
+    assert_eq!(schemas.len(), 19);
+    assert_eq!(examples.len(), 32);
 
     let mut open_registry = SchemaRegistry::new(&schemas);
     let mut strict_registry = SchemaRegistry::new(&strict_output_schemas(&schemas));

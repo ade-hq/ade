@@ -190,6 +190,23 @@
   margin-block-start: var(--space-2);
 }
 
+.local-models-llama-actions > .local-models-actions button:disabled {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  box-shadow: none;
+}
+
+.local-models-llama-actions:focus {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: var(--space-1);
+  border-radius: var(--radius);
+}
+
+.local-models-download-confirm :is(h2, p) {
+  overflow-wrap: normal;
+}
+
 .local-models-llama-actions [role="alert"] {
   overflow-wrap: normal;
 }

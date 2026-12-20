@@ -36,7 +36,7 @@
   visibility: hidden;
 }
 
-@media (min-width: 44rem) and (hover: hover) and (pointer: fine) {
+@media (min-width: 44rem) {
   .project-tabs {
     --tab-start-cover: var(--touch-target);
     --tab-start-fade: calc(var(--tab-start-cover) + var(--space-3));
@@ -883,6 +883,12 @@
 .message[data-kind="question"] {
   padding-inline-start: var(--space-3);
   border-inline-start: 3px solid var(--warn);
+}
+
+/* The message a search opened (ADE-281). */
+.message[data-found] {
+  padding-inline-start: var(--space-3);
+  border-inline-start: 3px solid var(--accent);
 }
 
 .answer-form,
@@ -1907,6 +1913,21 @@
   margin-inline-start: auto;
 }
 
+.core-role-form {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-3);
+  min-inline-size: 0;
+}
+
+.core-role-form h4 {
+  margin-block: 0 var(--space-2);
+}
+
+.core-role-form .role-form-live {
+  max-inline-size: 48rem;
+}
+
 .roster-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -2345,6 +2366,21 @@ textarea.role-input {
       minmax(7.25rem, 0.8fr) minmax(5.5rem, 0.7fr) 1.25rem;
   }
 
+  .roster-table[data-live][data-standalone] :is(.roster-columns, .agent-row) {
+    grid-template-columns:
+      2rem minmax(6rem, 1.4fr) minmax(9rem, 1.15fr) minmax(7.25rem, 0.6fr)
+      minmax(7rem, 0.9fr) minmax(3.5rem, 0.7fr) 9rem;
+  }
+
+  .roster-table[data-live][data-standalone] .agent-row-account {
+    white-space: nowrap;
+  }
+
+  .roster-table[data-live] .agent-row-standalone > .agent-row-adopt {
+    grid-area: auto;
+    grid-column: 7;
+  }
+
   .roster-table[data-live] .roster-task {
     padding-inline-start: calc(var(--space-3) + 2rem + var(--space-3) + 1px);
   }
@@ -2374,6 +2410,28 @@ textarea.role-input {
     gap: var(--space-1);
     padding-inline: var(--space-3);
   }
+}
+
+/* Keep the tab names visible beside both rails in a narrow desktop pane. */
+@media (min-width: 64rem) {
+  @container (max-width: 50rem) {
+    .project-tabs {
+      gap: var(--space-1);
+    }
+
+    .pane .project-tabs > .project-tab {
+      padding-inline: var(--space-2);
+    }
+
+    .project-tab > .icon {
+      display: none;
+    }
+  }
+}
+
+/* Keep the edge cue visible and the clipped tab's name out of the fade. */
+.project-tab > [data-clipped] {
+  visibility: hidden;
 }
 
 /* ProjectTabs.tsx marks the sides that have more tabs. */
@@ -2412,7 +2470,8 @@ textarea.role-input {
 
 /* S5a: a role that waits for its first start has its actions where a role
    tab's row has its chevron (projects.md 5). */
-.agent-row-waiting {
+.agent-row-waiting,
+.agent-row-standalone {
   grid-template-areas:
     "mark name actions"
     "mark details actions";
@@ -2420,6 +2479,39 @@ textarea.role-input {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
+}
+
+.agent-row-standalone .agent-row-identity {
+  justify-self: start;
+  max-inline-size: 100%;
+  padding-inline: 0;
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  text-align: start;
+}
+
+.roster-table[data-live]
+  .agent-row-standalone
+  :is(.agent-row-model, .agent-row-state) {
+  overflow-wrap: normal;
+}
+
+.agent-row-adopt {
+  grid-area: actions;
+  align-self: center;
+  justify-self: end;
+}
+
+.agent-row-adopt > .ov-button {
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+.roster-standalone-choice {
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-2);
 }
 
 .agent-row-actions {
@@ -2433,7 +2525,8 @@ textarea.role-input {
 
 /* A phone's width, 390 px included: the buttons go under the role. */
 @container (max-width: 30rem) {
-  .agent-row-waiting {
+  .agent-row-waiting,
+  .agent-row-standalone {
     grid-template-columns: auto minmax(0, 1fr);
     grid-template-areas:
       "mark name"
@@ -2444,13 +2537,17 @@ textarea.role-input {
   .agent-row-actions {
     justify-content: flex-start;
   }
+
+  .agent-row-adopt {
+    justify-self: start;
+  }
 }
 
 /* In the wide table a waiting role keeps the columns of the others (agent,
    client and model, account, state) and its buttons go on a line of their
    own under them. */
 @container (min-width: 52rem) {
-  .roster-table[data-live] .agent-row-waiting {
+  .roster-table[data-live] :is(.agent-row-waiting, .agent-row-standalone) {
     grid-template-areas: none;
   }
 

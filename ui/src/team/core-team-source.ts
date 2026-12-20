@@ -59,6 +59,13 @@ export function offersTasks(client: CoreClient): boolean {
   return client.welcome.features.includes(TASKS_FEATURE);
 }
 
+/** Whether the connection of `client` has ended. */
+function closed(client: CoreClient): boolean {
+  let ended = false;
+  client.onClose(() => (ended = true))();
+  return ended;
+}
+
 const noModels: Record<ClientId, string[]> = {
   claude: [],
   codex: [],
@@ -72,6 +79,13 @@ const PAGES = 10;
 /** A task's journal and thread as read for its view. */
 const EVENTS = 500;
 const MAIL = 200;
+/**
+ * How many of a thread's newest messages are read to reach one opened from
+ * a search: the search reads the newest 5,000 messages
+ * (docs/contracts/search.md), so the one it found is among them. Counted in
+ * messages, as `mail.list` gives fewer a page than asked (review B6).
+ */
+const MAIL_REACH = 5_000;
 /** Changes of one task within this time read its record once. */
 const SETTLE_MS = 250;
 /** Open work and review read for their holder's stop after a new connection. */
@@ -116,6 +130,8 @@ interface Feed {
   byKey: Map<string, string>;
   /** Tasks open on screen: their whole record stays fresh. */
   opened: Set<string>;
+  /** A message a task's thread reaches back to, by task id (ADE-281). */
+  reach: Map<string, { message: string; didRead?: (found: boolean) => void }>;
   watchers: Set<Apply>;
   team: Promise<Team | null> | null;
   pending: Map<string, ReturnType<typeof setTimeout>>;
@@ -173,6 +189,19 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     });
   }
 
+  /** The first connection other than `old` that offers tasks. */
+  function clientAfter(old: CoreClient | undefined): Promise<CoreClient> {
+    return new Promise((resolve) => {
+      createRoot((dispose) => {
+        createEffect(core.currentClient, (client) => {
+          if (!client || client === old || !offersTasks(client)) return;
+          queueMicrotask(dispose);
+          resolve(client);
+        });
+      });
+    });
+  }
+
   function feedOf(projectId: string): Feed {
     let feed = feeds.get(projectId);
     if (!feed) {
@@ -181,6 +210,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         byId: new Map(),
         byKey: new Map(),
         opened: new Set(),
+        reach: new Map(),
         watchers: new Set(),
         team: null,
         pending: new Map(),
@@ -426,14 +456,9 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       client
         .request("task.events", { task_id: id, limit: EVENTS })
         .catch(() => undefined),
-      client
-        .request("mail.list", {
-          project_id: feed.projectId,
-          task_id: id,
-          limit: MAIL,
-        })
-        .then((result) => result.messages)
-        .catch((): Common_TaskMail[] => []),
+      readThread(client, feed.projectId, id, feed.reach.get(id)?.message).catch(
+        (): Common_TaskMail[] => [],
+      ),
       detail.state === "open" && (detail.head || detail.report_id)
         ? client
             .request("merge.check", {
@@ -462,6 +487,34 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     return task;
   }
 
+  /**
+   * A task's newest messages; with `reach`, older pages too until that
+   * message is in, or the search's 5,000 are. Ids grow with time, so a page
+   * that ends below it has it.
+   */
+  async function readThread(
+    client: CoreClient,
+    projectId: string,
+    taskId: string,
+    reach: string | undefined,
+  ): Promise<Common_TaskMail[]> {
+    const mail: Common_TaskMail[] = [];
+    let before: string | null | undefined;
+    for (;;) {
+      const result = await client.request("mail.list", {
+        project_id: projectId,
+        task_id: taskId,
+        limit: MAIL,
+        ...(before ? { before } : {}),
+      });
+      mail.push(...result.messages);
+      before = result.next;
+      if (!reach || !before || before <= reach) break;
+      if (result.messages.length === 0 || mail.length >= MAIL_REACH) break;
+    }
+    return mail;
+  }
+
   function refreshDetail(feed: Feed, id: string) {
     const waiting = feed.pending.get(id);
     if (waiting) clearTimeout(waiting);
@@ -471,11 +524,25 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         feed.pending.delete(id);
         const client = untrack(core.currentClient);
         if (!client || !feed.opened.has(id)) return;
+        const reach = feed.reach.get(id);
+        const finished = (found: boolean) => {
+          if (!reach || feed.reach.get(id) !== reach) return;
+          const didRead = reach.didRead;
+          reach.didRead = undefined;
+          didRead?.(found);
+        };
         readDetail(client, feed, id).then(
           (task) => {
-            if (task) emit(feed, { kind: "task", task });
+            if (!task) return;
+            emit(feed, { kind: "task", task });
+            if (reach?.didRead)
+              finished(
+                task.messages.some((message) => message.id === reach.message),
+              );
           },
-          () => undefined,
+          () => {
+            if (!closed(client)) finished(false);
+          },
         );
       }, SETTLE_MS),
     );
@@ -842,10 +909,49 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           restart(feed);
         };
       },
-      open(key) {
+      async find(key) {
+        let client = untrack(core.currentClient);
+        if (client && !offersTasks(client)) return false;
+        for (;;) {
+          if (feed.byKey.has(key)) return true;
+          client ??= await clientAfter(undefined);
+          try {
+            const { task } = await client.request("task.get", {
+              task: { project_id: projectId, key },
+            });
+            if (task.project_id !== projectId) return false;
+            // A row that came while it was read is newer.
+            if (!feed.byId.has(task.id)) {
+              remember(feed, task);
+              emit(feed, { kind: "task", task: row(feed, task) });
+            }
+            return true;
+          } catch (error) {
+            // Only the core's word makes the task missing (review B21).
+            if (error instanceof CoreError) {
+              if (
+                error.code === "not_found" &&
+                error.payload.details.kind === "task"
+              )
+                return false;
+              throw error;
+            }
+            // A refusal of the client's own on a connection still open, as
+            // at its in-flight limit: the view offers the read again.
+            if (!closed(client)) throw error;
+            // The connection dropped: read it again on the next one.
+            client = await clientAfter(client);
+          }
+        }
+      },
+      open(key, message, didRead) {
         const id = feed.byKey.get(key);
-        if (!id) return;
+        if (!id) {
+          didRead?.(false);
+          return;
+        }
         feed.opened.add(id);
+        if (message) feed.reach.set(id, { message, didRead });
         refreshDetail(feed, id);
       },
       async report(reportId) {

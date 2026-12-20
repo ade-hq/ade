@@ -243,6 +243,7 @@ impl Store {
             "DELETE FROM account_move_blocks WHERE cleared_at <= ?1",
             [now.saturating_sub(MOVE_LIFETIME)],
         )?;
+        super::pick::retain(&transaction, now.saturating_sub(TERMINAL_LIFETIME))?;
         super::handovers::retain(&transaction, now.saturating_sub(TERMINAL_LIFETIME))?;
         let usage_cutoff = now.saturating_sub(USAGE_LIFETIME);
         transaction.execute("DELETE FROM usage_buckets WHERE hour < ?1", [usage_cutoff])?;

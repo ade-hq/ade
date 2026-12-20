@@ -764,3 +764,701 @@ fn a_write_after_confirmed_idle_blocks_the_idle_stop() {
     assert!(state.confirmed_idle(Some(NOW)));
     assert!(!state.confirmed_idle(Some(NOW + 6001)));
 }
+
+#[cfg(feature = "sandbox")]
+mod compaction {
+    use std::{
+        io::Write,
+        sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+            mpsc::channel,
+        },
+        time::Duration,
+    };
+
+    use ade_core::store::Store;
+    use ade_platform::{
+        BaseEnvironment, BoxFuture, EndpointAddress, InstanceGuard, IpcConnection, IpcListener,
+        IpcStream, LocalIpc, Platform, PlatformConfig, PlatformError, ShellInfo, Shells,
+        fake::{self, Event, FakeConfig, FakeContainment, FakeHandle, FakeProgram},
+        portable::names::PRODUCT_DIR_LOWER,
+    };
+    use rusqlite::{Connection, params};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::service_helpers::{Core, hello};
+
+    // The fake endpoint connects as the fixture process by default. Substitute the
+    // actual fake Claude child's pid for the next connection, then use the real
+    // dispatcher and containment lookup.
+    struct PeerEndpoint {
+        delegate: Arc<dyn LocalIpc>,
+        next_pid: Arc<AtomicU32>,
+    }
+
+    struct PeerListener {
+        delegate: Box<dyn IpcListener>,
+        next_pid: Arc<AtomicU32>,
+    }
+
+    struct FixtureShells {
+        delegate: Arc<dyn Shells>,
+        bin: std::path::PathBuf,
+    }
+
+    impl Shells for FixtureShells {
+        fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
+            let mut base = self.delegate.base_environment(refresh)?;
+            base.env.set("PATH", &self.bin);
+            Ok(base)
+        }
+
+        fn resolve_program(
+            &self,
+            name: &OsStr,
+            env: &Environment,
+        ) -> Result<std::path::PathBuf, PlatformError> {
+            self.delegate.resolve_program(name, env)
+        }
+
+        fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
+            self.delegate.default_shell()
+        }
+
+        fn available(&self) -> Result<Vec<ShellInfo>, PlatformError> {
+            self.delegate.available()
+        }
+    }
+
+    impl LocalIpc for PeerEndpoint {
+        fn address(&self) -> Result<EndpointAddress, PlatformError> {
+            self.delegate.address()
+        }
+
+        fn bind(&self, guard: &InstanceGuard) -> Result<Box<dyn IpcListener>, PlatformError> {
+            Ok(Box::new(PeerListener {
+                delegate: self.delegate.bind(guard)?,
+                next_pid: self.next_pid.clone(),
+            }))
+        }
+
+        fn connect(
+            &self,
+            timeout: Duration,
+        ) -> BoxFuture<'_, Result<IpcConnection, PlatformError>> {
+            self.delegate.connect(timeout)
+        }
+    }
+
+    impl IpcListener for PeerListener {
+        fn accept(&mut self) -> BoxFuture<'_, Result<IpcConnection, PlatformError>> {
+            Box::pin(async {
+                let mut connection = self.delegate.accept().await?;
+                let pid = self.next_pid.swap(0, Ordering::SeqCst);
+                if pid != 0 {
+                    connection.peer.pid = Some(pid);
+                }
+                Ok(connection)
+            })
+        }
+    }
+
+    fn connect(core: &Core, features: Value) -> (Box<dyn IpcStream>, Value) {
+        let mut stream = core.connect();
+        let mut greeting = hello();
+        greeting["features"] = features;
+        greeting["auth"] = json!({"scheme":"peer"});
+        core.write(&mut *stream, &greeting);
+        let welcome = core.read(&mut *stream);
+        assert_eq!(welcome["t"], "welcome", "{welcome}");
+        (stream, welcome)
+    }
+
+    fn ok(response: Value) -> Value {
+        assert_eq!(response["ok"], true, "{response}");
+        response["result"].clone()
+    }
+
+    fn args(terminal: &Value, event: &str, fields: Value) -> Value {
+        let mut args = json!({
+            "terminal_id": terminal["id"],
+            "generation": terminal["generation"],
+            "session_id": terminal["agent"]["session"]["id"],
+            "event": event,
+        });
+        args.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        args
+    }
+
+    fn seed_project(
+        platform: &Platform,
+        db: &Connection,
+        checkout: &Path,
+        sandbox: bool,
+    ) -> String {
+        let project = Uuid::now_v7().to_string();
+        let git = checkout.join(".git");
+        let paths = platform.paths.as_ref();
+        fs::create_dir_all(&git).unwrap();
+        let checkout_id = paths.file_id(checkout).unwrap();
+        let git_id = paths.file_id(&git).unwrap();
+        let origin = if sandbox { "sandbox" } else { "local" };
+        db.execute(
+            "INSERT INTO projects (id,key,name,path,canonical_path,file_id,common_dir,common_dir_file_id,state,added_at,updated_at,agent_mode,origin)
+             VALUES (?1,?2,'Compaction',?3,?3,?4,?5,?6,'ok',1,1,'team',?7)",
+            params![project, checkout.file_name().unwrap().to_str(), checkout.to_str(), checkout_id.as_str(),
+                git.to_str(), git_id.as_str(), json!({"kind":origin}).to_string()],
+        ).unwrap();
+        if sandbox {
+            let replay = git.join("ade-replay");
+            fs::create_dir_all(replay.join("home")).unwrap();
+            for seat in ["pm", "lead"] {
+                fs::write(replay.join(format!("{seat}.json")), "{}").unwrap();
+            }
+            // Only standing roles launch from this checkout. The unused worker
+            // entries satisfy the same ownership marker format as sandbox.create.
+            let worker = json!({"dir":checkout_id,"git_link_hash":vec![0; 32]});
+            fs::write(
+                git.join("ade-sandbox.json"),
+                json!({
+                    "project_id":project,"checkout":checkout_id,"git_dir":git_id,
+                    "sibling":checkout_id,"workers":[worker,worker],
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        fs::write(checkout.join("CORRECTIONS.md"), "Correction first").unwrap();
+        fs::write(checkout.join("RESTART.md"), "Restart head\nRestart tail").unwrap();
+        project
+    }
+
+    fn seed_role(db: &Connection, project: &str, key: &str) -> String {
+        let id = Uuid::now_v7().to_string();
+        db.execute(
+            "INSERT INTO roles (id,project_id,key,title,client,state,created_at,updated_at,seat)
+             VALUES (?1,?2,?3,'Fixture','claude_code','never_started',1,1,?3)",
+            params![id, project, key],
+        )
+        .unwrap();
+        id
+    }
+
+    fn native_hook_endpoint(
+        platform: &mut Platform,
+        owner: &mut Platform,
+        machine: &FakeHandle,
+        root: &Path,
+    ) -> Option<std::path::PathBuf> {
+        if std::env::consts::OS != "linux" {
+            return None;
+        }
+        let suffix = Uuid::now_v7().simple().to_string();
+        let native = ade_platform::native(PlatformConfig {
+            root_override: Some(root.to_owned()),
+            instance_suffix: Some(suffix[16..].into()),
+            paths_override: Some(platform.paths.clone()),
+            ..PlatformConfig::default()
+        })
+        .unwrap();
+        machine.set_user(native.processes.current_user());
+        platform.ipc = native.ipc.clone();
+        owner.ipc = native.ipc;
+        let xdg = root.join("xdg");
+        platform.paths.ensure_private_dir(&xdg).unwrap();
+        ade_platform::fixture_fs::link_directory(
+            &platform.paths.dirs().runtime,
+            &xdg.join(PRODUCT_DIR_LOWER),
+        )
+        .unwrap();
+        Some(xdg)
+    }
+
+    fn forward(xdg: &Path, terminal: &Value, payload: &Value, padding: usize) -> String {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ade-core"))
+            .args([
+                "--ade-hook",
+                "claude_hook",
+                payload["hook_event_name"].as_str().unwrap(),
+                "compact",
+            ])
+            .env("HOME", xdg.parent().unwrap().join("home"))
+            .env("XDG_RUNTIME_DIR", xdg)
+            .env_remove("ADE_TEST_HOOK_ROOT")
+            .env_remove("ADE_TEST_HOOK_INSTANCE")
+            .env("ADE_TERMINAL_ID", terminal["id"].as_str().unwrap())
+            .env("ADE_GENERATION", terminal["generation"].to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let payload = format!("{payload}{}", " ".repeat(padding));
+        if let Err(error) = child.stdin.take().unwrap().write_all(payload.as_bytes()) {
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn overlay(args: &[String]) -> Value {
+        let settings = args
+            .windows(2)
+            .find(|pair| pair[0] == "--settings")
+            .unwrap();
+        serde_json::from_slice(&fs::read(&settings[1]).unwrap()).unwrap()
+    }
+
+    fn assert_overlay(settings: &Value, enabled: bool) {
+        let hooks = &settings["hooks"];
+        let compact = hooks["SessionStart"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|group| group["matcher"] == "compact");
+        assert_eq!(compact.is_some(), enabled);
+        assert_eq!(hooks.get("PreCompact").is_some(), enabled);
+        if let Some(compact) = compact {
+            assert!(
+                compact["hooks"][0]["command"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("SessionStart compact")
+            );
+            assert_eq!(hooks["PreCompact"][0]["matcher"], "auto|manual");
+            assert!(
+                hooks["PreCompact"][0]["hooks"][0]["command"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("PreCompact compact")
+            );
+        }
+    }
+
+    #[test]
+    fn compaction_round_trip_is_generation_bound_and_writes_no_input() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let mut config = FakeConfig::new(&root);
+        config.bundled_dir = Some(bin.clone());
+        let (mut platform, machine) = fake::platform(config).unwrap();
+        let mut owner_client = machine.another_instance();
+        let xdg = native_hook_endpoint(&mut platform, &mut owner_client, &machine, &root);
+        let next_pid = Arc::new(AtomicU32::new(0));
+        platform.ipc = Arc::new(PeerEndpoint {
+            delegate: platform.ipc.clone(),
+            next_pid: next_pid.clone(),
+        });
+        let projects = platform.paths.projects_root_default();
+        let project_path = |key| {
+            let path = projects.join(key);
+            fs::create_dir_all(&path).unwrap();
+            platform
+                .paths
+                .canonicalize(&path)
+                .unwrap()
+                .as_path()
+                .to_owned()
+        };
+        let checkout = project_path("ade-sandbox");
+        let native_checkout = project_path("compaction-native");
+        let home = platform.paths.home().join(".claude");
+        let adopted = root.join("adopted");
+        for path in [&home, &adopted] {
+            fs::create_dir_all(path.join("projects/fixture")).unwrap();
+            fs::write(path.join("settings.json"), "{}").unwrap();
+        }
+        let records = root.join("records");
+        fs::create_dir(&records).unwrap();
+        fs::write(records.join("APPROVED.md"), "Approved record").unwrap();
+        let records = platform.paths.canonicalize(&records).unwrap();
+        let claude = bin.join("claude");
+        let replay = bin.join(format!("ade-replay{}", std::env::consts::EXE_SUFFIX));
+        for program in [&claude, &replay] {
+            fs::write(program, "").unwrap();
+        }
+        platform.shells = Arc::new(FixtureShells {
+            delegate: platform.shells,
+            bin,
+        });
+        let (launch_tx, launches) = channel();
+        let (input_tx, input) = channel();
+        let default_home = home.clone();
+        let client: FakeProgram = Arc::new(move |process, args| {
+            if args == ["--version"] {
+                process.write_out(b"2.1.345 (Claude Code)\n").unwrap();
+            } else if args == ["auth", "status"] {
+                let home = process
+                    .environment()
+                    .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+                    .map(Path::new)
+                    .unwrap_or(&default_home);
+                process
+                    .write_out(
+                        json!({
+                            "configDirectory":home,"authMethod":"claude.ai",
+                        })
+                        .to_string()
+                        .as_bytes(),
+                    )
+                    .unwrap();
+            } else {
+                launch_tx.send((process.pid(), args)).unwrap();
+                loop {
+                    match process.next_event(true, Duration::from_millis(100)) {
+                        Ok(Event::Input(bytes)) => input_tx.send(bytes).unwrap(),
+                        Ok(Event::Eof | Event::Signal(_)) | Err(_) => break,
+                        _ => {}
+                    }
+                }
+            }
+        });
+        machine.register_program(&claude, client.clone());
+        machine.register_program(&replay, client);
+        let db_path = platform.paths.dirs().state.join("ade.sqlite3");
+        let (project, native, role, disabled, native_roles) = {
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            let _store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+            let db = Connection::open(&db_path).unwrap();
+            let project = seed_project(&platform, &db, &checkout, true);
+            let native = seed_project(&platform, &db, &native_checkout, false);
+            let role = seed_role(&db, &project, "pm");
+            let disabled = seed_role(&db, &project, "lead");
+            let native_roles = ["pm", "lead", "duty"].map(|key| seed_role(&db, &native, key));
+            (project, native, role, disabled, native_roles)
+        };
+        let mut core = Core::start(platform, owner_client);
+        let (mut owner, _) = connect(&core, json!(["agents", "accounts", "control"]));
+        core.wait_initialized(&mut *owner);
+        let mutation = |owner: &mut dyn IpcStream, op: &str, args: Value| {
+            core.write(
+                owner,
+                &json!({"t":"req","id":9,"op":op,"op_id":Uuid::now_v7(),"args":args}),
+            );
+            ok(core.read(owner))
+        };
+        let update = |owner: &mut dyn IpcStream, id: &str, fields: Value| {
+            let mut update = json!({"role_id":id});
+            update
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            core.request(owner, 11, "role.set_control", update)
+        };
+        let enable = json!({
+            "idle_compaction":true,"restart_path":"RESTART.md","corrections_path":"CORRECTIONS.md",
+        });
+        let created = mutation(
+            &mut *owner,
+            "account.create",
+            json!({"client":"claude_code","kind":"subscription","label":"Created"}),
+        );
+        assert_eq!(created["account"]["home"]["origin"], "created");
+        let created_home = Path::new(created["account"]["home"]["path"].as_str().unwrap());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(created_home.join("settings.json")).unwrap())
+                .unwrap(),
+            json!({"idleCompaction":true,"autoCompactWindow":400000}),
+        );
+        let register = |owner: &mut dyn IpcStream, path: &Path, label: &str| {
+            mutation(
+                owner,
+                "account.register",
+                json!({
+                    "client":"claude_code","kind":"subscription","label":label,"path":path,
+                }),
+            )
+        };
+        let adopted_account = register(&mut *owner, &adopted, "Adopted");
+        let kept_account = register(&mut *owner, &home, "Kept");
+        assert_eq!(adopted_account["account"]["home"]["origin"], "adopted");
+        assert_eq!(adopted_account["account"]["home"]["location"], "elsewhere");
+        assert_eq!(
+            kept_account["account"]["home"]["location"],
+            "client_default"
+        );
+        for (index, (key, account)) in [
+            ("pm", created),
+            ("lead", adopted_account),
+            ("duty", kept_account),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ok(update(&mut *owner, &native_roles[index], enable.clone()));
+            mutation(
+                &mut *owner,
+                "agent.start",
+                json!({
+                    "project_id":native,"role":{"key":key,"title":"Fixture"},
+                    "client":"claude_code","account_id":account["account"]["id"],
+                }),
+            );
+            let (_, args) = launches.recv_timeout(Duration::from_secs(4)).unwrap();
+            assert_overlay(&overlay(&args), false);
+        }
+        for path in [&home, &adopted] {
+            assert_eq!(
+                fs::read_to_string(path.join("settings.json")).unwrap(),
+                "{}"
+            );
+        }
+        let start = |owner: &mut dyn IpcStream, key: &str| {
+            mutation(
+                owner,
+                "agent.start",
+                json!({
+                    "project_id":project,"role":{"key":key,"title":"Fixture"},"client":"claude_code",
+                }),
+            )
+        };
+        let start_disabled = start(&mut *owner, "lead");
+        assert_eq!(start_disabled["role"]["id"], disabled);
+        let (_, disabled_args) = launches.recv_timeout(Duration::from_secs(4)).unwrap();
+        assert_overlay(&overlay(&disabled_args), false);
+        assert_eq!(
+            update(
+                &mut *owner,
+                &role,
+                json!({
+                    "idle_compaction":true,"restart_path":"../outside","corrections_path":"CORRECTIONS.md",
+                })
+            )["error"]["code"],
+            "invalid_argument"
+        );
+        ok(update(&mut *owner, &role, enable));
+        let decisions = "## Older decision\n- Previous decision text\n\n## Newer decision\n- Recent decision text\n  Continued on this line.\n";
+        fs::write(checkout.join("RULE.md"), "Supplemental rule").unwrap();
+        fs::write(checkout.join("DECISIONS.md"), decisions).unwrap();
+        for (id, value) in [
+            ("compaction_records_directory", json!(records.as_str())),
+            (
+                "compaction_rule_paths",
+                json!(["RULE.md", records.as_path().join("APPROVED.md")]),
+            ),
+            ("compaction_decisions_path", json!("DECISIONS.md")),
+        ] {
+            let saved = ok(core.request(
+                &mut *owner,
+                12,
+                "settings.set",
+                json!({"id":id,"project_id":project,"value":value}),
+            ));
+            assert_eq!(saved["value"], value);
+        }
+        let started = start(&mut *owner, "pm");
+        let (pid, launch_args) = launches.recv_timeout(Duration::from_secs(4)).unwrap();
+        assert_overlay(&overlay(&launch_args), true);
+        let terminal = &started["terminal"];
+        let pre = args(terminal, "PreCompact", json!({"trigger":"manual"}));
+        let compact = args(terminal, "SessionStart", json!({"source":"compact"}));
+        let db = Connection::open(db_path).unwrap();
+        db.busy_timeout(Duration::from_secs(4)).unwrap();
+        let evidence = || {
+            db.query_row(
+                "SELECT json_extract(launch,'$.adapter.compaction_observed_at'),
+                        json_extract(launch,'$.adapter.compaction_reread')
+                 FROM generations WHERE terminal_id=?1 AND n=1",
+                [terminal["id"].as_str().unwrap()],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        let invoke = |connection: &mut dyn IpcStream, args: Value| {
+            core.request(connection, 10, "adapter.compaction_context", args)
+        };
+        next_pid.store(pid, Ordering::SeqCst);
+        let (mut no_control, _) = connect(&core, json!(["agents"]));
+        assert_eq!(invoke(&mut *no_control, pre.clone())["ok"], false);
+        assert_eq!(invoke(&mut *owner, compact.clone())["ok"], false);
+        next_pid.store(pid, Ordering::SeqCst);
+        let (mut peer, welcome) = connect(&core, json!(["agents", "accounts", "control"]));
+        assert_eq!(welcome["principal"]["kind"], "role");
+        assert!(welcome["grants"].as_array().unwrap().iter().any(|grant| {
+            grant["ops"] == json!(["adapter.compaction_context"])
+                && grant["scope"]["generation"] == terminal["generation"]
+        }));
+        assert_eq!(
+            update(&mut *peer, &role, json!({"idle_compaction":true}))["ok"],
+            false
+        );
+        assert_eq!(invoke(&mut *peer, compact.clone())["ok"], false);
+        assert_eq!(evidence(), (None, None));
+        let session = &terminal["agent"]["session"]["id"];
+        let mut report = |event: &str, source: &str, payload: Value| {
+            core.write(&mut *peer, &json!({
+            "t":"ntf","op":"adapter.report","args":{
+                "terminal_id":terminal["id"],"generation":1,"source":source,
+                "event":event,"payload_bytes":payload.to_string().len(),"payload":payload,"truncated":false,
+            }
+        }))
+        };
+        report(
+            "SessionStart",
+            "claude_hook",
+            json!({"session_id":session,"source":"startup"}),
+        );
+
+        let mut foreign = compact.clone();
+        foreign["generation"] = json!(2);
+        assert_eq!(
+            invoke(&mut *peer, foreign)["error"]["details"]["reason"],
+            "outside_scope"
+        );
+        let mut wrong = compact.clone();
+        wrong["session_id"] = json!(OTHER);
+        assert_eq!(invoke(&mut *peer, wrong)["ok"], false);
+        for trigger in ["manual", "auto"] {
+            let keep = ok(invoke(
+                &mut *peer,
+                args(terminal, "PreCompact", json!({"trigger":trigger})),
+            ));
+            assert_eq!(keep["status"], "prepared");
+            let text = keep["text"].as_str().unwrap();
+            for fragment in [
+                "task and worktree",
+                "decisions and corrections",
+                "blockers",
+                "last check",
+                "next action",
+            ] {
+                assert!(text.contains(fragment));
+            }
+        }
+        assert_eq!(evidence(), (None, None));
+        let prepared = ok(invoke(&mut *peer, compact.clone()));
+        assert_eq!(prepared["status"], "prepared");
+        let text = prepared["text"].as_str().unwrap();
+        let offsets = [
+            "Correction first",
+            "Restart head",
+            "Restart tail",
+            "Supplemental rule",
+            "Approved record",
+            decisions,
+        ]
+        .map(|part| text.find(part).unwrap());
+        assert!(offsets.windows(2).all(|pair| pair[0] < pair[1]));
+        if let Some(xdg) = xdg {
+            let mut fixtures: Value =
+                serde_json::from_str(include_str!("fixtures/claude/compaction-hooks.json"))
+                    .unwrap();
+            for key in ["pre_manual", "pre_auto", "compact_start"] {
+                fixtures[key]["session_id"] = session.clone();
+            }
+            let run_hook = |payload, padding| {
+                next_pid.store(pid, Ordering::SeqCst);
+                let stdout = forward(&xdg, terminal, payload, padding);
+                next_pid.store(0, Ordering::SeqCst);
+                stdout
+            };
+            let manual = &fixtures["pre_manual"];
+            assert_eq!(
+                run_hook(manual, ade_core::wire::agents::MAX_REPORT_BYTES),
+                ""
+            );
+            let expected = ok(invoke(&mut *peer, pre.clone()));
+            let keep = expected["text"].as_str().unwrap();
+            assert_eq!(run_hook(manual, 0), format!("{keep}\n"));
+            assert_eq!(run_hook(&fixtures["pre_auto"], 0), format!("{keep}\n"));
+            let wire: Value =
+                serde_json::from_str(&run_hook(&fixtures["compact_start"], 0)).unwrap();
+            assert_eq!(
+                wire,
+                json!({
+                    "hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":text}
+                })
+            );
+        }
+        let observed = evidence();
+        assert!(observed.0.is_some());
+        assert_eq!(observed.1.as_deref(), Some("prepared"));
+        let late = json!({"session_id": session, "context_window":{"used_percentage":90}});
+        core.write(
+            &mut *peer,
+            &json!({
+                "t":"ntf","op":"adapter.report","args":{
+                    "terminal_id":terminal["id"],"generation":1,"source":"claude_statusline",
+                    "payload_bytes":late.to_string().len(),"payload":late,"truncated":false
+                }
+            }),
+        );
+        assert_eq!(invoke(&mut *peer, pre)["ok"], true);
+        assert_eq!(evidence(), observed);
+
+        fs::write(
+            checkout.join("DECISIONS.md"),
+            format!("## Archived\n{}\n{decisions}", "x".repeat(40_000)),
+        )
+        .unwrap();
+        let clipped = ok(invoke(&mut *peer, compact.clone()));
+        assert_eq!(clipped["status"], "partial");
+        let clipped = clipped["text"].as_str().unwrap();
+        assert!(clipped.contains(decisions));
+        assert!(!clipped.contains("xxxx"));
+
+        let outside = root.join("outside.md");
+        fs::write(&outside, "OUTSIDE MARKER").unwrap();
+        fs::remove_file(checkout.join("RULE.md")).unwrap();
+        ade_platform::fixture_fs::link_file(&outside, &checkout.join("RULE.md")).unwrap();
+        fs::write(
+            checkout.join("CORRECTIONS.md"),
+            format!("Correction first{}", "🧪".repeat(3200)),
+        )
+        .unwrap();
+        fs::write(
+            checkout.join("RESTART.md"),
+            format!("Restart head\n{}\nRestart tail", "x".repeat(16000)),
+        )
+        .unwrap();
+        let partial = ok(invoke(&mut *peer, compact.clone()));
+        assert_eq!(partial["status"], "partial");
+        let text = partial["text"].as_str().unwrap();
+        assert!(text.encode_utf16().count() <= 9_000);
+        assert!(text.contains("Restart head") && text.contains("Restart tail"));
+        assert!(text.contains("RULE.md") && text.contains("File unavailable."));
+        assert!(!text.contains("OUTSIDE MARKER"));
+
+        ok(update(&mut *owner, &role, json!({"idle_compaction":false})));
+        assert_eq!(invoke(&mut *peer, compact)["ok"], false);
+        assert!(matches!(
+            input.recv_timeout(Duration::from_millis(1500)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        core.stop(&mut *owner);
+    }
+
+    #[test]
+    fn compaction_forwarder_is_silent_without_control() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let mut config = FakeConfig::new(&root);
+        config.containment = FakeContainment::Session;
+        let (mut platform, machine) = fake::platform(config).unwrap();
+        let mut client = machine.another_instance();
+        let Some(xdg) = native_hook_endpoint(&mut platform, &mut client, &machine, &root) else {
+            return;
+        };
+        let mut core = Core::start(platform, client);
+        let (mut owner, welcome) = connect(&core, json!(["agents", "accounts", "control"]));
+        assert_eq!(welcome["features"], json!(["agents", "accounts"]));
+        let fixtures: Value =
+            serde_json::from_str(include_str!("fixtures/claude/compaction-hooks.json")).unwrap();
+        let terminal = json!({"id":TERMINAL,"generation":1});
+        for key in ["pre_manual", "compact_start"] {
+            assert_eq!(forward(&xdg, &terminal, &fixtures[key], 0), "");
+        }
+        core.stop(&mut *owner);
+    }
+}

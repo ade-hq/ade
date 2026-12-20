@@ -1,5 +1,37 @@
 //! What the desktop window takes from the OS (ADE-19, contract section 8).
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub(crate) mod editors;
+
+pub const EDITOR_SUPPORTED: bool = cfg!(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+));
+
+#[derive(serde::Serialize)]
+pub struct EditorOption {
+    id: String,
+    label: String,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub use editors::{editor_options, open_editor};
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+pub fn editor_options() -> Vec<EditorOption> {
+    Vec::new()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+pub fn open_editor(
+    _id: &str,
+    _command: Option<&str>,
+    _folder: &std::path::Path,
+) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 #[cfg(target_os = "linux")]
 mod kwin;
 

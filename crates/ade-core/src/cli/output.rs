@@ -30,6 +30,16 @@ pub(super) fn text(command: &Command, result: &Value, tab: Option<&str>) {
                 &["workflow", "branch", "status", "head_sha"],
             );
         }
+        Command::ProjectRunShow => {
+            if result["binding"].is_null() {
+                println!("No command is bound to Run.");
+            } else {
+                row(&result["binding"], &["label", "command"]);
+                row(&result["binding"]["terms"], &["cwd", "shell"]);
+            }
+        }
+        Command::ProjectRunSet { .. } => println!("Project Run binding saved."),
+        Command::ProjectRunClear => println!("Project Run binding cleared."),
         Command::RoleList => rows(result, "roles", &["key", "id", "state", "title"]),
         Command::RoleShow(_) => {
             row(
@@ -106,6 +116,8 @@ pub(super) fn text(command: &Command, result: &Value, tab: Option<&str>) {
         | Command::Mail(_)
         | Command::Events(_)
         | Command::Reviews(_)
+        | Command::Pick(_)
+        | Command::OwnerPages(_)
         | Command::Settings(_)
         | Command::Merge(_) => {
             unreachable!("handled before the read commands")

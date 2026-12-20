@@ -21,9 +21,10 @@ use crate::{
     },
 };
 
+mod api_grants;
 pub(crate) mod events;
 #[cfg(test)]
-mod fixture;
+pub(crate) mod fixture;
 pub(crate) mod forecast;
 mod limits;
 mod outcomes;
@@ -98,7 +99,7 @@ impl Service {
         let store = handle.lock().expect("store poisoned");
         let as_of = now();
         let fresh_ms = self.accounts.limits.fresh_ms;
-        store
+        let mut result = store
             .read_snapshot(|store: &Store| {
                 limits::compute(
                     store,
@@ -108,7 +109,17 @@ impl Service {
                     Some(&self.accounts.limits.qwen_console),
                 )
             })
-            .map_err(Fail::into_error)
+            .map_err(Fail::into_error)?;
+        drop(store);
+        let metered = result
+            .accounts
+            .iter_mut()
+            .filter(|account| api_grants::applies(account.kind));
+        let mut api_grants = api_grants::read(&self.platform.paths.dirs().config, as_of);
+        for account in metered {
+            account.api_grant = api_grants.remove(&account.account_id);
+        }
+        Ok(result)
     }
 
     pub(crate) fn usage_spend(

@@ -414,6 +414,8 @@
             "boolean",
             "choice",
             "path",
+            "path_list",
+            "optional_path",
             "integer",
             "action"
           ]

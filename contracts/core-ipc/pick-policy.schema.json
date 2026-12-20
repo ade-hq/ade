@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/pick-policy.schema.json",
+  "title": "Pick policy file, version 1 (docs/contracts/pick.md, R4)",
+  "$ref": "#/$defs/policy",
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "percent": {"type": "integer", "minimum": 0, "maximum": 100},
+    "client": {"enum": ["claude_code", "codex", "qwen_code", "antigravity", "open_code2"]},
+    "model": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+\\[\\]-]{0,199}$"},
+    "effort": {"enum": ["low", "medium", "high", "xhigh", "max"]},
+    "risk": {"enum": ["low", "medium", "high"]},
+    "kind": {
+      "enum": [
+        "standing", "client", "helper", "routine", "research", "implementation", "review",
+        "critical", "design"
+      ]
+    },
+    "option": {
+      "type": "object",
+      "required": ["client", "model", "tier", "effort"],
+      "properties": {
+        "client": {"$ref": "#/$defs/client"},
+        "model": {"$ref": "#/$defs/model"},
+        "tier": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295,
+          "description": "Strength, higher is stronger. The order of the options is the preference."
+        },
+        "effort": {
+          "description": "Null for a fixed-effort model.",
+          "anyOf": [{"$ref": "#/$defs/effort"}, {"type": "null"}]
+        },
+        "risk": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/risk"},
+          "default": ["low", "medium", "high"]
+        },
+        "while_lasts": {"type": "boolean", "default": false}
+      },
+      "additionalProperties": false
+    },
+    "options": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/option"}},
+    "tables": {
+      "type": "object",
+      "properties": {
+        "standing": {"$ref": "#/$defs/options"},
+        "client": {"$ref": "#/$defs/options"},
+        "helper": {"$ref": "#/$defs/options"},
+        "routine": {"$ref": "#/$defs/options"},
+        "research": {"$ref": "#/$defs/options"},
+        "implementation": {"$ref": "#/$defs/options"},
+        "review": {"$ref": "#/$defs/options"},
+        "critical": {"$ref": "#/$defs/options"},
+        "design": {"$ref": "#/$defs/options"}
+      },
+      "additionalProperties": false
+    },
+    "paused_models": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["client", "model", "since", "reason_code"],
+        "properties": {
+          "client": {"$ref": "#/$defs/client"},
+          "model": {"$ref": "#/$defs/model"},
+          "since": {
+            "description": "RFC 3339 with an offset, stored in UTC.",
+            "type": "string",
+            "maxLength": 64
+          },
+          "reason_code": {"enum": ["operator_hold", "model_unstable"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "account_rule": {
+      "type": "object",
+      "properties": {
+        "reserve_pct": {"$ref": "#/$defs/percent", "default": 0},
+        "new_worker_room_pct": {"$ref": "#/$defs/percent", "default": 0},
+        "burst_max": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295,
+          "default": 8,
+          "description": "New sessions per rolling 20 minutes."
+        }
+      },
+      "additionalProperties": false
+    },
+    "project_rule": {
+      "type": "object",
+      "properties": {
+        "kinds": {
+          "$ref": "#/$defs/tables",
+          "description": "Replaces the named tables for this project."
+        },
+        "paused_models": {"$ref": "#/$defs/paused_models"},
+        "paused": {"type": "boolean", "default": false},
+        "overflow": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["account_id", "window", "max_used_pct"],
+            "properties": {
+              "account_id": {"$ref": "#/$defs/uuid"},
+              "window": {"type": "string", "minLength": 1, "maxLength": 64},
+              "max_used_pct": {"$ref": "#/$defs/percent"}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "policy": {
+      "type": "object",
+      "required": ["version", "owner", "kinds"],
+      "properties": {
+        "version": {"const": 1},
+        "owner": {
+          "type": "object",
+          "properties": {
+            "allow_fable": {"type": "boolean", "default": false},
+            "effort_ceiling": {"$ref": "#/$defs/effort", "default": "xhigh"},
+            "fable_effort_ceiling": {"$ref": "#/$defs/effort", "default": "high"},
+            "effort_by_client": {
+              "type": "object",
+              "properties": {
+                "claude_code": {"$ref": "#/$defs/effort"},
+                "codex": {"$ref": "#/$defs/effort"},
+                "qwen_code": {"$ref": "#/$defs/effort"},
+                "antigravity": {"$ref": "#/$defs/effort"},
+                "open_code2": {"$ref": "#/$defs/effort"}
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "kinds": {
+          "$ref": "#/$defs/tables",
+          "required": [
+            "standing", "client", "helper", "routine", "research", "implementation", "review",
+            "critical", "design"
+          ]
+        },
+        "fallback_kind": {"$ref": "#/$defs/kind", "default": "critical"},
+        "paused_models": {"$ref": "#/$defs/paused_models"},
+        "account_rules": {
+          "type": "object",
+          "patternProperties": {
+            "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$": {
+              "$ref": "#/$defs/account_rule"
+            }
+          },
+          "additionalProperties": false
+        },
+        "claude_reserve": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean", "default": true},
+            "stay_kinds": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"$ref": "#/$defs/kind"},
+              "default": ["design"]
+            },
+            "min_sample_hours": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295,
+              "default": 12
+            },
+            "weekly_floor_pct": {"$ref": "#/$defs/percent", "default": 50}
+          },
+          "additionalProperties": false
+        },
+        "projects": {
+          "type": "object",
+          "patternProperties": {
+            "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$": {
+              "$ref": "#/$defs/project_rule"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

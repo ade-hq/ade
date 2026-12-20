@@ -4,11 +4,23 @@
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { fullGateBranch } from "./full-gate-ref.mjs";
 
 const repo = "repos/ade-hq/ade";
 const workflow = ".github/workflows/gate.yml";
 const acquisitionFailure =
   "The job was not acquired by Runner of type hosted even after multiple attempts";
+const jobsThePlanMaySkip =
+  /^(?:Check Windows and macOS targets|Browser e2e \((?:WebKit|Chromium)\) shard [123]\/3|Build phone wasm and run phone e2e|Desktop smoke|Desktop real-core e2e \((?:scenarios|display)\)|Unit tests(?: \(loopback and desktop\))?)$/;
+// GitHub uses the unexpanded job names when the job's if skips its matrix.
+const skippedMatrixNames = new Set([
+  "matrix.name",
+  "Desktop real-core e2e (${{ matrix.suite }})",
+  ...["WebKit", "Chromium"].map(
+    (engine) =>
+      `Browser e2e (${engine})\${{ (((matrix.shard != 'all') && format(' shard {0}/3', matrix.shard)) || '') }}`,
+  ),
+]);
 
 function isUnassignedMacOS(job, run) {
   return (
@@ -55,13 +67,25 @@ export function selectUnassignedMacOS(jobs, run) {
     (job) =>
       job === macOS ||
       job === gates[0] ||
-      (job.status === "completed" && job.conclusion === "success"),
+      (job.status === "completed" &&
+        (job.conclusion === "success" ||
+          // The dependent gate still checks whether each of these skips was planned.
+          (job.conclusion === "skipped" &&
+            (jobsThePlanMaySkip.test(job.name) ||
+              skippedMatrixNames.has(job.name))))),
   )
     ? macOS
     : undefined;
 }
 
 class GitHubRequestError extends Error {}
+class GateStillWaiting extends Error {}
+
+export function gateResultExitCode(conclusion) {
+  if (conclusion === "success") return 0;
+  if (conclusion === "cancelled") return 2;
+  return 1;
+}
 
 function gh(path, args = []) {
   try {
@@ -95,7 +119,11 @@ async function waitForAttempt(getRun, attempt) {
     }
     await sleep(60_000);
   } while (Date.now() < deadline);
-  throw new Error(`timed out waiting for attempt ${attempt}`);
+  const run = getRun();
+  if (run.run_attempt >= attempt && run.status === "completed") return run;
+  throw new GateStillWaiting(
+    `run ${run.id} has no result for attempt ${attempt} (status: ${run.status})`,
+  );
 }
 
 function retryableJob(run) {
@@ -143,13 +171,13 @@ async function main() {
   if (!/^[1-9]\d*$/.test(runId))
     throw new Error("launcher did not return a run ID");
 
-  const fullBranch = `full/${branch}`;
+  const fullBranches = [fullGateBranch(branch), `full/${branch}`];
   function getRun() {
     const run = gh(`actions/runs/${runId}`);
     if (
       String(run.id) !== runId ||
       run.head_sha !== sha ||
-      run.head_branch !== fullBranch ||
+      !fullBranches.includes(run.head_branch) ||
       run.event !== "push" ||
       run.path !== workflow ||
       run.head_repository?.full_name !== "ade-hq/ade"
@@ -161,7 +189,7 @@ async function main() {
 
   let run = await waitForAttempt(getRun, 1);
   const job = retryableJob(run);
-  if (job && !sameHead(branch, fullBranch, sha, run)) {
+  if (job && !sameHead(branch, run.head_branch, sha, run)) {
     console.log(`Skipping macOS retry because run ${run.id} was superseded`);
   } else if (job) {
     const current = getRun();
@@ -175,7 +203,7 @@ async function main() {
   console.log(
     `Full gate ${run.id}, attempt ${run.run_attempt}: ${run.conclusion}`,
   );
-  if (run.conclusion !== "success") process.exitCode = 1;
+  process.exitCode = gateResultExitCode(run.conclusion);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -183,6 +211,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     await main();
   } catch (error) {
     console.error(`full-gate-with-macos-retry: ${error.message}`);
-    process.exitCode = 1;
+    process.exitCode = error instanceof GateStillWaiting ? 2 : 1;
   }
 }

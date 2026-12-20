@@ -40,6 +40,10 @@ const OUTPUT_BYTES: u64 = 1024 * 1024;
 const STATUS_BYTES: u64 = 64 * 1024;
 const MAX_WINDOWS: usize = 32;
 
+#[cfg(test)]
+#[path = "claude_model_window_tests.rs"]
+mod model_window_tests;
+
 pub(super) enum Outcome {
     Reading(LimitSource, Vec<AccountLimitWindow>),
     Unavailable(UsageNoneWhy),
@@ -300,6 +304,9 @@ struct Window<P = Number> {
     kind: Kind,
     percent: P,
     resets_at: Option<String>,
+    scope: Option<Value>,
+    #[serde(skip)]
+    model: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -340,14 +347,22 @@ struct ControlWindow {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     utilization: Option<Number>,
     resets_at: Option<String>,
+    display_name: Option<Value>,
 }
 
 impl ControlWindow {
-    fn into_window(self, kind: Kind) -> Window<Option<Number>> {
+    fn into_window(self, kind: Kind, legacy_model: Option<&str>) -> Window<Option<Number>> {
         Window {
             kind,
             percent: self.utilization,
             resets_at: self.resets_at,
+            scope: None,
+            model: model_name(
+                self.display_name
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .or(legacy_model),
+            ),
         }
     }
 }
@@ -418,19 +433,23 @@ fn control_windows(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
         (limits.seven_day, Kind::WeeklyAll),
         (limits.seven_day_oauth_apps, Kind::WeeklyScoped),
     ] {
-        windows.extend(window.map(|window| window.into_window(kind)));
+        windows.extend(window.map(|window| window.into_window(kind, None)));
     }
-    let scoped = limits.model_scoped.unwrap_or_else(|| {
-        [limits.seven_day_opus, limits.seven_day_sonnet]
-            .into_iter()
-            .flatten()
-            .collect()
-    });
-    windows.extend(
-        scoped
-            .into_iter()
-            .map(|window| window.into_window(Kind::WeeklyScoped)),
-    );
+    if let Some(scoped) = limits.model_scoped {
+        windows.extend(
+            scoped
+                .into_iter()
+                .map(|window| window.into_window(Kind::WeeklyScoped, None)),
+        );
+    } else {
+        for (window, model) in [
+            (limits.seven_day_opus, "Opus"),
+            (limits.seven_day_sonnet, "Sonnet"),
+        ] {
+            windows
+                .extend(window.map(|window| window.into_window(Kind::WeeklyScoped, Some(model))));
+        }
+    }
     normalize(windows)
 }
 
@@ -554,6 +573,13 @@ fn normalize<P: Into<Option<Number>>>(windows: Vec<Window<P>>) -> Option<Vec<Acc
         if used_percent.is_some() && percent.is_none_or(|value| !(0.0..=100.0).contains(&value)) {
             return None;
         }
+        let model = if matches!(&window.kind, Kind::WeeklyScoped) {
+            window
+                .model
+                .or_else(|| model_name(window.scope.as_ref()?["model"]["display_name"].as_str()))
+        } else {
+            None
+        };
         let (name, window_minutes) = match window.kind {
             Kind::Session if !session => {
                 session = true;
@@ -579,6 +605,7 @@ fn normalize<P: Into<Option<Number>>>(windows: Vec<Window<P>>) -> Option<Vec<Acc
         };
         normalized.push(AccountLimitWindow {
             name,
+            model,
             used_percent,
             resets_at,
             window_minutes: Some(window_minutes),
@@ -586,6 +613,12 @@ fn normalize<P: Into<Option<Number>>>(windows: Vec<Window<P>>) -> Option<Vec<Acc
         });
     }
     (session || weekly).then_some(normalized)
+}
+
+fn model_name(value: Option<&str>) -> Option<String> {
+    let name = value?.trim();
+    (!name.is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control))
+        .then(|| name.to_owned())
 }
 
 #[cfg(test)]

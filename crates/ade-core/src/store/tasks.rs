@@ -159,7 +159,7 @@ impl Store {
     pub(crate) fn task_notices(&self, task_id: &str, n: u64) -> Result<Vec<TaskMail>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT * FROM messages WHERE task_id = ?1 AND kind = 'notice'
+            "SELECT * FROM messages_with_verdict WHERE task_id = ?1 AND kind = 'notice'
                  AND json_extract(notice, '$.n') = ?2 ORDER BY id",
             params![task_id, integer(n)?],
             mail::row,

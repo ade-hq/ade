@@ -100,6 +100,7 @@ impl BucketSpec {
 
 pub(crate) fn window(name: &str, used: Option<f64>, resets_at: Option<i64>) -> AccountLimitWindow {
     AccountLimitWindow {
+        model: None,
         name: name.into(),
         used_percent: used.and_then(serde_json::Number::from_f64),
         resets_at: resets_at.map(crate::supervisor::timestamp),
@@ -115,6 +116,8 @@ pub(crate) fn reading(
     windows: Vec<AccountLimitWindow>,
 ) -> AccountLimitReading {
     AccountLimitReading {
+        codex_credits: None,
+        codex_reset_grants: None,
         source,
         read_at: crate::supervisor::timestamp(read_at),
         verdict,

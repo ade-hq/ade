@@ -291,6 +291,9 @@ pub(super) fn apply_changes(
                 super::accounts::clear_preferences(connection, id)?
             }
             Change::PutProject(record) => put_project(connection, record)?,
+            Change::SnapshotAccountPlan(project) => {
+                super::account_plan::snapshot_default(connection, project)?
+            }
             Change::PutTaskPolicy(project, policy) => {
                 super::tasks::put_policy(connection, project, policy)?
             }
@@ -307,6 +310,25 @@ pub(super) fn apply_changes(
             }
             Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
             Change::PutMail(mail) => super::tasks::insert_mail(connection, mail)?,
+            Change::OwnerRound(proposal) => super::owner_pages::insert_round(connection, proposal)?,
+            Change::OwnerVerdict(id, round, verdict, mail) => {
+                super::owner_pages::insert_verdict(connection, id, *round, verdict, *mail)?
+            }
+            Change::OwnerDecision(decision) => {
+                super::owner_pages::insert_decision(connection, decision)?
+            }
+            Change::OwnerImport(project, source, at) => {
+                super::owner_pages::mark_import(connection, project, source, at)?
+            }
+            Change::SetPickHold(hold, until) => super::pick::set_hold(connection, hold, *until)?,
+            Change::LiftPickHold(hold, at) => super::pick::lift_hold(connection, hold, *at)?,
+            Change::PutPickException(record) => super::pick::record_exception(connection, record)?,
+            Change::AppendPickDecision(record) => super::pick::record_decision(connection, record)?,
+            Change::AppendPickOutcome(event) => super::pick::record_outcome(connection, event)?,
+            Change::PutRunBinding(project, binding) => {
+                super::project_run::binding(connection, project, *binding)?
+            }
+            Change::PutProjectRun(run) => super::project_run::run(connection, run)?,
             Change::RemoveProjectRoles { project_id, at } => {
                 super::tasks::remove_holders(connection, Some(project_id), None, None, *at)?;
                 connection.execute(
@@ -438,6 +460,10 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
             started_by: from_json::<ControlStartedBy>(row, "started_by")?,
             keep: optional_json(row, "keep")?,
             launch: None,
+            idle_compaction: row.get("idle_compaction")?,
+            restart_path: row.get("restart_path")?,
+            corrections_path: row.get("corrections_path")?,
+            compaction: None,
         }),
         recovery: None,
     })

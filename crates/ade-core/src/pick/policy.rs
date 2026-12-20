@@ -1,0 +1,520 @@
+//! The versioned policy file: strict parsing, validation, references and revision.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    io::{self, Read},
+    path::Path,
+    sync::LazyLock,
+};
+
+use boon::{ErrorKind, SchemaIndex, Schemas, ValidationError};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    accounts::import::parse_any,
+    store::{Store, StoreError, hash_arguments},
+    supervisor::timestamp,
+    wire::{agents::AccountClient, decoder},
+};
+
+pub const POLICY_FILE: &str = "pick-policy.json";
+pub const MAX_POLICY_BYTES: usize = 256 * 1024;
+/// Raise it when the same policy and snapshot can give another pick.
+pub const ENGINE_VERSION: u32 = 1;
+
+const DEFAULT: &str = include_str!("default-policy.json");
+const SCHEMA: &str = include_str!("../../../../contracts/core-ipc/pick-policy.schema.json");
+const SCHEMA_ID: &str = "https://ade.invalid/core-ipc/v1/pick-policy.schema.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Standing,
+    Client,
+    Helper,
+    Routine,
+    Research,
+    Implementation,
+    Review,
+    Critical,
+    Design,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    Low,
+    Medium,
+    High,
+}
+
+/// Weakest first, so the derived order is the contract's effort order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl Effort {
+    pub const ALL: [Self; 5] = [Self::Low, Self::Medium, Self::High, Self::Xhigh, Self::Max];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub version: u32,
+    pub owner: OwnerPolicy,
+    pub kinds: BTreeMap<Kind, Vec<PickOption>>,
+    #[serde(default = "critical")]
+    pub fallback_kind: Kind,
+    #[serde(default)]
+    pub paused_models: Vec<PausedModel>,
+    #[serde(default)]
+    pub account_rules: BTreeMap<String, AccountRule>,
+    #[serde(default)]
+    pub claude_reserve: ClaudeReserve,
+    #[serde(default)]
+    pub projects: BTreeMap<String, ProjectRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OwnerPolicy {
+    pub allow_fable: bool,
+    pub effort_ceiling: Effort,
+    pub fable_effort_ceiling: Effort,
+    pub effort_by_client: BTreeMap<AccountClient, Effort>,
+}
+
+impl Default for OwnerPolicy {
+    fn default() -> Self {
+        Self {
+            allow_fable: false,
+            effort_ceiling: Effort::Xhigh,
+            fable_effort_ceiling: Effort::High,
+            effort_by_client: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PickOption {
+    pub client: AccountClient,
+    pub model: String,
+    pub tier: u32,
+    pub effort: Option<Effort>,
+    #[serde(default = "all_risks")]
+    pub risk: Vec<Risk>,
+    #[serde(default)]
+    pub while_lasts: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PausedModel {
+    pub client: AccountClient,
+    pub model: String,
+    pub since: String,
+    pub reason_code: PauseReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseReason {
+    OperatorHold,
+    ModelUnstable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AccountRule {
+    pub reserve_pct: u8,
+    pub new_worker_room_pct: u8,
+    pub burst_max: u32,
+}
+
+impl Default for AccountRule {
+    fn default() -> Self {
+        Self {
+            reserve_pct: 0,
+            new_worker_room_pct: 0,
+            burst_max: 8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClaudeReserve {
+    pub enabled: bool,
+    pub stay_kinds: Vec<Kind>,
+    pub min_sample_hours: u32,
+    pub weekly_floor_pct: u8,
+}
+
+impl Default for ClaudeReserve {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            stay_kinds: vec![Kind::Design],
+            min_sample_hours: 12,
+            weekly_floor_pct: 50,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectRule {
+    pub kinds: BTreeMap<Kind, Vec<PickOption>>,
+    pub paused_models: Vec<PausedModel>,
+    pub paused: bool,
+    /// Absent: the project plan's own overflow list and maxima.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overflow: Option<Vec<OverflowRule>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverflowRule {
+    pub account_id: String,
+    pub window: String,
+    pub max_used_pct: u8,
+}
+
+fn critical() -> Kind {
+    Kind::Critical
+}
+
+fn all_risks() -> Vec<Risk> {
+    vec![Risk::Low, Risk::Medium, Risk::High]
+}
+
+/// Why a policy is refused: the JSON pointer of the field and a reason code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyError {
+    pub pointer: String,
+    pub reason: &'static str,
+}
+
+impl PolicyError {
+    pub const CODE: &'static str = "invalid_pick_policy";
+
+    fn new(pointer: impl Into<String>, reason: &'static str) -> Self {
+        Self {
+            pointer: pointer.into(),
+            reason,
+        }
+    }
+}
+
+impl fmt::Display for PolicyError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}: {} at {:?}",
+            Self::CODE,
+            self.reason,
+            self.pointer
+        )
+    }
+}
+
+impl std::error::Error for PolicyError {}
+
+impl From<StoreError> for PolicyError {
+    fn from(_: StoreError) -> Self {
+        Self::new("", "references_unavailable")
+    }
+}
+
+/// The policy's hash paired with the engine that reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Revision {
+    pub policy: String,
+    pub engine: u32,
+}
+
+/// A validated policy and its revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivePolicy {
+    policy: Policy,
+    revision: Revision,
+}
+
+impl std::ops::Deref for ActivePolicy {
+    type Target = Policy;
+
+    fn deref(&self) -> &Policy {
+        &self.policy
+    }
+}
+
+impl ActivePolicy {
+    /// The release's embedded policy, used while the owner has no file.
+    pub fn release() -> Self {
+        Self::parse(DEFAULT.as_bytes()).expect("the embedded pick policy is valid")
+    }
+
+    /// Validate a complete document. References to accounts, projects and overflow entries need
+    /// the store: see [`Self::resolve`].
+    pub fn parse(bytes: &[u8]) -> Result<Self, PolicyError> {
+        if bytes.len() > MAX_POLICY_BYTES {
+            return Err(PolicyError::new("", "too_large"));
+        }
+        let document =
+            parse_any(bytes).map_err(|(pointer, reason)| PolicyError::new(pointer, reason))?;
+        let (schemas, index) = &*COMPILED;
+        schemas
+            .validate(&document, *index)
+            .map_err(|error| diagnostic(&error))?;
+        let mut policy: Policy =
+            serde_json::from_value(document).map_err(|_| PolicyError::new("", "invalid_value"))?;
+        policy.normalize()?;
+        let Ok(Value::Object(canonical)) = serde_json::to_value(&policy) else {
+            return Err(PolicyError::new("", "invalid_value"));
+        };
+        let digest =
+            hash_arguments(&canonical).map_err(|_| PolicyError::new("", "invalid_value"))?;
+        Ok(Self {
+            policy,
+            revision: Revision {
+                policy: digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+                engine: ENGINE_VERSION,
+            },
+        })
+    }
+
+    pub fn revision(&self) -> &Revision {
+        &self.revision
+    }
+
+    /// Every account, project and overflow entry the policy names must be known. A removed account
+    /// or project keeps its row, so it still resolves and the evaluator excludes it.
+    pub fn resolve(&self, store: &Store) -> Result<(), PolicyError> {
+        let unknown = |pointer: String| PolicyError::new(pointer, "unknown_reference");
+        for id in self.account_rules.keys() {
+            if !store.knows_account(id)? {
+                return Err(unknown(format!("/account_rules/{id}")));
+            }
+        }
+        for (id, rule) in &self.projects {
+            let Some(project) = store.project(id)? else {
+                return Err(unknown(format!("/projects/{id}")));
+            };
+            let Some(overflow) = rule
+                .overflow
+                .as_ref()
+                .filter(|_| project.removed_at.is_none())
+            else {
+                continue;
+            };
+            let plan = store.effective_account_plan(id)?.plan;
+            for (index, entry) in overflow.iter().enumerate() {
+                if !plan
+                    .overflow
+                    .iter()
+                    .any(|approved| approved.account_id == entry.account_id)
+                {
+                    return Err(unknown(format!(
+                        "/projects/{id}/overflow/{index}/account_id"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The owner's policy from ADE's configuration folder, or the release default without a file. A
+/// file that exists and does not validate is an error: routed picks stay off until it is repaired.
+pub fn load(config: &Path, store: &Store) -> Result<ActivePolicy, PolicyError> {
+    let file = match std::fs::File::open(config.join(POLICY_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ActivePolicy::release()),
+        Err(_) => return Err(PolicyError::new("", "unreadable")),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_POLICY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| PolicyError::new("", "unreadable"))?;
+    let policy = ActivePolicy::parse(&bytes)?;
+    policy.resolve(store)?;
+    Ok(policy)
+}
+
+impl Policy {
+    /// The options of a kind for a project: its own table, or the global one.
+    pub fn options(&self, project: &str, kind: Kind) -> &[PickOption] {
+        self.projects
+            .get(project)
+            .and_then(|rule| rule.kinds.get(&kind))
+            .or_else(|| self.kinds.get(&kind))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn model_paused(&self, project: &str, client: AccountClient, model: &str) -> bool {
+        self.paused_models
+            .iter()
+            .chain(
+                self.projects
+                    .get(project)
+                    .into_iter()
+                    .flat_map(|rule| &rule.paused_models),
+            )
+            .any(|pause| pause.client == client && pause.model == model)
+    }
+
+    pub fn account_rule(&self, account: &str) -> AccountRule {
+        self.account_rules.get(account).cloned().unwrap_or_default()
+    }
+
+    /// What the schema cannot express: unique tuples, unique overflow accounts and UTC times.
+    fn normalize(&mut self) -> Result<(), PolicyError> {
+        unique_options("", &self.kinds)?;
+        normalize_pauses("", &mut self.paused_models)?;
+        for (id, rule) in &mut self.projects {
+            let root = format!("/projects/{id}");
+            unique_options(&root, &rule.kinds)?;
+            normalize_pauses(&root, &mut rule.paused_models)?;
+            let mut seen = BTreeSet::new();
+            for (index, entry) in rule.overflow.iter().flatten().enumerate() {
+                if !seen.insert(&entry.account_id) {
+                    return Err(PolicyError::new(
+                        format!("{root}/overflow/{index}/account_id"),
+                        "duplicate_value",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn unique_options(root: &str, kinds: &BTreeMap<Kind, Vec<PickOption>>) -> Result<(), PolicyError> {
+    for (kind, options) in kinds {
+        let mut seen = BTreeSet::new();
+        for (index, option) in options.iter().enumerate() {
+            if !seen.insert((option.client, &option.model, option.effort)) {
+                let kind = serde_json::to_value(kind).unwrap_or_default();
+                return Err(PolicyError::new(
+                    format!("{root}/kinds/{}/{index}", kind.as_str().unwrap_or_default()),
+                    "duplicate_option",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn normalize_pauses(root: &str, pauses: &mut [PausedModel]) -> Result<(), PolicyError> {
+    for (index, pause) in pauses.iter_mut().enumerate() {
+        let at = chrono::DateTime::parse_from_rfc3339(&pause.since).map_err(|_| {
+            PolicyError::new(
+                format!("{root}/paused_models/{index}/since"),
+                "invalid_time",
+            )
+        })?;
+        pause.since = timestamp(at.timestamp_millis());
+    }
+    Ok(())
+}
+
+static COMPILED: LazyLock<(Schemas, SchemaIndex)> = LazyLock::new(|| {
+    let mut schemas = Schemas::new();
+    let index = decoder::compiler(&[SCHEMA])
+        .and_then(|mut compiler| Ok(compiler.compile(SCHEMA_ID, &mut schemas)?))
+        .expect("the policy schema compiles");
+    (schemas, index)
+});
+
+/// The first failed rule as a field and a reason.
+fn diagnostic(mut error: &ValidationError<'_, '_>) -> PolicyError {
+    while let Some(cause) = error.causes.first() {
+        error = cause;
+    }
+    let reason = match &error.kind {
+        ErrorKind::AdditionalProperties { .. } => "unknown_field",
+        ErrorKind::Required { .. } => "missing_field",
+        ErrorKind::Const { .. } => "unknown_version",
+        ErrorKind::Enum { .. } => "unknown_value",
+        ErrorKind::Type { .. } => "invalid_type",
+        ErrorKind::Pattern { .. } => "invalid_format",
+        ErrorKind::UniqueItems { .. } => "duplicate_value",
+        ErrorKind::Minimum { .. }
+        | ErrorKind::Maximum { .. }
+        | ErrorKind::MinItems { .. }
+        | ErrorKind::MinLength { .. }
+        | ErrorKind::MaxLength { .. } => "invalid_range",
+        _ => "invalid_value",
+    };
+    PolicyError::new(decoder::failed_field(error), reason)
+}
+
+/// The editor can repair an invalid file only with the digest of the bytes it saw.
+pub(crate) fn for_edit(
+    config: &Path,
+    store: &Store,
+) -> io::Result<Result<ActivePolicy, (PolicyError, Revision)>> {
+    use sha2::{Digest, Sha256};
+
+    let mut file = match std::fs::File::open(config.join(POLICY_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Ok(ActivePolicy::release()));
+        }
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_POLICY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    match ActivePolicy::parse(&bytes).and_then(|policy| {
+        policy.resolve(store)?;
+        Ok(policy)
+    }) {
+        Ok(policy) => Ok(Ok(policy)),
+        Err(error) => {
+            let mut hash = Sha256::new();
+            hash.update(&bytes);
+            // Only an oversized file can have unread bytes here.
+            let mut buffer = [0; 8192];
+            loop {
+                let len = file.read(&mut buffer)?;
+                if len == 0 {
+                    break;
+                }
+                hash.update(&buffer[..len]);
+            }
+            Ok(Err((
+                error,
+                Revision {
+                    policy: hash
+                        .finalize()
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect(),
+                    engine: ENGINE_VERSION,
+                },
+            )))
+        }
+    }
+}

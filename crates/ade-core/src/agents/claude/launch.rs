@@ -99,27 +99,11 @@ impl LaunchAccount {
             let (program, version) = Self::qualified_opencode(platform, cwd, &scoped)?;
             (program, Some(version))
         } else {
-            let preferred = (args.client == AccountClient::Codex)
-                .then(|| service.preferred_codex_launcher())
-                .flatten();
-            let program = preferred
-                .map_or_else(
-                    || {
-                        platform
-                            .shells
-                            .resolve_program(OsStr::new(client.executable), env)
-                    },
-                    Ok,
-                )
-                .map_err(|_| client_not_installed(args.client))?;
             // Kept Codex accounts use launch-scoped hooks on supported clients.
             let probe = client.launch_version_probe
                 || (args.client == AccountClient::Codex
                     && account.projection != crate::wire::accounts::Projection::Ade);
-            let version = probe
-                .then(|| detect_version(platform, &program, cwd, env))
-                .flatten();
-            (program, version)
+            Self::program(service, args.client, cwd, env, probe)?
         };
         Ok(Self {
             account_id: resolution.binding.account_id,
@@ -127,6 +111,57 @@ impl LaunchAccount {
             program,
             home,
             kind: account.kind,
+            client_version,
+        })
+    }
+
+    fn program(
+        service: &Service,
+        client: AccountClient,
+        cwd: &Path,
+        env: &Environment,
+        probe: bool,
+    ) -> Result<(PathBuf, Option<String>), Error<ErrorCode>> {
+        let platform = &service.platform;
+        let preferred = (client == AccountClient::Codex)
+            .then(|| service.preferred_codex_launcher())
+            .flatten();
+        let program = preferred
+            .map_or_else(
+                || {
+                    platform
+                        .shells
+                        .resolve_program(OsStr::new(client.program()), env)
+                },
+                Ok,
+            )
+            .map_err(|_| client_not_installed(client))?;
+
+        let version = probe
+            .then(|| detect_version(platform, &program, cwd, env))
+            .flatten();
+        Ok((program, version))
+    }
+
+    /// An owner can continue a default-home session before registering that home.
+    pub(crate) fn unregistered(
+        service: &Service,
+        client: AccountClient,
+        cwd: &Path,
+        env: &Environment,
+        managed: bool,
+    ) -> Result<Self, Error<ErrorCode>> {
+        let (program, client_version) = if managed {
+            super::managed_package::launch_program(service, cwd, env)?
+        } else {
+            Self::program(service, client, cwd, env, true)?
+        };
+        Ok(Self {
+            account_id: String::new(),
+            resolved_by: ResolvedBy::ClientDefault,
+            kind: AccountKind::Subscription,
+            program,
+            home: None,
             client_version,
         })
     }
@@ -474,8 +509,14 @@ impl LaunchPlan {
                     gate_stop: None,
                 },
                 generation,
+                failback_plan: None,
+                compaction_hooks: false,
+                compaction_observed_at: None,
+                compaction_reread: None,
+                context_used_percent: None,
                 home,
                 codex_scoped_hooks: false,
+                codex_prompt_context_hook: false,
                 client_version: account.client_version.clone(),
                 confirmation: None,
                 clear_transcript_path: None,
@@ -506,6 +547,34 @@ impl LaunchPlan {
     }
 
     /// The caller owns the generation directory's lifetime.
+    /// Install the synchronous hooks in the existing launch overlay.
+    pub fn install_compaction_hooks(&mut self, forwarder: &Path) -> io::Result<()> {
+        if self.generation.binding.client != AccountClient::ClaudeCode {
+            return Ok(());
+        }
+        let Some(settings) = &mut self.settings else {
+            return Ok(());
+        };
+        let command = format!(
+            "{} --ade-hook claude_hook",
+            quote_hook_argument(utf8(forwarder)?)
+        );
+        settings["hooks"]["SessionStart"][0]["matcher"] = json!("startup|resume|clear");
+        let compact_start = json!({
+            "matcher": "compact",
+            "hooks": [{"type": "command", "command": format!("{command} SessionStart compact")}]
+        });
+        if let Some(groups) = settings["hooks"]["SessionStart"].as_array_mut() {
+            groups.push(compact_start);
+        }
+        settings["hooks"]["PreCompact"] = json!([{
+            "matcher": "auto|manual",
+            "hooks": [{"type": "command", "command": format!("{command} PreCompact compact")}]
+        }]);
+        self.generation.compaction_hooks = true;
+        Ok(())
+    }
+
     pub fn write_settings(&self, platform: &Platform, dir: &Path) -> io::Result<()> {
         let file = match self.generation.binding.client {
             AccountClient::QwenCode => crate::agents::qwen::SETTINGS_FILE,

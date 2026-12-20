@@ -24,6 +24,7 @@ fn raw(
     reached: bool,
 ) -> AccountLimitWindow {
     AccountLimitWindow {
+        model: None,
         name: name.into(),
         used_percent: used.and_then(Number::from_f64),
         resets_at: resets_at.map(timestamp),
@@ -1187,4 +1188,492 @@ fn account_limits_show_saved_project_budgets_without_a_provider_reading() {
     assert_eq!(api.metered, Some(true));
     assert_eq!(api.projects[0].spend_cap.as_ref(), Some(&cap));
     assert!(api.projects[0].share.is_none());
+}
+
+fn manage(
+    fixture: &Fixture,
+    project: &str,
+    allowed: Vec<crate::store::account_plan::AccountPlanEntry>,
+    overflow: Vec<crate::store::account_plan::AccountOverflowEntry>,
+) {
+    use crate::store::account_plan::AccountPlan;
+    fixture
+        .service
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .replace_account_plan(
+            project,
+            0,
+            AccountPlan {
+                auto_move: true,
+                allowed,
+                overflow,
+            },
+        )
+        .unwrap();
+}
+
+fn primary(
+    account: &str,
+    week: Option<u8>,
+    five_hour: Option<u8>,
+) -> crate::store::account_plan::AccountPlanEntry {
+    use crate::{store::account_plan::AccountPlanEntry, wire::accounts::AccountProjectEntry};
+    AccountPlanEntry {
+        account: AccountProjectEntry {
+            account_id: account.into(),
+            client: None,
+            spend_cap: None,
+        },
+        limit_share_percent: week,
+        five_hour_share_percent: five_hour,
+    }
+}
+
+fn overflow(
+    account: &str,
+    maximum: Option<u8>,
+) -> crate::store::account_plan::AccountOverflowEntry {
+    use crate::store::account_plan::{AccountOverflowEntry, OverflowMaximum};
+    AccountOverflowEntry {
+        account_id: account.into(),
+        client: None,
+        maximum: maximum.map(|max_percent| OverflowMaximum {
+            window: "seven_day".into(),
+            max_percent,
+        }),
+    }
+}
+
+fn projected<'a>(
+    result: &'a UsageLimitsResult,
+    account: &str,
+    project: &str,
+) -> &'a crate::wire::accounts::AccountPlanLimits {
+    find(result, account)
+        .projects
+        .iter()
+        .find(|row| row.project_id == project)
+        .unwrap()
+        .plan_limits
+        .as_ref()
+        .unwrap()
+}
+
+fn managed_gate(
+    limits: &crate::wire::accounts::AccountPlanLimits,
+    kind: gate::GateKind,
+) -> &crate::wire::accounts::AccountPlanGate {
+    limits.gates.iter().find(|gate| gate.kind == kind).unwrap()
+}
+
+fn lifecycle_gates(
+    fixture: &Fixture,
+    project: &str,
+    account: &str,
+    clock: i64,
+) -> Vec<gate::Check> {
+    fixture.with(|store| {
+        let row = store.account(account).unwrap().unwrap();
+        gate::checks(store, &row, Some(project), clock, FRESH).unwrap()
+    })
+}
+
+#[test]
+fn managed_weekly_and_five_hour_shares_agree_across_settings_usage_and_lifecycle() {
+    use gate::GateKind::{FiveHourShare, ProjectShare};
+    let fixture = Fixture::new();
+    let clock = now();
+    let hour = clock.div_euclid(HOUR) * HOUR;
+    let mut spec = AccountSpec::new("codex", AccountClient::Codex, 1);
+    spec.reading = Some(reading(
+        LimitSource::CodexAppServer,
+        clock,
+        LimitVerdict::Room,
+        vec![
+            raw(
+                "codex.primary",
+                Some(50.0),
+                Some(clock + 3 * HOUR),
+                Some(300),
+                false,
+            ),
+            raw(
+                "codex.secondary",
+                Some(60.0),
+                Some(clock + 48 * HOUR),
+                Some(10_080),
+                false,
+            ),
+        ],
+    ));
+    fixture.account(spec);
+    for (project, terminal, input, week, five) in [
+        ("p1", "t1", 2000, Some(40), None),
+        ("p2", "t2", 1000, None, Some(16)),
+    ] {
+        fixture.project(project, 1, false);
+        manage(
+            &fixture,
+            project,
+            vec![primary("codex", week, five)],
+            vec![],
+        );
+        fixture.bucket(BucketSpec {
+            terminal,
+            client: AccountClient::Codex,
+            ..BucketSpec::new(
+                project,
+                "role",
+                Some("codex"),
+                "model",
+                hour,
+                [input, 0, 0, 0],
+            )
+        });
+    }
+    let result = at(&fixture, None, clock);
+    for (project, kind, estimate, total) in
+        [("p1", ProjectShare, 40, 60), ("p2", FiveHourShare, 16, 50)]
+    {
+        let usage = projected(&result, "codex", project);
+        let settings = fixture
+            .with(|store| fixture.service.account_project(store, project))
+            .unwrap();
+        assert_eq!(settings.plan_limits.unwrap(), vec![usage.clone()]);
+        let share = managed_gate(usage, kind);
+        assert_eq!(
+            (share.gate.state, share.gate.percent, share.vendor_percent),
+            (LimitGateState::At, Some(estimate), Some(total)),
+        );
+        assert_eq!(
+            share.gate.resets_at,
+            Some(timestamp(
+                clock
+                    + if kind == ProjectShare {
+                        48 * HOUR
+                    } else {
+                        3 * HOUR
+                    }
+            )),
+        );
+        let stop = gate::stopping(lifecycle_gates(&fixture, project, "codex", clock)).unwrap();
+        assert_eq!((stop.kind, stop.gate), (kind, share.gate.clone()));
+    }
+    let unlimited = managed_gate(projected(&result, "codex", "p2"), ProjectShare);
+    assert_eq!(
+        (unlimited.gate.state, unlimited.gate.percent),
+        (LimitGateState::None, Some(20))
+    );
+}
+
+#[test]
+fn unlimited_five_hour_share_keeps_the_real_limit_and_ceiling() {
+    use gate::GateKind::{Ceiling, FiveHourShare, ProjectShare, VendorLimit};
+    let fixture = Fixture::new();
+    fixture.project("project", 1, false);
+    let mut spec = claude("account", 1);
+    spec.ceiling = Some(90);
+    spec.reading = Some(windowed(AS_OF, 100.0, 24.0));
+    fixture.account(spec);
+    manage(
+        &fixture,
+        "project",
+        vec![primary("account", Some(30), None)],
+        vec![],
+    );
+    let result = at(&fixture, Some("project"), AS_OF);
+    let limits = projected(&result, "account", "project");
+    let week = managed_gate(limits, ProjectShare);
+    assert_eq!(
+        (week.gate.state, week.gate.percent, week.vendor_percent),
+        (LimitGateState::Under, Some(24), Some(24))
+    );
+    assert_eq!(
+        managed_gate(limits, FiveHourShare).gate.state,
+        LimitGateState::None
+    );
+    let checks = lifecycle_gates(&fixture, "project", "account", AS_OF);
+    for kind in [Ceiling, VendorLimit] {
+        let expected = managed_gate(limits, kind);
+        assert_eq!(expected.gate.state, LimitGateState::At);
+        assert_eq!(expected.gate.window.as_deref(), Some("five_hour"));
+        assert_eq!(
+            checks.iter().find(|check| check.kind == kind).unwrap().gate,
+            expected.gate
+        );
+    }
+}
+
+#[test]
+fn stale_partial_and_unreadable_usage_are_unknown_but_zero_always_stops() {
+    use gate::GateKind::{FiveHourShare, ProjectShare};
+    let fixture = Fixture::new();
+    fixture.project("project", 1, false);
+    let mut stale = claude("stale", 1);
+    stale.reading = Some(windowed(AS_OF - FRESH - 1, 10.0, 40.0));
+    fixture.account(stale);
+    let mut partial = claude("partial", 2);
+    partial.reading = Some(stored(
+        LimitVerdict::Unknown,
+        vec![raw(
+            "five_hour",
+            Some(10.0),
+            Some(AS_OF + 3 * HOUR),
+            None,
+            false,
+        )],
+    ));
+    fixture.account(partial);
+    let mut gap = claude("gap", 3);
+    gap.reading = Some(windowed(AS_OF, 10.0, 40.0));
+    fixture.account(gap);
+    fixture.tab(
+        "incomplete",
+        "project",
+        None,
+        "exited",
+        1,
+        AccountClient::ClaudeCode,
+        Some("gap"),
+        (AS_OF - 24 * HOUR, Some(AS_OF - 12 * HOUR)),
+    );
+    fixture.with(|store| {
+        store.connection().execute(
+            r#"UPDATE generations
+             SET launch = json_set(launch, '$.adapter', json('{"binding":{"notes":["usage_unreadable"]}}'))
+             WHERE terminal_id = 'incomplete'"#,
+            [],
+        ).unwrap();
+    });
+    fixture.account(claude("zero", 4));
+    manage(
+        &fixture,
+        "project",
+        vec![
+            primary("stale", Some(30), Some(20)),
+            primary("partial", Some(30), Some(20)),
+            primary("gap", Some(30), Some(20)),
+            primary("zero", Some(0), None),
+        ],
+        vec![],
+    );
+    let result = at(&fixture, None, AS_OF);
+    for account in ["stale", "partial", "gap"] {
+        let limits = projected(&result, account, "project");
+        assert_eq!(
+            managed_gate(limits, ProjectShare).gate.state,
+            LimitGateState::Unknown
+        );
+        assert!(gate::stopping(lifecycle_gates(&fixture, "project", account, AS_OF)).is_none());
+    }
+    let gap = projected(&result, "gap", "project");
+    assert_eq!(
+        managed_gate(gap, FiveHourShare).gate.state,
+        LimitGateState::Under
+    );
+    let stop = gate::stopping(lifecycle_gates(&fixture, "project", "zero", AS_OF)).unwrap();
+    assert_eq!(
+        (stop.kind, stop.limit, stop.gate.state),
+        (ProjectShare, 0, LimitGateState::At)
+    );
+}
+
+#[test]
+fn overflow_uses_the_named_account_total_and_allows_equality() {
+    use gate::GateKind::{OverflowMaximum, VendorLimit};
+    let fixture = Fixture::new();
+    fixture.project("project", 1, false);
+    for (id, week) in [
+        ("below", 49.9),
+        ("equal", 50.0),
+        ("above", 50.01),
+        ("unlimited", 75.0),
+    ] {
+        let mut spec = claude(id, 1);
+        spec.reading = Some(windowed(AS_OF, 20.0, week));
+        fixture.account(spec);
+    }
+    let mut missing = claude("missing", 2);
+    missing.reading = Some(stored(
+        LimitVerdict::Room,
+        vec![raw(
+            "five_hour",
+            Some(25.0),
+            Some(AS_OF + 3 * HOUR),
+            None,
+            false,
+        )],
+    ));
+    fixture.account(missing);
+    manage(
+        &fixture,
+        "project",
+        vec![],
+        vec![
+            overflow("below", Some(50)),
+            overflow("equal", Some(50)),
+            overflow("above", Some(50)),
+            overflow("missing", Some(50)),
+            overflow("unlimited", None),
+        ],
+    );
+    let result = at(&fixture, Some("project"), AS_OF);
+    assert_eq!(
+        order(&result),
+        ["below", "equal", "above", "missing", "unlimited"]
+    );
+    for (account, state, percent) in [
+        ("below", LimitGateState::Under, Some(49)),
+        ("equal", LimitGateState::Under, Some(50)),
+        ("above", LimitGateState::At, Some(50)),
+        ("missing", LimitGateState::Unknown, None),
+    ] {
+        let limits = projected(&result, account, "project");
+        let maximum = managed_gate(limits, OverflowMaximum);
+        assert_eq!((maximum.gate.state, maximum.gate.percent), (state, percent));
+        let checks = lifecycle_gates(&fixture, "project", account, AS_OF);
+        assert_eq!(
+            checks
+                .iter()
+                .find(|check| check.kind == OverflowMaximum)
+                .unwrap()
+                .gate,
+            maximum.gate
+        );
+        assert_eq!(gate::stopping(checks).is_some(), account == "above");
+    }
+    let unlimited = projected(&result, "unlimited", "project");
+    assert_eq!(unlimited.gates.len(), 1);
+    assert_eq!(
+        managed_gate(unlimited, VendorLimit).gate.state,
+        LimitGateState::Under
+    );
+}
+
+#[test]
+fn quota_only_does_not_prove_a_share_and_metered_or_removed_accounts_stay_unavailable() {
+    use crate::wire::accounts::AccountPlanUnavailable;
+    use gate::GateKind::{ProjectShare, VendorLimit};
+    let fixture = Fixture::new();
+    fixture.project("project", 1, false);
+    let mut qwen = AccountSpec::new("qwen", AccountClient::QwenCode, 1);
+    qwen.reading = Some(reading(
+        LimitSource::QwenQuotaError,
+        AS_OF,
+        LimitVerdict::Full,
+        vec![raw("quota", None, Some(AS_OF + HOUR), None, true)],
+    ));
+    fixture.account(qwen);
+    let mut metered = claude("metered", 2);
+    metered.sign_in.method = Some("api_key".into());
+    fixture.account(metered);
+    fixture.account(claude("removed", 3));
+    manage(
+        &fixture,
+        "project",
+        vec![
+            primary("qwen", Some(50), None),
+            primary("metered", None, None),
+            primary("removed", None, None),
+        ],
+        vec![],
+    );
+    fixture.with(|store| {
+        store
+            .connection()
+            .execute(
+                "UPDATE accounts SET removed_at = 1 WHERE id = 'removed'",
+                [],
+            )
+            .unwrap();
+    });
+    let usage = at(&fixture, None, AS_OF);
+    let quota = projected(&usage, "qwen", "project");
+    assert_eq!(
+        managed_gate(quota, ProjectShare).gate.state,
+        LimitGateState::Unknown
+    );
+    assert_eq!(
+        managed_gate(quota, VendorLimit).gate.state,
+        LimitGateState::At
+    );
+    let after = at(&fixture, None, AS_OF + HOUR);
+    assert_eq!(
+        managed_gate(projected(&after, "qwen", "project"), VendorLimit)
+            .gate
+            .state,
+        LimitGateState::None
+    );
+    assert_eq!(
+        projected(&usage, "metered", "project").unavailable,
+        Some(AccountPlanUnavailable::Metered),
+    );
+    let settings = fixture
+        .with(|store| fixture.service.account_project(store, "project"))
+        .unwrap();
+    assert_eq!(
+        settings.plan_limits.unwrap()[2].unavailable,
+        Some(AccountPlanUnavailable::Removed)
+    );
+}
+
+#[test]
+fn qwen_without_a_reading_can_start_on_an_unlimited_primary_row() {
+    let fixture = Fixture::new();
+    fixture.project("unlimited", 1, false);
+    fixture.project("capped", 2, false);
+    fixture.account(AccountSpec::new("qwen", AccountClient::QwenCode, 1));
+    manage(
+        &fixture,
+        "unlimited",
+        vec![primary("qwen", None, None)],
+        vec![],
+    );
+    manage(
+        &fixture,
+        "capped",
+        vec![primary("qwen", Some(50), None)],
+        vec![],
+    );
+    fixture.with(|store| {
+        let row = store.account("qwen").unwrap().unwrap();
+        assert!(
+            gate::start_refusal(store, &row, Some("unlimited"), AS_OF, FRESH)
+                .unwrap()
+                .is_none()
+        );
+        let refusal = gate::start_refusal(store, &row, Some("capped"), AS_OF, FRESH)
+            .unwrap()
+            .unwrap();
+        assert_eq!(refusal.details["reason"], "share_unknown");
+        assert_eq!(
+            fixture.service.recovery_verdict(&row),
+            LimitVerdict::Unknown
+        );
+    });
+}
+
+#[test]
+fn qwen_without_a_reading_can_start_on_an_overflow_row_without_a_maximum() {
+    let fixture = Fixture::new();
+    fixture.project("unlimited", 1, false);
+    fixture.project("capped", 2, false);
+    fixture.account(AccountSpec::new("qwen", AccountClient::QwenCode, 1));
+    manage(&fixture, "unlimited", vec![], vec![overflow("qwen", None)]);
+    manage(&fixture, "capped", vec![], vec![overflow("qwen", Some(50))]);
+    fixture.with(|store| {
+        let row = store.account("qwen").unwrap().unwrap();
+        assert!(
+            gate::start_refusal(store, &row, Some("unlimited"), AS_OF, FRESH)
+                .unwrap()
+                .is_none()
+        );
+        let refusal = gate::start_refusal(store, &row, Some("capped"), AS_OF, FRESH)
+            .unwrap()
+            .unwrap();
+        assert_eq!(refusal.details["reason"], "overflow_maximum_unknown");
+    });
 }

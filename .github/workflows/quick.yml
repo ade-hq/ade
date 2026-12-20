@@ -5,7 +5,7 @@ name: ADE quick
 # gate.yml has no branch-push trigger: GitHub counts a skipped required check as
 # passing, so a quick run must leave the required `gate` check missing, and
 # scripts/check-policy.mjs enforces that. The full gate of a branch is a push of
-# its head to full/<branch>, which gate.yml runs; scripts/ci/full-gate.mjs does
+# its head to a full/queue-N/<branch> ref; scripts/ci/full-gate.mjs does
 # it. The rules of gate.yml hold here too: GitHub-hosted runners, and only in
 # ade-hq/ade.
 on:
@@ -127,14 +127,17 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Run Vitest
         if: matrix.suite == 'workspace'
+        timeout-minutes: 1
         run: bun run test:ui
       - name: Build web assets
         run: bun run build
       - name: Run Rust workspace tests
         if: matrix.suite == 'workspace'
+        timeout-minutes: 17
         run: bun run test:rust
       - name: Run Rust loopback and desktop tests
         if: matrix.suite == 'features'
+        timeout-minutes: 20
         run: |
           bun run test:rust:loopback
           bun run test:rust:desktop-e2e
@@ -142,6 +145,7 @@ jobs:
       # every test entry point refuses, and the escape lets through one named script or spec.
       - name: Prove the local-test guard
         if: matrix.suite == 'workspace'
+        timeout-minutes: 1
         run: bash scripts/ci/check-local-test-guard.sh
 
   # `npm run check` is check:source and check:targets; the quick lane runs

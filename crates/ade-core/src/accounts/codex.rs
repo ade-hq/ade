@@ -10,7 +10,7 @@ use std::{
 };
 
 use ade_platform::{LaunchSpec, PipedStdio, Platform, Signal};
-use chrono::DateTime;
+use chrono::{DateTime, Datelike};
 use serde::Deserialize;
 use serde_json::{Number, Value};
 
@@ -19,7 +19,8 @@ use crate::{
     store::AccountRecord,
     supervisor::timestamp,
     wire::accounts::{
-        AccountClient, AccountLimitWindow, AccountSignIn, HomeState, SignInSource, SignInState,
+        AccountClient, AccountLimitWindow, AccountSignIn, CodexCredits, CodexResetGrants,
+        HomeState, SignInSource, SignInState,
     },
 };
 
@@ -37,6 +38,10 @@ const OUTPUT_BYTES: usize = 1024 * 1024;
 #[cfg(test)]
 #[path = "codex_kept_home.rs"]
 mod kept_home;
+
+#[cfg(test)]
+#[path = "codex_credit_tests.rs"]
+mod credit_tests;
 
 // The sole writer sends less than the minimum pipe capacity in total, even if
 // the server never reads stdin. Only the stdout reader needs a separate thread.
@@ -64,6 +69,7 @@ struct Identity {
 struct RateLimits {
     rate_limits: Bucket,
     rate_limits_by_limit_id: Option<BTreeMap<String, Bucket>>,
+    rate_limit_reset_credits: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +79,7 @@ struct Bucket {
     primary: Option<Window>,
     secondary: Option<Window>,
     rate_limit_reached_type: Option<String>,
+    credits: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -122,20 +129,42 @@ pub(super) fn sign_in_at(
     })
 }
 
-/// Read the windows reported by Codex. The caller owns caching and the room verdict.
+pub(super) struct Reading {
+    pub windows: Vec<AccountLimitWindow>,
+    pub credits: Option<CodexCredits>,
+    pub reset_grants: Option<CodexResetGrants>,
+}
+
+/// Read what Codex reports. The caller owns caching and the room verdict.
 pub fn read_limits(
     platform: &Platform,
     row: &AccountRecord,
     timeout: Duration,
 ) -> Option<Vec<AccountLimitWindow>> {
-    let result: RateLimits = serde_json::from_value(probe(
+    read_report(platform, row, timeout).map(|report| report.windows)
+}
+
+pub(super) fn read_report(
+    platform: &Platform,
+    row: &AccountRecord,
+    timeout: Duration,
+) -> Option<Reading> {
+    parse_limits(probe(
         platform,
         row,
         row.canonical.as_path(),
         timeout,
         LIMITS_READ,
     )?)
-    .ok()?;
+}
+
+fn parse_limits(value: Value) -> Option<Reading> {
+    let result: RateLimits = serde_json::from_value(value).ok()?;
+    let credits = result.rate_limits.credits.as_ref().and_then(credits);
+    let reset_grants = result
+        .rate_limit_reset_credits
+        .as_ref()
+        .and_then(reset_grants);
     let mut buckets = result.rate_limits_by_limit_id.unwrap_or_default();
     buckets
         .entry(result.rate_limits.limit_id.clone())
@@ -160,6 +189,7 @@ pub fn read_limits(
             };
             windows.push(AccountLimitWindow {
                 name: format!("{id}.{side}"),
+                model: None,
                 used_percent: window.used_percent,
                 resets_at,
                 window_minutes: window.window_duration_mins,
@@ -167,7 +197,38 @@ pub fn read_limits(
             });
         }
     }
-    Some(windows)
+    Some(Reading {
+        windows,
+        credits,
+        reset_grants,
+    })
+}
+
+fn credits(value: &Value) -> Option<CodexCredits> {
+    let balance = value["balance"]
+        .as_number()
+        .cloned()
+        .or_else(|| value["balance"].as_str()?.parse::<Number>().ok());
+    let unlimited = value["unlimited"].as_bool();
+    (balance.is_some() || unlimited.is_some()).then_some(CodexCredits { balance, unlimited })
+}
+
+fn reset_grants(value: &Value) -> Option<CodexResetGrants> {
+    let available_count = u32::try_from(value["availableCount"].as_u64()?).ok()?;
+    let earliest_reported_expires_at = value["credits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|grant| grant["status"] == "available" && grant["resetType"] == "codexRateLimits")
+        .filter_map(|grant| DateTime::from_timestamp(grant["expiresAt"].as_i64()?, 0))
+        .filter(|expiry| (1970..=9999).contains(&expiry.year()))
+        .min()
+        .filter(|_| available_count > 0)
+        .map(|expiry| timestamp(expiry.timestamp_millis()));
+    Some(CodexResetGrants {
+        available_count,
+        earliest_reported_expires_at,
+    })
 }
 
 fn probe(

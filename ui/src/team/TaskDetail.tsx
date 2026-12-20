@@ -2,7 +2,14 @@
 // request, the messages, the review, the checks and the merge, and the close
 // record once closed. On a phone every part folds to one line and the first
 // part that needs attention is open (tasks.md 9.2).
-import { For, Show, createEffect, createUniqueId, untrack } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  untrack,
+} from "solid-js";
 import { strings } from "../strings";
 import { BoardTaskDetails } from "./BoardTaskDetails";
 import {
@@ -33,6 +40,7 @@ import {
   lastVerdict,
   openBlocking,
   outcomeLabel,
+  type MessageAsk,
 } from "./TaskParts";
 import type {
   CheckItem,
@@ -331,11 +339,15 @@ function firstAttention(session: TeamSession, task: Task): PartName {
 function TaskParts(props: {
   session: TeamSession;
   task: Task;
+  message?: MessageAsk;
   onOpenAgent: (agentId: string, opener: string) => void;
 }) {
   const phone = createPhone();
-  // Taken once: a part the owner opened or closed stays so.
-  const first = untrack(() => firstAttention(props.session, props.task));
+  // Taken once: a part the owner opened or closed stays so. A message
+  // opened from a search opens the thread.
+  const first = untrack(() =>
+    props.message ? "messages" : firstAttention(props.session, props.task),
+  );
   const lines = () => partLines(props.session, props.task);
   const log = () => props.task.reviewLog;
   const verdict = () => lastVerdict(log());
@@ -435,8 +447,13 @@ function TaskParts(props: {
               : null
           }
           open={first === "messages"}
+          reveal={props.message}
         >
-          <MessagesBody session={props.session} task={props.task} />
+          <MessagesBody
+            session={props.session}
+            task={props.task}
+            found={props.message}
+          />
         </TaskPart>
       </div>
 
@@ -527,6 +544,7 @@ function TaskParts(props: {
 function TaskBody(props: {
   session: TeamSession;
   task: Task;
+  message?: MessageAsk;
   backLabel: string;
   onBack: () => void;
   onOpenAgent: (agentId: string, opener: string) => void;
@@ -534,10 +552,20 @@ function TaskBody(props: {
 }) {
   const titleId = createUniqueId();
   const problem = () => holderProblem(props.session, props.task);
-  // A task from the core reads its whole record when it opens.
+  // A search result can name a message older than the newest thread page.
   createEffect(
-    () => props.task.id,
-    (id) => props.session.openTask(id),
+    () => [props.task.id, props.message] as const,
+    ([id, ask]) => {
+      const finish = ask?.arrival?.finish;
+      props.session.openTask(
+        id,
+        ask?.id,
+        finish &&
+          ((found) => {
+            if (!found) finish();
+          }),
+      );
+    },
   );
   const solo = () =>
     Boolean(
@@ -646,6 +674,7 @@ function TaskBody(props: {
           <TaskParts
             session={props.session}
             task={props.task}
+            message={props.message}
             onOpenAgent={props.onOpenAgent}
           />
         </Show>
@@ -654,9 +683,81 @@ function TaskBody(props: {
   );
 }
 
+/**
+ * A task the team does not hold. A search finds tasks older than the board's
+ * window, so its row is read by key before the view says it is gone
+ * (review B19). Only the core's answer that it has no such task says so; a
+ * read the connection drops goes on over the next one, and a read refused on
+ * a live connection can be asked again (review B21).
+ */
+function TaskLookup(props: {
+  session: TeamSession;
+  taskId: string;
+  message?: MessageAsk;
+  backLabel: string;
+  onBack: () => void;
+}) {
+  const [lookup, setLookup] = createSignal<{
+    id: string;
+    state: "looking" | "missing" | "failed";
+  }>();
+  const [tries, setTries] = createSignal(0);
+  let asked: string | undefined;
+  createEffect(
+    // A core-backed team asks once this connection's rows are read.
+    () => [props.taskId, props.session.team.ready !== false, tries()] as const,
+    ([id, ready]) => {
+      if (!ready || asked === id) return;
+      asked = id;
+      setLookup({ id, state: "looking" });
+      props.session.findTask(id).then(
+        (found) => {
+          if (!found) {
+            if (props.taskId === id) props.message?.arrival?.finish();
+            setLookup({ id, state: "missing" });
+          }
+        },
+        () => {
+          if (props.taskId === id) props.message?.arrival?.finish();
+          setLookup({ id, state: "failed" });
+        },
+      );
+    },
+  );
+  const state = () => {
+    const now = lookup();
+    return now?.id === props.taskId ? now.state : "looking";
+  };
+  return (
+    <div class="team-view">
+      <TeamBack label={props.backLabel} onBack={props.onBack} />
+      <p class="muted" tabindex="-1" data-view-title>
+        {state() === "missing"
+          ? text.missing
+          : state() === "failed"
+            ? text.taskLoadFailed
+            : text.cards.loading}
+      </p>
+      <Show when={state() === "failed"}>
+        <button
+          type="button"
+          onClick={() => {
+            asked = undefined;
+            setTries((count) => count + 1);
+          }}
+        >
+          {text.retry}
+        </button>
+      </Show>
+    </div>
+  );
+}
+
 export function TaskDetail(props: {
   session: TeamSession;
   taskId: string;
+  /** A message of the task to show, opened from a search. */
+  message?: MessageAsk;
   backLabel: string;
   onBack: () => void;
   onOpenAgent: (agentId: string, opener: string) => void;
@@ -666,18 +767,20 @@ export function TaskDetail(props: {
     <Show
       when={props.session.task(props.taskId)}
       fallback={
-        <div class="team-view">
-          <TeamBack label={props.backLabel} onBack={props.onBack} />
-          <p class="muted" tabindex="-1" data-view-title>
-            {text.missing}
-          </p>
-        </div>
+        <TaskLookup
+          session={props.session}
+          taskId={props.taskId}
+          message={props.message}
+          backLabel={props.backLabel}
+          onBack={props.onBack}
+        />
       }
     >
       {(task) => (
         <TaskBody
           session={props.session}
           task={task()}
+          message={props.message}
           backLabel={props.backLabel}
           onBack={props.onBack}
           onOpenAgent={props.onOpenAgent}

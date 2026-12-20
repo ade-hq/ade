@@ -1,0 +1,133 @@
+{
+  "cases": [
+    {
+      "name": "Local owner reads the current pick policy",
+      "ref": "pick.schema.json#/$defs/policy_get_request",
+      "message": {"t":"req","id":1,"op":"pick.policy.get","args":{}}
+    },
+    {
+      "name": "Owner replaces one policy revision",
+      "ref": "pick.schema.json#/$defs/policy_replace_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "pick.policy.replace",
+        "op_id": "01a254bc-f780-7008-8006-5eed00000008",
+        "args": {
+          "policy": {
+            "version": 1,
+            "owner": {},
+            "kinds": {
+              "standing": [
+                {"client":"codex","model":"gpt-5.4","tier":1,"effort":"high"}
+              ],
+              "client": [
+                {"client":"codex","model":"gpt-5.4","tier":1,"effort":"high"}
+              ],
+              "helper": [
+                {"client":"codex","model":"gpt-5.4","tier":1,"effort":"high"}
+              ],
+              "routine": [
+                {"client":"codex","model":"gpt-5.4","tier":1,"effort":"high"}
+              ],
+              "research": [
+                {"client":"codex","model":"gpt-5.4","tier":1,"effort":"high"}
+              ],
+              "implementation": [
+                {"client":"codex","model":"gpt-5.4","tier":1,"effort":"high"}
+              ],
+              "review": [
+                {"client":"codex","model":"gpt-5.4","tier":1,"effort":"high"}
+              ],
+              "critical": [
+                {"client":"codex","model":"gpt-5.4","tier":1,"effort":"high"}
+              ],
+              "design": [
+                {"client":"codex","model":"gpt-5.4","tier":1,"effort":"high"}
+              ]
+            }
+          },
+          "expected_revision": {
+            "policy": "0000000000000000000000000000000000000000000000000000000000000000",
+            "engine": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "PM lists active holds for its project",
+      "ref": "pick.schema.json#/$defs/hold_list_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "pick.hold.list",
+        "args": {"project_id":"01a254bc-f780-7006-8006-5eed00000006"}
+      }
+    },
+    {
+      "name": "PM sets an account hold with impact confirmation",
+      "ref": "pick.schema.json#/$defs/hold_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "pick.hold.set",
+        "op_id": "01a254bc-f780-7008-8006-5eed00000008",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "account_id": "01a254bc-f780-7007-8006-5eed00000007",
+          "until": "2026-12-18T05:00:00Z",
+          "why": "Provider maintenance",
+          "confirm_impact": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      }
+    },
+    {
+      "name": "PM lifts a named hold",
+      "ref": "pick.schema.json#/$defs/hold_lift_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "pick.hold.lift",
+        "op_id": "01a254bc-f780-7008-8006-5eed00000008",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "account_id": "01a254bc-f780-7007-8006-5eed00000007",
+          "hold_id": "01a254bc-f780-7008-8006-5eed00000008"
+        }
+      }
+    },
+    {
+      "name": "PM records dated owner words for one start",
+      "ref": "pick.schema.json#/$defs/exception_record_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "pick.exception.record",
+        "op_id": "01a254bc-f780-7008-8006-5eed00000008",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "start_op_id": "01a254bc-f780-7007-8006-5eed00000007",
+          "tuple": {"client":"claude_code","model":"claude-fable-5-2","effort":"high"},
+          "owner_words": "Use this model for this start.",
+          "said_at": "2026-12-18T05:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "Role reads the next page of project pick history",
+      "ref": "pick.schema.json#/$defs/history_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "pick.history",
+        "args": {
+          "project_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "after": 5,
+          "limit": 10,
+          "role_id": "01a254bc-f780-7008-8006-5eed00000008",
+          "task_id": "01a254bc-f780-7007-8006-5eed00000007"
+        }
+      }
+    }
+  ]
+}

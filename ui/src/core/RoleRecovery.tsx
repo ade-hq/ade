@@ -7,6 +7,7 @@ import type {
   Common_RecoveryAuthority,
   Common_RoleRecovery,
 } from "../ipc/wire.generated";
+import { focusQuietly } from "../actions/arrival";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { SettingsSwitch } from "../components/SettingsSwitch";
@@ -83,8 +84,9 @@ export function RecoveryForm(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   let form: HTMLFormElement | undefined;
+  // From the palette's other tab, without a scroll (arrival.ts).
   onSettled(() =>
-    form?.querySelector<HTMLElement>('input[role="switch"]')?.focus(),
+    focusQuietly(form?.querySelector<HTMLElement>('input[role="switch"]')),
   );
   const roles = () => actions()?.projectRoles(props.projectId) ?? [];
   const duties = () => roles().filter((role) => role.duty);
@@ -165,6 +167,7 @@ export function RecoveryForm(props: {
       <div class="single-agent-field">
         <label for={authorityId}>{text().authority}</label>
         <Dropdown
+          anchored
           id={authorityId}
           label={text().authority}
           value={authority()}
@@ -180,6 +183,7 @@ export function RecoveryForm(props: {
         <div class="single-agent-field">
           <label for={dutyId}>{text().dutyRole}</label>
           <Dropdown
+            anchored
             id={dutyId}
             label={text().dutyRole}
             value={duty()}
@@ -205,6 +209,7 @@ export function RecoveryForm(props: {
       <div class="single-agent-field">
         <label for={pmId}>{text().pm}</label>
         <Dropdown
+          anchored
           id={pmId}
           label={text().pm}
           value={pm()}

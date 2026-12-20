@@ -2,6 +2,7 @@
 // step and the browser's back goes to the previous step.
 // Each step is a history entry; «Отмена» goes back past all of them.
 import { createSignal, onSettled, type Accessor } from "solid-js";
+import { traverseHistory } from "../actions/arrival";
 
 export const wizardSteps = ["name", "code", "agents", "plan"] as const;
 export type WizardStep = (typeof wizardSteps)[number];
@@ -99,7 +100,7 @@ export function createWizardNav(): WizardNav {
       // The browser's back, when the entry before this one is that step;
       // after «Изменить» or a step opened by its address, a new entry.
       if (previousOf(history.state) === previous) {
-        history.back();
+        traverseHistory(-1);
         return;
       }
       go(previous);
@@ -108,7 +109,7 @@ export function createWizardNav(): WizardNav {
       const depth = depthOf(history.state);
       if (depth > 0) {
         // popstate brings back the page the wizard was opened from.
-        history.go(-depth);
+        traverseHistory(-depth);
         return;
       }
       history.replaceState(null, "", stepUrl(null));
@@ -127,7 +128,7 @@ export function createWizardNav(): WizardNav {
         // Registered after the views' own listeners, so it runs once they
         // have read the page the wizard was opened from.
         window.addEventListener("popstate", after);
-        history.go(-depth);
+        traverseHistory(-depth);
         return;
       }
       history.replaceState(null, "", stepUrl(null));

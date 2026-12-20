@@ -106,7 +106,7 @@ pub(crate) fn paths(ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, Platform
 }
 
 /// `SHGetKnownFolderPath`, not the environment, which a parent process can change (4.2).
-fn known_folder(id: &GUID) -> Result<PathBuf, PlatformError> {
+pub(super) fn known_folder(id: &GUID) -> Result<PathBuf, PlatformError> {
     let mut path = std::ptr::null_mut();
     // SAFETY: a known-folder id and an output pointer; the string is freed below.
     let result = unsafe {

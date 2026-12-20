@@ -12,7 +12,9 @@ pub(crate) mod icons;
 pub(crate) mod import;
 pub(crate) mod install;
 mod launch;
+mod model_catalog;
 mod models;
+mod plan_editor;
 pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable, plain_home};
 pub(crate) mod limits;
 pub(crate) mod moves;
@@ -76,6 +78,7 @@ pub(crate) struct Registry {
     // always the list `account.probe_home` accepts paths from.
     scan: Mutex<Option<ScanMemory>>,
     versions: versions::Cache,
+    model_catalogs: model_catalog::Catalogs,
     pub(crate) projections: projection::Projections,
 }
 
@@ -100,6 +103,7 @@ impl Default for Registry {
             observed: Mutex::default(),
             scan: Mutex::default(),
             versions: versions::Cache::default(),
+            model_catalogs: model_catalog::Catalogs::default(),
             projections: projection::Projections::default(),
         }
     }
@@ -225,7 +229,41 @@ impl Service {
         validate_project(store, project)?;
         let settings = store.project_accounts(project).map_err(store_error)?;
         let shares = Some(self.project_shares(store, project).map_err(store_error)?);
-        Ok(AccountProjectResult { settings, shares })
+        let plan_limits = if store
+            .has_managed_account_plan(project)
+            .map_err(store_error)?
+        {
+            let saved = store.project_account_plan(project).map_err(store_error)?;
+            let at = now();
+            let mut limits = Vec::new();
+            for (id, entry) in gate::managed::entries(&saved.plan) {
+                let row = store.account(id).map_err(store_error)?;
+                let value = match &row {
+                    Some(row) => gate::managed::project(
+                        store,
+                        row,
+                        project,
+                        entry,
+                        at,
+                        self.accounts.limits.fresh_ms,
+                    ),
+                    None => Ok(crate::wire::accounts::AccountPlanLimits {
+                        account_id: id.into(),
+                        gates: Vec::new(),
+                        unavailable: Some(crate::wire::accounts::AccountPlanUnavailable::Removed),
+                    }),
+                };
+                limits.push(value.map_err(store_error)?);
+            }
+            Some(limits)
+        } else {
+            None
+        };
+        Ok(AccountProjectResult {
+            settings,
+            shares,
+            plan_limits,
+        })
     }
 
     pub(crate) fn set_account_project(
@@ -234,7 +272,21 @@ impl Service {
         principal: &Principal,
         settings: &AccountProjectSettings,
     ) -> Result<AccountProjectResult> {
-        let saved = self.account_project(store, &settings.project_id)?.settings;
+        validate_project(store, &settings.project_id)?;
+        if store
+            .has_managed_account_plan(&settings.project_id)
+            .map_err(store_error)?
+        {
+            return Err(error(
+                ErrorCode::Conflict,
+                "This project requires an account-plan client",
+                false,
+                json!({"state": "managed_account_plan"}),
+            ));
+        }
+        let saved = store
+            .project_accounts(&settings.project_id)
+            .map_err(store_error)?;
         let mut settings = settings.clone();
         let mut seen = std::collections::HashSet::new();
         for (index, entry) in settings.allowed.iter_mut().enumerate() {
@@ -272,6 +324,7 @@ impl Service {
         Ok(AccountProjectResult {
             settings,
             shares: None,
+            plan_limits: None,
         })
     }
 
@@ -299,13 +352,7 @@ impl Service {
                 return Err(invalid("/args/account_id", "client_mismatch"));
             }
             let account = self.account_view(row);
-            let reason = match (account.home.state, account.sign_in.state) {
-                (HomeState::Missing | HomeState::NotADirectory, _) => Some("home_missing"),
-                (_, SignInState::SignedOut) => Some("signed_out"),
-                (_, SignInState::Expired) => Some("expired"),
-                _ => None,
-            };
-            if let Some(reason) = reason {
+            if let Some(reason) = unusable_reason(&account) {
                 return Err(unusable(&id, reason));
             }
             ResolveResult {
@@ -498,6 +545,24 @@ impl Service {
             if args.client == AccountClient::Codex {
                 self.link_codex_home(&path, &id)
                     .map_err(|cause| path_error(cause, &root, "account.create"))?;
+            }
+            if args.client == AccountClient::ClaudeCode {
+                let settings = path.join("settings.json");
+                crate::lan::records::save_json(
+                    self.platform.paths.as_ref(),
+                    &settings,
+                    &json!({"idleCompaction": true, "autoCompactWindow": 400000}),
+                )
+                .map_err(|_| {
+                    path_error(
+                        PlatformError::Io {
+                            op: "write Claude settings",
+                            source: std::io::Error::other("could not initialize Claude settings"),
+                        },
+                        &settings,
+                        "account.create",
+                    )
+                })?;
             }
             self.inspect_home(&path.to_string_lossy(), args.client, "account.create")
         })();
@@ -738,6 +803,7 @@ impl Service {
                 Change::ClearAccountPreferences(id),
             ],
         )?;
+        self.accounts.model_catalogs.remove(id);
         self.accounts
             .observed
             .lock()
@@ -1078,6 +1144,16 @@ fn get(store: &Store, id: &str) -> Result<AccountRecord> {
         .account(id)
         .map_err(store_error)?
         .ok_or_else(|| not_found("account", id))
+}
+
+/// Why no launch can use the account as it was last checked.
+pub(crate) fn unusable_reason(account: &Account) -> Option<&'static str> {
+    match (account.home.state, account.sign_in.state) {
+        (HomeState::Missing | HomeState::NotADirectory, _) => Some("home_missing"),
+        (_, SignInState::SignedOut) => Some("signed_out"),
+        (_, SignInState::Expired) => Some("expired"),
+        _ => None,
+    }
 }
 
 pub(crate) fn home_state(path: &Path) -> HomeState {

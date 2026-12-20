@@ -503,7 +503,7 @@
         const parts = all("span", quiet).filter(shown);
         const tops = parts.map((part) => part.getBoundingClientRect().top);
         if (
-          !text(quiet).endsWith("нет ролей") ||
+          !text(quiet).endsWith("Агент не запущен") ||
           parts.length !== 2 ||
           Math.max(...tops) - Math.min(...tops) > 6
         )
@@ -874,10 +874,10 @@
       ).click();
       await until("the agent's card", () => shown(header()));
     }
-    /** ADE-73: before its start the agent is one row; «Запустить» opens the form. */
+    /** Before its first start, «Запустить агента» opens the form. */
     async function startAgent() {
-      const open = await until("the agent's «Запустить»", () =>
-        button("Запустить", agent()),
+      const open = await until("the agent's «Запустить агента»", () =>
+        button("Запустить агента", agent()),
       );
       if (open.getAttribute("aria-expanded") !== "true") open.click();
       await press("Запустить Claude Code", agent());
@@ -910,7 +910,7 @@
     async function working() {
       await until(
         "the agent or its start",
-        () => header() || button("Запустить", agent()),
+        () => header() || button("Запустить агента", agent()),
         20_000,
       );
       if (!header()) await startAgent();
@@ -920,8 +920,14 @@
         20_000,
       );
       if (reported() === "ended") {
+        await until("Start is available", () => {
+          const start = button("Запустить", header());
+          return start && !start.disabled;
+        });
         await more();
-        await press("Новая сессия", header());
+        if (button("Перезапустить с новой сессией", header()))
+          await press("Перезапустить с новой сессией", header());
+        else await press("Запустить", header());
         await until(
           "the new session",
           () => reported() === "waiting_input",
@@ -971,7 +977,7 @@
         );
         toTop();
         await shot(`single-agent-idle-${width}`);
-        const open = button("Запустить", agent());
+        const open = button("Запустить агента", agent());
         if (open?.getAttribute("aria-expanded") !== "true") open?.click();
         await until("the start form", () =>
           button("Запустить Claude Code", agent()),
@@ -998,22 +1004,6 @@
       },
     );
     await separately(
-      `a second role is refused with its reason at ${width}px`,
-      async () => {
-        await more();
-        const second = button("Добавить агента", header());
-        const reason = document.getElementById(
-          second?.getAttribute("aria-describedby") ?? "",
-        );
-        if (
-          !second?.disabled ||
-          text(reason) !==
-            "В этом проекте работает один агент. Второй появится вместе с командным режимом."
-        )
-          throw new Error(`second role: ${text(reason) || "no reason"}`);
-      },
-    );
-    await separately(
       `«Остановить» asks first while the agent works at ${width}px`,
       async () => {
         await working();
@@ -1035,12 +1025,74 @@
       },
     );
     await separately(
-      `«Новая сессия» asks first while the agent works at ${width}px`,
-      () => asksFirst("Новая сессия", "Да, новая сессия"),
+      `«Перезапустить с новой сессией» asks first while the agent works at ${width}px`,
+      () =>
+        asksFirst(
+          "Перезапустить с новой сессией",
+          "Да, перезапустить с новой сессией",
+        ),
     );
     await separately(
-      `«Продолжить» asks first while the agent works at ${width}px`,
-      () => asksFirst("Продолжить", "Да, продолжить"),
+      `restarting the current session asks first while the agent works at ${width}px`,
+      () =>
+        asksFirst(
+          "Перезапустить ту же сессию",
+          "Да, перезапустить ту же сессию",
+        ),
+    );
+    await separately(
+      `the owner confirms team mode from Overview without role control at ${width}px`,
+      async () => {
+        await more();
+        if (button("Добавить агента", header()))
+          throw new Error("the single-agent menu offered to add another agent");
+        await press("Ещё действия", header());
+        const tab = (label) =>
+          all('[role="tab"]').find(
+            (item) => shown(item) && text(item) === label,
+          );
+        (await until("the Settings tab", () => tab("Настройки"))).click();
+        const panel = await until("the project Settings panel", () => {
+          const current = document.querySelector(".project-settings");
+          return shown(current) ? current : null;
+        });
+        if (panel.querySelector(".control-project-mode"))
+          throw new Error("Settings shows a mode switch without control");
+        (await until("the Overview tab", () => tab("Обзор"))).click();
+        const mode = await until("the single-agent mode row", () => {
+          const row = agent()?.querySelector(".role-tab-mode");
+          return shown(row) ? row : null;
+        });
+        if (
+          text(mode.querySelector(".role-tab-mode-name")) !==
+          "Режим: один агент"
+        )
+          throw new Error("the Overview is missing its single-agent mode");
+        if (!button("Собрать команду", mode)?.classList.contains("quiet"))
+          throw new Error("the owner is missing the quiet mode action");
+        const confirm = () => mode.querySelector(".core-confirm");
+        await press("Собрать команду", mode);
+        const prompt = await until("the team-mode confirmation", confirm);
+        if (
+          text(prompt.querySelector("p")) !==
+          "В проекте можно будет запускать несколько ролей. Запущенные агенты продолжат работу."
+        )
+          throw new Error("the confirmation does not describe team mode");
+        if (tab("Агенты"))
+          throw new Error("team mode started before confirmation");
+        await press("Отмена", prompt);
+        await until("the team-mode confirmation closes", () => !confirm());
+        if (tab("Агенты"))
+          throw new Error("cancelling the confirmation enabled team mode");
+        await press("Собрать команду", mode);
+        await press(
+          "Перейти в командный режим",
+          await until("the team-mode confirmation reopens", confirm),
+        );
+        await until("the Agents tab after switching modes", () =>
+          tab("Агенты"),
+        );
+      },
     );
   }
 
@@ -2314,6 +2366,48 @@
     await shot("worktree-1440");
 
     await check(
+      "Open in IDE selects an editor once and opens both checkouts",
+      async () => {
+        const label = "Открыть в IDE";
+        await press(label, document.querySelector(".project-head"));
+        const dialog = await until("the editor picker", () =>
+          document.querySelector(".editor-dialog[open]"),
+        );
+        const field = await until("detected editors", () =>
+          dialog.querySelector('[role="combobox"]:not(:disabled)'),
+        );
+        field.click();
+        chooseOption(dialog, (option) => option === "Visual Studio Code");
+        await press(label, dialog);
+        await until("the editor picker closes", () => !shown(dialog));
+
+        const codeTab = await until("the Code tab", () =>
+          all('[role="tab"]').find((tab) => text(tab) === "Код"),
+        );
+        codeTab.click();
+        const code = document.getElementById(
+          codeTab.getAttribute("aria-controls"),
+        );
+        const checkout = await until("the checkout picker", () =>
+          code.querySelector('[role="combobox"]'),
+        );
+        if (document.querySelector(".project-head-ide"))
+          throw new Error("the Code tab repeats the header editor action");
+        checkout.click();
+        chooseOption(code, (option) => option === "e2e-task");
+        const worktreeLabel = `${label} · e2e-task`;
+        await until("the editor action names the worktree", () =>
+          all("button", code).find((button) => text(button) === worktreeLabel),
+        );
+        await shot("ade-268-code-worktree-1440");
+        await press(worktreeLabel, code);
+        if (document.querySelector(".editor-dialog[open]"))
+          throw new Error("the saved editor was requested again");
+        await openWorktreeTab();
+      },
+    );
+
+    await check(
       "confirm removal of an ignored file and its worktree",
       async () => {
         await worktreeFixture("ade37-add-ignored", "ade37-ignored");
@@ -2440,7 +2534,7 @@
 
     const shell = activeTerminal();
     await check("start Claude from the project terminal controls", async () => {
-      await pressLaunch("Запустить Claude");
+      await pressLaunch("Запустить Claude Code отдельно от агента проекта");
       terminalPanel().scrollIntoView({ block: "start" });
       await shellOutput("ADE18-CLAUDE-alpha-1");
       command(await shellInput(), "remember");
@@ -2472,7 +2566,7 @@
     await check(
       "a failed Codex launch offers the vendor installation link",
       async () => {
-        await pressLaunch("Запустить Codex");
+        await pressLaunch("Запустить Codex отдельно от агента проекта");
         const link = await until("the Codex installation link", () => {
           const alert = terminalPanel().querySelector(
             '.core-error[role="alert"]',
@@ -2567,9 +2661,9 @@
       const panel = terminalPanel();
       const bounds = panel.getBoundingClientRect();
       const controls = all(
-        ".terminals-bar > button, .terminals-bar > .more-menu > button, .terminal-tabs-row button",
+        ".terminal-head .terminals-bar > button, .terminal-head .more-menu > button, .terminal-head .terminal-tab, .terminal-head .role-tab-lead button",
         panel,
-      );
+      ).filter((control) => control.getClientRects().length);
       for (const control of controls) {
         const rect = control.getBoundingClientRect();
         if (
@@ -2590,6 +2684,7 @@
           text(terminalPanel().querySelector(".terminal-status")) ===
           "Сессия завершена",
       );
+      await press("Ещё действия", terminalPanel());
       await press("Запустить снова", terminalPanel());
       terminalPanel().scrollIntoView({ block: "start" });
       await shellOutput("ADE18-CLAUDE-alpha-2");

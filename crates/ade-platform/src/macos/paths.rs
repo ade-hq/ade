@@ -113,6 +113,10 @@ fn stored_path(path: &Path) -> io::Result<PathBuf> {
         .read(true)
         .custom_flags(libc::O_EVTONLY | libc::O_NONBLOCK)
         .open(path)?;
+    path_for_file(&file)
+}
+
+pub(crate) fn path_for_file(file: &File) -> io::Result<PathBuf> {
     let mut buffer = [0; libc::MAXPATHLEN as usize];
     // SAFETY: F_GETPATH writes a NUL-terminated path to the MAXPATHLEN-byte buffer.
     let status = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buffer.as_mut_ptr()) };

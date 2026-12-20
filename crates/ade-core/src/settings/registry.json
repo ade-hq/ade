@@ -60,6 +60,29 @@
     }
   },
   {
+    "id": "editor",
+    "section": "general",
+    "scope": "app",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Editor",
+      "ru": "Редактор"
+    },
+    "description": {
+      "en": "Choose the editor that opens project folders on this computer.",
+      "ru": "Выберите редактор, который открывает папки проектов на этом компьютере."
+    },
+    "effect": {
+      "en": "Applies the next time you use Open in IDE.",
+      "ru": "Действует при следующем нажатии «Открыть в IDE»."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "managed_in": "Settings > General > Editor"
+  },
+  {
     "id": "terminal_screen_reader",
     "section": "general",
     "scope": "app",
@@ -470,6 +493,33 @@
     "managed_in": "Settings > Accounts"
   },
   {
+    "id": "pick_policy",
+    "section": "pick_policy",
+    "scope": "app",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Model selection",
+      "ru": "Выбор моделей"
+    },
+    "description": {
+      "en": "Set the rules adehq uses to choose a model and effort for routed agent starts.",
+      "ru": "Задайте правила, по которым adehq выбирает модель и усилие при запуске агента."
+    },
+    "effect": {
+      "en": "Changes which model and account options adehq considers when routing a start.",
+      "ru": "Меняет список моделей и аккаунтов, которые adehq рассматривает при запуске."
+    },
+    "restart_required": false,
+    "guard": "owner_only",
+    "summary": {
+      "en": "Selection policy and account holds",
+      "ru": "Правила выбора и паузы аккаунтов"
+    },
+    "managed_in": "Settings > Model selection"
+  },
+  {
     "id": "catalogue",
     "section": "catalogue",
     "scope": "app",
@@ -614,5 +664,71 @@
     "restart_required": false,
     "guard": "none",
     "managed_in": "Project Settings > Skills and MCP (demo)"
+  },
+  {
+    "id": "compaction_rule_paths",
+    "section": "agents",
+    "scope": "project",
+    "kind": "path_list",
+    "default": [],
+    "allowed": null,
+    "label": {
+      "en": "Compaction rule files",
+      "ru": "Файлы правил после сжатия"
+    },
+    "description": {
+      "en": "One supplemental rule file per line, in the order to reread them.",
+      "ru": "По одному файлу дополнительных правил на строку, в порядке перечитывания."
+    },
+    "effect": {
+      "en": "Applies at the next compaction hook.",
+      "ru": "Применяется при следующем вызове хука сжатия."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
+  },
+  {
+    "id": "compaction_decisions_path",
+    "section": "agents",
+    "scope": "project",
+    "kind": "optional_path",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Compaction decisions file",
+      "ru": "Файл решений после сжатия"
+    },
+    "description": {
+      "en": "File with the latest decisions. adehq reads it from the end.",
+      "ru": "Файл с последними решениями. adehq читает его с конца."
+    },
+    "effect": {
+      "en": "Applies at the next compaction hook.",
+      "ru": "Применяется при следующем вызове хука сжатия."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
+  },
+  {
+    "id": "compaction_records_directory",
+    "section": "agents",
+    "scope": "project",
+    "kind": "optional_path",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Compaction records directory",
+      "ru": "Папка записей для перечитывания"
+    },
+    "description": {
+      "en": "Approve an absolute records directory outside the checkout. Use absolute paths for files there.",
+      "ru": "Разрешить абсолютный путь к папке записей вне рабочей копии. Указывайте абсолютные пути к файлам в ней."
+    },
+    "effect": {
+      "en": "Applies at the next compaction hook.",
+      "ru": "Применяется при следующем вызове хука сжатия."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
   }
 ]

@@ -1,4 +1,4 @@
-import { For, Show, createSignal, createUniqueId } from "solid-js";
+import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
@@ -6,11 +6,13 @@ import type {
   Accounts_import_account_choice as AccountChoice,
   Accounts_import_choices as Choices,
   Accounts_import_pin_choice as PinChoice,
+  Accounts_import_quota as Quota,
   Accounts_import_role_choice as RoleChoice,
   Common_AccountKind,
   Common_AccountOverage,
 } from "../ipc/wire.generated";
-import { strings } from "../strings";
+import { language, strings } from "../strings";
+import { PercentField } from "./AccountPlanEditor";
 import { pickJsonFile } from "./folderPicker";
 
 const text = strings.accounts.importRouter;
@@ -59,11 +61,16 @@ function restoreChoices(before: Preview, after: Preview, pending: Choices) {
     (row) => row.source_id,
     same,
   );
+  // Live usage can reorder candidates without changing the pin or its quotas.
+  const pinSettings = (row: Preview["pins"][number]) => ({
+    ...row,
+    plan: row.plan && { ...row.plan, candidates: [] },
+  });
   const pins = matchRows(
     before.pins,
     after.pins,
     (row) => JSON.stringify([row.name, row.project_id]),
-    same,
+    (old, current) => same(pinSettings(old), pinSettings(current)),
   );
   const roles = matchRows(
     before.roles,
@@ -184,12 +191,163 @@ function percentage(value: number | null | undefined): string {
   return value == null ? text.keep : `${value}%`;
 }
 
+type Pin = Preview["pins"][number];
+type SourceAccount = Preview["accounts"][number];
+
+function omissionReason(code: string, account?: SourceAccount) {
+  if (code === "in_overflow") return text.keptInOverflow;
+  if (code === "zero_ceiling") return text.zeroCeiling;
+  if (code === "duplicate") return text.duplicateAccount;
+  if (!account) return text.missingAccount;
+  if (account.disposition === "deferred") return text.deferredAccount;
+  if (account.disposition === "skipped") return text.skippedAccount;
+  return account.issue ? reason(account.issue) : text.noCandidate;
+}
+
+function pinStatus(row: Pin, choice?: PinChoice) {
+  if (choice?.skip || row.disposition === "skipped") return text.pinSkip;
+  if (!choice?.apply) return text.pinKeep;
+  return row.disposition === "unchanged" ? text.pinUnchanged : text.pinUpdate;
+}
+
+function ImportPlan(props: {
+  accountLabel: (source: string) => string;
+  plan: NonNullable<Pin["plan"]>;
+  currentShare: number | null;
+  choice?: PinChoice;
+  update: (choice: Partial<PinChoice>) => void;
+}) {
+  const disabled = () => !props.choice?.apply || props.choice.skip;
+  const switching = () => props.choice?.auto_move ?? props.plan.auto_move;
+  function updateQuota(quota: Quota) {
+    props.update({
+      quotas: [
+        ...(props.choice?.quotas ?? []).filter(
+          (entry) => entry.source_id !== quota.source_id,
+        ),
+        quota,
+      ],
+    });
+  }
+  return (
+    <section class="import-plan">
+      <strong>{text.byKind}</strong>
+      <dl class="import-candidates">
+        <For each={props.plan.candidates}>
+          {(candidate) => (
+            <div>
+              <dt>{strings.core.pickPolicy.kinds[candidate.kind]}</dt>
+              <dd>
+                {candidate.accounts.join(" → ") ||
+                  (candidate.kind === "review"
+                    ? strings.accounts.plan.reviewSubject
+                    : text.noCandidate)}
+                <Show when={candidate.model}>
+                  {(model) => <span class="muted"> · {model()}</span>}
+                </Show>
+              </dd>
+              <Show
+                when={
+                  candidate.kind === "standing" && !candidate.accounts.length
+                }
+              >
+                <dd class="import-role-help">
+                  {candidate.policy_clients?.length
+                    ? text.standingHelp(
+                        new Intl.ListFormat(language(), {
+                          type: "disjunction",
+                        }).format(
+                          candidate.policy_clients.map(
+                            (client) => strings.accounts.clients[client],
+                          ),
+                        ),
+                      )
+                    : text.standingFallback}
+                </dd>
+              </Show>
+            </div>
+          )}
+        </For>
+      </dl>
+      <p class="muted">{text.candidateNote}</p>
+      <strong>{props.plan.managed ? text.keepPlan : text.adoptPlan}</strong>
+      <Show when={!props.plan.managed && props.currentShare != null}>
+        <p>{text.oldShare(percentage(props.currentShare))}</p>
+      </Show>
+      <label>
+        <input
+          type="checkbox"
+          checked={switching()}
+          disabled={disabled()}
+          onChange={(event) =>
+            props.update({
+              auto_move: event.currentTarget.checked,
+            })
+          }
+        />
+        {strings.accounts.plan.automatic}
+      </label>
+      <p>{text.switchChange(props.plan.current_auto_move, switching())}</p>
+      <Show when={switching()}>
+        <p>{strings.accounts.plan.handover}</p>
+      </Show>
+      <For each={props.plan.quotas}>
+        {(quota) => {
+          const label = () => props.accountLabel(quota.source_id);
+          const current = () =>
+            props.choice?.quotas?.find(
+              (entry) => entry.source_id === quota.source_id,
+            ) ?? quota;
+          return (
+            <div class="import-quota">
+              <strong>
+                {label()}
+                <Show when={label() !== quota.source_id}>
+                  <small class="muted"> ({quota.source_id})</small>
+                </Show>
+              </strong>
+              <PercentField
+                label={strings.accounts.plan.weekly}
+                value={current().limit_share_percent}
+                disabled={disabled()}
+                change={(value) =>
+                  updateQuota({
+                    ...current(),
+                    limit_share_percent: value,
+                  })
+                }
+              />
+              <PercentField
+                label={strings.accounts.plan.short}
+                value={current().five_hour_share_percent}
+                disabled={disabled()}
+                change={(value) =>
+                  updateQuota({
+                    ...current(),
+                    five_hour_share_percent: value,
+                  })
+                }
+              />
+            </div>
+          );
+        }}
+      </For>
+    </section>
+  );
+}
+
 export function AccountImport(props: { actions: AccountActions }) {
   const title = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
   const [paths, setPaths] = createSignal({ accounts: "", compact: "" });
   const [choices, setChoices] = createSignal<Choices>({});
   const [preview, setPreview] = createSignal<Preview>();
+  const accountsBySource = createMemo(
+    () =>
+      new Map(preview()?.accounts.map((row) => [row.source_id, row] as const)),
+  );
+  const accountLabel = (source: string) =>
+    accountsBySource().get(source)?.label || source;
   const [receipt, setReceipt] = createSignal<Receipt>();
   const [failure, setFailure] = createSignal<Problem>();
   const [busy, setBusy] = createSignal(false);
@@ -203,7 +361,34 @@ export function AccountImport(props: { actions: AccountActions }) {
     setDirty(true);
   }
   function account(index: number, choice: Partial<AccountChoice>) {
-    edit({ ...choices(), accounts: update(choices().accounts, index, choice) });
+    // A changed mapping can remove a row or point a quota at a different home.
+    const source = preview()?.accounts[index]?.source_id;
+    const remapped =
+      "skip" in choice ||
+      "kind" in choice ||
+      "replacement" in choice ||
+      ("ceiling" in choice &&
+        (choice.ceiling === 0 || preview()?.accounts[index]?.ceiling === 0)) ||
+      "reviewed" in choice;
+    const pins = choices().pins?.map((pin, i) => {
+      if (
+        !remapped ||
+        !source ||
+        !preview()?.pins[i]?.original.includes(source)
+      )
+        return pin;
+      return {
+        ...pin,
+        apply: false,
+        reduced: false,
+        quotas: pin.quotas?.filter((row) => row.source_id !== source),
+      };
+    });
+    edit({
+      ...choices(),
+      pins,
+      accounts: update(choices().accounts, index, choice),
+    });
   }
   function pin(index: number, choice: Partial<PinChoice>) {
     edit({ ...choices(), pins: update(choices().pins, index, choice) });
@@ -285,13 +470,32 @@ export function AccountImport(props: { actions: AccountActions }) {
     setBusy(true);
     setFailure(undefined);
     try {
-      const next = await requestPreview(preview());
+      const previous = preview();
+      const next = await requestPreview(previous);
+      // A shortened list can change again while the account choices are edited.
+      // Ask for approval of the exact order now shown.
+      const changed = next.pins.map(
+        (row, i) =>
+          choices().pins?.[i]?.apply &&
+          JSON.stringify(previous?.pins[i]?.reduced) !==
+            JSON.stringify(row.reduced),
+      );
+      if (changed.some(Boolean)) {
+        setChoices({
+          ...choices(),
+          pins: choices().pins?.map((choice, i) => (changed[i] ? {} : choice)),
+        });
+        showPreview(next);
+        setDirty(true);
+        return;
+      }
       baseline ??= next;
       showPreview(next);
     } catch (cause) {
       setDirty(true);
       const error = problem(cause);
       if (
+        error.reason === "destination_changed" ||
         error.reason === "source_changed" ||
         error.reason === "preview_expired"
       ) {
@@ -385,7 +589,11 @@ export function AccountImport(props: { actions: AccountActions }) {
                 </fieldset>
                 <Show when={preview()}>
                   {(result) => (
-                    <fieldset class="import-review" disabled={busy()}>
+                    <fieldset
+                      class="import-review"
+                      disabled={busy()}
+                      onInput={() => setDirty(true)}
+                    >
                       <p>{text.homePolicy}</p>
                       <p>{text.deferred}</p>
                       <Show when={result().not_imported.length > 0}>
@@ -690,6 +898,21 @@ export function AccountImport(props: { actions: AccountActions }) {
                       <For each={result().pins}>
                         {(row, index) => {
                           const picked = () => choices().pins?.[index()];
+                          const excluded = row.omitted?.filter(
+                            (item) => item.reason !== "duplicate",
+                          );
+                          const applyLabel = () => {
+                            if (excluded?.length)
+                              return text.applyWithout(
+                                excluded
+                                  .map((item) => accountLabel(item.source_id))
+                                  .join(", "),
+                              );
+                            if (row.omitted?.length) return text.applyOnce;
+                            return row.reduced.length < row.original.length
+                              ? text.applyReduced
+                              : text.applyPin;
+                          };
                           return (
                             <article class="import-row">
                               <h4>{row.name}</h4>
@@ -698,10 +921,54 @@ export function AccountImport(props: { actions: AccountActions }) {
                                   {text.rowChanged}
                                 </p>
                               </Show>
-                              <span>{disposition(row.disposition)}</span>
-                              <p>
-                                {text.sourceOrder} {row.original.join(" → ")}
-                              </p>
+                              <p class="muted">{pinStatus(row, picked())}</p>
+                              <dl class="import-orders">
+                                <div>
+                                  <dt>{text.sourceOrder}</dt>
+                                  <dd>
+                                    {row.original.map(accountLabel).join(" → ")}
+                                  </dd>
+                                </div>
+                                <Show
+                                  when={
+                                    row.project_id &&
+                                    (row.plan ||
+                                      row.reduced.length ||
+                                      row.issue === "pin_empty")
+                                  }
+                                >
+                                  <div>
+                                    <dt>{text.currentOrder}</dt>
+                                    <dd>
+                                      {row.current.join(" → ") ||
+                                        (row.plan?.managed
+                                          ? text.noAccounts
+                                          : text.noPlan)}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt>{text.proposedOrder}</dt>
+                                    <dd>
+                                      {row.reduced
+                                        .map(accountLabel)
+                                        .join(" → ") || text.noAccounts}
+                                    </dd>
+                                  </div>
+                                </Show>
+                              </dl>
+                              <For each={row.omitted}>
+                                {(item) => (
+                                  <p class="import-omission">
+                                    <strong>
+                                      {accountLabel(item.source_id)}
+                                    </strong>{" "}
+                                    {omissionReason(
+                                      item.reason,
+                                      accountsBySource().get(item.source_id),
+                                    )}
+                                  </p>
+                                )}
+                              </For>
                               <Show when={row.issue}>
                                 {(issue) => (
                                   <p class="accounts-warning">
@@ -710,19 +977,13 @@ export function AccountImport(props: { actions: AccountActions }) {
                                 )}
                               </Show>
                               <Show when={row.project_id}>
-                                <p>
-                                  {text.currentOrder}{" "}
-                                  {row.current.join(" → ") || text.empty}
-                                </p>
-                                <p>
-                                  {text.proposedOrder}{" "}
-                                  {row.reduced.join(" → ") || text.empty}
-                                </p>
                                 <label>
                                   <input
                                     type="checkbox"
                                     checked={picked()?.apply ?? false}
-                                    disabled={picked()?.skip}
+                                    disabled={
+                                      picked()?.skip || !row.reduced.length
+                                    }
                                     onChange={(event) =>
                                       pin(index(), {
                                         apply: event.currentTarget.checked,
@@ -733,35 +994,57 @@ export function AccountImport(props: { actions: AccountActions }) {
                                       })
                                     }
                                   />
-                                  {row.reduced.length < row.original.length
-                                    ? text.applyReduced
-                                    : text.applyPin}
+                                  {applyLabel()}
                                 </label>
-                                <label>
-                                  {text.share}
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    max="100"
-                                    step="1"
-                                    value={picked()?.share ?? ""}
-                                    disabled={picked()?.skip}
-                                    onInput={(event) =>
-                                      pin(index(), {
-                                        share:
-                                          event.currentTarget.value === ""
-                                            ? null
-                                            : event.currentTarget.valueAsNumber,
-                                      })
-                                    }
-                                  />
-                                </label>
-                                <p>
-                                  {text.change(
-                                    percentage(row.current_share),
-                                    percentage(row.share),
+
+                                <Show
+                                  when={row.plan}
+                                  fallback={
+                                    <Show
+                                      when={
+                                        !row.issue &&
+                                        row.disposition !== "skipped"
+                                      }
+                                    >
+                                      <label>
+                                        {text.share}
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          max="100"
+                                          step="1"
+                                          value={picked()?.share ?? ""}
+                                          disabled={picked()?.skip}
+                                          onInput={(event) =>
+                                            pin(index(), {
+                                              share:
+                                                event.currentTarget.value === ""
+                                                  ? null
+                                                  : event.currentTarget
+                                                      .valueAsNumber,
+                                            })
+                                          }
+                                        />
+                                      </label>
+                                      <p>
+                                        {text.change(
+                                          percentage(row.current_share),
+                                          percentage(row.share),
+                                        )}
+                                      </p>
+                                    </Show>
+                                  }
+                                >
+                                  {(plan) => (
+                                    <ImportPlan
+                                      accountLabel={accountLabel}
+                                      plan={plan()}
+                                      currentShare={row.current_share}
+                                      choice={picked()}
+                                      update={(choice) => pin(index(), choice)}
+                                    />
                                   )}
-                                </p>
+                                </Show>
                               </Show>
                               <label>
                                 <input
@@ -773,13 +1056,15 @@ export function AccountImport(props: { actions: AccountActions }) {
                                     })
                                   }
                                 />
-                                {text.skip}
+                                {text.skipPlan}
                               </label>
                             </article>
                           );
                         }}
                       </For>
-                      <h3>{text.roles}</h3>
+                      <Show when={result().roles.length > 0}>
+                        <h3>{text.roles}</h3>
+                      </Show>
                       <For each={result().roles}>
                         {(row, index) => {
                           const picked = () => choices().roles?.[index()];
@@ -929,6 +1214,9 @@ export function AccountImport(props: { actions: AccountActions }) {
                       {error().file} {error().field} {reason(error().reason)}
                     </p>
                   )}
+                </Show>
+                <Show when={preview()}>
+                  <p class="muted">{text.reviewHint}</p>
                 </Show>
                 <div class="core-form-actions">
                   <button

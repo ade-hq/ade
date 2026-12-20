@@ -1,6 +1,8 @@
 {
   "$comment": "Agents feature conformance cases (core IPC section 13).",
   "cases": [
+    {"name":"adapter.prompt_context invalid request without generation","ref":"agents.schema.json#/$defs/adapter_prompt_context_request","message":{"t":"req","id":162,"op":"adapter.prompt_context","args":{"terminal_id":"01a254bc-f780-7006-8006-5eed00000006","session_id":"7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a"}},"why":"generation binds the request to the running hook"},
+    {"name":"adapter.prompt_context invalid response with a device name","ref":"agents.schema.json#/$defs/adapter_prompt_context_response","message":{"t":"res","id":162,"ok":true,"ev":90,"result":{"phone":"computer"}},"why":"the hint is a boolean"},
     {"name":"dialogue.turn invalid request without a generation fence","ref":"agents.schema.json#/$defs/dialogue_turn_request","message":{"t":"req","id":160,"op":"dialogue.turn","args":{"terminal_id":"01a254bc-f780-7006-8006-5eed00000006","action":{"kind":"status"}}},"why":"expect_generation binds the action to the active generation"},
     {"name":"dialogue.turn invalid response with a negative queue size","ref":"agents.schema.json#/$defs/dialogue_turn_response","message":{"t":"res","id":160,"ok":true,"ev":90,"result":{"online":true,"queued":-1,"current":null,"submission":null,"approval":null}},"why":"the queue size is nonnegative"},
     {"name":"agent.start request invalid: write requires op_id","ref":"agents.schema.json#/$defs/start_request","message":{"t":"req","id":81,"op":"agent.start","args":{"project_id":"01a254bc-f780-7001-8001-5eed00000001","role":{"key":"agent","title":"Agent"},"client":"claude_code","cwd":{"kind":"project"},"model":"example-model","effort":"high","size":{"cols":100,"rows":30}}},"why":"write requires op_id"},

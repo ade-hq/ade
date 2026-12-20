@@ -1,0 +1,29 @@
+{
+  "client_version": "0.178.0",
+  "fetched_at": "2026-12-17T15:37:00Z",
+  "identity": "opaque-fixture",
+  "models": [
+    {
+      "slug": "gpt-6.2-sol",
+      "display_name": "GPT-6.2 Sol",
+      "visibility": "list",
+      "supported_in_api": true,
+      "supported_reasoning_levels": [{"effort": "xhigh"}, {"effort": "persistent"}]
+    },
+    {
+      "slug": "hidden-fixture",
+      "visibility": "hide",
+      "supported_in_api": true
+    },
+    {
+      "slug": "a-second-visible-fixture",
+      "visibility": "list",
+      "supported_in_api": true
+    },
+    {
+      "slug": "subscription-only-fixture",
+      "visibility": "list",
+      "supported_in_api": false
+    }
+  ]
+}

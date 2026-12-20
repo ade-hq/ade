@@ -150,11 +150,28 @@ export function ProjectTabBar(props: { tabs: ProjectTabs }) {
   const showMore = () => {
     if (!row) return;
     const start = row.scrollLeft;
-    row.toggleAttribute("data-more-start", start > 0.5);
-    row.toggleAttribute(
-      "data-more-end",
-      row.scrollWidth - row.clientWidth - start > 0.5,
+    const moreStart = start > 0.5;
+    const moreEnd = row.scrollWidth - row.clientWidth - start > 0.5;
+    const viewport = row.getBoundingClientRect();
+    const { scrollPaddingLeft, scrollPaddingRight } = getComputedStyle(row);
+    const left =
+      viewport.left + (moreStart ? parseFloat(scrollPaddingLeft) : 0);
+    const right =
+      viewport.right - (moreEnd ? parseFloat(scrollPaddingRight) : 0);
+    const labels = Array.from(
+      row.querySelectorAll(".project-tab > span"),
+      (label) => {
+        const bounds = label.getBoundingClientRect();
+        return {
+          label,
+          clipped: bounds.left < left - 0.5 || bounds.right > right + 0.5,
+        };
+      },
     );
+    row.toggleAttribute("data-more-start", moreStart);
+    row.toggleAttribute("data-more-end", moreEnd);
+    for (const { label, clipped } of labels)
+      label.toggleAttribute("data-clipped", clipped);
   };
 
   const revealSelected = (tab: ProjectTab) => {
@@ -253,6 +270,7 @@ export function ProjectTabBar(props: { tabs: ProjectTabs }) {
                 class="project-tab"
                 id={props.tabs.ids(tab).tab}
                 aria-controls={props.tabs.ids(tab).panel}
+                aria-label={text.tabs[titleKey]}
                 aria-selected={selected() ? "true" : "false"}
                 tabindex={selected() ? 0 : -1}
                 ref={(element) => {

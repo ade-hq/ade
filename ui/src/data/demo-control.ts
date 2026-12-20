@@ -361,7 +361,9 @@ export function createDemoControl(dataset: DemoDataset): () => ControlState {
     // The demo's roles are the team's (team/), which has no sets yet.
     role: () => undefined,
     roleTitle: () => undefined,
-    setRoleSet: () => Promise.resolve(),
+    setRoleControl: () => Promise.resolve(),
+    localRoleSettings: () => true,
+    standingRole: () => false,
     recovery: () => undefined,
     projectRoles: () => [],
     setRecovery: () => Promise.resolve(),

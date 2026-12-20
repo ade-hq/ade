@@ -6,14 +6,21 @@ use uuid::{Uuid, Version};
 use crate::wire::control::ControlSessionSet;
 
 use super::{
-    Failure, events, mail, merge, reviews, roles, settings, sprints, tasks, terminals::Wait,
-    worktrees,
+    Failure, events, mail, merge, owner_pages, pick, reviews, roles, settings, sprints, tasks,
+    terminals::Wait, worktrees,
 };
 
 pub(super) const HELP: &str = "\
 Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   context
+  proposal submit --file FILE | list | get ID [--round N]
+  decision add --file FILE | list | withdraw ID --file FILE
   project list | ci
+  pick policy get | replace FILE DIGEST ENGINE
+  pick hold list | set ACCOUNT UNTIL WHY [CONFIRM_IMPACT] | lift ACCOUNT HOLD
+  pick exception record START_OP CLIENT MODEL EFFORT|- SAID_AT OWNER_WORDS
+  pick history [--task ID] [--role ID] [--after SEQ] [--limit N]
+  project run show | clear | set --label TEXT --command COMMAND [--cwd main|worktree]
   role list | show ROLE
   role start KEY [--as SET] [--title TEXT] (--worktree WORKTREE | --main)
     --client CLIENT [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT]
@@ -87,6 +94,13 @@ pub(super) enum Command {
     Context,
     ProjectList,
     ProjectCi,
+    ProjectRunShow,
+    ProjectRunClear,
+    ProjectRunSet {
+        label: String,
+        command: String,
+        worktree: bool,
+    },
     RoleList,
     RoleShow(String),
     RoleWrite(roles::Write),
@@ -106,15 +120,23 @@ pub(super) enum Command {
     Spend,
     Models,
     Settings(settings::Command),
+    Pick(pick::Command),
+    OwnerPages(owner_pages::Command),
     Operation(Uuid),
     SessionOpen(String, ControlSessionSet),
 }
 
 impl Command {
     pub fn needs_project(&self) -> bool {
+        if let Self::Pick(command) = self {
+            return command.needs_project();
+        }
         matches!(
             self,
             Self::ProjectCi
+                | Self::ProjectRunShow
+                | Self::ProjectRunClear
+                | Self::ProjectRunSet { .. }
                 | Self::RoleList
                 | Self::RoleShow(_)
                 | Self::RoleWrite(_)
@@ -125,6 +147,7 @@ impl Command {
                 | Self::WorktreeList
                 | Self::WorktreeWrite(_)
                 | Self::SessionOpen(..)
+                | Self::OwnerPages(_)
                 | Self::Tasks(_)
                 | Self::Sprints(_)
                 | Self::Mail(_)
@@ -151,6 +174,20 @@ impl Args {
         let mut words = Vec::new();
         let mut saw_json = false;
         while let Some(word) = args.next() {
+            if matches!(word.as_str(), "--label" | "--command" | "--cwd")
+                && words
+                    .iter()
+                    .map(String::as_str)
+                    .take(3)
+                    .eq(["project", "run", "set"])
+            {
+                words.push(word);
+                words.push(
+                    args.next()
+                        .ok_or_else(|| Failure::usage("A run option needs a value"))?,
+                );
+                continue;
+            }
             let slot = match word.as_str() {
                 "--json" if !saw_json => {
                     saw_json = true;
@@ -187,6 +224,9 @@ impl Args {
             ["context"] => Command::Context,
             ["project", "list"] => Command::ProjectList,
             ["project", "ci"] => Command::ProjectCi,
+            ["project", "run", "show"] => Command::ProjectRunShow,
+            ["project", "run", "clear"] => Command::ProjectRunClear,
+            ["project", "run", "set", options @ ..] => project_run(options)?,
             ["role", "list"] => Command::RoleList,
             ["role", "show", role] if key(role) => Command::RoleShow((*role).into()),
             [
@@ -213,6 +253,12 @@ impl Args {
             ["worktree", action @ ("create" | "remove"), rest @ ..] => {
                 Command::WorktreeWrite(worktrees::Write::parse(action, rest)?)
             }
+            ["pick", rest @ ..] => {
+                Command::Pick(pick::Command::parse(rest, &mut after, &mut limit)?)
+            }
+            [family @ ("proposal" | "decision"), action, rest @ ..] => Command::OwnerPages(
+                owner_pages::Command::parse(family, action, rest, &mut limit)?,
+            ),
             ["settings", rest @ ..] => Command::Settings(settings::Command::parse(rest)?),
             ["task", action, rest @ ..] => Command::Tasks(tasks::Command::parse(action, rest)?),
             ["sprint", action, rest @ ..] => Command::Sprints(sprints::Command::parse(
@@ -270,6 +316,8 @@ impl Args {
         }
         if op_id.is_some()
             && !match &command {
+                Command::Pick(command) => command.receipt(),
+                Command::OwnerPages(command) => command.receipt(),
                 Command::Tasks(command) => command.receipt(),
                 Command::Sprints(command) => command.receipt(),
                 Command::Mail(command) => command.receipt(),
@@ -380,8 +428,10 @@ impl<'a> Options<'a> {
                     .next()
                     .filter(|value| {
                         key(value)
-                            || (matches!(word, "--brief" | "--body" | "--text-file" | "--report")
-                                && *value == "-")
+                            || (matches!(
+                                word,
+                                "--brief" | "--body" | "--text-file" | "--report" | "--file"
+                            ) && *value == "-")
                     })
                     .ok_or_else(|| Failure::usage(format!("{word} needs a value")))?
             } else if switches.contains(&word) {
@@ -437,4 +487,33 @@ impl<'a> Options<'a> {
             _ => Err(Failure::usage("This command takes at most one task key")),
         }
     }
+}
+
+fn project_run(options: &[&str]) -> Result<Command, Failure> {
+    let mut label = None;
+    let mut command = None;
+    let mut worktree = None;
+    let (pairs, rest) = options.as_chunks::<2>();
+    for pair in pairs {
+        match pair {
+            ["--label", value] if label.is_none() => label = Some((*value).into()),
+            ["--command", value] if command.is_none() => command = Some((*value).into()),
+            ["--cwd", value @ ("main" | "worktree")] if worktree.is_none() => {
+                worktree = Some(*value == "worktree");
+            }
+            _ => {
+                return Err(Failure::usage(
+                    "Use --label TEXT --command COMMAND [--cwd main|worktree]",
+                ));
+            }
+        }
+    }
+    if !rest.is_empty() {
+        return Err(Failure::usage("A run option needs a value"));
+    }
+    Ok(Command::ProjectRunSet {
+        label: label.ok_or_else(|| Failure::usage("Missing --label TEXT"))?,
+        command: command.ok_or_else(|| Failure::usage("Missing --command COMMAND"))?,
+        worktree: worktree.unwrap_or(false),
+    })
 }

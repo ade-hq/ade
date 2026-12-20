@@ -4,7 +4,8 @@
 compile_error!("test-loopback cannot be enabled in a release build");
 
 pub(crate) mod control;
-mod dispatch;
+pub(crate) mod dispatch;
+pub(crate) use dispatch::recover_policy;
 mod local;
 pub(crate) mod receipts;
 pub(crate) mod websocket;
@@ -304,10 +305,16 @@ pub(crate) const PHONE_OPS: &[&str] = &[
     "operation.get",
     "local_models.get",
     "local_models.action",
+    "search.query",
     "project.list",
     "project.ci",
     "project.register",
     "project.remove",
+    "project.run.show",
+    "project.run.set",
+    "project.run.clear",
+    "project.run.start",
+    "project.run.stop",
     "worktree.list",
     "worktree.create",
     "worktree.remove",
@@ -342,11 +349,15 @@ fn pairing_ops(principal: &Principal) -> &'static [&'static str] {
 struct Features {
     agents: bool,
     accounts: bool,
+    account_model_catalog: bool,
+    account_plan: bool,
     create_project: bool,
     usage: bool,
     control: bool,
     tasks: bool,
     window_close: bool,
+    project_run: bool,
+    owner_pages: bool,
 }
 
 impl Features {
@@ -355,11 +366,16 @@ impl Features {
         Self {
             agents: has(crate::wire::agents::FEATURE),
             accounts: has(crate::wire::accounts::FEATURE),
+            account_model_catalog: has(crate::wire::accounts::FEATURE)
+                && has(crate::wire::accounts::MODEL_CATALOG_FEATURE),
+            account_plan: has(crate::wire::accounts::PLAN_FEATURE),
             create_project: has(crate::wire::projects::CREATE_FEATURE),
             usage: has(crate::wire::usage::FEATURE),
             control: has(crate::wire::control::FEATURE),
             tasks: has(crate::wire::tasks::FEATURE),
             window_close: has(crate::wire::session::WINDOW_CLOSE_FEATURE),
+            project_run: has(crate::wire::project_run::FEATURE),
+            owner_pages: has("owner_pages"),
         }
     }
 }
@@ -369,11 +385,15 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
     let Features {
         agents,
         accounts,
+        account_model_catalog,
+        account_plan: _,
         create_project,
         usage,
         tasks,
         control,
         window_close,
+        project_run,
+        owner_pages,
     } = features;
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
@@ -418,8 +438,20 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                         "core.set_close_behavior" | "core.dismiss_restore_summary"
                     )
             })
+            .filter(|op| project_run || !crate::wire::project_run::OPS.contains(op))
+            .chain(
+                (owner_pages && principal.kind == PrincipalKind::Phone)
+                    .then_some(dispatch::owner_pages::PHONE_OPS)
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(usage_ops)
+            // The account grant describes authority; dispatch also checks the negotiated feature.
             .chain(account_ops)
+            .chain(
+                (account_model_catalog && principal.kind == PrincipalKind::Phone)
+                    .then_some(&crate::wire::accounts::MODEL_CATALOG_REFRESH),
+            )
             .chain(agent_ops)
             .chain(create_ops)
             .chain(task_ops.iter().filter(|op| task_phone_op(op)))
@@ -462,6 +494,8 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             && (principal.set.is_some() || principal.via == AuthScheme::Peer));
     let agents = requested.agents && extension_caller;
     let accounts = requested.accounts && extension_caller;
+    let account_model_catalog = requested.account_model_catalog && accounts && owner;
+    let account_plan = requested.account_plan && accounts && owner;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
         owner && requested.create_project && agents && accounts && service.offers_create_project();
@@ -469,10 +503,16 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let usage = requested.usage && agents && accounts;
     let tasks = requested.tasks && agents;
     let window_close = requested.window_close && owner;
+    let project_run = requested.project_run;
     let control = requested.control
         && agents
         && accounts
         && (service.control_availability.available || principal.via == AuthScheme::LoopbackToken);
+    let owner_pages = requested.owner_pages
+        && (owner
+            || (control
+                && principal.kind == PrincipalKind::Role
+                && principal.via == AuthScheme::RoleCapability));
     Welcome {
         t: WelcomeTag::Welcome,
         protocol: 1,
@@ -481,10 +521,17 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .then(|| crate::wire::agents::FEATURE.to_owned())
             .into_iter()
             .chain(accounts.then(|| crate::wire::accounts::FEATURE.to_owned()))
+            .chain(
+                account_model_catalog
+                    .then(|| crate::wire::accounts::MODEL_CATALOG_FEATURE.to_owned()),
+            )
+            .chain(account_plan.then(|| crate::wire::accounts::PLAN_FEATURE.to_owned()))
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
             .chain(control.then(|| crate::wire::control::FEATURE.to_owned()))
+            .chain(owner_pages.then(|| "owner_pages".to_owned()))
+            .chain(project_run.then(|| crate::wire::project_run::FEATURE.to_owned()))
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
@@ -494,11 +541,15 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             Features {
                 agents,
                 accounts,
+                account_model_catalog,
+                account_plan,
                 create_project,
                 usage,
                 tasks,
                 control,
                 window_close,
+                project_run,
+                owner_pages,
             },
         ),
         session: None,
@@ -509,13 +560,15 @@ fn task_phone_op(op: &str) -> bool {
     op != "mail.inbox"
 }
 
-/// Whether the principal's grants name `op` (core IPC §2.6 step 5).
+/// Whether the principal can receive a grant for `op` (core IPC §2.6 step 5).
+/// Feature negotiation is enforced by the dispatcher before checking the grant.
 pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
     match principal.kind {
         PrincipalKind::Owner => true,
         PrincipalKind::Phone => {
             PHONE_OPS.contains(&op)
                 || crate::wire::accounts::OPS.contains(&op)
+                || op == crate::wire::accounts::MODEL_CATALOG_REFRESH
                 || crate::wire::agents::OPS.contains(&op)
                 || crate::wire::projects::CREATE_OPS.contains(&op)
                 || crate::wire::usage::OPS.contains(&op)
@@ -696,7 +749,8 @@ pub(crate) async fn connection(
                 .features
                 .iter()
                 .any(|feature| feature == crate::wire::terminals::SIZE_OWNER_FEATURE);
-            let (principal, binding) = auth.principal(&authenticating, &hello)?;
+            let (principal, mut binding) = auth.principal(&authenticating, &hello)?;
+            binding.peer_parent = peer_parent;
             let sandbox = sandbox && principal.kind == PrincipalKind::Owner;
             let mut welcome = welcome_with(&authenticating, &principal, requested);
             if matches!(principal.kind, PrincipalKind::Role | PrincipalKind::Cli) {
@@ -746,8 +800,14 @@ pub(crate) async fn connection(
     if features.control {
         service.hub.enable_control(id);
     }
+    if principal.kind == PrincipalKind::Owner {
+        service.hub.enable_local_owner(id);
+    }
     if features.tasks {
         service.hub.enable_tasks(id);
+    }
+    if features.owner_pages {
+        service.hub.enable_owner_pages(id);
     }
     if features.create_project {
         service.hub.enable_create_project(id);
@@ -880,9 +940,9 @@ pub(crate) async fn connection(
             }
             value = carrier.receive(service.limits.max_frame_bytes) => value,
         };
-        let message = match received {
+        let (message, raw) = match received {
             Receive::Text(text) => match parse(&text) {
-                Ok(message) => message,
+                Ok(message) => (message, text),
                 Err(fault) => {
                     service.hub.close(id, fault);
                     continue;
@@ -921,13 +981,14 @@ pub(crate) async fn connection(
                 }
             }
             Some("req") => {
-                let call = match service.decode_call(message, features, sandbox) {
+                let mut call = match service.decode_call(message, features, sandbox) {
                     Ok(call) => call,
                     Err(fault) => {
                         service.hub.close(id, fault);
                         continue;
                     }
                 };
+                call.validate_raw_pick_policy(&raw);
                 match service.hub.begin_request(id, call.id) {
                     RequestSlot::Tracked if call.may_wait_on_platform() => {
                         // Independent repository turns share the connection's in-flight limit.

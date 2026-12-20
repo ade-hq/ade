@@ -127,6 +127,69 @@ export type Wire = {
       result: Session_notification_status;
       idempotent: false;
     };
+    "project.run.show": {
+      args: {
+        project_id: Common_Uuid7;
+      };
+      result: {
+        binding: Projects_run_binding | null;
+        run: Projects_run_result | null;
+      };
+      idempotent: false;
+    };
+    "project.run.clear": {
+      args: {
+        project_id: Common_Uuid7;
+      };
+      result: Record<string, never>;
+      idempotent: true;
+    };
+    "project.run.set": {
+      args: {
+        project_id: Common_Uuid7;
+        label: string;
+        command: string;
+        checkout:
+          | {
+              kind: "main";
+            }
+          | {
+              kind: "caller_worktree";
+            }
+          | {
+              kind: "worktree";
+              worktree_id: Common_Uuid7;
+            };
+      };
+      result: Record<string, never>;
+      idempotent: true;
+    };
+    "project.run.start": {
+      args: {
+        project_id: Common_Uuid7;
+        revision: Common_Uuid7;
+        confirm?: Projects_run_terms;
+      };
+      result: Terminals_TerminalResult;
+      idempotent: true;
+    };
+    "project.run.stop": {
+      args: {
+        project_id: Common_Uuid7;
+        run_id: Common_Uuid7;
+      };
+      result: {
+        terminal: Common_Terminal;
+        outcome:
+          | "graceful"
+          | "forced"
+          | "already_exited"
+          | "already_closed"
+          | "ended_by_restart"
+          | "spawn_failed";
+      };
+      idempotent: true;
+    };
     "project.ci": {
       args: {
         project_id: Common_Uuid7;
@@ -257,9 +320,26 @@ export type Wire = {
       args: {
         project_id?: Common_Uuid7;
         include_closed?: boolean;
+        past_sessions?: {
+          client: Common_AccountClient;
+          role_key?: string;
+        };
+        adoption?: {
+          terminal_id: Common_Uuid7;
+          expect_generation: Terminals_Generation;
+        };
       };
       result: {
+        past_sessions?: {
+          plan_account_id: Common_Uuid7 | null;
+          sessions: Terminals_PastSession[];
+        };
         terminals: Common_Terminal[];
+        adoption?: {
+          client: Common_AccountClient;
+          account_id: Common_Uuid7;
+          session_id: Common_AdapterVendorSessionId | null;
+        };
       };
       idempotent: false;
     };
@@ -536,6 +616,32 @@ export type Wire = {
       result: Common_adapter_handover_confirm_result;
       idempotent: true;
     };
+    "adapter.prompt_context": {
+      args: {
+        terminal_id: Common_Uuid7;
+        generation: number;
+        session_id: string;
+      };
+      result: {
+        phone: boolean;
+      };
+      idempotent: false;
+    };
+    "account.plan.get": {
+      args: Common_account_plan_get_args;
+      result: Common_account_plan_result;
+      idempotent: false;
+    };
+    "account.plan.set": {
+      args: Common_account_plan_set_args;
+      result: Common_account_plan_result;
+      idempotent: false;
+    };
+    "account.plan.preview": {
+      args: Common_account_plan_preview_args;
+      result: Common_account_plan_preview_result;
+      idempotent: false;
+    };
     "account.import.preview": {
       args: Accounts_import_preview_args;
       result: Accounts_import_preview_result;
@@ -641,6 +747,11 @@ export type Wire = {
       result: Common_account_model_options_result;
       idempotent: false;
     };
+    "account.model_options_refresh": {
+      args: Common_account_model_options_refresh_args;
+      result: Common_account_model_options_refresh_result;
+      idempotent: false;
+    };
     "account.resolve": {
       args: Common_account_resolve_args;
       result: Common_account_resolve_result;
@@ -733,6 +844,11 @@ export type Wire = {
       result: Local_models_view;
       idempotent: false;
     };
+    "search.query": {
+      args: Search_query_args;
+      result: Search_query_result;
+      idempotent: false;
+    };
     "control.context": {
       args: Common_control_context_args;
       result: Common_control_context_result;
@@ -776,6 +892,11 @@ export type Wire = {
     "control.session.end": {
       args: Common_control_session_end_args;
       result: Common_control_session_end_result;
+      idempotent: false;
+    };
+    "adapter.compaction_context": {
+      args: Common_compaction_context_args;
+      result: Common_compaction_context_result;
       idempotent: false;
     };
     "role.set_control": {
@@ -1068,6 +1189,259 @@ export type Wire = {
       result: Record<string, never>;
       idempotent: false;
     };
+    "pick.policy.get": {
+      args: Record<string, never>;
+      result: Pick_policy_get_result;
+      idempotent: false;
+    };
+    "pick.policy.replace": {
+      args: {
+        policy: Record<string, unknown>;
+        expected_revision: Pick_revision;
+      };
+      result: Pick_policy_replace_result;
+      idempotent: true;
+    };
+    "pick.hold.list": {
+      args: {
+        project_id?: Common_Uuid7;
+      };
+      result: Pick_hold_list_result;
+      idempotent: false;
+    };
+    "pick.hold.set": {
+      args: {
+        project_id: Common_Uuid7;
+        account_id: Common_Uuid7;
+        until: string;
+        why: string;
+        confirm_impact?: string;
+      };
+      result: Pick_hold_write_result;
+      idempotent: true;
+    };
+    "pick.hold.lift": {
+      args: {
+        project_id: Common_Uuid7;
+        account_id: Common_Uuid7;
+        hold_id: Common_Uuid7;
+      };
+      result: Pick_hold_write_result;
+      idempotent: true;
+    };
+    "pick.exception.record": {
+      args: {
+        project_id: Common_Uuid7;
+        start_op_id: Common_Uuid7;
+        tuple: Pick_tuple;
+        owner_words: string;
+        said_at: string;
+      };
+      result: Pick_exception_record_result;
+      idempotent: true;
+    };
+    "pick.history": {
+      args: {
+        project_id: Common_Uuid7;
+        role_id?: Common_Uuid7;
+        task_id?: Common_Uuid7;
+        after?: number;
+        limit?: number;
+      };
+      result: Pick_history_result;
+      idempotent: false;
+    };
+    "proposal.submit": {
+      args:
+        | {
+            project_id: Common_Uuid7;
+            title: string;
+            area: Owner_pages_topic;
+            description: string;
+            options: Owner_pages_option[];
+            links: Owner_pages_link[];
+            media?: Owner_pages_media_input[];
+          }
+        | {
+            project_id: Common_Uuid7;
+            proposal_id: Common_Uuid7;
+            expected_round: number;
+            expected_verdict_revision: number;
+            description: string;
+            options: Owner_pages_option[];
+            links: Owner_pages_link[];
+            media?: Owner_pages_media_input[];
+          };
+      result: {
+        proposal: Owner_pages_proposal;
+      };
+      idempotent: true;
+    };
+    "proposal.list": {
+      args: {
+        project_id: Common_Uuid7;
+        state: "open" | "answered";
+        cursor?: Owner_pages_cursor;
+        limit?: number;
+      };
+      result: {
+        proposals: Owner_pages_proposal[];
+        next_cursor: Owner_pages_cursor | null;
+      };
+      idempotent: false;
+    };
+    "proposal.get": {
+      args: {
+        project_id: Common_Uuid7;
+        proposal_id: Common_Uuid7;
+        round?: number;
+        verdict_cursor?: Owner_pages_cursor;
+      };
+      result: {
+        proposal: Owner_pages_proposal;
+        round: Owner_pages_round;
+        verdict_history: Owner_pages_verdict[];
+        next_verdict_cursor: Owner_pages_cursor | null;
+      };
+      idempotent: false;
+    };
+    "proposal.media.read": {
+      args: {
+        project_id: Common_Uuid7;
+        proposal_id: Common_Uuid7;
+        round: number;
+        media_id: Common_Uuid7;
+        offset?: number;
+      };
+      result: {
+        offset: number;
+        data: Common_Base64;
+        next_offset: number | null;
+      };
+      idempotent: false;
+    };
+    "proposal.verdict": {
+      args: {
+        project_id: Common_Uuid7;
+        proposal_id: Common_Uuid7;
+        round: number;
+        expected_verdict_revision: Common_U32;
+        option_id: string;
+        words: string;
+      };
+      result: {
+        proposal: Owner_pages_proposal;
+      };
+      idempotent: true;
+    };
+    "decision.add": {
+      args: {
+        project_id: Common_Uuid7;
+        topics: Owner_pages_topic[];
+        title: string;
+        words: string;
+        date: string;
+        links: Owner_pages_link[];
+        replaces?: Common_Uuid7;
+      };
+      result: {
+        decision: Owner_pages_decision;
+      };
+      idempotent: true;
+    };
+    "decision.withdraw": {
+      args: {
+        project_id: Common_Uuid7;
+        decision_id: Common_Uuid7;
+        words: string;
+        date: string;
+        links: Owner_pages_link[];
+      };
+      result: {
+        decision: Owner_pages_decision;
+      };
+      idempotent: true;
+    };
+    "decision.list": {
+      args:
+        | {
+            project_id: Common_Uuid7;
+            topic?: Owner_pages_topic;
+            view?: "current" | "withdrawn";
+            cursor?: Owner_pages_cursor;
+            limit?: number;
+          }
+        | {
+            project_id: Common_Uuid7;
+            history_of:
+              | {
+                  decision_id: Common_Uuid7;
+                }
+              | {
+                  legacy_id: string;
+                };
+            cursor?: Owner_pages_cursor;
+            limit?: number;
+          };
+      result: {
+        decisions: Owner_pages_decision[];
+        next_cursor: Owner_pages_cursor | null;
+      };
+      idempotent: false;
+    };
+    "owner_pages.import_preview": {
+      args:
+        | {
+            project_id: Common_Uuid7;
+            decision_file: Common_PathArg;
+          }
+        | {
+            project_id: Common_Uuid7;
+            decision_file?: Common_PathArg;
+            proposal_folder: Common_PathArg;
+            verdict_journal: Common_PathArg;
+          }
+        | {
+            project_id: Common_Uuid7;
+            decision_file?: Common_PathArg;
+            proposal_folder: Common_PathArg;
+            no_verdict_journal: true;
+          };
+      result: {
+        project_id: Common_Uuid7;
+        preview_id: Common_Uuid7 | null;
+        decisions_found: boolean;
+        proposals_found: boolean;
+        verdict_source: "journal" | "declared_absent" | "not_applicable";
+        counts: Owner_pages_preview_counts;
+        candidates: Owner_pages_preview_candidate[];
+        issues: Owner_pages_preview_issue[];
+        more_issues: boolean;
+      };
+      idempotent: false;
+    };
+    "owner_pages.import_confirm": {
+      args: {
+        project_id: Common_Uuid7;
+        preview_id: Common_Uuid7;
+      };
+      result: {
+        project_id: Common_Uuid7;
+        imported_sources: ("decisions" | "proposals")[];
+        imported_proposals: Common_U32;
+        imported_decisions: Common_U32;
+        imported_media: Common_U32;
+      };
+      idempotent: true;
+    };
+    "owner_pages.import_cancel": {
+      args: {
+        project_id: Common_Uuid7;
+        preview_id: Common_Uuid7;
+      };
+      result: Record<string, never>;
+      idempotent: false;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -1084,7 +1458,7 @@ export type Wire = {
   topic: Common_Topic;
   size: Common_Size;
   streamEvent: Events_stream_event;
-  subscriptionEvent: Events_subscription_event;
+  subscriptionEvent: Events_subscription_event | Owner_pages_changed_event;
   lagged: Events_events_lagged;
 };
 
@@ -1223,6 +1597,78 @@ export type Session_notification_channels = {
   desktop: boolean;
   telegram: boolean;
 };
+
+export type Projects_run_binding = {
+  revision: Common_Uuid7;
+  label: string;
+  command: string;
+  worktree_id: Common_Uuid7 | null;
+  bound_by: Projects_run_agent | null;
+  bound_at: number;
+  terms: Projects_run_terms;
+  confirmed: boolean;
+};
+
+export type Projects_run_result = {
+  id: Common_Uuid7;
+  terminal_id: Common_Uuid7 | null;
+  state: "active" | "succeeded" | "failed" | "stopped" | "interrupted";
+  exit_code: number | null;
+  signal: string | null;
+  finished_at: number | null;
+  duration_ms?: number;
+  start_error: string | null;
+  delivery: "none" | "queued" | "delivered" | "offline" | "failed";
+  recipient: Projects_run_agent | null;
+};
+
+export type Projects_run_terms = {
+  cwd: string;
+  shell: string | null;
+};
+
+export type Terminals_TerminalResult = {
+  terminal: Common_Terminal;
+};
+
+export type Common_Terminal = {
+  id: Common_Uuid7;
+  project_id: Common_Uuid7 | null;
+  worktree_id: Common_Uuid7 | null;
+  cwd: Common_DisplayPath;
+  shell: Common_Shell;
+  title: string;
+  title_user: string | null;
+  title_program: string | null;
+  size: Common_Size;
+  state: Common_TerminalState;
+  generation: number;
+  process: Common_ProcessIdentity | null;
+  exit: Common_Exit | null;
+  survivors: "none" | "possible";
+  output_epoch: Common_Uuid7;
+  seq_head: Common_Seq;
+  attached: number;
+  position: number;
+  created_at: Common_Timestamp;
+  return_stop_pending?: boolean;
+  unread_mail?: boolean;
+  accounts?: Common_AccountBinding[];
+  agent?: Common_AdapterBinding;
+  hand_session?: {
+    client?: Common_AccountClient;
+    model?: string;
+    effort?: string;
+    account_id?: Common_Uuid7;
+    transcript_path?: Common_DisplayPath;
+    session_id?: Common_AdapterVendorSessionId;
+  };
+  account_move_blocked?: Common_AccountMoveBlocked;
+  restore_limit?: {
+    resets_at: Common_Timestamp | null;
+  };
+} & unknown &
+  unknown;
 
 export type Projects_ci_status =
   | {
@@ -1400,55 +1846,33 @@ export type Worktrees_BranchOutcome = {
   detail?: string;
 };
 
-export type Common_Terminal = {
-  id: Common_Uuid7;
-  project_id: Common_Uuid7 | null;
+export type Common_AccountClient =
+  "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
+
+export type Terminals_Generation = number;
+
+export type Terminals_PastSession = {
+  client: Common_AccountClient;
+  session_id: Common_AdapterVendorSessionId;
+  account_id: Common_Uuid7 | null;
   worktree_id: Common_Uuid7 | null;
-  cwd: Common_DisplayPath;
-  shell: Common_Shell;
   title: string;
-  title_user: string | null;
-  title_program: string | null;
-  size: Common_Size;
-  state: Common_TerminalState;
-  generation: number;
-  process: Common_ProcessIdentity | null;
-  exit: Common_Exit | null;
-  survivors: "none" | "possible";
-  output_epoch: Common_Uuid7;
-  seq_head: Common_Seq;
-  attached: number;
-  position: number;
-  created_at: Common_Timestamp;
-  return_stop_pending?: boolean;
-  unread_mail?: boolean;
-  accounts?: Common_AccountBinding[];
-  agent?: Common_AdapterBinding;
-  hand_session?: {
-    client?: Common_AccountClient;
-    model?: string;
-    effort?: string;
-    account_id?: Common_Uuid7;
-    transcript_path?: Common_DisplayPath;
-  };
-  account_move_blocked?: Common_AccountMoveBlocked;
-  restore_limit?: {
-    resets_at: Common_Timestamp | null;
-  };
-} & unknown &
-  unknown;
+  last_activity: Common_Timestamp;
+  live: boolean;
+  can_move_to_plan: boolean;
+};
+
+export type Common_AdapterVendorSessionId = string;
 
 export type Terminals_create_args = {
+  resume_past?: Common_PastSessionRef;
+  target_account_id?: Common_Uuid7;
   cwd: Terminals_Cwd;
   shell?: Terminals_ShellArgs;
   env?: Terminals_Env;
   accounts?: Terminals_AccountBindings;
   size?: Common_SizeArgs;
   title?: string;
-};
-
-export type Terminals_TerminalResult = {
-  terminal: Common_Terminal;
 };
 
 export type Common_Seq = number;
@@ -1531,6 +1955,13 @@ export type Common_adapter_start_args = {
   };
   cwd?: Common_AdapterCwd;
   client: Common_AccountClient;
+  resume_past?: Common_PastSessionRef;
+  resume_from_session?: {
+    terminal_id: Common_Uuid7;
+    expect_generation: Common_Seq;
+    session_id: Common_AdapterVendorSessionId | null;
+    confirm_stop: boolean;
+  };
   account_id?: Common_Uuid7;
   model?: Common_AdapterModel;
   effort?: Common_AdapterEffort;
@@ -1717,6 +2148,52 @@ export type Common_adapter_handover_confirm_args =
 export type Common_adapter_handover_confirm_result = {
   role: Common_AdapterRole;
   handover: Common_AdapterHandover;
+};
+
+export type Common_account_plan_get_args = {
+  project_id?: Common_Uuid7;
+};
+
+export type Common_account_plan_result = {
+  revision: number;
+  mode: "legacy" | "managed" | "template";
+  plan: Common_AccountPlan | null;
+  roles: Common_AccountPlanRole[];
+  limits: Common_AccountPlanLimits[];
+};
+
+export type Common_account_plan_set_args = {
+  project_id?: Common_Uuid7;
+  revision: number;
+  plan: Common_AccountPlan | null;
+};
+
+export type Common_account_plan_preview_args =
+  | {
+      project_id: Common_Uuid7;
+      role_id: Common_Uuid7;
+      plan?: Common_AccountPlan;
+      target?: never;
+    }
+  | {
+      project_id: Common_Uuid7;
+      target: "new_agent";
+      role_id?: never;
+      plan?: never;
+    };
+
+export type Common_account_plan_preview_result = {
+  outcome: Common_AccountPlanOutcome | null;
+  active: Common_AccountPlanBinding | null;
+  next: Common_AccountPlanChoice | null;
+  reason: string | null;
+  retry_at: Common_Timestamp | null;
+  limits: Common_AccountPlanLimits[];
+  auto_move: boolean;
+  skipped: {
+    account_id: Common_Uuid7;
+    reason: string;
+  }[];
 };
 
 export type Accounts_import_preview_args = {
@@ -1942,7 +2419,20 @@ export type Common_account_model_options_result = {
   default_model: Common_AdapterModel | null;
   models: Common_AccountModelOption[];
   efforts: Common_AdapterEffort[];
+  catalog?: Common_AccountModelCatalog;
+  refresh_throttled?: boolean;
 };
+
+export type Common_account_model_options_refresh_args = {
+  account_id: Common_Uuid7;
+  client: Common_AccountClient;
+  mode: "if_stale" | "force";
+};
+
+export type Common_account_model_options_refresh_result =
+  Common_account_model_options_result & {
+    catalog: Common_AccountModelCatalog;
+  };
 
 export type Common_account_resolve_result = {
   binding: Common_AccountBinding;
@@ -1981,6 +2471,7 @@ export type Common_account_project_get_args = {
 export type Common_account_project_get_result = {
   settings: Common_AccountProjectSettings;
   shares?: Common_AccountProjectShare[];
+  plan_limits?: Common_AccountPlanLimits[];
 };
 
 export type Common_account_project_set_args = {
@@ -2153,6 +2644,19 @@ export type Local_models_action =
       command: Local_models_llama_command;
     };
 
+export type Search_query_args = {
+  text: string;
+  kinds?: Search_kind[];
+  project_id?: string;
+  limit?: number;
+};
+
+export type Search_query_result = {
+  hits: Search_hit[];
+  truncated: Search_kind[];
+  skipped: Search_skipped[];
+};
+
 export type Common_control_context_args = Record<string, never>;
 
 export type Common_control_context_result = {
@@ -2234,9 +2738,26 @@ export type Common_control_session_end_result = {
   session: Common_ControlSession;
 };
 
+export type Common_compaction_context_args = {
+  terminal_id: Common_Uuid7;
+  generation: number;
+  session_id: string;
+  event: "PreCompact" | "SessionStart";
+  trigger?: "auto" | "manual";
+  source?: "compact";
+};
+
+export type Common_compaction_context_result = {
+  status: "prepared" | "partial" | "unavailable";
+  text?: string;
+};
+
 export type Common_control_role_set_control_args = {
   role_id: Common_Uuid7;
-  set: Common_ControlSet;
+  set?: Common_ControlSet;
+  idle_compaction?: boolean;
+  restart_path?: string;
+  corrections_path?: string;
 };
 
 export type Common_control_role_set_control_result = {
@@ -2710,6 +3231,179 @@ export type Meetings_segment = {
   edited_text?: string;
 };
 
+export type Pick_policy_get_result = {
+  policy: Pick_policy_policy;
+  revision: Pick_revision;
+};
+
+export type Pick_revision = {
+  policy: string;
+  engine: number;
+};
+
+export type Pick_policy_replace_result = {
+  revision: Pick_revision;
+};
+
+export type Pick_hold_list_result = {
+  holds: Pick_hold[];
+};
+
+export type Pick_hold_write_result = {
+  hold: Pick_hold;
+};
+
+export type Pick_tuple = {
+  client: Pick_policy_client;
+  model: Pick_policy_model;
+  effort: Pick_policy_effort | null;
+};
+
+export type Pick_exception_record_result = {
+  exception_id: Common_Uuid7;
+};
+
+export type Pick_history_result = {
+  entries: (
+    | {
+        seq: number;
+        kind: "decision";
+        record: Pick_decision;
+      }
+    | {
+        seq: number;
+        kind: "outcome";
+        record: Pick_outcome;
+      }
+  )[];
+  next: number | null;
+};
+
+export type Owner_pages_topic = string;
+
+export type Owner_pages_option = {
+  id: string;
+  label: string;
+  action?: "yes" | "no" | "rework" | "later";
+};
+
+export type Owner_pages_link = {
+  label: string;
+  url: string;
+};
+
+export type Owner_pages_media_input = {
+  path: Common_AbsPath;
+  label?: string;
+  view?: "phone" | "desktop" | "other";
+  before?: boolean;
+};
+
+export type Owner_pages_proposal = {
+  id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  title: string;
+  area: Owner_pages_topic;
+  asked_by: Owner_pages_role_snapshot;
+  created_at: Common_Timestamp;
+  state: "open" | "answered";
+  current_round: Owner_pages_round;
+};
+
+export type Owner_pages_cursor = string;
+
+export type Owner_pages_round = {
+  number: number;
+  submitted_at: Common_Timestamp;
+  description: string;
+  options: Owner_pages_option[];
+  links: Owner_pages_link[];
+  media: Owner_pages_media_attachment[];
+  verdict: Owner_pages_verdict | null;
+};
+
+export type Owner_pages_verdict = {
+  revision: number;
+  option_id: string;
+  words: string;
+  at: Common_Timestamp;
+  by: Owner_pages_verdict_actor;
+};
+
+export type Owner_pages_decision = {
+  id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  topics: Owner_pages_topic[];
+  title: string;
+  words: string;
+  date: string;
+  links: Owner_pages_link[];
+  recorded_by: Owner_pages_role_snapshot | null;
+  created_at: Common_Timestamp;
+  source_reference: string | null;
+  legacy_id: string | null;
+  replaces: Common_Uuid7 | null;
+  replaced_by: Common_Uuid7 | null;
+  withdrawn: boolean;
+  current: boolean;
+} & unknown &
+  unknown;
+
+export type Owner_pages_preview_counts = {
+  proposals: Common_U32;
+  decisions: Common_U32;
+  excluded_proposals: Common_U32;
+  media_count: Common_U32;
+  media_bytes: number;
+};
+
+export type Owner_pages_preview_candidate =
+  | {
+      kind: "proposal";
+      card_id: string;
+      title: string;
+      area: Owner_pages_topic;
+      round: number;
+      media_count: number;
+      media_bytes: number;
+    }
+  | {
+      kind: "decision";
+      line: number;
+      title: string;
+      date: string;
+      topics: Owner_pages_topic[];
+      legacy_id: string;
+      replaces_legacy_id: string | null;
+      current: boolean;
+      withdrawn: boolean;
+    };
+
+export type Owner_pages_preview_issue = {
+  source: "decisions" | "proposals" | "verdicts";
+  line?: number;
+  card_id?: string;
+  media_index?: number;
+  field?: string;
+  reason:
+    | "malformed_json"
+    | "duplicate_key"
+    | "duplicate_id"
+    | "unsupported_version"
+    | "required_field"
+    | "invalid_type"
+    | "invalid_date"
+    | "invalid_value"
+    | "limit_exceeded"
+    | "invalid_path"
+    | "unreadable"
+    | "missing_source"
+    | "invalid_media"
+    | "missing_predecessor"
+    | "forked_chain"
+    | "cyclic_chain";
+};
+
 export type Session_hello = {
   t: "hello";
   protocol: {
@@ -2841,7 +3535,9 @@ export type Common_ErrorCode =
   | "spawn_failed"
   | "input_busy"
   | "pty_io"
-  | "pairing_code_invalid";
+  | "pairing_code_invalid"
+  | "invalid_pick_policy"
+  | "hold_last_room";
 
 export type Common_Cursor = {
   epoch: Common_Uuid7;
@@ -2849,7 +3545,15 @@ export type Common_Cursor = {
 };
 
 export type Common_Topic =
-  | ("core" | "projects" | "worktrees" | "terminals" | "operations" | "machine")
+  | (
+      | "core"
+      | "projects"
+      | "worktrees"
+      | "terminals"
+      | "operations"
+      | "machine"
+      | "owner_pages"
+    )
   | Common_AdapterTopic
   | Common_AccountTopic
   | Common_UsageTopic
@@ -2898,6 +3602,14 @@ export type Events_subscription_event =
   | Events_account_install_updated
   | Events_account_move_blocked
   | Events_account_projection_updated;
+
+export type Owner_pages_changed_event = Envelope_sub_event_base & {
+  name: "owner_pages.changed";
+  data: {
+    project_id: Common_Uuid7;
+    section: "proposals" | "decisions" | "all";
+  };
+};
 
 export type Events_events_lagged = Envelope_sub_notice_base & {
   name?: "events.lagged";
@@ -2976,7 +3688,14 @@ export type Session_setting_definition = {
   id: string;
   section: string;
   scope: "app" | "project";
-  kind: "boolean" | "choice" | "path" | "integer" | "action";
+  kind:
+    | "boolean"
+    | "choice"
+    | "path"
+    | "path_list"
+    | "optional_path"
+    | "integer"
+    | "action";
   default: unknown;
   allowed: unknown;
   label: Session_setting_text;
@@ -3033,6 +3752,64 @@ export type Common_Account = {
 };
 
 export type Common_OpNameSyntax = string;
+
+export type Projects_run_agent = {
+  role_id: Common_Uuid7;
+  title: string;
+  client: Common_AccountClient;
+};
+
+export type Common_Shell = {
+  program: Common_DisplayPath;
+  args: string[];
+};
+
+export type Common_ProcessIdentity = {
+  pid: number;
+  started: string;
+  boot: string;
+};
+
+export type Common_Exit = {
+  status: Common_ExitStatus;
+  reason: Common_EndReason;
+  forced: boolean;
+  at: Common_Timestamp;
+};
+
+export type Common_AccountBinding = {
+  client: Common_AccountClient;
+  account_id: Common_Uuid7;
+  resolved_by: "explicit" | "role" | "project" | "client_default";
+};
+
+export type Common_AdapterBinding = {
+  role_id: Common_Uuid7;
+  client: Common_AccountClient;
+  session_mode: Common_AdapterSessionMode;
+  model: Common_AdapterModel | null;
+  effort: Common_AdapterEffort | null;
+  session: Common_AdapterSession;
+  state: Common_AdapterState;
+  state_since: Common_Timestamp;
+  idle_confirmed_at: Common_Timestamp | null;
+  limit: Common_AdapterLimit | null;
+  last_error: string | null;
+  usage: Common_AdapterTokens | null;
+  notes: Common_AdapterNote[];
+  gate_stop?: Common_AccountGateStop;
+};
+
+export type Common_AccountMoveBlocked = {
+  block_id: Common_Uuid7;
+  terminal_id: Common_Uuid7;
+  role_id: Common_Uuid7 | null;
+  client: Common_AccountClient;
+  from_account_id: Common_Uuid7;
+  evidence: Common_AccountMoveEvidence;
+  skipped: Common_AccountMoveSkip[];
+  created_at: Common_Timestamp;
+};
 
 export type Projects_ci_run = {
   number: number;
@@ -3194,59 +3971,10 @@ export type Common_WorktreeStatus = {
   computed_at: Common_Timestamp;
 };
 
-export type Common_Shell = {
-  program: Common_DisplayPath;
-  args: string[];
-};
-
-export type Common_ProcessIdentity = {
-  pid: number;
-  started: string;
-  boot: string;
-};
-
-export type Common_Exit = {
-  status: Common_ExitStatus;
-  reason: Common_EndReason;
-  forced: boolean;
-  at: Common_Timestamp;
-};
-
-export type Common_AccountBinding = {
+export type Common_PastSessionRef = {
   client: Common_AccountClient;
-  account_id: Common_Uuid7;
-  resolved_by: "explicit" | "role" | "project" | "client_default";
-};
-
-export type Common_AdapterBinding = {
-  role_id: Common_Uuid7;
-  client: Common_AccountClient;
-  session_mode: Common_AdapterSessionMode;
-  model: Common_AdapterModel | null;
-  effort: Common_AdapterEffort | null;
-  session: Common_AdapterSession;
-  state: Common_AdapterState;
-  state_since: Common_Timestamp;
-  idle_confirmed_at: Common_Timestamp | null;
-  limit: Common_AdapterLimit | null;
-  last_error: string | null;
-  usage: Common_AdapterTokens | null;
-  notes: Common_AdapterNote[];
-  gate_stop?: Common_AccountGateStop;
-};
-
-export type Common_AccountClient =
-  "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
-
-export type Common_AccountMoveBlocked = {
-  block_id: Common_Uuid7;
-  terminal_id: Common_Uuid7;
-  role_id: Common_Uuid7 | null;
-  client: Common_AccountClient;
-  from_account_id: Common_Uuid7;
-  evidence: Common_AccountMoveEvidence;
-  skipped: Common_AccountMoveSkip[];
-  created_at: Common_Timestamp;
+  session_id: Common_AdapterVendorSessionId;
+  account_id: Common_Uuid7 | null;
 };
 
 export type Terminals_Cwd =
@@ -3541,6 +4269,45 @@ export type Common_AdapterHandoverConfirmOther = {
   pack_sha256?: Common_Sha256Hex;
 };
 
+export type Common_AccountPlan = {
+  auto_move: boolean;
+  allowed: Common_AccountPlanEntry[];
+  overflow: Common_AccountPlanOverflow[];
+};
+
+export type Common_AccountPlanRole = {
+  id: Common_Uuid7;
+  title: string;
+};
+
+export type Common_AccountPlanLimits = {
+  account_id: Common_Uuid7;
+  gates: Common_AccountPlanGate[];
+  unavailable?: "removed" | "signed_out" | "expired" | "metered";
+};
+
+export type Common_AccountPlanOutcome = {
+  id: Common_Uuid7;
+  from_account_id: Common_Uuid7 | null;
+  to_account_id: Common_Uuid7 | null;
+  transition: "resume" | "handover";
+  done: boolean;
+  share_percent: number | null;
+  failure: "moved" | "rolled_back" | "old_lost" | null;
+};
+
+export type Common_AccountPlanBinding = {
+  account_id: Common_Uuid7;
+  client: Common_AccountClient;
+};
+
+export type Common_AccountPlanChoice = {
+  account_id: Common_Uuid7;
+  client: Common_AccountClient;
+  model: string;
+  transition: "start" | "resume" | "handover";
+};
+
 export type Accounts_import_choices = {
   accounts?: Accounts_import_account_choice[];
   pins?: Accounts_import_pin_choice[];
@@ -3574,9 +4341,25 @@ export type Accounts_import_pin_row = {
   issue: string | null;
   original: string[];
   reduced: string[];
+  omitted?: {
+    source_id: string;
+    reason: string;
+  }[];
   current: string[];
   current_share: number | null;
   share: number | null;
+  plan?: {
+    managed: boolean;
+    current_auto_move: boolean;
+    auto_move: boolean;
+    quotas: Accounts_import_quota[];
+    candidates: {
+      kind: Pick_policy_kind;
+      policy_clients?: Common_AccountClient[];
+      model: string | null;
+      accounts: string[];
+    }[];
+  };
 };
 
 export type Accounts_import_role_row = {
@@ -3707,8 +4490,36 @@ export type Common_AccountInstall = {
 
 export type Common_AccountModelOption = {
   id: Common_AdapterModel;
+  display_name?: string;
   output_micros_per_mtok: number | null;
   efforts: Common_AdapterEffort[] | null;
+};
+
+export type Common_AccountModelCatalog = {
+  account_id: Common_Uuid7 | null;
+  account_kind: Common_AccountKind | null;
+  source:
+    | "vendor_api"
+    | "vendor_client"
+    | "vendor_cache"
+    | "configured"
+    | "ade_builtin"
+    | null;
+  fetched_at: Common_Timestamp | null;
+  stale_at: Common_Timestamp | null;
+  published_on: string | null;
+  refreshable: boolean;
+  status: "ready" | "stale" | "offline" | "unavailable";
+  error:
+    | "offline"
+    | "timeout"
+    | "rate_limited"
+    | "auth_required"
+    | "access_denied"
+    | "unsupported"
+    | "invalid_catalog"
+    | "source_failed"
+    | null;
 };
 
 export type Common_AccountLimitReading = {
@@ -3716,6 +4527,8 @@ export type Common_AccountLimitReading = {
   read_at: Common_Timestamp;
   verdict: "room" | "full" | "unknown";
   windows: Common_AccountLimitWindow[];
+  codex_credits?: Common_CodexCredits;
+  codex_reset_grants?: Common_CodexResetGrants;
 };
 
 export type Common_AccountProjectSettings = {
@@ -3759,6 +4572,9 @@ export type Common_UsageLimitsAccount = {
   ceiling?: Common_UsageLimitShare;
   projects: Common_UsageLimitsProject[];
   metered?: boolean;
+  codex_credits?: Common_CodexCredits;
+  codex_reset_grants?: Common_CodexResetGrants;
+  api_grant?: Common_ApiGrantObservation;
 };
 
 export type Common_UsageSpendPeriod = Common_UsagePeriod | string;
@@ -4015,6 +4831,27 @@ export type Local_models_llama_command =
       kind: "rollback";
       model: string;
     };
+
+export type Search_kind = "project" | "role" | "task" | "mail";
+
+export type Search_hit = {
+  kind: Search_kind;
+  project_id: string;
+  id: string;
+  title: string;
+  detail: string | null;
+  state: string | null;
+  task_id: string | null;
+  task_key: string | null;
+  role_id: string | null;
+  matched: "key" | "title" | "body";
+  at: Common_Timestamp;
+};
+
+export type Search_skipped = {
+  kind: Search_kind;
+  reason: "feature" | "grant";
+};
 
 export type Common_Principal = {
   set?: Common_ControlSet;
@@ -4411,6 +5248,12 @@ export type Common_TaskMail = {
     installation_id: Common_Uuid7;
   };
   from: Common_TaskActor;
+  proposal_verdict?: {
+    proposal_id: Common_Uuid7;
+    round: number;
+    revision: number;
+    option_id: string;
+  };
   owner_source?: "computer" | "phone";
   to:
     | Common_TaskHolder
@@ -4528,6 +5371,149 @@ export type Common_TaskMergeReceipt = {
   recorded_by: Common_TaskActor | null;
   merged_at: Common_Timestamp | null;
 };
+
+export type Pick_policy_policy = {
+  version: 1;
+  owner: {
+    allow_fable?: boolean;
+    effort_ceiling?: Pick_policy_effort;
+    fable_effort_ceiling?: Pick_policy_effort;
+    effort_by_client?: {
+      claude_code?: Pick_policy_effort;
+      codex?: Pick_policy_effort;
+      qwen_code?: Pick_policy_effort;
+      antigravity?: Pick_policy_effort;
+      open_code2?: Pick_policy_effort;
+    };
+  };
+  kinds: Pick_policy_tables;
+  fallback_kind?: Pick_policy_kind;
+  paused_models?: Pick_policy_paused_models;
+  account_rules?: Record<string, never>;
+  claude_reserve?: {
+    enabled?: boolean;
+    stay_kinds?: Pick_policy_kind[];
+    min_sample_hours?: number;
+    weekly_floor_pct?: Pick_policy_percent;
+  };
+  projects?: Record<string, never>;
+};
+
+export type Pick_hold = {
+  hold_id: Common_Uuid7;
+  account_id: Common_Uuid7;
+  issuer: Common_TaskActor;
+  why: string;
+  issued_at: string;
+  until: string;
+  lifted?: {
+    by: Common_TaskActor;
+    at: string;
+  };
+};
+
+export type Pick_policy_client =
+  "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
+
+export type Pick_policy_model = string;
+
+export type Pick_policy_effort = "low" | "medium" | "high" | "xhigh" | "max";
+
+export type Pick_decision = {
+  decision_id: Common_Uuid7;
+  at: string;
+  op_id: Common_Uuid7;
+  actor: Common_TaskActor;
+  project_id: Common_Uuid7;
+  worktree_id: Common_Uuid7 | null;
+  role_id: Common_Uuid7 | null;
+  task_id: Common_Uuid7 | null;
+  subject: Common_TaskSubjectRef | null;
+  intent: "new" | "override" | "continue" | "retry";
+  assignment:
+    | {
+        method: "rule";
+      }
+    | {
+        method: "hand";
+        reason:
+          | "explicit_request"
+          | "resume_binding"
+          | "owner_preference"
+          | "operator_preference"
+          | "corrected_input";
+      };
+  parent_id: Common_Uuid7 | null;
+  requested_kind: Pick_policy_kind | null;
+  effective_kind: Pick_policy_kind | null;
+  risk: Pick_policy_risk | null;
+  needs: (
+    "shell" | "outside_worktree" | "web" | "vision" | "isolation" | "resume"
+  )[];
+  policy: Pick_revision;
+  hold_revision: number;
+  plan_revision: number;
+  journal_revision: number | null;
+  exception_id: Common_Uuid7 | null;
+  result:
+    | {
+        kind: "selected";
+        selection: Pick_selection;
+      }
+    | {
+        kind: "refused";
+        code: string;
+        retry_at: string | null;
+      };
+  considered: Pick_candidate[];
+  excluded_makers: Common_TaskVendor[];
+};
+
+export type Pick_outcome = {
+  decision_id: Common_Uuid7;
+  at: string;
+  state:
+    "admitted" | "spawned" | "verified" | "refused" | "failed" | "interrupted";
+  generation: number | null;
+  assignment_id: Common_Uuid7 | null;
+  reason: string | null;
+};
+
+export type Owner_pages_role_snapshot = {
+  role_id: Common_Uuid7 | null;
+  label: string;
+};
+
+export type Owner_pages_media_attachment = {
+  id: Common_Uuid7;
+  name: string;
+  media_type:
+    | "image/avif"
+    | "image/png"
+    | "image/jpeg"
+    | "image/webp"
+    | "image/gif"
+    | "video/mp4"
+    | "video/webm"
+    | "audio/mpeg"
+    | "audio/ogg"
+    | "audio/wav";
+  size_bytes: number;
+  label: string | null;
+  view: "phone" | "desktop" | "other";
+  before: boolean;
+};
+
+export type Owner_pages_verdict_actor =
+  | {
+      kind: "owner";
+      surface: "desktop";
+    }
+  | {
+      kind: "owner";
+      surface: "phone";
+      device_id: Common_Uuid7;
+    };
 
 export type Session_Feature = string;
 
@@ -4909,6 +5895,14 @@ export type Events_account_projection_updated = Envelope_sub_event_base & {
   data?: Common_account_projection_result;
 };
 
+export type Envelope_sub_event_base = {
+  t: "evt";
+  sub: Common_U32;
+  ev: Common_Seq;
+  name: Common_OpNameSyntax;
+  data: Record<string, unknown>;
+};
+
 export type Envelope_sub_notice_base = {
   t: "evt";
   sub: Common_U32;
@@ -4945,81 +5939,6 @@ export type Common_AccountLimitGate = {
   percent: number | null;
   window: string | null;
   resets_at: Common_Timestamp | null;
-};
-
-export type Projects_ci_job = {
-  name: string;
-  status:
-    | "queued"
-    | "running"
-    | "passed"
-    | "failed"
-    | "skipped"
-    | "cancelled"
-    | "neutral"
-    | "unknown";
-  duration_seconds: number | null;
-};
-
-export type Common_ProjectCreationStepName =
-  "folder" | "repository" | "register" | "roles" | "start";
-
-export type Common_ProjectCreationItem = {
-  key: Common_Slug;
-  state: "pending" | "done" | "kept" | "started" | "started_lost" | "failed";
-  error?: Common_Error;
-};
-
-export type Common_ProjectCreationNext =
-  | "retry"
-  | "choose_another_name"
-  | "open_as_folder"
-  | "open_project"
-  | "choose_account"
-  | "sign_in"
-  | "install_client"
-  | "restart";
-
-export type Common_ProjectCreateCode =
-  | {
-      kind: "new";
-    }
-  | {
-      kind: "folder";
-      path: Common_PathArg;
-    }
-  | {
-      kind: "clone";
-      url: string;
-    };
-
-export type Common_ProjectCreateDraftRole = {
-  key: Common_ProjectCreateKey;
-  title: string;
-  client: Common_AccountClient;
-  model?: Common_AdapterModel;
-  effort?: Common_AdapterEffort;
-  account_id?: Common_Uuid7;
-  start: "now" | "later";
-  standing?: Common_ProjectCreateStanding;
-  prompt?: Common_AdapterPrompt;
-};
-
-export type Common_ProjectCreateStanding = {
-  area: "design" | "marketing" | "content" | "outreach" | "devops" | "other";
-  reason: "account" | "channel" | "schedule" | "queue" | "approval";
-};
-
-export type Common_ProjectCreateRole = {
-  key: Common_Slug;
-  title: string;
-  client: Common_AccountClient;
-  model?: Common_AdapterModel;
-  effort?: Common_AdapterEffort;
-  account_id?: Common_Uuid7;
-  start: "now" | "later";
-  standing?: Common_ProjectCreateStanding;
-  prompt?: Common_AdapterPrompt;
 };
 
 export type Common_ExitStatus =
@@ -5095,7 +6014,12 @@ export type Common_AdapterNote =
   | "managed_dialogue";
 
 export type Common_AccountGateStop = {
-  gate: "ceiling" | "project_share";
+  gate:
+    | "ceiling"
+    | "project_share"
+    | "five_hour_share"
+    | "overflow_maximum"
+    | "vendor_limit";
   limit_percent: number;
   percent: number | null;
   window: string | null;
@@ -5126,11 +6050,97 @@ export type Common_AccountMoveSkip = {
     | "unavailable";
 };
 
+export type Projects_ci_job = {
+  name: string;
+  status:
+    | "queued"
+    | "running"
+    | "passed"
+    | "failed"
+    | "skipped"
+    | "cancelled"
+    | "neutral"
+    | "unknown";
+  duration_seconds: number | null;
+};
+
+export type Common_ProjectCreationStepName =
+  "folder" | "repository" | "register" | "roles" | "start";
+
+export type Common_ProjectCreationItem = {
+  key: Common_Slug;
+  state: "pending" | "done" | "kept" | "started" | "started_lost" | "failed";
+  error?: Common_Error;
+};
+
+export type Common_ProjectCreationNext =
+  | "retry"
+  | "choose_another_name"
+  | "open_as_folder"
+  | "open_project"
+  | "choose_account"
+  | "sign_in"
+  | "install_client"
+  | "restart";
+
+export type Common_ProjectCreateCode =
+  | {
+      kind: "new";
+    }
+  | {
+      kind: "folder";
+      path: Common_PathArg;
+    }
+  | {
+      kind: "clone";
+      url: string;
+    };
+
+export type Common_ProjectCreateDraftRole = {
+  key: Common_ProjectCreateKey;
+  title: string;
+  client: Common_AccountClient;
+  model?: Common_AdapterModel;
+  effort?: Common_AdapterEffort;
+  account_id?: Common_Uuid7;
+  start: "now" | "later";
+  standing?: Common_ProjectCreateStanding;
+  prompt?: Common_AdapterPrompt;
+};
+
+export type Common_ProjectCreateStanding = {
+  area:
+    | "development"
+    | "design"
+    | "marketing"
+    | "content"
+    | "outreach"
+    | "devops"
+    | "other";
+  reason: "account" | "channel" | "schedule" | "queue" | "approval";
+};
+
+export type Common_ProjectCreateRole = {
+  key: Common_Slug;
+  title: string;
+  client: Common_AccountClient;
+  model?: Common_AdapterModel;
+  effort?: Common_AdapterEffort;
+  account_id?: Common_Uuid7;
+  start: "now" | "later";
+  standing?: Common_ProjectCreateStanding;
+  prompt?: Common_AdapterPrompt;
+};
+
 export type Common_ControlRole = {
   set: Common_ControlSet;
   started_by: Common_ControlStartedBy;
   keep: Common_ControlKeep | null;
   launch: Common_ControlLaunch | null;
+  idle_compaction?: boolean;
+  restart_path?: string;
+  corrections_path?: string;
+  compaction?: Common_CompactionEvidence;
 };
 
 export type Common_RoleRecovery = {
@@ -5244,8 +6254,6 @@ export type Common_AccountMoveLosses = (
   "pending_continuation" | "prompt_input"
 )[];
 
-export type Common_AdapterVendorSessionId = string;
-
 export type Common_AdapterUsageSource =
   "transcript" | "session_file" | "statusline" | "hook";
 
@@ -5287,6 +6295,35 @@ export type Common_AdapterHandoverFile = {
   text: string;
 };
 
+export type Common_AccountPlanEntry = {
+  account_id: Common_Uuid7;
+  client?: Common_AccountClient;
+  spend_cap: Common_AccountSpendCap | null;
+  limit_share_percent: number | null;
+  five_hour_share_percent: number | null;
+};
+
+export type Common_AccountPlanOverflow = {
+  account_id: Common_Uuid7;
+  client: Common_AccountClient | null;
+  maximum: {
+    window: string;
+    max_percent: number;
+  } | null;
+};
+
+export type Common_AccountPlanGate = {
+  kind:
+    | "ceiling"
+    | "project_share"
+    | "five_hour_share"
+    | "overflow_maximum"
+    | "vendor_limit";
+  limit_percent: number | null;
+  gate: Common_AccountLimitGate;
+  vendor_percent: number | null;
+};
+
 export type Accounts_import_account_choice = {
   label?: string | null;
   skip?: boolean;
@@ -5303,6 +6340,8 @@ export type Accounts_import_pin_choice = {
   apply?: boolean;
   reduced?: boolean;
   share?: number | null;
+  quotas?: Accounts_import_quota[];
+  auto_move?: boolean;
 };
 
 export type Accounts_import_role_choice = {
@@ -5311,6 +6350,23 @@ export type Accounts_import_role_choice = {
   key?: string | null;
   account?: string | null;
 };
+
+export type Accounts_import_quota = {
+  source_id: string;
+  limit_share_percent: number | null;
+  five_hour_share_percent: number | null;
+};
+
+export type Pick_policy_kind =
+  | "standing"
+  | "client"
+  | "helper"
+  | "routine"
+  | "research"
+  | "implementation"
+  | "review"
+  | "critical"
+  | "design";
 
 export type Common_AccountInstallPlan = {
   platform: "linux" | "macos" | "windows";
@@ -5351,10 +6407,21 @@ export type Common_AccountLimitSource =
 
 export type Common_AccountLimitWindow = {
   name: string;
+  model?: string;
   used_percent: number | null;
   resets_at: Common_Timestamp | null;
   window_minutes: number | null;
   reached: boolean;
+};
+
+export type Common_CodexCredits = {
+  balance?: number;
+  unlimited?: boolean;
+};
+
+export type Common_CodexResetGrants = {
+  available_count: number;
+  earliest_reported_expires_at?: Common_Timestamp;
 };
 
 export type Common_AccountSpendCap = {
@@ -5438,7 +6505,16 @@ export type Common_UsageLimitsProject = {
   name: string;
   relations: ("allowed" | "bound" | "saved" | "used")[];
   share?: Common_UsageLimitShare;
+  plan_limits?: Common_AccountPlanLimits;
   spend_cap?: Common_AccountSpendCap;
+};
+
+export type Common_ApiGrantObservation = {
+  observed_at: Common_Timestamp;
+  expires_at?: Common_Timestamp;
+  remaining_usd?: number;
+  spent_usd?: number;
+  spend_usd_per_day?: number;
 };
 
 export type Common_UsageEquivalent = {
@@ -5856,6 +6932,10 @@ export type Common_TaskSameMaker = {
       | "ceiling_unknown"
       | "share_reached"
       | "share_unknown"
+      | "overflow_maximum_exceeded"
+      | "overflow_maximum_unknown"
+      | "vendor_limit_reached"
+      | "vendor_limit_unknown"
       | "limit_reached"
       | "needs_approval";
     until: Common_Timestamp | null;
@@ -6030,7 +7110,91 @@ export type Common_TaskMergeMember = {
     how: "same" | "carried";
   }[];
   commits: Common_CommitId[];
+  close?: Common_TaskClose;
 };
+
+export type Pick_policy_tables = {
+  standing?: Pick_policy_options;
+  client?: Pick_policy_options;
+  helper?: Pick_policy_options;
+  routine?: Pick_policy_options;
+  research?: Pick_policy_options;
+  implementation?: Pick_policy_options;
+  review?: Pick_policy_options;
+  critical?: Pick_policy_options;
+  design?: Pick_policy_options;
+};
+
+export type Pick_policy_paused_models = {
+  client: Pick_policy_client;
+  model: Pick_policy_model;
+  since: string;
+  reason_code: "operator_hold" | "model_unstable";
+}[];
+
+export type Pick_policy_percent = number;
+
+export type Pick_policy_risk = "low" | "medium" | "high";
+
+export type Pick_selection = {
+  tuple: Pick_tuple;
+  tier: number | null;
+  launch_effort: Pick_policy_effort | null;
+  account_id: Common_Uuid7;
+  pool: "primary" | "overflow";
+  session: "new" | "resume" | "move";
+};
+
+export type Pick_candidate = {
+  kind: Pick_policy_kind;
+  tuple: Pick_tuple;
+  tier: number | null;
+  effort: Pick_policy_effort | null;
+  launch_effort: Pick_policy_effort | null;
+  account_id: Common_Uuid7 | null;
+  pool: ("primary" | "overflow") | null;
+  session: "new" | "resume" | "move";
+  blockers: {
+    reason: string;
+    lifts:
+      | ("unknown" | "never")
+      | {
+          at: number;
+        };
+  }[];
+  windows: {
+    name: string;
+    used_percent: number | null;
+    resets_at: number | null;
+  }[];
+  read_at: string | null;
+  gates: Common_AccountPlanGate[];
+  pace: {
+    account_id: Common_Uuid7;
+    window: string;
+    percent_per_hour: number;
+    stops_at: number;
+  }[];
+  reserve: {
+    pace: {
+      account_id: Common_Uuid7;
+      window: string;
+      percent_per_hour: number;
+      stops_at: number;
+    };
+    next_account_id: Common_Uuid7;
+    next_reset_at: number;
+  } | null;
+};
+
+export type Common_TaskVendor =
+  | "anthropic"
+  | "openai"
+  | "google"
+  | "alibaba"
+  | "deepseek"
+  | "zhipu"
+  | "unknown";
 
 export type Common_Scope =
   | {
@@ -6071,14 +7235,6 @@ export type Envelope_stream_event_base = {
   t: "evt";
   stream: Common_U32;
   name: string;
-  data: Record<string, unknown>;
-};
-
-export type Envelope_sub_event_base = {
-  t: "evt";
-  sub: Common_U32;
-  ev: Common_Seq;
-  name: Common_OpNameSyntax;
   data: Record<string, unknown>;
 };
 
@@ -6184,6 +7340,12 @@ export type Common_ControlKeep = {
   until: Common_Timestamp | null;
 };
 
+export type Common_CompactionEvidence = {
+  context_used_percent?: number;
+  observed_at?: Common_Timestamp;
+  reread?: "prepared" | "partial" | "unavailable";
+};
+
 export type Common_AdapterHandoverNoteState =
   "pending" | "received" | "skipped" | "failed";
 
@@ -6286,7 +7448,8 @@ export type Common_AdapterHandoverResumeReason =
   | "metered"
   | "reading_full"
   | "ceiling_reached"
-  | "share_reached";
+  | "share_reached"
+  | "overflow_maximum_exceeded";
 
 export type Common_AccountInstallNote =
   | "alibaba_bucket"
@@ -6312,6 +7475,7 @@ export type Common_UsageLimitWindow = {
   ends_at: Common_Timestamp | null;
   ends_by: "reset" | "length" | "none";
   state: "current" | "reset" | "ended";
+  model?: string;
   forecast?: Common_UsageForecast;
 };
 
@@ -6407,15 +7571,6 @@ export type Common_TaskGeneration = {
   ended_at: Common_Timestamp | null;
 };
 
-export type Common_TaskVendor =
-  | "anthropic"
-  | "openai"
-  | "google"
-  | "alibaba"
-  | "deepseek"
-  | "zhipu"
-  | "unknown";
-
 export type Common_AccountErrorCode =
   | "no_account"
   | "account_unusable"
@@ -6488,6 +7643,8 @@ export type Common_TaskCiRequirement = {
     labels?: string[];
   };
 };
+
+export type Pick_policy_options = Pick_policy_option[];
 
 export type Events_terminal_load = {
   terminal_id: Common_Uuid7;
@@ -6567,6 +7724,15 @@ export type Common_SprintTaskOutcome =
       kind: "moved";
       destination_id: Common_Uuid7 | null;
     };
+
+export type Pick_policy_option = {
+  client: Pick_policy_client;
+  model: Pick_policy_model;
+  tier: number;
+  effort: Pick_policy_effort | null;
+  risk?: Pick_policy_risk[];
+  while_lasts?: boolean;
+};
 
 export type Common_OpName =
   | "core.status"

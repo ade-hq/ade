@@ -24,6 +24,14 @@ impl Definition {
                     && number <= self.allowed["max"].as_i64().unwrap()
             }),
             "path" => value.as_str().is_some_and(|path| !path.trim().is_empty()),
+            "path_list" => value.as_array().is_some_and(|paths| {
+                paths
+                    .iter()
+                    .all(|path| path.as_str().is_some_and(|path| !path.trim().is_empty()))
+            }),
+            "optional_path" => {
+                value.is_null() || value.as_str().is_some_and(|path| !path.trim().is_empty())
+            }
             _ => false,
         }
     }
@@ -44,6 +52,8 @@ impl Definition {
                 self.allowed["min"], self.allowed["max"]
             ),
             "path" => "an existing writable absolute folder or a path starting with ~/".into(),
+            "path_list" => "an ordered list of file paths".into(),
+            "optional_path" => "a path or null".into(),
             _ => "an action in Settings".into(),
         }
     }

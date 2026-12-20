@@ -147,6 +147,7 @@ pub(crate) struct Service {
     pub(crate) self_weak: std::sync::OnceLock<std::sync::Weak<Service>>,
     pub(crate) runtime_handle: std::sync::OnceLock<tokio::runtime::Handle>,
     pub(crate) mail: crate::tasks::mail::Mail,
+    pub(crate) owner_pages_previews: crate::ipc::dispatch::owner_pages::import::Previews,
     pub(crate) git: GitRunner,
     pub(crate) repositories: RepositoryQueue,
     pub(crate) pty: Manager,
@@ -185,12 +186,14 @@ pub(crate) struct Service {
 }
 
 impl Service {
-    pub(crate) fn codex_processes(&self) -> &dyn crate::homes::codex_process::Procs {
+    pub(crate) fn codex_processes(
+        &self,
+    ) -> Arc<dyn crate::homes::codex_process::Procs + Send + Sync> {
         #[cfg(feature = "test-loopback")]
         if let Some(processes) = self.codex_processes.get() {
-            return processes.as_ref();
+            return processes.clone();
         }
-        &crate::homes::codex_process::ProcProcs
+        Arc::new(crate::homes::codex_process::ProcProcs)
     }
 
     /// The core's Git runner, for the source repository's reads (homes.md 1.6).
@@ -297,6 +300,7 @@ impl Service {
             ci: crate::ci::Cache::default(),
             ci_receipts: crate::tasks::ci_receipts::Reader::default(),
             task_status: crate::tasks::status::Coalescer::default(),
+            owner_pages_previews: Default::default(),
             task_status_last: Mutex::new(std::collections::HashMap::new()),
             self_weak: std::sync::OnceLock::new(),
             runtime_handle: std::sync::OnceLock::new(),

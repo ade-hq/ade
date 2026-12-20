@@ -359,15 +359,13 @@ impl Member {
                 };
                 let attribution = if !policy.refuse_attribution {
                     CheckItem::skip(NoAttribution)
+                } else if let Some(commit) = repo
+                    .attributed_commit(base, head)
+                    .map_err(|_| git_unavailable())?
+                {
+                    CheckItem::fail(NoAttribution, "found").commits(vec![commit])
                 } else {
-                    let mut result = CheckItem::pass(NoAttribution);
-                    for commit in repo.commits(base, head).map_err(|_| git_unavailable())? {
-                        if repo.attribution(&commit).map_err(|_| git_unavailable())? {
-                            result = CheckItem::fail(NoAttribution, "found").commits(vec![commit]);
-                            break;
-                        }
-                    }
-                    result
+                    CheckItem::pass(NoAttribution)
                 };
                 (tip, clean, files, attribution)
             }
@@ -397,6 +395,7 @@ impl Member {
                 items,
                 covered_by,
                 commits: Vec::new(),
+                close: None,
             },
             moved,
         ))

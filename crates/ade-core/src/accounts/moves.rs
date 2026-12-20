@@ -159,6 +159,24 @@ impl Service {
     /// whatever its reading. The returned row is the target as it stood after
     /// its limits were read.
     pub(crate) fn admit_move_target(&self, request: &TargetRequest<'_>) -> Result<AccountRecord> {
+        self.check_move_target(request, true)
+    }
+
+    /// The managed evaluator has already checked current room and may have
+    /// refreshed the reading. Keep valid report evidence on platforms where a
+    /// standalone probe cannot run, and read again if that evidence went stale.
+    pub(crate) fn admit_managed_move_target(
+        &self,
+        request: &TargetRequest<'_>,
+    ) -> Result<AccountRecord> {
+        self.check_move_target(request, false)
+    }
+
+    fn check_move_target(
+        &self,
+        request: &TargetRequest<'_>,
+        refresh: bool,
+    ) -> Result<AccountRecord> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let id = request.target;
         let (row, source, departure) = {
@@ -257,7 +275,9 @@ impl Service {
             }
         }
         // 3. A reading taken now, fresh for a move (accounts.md 4.2, 4.3).
-        let _ = self.read_account_limits(id);
+        if refresh || self.target_verdict(&row) == LimitVerdict::Unknown {
+            let _ = self.read_account_limits(id);
+        }
         let row = get(&handle.lock().expect("store poisoned"), id)?;
         // The owner can edit the account while its limits are read, and the
         // row after the reading is the one the move goes by.

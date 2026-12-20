@@ -150,6 +150,7 @@ pub(crate) const CREATE_OPS: &[&str] = &[
 wire_enum!(CreationKind { New, Folder, Clone });
 wire_enum!(CreateStart { Now, Later });
 wire_enum!(StandingArea {
+    Development,
     Design,
     Marketing,
     Content,

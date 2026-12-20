@@ -35,19 +35,26 @@
   display: none;
 }
 
-/* ADE-279 in the ADE-266 layout: a stopped role is one line under its
-   header; its transcript opens in a drawer. */
 .stopped-role {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
   min-inline-size: 0;
+  align-self: start;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
   overflow-wrap: normal;
 }
 
-/* Review B8: the status and its button share one line on a 390px phone. */
-.stopped-role > button {
+.stopped-role time {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.stopped-role button {
   padding-inline: var(--space-2);
 }
 
@@ -55,6 +62,17 @@
   margin: 0;
   font-size: var(--text-sm);
   font-weight: 600;
+}
+
+.role-view-terminal:has(> .stopped-role):not(:has(> .transcript-drawer)) {
+  align-content: center;
+  min-block-size: 18rem;
+}
+
+.role-view-terminal:not(:has(> .transcript-drawer)) > .stopped-role {
+  align-self: center;
+  justify-self: center;
+  margin-block: auto;
 }
 
 .terminal-transcript {
@@ -79,32 +97,15 @@
   font-size: var(--text-xs);
 }
 
-/* Like the Output drawer, the transcript lies over the end edge of the role,
-   under its header, and moves nothing. The role keeps the drawer's height
-   while it is open, so it never hangs below an empty view. */
-.role-view[data-ended] {
-  --transcript-drawer: clamp(12rem, 60dvh, 34rem);
-  position: relative;
-}
-
-.role-view[data-transcript] {
-  min-block-size: var(--transcript-drawer);
-}
-
-.role-view > .transcript-drawer {
-  position: absolute;
-  z-index: 2;
-  inset-block-start: 0;
-  inset-inline-end: 0;
+.role-view-terminal > .transcript-drawer {
   display: flex;
   flex-direction: column;
   inline-size: min(48rem, 100%);
-  max-block-size: var(--transcript-drawer);
+  max-block-size: clamp(12rem, 50dvh, 34rem);
   padding: var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-raised);
-  box-shadow: var(--shadow-popover);
 }
 
 .transcript-drawer > .terminal-transcript {
@@ -131,27 +132,22 @@
   .role-view[data-role] {
     grid-template-columns: minmax(0, 1fr) clamp(18rem, 34%, 26rem);
   }
-
-  /* The stopped state and the dialogue each have the full width. */
-  .role-view[data-ended] {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 /* ADE-266: from 64rem the dialogue fills the same height as the screen. */
 @media (min-width: 64rem) {
-  .terminal-panel > .role-view:not([data-ended]) > .role-view-dialogue {
+  .terminal-panel > .role-view > .role-view-dialogue {
     grid-template-rows: minmax(0, 1fr);
     align-content: stretch;
     min-block-size: 0;
   }
 
-  .terminal-panel > .role-view:not([data-ended]) .dialogue {
+  .terminal-panel > .role-view .dialogue {
     block-size: auto;
     min-block-size: 0;
   }
 
-  .terminal-panel > .role-view:not([data-ended]) .dialogue-scroll {
+  .terminal-panel > .role-view .dialogue-scroll {
     max-block-size: none;
   }
 }

@@ -6,6 +6,8 @@ Ownership (lead decisions). This document owns the wire protocol, operation sema
 
 Machine-readable schemas (JSON Schema 2020-12) are in `contracts/core-ipc/`: one file per message family (`session`, `projects`, `worktrees`, `terminals`, `events`), plus `envelope.schema.json` and `common.schema.json`. Each family has `<family>.valid.json` and `<family>.invalid.json` with at least one valid and one invalid case per operation and event (section 2.10).
 
+[Quick sessions](quick-sessions.md) defines the built-in `space` project kind, the `quick_sessions` feature and its shell and agent operations. The implementation cards add their schemas and conformance examples.
+
 Words: "must" is a requirement on the implementation; "client" is any program on the other end of a connection (the desktop UI through the bridge, the phone UI from S7, the CLI from S12); "core" is the ADE core service; "admitted" is defined in 2.8.
 
 ## 1. Process model
@@ -275,7 +277,7 @@ Unless the table says otherwise, `admitted` is false.
 | `internal` | no | Bug. `incident`. |
 | `cursor_expired` | no | 7.3. |
 | `path_not_found` | no | `path`. |
-| `path_outside_root` | no | Not inside the projects root, or inside `<root>/.worktrees`. `root`. |
+| `path_outside_root` | no | Outside the projects root or inside a reserved directory. `root`. For `<root>/.sessions`, `reason: "sessions_reserved"` (4.3). |
 | `path_unsupported` | no | S1 refuses the path (lead decision 10, `PlatformError::UnsupportedPath`). `reason`: `non_utf8`, `unc`, `device`, `dot_component`. |
 | `path_too_long` | no | `len`, `max`. |
 | `not_a_repository` | no | `reason`: `no_git`, `bare`. |
@@ -525,7 +527,7 @@ The first run in `runs` may include `jobs`, the paginated GitHub Actions jobs fo
 
 1. `Paths::canonicalize(path)` succeeds (`invalid_argument` for a relative path, `path_unsupported`, `path_too_long`).
 2. `Paths::file_id` of the canonical path succeeds, so the directory exists (`path_not_found`).
-3. `Paths::is_within(root, canonical)` holds and `Paths::is_within(<root>/.worktrees, canonical)` does not (`path_outside_root`, open choice O4).
+3. `Paths::is_within(root, canonical)` holds and `Paths::is_within(<root>/.worktrees, canonical)` does not (`path_outside_root`, open choice O4). For `<root>/.sessions` and its descendants, including paths that resolve there, return `path_outside_root` with `details.root` and `details.reason: "sessions_reserved"`.
 4. Git, run in the path: `rev-parse --is-bare-repository --path-format=absolute --show-toplevel --git-dir --git-common-dir`. No repository: `not_a_repository` with `reason: "no_git"`. Bare: `not_a_repository` with `reason: "bare"`. A top level whose canonical path differs from the given one, or a `--git-dir` that differs from `--git-common-dir` (a linked worktree): `not_main_worktree`.
 5. Identity, by Git's common directory. A live project whose common directory has the same canonical path gives `already_exists` with its id; that catches the same repository reached through a symlink or another spelling. A removed project whose common directory is the same object by the rule of 4.1 is restored. A live project whose common directory has the same file id at another path is relocated if its state is `missing` or its recorded canonical checkout path no longer exists. Both keep their old id and origin and take the new display and canonical paths. Anything else is a new project: a repository moved to another file system, one whose file id changed with its move (after a remount, for example), or a new clone at a removed project's old path.
 6. `key`: as given, the stored key on restore or relocation, or derived from the directory's name for a new project (ASCII letters lowercased, digits kept, every other run of characters turned into one `-`, trimmed, cut to 64). It must follow the rule of 4.1 (`invalid_argument` at `/key`; a name with nothing to derive, such as one written in Cyrillic, gives `reason: "cannot_derive"` and the client asks the owner for a key) and must be free of conflicts with other live projects (`project_key_taken`).
@@ -704,6 +706,8 @@ With the agents feature, a plain terminal can include `hand_session` while a sup
 
 `Terminal`: `id`, `project_id` and `worktree_id` (the project and the most specific worktree whose canonical path contains the canonical cwd; null outside projects), `cwd`, `shell` (`program`, `args`), `title`, `title_user`, `title_program` (the last OSC 0 or 2 title from the program), `size` (`cols`, `rows`), `state` (`starting`, `running`, `exited`, `lost`, `closed`), `generation`, `process` (the current generation's `ProcessIdentity` or null), `exit` (or null), `survivors` (`none` or `possible`, 4.5.10), `output_epoch`, `seq_head`, `attached` (number of attachments), `position` (tab order), `created_at`. `title` is `title_user`, else `title_program`, else the shell's name and the cwd's base name.
 
+For a Quick session, `project_id` is the built-in space and `worktree_id` is null, including for a cwd inside a registered checkout. These fields determine terminal list, event and access scope. Canonical cwd still determines the repository queue and holders (4.4.5 and 4.4.7). An explicit stopped attach into a project changes attribution for future generations under [the Quick sessions move rules](quick-sessions.md#5-move-to-a-project-and-send-from-news).
+
 `exit` is `{status, reason, forced, at}`: `status` is the `ExitStatus` of 4.1; `reason` is `exited` (the program ended by itself), `closed` (`terminal.close`), `core_stop`, `core_crash`, `reboot` or `spawn_failed`; `forced` is true when the platform had to kill after the grace time (`StopReport::forced`).
 
 Defaults: size 100 x 30, bounds 2-500 columns and 1-500 rows; `stop_grace_ms` 3,000, at most 10,000.
@@ -711,6 +715,8 @@ Defaults: size 100 x 30, bounds 2-500 columns and 1-500 rows; `stop_grace_ms` 3,
 #### 4.5.2 `terminal.list`
 
 `{project_id?, include_closed?}` returns `{terminals}`. Errors: `not_found`. Events: none.
+
+The owner or paired phone can include `adoption: {terminal_id, expect_generation}` with `project_id` to preview turning a live plain terminal into a role. The response adds `adoption: {client, account_id, session_id}`. The preview performs no stop or launch. Its selection and refusal rules are in [adapters.md §9](adapters.md#adding-a-role-from-the-project).
 
 #### 4.5.3 `terminal.create` (`op_id`)
 
@@ -732,6 +738,8 @@ Order:
 The terminal's supervisor task, which waits for the process to exit, starts only after step 6 has committed, so a child that exits at once is still recorded before its exit (4.5.10). A spawn failure ends the generation with `spawn_failed` and the terminal as `exited`, and fails the operation with `spawn_failed` (admitted), in one transaction.
 
 Errors: `not_found`, `cwd_invalid`, `path_unsupported`, `path_too_long`, `shell_not_found`, `conflict` (worktree not `ready`), `spawn_failed`, `timeout` (`what: "spawn"`), `unavailable` (`shell`). Events: `terminal.added`, `terminal.updated` (`running` or `exited`), `operation.updated`.
+
+`session.new` reuses this admission and spawn sequence for Quick session shells. Quick session agents use the same separation through the adapter launch path. Location lookup considers only repository rows and uses the most specific matching worktree for its `ready` check and repository queue. In that queue, commit the terminal in `starting` with the space's ID and null `worktree_id`. Reapply the same rule on `session.resume` and in-space relaunch. Removal checks the cwd of starting and running terminals and the recorded cwd of generations with possible survivors, regardless of the terminal's assigned project.
 
 #### 4.5.4 `terminal.attach` and `terminal.detach`
 
@@ -804,6 +812,8 @@ Survivors (lead decisions 8 and 16). Each generation stores the platform's `Reco
 #### 4.5.11 `terminal.respawn` (`op_id`)
 
 `{terminal_id, expect_generation, env?, accounts?}` returns `{terminal}`. Only for `exited` or `lost` (`terminal_running`; `conflict` for `closed`). It starts generation n+1 with the same cwd, shell, size and title in the same tab, in the order of 4.5.3 (queue for a cwd in a worktree, admission with a `spawning` generation, spawn, record). Environment values are not stored, so `env` must be sent again if needed. Connections that negotiate `accounts` can replace the tab's bindings with `accounts`, or omit it to reuse them (accounts.md 3.3). Output positions continue, and a `stream.generation` mark sits at the new generation's first position (5.3). Errors: `not_found`, `terminal_running`, `conflict`, `generation_mismatch`, `cwd_invalid`, `shell_not_found`, `spawn_failed`, `timeout`. Events: `terminal.updated` (new generation, `running`), `operation.updated`.
+
+`session.resume` uses this sequence for a Quick shell, including in the `closed` state after an explicit Finish. Only that owner-authorized operation may reopen a closed Quick shell. Emit `terminal.added` for its return to the tab list and advance the generation. After stop settlement, `survivors: possible` remains visible and shell respawn uses the ordinary checks. Retain the older generation's evidence under 4.5.10.
 
 #### 4.5.12 `stream.ack`
 
@@ -1527,20 +1537,20 @@ Part of the `accounts` feature (accounts.md 6.2): read, target none, none needed
 
 The UI asks once per connection and shows each icon as a `data:` URL in an `img` element, never as inline markup, so an SVG from the folder runs no script. The desktop window's content security policy allows `img-src 'self' data:` for this. A core without the feature or without the operation leaves the shipped marks.
 
-### 14.3 Account model lists (ADE-290 draft)
+### 14.3 Account model lists
 
-The protocol-1 feature `account_model_catalog` requires `accounts` and is available to the local owner and the owner's paired devices (3.3 and 3.4). This draft changes the Markdown contract. The schema definitions, wrappers and conformance examples ship with the implementation.
+The protocol-1 feature `account_model_catalog` requires `accounts` and is available to the local owner and the owner's paired devices (3.3 and 3.4). The schemas are in `accounts.schema.json` and `common.schema.json`.
 
 | Operation | Family | Class | Target | Idempotency | Args / result |
 | --- | --- | --- | --- | --- | --- |
 | `account.model_options` | accounts | read | project or none | none needed | `account_resolve_args` / `account_model_options_result` |
 | `account.model_options_refresh` | accounts | write (stores the catalogue) | account | by value | `account_model_options_refresh_args` / `account_model_options_result` |
 
-`account.model_options` uses the arguments and selection order of `account.resolve`, without launch admission, quota checks or fallback to another account. It reads local metadata and the last accepted snapshot. It starts no network request, sign-in or vendor process. A request with no resolved account returns an empty list and no account default. Existing account scope, client mismatch and authorization errors apply. Before negotiation, the response keeps the original three fields and refresh returns `unknown_op`. A new UI connected to an older core shows Default and custom input and omits live list status.
+`account.model_options` uses the arguments and selection order of `account.resolve`, without launch admission, quota checks or fallback to another account. It reads local metadata and the last accepted snapshot. It starts no network discovery or sign-in. For a Codex cache candidate with an unverified executable it can run the local version check described below. With the feature enabled, a request with no resolved account returns an empty list and no account default. Existing account scope, client mismatch and authorization errors apply. Before negotiation, the response keeps the original three fields and refresh returns `unknown_op`. A new UI connected to an older core shows Default and custom input and omits live list status.
 
 `account.model_options_refresh` takes `{account_id, client, mode}`, with all three fields required. `mode` is `if_stale` or `force`. It refreshes the exact account shown in the read. It shares the read's account and client validation and returns the resulting snapshot in the same response. The account is the catalogue scope. Project and role arguments choose the account on reads. Project-local overrides belong to the vendor at launch. Run discovery with the account's launch provider and home in a neutral working directory. Where a supported source cannot establish account or provider scope, use `unsupported`.
 
-**Result.** `default_model` is the configured account default or null. `models` follows the source's picker order, with duplicates removed by launch ID within the selected route. Rows carry the launch `id`, `output_micros_per_mtok` and nullable model `efforts` as before. With the feature enabled, an optional `display_name` carries a vendor label when supplied. Null model efforts use the general `efforts` list. Empty model efforts disable effort choices. The S4 lookup annotates each existing row by exact client and launch ID at response time. A null rate leaves the row's price line empty. On subscriptions, show relative output cost against the account default when both rates are known. Use “Same price” for equal rates and plain zero/paid labels where a ratio would divide by zero. With no baseline, omit the hint. On `api_key` and `prepaid` accounts, show the applicable S4 rate in USD per output token, converted from the wire unit of microdollars per million output tokens. Use only the applicable pricing style on each account. A price match cannot admit, remove or reorder rows. The saved model and account default may appear as selection controls outside the catalogue rows.
+**Result.** `default_model` is the configured account default or null. `models` follows the source's picker order, with duplicates removed by launch ID within the selected route. Rows carry the launch `id`, `output_micros_per_mtok` and nullable model `efforts` as before. With the feature enabled, an optional `display_name` carries a vendor label when supplied. Null model efforts use the general `efforts` list. Empty model efforts disable effort choices. The S4 lookup annotates each existing row by exact client and launch ID at response time. A null rate leaves the row's price line empty. On subscriptions, show relative output cost against the account default when both rates are known. Use “Same price” for equal rates and plain zero/paid labels where a ratio would divide by zero. With no baseline, omit the hint. On `api_key` and `prepaid` accounts, show the applicable S4 rate in USD per million output tokens, for example “$15 per 1M output tokens” or «15 $ за 1 млн токенов вывода». Divide the wire value by one million to convert microdollars to dollars. Use only the applicable pricing style on each account. A price match cannot admit, remove or reorder rows. The saved model and account default may appear as selection controls outside the catalogue rows.
 
 With the feature enabled, `catalog` is required. Its fields are all required. It contains no settings, credentials or raw vendor diagnostics.
 
@@ -1556,13 +1566,13 @@ With the feature enabled, `catalog` is required. Its fields are all required. It
 | `status` | `ready`, `stale`, `offline`, or `unavailable` |
 | `error` | null, or the last attempt's typed reason: `offline`, `timeout`, `rate_limited`, `auth_required`, `access_denied`, `unsupported`, `invalid_catalog`, or `source_failed` |
 
-**Freshness and fallback.** For remote catalogues, `stale_at = fetched_at + 5 minutes` initially. A validated remote snapshot is `ready` until that instant and `stale` from that instant. A qualified cache with unknown freshness is immediately `stale`. Future or invalid timestamps are unknown. A successful local read of a configured list is `ready` with no remote timestamp. A network failure explicitly identified as offline returns last good rows with `offline`. Other transient failures return last good rows with `stale` and their error. When no snapshot exists, return `unavailable` with no rows and the typed reason when known. A complete successful response may be empty. A partial, malformed or oversized result is a failed refresh. Sign-out, changes of account identity or provider, account removal, and confirmed credential rejection or access denial invalidate the affected snapshot. A snapshot may be reused only while the source can bind it to the same account and provider. Sources without reliable cross-session identity use session-scoped snapshots, dropping access on an unknown or changed binding. A late response may update only the scope and binding under which it started.
+**Freshness and fallback.** For remote catalogues, `stale_at = fetched_at + 5 minutes` initially. This matches Codex’s 300-second TTL. Qwen’s native picker revalidates on open. A qualified subprocess route can start a process on each open after the TTL, subject to the refresh throttle. A validated remote snapshot is `ready` until that instant and `stale` from that instant. A qualified cache with unknown freshness is immediately `stale`. Future or invalid timestamps are unknown. A successful local read of a configured list is `ready` with no remote timestamp. A network failure explicitly identified as offline returns last good rows with `offline`. For the Anthropic Models API, connection failures caused by DNS lookup failure or an unreachable network or host qualify as offline. Other transient failures return last good rows with `stale` and their error. When no snapshot exists, return `unavailable` with no rows and the typed reason when known. A complete successful response may be empty. A partial, malformed or oversized result is a failed refresh. Sign-out, changes of account identity or provider, account removal, and confirmed credential rejection or access denial invalidate the affected snapshot. A snapshot may be reused only while the source can bind it to the same account and provider. Sources without reliable cross-session identity use session-scoped snapshots, dropping access on an unknown or changed binding. A late response may update only the scope and binding under which it started.
 
-**Codex vendor cache.** On a read, use the recorded `fetched_at` from the selected account home's `models_cache.json` when its `client_version` matches the value the installed Codex binary uses for its cache and its opaque `identity` is non-null. Bind the entry to the account through its home and ADE's existing sign-in checks (accounts.md 1.5). Compare the identity only in memory against the last accepted value for that account, when one exists. A difference counts as a changed binding and invalidates the previous snapshot. ADE never recomputes the identity, opens authentication files to check it, or persists it (accounts.md 1.3 and 1.5). Apply the same eligibility checks after a verified native update and take the timestamp from the updated entry. A missing or mismatched version, a missing or null identity, or Codex's invalidation marker makes the entry ineligible. A missing, invalid or future timestamp supplies no fetch time. Compute `stale_at` from the accepted timestamp with the usual five-minute window. A matching entry recorded at 15:37 local time therefore shows «Список на 15:37» on either path. A route without qualified refresh still shows the eligible cache with that timestamp and `refreshable: false`.
+**Codex vendor cache.** On a read, use the recorded `fetched_at` from the selected account home's `models_cache.json` when its `client_version` matches the value the installed Codex binary uses for its cache and its opaque `identity` is non-null. If ADE has no verified version for the resolved binary, the read can run or await the shared local `codex --version` probe with a 10-second budget. Bind the entry to the account through its home and ADE's existing sign-in checks (accounts.md 1.5). Compare the identity only in memory against the last accepted value for that account, when one exists. A difference counts as a changed binding and invalidates the previous snapshot. ADE never recomputes the identity, opens authentication files to check it, or persists it (accounts.md 1.3 and 1.5). Apply the same eligibility checks after a verified native update and take the timestamp from the updated entry. A missing or mismatched version, a missing or null identity, or Codex's invalidation marker makes the entry ineligible. A missing, invalid or future timestamp supplies no fetch time. Compute `stale_at` from the accepted timestamp with the usual five-minute window. A matching entry recorded at 15:37 local time therefore shows «Список на 15:37» on either path. A route without qualified refresh still shows the eligible cache with that timestamp and `refreshable: false`.
 
 **Claude subscription before qualification.** For a resolved Claude Code subscription whose native `/model` discovery route has yet to qualify, supply the dated ADE-bundled Claude list as `ade_builtin`, with `status: "ready"`, no remote timestamps and `refreshable: false`. Preserve the previous picker choices in a separate packaged catalogue with an explicit publication date. S4 data neither generates nor updates that catalogue. Its rows are suggestions without a live entitlement check. In both refresh modes, return the packaged list without starting discovery. Once the selected route qualifies, use the live and last-good rules above, including genuine offline and unavailable states. Confirmed sign-out, access denial or a changed account cannot substitute a packaged list for a failed live result.
 
-**Refresh.** On opening the picker for the current account, the UI reads the snapshot and calls `if_stale` for a stale or missing supported remote list. `force` requests source revalidation even when the snapshot is fresh. For a configured source, both modes re-read the authoritative local list on demand. A successful exit with an indistinguishable cached or bundled response cannot advance `fetched_at`. The core shares one in-flight refresh per scope across desktop and phone, applies a per-scope 30-second minimum between attempts in either mode, honors a longer vendor retry interval, and returns the current result when throttled. The attempt has a 10-second deadline covering transport, pagination and subprocess exit. Coalesced calls share its result. No store lock spans discovery, and the core publishes only a complete result for the still-current binding. There are no events or operation receipts. Discovery is catalogue-only, with no prompt, inference, new sign-in, settings change or retry under a different account.
+**Refresh.** On opening the picker for the current account, the UI reads the snapshot and calls `if_stale` for a stale or missing supported remote list. `force` requests source revalidation even when the snapshot is fresh. For a configured source, both modes re-read the authoritative local list on demand. A successful exit with an indistinguishable cached or bundled response cannot advance `fetched_at`. The core shares one in-flight refresh per scope across desktop and phone, applies a per-scope 30-second minimum between attempts in either mode, honors a longer vendor retry interval, and returns the current result with `refresh_throttled: true` when throttled. The picker announces the throttle for manual requests. Coalesced calls receive the result of the shared attempt. The attempt has a 10-second deadline covering transport, pagination and subprocess exit. No store lock spans discovery, and the core publishes only a complete result for the still-current binding. There are no events or operation receipts. Discovery is catalogue-only, with no prompt, inference, new sign-in, settings change or retry under a different account.
 
 **Picker.** In ADE-289's anchored Replace agent popover or dialog, use the model field's width and left edge for its menu. Put the status and action on the same footer line, for example “List as of 15:37 · ⟳ Refresh” / «Список на 15:37 · ⟳ Обновить». Use the same line directly below the closed field. Show the action only when `refreshable` is true. Format vendor time in the UI's locale and time zone, adding the date when it differs from today. For `ade_builtin`, use “adehq list from <date>” / «Список adehq от <дата>» and omit the refresh control. Label undated cached and configured lists in plain words. Keep the footer outside the scrollable rows. Its refresh button is separately focusable.
 
@@ -1798,6 +1808,7 @@ The feature name is `control` (2.7). A core enables it only on a connection that
 | `control.session.list` | control | read | none | none needed | control.md 6.2 |
 | `control.session.end` | control | write | session | by value | control.md 3.4 |
 | `role.set_control` | control | write | role | by value | control.md 4.1 |
+| `adapter.compaction_context` | control | hook exchange | role generation | none needed | control.md 7.4 |
 | `role.keep` | control | write | role | by value | control.md 8 |
 | `role.reap` | control | write | project | by value | control.md 8 |
 | `project.set_agent_mode` | control | write | project | by value | control.md 6.2 |
@@ -1811,7 +1822,7 @@ With the feature, `agent.start` takes `control` and `AdapterRole` carries it (co
 
 - 2.6: steps 5 and 7 compute the grants of `role` and `cli` principals from the store for each request. Step 6 answers a stored receipt to the requester that admitted it and to the owner. The owner's approval is checked last, right before admission (control.md 5.2).
 - 2.9: no new code. `permission_denied`, `unauthenticated` and `not_idle` gain an optional `reason`; `approval_required`, `approval_invalid` and `session_expired` get their details (control.md 6.3).
-- 3.1: where the feature is offered, a connection on the local endpoint whose process runs inside a role generation's cgroup is no longer the owner, whether its `hello` names `peer` or has no `auth`; it can only send `adapter.report` for that terminal and generation (control.md 3.3). The window's `peer` stays. This replaces, for roles, the rule of 13.6 that they reach the endpoint as the owner. Where the feature is not offered, 3.1 and 13.6 hold as they are, and `core.status` says why in `control: {available, cause?}`.
+- 3.1: where the feature is offered, a connection on the local endpoint whose process runs inside a role generation's cgroup is no longer the owner, whether its `hello` names `peer` or has no `auth`; its grants cover `adapter.report` and `adapter.compaction_context` for that terminal and generation (control.md 3.3). The window's `peer` stays. This replaces, for roles, the rule of 13.6 that they reach the endpoint as the owner. Where the feature is not offered, 3.1 and 13.6 hold as they are, and `core.status` says why in `control: {available, cause?}`.
 - 3.2, hand-over: the capability is a 0600 file in the generation's private folder (13.5), and the environment names only its path. An inherited descriptor does not survive the agent CLIs' launchers (control.md 3.2).
 - 3.2, principals and scopes: `Principal` gains `set` and `session`, `role` may come via `peer`, and `Scope` gains the kinds `team`, `role`, `leads` and `requester`. `owner-credential` and the kind `duty` stay reserved, and `participant` stays a later kind.
 - 3.2, default grants: control.md 4.3 replaces the table. Reads of the caller's own project are open to every role, and reads by the CLI need no approved session.
@@ -1908,6 +1919,11 @@ available in English and Russian.
 - Setting or resetting project mode requires the owner, as with
   `project.set_agent_mode`. Other seats can read it within their project and
   receive `permission_denied` with `owner_only` when they try to change it.
+- The local owner reads and writes `compaction_rule_paths`,
+  `compaction_decisions_path` and `compaction_records_directory` under a
+  project ID. The first is an ordered array of paths. The other two accept
+  a path or `null`. The core stores the policy in schema version 22.
+  See [control 7.4](control.md#74-idle-compaction-and-reread-r7).
 - Task review and CI policy, account records, subscription overage consent and
   catalogue workflows name their existing screens or commands. Their domain
   APIs retain their existing authorization and consent checks.
@@ -1964,3 +1980,13 @@ names and row indexes, and a stable reason such as `unknown_field`, `required_fi
 keeps pending session IDs, selected clients and accounts, languages, and ordered read paths
 in its private store. The local owner preview displays the pending session ID. Native role
 and event frames have no pending session or role read paths. The receipt contains counts only.
+
+## 23. Project owner pages (ADE-309)
+
+The [owner pages contract](owner-pages.md) adds project proposals with owner verdicts,
+the decision log and a status view fed by existing role, terminal, Run and CI state. It defines the
+`owner_pages` feature, its grants and event topic, and the one-time desktop import.
+
+The proposal round holds ADE-stored media with authenticated byte reads. Decision entries
+keep replacement and withdrawal history, including imported legacy IDs. Verdicts write
+a message through the role mailbox in the same commit as the answer or revision.

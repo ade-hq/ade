@@ -50,6 +50,53 @@ pub fn open_regular_nofollow(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
+/// Open a canonical path and verify that the handle still names that file.
+pub fn open_regular_canonical(path: &CanonicalPath) -> io::Result<File> {
+    let file = open_regular_nofollow(path.as_path())?;
+    #[cfg(target_os = "linux")]
+    let actual = {
+        use std::os::fd::AsRawFd;
+        std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?
+    };
+    #[cfg(target_os = "macos")]
+    let actual = crate::macos::path_for_file(&file)?;
+    #[cfg(windows)]
+    let actual = opened_windows_path(&file)?;
+    if actual != path.as_path() {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn opened_windows_path(file: &File) -> io::Result<PathBuf> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+
+    let mut buffer = vec![0; 260];
+    loop {
+        // SAFETY: The file handle is live and the buffer holds the given number of UTF-16 units.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                0,
+            )
+        } as usize;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if length < buffer.len() {
+            let raw = String::from_utf16(&buffer[..length]).map_err(io::Error::other)?;
+            let path = crate::portable::paths::strip_final_path(&raw)
+                .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
+            return Ok(PathBuf::from(path));
+        }
+        buffer.resize(length + 1, 0);
+    }
+}
+
 /// Prepares a path for SQLite's no-follow open. SQLite's Unix VFS also
 /// rejects directory symlinks. Resolve the parent and leave the final
 /// component for SQLite to check.

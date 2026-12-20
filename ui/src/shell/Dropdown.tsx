@@ -7,6 +7,7 @@
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
@@ -56,8 +57,10 @@ export function Dropdown<T extends string>(props: {
   disabled?: boolean;
   describedBy?: string;
   class?: string;
-  /** Place beside the form when there is room to keep its controls visible. */
-  popupAside?: boolean;
+  onOpen?: () => void;
+  footer?: () => JSX.Element;
+  /** Open below the field at its exact width, including on phones. */
+  anchored?: boolean;
 }) {
   const ownId = createUniqueId();
   const buttonId = () => props.id ?? ownId;
@@ -65,10 +68,11 @@ export function Dropdown<T extends string>(props: {
   const descriptionId = createUniqueId();
   const optionId = (index: number) => `${listId}-${String(index)}`;
   const [open, setOpen] = createSignal(false);
-  const [active, setActive] = createSignal(0);
+  const [activeValue, setActiveValue] = createSignal<T>();
   const [place, setPlace] = createSignal<JSX.CSSProperties>({});
   let root: HTMLDivElement | undefined;
   let button: HTMLButtonElement | undefined;
+  let popup: HTMLDivElement | undefined;
   let list: HTMLDivElement | undefined;
   let typed = "";
   let typedAt = 0;
@@ -79,6 +83,14 @@ export function Dropdown<T extends string>(props: {
       props.options.findIndex((option) => option.value === props.value),
     ),
   );
+  const active = () => {
+    const index = props.options.findIndex(
+      (option) => option.value === activeValue() && !option.disabled,
+    );
+    return index === -1 ? first() : index;
+  };
+  const setActive = (index: number) =>
+    setActiveValue(() => props.options[index]?.value);
   const selected = () => props.options[selectedIndex()];
   const description = () => selected()?.description;
   const describedBy = () =>
@@ -115,36 +127,31 @@ export function Dropdown<T extends string>(props: {
   const position = () => {
     if (!button) return;
     const box = button.getBoundingClientRect();
-    const form = props.popupAside ? button.closest("form") : null;
-    const aside = form ? form.getBoundingClientRect().right + 8 : 0;
-    if (aside && aside + Math.max(box.width, 280) <= window.innerWidth - 12) {
-      setPlace({
-        "--dropdown-left": `${String(Math.round(aside))}px`,
-        "--dropdown-width": `${String(Math.round(box.width))}px`,
-        "--dropdown-available-width": `${String(Math.floor(window.innerWidth - aside - 12))}px`,
-        "--dropdown-top": `${String(Math.round(box.top))}px`,
-        "--dropdown-bottom": "auto",
-        "--dropdown-room": `${String(Math.round(window.innerHeight - box.top - 12))}px`,
-      });
-      return;
-    }
     const below = window.innerHeight - box.bottom;
-    const up = below < roomBelow && box.top > below;
+    const up =
+      !props.anchored && !props.footer && below < roomBelow && box.top > below;
     setPlace({
-      "--dropdown-left": `${String(Math.round(box.left))}px`,
-      "--dropdown-width": `${String(Math.round(box.width))}px`,
-      "--dropdown-top": up ? "auto" : `${String(Math.round(box.bottom + 4))}px`,
+      "--dropdown-left": `${String(box.left)}px`,
+      "--dropdown-width": `${String(box.width)}px`,
+      "--dropdown-top": up ? "auto" : `${String(box.bottom + 4)}px`,
       "--dropdown-bottom": up
-        ? `${String(Math.round(window.innerHeight - box.top + 4))}px`
+        ? `${String(window.innerHeight - box.top + 4)}px`
         : "auto",
-      "--dropdown-room": `${String(Math.round((up ? box.top : below) - 12))}px`,
+      "--dropdown-room": `${String((up ? box.top : below) - 12)}px`,
     });
   };
 
   const reveal = (index: number) => {
-    list
-      ?.querySelector<HTMLElement>(`#${CSS.escape(optionId(index))}`)
-      ?.scrollIntoView({ block: "nearest" });
+    const option = list?.querySelector<HTMLElement>(
+      `#${CSS.escape(optionId(index))}`,
+    );
+    if (!list || !option) return;
+    // Revealing a row must leave the form and its scroll containers in place.
+    const top = list.getBoundingClientRect().top + list.clientTop;
+    const bottom = top + list.clientHeight;
+    const row = option.getBoundingClientRect();
+    if (row.top < top) list.scrollTop += row.top - top;
+    else if (row.bottom > bottom) list.scrollTop += row.bottom - bottom;
   };
   const moveTo = (index: number) => {
     setActive(index);
@@ -153,11 +160,51 @@ export function Dropdown<T extends string>(props: {
 
   const show = (at = selectedIndex()) => {
     if (props.disabled || open()) return;
-    position();
     setActive(usable(at) ? at : first());
     setOpen(true);
-    requestAnimationFrame(() => reveal(active()));
+    props.onOpen?.();
   };
+
+  createEffect(open, (shown) => {
+    if (!shown || !root || !button || !popup) return;
+    // Measure the trigger after opening has reflowed the form.
+    if (
+      (props.footer || props.anchored) &&
+      window.innerHeight - button.getBoundingClientRect().bottom < roomBelow
+    ) {
+      button.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+    position();
+    const revealFrame = requestAnimationFrame(() => reveal(active()));
+    let positionFrame: number | undefined;
+    const schedulePosition = () => {
+      if (positionFrame !== undefined) return;
+      positionFrame = requestAnimationFrame(() => {
+        positionFrame = undefined;
+        position();
+      });
+    };
+    const observer = new ResizeObserver(schedulePosition);
+    observer.observe(root);
+    observer.observe(button);
+    observer.observe(popup);
+    // Font swaps can also move the field without resizing it.
+    document.fonts.addEventListener("loadingdone", schedulePosition);
+    const follow = (event: Event) => {
+      if (event.target instanceof Node && popup?.contains(event.target)) return;
+      schedulePosition();
+    };
+    window.addEventListener("resize", schedulePosition);
+    window.addEventListener("scroll", follow, true);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(revealFrame);
+      if (positionFrame !== undefined) cancelAnimationFrame(positionFrame);
+      document.fonts.removeEventListener("loadingdone", schedulePosition);
+      window.removeEventListener("resize", schedulePosition);
+      window.removeEventListener("scroll", follow, true);
+    };
+  });
   const close = (focus = true) => {
     if (!open()) return;
     setOpen(false);
@@ -289,21 +336,8 @@ export function Dropdown<T extends string>(props: {
     const outside = (event: PointerEvent) => {
       if (open() && root && !root.contains(event.target as Node)) close(false);
     };
-    const follow = (event: Event) => {
-      if (!open()) return;
-      // The list's own scrolling keeps it where it is.
-      if (list && event.target instanceof Node && list.contains(event.target))
-        return;
-      position();
-    };
     document.addEventListener("pointerdown", outside, true);
-    window.addEventListener("resize", follow);
-    window.addEventListener("scroll", follow, true);
-    onCleanup(() => {
-      document.removeEventListener("pointerdown", outside, true);
-      window.removeEventListener("resize", follow);
-      window.removeEventListener("scroll", follow, true);
-    });
+    onCleanup(() => document.removeEventListener("pointerdown", outside, true));
   });
 
   return (
@@ -311,6 +345,14 @@ export function Dropdown<T extends string>(props: {
       class={["dropdown", props.class]}
       ref={(element) => (root = element)}
       data-open={open() ? "" : undefined}
+      data-has-footer={props.footer ? "" : undefined}
+      onKeyDown={(event) => {
+        if (!props.footer || !open() || event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+      data-anchored={props.anchored ? "" : undefined}
     >
       <button
         type="button"
@@ -360,7 +402,12 @@ export function Dropdown<T extends string>(props: {
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => close()}
       />
-      <div class="dropdown-popup" hidden={!open()} style={place()}>
+      <div
+        class="dropdown-popup"
+        ref={(element) => (popup = element)}
+        hidden={!open() && !props.footer}
+        style={place()}
+      >
         <p class="dropdown-sheet-title" aria-hidden="true">
           {props.label}
         </p>
@@ -368,6 +415,7 @@ export function Dropdown<T extends string>(props: {
           id={listId}
           ref={(element) => (list = element)}
           class="dropdown-list"
+          hidden={!open()}
           role="listbox"
           aria-label={props.label}
           tabindex="-1"
@@ -446,6 +494,7 @@ export function Dropdown<T extends string>(props: {
             }}
           </For>
         </div>
+        {props.footer?.()}
       </div>
     </div>
   );

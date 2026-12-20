@@ -1,4 +1,4 @@
-import { Match, Show, Switch } from "solid-js";
+import { Match, Show, Switch, createUniqueId } from "solid-js";
 import type {
   Local_models_llama as Llama,
   Local_models_llama_command as Command,
@@ -19,9 +19,23 @@ type Actions = {
 };
 
 function failureText(failure: Failure, size: Actions["size"]) {
+  if (failure.code === "digest_mismatch") return llama.engineDownloadError;
   return failure.code === "disk_shortage"
     ? text.diskShortage(size(failure.required), size(failure.available))
     : llama.failures[failure.code];
+}
+
+function downloadFailure(
+  failure: Failure,
+  engine: boolean,
+  size: Actions["size"],
+) {
+  if (failure.code === "digest_mismatch")
+    return engine ? llama.engineDownloadError : llama.modelDownloadError;
+  return llama.partStatus(
+    engine ? llama.enginePart : llama.modelPart,
+    failureText(failure, size),
+  );
 }
 
 function TransferProgress(props: {
@@ -141,7 +155,8 @@ export function ManagedLlama(props: Actions) {
 export function LlamaModelActions(
   props: Actions & {
     model: string;
-    downloadSize: string;
+    modelBytes: number;
+    vramWarning: boolean;
     openEngines: () => void;
   },
 ) {
@@ -157,21 +172,62 @@ export function LlamaModelActions(
       : undefined;
   const progress = () => download()?.progress;
   const engineStage = () => download()?.installing_engine === true;
+  const part = () => (engineStage() ? llama.enginePart : llama.modelPart);
   const engineMissing = () =>
     !runtime().installed_version && !runtime().staged_version;
+  const downloadBytes = () =>
+    props.modelBytes + (engineMissing() ? runtime().download_bytes : 0);
+  const downloadSize = () => props.size(downloadBytes());
+  // Core includes the engine bytes in both counters once the weights start.
+  const linkedEngineBytes = () =>
+    Math.max(
+      0,
+      (progress()?.total_bytes ?? props.modelBytes) - props.modelBytes,
+    );
   const downloadStatus = (transfer: Transfer) => {
     if (transfer.phase === "cancelling") return text.phases.cancelling;
-    return engineStage() ? llama.installingEngine : llama.downloadingModel;
+    if (transfer.phase === "downloading")
+      return engineStage() ? llama.installingEngine : llama.downloadingModel;
+    return llama.partStatus(
+      part(),
+      transfer.phase === "installed"
+        ? llama.ready
+        : llama.installPhases[transfer.phase],
+    );
   };
   const placement = (gpus: number[] | undefined) => {
     if (!gpus) return llama.placementUnknown;
     return gpus.length ? gpus.map((id) => `GPU ${id}`).join(" + ") : "CPU";
   };
+  let actions: HTMLDivElement | undefined;
+  let confirm: HTMLDialogElement | undefined;
+  const confirmTitle = createUniqueId();
+  const confirmHint = createUniqueId();
+
+  function startDownload() {
+    if (props.disabled) return;
+    confirm?.close();
+    actions?.focus();
+    props.act({ kind: "download", model: props.model });
+  }
 
   return (
     <Show when={entry()}>
       {(model) => (
-        <div class="local-models-llama-actions">
+        <div
+          class="local-models-llama-actions"
+          role="group"
+          aria-label={props.model}
+          tabindex="-1"
+          ref={(element) => (actions = element)}
+        >
+          <Show when={progress()?.failure}>
+            {(problem) => (
+              <p role="alert">
+                {downloadFailure(problem(), engineStage(), props.size)}
+              </p>
+            )}
+          </Show>
           <div class="local-models-actions">
             <Switch>
               <Match when={running()}>
@@ -211,30 +267,19 @@ export function LlamaModelActions(
                 </Show>
                 <button
                   type="button"
+                  class={props.vramWarning ? undefined : "primary"}
                   disabled={props.disabled}
-                  onClick={() =>
-                    props.act({ kind: "download", model: props.model })
-                  }
+                  aria-haspopup={props.vramWarning ? "dialog" : undefined}
+                  onClick={(event) => {
+                    if (props.vramWarning) {
+                      event.currentTarget.focus();
+                      confirm?.showModal();
+                    } else startDownload();
+                  }}
                 >
-                  <Show
-                    when={progress()?.phase === "failed" && engineStage()}
-                    fallback={
-                      <>
-                        {progress()?.phase === "failed"
-                          ? text.retry
-                          : text.download}
-                        {" · "}
-                        {props.downloadSize}
-                        <Show when={engineMissing()}>
-                          {llama.engineSize(
-                            props.size(runtime().download_bytes),
-                          )}
-                        </Show>
-                      </>
-                    }
-                  >
-                    {llama.retryInstall}
-                  </Show>
+                  {progress()?.phase === "failed"
+                    ? llama.retryInstall
+                    : `${text.download} · ${downloadSize()}`}
                 </button>
               </Match>
               <Match
@@ -300,19 +345,70 @@ export function LlamaModelActions(
             )}
           </Show>
           <Show when={installing(progress()) && progress()}>
-            {(transfer) => (
-              <TransferProgress
-                transfer={transfer()}
-                label={props.model}
-                size={props.size}
-              />
-            )}
+            {(transfer) => {
+              const phaseBytes = () =>
+                engineStage() ? linkedEngineBytes() : props.modelBytes;
+              const downloaded = () =>
+                Math.max(
+                  0,
+                  transfer().downloaded_bytes -
+                    (engineStage() ? 0 : linkedEngineBytes()),
+                );
+              return (
+                <>
+                  <progress
+                    aria-label={`${props.model} · ${part()}`}
+                    max={Math.max(1, phaseBytes())}
+                    value={downloaded()}
+                  />
+                  <p class="muted">
+                    {llama.partStatus(
+                      part(),
+                      text.progress(
+                        props.size(downloaded()),
+                        props.size(phaseBytes()),
+                      ),
+                    )}
+                    <Show when={engineStage()}>
+                      {" · "}
+                      {llama.modelNext(props.size(props.modelBytes))}
+                    </Show>
+                    <Show when={linkedEngineBytes()}>
+                      {" · "}
+                      {llama.downloadTotal(props.size(transfer().total_bytes))}
+                    </Show>
+                  </p>
+                </>
+              );
+            }}
           </Show>
-          <Show when={progress()?.failure}>
-            {(problem) => (
-              <p role="alert">{failureText(problem(), props.size)}</p>
-            )}
-          </Show>
+          <dialog
+            class="core-dialog local-models-download-confirm"
+            ref={(element) => (confirm = element)}
+            aria-labelledby={confirmTitle}
+            aria-describedby={confirmHint}
+          >
+            <div class="core-form">
+              <h2 id={confirmTitle}>{llama.confirmDownload(props.model)}</h2>
+              <p id={confirmHint}>{llama.vramConsequence}</p>
+              <div class="core-form-actions">
+                <button
+                  type="button"
+                  autofocus
+                  onClick={() => confirm?.close()}
+                >
+                  {text.cancel}
+                </button>
+                <button
+                  type="button"
+                  disabled={props.disabled}
+                  onClick={startDownload}
+                >
+                  {llama.downloadAnyway(downloadSize())}
+                </button>
+              </div>
+            </div>
+          </dialog>
         </div>
       )}
     </Show>

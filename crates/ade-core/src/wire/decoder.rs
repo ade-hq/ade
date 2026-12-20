@@ -25,8 +25,12 @@ const SCHEMAS: &[&str] = &[
     include_str!("../../../../contracts/core-ipc/lan.schema.json"),
     include_str!("../../../../contracts/core-ipc/local_models.schema.json"),
     include_str!("../../../../contracts/core-ipc/meetings.schema.json"),
+    include_str!("../../../../contracts/core-ipc/pick.schema.json"),
+    include_str!("../../../../contracts/core-ipc/planned/owner-pages.schema.json"),
+    include_str!("../../../../contracts/core-ipc/pick-policy.schema.json"),
     include_str!("../../../../contracts/core-ipc/projects.schema.json"),
     include_str!("../../../../contracts/core-ipc/remote.schema.json"),
+    include_str!("../../../../contracts/core-ipc/search.schema.json"),
     include_str!("../../../../contracts/core-ipc/session.schema.json"),
     include_str!("../../../../contracts/core-ipc/tasks.schema.json"),
     include_str!("../../../../contracts/core-ipc/terminals.schema.json"),
@@ -37,10 +41,26 @@ const SCHEMAS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
     BadFrame,
-    UnknownOp { id: u32, op: String },
-    InvalidArgument { id: u32, pointer: String },
-    TerminalControlCharacters { id: u32 },
-    Internal { id: u32, incident: Uuid },
+    UnknownOp {
+        id: u32,
+        op: String,
+    },
+    InvalidArgument {
+        id: u32,
+        pointer: String,
+    },
+    TerminalControlCharacters {
+        id: u32,
+    },
+    InvalidPickPolicy {
+        id: u32,
+        pointer: String,
+        reason: &'static str,
+    },
+    Internal {
+        id: u32,
+        incident: Uuid,
+    },
 }
 
 impl DecodeError {
@@ -60,6 +80,19 @@ impl DecodeError {
                 ErrorCode::InvalidArgument,
                 "Invalid request argument".into(),
                 JsonObject::from_iter([("pointer".into(), pointer.into())]),
+            ),
+            Self::InvalidPickPolicy {
+                id,
+                pointer,
+                reason,
+            } => (
+                id,
+                ErrorCode::InvalidPickPolicy,
+                "The pick policy is invalid".into(),
+                JsonObject::from_iter([
+                    ("pointer".into(), pointer.into()),
+                    ("reason".into(), reason.into()),
+                ]),
             ),
             Self::TerminalControlCharacters { id } => (
                 id,
@@ -121,6 +154,11 @@ fn argument_pointer(mut error: &ValidationError<'_, '_>) -> String {
     while let [cause] = error.causes.as_slice() {
         error = cause;
     }
+    failed_field(error)
+}
+
+/// The pointer of the value a rule failed on, or of the one field it names.
+pub(crate) fn failed_field(error: &ValidationError<'_, '_>) -> String {
     let mut path = error.instance_location.to_string();
     let member = match &error.kind {
         ErrorKind::AdditionalProperties { got } => match got.as_slice() {
@@ -140,18 +178,24 @@ fn argument_pointer(mut error: &ValidationError<'_, '_>) -> String {
     path
 }
 
+/// A compiler of embedded schemas. All references resolve among them.
+pub(crate) fn compiler(sources: &[&str]) -> Result<Compiler, Box<dyn std::error::Error>> {
+    let mut compiler = Compiler::new();
+    compiler.use_loader(Box::new(SchemeUrlLoader::new()));
+    for source in sources {
+        let schema: Value = serde_json::from_str(source)?;
+        let id = schema["$id"]
+            .as_str()
+            .expect("embedded schema has an id")
+            .to_owned();
+        compiler.add_resource(&id, schema)?;
+    }
+    Ok(compiler)
+}
+
 impl RequestDecoder {
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let mut compiler = Compiler::new();
-        compiler.use_loader(Box::new(SchemeUrlLoader::new()));
-        for source in SCHEMAS {
-            let schema: Value = serde_json::from_str(source)?;
-            let id = schema["$id"]
-                .as_str()
-                .expect("embedded schema has an id")
-                .to_owned();
-            compiler.add_resource(&id, schema)?;
-        }
+        let mut compiler = compiler(SCHEMAS)?;
         let mut schemas = Schemas::new();
         let mut compile = |reference: &str| -> Result<_, Box<dyn std::error::Error>> {
             Ok(compiler.compile(&format!("{SCHEMA_ROOT}{reference}"), &mut schemas)?)

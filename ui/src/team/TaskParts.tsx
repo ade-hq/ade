@@ -7,6 +7,7 @@
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
@@ -14,9 +15,11 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { revealQuietly } from "../actions/arrival";
 import { ChevronDown } from "../components/icons";
 import { ErrorMessage } from "../core/parts";
 import { CoreNotReady } from "../data/core-source";
+import { isRendered } from "../format";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { Badge, RichText, type Tone } from "./parts";
@@ -40,6 +43,19 @@ import type {
 
 const text = strings.team;
 const detail = text.task;
+
+/**
+ * A message of the task a search opened (ADE-281). Each opening is a new
+ * object, so the same message opened again is shown again.
+ */
+export interface MessageAsk {
+  id: string;
+  arrival?: {
+    quiet: boolean;
+    active(): boolean;
+    finish(): void;
+  };
+}
 
 /** A phone's width: the task's parts fold to a line each. */
 export const PHONE_QUERY = "(max-width: 43.99rem)";
@@ -66,11 +82,19 @@ export function TaskPart(props: {
   badge?: { tone: Tone; label: string } | null;
   /** Open at first on a phone. */
   open: boolean;
+  /** Each new value opens the part, folded or not. */
+  reveal?: MessageAsk;
   children: JSX.Element;
 }) {
   const titleId = createUniqueId();
   const bodyId = createUniqueId();
   const [open, setOpen] = createSignal(props.open);
+  createEffect(
+    () => props.reveal,
+    (ask) => {
+      if (ask) setOpen(true);
+    },
+  );
   return (
     <section
       class={["team-card task-part", props.class]}
@@ -259,7 +283,12 @@ export function AnswerForm(props: {
   );
 }
 
-function ThreadItem(props: { session: TeamSession; message: TaskMessage }) {
+function ThreadItem(props: {
+  session: TeamSession;
+  message: TaskMessage;
+  /** The message a search opened. */
+  found: boolean;
+}) {
   const label = () => deliveryLabel(props.message);
   const asks = () =>
     props.message.kind === "question" &&
@@ -272,6 +301,8 @@ function ThreadItem(props: { session: TeamSession; message: TaskMessage }) {
       data-owner={props.message.from === "owner" ? "" : undefined}
       data-kind={props.message.kind}
       data-message={props.message.id}
+      data-found={props.found ? "" : undefined}
+      tabindex={props.found ? -1 : undefined}
     >
       <p class="message-head">
         <span class="message-from">
@@ -406,7 +437,41 @@ function WriteForm(props: { session: TeamSession; task: Task }) {
   );
 }
 
-export function MessagesBody(props: { session: TeamSession; task: Task }) {
+export function MessagesBody(props: {
+  session: TeamSession;
+  task: Task;
+  /** A message a search opened. */
+  found?: MessageAsk;
+}) {
+  // Each opening is shown once, when its message is in the thread: an older
+  // one comes with a later read of the task's record.
+  let thread: HTMLOListElement | undefined;
+  let shown: MessageAsk | undefined;
+  createEffect(
+    () => {
+      const ask = props.found;
+      return ask && props.task.messages.some((each) => each.id === ask.id)
+        ? ask
+        : undefined;
+    },
+    (ask) => {
+      if (!ask || ask === shown) return;
+      shown = ask;
+      // After the part has opened and the thread is drawn.
+      requestAnimationFrame(() => {
+        if (props.found !== ask || (ask.arrival && !ask.arrival.active()))
+          return;
+        const element = thread?.querySelector<HTMLElement>(
+          `[data-message="${CSS.escape(ask.id)}"]`,
+        );
+        if (element && isRendered(element)) {
+          revealQuietly(element, { block: "center" }, ask.arrival?.quiet);
+          element.focus({ preventScroll: true });
+        }
+        ask.arrival?.finish();
+      });
+    },
+  );
   const open = () =>
     props.task.status !== "merged" &&
     props.task.status !== "closed" &&
@@ -417,10 +482,18 @@ export function MessagesBody(props: { session: TeamSession; task: Task }) {
         when={props.task.messages.length > 0}
         fallback={<p class="muted">{detail.messagesEmpty}</p>}
       >
-        <ol class="thread" aria-label={detail.messages}>
+        <ol
+          class="thread"
+          aria-label={detail.messages}
+          ref={(element) => (thread = element)}
+        >
           <For each={props.task.messages}>
             {(message) => (
-              <ThreadItem session={props.session} message={message} />
+              <ThreadItem
+                session={props.session}
+                message={message}
+                found={props.found?.id === message.id}
+              />
             )}
           </For>
         </ol>

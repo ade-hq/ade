@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
+  gateResultExitCode,
   isMacOSAcquisitionCancellation,
   selectUnassignedMacOS,
 } from "./full-gate-with-macos-retry.mjs";
@@ -91,7 +92,59 @@ for (const [runId, macOSId] of [
       );
     }
   });
+
+  test(`run ${runId}: recheck the aggregate when a skippable job was omitted`, () => {
+    const cross = jobs.find(
+      (job) => job.name === "Check Windows and macOS targets",
+    );
+    assert.ok(cross);
+    assert.equal(
+      selectUnassignedMacOS(
+        jobs.map((job) =>
+          job === cross ? { ...job, conclusion: "skipped" } : job,
+        ),
+        attempt,
+      ),
+      macOS,
+    );
+  });
+
+  test(`run ${runId}: retry with GitHub's unexpanded matrix names`, () => {
+    const matches = [
+      ["Unit tests", "matrix.name"],
+      ["Desktop real-core e2e", "Desktop real-core e2e (${{ matrix.suite }})"],
+      [
+        "Browser e2e (WebKit)",
+        "Browser e2e (WebKit)${{ (((matrix.shard != 'all') && format(' shard {0}/3', matrix.shard)) || '') }}",
+      ],
+      [
+        "Browser e2e (Chromium)",
+        "Browser e2e (Chromium)${{ (((matrix.shard != 'all') && format(' shard {0}/3', matrix.shard)) || '') }}",
+      ],
+    ];
+    let planned = jobs.filter(
+      (job) => job.name !== "Unit tests (loopback and desktop)",
+    );
+    for (const [name, skippedName] of matches) {
+      assert.ok(
+        planned.some((job) => job.name.startsWith(name)),
+        name,
+      );
+      planned = planned.map((job) =>
+        job.name.startsWith(name)
+          ? { ...job, name: skippedName, conclusion: "skipped" }
+          : job,
+      );
+      assert.equal(selectUnassignedMacOS(planned, attempt), macOS, skippedName);
+    }
+  });
 }
+
+test("cancelled runs have no pass or test-failure result", () => {
+  assert.equal(gateResultExitCode("success"), 0);
+  assert.equal(gateResultExitCode("failure"), 1);
+  assert.equal(gateResultExitCode("cancelled"), 2);
+});
 
 test("an assigned macOS job is ineligible even with an acquisition annotation", () => {
   const job = read("job-153281992432");

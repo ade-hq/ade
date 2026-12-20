@@ -1,5 +1,9 @@
 //! Request handling after the wire decoder has established the request shape.
 
+pub(crate) mod owner_pages;
+mod pick_calls;
+pub(crate) use pick_calls::recover_policy;
+
 mod codex_setup;
 mod settings_calls;
 mod task_calls;
@@ -37,6 +41,7 @@ use crate::{
         envelope::{Failure, Success},
         events::CoreData,
         requests::Request,
+        search::SkipReason,
         session::{
             AutostartState, AutostartStatus, OperationGetResult, ReloadEnvironmentResult,
             StatusResult, SubscribeArgs, SubscriptionSnapshot, UnsubscribeResult,
@@ -113,7 +118,22 @@ struct ReplyEffects {
 }
 
 impl Call {
+    pub(super) fn validate_raw_pick_policy(&mut self, frame: &str) {
+        if matches!(self.decoded, Ok(Request::PickPolicyReplace(_)))
+            && let Err((pointer, reason)) = pick_calls::check_raw_policy(frame)
+        {
+            self.decoded = Err(DecodeError::InvalidPickPolicy {
+                id: self.id,
+                pointer,
+                reason,
+            });
+        }
+    }
+
     pub(super) fn may_wait_on_platform(&self) -> bool {
+        if let Ok(Request::ProposalSubmit(call)) = &self.decoded {
+            return !call.args.media.is_empty();
+        }
         matches!(
             self.decoded,
             Ok(Request::CoreReloadEnvironment(_)
@@ -123,10 +143,14 @@ impl Call {
                 | Request::AccountProbeHome(_)
                 | Request::AccountResolve(_)
                 | Request::AccountModelOptions(_)
+                | Request::AccountPlanPreview(_)
+                | Request::AccountModelOptionsRefresh(_)
                 | Request::AccountCreate(_)
                 | Request::AccountRegister(_)
                 | Request::AccountImportPreview(_)
                 | Request::AccountImportConfirm(_)
+                | Request::OwnerPagesImportPreview(_)
+                | Request::OwnerPagesImportConfirm(_)
                 | Request::AccountUpdate(_)
                 | Request::AccountGeneratorGet(_)
                 | Request::AccountGeneratorPreview(_)
@@ -148,6 +172,10 @@ impl Call {
                 | Request::SettingsGet(_)
                 | Request::SettingsSet(_)
                 | Request::SettingsReset(_)
+                | Request::PickPolicyGet(_)
+                | Request::PickPolicyReplace(_)
+                | Request::PickHoldSet(_)
+                | Request::PickExceptionRecord(_)
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
                 | Request::WorktreeRemove(_)
@@ -184,10 +212,13 @@ impl Call {
                 | Request::AgentRelaunch(_)
                 | Request::AgentStop(_)
                 | Request::RoleRemove(_)
+                | Request::ProjectRunStart(_)
+                | Request::ProjectRunStop(_)
                 | Request::TerminalCreate(_)
                 | Request::TerminalRespawn(_)
                 | Request::NotificationsConfigure(_)
                 | Request::LocalModelsAction(_)
+                | Request::SearchQuery(_)
                 | Request::NotificationsDisconnectTelegram(_)
                 | Request::TerminalClose(_))
         )
@@ -243,42 +274,50 @@ impl Service {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        let decoded = self
-            .decoder
-            .requests
-            .decode_with_extensions(
-                message,
-                agents,
-                accounts,
-                create_project,
-                usage,
-                (control, tasks),
-            )
-            .and_then(|request| {
-                if !sandbox
-                    && matches!(
-                        request,
-                        Request::SandboxCreate(_) | Request::SandboxRemove(_)
-                    )
-                {
-                    return Err(DecodeError::UnknownOp { id, op: op.clone() });
-                }
-                if let Request::EventsSubscribe(call) = &request
-                    && let Some(index) = call.args.topics.iter().position(|topic| {
-                        (*topic == Topic::Roles && !agents)
-                            || (*topic == Topic::Accounts && !accounts)
-                            || (*topic == Topic::Usage && !usage)
-                            || (*topic == Topic::Control && !control)
-                            || (*topic == Topic::Tasks && !tasks)
-                    })
-                {
-                    return Err(DecodeError::InvalidArgument {
-                        id,
-                        pointer: format!("/args/topics/{index}"),
-                    });
-                }
-                Ok(request)
-            });
+        let decoded = if (op == crate::wire::accounts::MODEL_CATALOG_REFRESH
+            && !features.account_model_catalog)
+            || (crate::wire::accounts::PLAN_OPS.contains(&op.as_str()) && !features.account_plan)
+        {
+            Err(DecodeError::UnknownOp { id, op: op.clone() })
+        } else {
+            self.decoder
+                .requests
+                .decode_with_extensions(
+                    message,
+                    agents,
+                    accounts,
+                    create_project,
+                    usage,
+                    (control, tasks),
+                )
+                .and_then(|request| {
+                    if !sandbox
+                        && matches!(
+                            request,
+                            Request::SandboxCreate(_) | Request::SandboxRemove(_)
+                        )
+                    {
+                        return Err(DecodeError::UnknownOp { id, op: op.clone() });
+                    }
+                    if let Request::EventsSubscribe(call) = &request
+                        && let Some(index) = call.args.topics.iter().position(|topic| {
+                            (*topic == Topic::Roles && !agents)
+                                || (*topic == Topic::Accounts && !accounts)
+                                || (*topic == Topic::Usage && !usage)
+                                || (*topic == Topic::Control && !control)
+                                || (*topic == Topic::Tasks && !tasks)
+                                || (*topic == Topic::OwnerPages
+                                    && (!features.owner_pages || call.args.project_id.is_none()))
+                        })
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: format!("/args/topics/{index}"),
+                        });
+                    }
+                    Ok(request)
+                })
+        };
         if matches!(decoded, Err(DecodeError::BadFrame)) {
             return Err(Fault::BadFrame("syntax"));
         }
@@ -313,12 +352,37 @@ impl Service {
         {
             let refusal = grants::denied(principal.set, &call.trace.op, "capability_required");
             // The hook forwarder uses the core.status reply to confirm its report was processed.
-            let result = if matches!(&call.decoded, Ok(Request::CoreStatus(_))) {
-                Err(refusal)
-            } else {
-                self.trace_control_refusal(principal, &call.trace.op, Err(refusal))
+            let result = match &call.decoded {
+                Ok(Request::AdapterCompactionContext(request)) if call.control => {
+                    if binding.admits_generation(&request.args.terminal_id, request.args.generation)
+                    {
+                        self.pty.compaction_context(self, &request.args).map(object)
+                    } else {
+                        Err(grants::denied(
+                            principal.set,
+                            &call.trace.op,
+                            "outside_scope",
+                        ))
+                    }
+                }
+                Ok(Request::AdapterPromptContext(request)) if call.agents => {
+                    let args = &request.args;
+                    let phone = binding.admits_generation(&args.terminal_id, args.generation)
+                        && self.pty.prompt_phone_hint(self, args, binding.peer_parent);
+                    Ok(object(crate::wire::agents::PromptContextResult { phone }))
+                }
+                Ok(Request::CoreStatus(_)) => Err(refusal),
+                _ => self.trace_control_refusal(principal, &call.trace.op, Err(refusal)),
             };
-            self.finish_call(connection, id, call.trace, result);
+            self.finish_call(connection, id, call.trace, result.map(Some));
+            return;
+        }
+        if matches!(
+            call.trace.op.as_str(),
+            crate::wire::control::COMPACTION_OP | crate::wire::agents::PROMPT_CONTEXT_OP
+        ) {
+            let refusal = grants::denied(principal.set, &call.trace.op, "capability_required");
+            self.finish_call(connection, id, call.trace, Err(refusal));
             return;
         }
         let request = match &call.decoded {
@@ -443,14 +507,28 @@ impl Service {
                 return;
             }
             Ok(Execution::EventWait(wait)) => {
-                self.await_event(connection, id, call.trace, wait);
+                self.await_event(connection, id, call.trace, wait, call.features.owner_pages);
                 // A wait holds no request guard (tasks.md 4.2): the ordered
                 // stop answers it itself and never drains it.
                 return;
             }
             Ok(Execution::Reply(mut result)) => {
+                if !call.features.owner_pages && call.trace.op.starts_with("mail.") {
+                    if let Some(message) = result.get_mut("message").and_then(Value::as_object_mut)
+                    {
+                        message.remove("proposal_verdict");
+                    }
+                    if let Some(messages) = result.get_mut("messages").and_then(Value::as_array_mut)
+                    {
+                        for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+                            message.remove("proposal_verdict");
+                        }
+                    }
+                }
                 if !call.control {
                     crate::wire::control::strip_result(&mut result);
+                } else if principal.kind != PrincipalKind::Owner {
+                    crate::wire::control::strip_compaction_paths(&mut result);
                 }
                 if !call.accounts {
                     crate::wire::accounts::strip_terminal_bindings(&mut result);
@@ -499,6 +577,7 @@ impl Service {
         id: u32,
         trace: CallTrace,
         wait: crate::tasks::wait::EventWait,
+        owner_pages: bool,
     ) {
         let service = Arc::downgrade(self);
         let answer: crate::tasks::wait::Answer = Box::new(move |result| {
@@ -506,7 +585,14 @@ impl Service {
                 return;
             };
             match result {
-                Ok((result, delivery)) => {
+                Ok((mut result, delivery)) => {
+                    if !owner_pages {
+                        for item in &mut result.met {
+                            if let Some(message) = &mut item.message {
+                                message.proposal_verdict = None;
+                            }
+                        }
+                    }
                     let written = delivery.map(|delivery| delivery.after_write(&service));
                     service.finish_answer(connection, id, trace, object(result), written);
                 }
@@ -585,9 +671,19 @@ impl Service {
             ));
         }
         let agents = call.agents;
+        if (!agents || !accounts)
+            && (matches!(request,Request::TerminalList(c) if c.args.past_sessions.is_some())
+                || matches!(request,Request::TerminalCreate(c) if c.args.resume_past.is_some())
+                || matches!(request,Request::AgentStart(c) if c.args.resume_past.is_some()))
+        {
+            return Err(unsupported(op));
+        }
         let create_project = call.create_project;
         let tasks = call.tasks;
         let window_close = call.features.window_close;
+        if crate::wire::project_run::OPS.contains(&op) && !call.features.project_run {
+            return Err(unsupported(op));
+        }
         let op_id = call.trace.op_id.as_deref();
         let args = &call.args;
         let state = self.status_data();
@@ -620,6 +716,40 @@ impl Service {
                 ));
             }
             _ => {}
+        }
+        if crate::wire::owner_pages::OPS.contains(&op) {
+            if self.window_close_pending() {
+                return Err(Fault::ShuttingDown.into_error());
+            }
+            if !call.features.owner_pages {
+                return Err(unsupported(op));
+            }
+            if request.has_approval() {
+                return Err(grants::denied(caller.seat(), op, "owner_only"));
+            }
+            let project = args
+                .get("project_id")
+                .and_then(Value::as_str)
+                .ok_or_else(internal)?;
+            let receipt = op_id
+                .map(|id| receipts::request(principal, state.core.instance_id, op, id, args))
+                .transpose()?;
+            let store = self.store_handle().ok_or_else(internal)?;
+            return self
+                .trace_control_refusal(
+                    principal,
+                    op,
+                    owner_pages::dispatch(
+                        self,
+                        &store,
+                        caller,
+                        principal,
+                        (op, project),
+                        request,
+                        receipt,
+                    ),
+                )
+                .map(Execution::Reply);
         }
         self.trace_control_refusal(
             principal,
@@ -776,6 +906,23 @@ impl Service {
             Request::CoreSetFolderTrust(call) => {
                 object(self.set_folder_trust(call.args.skip_folder_trust)?)
             }
+            Request::PickPolicyGet(_)
+            | Request::PickPolicyReplace(_)
+            | Request::PickHoldList(_)
+            | Request::PickHoldSet(_)
+            | Request::PickHoldLift(_)
+            | Request::PickExceptionRecord(_)
+            | Request::PickHistory(_) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let result = pick_calls::dispatch(
+                    self,
+                    &mut store.lock().expect("store poisoned"),
+                    caller,
+                    request,
+                    receipt.as_ref(),
+                );
+                self.trace_control_refusal(principal, op, result)?
+            }
             Request::SettingsList(_) => object(json!({"settings": &*crate::settings::REGISTRY})),
             Request::SettingsGet(call) => self.setting(
                 principal,
@@ -848,13 +995,18 @@ impl Service {
                 if let (Some(snapshot), Some(machine)) = (&mut snapshot, &machine) {
                     snapshot.machine_load = Some((**machine).clone());
                 }
-                if !call_control
+                let local_owner = principal.kind == PrincipalKind::Owner;
+                if (!call_control || !local_owner)
                     && let Some(operations) = snapshot
                         .as_mut()
                         .and_then(|snapshot| snapshot.operations.as_mut())
                 {
                     for operation in operations {
-                        crate::wire::control::strip_operation(operation);
+                        crate::wire::control::filter_operation(
+                            operation,
+                            call_control,
+                            local_owner,
+                        );
                     }
                 }
                 self.subscribe_at_core_cut(connection, id, &call.args, |state| {
@@ -906,9 +1058,11 @@ impl Service {
                 drop(store);
                 drop(slot);
                 let mut operation = self.trace_control_refusal(principal, op, operation)?;
-                if !call_control {
-                    crate::wire::control::strip_operation(&mut operation);
-                }
+                crate::wire::control::filter_operation(
+                    &mut operation,
+                    call_control,
+                    principal.kind == PrincipalKind::Owner,
+                );
                 if !tasks && crate::wire::tasks::OPS.contains(&operation.op.as_str()) {
                     return Err(not_found("operation", op_id));
                 }
@@ -967,7 +1121,16 @@ impl Service {
             Request::AccountClientIcons(_) => object(ClientIconsResult {
                 icons: self.client_icons.clone(),
             }),
-            Request::AccountModelOptions(call) => object(self.account_model_options(&call.args)?),
+            Request::AccountModelOptions(request) => {
+                if call.features.account_model_catalog {
+                    object(self.read_model_catalog(&request.args)?)
+                } else {
+                    object(self.account_model_options(&request.args)?)
+                }
+            }
+            Request::AccountModelOptionsRefresh(call) => {
+                object(self.refresh_model_catalog(principal, &call.args)?)
+            }
             Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
             Request::AccountCheckSignIn(call) => {
                 object(self.check_sign_in(&call.args.account_id, Some(principal))?)
@@ -1060,6 +1223,30 @@ impl Service {
             Request::UsageSpend(call) => object(self.usage_spend(&call.args)?),
             Request::UsageModels(call) => self.usage_models(&call.args, tasks)?,
             Request::LocalModelsGet(_) => object(self.local_models.view()),
+            Request::SearchQuery(query) => {
+                let reach = |negotiated: bool, list: &str| {
+                    if !negotiated {
+                        Some(SkipReason::Feature)
+                    } else if !super::granted(principal, list) {
+                        Some(SkipReason::Grant)
+                    } else {
+                        None
+                    }
+                };
+                let access = crate::search::Access {
+                    project: reach(true, "project.list"),
+                    role: reach(agents, "role.list"),
+                    task: reach(tasks, "task.list"),
+                    mail: reach(tasks, "mail.list"),
+                };
+                // The store's lock only while the search opens its own read-only connection.
+                let reader = {
+                    let store = self.store_handle().ok_or_else(internal)?;
+                    let store = store.lock().expect("store poisoned");
+                    store.search_reader().map_err(|_| internal())?
+                };
+                object(crate::search::query(&reader, &query.args, &access)?)
+            }
             Request::LocalModelsAction(call) => object(self.local_models.action(
                 &tokio::runtime::Handle::current(),
                 &self.platform.machine_load,
@@ -1067,7 +1254,31 @@ impl Service {
             )?),
             Request::TerminalList(request) => {
                 let store = self.store_handle().ok_or_else(internal)?;
+                let adoption = request
+                    .args
+                    .adoption
+                    .as_ref()
+                    .map(|query| {
+                        self.pty.adoption_preview(
+                            self,
+                            &store,
+                            principal,
+                            request.args.project_id.as_deref(),
+                            query,
+                        )
+                    })
+                    .transpose()?;
                 let mut list = self.pty.list(self, &store, &request.args)?;
+                list.adoption = adoption;
+                if let Some(query) = &request.args.past_sessions {
+                    list.past_sessions = Some(crate::pty::lifecycle::past_sessions(
+                        self,
+                        &store,
+                        principal,
+                        request.args.project_id.as_deref(),
+                        query,
+                    )?);
+                }
                 for terminal in &mut list.terminals {
                     terminal.filter_features(agents, accounts, window_close);
                 }
@@ -1373,6 +1584,24 @@ fn dispatch_module(
             .list_accounts(&store.lock().expect("store poisoned"), call.args.client)
             .map(object)
             .map_err(|_| internal()),
+        Request::AccountPlanGet(call) => service.account_plan_editor(
+            &store.lock().expect("store poisoned"),
+            call.args.project_id.as_deref(),
+        ),
+        Request::AccountPlanSet(call) => {
+            let result = service.save_account_plan(
+                &mut store.lock().expect("store poisoned"),
+                principal,
+                &call.args,
+            )?;
+            if let Some(project) = &call.args.project_id {
+                service
+                    .pty
+                    .check_gates(service, crate::pty::GateScope::Project(project.clone()));
+            }
+            Ok(result)
+        }
+        Request::AccountPlanPreview(call) => service.account_plan_preview(store, &call.args),
         Request::AccountProjectGet(call) => service
             .account_project(
                 &store.lock().expect("store poisoned"),
@@ -1555,9 +1784,15 @@ fn dispatch_module(
         }
         Request::ProjectRemove(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
-            service.with_git_context(store, |context| {
+            let result = service.with_git_context(store, |context| {
                 git_response(crate::projects::remove(context, request, call.args.clone()))
-            })
+            });
+            if result.is_ok() {
+                service
+                    .owner_pages_previews
+                    .remove_project(&call.args.project_id);
+            }
+            result
         }
         Request::SandboxCreate(_) => {
             crate::projects::sandbox::create(service, store, receipt.ok_or_else(internal)?)
@@ -1577,6 +1812,9 @@ fn dispatch_module(
             .pty
             .set_role_control(service, store, principal, &call.args)
             .map(object),
+        Request::AdapterCompactionContext(_) | Request::AdapterPromptContext(_) => Err(
+            grants::denied(principal.set, &features.trace.op, "capability_required"),
+        ),
         Request::RoleKeep(call) => {
             let approval = approvals::Request::by_value(
                 principal,
@@ -1617,6 +1855,41 @@ fn dispatch_module(
             service
                 .pty
                 .confirm_handover(service, store, receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::ProposalSubmit(_)
+        | Request::ProposalList(_)
+        | Request::ProposalGet(_)
+        | Request::ProposalMediaRead(_)
+        | Request::ProposalVerdict(_)
+        | Request::DecisionAdd(_)
+        | Request::DecisionList(_)
+        | Request::DecisionWithdraw(_)
+        | Request::OwnerPagesImportPreview(_)
+        | Request::OwnerPagesImportConfirm(_)
+        | Request::OwnerPagesImportCancel(_) => Err(internal()),
+        Request::ProjectRunShow(call) => crate::project_run::show(
+            service,
+            &store.lock().expect("store poisoned"),
+            &call.args.project_id,
+        ),
+        Request::ProjectRunSet(call) => crate::project_run::set(
+            service,
+            &mut store.lock().expect("store poisoned"),
+            principal,
+            receipt.ok_or_else(internal)?,
+            &call.args,
+        ),
+        Request::ProjectRunClear(call) => crate::project_run::clear(
+            service,
+            &mut store.lock().expect("store poisoned"),
+            receipt.ok_or_else(internal)?,
+            &call.args.project_id,
+        ),
+        Request::ProjectRunStart(call) => {
+            crate::project_run::start(service, store, receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::ProjectRunStop(call) => {
+            crate::project_run::stop(service, store, receipt.ok_or_else(internal)?, &call.args)
         }
         Request::TerminalCreate(request) => service.pty.create(
             service,

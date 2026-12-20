@@ -357,6 +357,12 @@ function bridge(
       download.progress.downloaded_bytes =
         llama.runtime.download_bytes + 510_000_000;
     });
+    window.addEventListener("ade-fixture-model-download-error", () => {
+      const download = llama.download;
+      if (!download || download.installing_engine) return;
+      download.progress.phase = "failed";
+      download.progress.failure = { code: "digest_mismatch" };
+    });
     window.addEventListener("ade-fixture-llama-download-ready", () => {
       const download = llama.download;
       if (!download) return;
@@ -549,8 +555,8 @@ async function checkCatalogue(page: Page, info: TestInfo, english: boolean) {
   const name = english ? "Model catalogue" : "Каталог моделей";
   const rail = english ? "Local models" : "Локальные модели";
   const fit = english
-    ? "Needs 2 GPUs with 24 GiB each"
-    : "Нужны 2 видеокарты по 24 ГиБ";
+    ? "Needs 2 GPUs with 24 GB each"
+    : "Нужны 2 видеокарты по 24 ГБ";
   const catalogue = page.getByRole("region", { name, exact: true });
   const rows = catalogue.locator("#reviewed-model-list").getByRole("listitem");
   const excluded = catalogue.locator(".local-models-exclusions");
@@ -833,7 +839,7 @@ test("Simple engines opens for an install started before visiting Local models",
   await expect(engines).toHaveJSProperty("open", false);
 });
 
-test("reviewed catalogue explains fit on two 24 GiB GPUs", async ({
+test("reviewed catalogue explains fit on two GPUs in vendor units", async ({
   page,
 }, info) => {
   await page.setViewportSize(sizes[0]);
@@ -860,10 +866,10 @@ test("reviewed catalogue explains fit on two 24 GiB GPUs", async ({
   await page.goto("/?section=local-models");
   const catalogueRegion = page.getByRole("region", { name: "Каталог моделей" });
   await expect(
-    catalogueRegion.getByText("GPU 1 · свободно 23,8 ГиБ из 24 ГиБ"),
+    catalogueRegion.getByText("GPU 1 · свободно 23,8 ГБ из 24 ГБ"),
   ).toBeVisible();
   await expect(
-    catalogueRegion.getByText("GPU 2 · свободно 21,4 ГиБ из 24 ГиБ"),
+    catalogueRegion.getByText("GPU 2 · свободно 21,4 ГБ из 24 ГБ"),
   ).toBeVisible();
   const summaries = catalogueRegion.locator("#reviewed-model-list summary");
   const first = summaries.first();
@@ -973,13 +979,18 @@ for (const viewport of sizes) {
       });
     const download = (tag: string) =>
       row(tag).getByRole("button", { name: "Скачать", exact: true });
-    await expect(modelList.getByText("Свободно ОЗУ · 6 ГиБ")).toBeVisible();
+    await expect(modelList.getByText("Свободно ОЗУ · 6,4 ГБ")).toBeVisible();
     await expect(
-      modelList.getByText("Свободно видеопамяти · 5 ГиБ"),
+      modelList.getByText("Свободно видеопамяти · 5,0 ГБ", { exact: true }),
     ).toBeVisible();
     await expect(row("qwen3:4b").getByText("Подойдёт")).toBeVisible();
     await expect(row("qwen2.5-coder:7b").getByText("Впритык")).toBeVisible();
     await expect(row("qwen3:8b").getByText("Не хватит памяти")).toBeVisible();
+    await expect(
+      row("qwen3:8b").getByText("Около 7 ГБ ОЗУ или 6,5 ГБ видеопамяти", {
+        exact: true,
+      }),
+    ).toBeVisible();
     await expect(download("qwen3:8b")).toBeEnabled();
     await capture(page, info, "ru-connected", "Локальные модели");
     await row("qwen3:8b").evaluate((item) =>
@@ -1056,6 +1067,19 @@ for (const viewport of sizes) {
     await expect(library).toBeHidden();
     await pageBody.locator(".local-models-library > summary").click();
     await expect(library).toBeVisible();
+    await expect(
+      library.getByText("Available GPU memory · 5.0 GB", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      library
+        .getByRole("listitem")
+        .filter({
+          has: page.getByRole("link", { name: "qwen3:8b", exact: true }),
+        })
+        .getByText("About 7 GB of RAM or 6.5 GB of GPU memory", {
+          exact: true,
+        }),
+    ).toBeVisible();
     await capture(page, info, "en-connected", "Local models");
   });
   for (const language of ["ru", "en"] as const) {
@@ -1099,14 +1123,22 @@ for (const viewport of sizes) {
       const row = page
         .locator("#reviewed-model-list > li")
         .filter({ hasText: model });
+      const actions = row.getByRole("group", { name: model });
+      const otherDownload = page
+        .locator("#reviewed-model-list > li")
+        .filter({ hasText: "Qwen4-35B-A3B" })
+        .getByRole("button", { name: ru ? /^Скачать/ : /^Download/ });
       const engines = page.locator(".local-models-engines");
+      const total = ru ? "19,4 ГБ" : "19.4 GB";
       const download = row.getByRole("button", {
-        name: ru
-          ? "Скачать · 18,1 ГиБ + движок 28,9 МБ"
-          : "Download · 18.1 GiB + 28.9 MB engine",
+        name: `${ru ? "Скачать" : "Download"} · ${total}`,
         exact: true,
       });
       await expect(download).toBeEnabled();
+      await expect(download).not.toHaveClass(/\bprimary\b/);
+      await expect(row.locator("summary [data-memory-fit]")).toHaveText(
+        ru ? "Не хватит видеопамяти" : "Not enough video memory",
+      );
       expect(
         await download.evaluate((el) => el.scrollWidth <= el.clientWidth),
       ).toBe(true);
@@ -1120,43 +1152,135 @@ for (const viewport of sizes) {
           row,
           viewport.width !== 390,
         );
-      await captureRow("missing");
+      await captureRow("vram-warning");
+      const secondaryBackground = await download.evaluate(
+        (button) => getComputedStyle(button).backgroundColor,
+      );
+      const expectActiveDownloadFocus = async () => {
+        await expect(actions).toBeFocused();
+        await expect(actions).toHaveCSS("outline-style", "solid");
+        await expect(otherDownload).not.toBeFocused();
+        await expect(otherDownload).toBeDisabled();
+        await expect(otherDownload).toHaveCSS(
+          "background-color",
+          secondaryBackground,
+        );
+      };
 
+      const dialog = row.getByRole("dialog", {
+        name: ru ? `Скачать ${model}?` : `Download ${model}?`,
+      });
+      const decline = dialog.getByRole("button", {
+        name: ru ? "Отмена" : "Cancel",
+      });
+      const proceed = dialog.getByRole("button", {
+        name: ru ? `Всё равно скачать ${total}` : `Download ${total} anyway`,
+        exact: true,
+      });
+      await otherDownload.focus();
+      await expect(otherDownload).toBeFocused();
       await download.click();
+      await expect(dialog).toBeVisible();
+      await expect(decline).toBeFocused();
+      await expect(dialog).toHaveAccessibleDescription(
+        ru
+          ? "Для этой модели не хватит видеопамяти. Она может работать медленно на процессоре или не запуститься."
+          : "There isn’t enough GPU memory for this model. It may run slowly on the CPU or fail to start.",
+      );
+      await shot(page, {
+        path: info.outputPath(
+          `${info.project.name}-${viewport.width}-local-models-${language}-vram-confirm.png`,
+        ),
+        animations: "disabled",
+      });
+      await decline.click();
+      await expect(dialog).toBeHidden();
+      await expect(download).toBeFocused();
+      await expect(row.getByRole("progressbar")).toHaveCount(0);
+      await download.click();
+      await proceed.click();
+
       const progress = row.getByRole("progressbar");
       await expect(row.getByRole("status")).toHaveText(
-        ru ? "Установка движка…" : "Installing engine…",
+        ru ? "Скачивание движка…" : "Downloading engine…",
       );
       await expect(page.getByRole("progressbar")).toHaveCount(1);
-      await expect(progress).toHaveAttribute("max", "19432574774");
+      await expect(progress).toHaveAttribute("max", "28895798");
       await expect(progress).toHaveAttribute("value", "12500000");
-      await captureRow("progress");
+      await expectActiveDownloadFocus();
+      await expect(
+        row.getByText(
+          ru
+            ? `Движок: 12,5 МБ из 28,9 МБ · Затем модель: 19,4 ГБ · Всего: ${total}`
+            : `Engine: 12.5 MB of 28.9 MB · Model next: 19.4 GB · Total: ${total}`,
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await captureRow("engine-progress");
       await page.evaluate(() =>
         dispatchEvent(new Event("ade-fixture-model-engine-error")),
       );
-      await expect(row.getByRole("alert")).toContainText(
-        ru ? "Контрольная сумма не совпала" : "failed the checksum check",
+      const alert = row.getByRole("alert");
+      await expect(alert).toHaveText(
+        ru
+          ? "Файл движка скачался с ошибкой. Движок не установлен."
+          : "The engine file downloaded incorrectly. The engine wasn’t installed.",
       );
       const retry = row.getByRole("button", {
         name: ru ? "Повторить установку" : "Retry installation",
         exact: true,
       });
       await expect(retry).toBeEnabled();
-      await captureRow("failure");
+      const reasonAboveRetry = async () => {
+        const reason = await alert.boundingBox();
+        const button = await retry.boundingBox();
+        expect(reason!.y + reason!.height).toBeLessThanOrEqual(button!.y);
+      };
+      await reasonAboveRetry();
+      await captureRow("engine-failure");
 
       await retry.click();
-      await expect(row.getByRole("alert")).toHaveCount(0);
+      await proceed.click();
+      await expect(alert).toHaveCount(0);
       await expect(progress).toHaveAttribute("value", "12500000");
       await page.evaluate(() =>
         dispatchEvent(new Event("ade-fixture-model-engine-ready")),
       );
-      await expect(progress).toHaveAttribute("max", "19432574774");
-      await expect(progress).toHaveAttribute("value", "538895798");
+      await expect(progress).toHaveAttribute("max", "19403678976");
+      await expect(progress).toHaveAttribute("value", "510000000");
       await expect(row.getByRole("status")).toHaveText(
-        ru ? "Скачивание весов…" : "Downloading weights…",
+        ru ? "Скачивание модели…" : "Downloading model…",
       );
+      await expectActiveDownloadFocus();
+      await expect(
+        row.getByText(
+          ru
+            ? `Модель: 510 МБ из 19,4 ГБ · Всего: ${total}`
+            : `Model: 510 MB of 19.4 GB · Total: ${total}`,
+          { exact: true },
+        ),
+      ).toBeVisible();
       await expect(engines).toHaveJSProperty("open", false);
-      await captureRow("retry");
+      await captureRow("model-progress");
+
+      await page.evaluate(() =>
+        dispatchEvent(new Event("ade-fixture-model-download-error")),
+      );
+      await expect(alert).toHaveText(
+        ru
+          ? "Файл модели скачался с ошибкой. Модель не установлена."
+          : "The model file downloaded incorrectly. The model wasn’t installed.",
+      );
+      await expect(retry).toBeEnabled();
+      await reasonAboveRetry();
+      await captureRow("model-failure");
+      await retry.click();
+      await proceed.click();
+      await expect(alert).toHaveCount(0);
+      await expect(row.getByRole("status")).toHaveText(
+        ru ? "Скачивание модели…" : "Downloading model…",
+      );
+      await expect(progress).toHaveAttribute("value", "510000000");
 
       await page.evaluate(() =>
         dispatchEvent(new Event("ade-fixture-llama-download-ready")),
@@ -1167,6 +1291,7 @@ for (const viewport of sizes) {
           exact: true,
         }),
       ).toBeEnabled();
+      await captureRow("ready");
     });
 
     test(`Managed llama-server in ${language} at ${viewport.width}px`, async ({
@@ -1212,8 +1337,8 @@ for (const viewport of sizes) {
       await expect(
         catalog.getByText(
           ru
-            ? "Свободно на диске для моделей · 200 ГиБ"
-            : "Free disk for models · 200 GiB",
+            ? "Свободно на диске для моделей · 214,7 ГБ"
+            : "Free disk for models · 214.7 GB",
           { exact: true },
         ),
       ).toBeVisible();
@@ -1250,7 +1375,9 @@ for (const viewport of sizes) {
         dispatchEvent(new Event("ade-fixture-llama-install-error")),
       );
       await expect(engine.getByRole("alert")).toContainText(
-        ru ? "Контрольная сумма не совпала" : "failed the checksum check",
+        ru
+          ? "Файл движка скачался с ошибкой. Движок не установлен."
+          : "The engine file downloaded incorrectly. The engine wasn’t installed.",
       );
       const retry = engine.getByRole("button", {
         name: ru ? "Повторить установку" : "Retry installation",
@@ -1276,7 +1403,7 @@ for (const viewport of sizes) {
       await expect(page.locator(".local-models-library")).toHaveCount(0);
       const reviewed = entries.filter({ hasText: model });
       const download = reviewed.getByRole("button", {
-        name: ru ? "Скачать · 30,6 ГиБ" : "Download · 30.6 GiB",
+        name: ru ? "Скачать · 32,9 ГБ" : "Download · 32.9 GB",
         exact: true,
       });
       await download.click();

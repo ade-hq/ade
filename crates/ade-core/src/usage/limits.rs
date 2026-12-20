@@ -20,8 +20,7 @@ use crate::{
         usage::{
             UsageBasis, UsageCompleteness, UsageEndsBy, UsageLimitShare, UsageLimitWindow,
             UsageLimitsAccount, UsageLimitsProject, UsageLimitsReading, UsageLimitsResult,
-            UsageNoneWhy, UsagePlace, UsageReadingWindows, UsageRelation, UsageWindowClass,
-            UsageWindowState,
+            UsageNoneWhy, UsagePlace, UsageReadingWindows, UsageRelation, UsageWindowState,
         },
     },
 };
@@ -29,6 +28,10 @@ use crate::{
 const HOUR_MS: i64 = 3_600_000;
 /// The 720 bucket hours of the `30d` period: the span of the `used` relation (usage.md 2.4).
 const USED_HOURS: i64 = 720;
+
+#[cfg(test)]
+use crate::wire::usage::UsageWindowClass;
+use gate::window_class;
 
 /// The weighted tokens behind the share gates, read from the ledger once per request.
 ///
@@ -78,45 +81,40 @@ impl ShareWeights {
             row.account.limits.as_ref(),
             at,
             &mut |from, others_from| {
-                let all = match self.rows.get() {
-                    Some(all) => all,
-                    None => {
-                        let mut by_account: HashMap<String, Vec<WeightRow>> = HashMap::new();
-                        if let Some(earliest) = self.from {
-                            for entry in store.usage_weight_rows(earliest)? {
-                                by_account
-                                    .entry(entry.account_id.clone())
-                                    .or_default()
-                                    .push(entry);
-                            }
-                        }
-                        self.rows.get_or_init(|| by_account)
-                    }
-                };
-                weighted_sums(
-                    all.get(&row.account.id).map_or(&[][..], Vec::as_slice),
-                    project,
-                    (from, others_from),
-                    weight,
-                )
+                self.sum(store, &row.account.id, project, (from, others_from), weight)
             },
         )
     }
-}
 
-/// The class of a window by its length (usage.md 2.3).
-pub(super) fn window_class(window: &AccountLimitWindow) -> UsageWindowClass {
-    match window.window_minutes {
-        Some(300) => UsageWindowClass::FiveHour,
-        Some(10_080) => UsageWindowClass::Week,
-        Some(_) => UsageWindowClass::Other,
-        None => match window.name.as_str() {
-            "five_hour" => UsageWindowClass::FiveHour,
-            name if name == "seven_day" || name.starts_with("seven_day_scoped.") => {
-                UsageWindowClass::Week
+    fn sum(
+        &self,
+        store: &Store,
+        account: &str,
+        project: &str,
+        from: (i64, i64),
+        weight: i64,
+    ) -> Result<(i64, i64), StoreError> {
+        let all = match self.rows.get() {
+            Some(all) => all,
+            None => {
+                let mut by_account: HashMap<String, Vec<WeightRow>> = HashMap::new();
+                if let Some(earliest) = self.from {
+                    for entry in store.usage_weight_rows(earliest)? {
+                        by_account
+                            .entry(entry.account_id.clone())
+                            .or_default()
+                            .push(entry);
+                    }
+                }
+                self.rows.get_or_init(|| by_account)
             }
-            _ => UsageWindowClass::Other,
-        },
+        };
+        weighted_sums(
+            all.get(account).map_or(&[][..], Vec::as_slice),
+            project,
+            from,
+            weight,
+        )
     }
 }
 
@@ -143,6 +141,7 @@ pub(super) fn window_view(
     };
     UsageLimitWindow {
         name: window.name.clone(),
+        model: window.model.clone(),
         class: window_class(window),
         used_percent: window.used_percent.clone(),
         reached: window.reached,
@@ -434,6 +433,7 @@ pub(super) fn compute(
     let mut allowed = HashMap::<(&str, String), _>::new();
     let mut preferred_clients = HashSet::new();
     let mut share_limits: HashMap<&str, Option<u8>> = HashMap::new();
+    let mut managed_plans = HashMap::new();
     for project in &projects {
         let settings = store.project_accounts(&project.id)?;
         share_limits.insert(&project.id, settings.limit_share_percent);
@@ -445,6 +445,16 @@ pub(super) fn compute(
             if let Some(client) = entry.client {
                 preferred_clients.insert((project.id.as_str(), client));
             }
+        }
+        if store.has_managed_account_plan(&project.id)? {
+            let saved = store.project_account_plan_in_snapshot(&project.id)?;
+            for (position, entry) in saved.plan.overflow.iter().enumerate() {
+                allowed.insert(
+                    (&project.id, entry.account_id.clone()),
+                    (settings.allowed.len() + position, None),
+                );
+            }
+            managed_plans.insert(project.id.as_str(), saved.plan);
         }
     }
     let bound: HashSet<(String, String)> = store.usage_bound_pairs()?.into_iter().collect();
@@ -460,6 +470,7 @@ pub(super) fn compute(
         for role in store.roles(None, false)? {
             if let Some(default) = defaults.get(&role.client)
                 && share_limits.contains_key(role.project_id.as_str())
+                && !managed_plans.contains_key(role.project_id.as_str())
                 && !preferred_clients.contains(&(role.project_id.as_str(), role.client))
                 && store.role_account(&role.id, role.client)?.is_none()
             {
@@ -519,6 +530,7 @@ pub(super) fn compute(
         let mut related = Vec::new();
         let mut place = UsagePlace::Other;
         let mut allowed_position = 0;
+        let mut observed_gap = None;
         for project_row in &projects {
             let key = (project_row.id.clone(), account.id.clone());
             let settings = allowed.get(&(project_row.id.as_str(), account.id.clone()));
@@ -545,7 +557,43 @@ pub(super) fn compute(
                     allowed_position = *position;
                 }
             }
-            let share = if subscription {
+            let managed = managed_plans.get(project_row.id.as_str());
+            let plan_limits = if let Some(entry) =
+                managed.and_then(|plan| gate::managed::entry(plan, &account.id))
+            {
+                let usage_gap = match entry {
+                    gate::managed::Entry::Overflow(_) => None,
+                    gate::managed::Entry::Primary(_) => match observed_gap {
+                        Some(gap) => gap,
+                        None => *observed_gap.insert(store.account_usage_gap(&account.id, as_of)?),
+                    },
+                };
+                Some(gate::managed::evaluate(
+                    row,
+                    entry,
+                    as_of,
+                    fresh_ms,
+                    usage_gap,
+                    &mut |from, others_from| {
+                        weights.sum(
+                            store,
+                            &account.id,
+                            &project_row.id,
+                            (from, others_from),
+                            gate::output_weight(account.client),
+                        )
+                    },
+                )?)
+            } else {
+                None
+            };
+            let share = if let Some(limits) = &plan_limits {
+                limits
+                    .gates
+                    .iter()
+                    .find(|gate| gate.kind == gate::GateKind::ProjectShare)
+                    .map(|gate| share_view(gate.limit_percent, gate.gate.clone(), reading))
+            } else if subscription && managed.is_none() {
                 let limit = share_limits.get(project_row.id.as_str()).copied().flatten();
                 let gate = weights.share(store, row, &project_row.id, limit, as_of)?;
                 Some(share_view(limit, gate, reading))
@@ -557,6 +605,7 @@ pub(super) fn compute(
                 name: project_row.name.clone(),
                 relations,
                 share,
+                plan_limits,
                 spend_cap: settings.and_then(|(_, cap)| cap.clone()),
             });
         }
@@ -570,6 +619,9 @@ pub(super) fn compute(
             sign_in: account.sign_in.state,
             place: project.map(|_| place),
             reading: view,
+            codex_credits: reading.and_then(|reading| reading.codex_credits.clone()),
+            codex_reset_grants: reading.and_then(|reading| reading.codex_reset_grants.clone()),
+            api_grant: None,
             qwen_console_why,
             ceiling,
             projects: related,

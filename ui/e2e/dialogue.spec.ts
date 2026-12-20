@@ -902,9 +902,20 @@ for (const client of ["claude", "codex"] as const) {
       "The recorded request was refused by the fake server",
     );
     await expect(dialogue.getByText("API_ERROR ask something")).toBeVisible();
-    // The session has ended: the dialogue has the whole width, not a column.
-    const box = await dialogue.boundingBox();
-    expect(box?.width ?? 0).toBeGreaterThan(800);
+    const frame = page.locator(".project-terminals .role-view");
+    const stopped = frame.locator(".role-view-terminal .stopped-role");
+    await expect(stopped).toBeVisible();
+    const terminalBox = (await frame
+      .locator(".role-view-terminal")
+      .boundingBox())!;
+    const dialogueBox = (await dialogue.boundingBox())!;
+    const frameBox = (await frame.boundingBox())!;
+    expect(dialogueBox.x).toBeGreaterThan(terminalBox.x + terminalBox.width);
+    expect(dialogueBox.y).toBeCloseTo(terminalBox.y, 0);
+    expect(dialogueBox.x + dialogueBox.width).toBeCloseTo(
+      frameBox.x + frameBox.width,
+      0,
+    );
     // The window and its core are one build: no mismatch banner on this screen.
     await expect(page.getByText("осталось от другой сборки")).toHaveCount(0);
     // An unknown account or usage is a dash, not a sentence.
@@ -1058,6 +1069,53 @@ for (const locale of ["ru", "en"] as const) {
         },
       });
       const title = ru ? "Диалог" : "Dialogue";
+      const header = page.locator(".terminal-head[data-role]");
+      const facts = header.locator(".role-tab-facts");
+      await expect(facts.locator("dd")).toHaveText([
+        "GPT-5.5",
+        ru ? "Высокое" : "High",
+      ]);
+      const layout = await facts.locator("dd").evaluateAll((values) => {
+        const range = document.createRange();
+        return values.map((value) => {
+          range.selectNodeContents(value);
+          return {
+            separator: getComputedStyle(
+              value.parentElement!,
+              "::before",
+            ).content.includes("·"),
+            lines: range.getClientRects().length,
+          };
+        });
+      });
+      expect(layout).toEqual([
+        { separator: false, lines: 1 },
+        { separator: false, lines: 1 },
+      ]);
+
+      for (const name of [
+        title,
+        ru ? "Ещё действия" : "More actions",
+        ru ? "Новый терминал" : "New terminal",
+        ru ? "Терминал с агентом" : "Terminal with an agent",
+      ]) {
+        const button = header.getByRole("button", { name, exact: true });
+        await expect(button).toBeVisible();
+        await expect(button).toHaveAttribute("aria-label", name);
+        await expect(button).toHaveAttribute("title", name);
+      }
+      if (width >= 1200) {
+        await expect(
+          page.getByRole("navigation", { name: ru ? "Разделы" : "Sections" }),
+        ).toBeVisible();
+      }
+      if (width > 390) {
+        await expect(
+          page.getByRole("navigation", { name: ru ? "Проекты" : "Projects" }),
+        ).toBeVisible();
+      }
+      await shot(page, info, `ade-287-agent-header-${width}-${locale}`);
+
       if (width < 1120) {
         await page
           .getByRole("group", {

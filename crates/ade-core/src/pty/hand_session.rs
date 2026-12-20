@@ -24,6 +24,8 @@ use crate::{
 
 use super::{Running, Session};
 
+pub(super) mod adoption;
+
 // Claude creates the transcript on first use. Ignore older sessions in the
 // same cwd and leave new sessions outside this startup window unassociated.
 const START_WINDOW_MS: i64 = 120_000;
@@ -56,6 +58,11 @@ impl Observation {
                 .as_ref()
                 .and_then(|file| file.path.to_str())
                 .map(str::to_owned),
+            session_id: self
+                .file
+                .as_ref()
+                .filter(|file| uuid::Uuid::parse_str(&file.id).is_ok())
+                .map(|file| file.id.clone()),
         })
     }
 }
@@ -315,6 +322,10 @@ fn find_session(
 
 fn session_header(path: &Path, claude_id: Option<&str>) -> Option<(PathBuf, i64, String)> {
     let file = open_regular_nofollow(path).ok()?;
+    read_session_header(file, claude_id)
+}
+
+fn read_session_header(file: fs::File, claude_id: Option<&str>) -> Option<(PathBuf, i64, String)> {
     let mut lines = BufReader::new(file.take(HEADER_BYTES)).split(b'\n');
     if claude_id.is_none() {
         let row: Value = serde_json::from_slice(&lines.next()?.ok()?).ok()?;
@@ -519,6 +530,7 @@ mod tests {
             effort: None,
             account_id: account_for_home(client, Path::new("/workspace/unknown"), &[]),
             transcript_path: None,
+            session_id: None,
         };
         assert_eq!(
             serde_json::to_value(facts).unwrap(),

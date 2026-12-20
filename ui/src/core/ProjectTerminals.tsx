@@ -8,6 +8,7 @@ import {
   lazy,
   onSettled,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { CoreActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
 import { CoreError, prepareOperation } from "../ipc/client";
@@ -17,7 +18,7 @@ import type {
   Common_AdapterHandover,
   Common_Terminal,
 } from "../ipc/wire.generated";
-import { ClientMark } from "../clients/ClientMark";
+import { ClientMark, ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
 import { MoreMenu } from "../shell/MoreMenu";
 import { ChevronDown, PlusIcon } from "../shell/icons";
@@ -30,7 +31,10 @@ import {
   agentLaunchRequest,
   agentPrograms,
   agents,
+  clientNames,
   terminalAgent,
+  terminalClient,
+  terminalName,
   type AgentProgram,
 } from "../terminal/agents";
 import {
@@ -39,17 +43,25 @@ import {
   createStarts,
   startHint,
 } from "../accounts/StartAccounts";
+import { useRoleAccountPlan } from "../accounts/AccountPlanStatus";
 import { DialoguePane, type DialogueBlock } from "../dialogue/DialoguePane";
 import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { createWide } from "../dialogue/wide";
+import { TerminalSessionDialog } from "./PastSessions";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
 import {
   ManagedLaunchNotice,
+  RoleAction,
   RoleTabHeader,
+  TerminalDialogueButton,
   UnreadMail,
+  accountLimitLabel,
 } from "./RoleTabHeader";
+import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
+import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
+import { isRendered } from "../format";
 
 const TerminalView = lazy(async () => ({
   default: (await import("../terminal/view")).TerminalView,
@@ -74,21 +86,30 @@ function stoppedRoleLabel(terminal: Common_Terminal) {
   return text.stoppedRole.at(exit.at);
 }
 
-/**
- * ADE-279 in the ADE-266 layout: a stopped role is one line under its
- * header; the transcript it opens is a drawer over the role.
- */
-function StoppedLine(props: {
+function StoppedCard(props: {
   terminal: Common_Terminal;
   transcript: string | undefined;
   expanded: boolean;
   disabled: boolean;
   onToggle: () => void;
   buttonRef: (element: HTMLButtonElement) => void;
+  startRef: (element: HTMLDivElement) => void;
 }) {
   return (
     <div class="stopped-role">
       <p role="status">{stoppedRoleLabel(props.terminal)}</p>
+      <Show when={props.terminal.exit?.at}>
+        {(at) => (
+          <Show
+            when={
+              stoppedRoleLabel(props.terminal) !== text.stoppedRole.at(at())
+            }
+          >
+            <time datetime={at()}>{text.stoppedRole.at(at())}</time>
+          </Show>
+        )}
+      </Show>
+      <div ref={(element) => props.startRef(element)} />
       <button
         type="button"
         class="quiet"
@@ -349,7 +370,7 @@ export function createProjectTerminals(
     setManagedLaunch(undefined);
     setAttemptedAgent(agent);
     setActivity(agent ? "launching" : "creating");
-    void action.run(async (track) => {
+    return action.run(async (track) => {
       const created = await core.createTerminal(input, track);
       setChosen(created.id);
       onCreated?.(created.id);
@@ -505,13 +526,17 @@ export function createProjectTerminals(
       });
   }
 
-  function close() {
-    const current = terminal();
-    if (!current || busy()) return;
+  function closeTerminal(current: Common_Terminal) {
+    if (busy()) return;
     setAttemptedAgent(undefined);
     setManagedLaunch(undefined);
     setActivity("closing");
     void action.run((track) => core.closeTerminal(current, track));
+  }
+
+  function close() {
+    const current = terminal();
+    if (current) closeTerminal(current);
   }
 
   function respawn(current: Common_Terminal) {
@@ -557,7 +582,13 @@ export function createProjectTerminals(
     worktrees,
     worktreeId,
     setWorktree,
-    setChosen,
+    // Review B42: a terminal chosen after the owner's key or pointer is
+    // their own move, which a palette action's late reply leaves alone.
+    setChosen: (id: string) => {
+      const changed = id !== terminal()?.id;
+      setChosen(id);
+      if (changed) noteMove();
+    },
     roleView,
     setRoleView,
     /** Where the core last said a role tab's session file stands (adapters.md 13.4). */
@@ -567,6 +598,7 @@ export function createProjectTerminals(
     dialogueResync: core.dialogueResync,
     dialogueSnapshots: core.dialogueSnapshots,
     close,
+    closeTerminal,
     respawn,
     createShell: (onCreated: (id: string) => void) =>
       create(
@@ -574,11 +606,20 @@ export function createProjectTerminals(
         undefined,
         onCreated,
       ),
-    // Review B1: a plain agent CLI tab; the project's role starts only from
-    // «Обзор» or «Агенты».
-    launch: (program: AgentProgram) =>
+    // A fresh CLI is separate. The core binds a single-agent resume to the project role.
+    launch: (
+      program: AgentProgram,
+      resume?: Args<"terminal.create">["resume_past"],
+      target?: string,
+    ) =>
       create(
-        agentLaunchRequest(program, projectId(), worktreeId() || null),
+        resume
+          ? {
+              cwd: { kind: "project", project_id: projectId() },
+              resume_past: resume,
+              ...(target ? { target_account_id: target } : {}),
+            }
+          : agentLaunchRequest(program, projectId(), worktreeId() || null),
         program,
       ),
   };
@@ -586,15 +627,17 @@ export function createProjectTerminals(
 
 export type ProjectTerminalActions = ReturnType<typeof createProjectTerminals>;
 
-export interface TerminalCommands {
-  available(): boolean;
-  launch(program: AgentProgram): void;
-}
-
 export function ProjectTerminals(props: {
   controls: ProjectTerminalActions;
   open: boolean;
   sandbox?: true;
+  single?: boolean;
+  agentEntry?: () => JSX.Element;
+  roleEntry?: () => JSX.Element;
+  standaloneAction?: (
+    terminal: () => Common_Terminal,
+    client: () => Common_AccountClient,
+  ) => JSX.Element;
   /** The tab whose «Запустить» starts the project's agent, for the empty line. */
   agentTab: string;
 }) {
@@ -604,14 +647,22 @@ export function ProjectTerminals(props: {
   const tabId = (terminalId: string) => `${panelId}-${terminalId}`;
   // The project keeps the user's choices while the terminal stream is closed.
   const detachedTerminals = new Map<string, number>();
+  const [choosing, setChoosing] = createSignal<AgentProgram>();
   const [shellToFocus, setShellToFocus] = createSignal<string>();
   createEffect(
     () => props.open,
     (open) => {
-      if (!open) setShellToFocus(undefined);
+      if (!open) {
+        setShellToFocus(undefined);
+        setChoosing(undefined);
+      }
     },
   );
   const { action, busy, terminal, terminals, client } = props.controls;
+  const accountPlan = useRoleAccountPlan({
+    actions: props.controls.accounts,
+    terminal: () => (props.open && !props.sandbox ? terminal() : undefined),
+  });
   // What a new tab gets per client; a client whose program is missing cannot
   // be started by its button (accounts.md 3.3).
   const starts = createStarts(
@@ -624,6 +675,8 @@ export function ProjectTerminals(props: {
     agentClients.map((client) => [client, createUniqueId()]),
   );
   const lineId = (client: Common_AccountClient) => lineIds.get(client) ?? "";
+  // A missing program prevents both starts. Account refusals are checked
+  // separately for the selected session or copy target.
   const launchBlocked = (program: AgentProgram) =>
     starts.notInstalled(agents[program].client);
   /** Review B2: the account a launch uses, or why it goes without one. */
@@ -638,6 +691,29 @@ export function ProjectTerminals(props: {
     const program = props.controls.attemptedAgent();
     return program ? agentLaunchError(program, action.error()) : null;
   };
+  const operationError = () => (
+    <Show when={props.controls.operationError()}>
+      {(error) => (
+        <Show
+          when={launchError()}
+          fallback={<ErrorMessage error={error()} texts={moveErrorText} />}
+        >
+          {(message) => (
+            <div class="core-error" role="alert">
+              <p>{message().text}</p>
+              <a
+                href={message().install}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {text.installAgent}
+              </a>
+            </div>
+          )}
+        </Show>
+      )}
+    </Show>
+  );
   const endedAgent = () => {
     const current = terminal();
     return current &&
@@ -669,11 +745,13 @@ export function ProjectTerminals(props: {
   // ADE-73: the agent starts on «Обзор» or «Агенты»; here a terminal, plain
   // or running a client's CLI with the account the line under it names.
   const launchName = (program: AgentProgram) =>
-    strings.shell.palette.actions[agents[program].command];
-  const markOf = (item: Common_Terminal): Common_AccountClient | undefined => {
-    const each = terminalAgent(item);
-    return item.agent?.client ?? (each ? agents[each].client : undefined);
-  };
+    props.single
+      ? text.single.separateAgent(
+          strings.accounts.clients[agents[program].client],
+        )
+      : strings.shell.palette.actions[agents[program].command];
+  const markOf = (item: Common_Terminal) =>
+    item.agent?.client ?? terminalClient(item);
   let tablist: HTMLDivElement | undefined;
   /** The arrows, Home and End move between the tabs, as in a tab list. */
   const moveTab = (event: KeyboardEvent) => {
@@ -704,6 +782,49 @@ export function ProjectTerminals(props: {
   const wide = createWide();
   const roleViews = ["terminal", "dialogue"] as const;
   const isRole = () => Boolean(terminal()?.agent);
+  const detected = () => {
+    const current = terminal();
+    return current && !current.agent ? terminalClient(current) : undefined;
+  };
+  // The core's foreground observation lets Dialogue open before a file exists.
+  const handStartedDialogue = () => {
+    const current = terminal();
+    const mark = current?.hand_session?.client;
+    return (
+      current !== undefined &&
+      !props.sandbox &&
+      !current.agent &&
+      !terminalAgent(current) &&
+      (mark === "claude_code" || mark === "codex") &&
+      (client()?.welcome.features.includes("agents") ?? false)
+    );
+  };
+  const detectedKey = () => {
+    const current = terminal();
+    const mark = detected();
+    return current && mark && `${current.id}:${current.generation}:${mark}`;
+  };
+  const handRecordPath = createMemo(
+    () => terminal()?.hand_session?.transcript_path,
+  );
+  const [transcriptAvailableFor, setTranscriptAvailableFor] =
+    createSignal<string>();
+  const [detectedDialogueFor, setDetectedDialogueFor] = createSignal<string>();
+  const detectedTranscriptAvailable = () =>
+    Boolean(detectedKey() && transcriptAvailableFor() === detectedKey());
+  const detectedDialogueAvailable = () =>
+    handStartedDialogue() || detectedTranscriptAvailable();
+  const selectedView = () =>
+    isRole()
+      ? props.controls.roleView()
+      : detectedDialogueAvailable() && detectedDialogueFor() === detectedKey()
+        ? "dialogue"
+        : "terminal";
+  const setView = (view: (typeof roleViews)[number]) => {
+    if (isRole()) props.controls.setRoleView(view);
+    else
+      setDetectedDialogueFor(view === "dialogue" ? detectedKey() : undefined);
+  };
   const managed = () =>
     terminal()?.agent?.notes.includes("managed_dialogue") === true;
   const sessionEnded = () =>
@@ -716,28 +837,27 @@ export function ProjectTerminals(props: {
       : undefined;
   };
   const terminalShown = () =>
-    !managed() &&
-    (props.sandbox ||
-      !isRole() ||
-      wide() ||
-      props.controls.roleView() === "terminal");
+    !managed() && (props.sandbox || wide() || selectedView() === "terminal");
   const dialogueShown = () =>
-    managed() || wide() || props.controls.roleView() === "dialogue";
+    managed() || wide() || selectedView() === "dialogue";
   let dialogueRegion: HTMLDivElement | undefined;
   let screenRegion: HTMLDivElement | undefined;
-  /** control.md 6.4: «Открыть вкладку», the tab's own screen in view. */
+  /**
+   * control.md 6.4: «Открыть вкладку», the tab's own screen in view; from the
+   * palette's other tab, without a scroll (arrival.ts).
+   */
   const showScreen = () => {
-    props.controls.setRoleView("terminal");
+    setView("terminal");
     onSettled(() => {
-      screenRegion?.scrollIntoView({ block: "nearest" });
-      screenRegion?.querySelector<HTMLElement>("textarea")?.focus();
+      revealQuietly(screenRegion, { block: "nearest" });
+      focusQuietly(screenRegion?.querySelector<HTMLElement>("textarea"));
     });
   };
   /** «Диалог» in the role tab's header: the dialogue in view, and the keyboard in it. */
   const showDialogue = () => {
-    props.controls.setRoleView("dialogue");
+    setView("dialogue");
     onSettled(() =>
-      dialogueRegion?.querySelector<HTMLElement>('[role="log"]')?.focus(),
+      focusQuietly(dialogueRegion?.querySelector<HTMLElement>('[role="log"]')),
     );
   };
   // ADE-279: the stopped generation whose transcript is open. Another stop,
@@ -768,29 +888,32 @@ export function ProjectTerminals(props: {
     setTranscriptFor(undefined);
     transcriptButton?.focus();
   };
-  const stoppedLine = () => (
+  const [stoppedStart, setStoppedStart] = createSignal<HTMLDivElement>();
+  const stoppedCard = () => (
     <Show when={!managed() && stoppedRole() ? terminal() : undefined}>
       {(current) => (
-        <StoppedLine
+        <StoppedCard
           terminal={current()}
           transcript={transcriptShown() ? transcriptId : undefined}
           expanded={transcriptOpen()}
           disabled={!client()}
           onToggle={toggleTranscript}
           buttonRef={(element) => (transcriptButton = element)}
+          startRef={setStoppedStart}
         />
       )}
     </Show>
   );
 
-  // ADE-266: «Новый терминал» and the client launcher. With a terminal open
-  // they close the line that holds the tabs; before any, they are its row.
-  const newBar = () => (
+  // The launchers close the header actions, or stand on their own before
+  // a project has any terminals.
+  const newBar = (showRoleEntry = false) => (
     <div class="terminals-bar">
       <button
         type="button"
         class="quiet terminal-new"
         title={text.create}
+        aria-label={text.create}
         disabled={busy()}
         onClick={() =>
           props.controls.createShell((id) => {
@@ -824,7 +947,9 @@ export function ProjectTerminals(props: {
             return (
               <button
                 type="button"
-                disabled={busy() || launchBlocked(program)}
+                disabled={
+                  busy() || Boolean(choosing()) || launchBlocked(program)
+                }
                 aria-describedby={
                   launchBlocked(program)
                     ? lineId(agents[program].client)
@@ -833,7 +958,7 @@ export function ProjectTerminals(props: {
                       : undefined
                 }
                 aria-label={launchName(program)}
-                onClick={() => props.controls.launch(program)}
+                onClick={() => setChoosing(program)}
               >
                 <ClientMark client={agents[program].client} />
                 <span class="terminal-launch-text">
@@ -855,6 +980,7 @@ export function ProjectTerminals(props: {
           }}
         </For>
       </MoreMenu>
+      {showRoleEntry && props.roleEntry?.()}
     </div>
   );
   /** The terminals as tabs; on a role's line they come first (ADE-266). */
@@ -869,13 +995,13 @@ export function ProjectTerminals(props: {
       <For each={terminals()} keyed={(item) => item.id}>
         {(item) => {
           const selected = () => item().id === terminal()?.id;
-          const name = () => text.option(item().title, item().position);
+          const name = () => text.option(terminalName(item()), item().position);
           return (
             <button
               type="button"
               role="tab"
               id={tabId(item().id)}
-              class="terminal-tab"
+              class={selected() ? "terminal-tab is-active" : "terminal-tab"}
               aria-selected={selected() ? "true" : "false"}
               aria-controls={panelId}
               tabindex={selected() ? 0 : -1}
@@ -923,8 +1049,13 @@ export function ProjectTerminals(props: {
             controls={props.controls}
             sandbox={props.sandbox}
             folded={!props.sandbox}
+            launchers={props.sandbox ? undefined : newBar()}
             notice={headerNotice(id)}
+            accountPlan={accountPlan}
             onDialog={props.sandbox || managed() ? undefined : showDialogue}
+            stoppedStartMount={
+              stoppedRole() && terminalShown() ? stoppedStart() : undefined
+            }
             onScreen={managed() ? undefined : showScreen}
           />
         );
@@ -932,14 +1063,224 @@ export function ProjectTerminals(props: {
     </Show>
   );
 
+  const detectedAccount = () => {
+    const account = terminal()?.accounts?.find(
+      (binding) => binding.client === detected(),
+    );
+    return account
+      ? props.controls
+          .accounts()
+          ?.list()
+          .find((entry) => entry.id === account.account_id)
+      : undefined;
+  };
+  const standaloneHeader = (current: () => Common_Terminal) => {
+    const heading = createUniqueId();
+    const shellName = () => {
+      const program = current().shell.program;
+      return program.split(/[\\/]/).at(-1) || program;
+    };
+    const state = () => {
+      const value = current().state;
+      return value === "lost"
+        ? text.role.lost
+        : text.role.state[
+            value === "exited" || value === "closed" ? "ended" : value
+          ];
+    };
+    return (
+      <section
+        class="role-tab-header"
+        data-folded=""
+        data-standalone=""
+        aria-labelledby={heading}
+      >
+        <div class="role-tab-row">
+          <div class="role-tab-who">
+            <div class="role-tab-title">
+              <h5
+                class={detected() ? "visually-hidden" : "terminal-folder"}
+                id={heading}
+                title={detected() ? undefined : current().cwd}
+              >
+                {terminalName(current())}
+              </h5>
+              <Show when={detected()}>
+                {(mark) => (
+                  <ClientName client={mark()}>{clientNames[mark()]}</ClientName>
+                )}
+              </Show>
+              <span class="role-tab-state" data-state={current().state}>
+                {state()}
+              </span>
+              <span
+                class="terminal-standalone"
+                title={detected() ? undefined : current().shell.program}
+              >
+                {detected()
+                  ? props.single
+                    ? strings.team.global.handStarted
+                    : text.standalone
+                  : shellName()}
+              </span>
+            </div>
+            <Show when={detectedAccount()?.label}>
+              {(label) => (
+                <dl class="role-tab-facts">
+                  <div class="role-tab-account">
+                    <dt>{text.role.account}</dt>
+                    <dd title={label()}>{label()}</dd>
+                  </div>
+                  <Show when={accountLimitLabel(detectedAccount(), Date.now())}>
+                    {(limit) => (
+                      <div>
+                        <dt>{text.role.limit}</dt>
+                        <dd>{limit()}</dd>
+                      </div>
+                    )}
+                  </Show>
+                </dl>
+              )}
+            </Show>
+            <Show when={current().state === "running" && detected()}>
+              {(mark) => props.standaloneAction?.(current, mark)}
+            </Show>
+          </div>
+          <div class="role-tab-actions">
+            <div class="role-tab-lead">
+              <RoleAction
+                label={text.close}
+                shortLabel={text.closeShort}
+                reason={
+                  busy()
+                    ? client()
+                      ? text.role.busy
+                      : text.role.disconnected
+                    : undefined
+                }
+                run={props.controls.close}
+                compact
+              />
+            </div>
+            <Show when={detectedDialogueAvailable()}>
+              <TerminalDialogueButton open={showDialogue} />
+            </Show>
+            <Show when={endedAgent()}>
+              {(current) => (
+                <MoreMenu
+                  class="terminal-standalone-menu"
+                  label={text.role.more}
+                >
+                  <button
+                    type="button"
+                    disabled={busy()}
+                    onClick={() => props.controls.respawn(current())}
+                  >
+                    {text.respawn}
+                  </button>
+                </MoreMenu>
+              )}
+            </Show>
+          </div>
+        </div>
+        {newBar()}
+      </section>
+    );
+  };
+
+  // ADE-281: the palette opens, starts and closes terminals through the tab,
+  // so the new shell takes the keyboard and a launch names its account here.
+  let section: HTMLElement | undefined;
+  /** The start list has its answer, or there are no accounts to ask. */
+  const startsRead = () =>
+    !props.controls.accounts() || starts.starts() !== null;
+  // ADE-307: the page stays where it is while the tab takes the focus.
+  const focusHeading = () =>
+    onSettled(() =>
+      section?.querySelector<HTMLElement>("h4")?.focus({ preventScroll: true }),
+    );
+  const host: TerminalsHost = {
+    visible: () => Boolean(section && isRendered(section)),
+    newTerminal: () =>
+      props.controls.createShell((id) => {
+        if (props.open) setShellToFocus(id);
+      }),
+    // Review B2: the start list's answer decides, as it does for the button,
+    // so a client that is not installed is not started from the palette. A
+    // read that never comes leaves the button's rule: blocked only when known.
+    launch(program) {
+      whenTrue(startsRead, () => {
+        if (!launchBlocked(program) && !busy()) props.controls.launch(program);
+        focusHeading();
+      });
+    },
+    launchState(program) {
+      if (launchBlocked(program))
+        return {
+          kind: "unavailable",
+          reason: launchHint(program) ?? strings.actions.reasons.notReady,
+        };
+      if (busy())
+        return {
+          kind: client() ? "busy" : "unavailable",
+          reason: client() ? text.role.busy : text.role.disconnected,
+        };
+      if (!startsRead())
+        return {
+          kind: "busy",
+          reason: strings.actions.reasons.checkingClient,
+        };
+      const hint = launchHint(program);
+      return hint ? { kind: "ready", detail: hint } : { kind: "ready" };
+    },
+    respawn(terminalId) {
+      const found = terminals().find((item) => item.id === terminalId);
+      if (found) props.controls.respawn(found);
+    },
+    close(terminalId) {
+      const found = terminals().find((item) => item.id === terminalId);
+      if (!found) return;
+      props.controls.closeTerminal(found);
+      focusHeading();
+    },
+    showTerminal: (terminalId) => props.controls.setChosen(terminalId),
+    busy,
+    current: terminal,
+    roleTab: props.controls.roleTab,
+  };
+  createEffect(
+    () => props.controls.projectId(),
+    (projectId) => terminalsHosts.register(projectId, host),
+  );
+
   return (
-    <section class="project-terminals" aria-labelledby={heading}>
+    <section
+      class="project-terminals"
+      aria-labelledby={heading}
+      ref={(element) => (section = element)}
+    >
       {/* ADE-266: the selected project tab already names the page. */}
       <h4 id={heading} class="visually-hidden" tabindex="-1">
         {text.projectTitle}
       </h4>
       <Show when={!props.sandbox}>
-        <Show when={!terminal()}>{newBar()}</Show>
+        {props.agentEntry?.()}
+        <Show when={choosing()} keyed>
+          {(program) => (
+            <TerminalSessionDialog
+              controls={props.controls}
+              program={program}
+              single={Boolean(props.single)}
+              freshLabel={launchName(program)}
+              operationError={operationError}
+              programBlock={
+                launchBlocked(program) ? launchHint(program) : undefined
+              }
+              close={() => setChoosing(undefined)}
+            />
+          )}
+        </Show>
+        <Show when={!terminal()}>{newBar(true)}</Show>
         <Show when={props.controls.accounts()}>
           <div class="visually-hidden">
             <StartAccounts starts={starts.starts()} lineId={lineId} />
@@ -950,32 +1291,16 @@ export function ProjectTerminals(props: {
       <Show when={!props.controls.managedPreparing()}>
         <Progress action={action} what={text[props.controls.activity()]} />
       </Show>
-      <Show when={props.controls.operationError()}>
-        {(error) => (
-          <Show
-            when={launchError()}
-            fallback={<ErrorMessage error={error()} texts={moveErrorText} />}
-          >
-            {(message) => (
-              <div class="core-error" role="alert">
-                <p>{message().text}</p>
-                <a
-                  href={message().install}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {text.installAgent}
-                </a>
-              </div>
-            )}
-          </Show>
-        )}
-      </Show>
+      {operationError()}
       <Show
         when={props.sandbox}
         fallback={
           <Show when={!terminal() && client() && !action.running()}>
-            <p class="muted terminals-empty">{text.empty(props.agentTab)}</p>
+            <p class="muted terminals-empty">
+              {props.single
+                ? text.single.terminalsEmpty
+                : text.empty(props.agentTab)}
+            </p>
           </Show>
         }
       >
@@ -1001,59 +1326,30 @@ export function ProjectTerminals(props: {
           </For>
         </div>
       </Show>
-      {/* ADE-266: one line above the screen: the tabs, then the selected
-          agent's header with the new-terminal controls; review B6: the two
-          groups wrap whole when the line is short. The tabs stay the same
-          nodes whichever terminal is selected, and come before the panel
-          they control. */}
+      {/* Keep the tab buttons mounted as selection changes so keyboard focus
+          stays in the tab list. */}
       <Show when={!props.sandbox && Boolean(terminal())}>
         <div class="terminal-head" data-role={isRole() ? "" : undefined}>
           <div class="terminal-tabs-row">
             {tabList()}
-            <Show when={!isRole()}>
-              <div class="terminal-tab-actions">
-                <Show when={props.controls.accounts()} keyed>
-                  {(accounts) => (
-                    <Show when={terminal()}>
-                      {(current) => (
-                        <TabAccountsMenu
-                          actions={accounts}
-                          terminal={current()}
-                          starts={starts.starts()}
-                          clients={agentClients}
-                        />
-                      )}
-                    </Show>
-                  )}
-                </Show>
-                <Show when={endedAgent()}>
+            <Show when={props.controls.accounts()} keyed>
+              {(accounts) => (
+                <Show when={terminal()}>
                   {(current) => (
-                    <button
-                      type="button"
-                      class="primary"
-                      disabled={busy()}
-                      onClick={() => props.controls.respawn(current())}
-                    >
-                      {text.respawn}
-                    </button>
+                    <TabAccountsMenu
+                      actions={accounts}
+                      terminal={current()}
+                      starts={starts.starts()}
+                      clients={agentClients}
+                    />
                   )}
                 </Show>
-                <button
-                  type="button"
-                  class="quiet"
-                  disabled={busy()}
-                  onClick={props.controls.close}
-                >
-                  {text.close}
-                </button>
-              </div>
+              )}
             </Show>
+            {props.roleEntry?.()}
           </div>
-          <div class="terminal-head-end">
-            {roleHeader()}
-            {newBar()}
-          </div>
-          {stoppedLine()}
+          {roleHeader()}
+          <Show when={!isRole() && terminal()}>{standaloneHeader}</Show>
         </div>
       </Show>
       <div
@@ -1064,27 +1360,31 @@ export function ProjectTerminals(props: {
           !props.sandbox && terminal() ? tabId(terminal()?.id ?? "") : undefined
         }
       >
-        <Show when={props.sandbox}>
-          {roleHeader()}
-          {stoppedLine()}
-        </Show>
-        <Show when={isRole() && !managed() && !props.sandbox && client()}>
+        <Show when={props.sandbox}>{roleHeader()}</Show>
+        <Show
+          when={
+            (isRole() || detectedDialogueAvailable()) &&
+            !managed() &&
+            !props.sandbox &&
+            client()
+          }
+        >
           <div
             class="role-views"
             role="group"
-            aria-label={strings.terminal.dialogue.views}
+            aria-label={
+              handStartedDialogue()
+                ? text.dialogue.standaloneViews
+                : text.dialogue.views
+            }
           >
             <For each={roleViews}>
               {(name) => (
                 <button
                   type="button"
-                  class={
-                    props.controls.roleView() === name ? "primary" : "quiet"
-                  }
-                  aria-pressed={
-                    props.controls.roleView() === name ? "true" : "false"
-                  }
-                  onClick={() => props.controls.setRoleView(name)}
+                  class={selectedView() === name ? "primary" : "quiet"}
+                  aria-pressed={selectedView() === name ? "true" : "false"}
+                  onClick={() => setView(name)}
                 >
                   {name === "terminal"
                     ? strings.terminal.dialogue.terminalView
@@ -1096,35 +1396,31 @@ export function ProjectTerminals(props: {
         </Show>
         <div
           class="role-view"
-          data-role={isRole() ? "" : undefined}
+          data-role={isRole() || detectedDialogueAvailable() ? "" : undefined}
           data-managed={managed() ? "" : undefined}
-          data-ended={stoppedRole() ? "" : undefined}
-          data-transcript={transcriptShown() ? "" : undefined}
         >
-          {/* ADE-279: a stopped role's transcript, a drawer over the role;
-              what it covers leaves the keyboard's way while it is open. */}
-          <Show when={transcriptShown()} keyed>
-            {(connected) => {
-              const ended = terminal()!;
-              return (
-                <div class="transcript-drawer" onKeyDown={closeTranscript}>
-                  <TerminalTranscript
-                    id={transcriptId}
-                    terminalId={ended.id}
-                    generation={ended.generation}
-                    client={connected}
-                  />
-                </div>
-              );
-            }}
-          </Show>
-          {/* ADE-266: hidden while the dialogue has the room, so the shown
-              view fills the body; a stopped role has no screen. */}
           <div
             class="role-view-terminal"
-            hidden={managed() || !terminalShown() || stoppedRole()}
+            hidden={!terminalShown()}
             ref={(element) => (screenRegion = element)}
           >
+            {stoppedCard()}
+            <Show when={transcriptShown()} keyed>
+              {(connected) => {
+                const ended = terminal()!;
+                return (
+                  <div class="transcript-drawer" onKeyDown={closeTranscript}>
+                    <TerminalTranscript
+                      id={transcriptId}
+                      terminalId={ended.id}
+                      generation={ended.generation}
+                      client={connected}
+                    />
+                  </div>
+                );
+              }}
+            </Show>
+
             <Show
               when={(() => {
                 const roleId = terminal()?.agent?.role_id;
@@ -1179,7 +1475,6 @@ export function ProjectTerminals(props: {
               <div
                 class="role-view-dialogue"
                 hidden={!dialogueShown()}
-                inert={transcriptShown() ? true : undefined}
                 ref={(element) => (dialogueRegion = element)}
               >
                 <DialoguePane
@@ -1202,6 +1497,7 @@ export function ProjectTerminals(props: {
                   grown={() => props.controls.dialogueUpdate(current().id)}
                   reread={props.controls.dialogueSnapshots}
                   managed={managed()}
+                  outcome={accountPlan.outcome()}
                   nudge={() => {
                     const agent = current().agent;
                     return `${current().generation}:${agent?.state}:${agent?.session.verification}:${agent?.session.id}:${agent?.notes.includes("launch_shape")}:${props.controls.dialogueResync()}`;
@@ -1245,6 +1541,45 @@ export function ProjectTerminals(props: {
                 </DialoguePane>
               </div>
             )}
+          </Show>
+          <Show when={!props.sandbox && props.open && detectedKey()} keyed>
+            {(key) => {
+              const id = terminal()!.id;
+              return (
+                <div
+                  class="role-view-dialogue"
+                  hidden={!detectedDialogueAvailable() || !dialogueShown()}
+                  ref={(element) => (dialogueRegion = element)}
+                >
+                  <DialoguePane
+                    client={() =>
+                      client()?.welcome.features.includes("agents")
+                        ? client()
+                        : undefined
+                    }
+                    terminalId={() => id}
+                    stopped={sessionEnded()}
+                    grown={() => props.controls.dialogueUpdate(id)}
+                    reread={props.controls.dialogueSnapshots}
+                    nudge={() =>
+                      [
+                        props.controls.dialogueResync(),
+                        handRecordPath(),
+                      ] as const
+                    }
+                    waitingForRecord={() =>
+                      handStartedDialogue() &&
+                      !props.controls.dialogueUpdate(id)
+                    }
+                    onAvailable={(available) => {
+                      setTranscriptAvailableFor((current) =>
+                        available ? key : current === key ? undefined : current,
+                      );
+                    }}
+                  />
+                </div>
+              );
+            }}
           </Show>
         </div>
       </div>

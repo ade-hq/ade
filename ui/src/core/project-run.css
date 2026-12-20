@@ -1,0 +1,193 @@
+.project-head:not([data-editor]):has(> .project-head-main > .run-control) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "icon title run"
+    "icon kind kind";
+}
+
+.run-control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  max-inline-size: min(14rem, 45vw);
+}
+
+.run-control > .ov-button {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.run-control > .ov-button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-control > .ov-button[aria-disabled="true"] {
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.run-tooltip {
+  display: none;
+  grid-column: 1 / -1;
+  justify-self: end;
+  inline-size: max-content;
+  max-inline-size: min(28rem, 100%);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-shadow: var(--shadow-popover);
+}
+
+.run-tooltip[data-unbound] {
+  position: relative;
+  white-space: normal;
+  overflow-wrap: normal;
+}
+
+.run-tooltip[data-unbound] > .run-link {
+  margin-inline-start: var(--space-2);
+}
+
+.run-tooltip-guidance {
+  margin-block-start: var(--space-1);
+  color: var(--text-muted);
+}
+
+.run-tooltip > [role="status"]:not(:empty) {
+  display: block;
+  color: var(--text-muted);
+}
+
+.project-head-main:has(
+    > .run-control[data-pointer-focus="false"] > button:focus-visible
+  )
+  > .run-tooltip,
+.run-tooltip:focus-within,
+.run-tooltip[data-open="true"] {
+  display: block;
+}
+
+@media (hover: hover) {
+  .run-tooltip[data-unbound]::before {
+    content: "";
+    position: absolute;
+    inset: calc(-1 * var(--space-2)) 0 100%;
+  }
+
+  .run-tooltip[data-unbound]:hover,
+  .project-head-main:has(> .run-control > button:hover) > .run-tooltip {
+    display: block;
+  }
+}
+
+.notice-region.run-notice {
+  justify-content: flex-end;
+}
+
+.run-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  color: var(--text-muted);
+  min-inline-size: 0;
+  pointer-events: auto;
+}
+
+.run-summary > .icon-button {
+  margin-inline-start: auto;
+}
+
+.run-summary strong[data-failed="true"] {
+  color: var(--danger);
+}
+
+.run-link {
+  border: 0;
+  padding: 0;
+  color: var(--accent-text);
+  background: transparent;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  cursor: pointer;
+}
+
+.run-link[aria-disabled="true"] {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.project-run-dialog pre,
+.project-run-dialog dd,
+.project-run-settings :is(input, textarea, select) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.project-run-dialog pre,
+.project-run-dialog dd {
+  overflow-wrap: anywhere;
+}
+
+.project-run-dialog pre {
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  white-space: pre-wrap;
+}
+
+.project-run-dialog dl {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.project-run-dialog dd {
+  margin: 0;
+  font-family: var(--font-terminal);
+}
+
+.project-run-dialog dt {
+  color: var(--text-muted);
+}
+
+.run-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-block-start: var(--space-3);
+}
+
+.project-run-settings form,
+.project-run-settings label {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.project-run-settings :is(input, textarea, select) {
+  inline-size: 100%;
+  padding: var(--space-2);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.project-run-settings textarea {
+  font-family: var(--font-terminal);
+}
+
+@media (width < 64rem) {
+  .project-head-main:has(> .run-control) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title run";
+  }
+}

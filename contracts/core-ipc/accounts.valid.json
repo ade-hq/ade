@@ -1,6 +1,219 @@
 {
   "cases": [
     {
+      "name": "adopt a reduced pin with a weekly quota",
+      "ref": "accounts.schema.json#/$defs/import_preview_request",
+      "message": {
+        "t": "req",
+        "id": 171,
+        "op": "account.import.preview",
+        "args": {
+          "accounts_path": "/fixture/accounts.json",
+          "compact_path": "/fixture/compact.json",
+          "choices": {
+            "pins": [
+              {
+                "skip": false,
+                "apply": true,
+                "reduced": true,
+                "share": null,
+                "auto_move": false,
+                "quotas": [
+                  {
+                    "source_id": "studio",
+                    "limit_share_percent": 35,
+                    "five_hour_share_percent": null
+                  }
+                ]
+              }
+            ],
+            "accounts": [],
+            "roles": [],
+            "holds_reviewed": true
+          }
+        }
+      }
+    },
+    {
+      "name": "read a project's account plan",
+      "ref": "accounts.schema.json#/$defs/plan_get_request",
+      "message": {
+        "t": "req",
+        "id": 801,
+        "op": "account.plan.get",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001"
+        }
+      }
+    },
+    {
+      "name": "read managed plan revision and roles",
+      "ref": "accounts.schema.json#/$defs/plan_get_response",
+      "message": {
+        "t": "res",
+        "id": 801,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 4,
+          "mode": "managed",
+          "plan": {
+            "auto_move": false,
+            "allowed": [],
+            "overflow": []
+          },
+          "roles": [
+            {
+              "id": "01a254bc-f780-7000-8000-5eed00000002",
+              "title": "Worker 1"
+            }
+          ],
+          "limits": []
+        }
+      }
+    },
+    {
+      "name": "save primary and overflow rows at a revision",
+      "ref": "accounts.schema.json#/$defs/plan_set_request",
+      "message": {
+        "t": "req",
+        "id": 802,
+        "op": "account.plan.set",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "revision": 4,
+          "plan": {
+            "auto_move": true,
+            "allowed": [
+              {
+                "account_id": "01a254bc-f780-7000-8000-5eed00000003",
+                "client": "codex",
+                "spend_cap": null,
+                "limit_share_percent": 30,
+                "five_hour_share_percent": null
+              }
+            ],
+            "overflow": [
+              {
+                "account_id": "01a254bc-f780-7000-8000-5eed00000004",
+                "client": "codex",
+                "maximum": {
+                  "window": "seven_day",
+                  "max_percent": 80
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "return the saved plan at the new revision",
+      "ref": "accounts.schema.json#/$defs/plan_set_response",
+      "message": {
+        "t": "res",
+        "id": 802,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 5,
+          "mode": "managed",
+          "plan": {
+            "auto_move": true,
+            "allowed": [
+              {
+                "account_id": "01a254bc-f780-7000-8000-5eed00000003",
+                "client": "codex",
+                "spend_cap": null,
+                "limit_share_percent": 30,
+                "five_hour_share_percent": null
+              }
+            ],
+            "overflow": [
+              {
+                "account_id": "01a254bc-f780-7000-8000-5eed00000004",
+                "client": "codex",
+                "maximum": {
+                  "window": "seven_day",
+                  "max_percent": 80
+                }
+              }
+            ]
+          },
+          "roles": [
+            {
+              "id": "01a254bc-f780-7000-8000-5eed00000002",
+              "title": "Worker 1"
+            }
+          ],
+          "limits": []
+        }
+      }
+    },
+    {
+      "name": "preview a draft for a project role",
+      "ref": "accounts.schema.json#/$defs/plan_preview_request",
+      "message": {
+        "t": "req",
+        "id": 803,
+        "op": "account.plan.preview",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "role_id": "01a254bc-f780-7000-8000-5eed00000002",
+          "plan": {
+            "auto_move": true,
+            "allowed": [
+              {
+                "account_id": "01a254bc-f780-7000-8000-5eed00000003",
+                "client": "codex",
+                "spend_cap": null,
+                "limit_share_percent": 30,
+                "five_hour_share_percent": null
+              }
+            ],
+            "overflow": [
+              {
+                "account_id": "01a254bc-f780-7000-8000-5eed00000004",
+                "client": "codex",
+                "maximum": {
+                  "window": "seven_day",
+                  "max_percent": 80
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "preview the active account and next resume",
+      "ref": "accounts.schema.json#/$defs/plan_preview_response",
+      "message": {
+        "t": "res",
+        "id": 803,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "outcome": null,
+          "active": {
+            "account_id": "01a254bc-f780-7000-8000-5eed00000003",
+            "client": "codex"
+          },
+          "next": {
+            "account_id": "01a254bc-f780-7000-8000-5eed00000004",
+            "client": "codex",
+            "model": "gpt-5.6",
+            "transition": "resume"
+          },
+          "reason": null,
+          "retry_at": null,
+          "limits": [],
+          "auto_move": true,
+          "skipped": []
+        }
+      }
+    },
+    {
       "name": "preview a selected import pair",
       "ref": "accounts.schema.json#/$defs/import_preview_request",
       "message": {
@@ -46,6 +259,49 @@
             }
           ],
           "pins": [],
+          "roles": [],
+          "projects": [],
+          "account_options": []
+        }
+      }
+    },
+    {
+      "name": "explain omissions and the clients for a task without a match",
+      "ref": "accounts.schema.json#/$defs/import_preview_response",
+      "message": {
+        "t": "res",
+        "id": 174,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "preview_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "ready": false,
+          "not_imported": [],
+          "accounts": [],
+          "pins": [{
+            "name": "Fixture",
+            "project_id": "01a254bc-f780-7000-8000-5eed00000002",
+            "disposition": "keep",
+            "issue": "confirm_reduced_pin",
+            "original": ["work", "archive"],
+            "reduced": ["work"],
+            "omitted": [{"source_id": "archive", "reason": "unmapped"}],
+            "current": [],
+            "current_share": null,
+            "share": null,
+            "plan": {
+              "managed": false,
+              "current_auto_move": false,
+              "auto_move": false,
+              "quotas": [],
+              "candidates": [{
+                "kind": "standing",
+                "model": null,
+                "accounts": [],
+                "policy_clients": ["claude_code"]
+              }]
+            }
+          }],
           "roles": [],
           "projects": [],
           "account_options": []
@@ -113,6 +369,27 @@
       "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
         "result": { "default_model": "example-model", "efforts": ["low", "high"],
           "models": [{ "id": "example-model", "output_micros_per_mtok": 1000000, "efforts": ["high"] }] } }
+    },
+    {
+      "name": "refresh the selected account catalogue by value",
+      "ref": "accounts.schema.json#/$defs/model_options_refresh_request",
+      "message": { "t": "req", "id": 147, "op": "account.model_options_refresh",
+        "args": { "account_id": "01a254bc-f780-7006-8006-5eed00000006", "client": "claude_code", "mode": "force" } }
+    },
+    {
+      "name": "throttled refresh keeps the dated snapshot",
+      "ref": "accounts.schema.json#/$defs/model_options_refresh_response",
+      "message": { "t": "res", "id": 147, "ev": 1, "ok": true,
+        "result": {
+          "default_model": null, "efforts": ["low", "high"], "refresh_throttled": true,
+          "models": [{ "id": "example-model", "display_name": "Example", "output_micros_per_mtok": null, "efforts": null }],
+          "catalog": {
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006", "account_kind": "api_key",
+            "source": "vendor_api", "fetched_at": "2026-12-17T15:37:00.000Z", "stale_at": "2026-12-17T15:42:00.000Z",
+            "published_on": null, "refreshable": true, "status": "ready", "error": null
+          }
+        }
+      }
     },
     {
       "name": "account detect request",

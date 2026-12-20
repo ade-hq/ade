@@ -78,7 +78,11 @@ export function roleGateLine(
   gates: RoleGate[],
   now: number,
 ): string | null {
-  if (stop && !passed(stop.resets_at, now))
+  if (stop && !passed(stop.resets_at, now)) {
+    if (stop.gate === "overflow_maximum")
+      return text.overflowExceeded(stop.limit_percent, stop.resets_at);
+    if (stop.gate === "vendor_limit")
+      return text.vendorLimitReached(stop.resets_at);
     return gateLine(
       stop.gate === "ceiling" ? "ceiling" : "share",
       stop.limit_percent,
@@ -89,6 +93,7 @@ export function roleGateLine(
         resets_at: stop.resets_at,
       },
     );
+  }
   const shown =
     gates.find((gate) => holds(gate, now)) ??
     gates.find((gate) => gate.gate?.state === "unknown");

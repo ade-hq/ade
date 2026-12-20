@@ -13,6 +13,7 @@ use super::{
 
 pub const FEATURE: &str = "agents";
 pub const REPORT_OP: &str = "adapter.report";
+pub const PROMPT_CONTEXT_OP: &str = "adapter.prompt_context";
 pub(crate) const OPS: &[&str] = &[
     "agent.start",
     "agent.relaunch",
@@ -29,6 +30,19 @@ pub(crate) const OPS: &[&str] = &[
     "role.recovery.history",
 ];
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptContextArgs {
+    pub terminal_id: Uuid7,
+    pub generation: u64,
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptContextResult {
+    pub phone: bool,
+}
 
 wire_enum!(AccountClient {
     ClaudeCode,
@@ -215,6 +229,17 @@ pub struct AdapterRole {
     pub recovery: Option<RoleRecovery>,
 }
 
+impl AdapterRole {
+    pub(crate) fn filter_control(&mut self, control: bool, local_owner: bool) {
+        if !control {
+            self.control = None;
+        } else if !local_owner && let Some(control) = &mut self.control {
+            control.restart_path = None;
+            control.corrections_path = None;
+        }
+    }
+}
+
 wire_enum!(RecoveryAuthority {
     None,
     Ade,
@@ -356,12 +381,35 @@ pub struct RoleName {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ResumeFromSession {
+    pub terminal_id: Uuid7,
+    pub expect_generation: u64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub session_id: Option<String>,
+    pub confirm_stop: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PastSessionRef {
+    pub client: AccountClient,
+    pub session_id: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub account_id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StartArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_past: Option<PastSessionRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<bool>,
     pub project_id: Uuid7,
     pub role: RoleName,
     pub client: AccountClient,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_from_session: Option<ResumeFromSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<AdapterCwd>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -854,7 +902,8 @@ wire_enum!(AdapterHandoverResumeReason {
     Metered,
     ReadingFull,
     CeilingReached,
-    ShareReached
+    ShareReached,
+    OverflowMaximumExceeded
 });
 wire_enum!(AdapterHandoverResumeVia { Relaunch, Move });
 wire_enum!(AdapterHandoverChecked {

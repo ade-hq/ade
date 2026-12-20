@@ -175,6 +175,8 @@ fn request_samples() -> BTreeMap<String, Value> {
         "control",
         "events",
         "lan",
+        "pick",
+        // Includes the scoped project.run.show, project.run.set and project.run.clear requests.
         "projects",
         "remote",
         "session",

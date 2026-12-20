@@ -11,20 +11,25 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub(crate) mod account_import;
+pub mod account_plan;
 mod accounts;
 mod arguments;
 #[cfg(feature = "write-census")]
 mod census;
 mod claude;
-mod control;
+pub(crate) mod control;
 mod creations;
 mod database;
 mod entities;
 mod handovers;
 mod moves;
 mod operations;
+pub(crate) mod owner_pages;
+mod pick;
+mod project_run;
 mod recovery;
 mod restoration;
+pub(crate) mod search;
 mod sprints;
 pub mod tasks;
 mod usage;
@@ -77,6 +82,10 @@ pub enum StoreError {
     InvalidData(&'static str),
     InvalidOperationId,
     OperationNotRunning(Uuid),
+    AccountPlanConflict {
+        revision: i64,
+    },
+    ManagedAccountPlan,
 }
 
 impl std::fmt::Display for StoreError {
@@ -93,6 +102,15 @@ impl std::fmt::Display for StoreError {
             Self::InvalidData(reason) => formatter.write_str(reason),
             Self::InvalidOperationId => formatter.write_str("operation id must be a UUIDv7"),
             Self::OperationNotRunning(id) => write!(formatter, "operation {id} is not running"),
+            Self::AccountPlanConflict { revision } => {
+                write!(
+                    formatter,
+                    "account plan changed; reload revision {revision}"
+                )
+            }
+            Self::ManagedAccountPlan => {
+                formatter.write_str("legacy write to a managed account plan")
+            }
         }
     }
 }
@@ -107,6 +125,7 @@ impl std::error::Error for StoreError {
             Self::Io(error) => Some(error),
             Self::Json(error) => Some(error),
             Self::InvalidData(_) | Self::InvalidOperationId | Self::OperationNotRunning(_) => None,
+            Self::AccountPlanConflict { .. } | Self::ManagedAccountPlan => None,
         }
     }
 }
@@ -352,6 +371,7 @@ pub enum Change<'a> {
     PutAccount(&'a AccountRecord),
     ClearAccountPreferences(&'a str),
     PutProject(&'a ProjectRecord),
+    SnapshotAccountPlan(&'a str),
     RemoveProjectRoles {
         project_id: &'a str,
         at: Millis,
@@ -413,6 +433,22 @@ pub enum Change<'a> {
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
     ObserveTaskHead(&'a str, &'a str, Millis),
     PutMail(&'a tasks::NewMail),
+    OwnerRound(&'a serde_json::Value),
+    OwnerVerdict(
+        &'a str,
+        u32,
+        &'a serde_json::Value,
+        Option<&'a tasks::NewMail>,
+    ),
+    OwnerDecision(&'a serde_json::Value),
+    OwnerImport(&'a str, &'a str, &'a str),
+    SetPickHold(&'a crate::wire::pick::HoldRecord, Millis),
+    LiftPickHold(&'a crate::wire::pick::HoldRecord, Millis),
+    PutPickException(&'a crate::wire::pick::ExceptionRecord),
+    AppendPickDecision(&'a crate::wire::pick::DecisionRecord),
+    AppendPickOutcome(&'a crate::wire::pick::OutcomeEvent),
+    PutRunBinding(&'a str, Option<&'a crate::project_run::Binding>),
+    PutProjectRun(&'a crate::project_run::Run),
     /// A recovery policy, episode, history rows and notice written together (recovery.md).
     PutRecovery(RecoveryWrite<'a>),
     /// A generation ended while its adapter held a verified limit (recovery.md).

@@ -2,6 +2,8 @@
 mod input;
 mod plan;
 
+pub(crate) use input::parse_any;
+
 use std::{
     collections::VecDeque,
     sync::Arc,
@@ -86,6 +88,16 @@ struct Prepared {
     unchanged: bool,
 }
 
+// A session can start while the owner reviews quotas. Only the live ranking
+// can drift without changing what the owner agreed to write.
+fn clear_live_candidates(view: &mut ImportPreview) {
+    for pin in &mut view.pins {
+        if let Some(plan) = &mut pin.plan {
+            plan.candidates.clear();
+        }
+    }
+}
+
 const LIFETIME: Duration = Duration::from_secs(15 * 60);
 const MAX_PREVIEWS: usize = 8;
 
@@ -93,7 +105,7 @@ impl Service {
     pub(crate) fn import_preview(&self, args: &ImportPreviewArgs) -> super::Result<ImportPreview> {
         (|| -> ImportResult<_> {
             let inputs = input::read(&args.accounts_path, &args.compact_path);
-            if let Some(id) = &args.previous_preview_id {
+            let previous = if let Some(id) = &args.previous_preview_id {
                 let previews = self.accounts.imports.0.lock().expect("previews poisoned");
                 let old = previews
                     .iter()
@@ -107,14 +119,22 @@ impl Service {
                 {
                     return Err(ImportError::Decision("source_changed"));
                 }
-            }
+                Some(old.destination)
+            } else {
+                None
+            };
             let inputs = inputs?;
             let ids = plan::Ids::new(&inputs);
             let handle = self.store_handle().ok_or(ImportError::Store)?;
             let store = handle.lock().expect("store poisoned");
             let destination = store.import_destination()?;
+            if previous.is_some_and(|old| old != destination) {
+                return Err(ImportError::Decision("destination_changed"));
+            }
             let plan = plan::build(self, &store, &inputs, &ids, &args.choices)?;
-            let view = plan.view;
+            let mut view = plan.view;
+            let displayed = view.clone();
+            clear_live_candidates(&mut view);
             let mut previews = self.accounts.imports.0.lock().expect("previews poisoned");
             previews.retain(|item| item.at.elapsed() < LIFETIME);
             if previews.len() >= MAX_PREVIEWS {
@@ -126,11 +146,11 @@ impl Service {
                 sources: inputs.digest,
                 destination,
                 ids,
-                view: view.clone(),
+                view,
                 paths: plan.paths,
                 unchanged: false,
             });
-            Ok(view)
+            Ok(displayed)
         })()
         .map_err(ImportError::wire)
     }
@@ -173,18 +193,24 @@ impl Service {
             if store.import_destination()? != preview.destination {
                 return Err(ImportError::Decision("destination_changed"));
             }
-            let plan = plan::build(self, &store, &inputs, &preview.ids, &preview.args.choices)?;
+            let mut plan = plan::build(self, &store, &inputs, &preview.ids, &preview.args.choices)?;
+            clear_live_candidates(&mut plan.view);
             if plan.view != preview.view || plan.paths != preview.paths {
                 return Err(ImportError::Decision("destination_changed"));
             }
             let receipt =
                 account_import::apply(&tx, id, &plan.accounts, &plan.pins, &plan.roles, plan.at)?;
+            let settings = plan
+                .pins
+                .iter()
+                .map(|pin| store.project_accounts(&pin.project_id))
+                .collect::<Result<Vec<_>, _>>()?;
             tx.commit().map_err(StoreError::from)?;
             preview.unchanged = receipt == ImportReceipt::default();
-            Ok(Some((receipt, plan)))
+            Ok(Some((receipt, plan, settings)))
         })()
         .map_err(ImportError::wire)?;
-        let Some((receipt, plan)) = plan else {
+        let Some((receipt, plan, settings)) = plan else {
             return Ok(ImportReceipt::default());
         };
         let mut gates = Vec::new();
@@ -200,7 +226,7 @@ impl Service {
             );
             self.publish_account_snapshot(account, added);
         }
-        for settings in plan.pins {
+        for settings in settings {
             gates.push(crate::pty::GateScope::Project(settings.project_id.clone()));
             self.hub
                 .publish(SubscriptionData::AccountProjectUpdated { settings }, None);

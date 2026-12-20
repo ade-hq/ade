@@ -996,17 +996,17 @@ fn selection_fixture() -> SelectionFixture {
     let db = fx.db();
     let (project_id, role_id) = project_and_role(&db);
     db.execute(
-        "INSERT INTO project_accounts VALUES (?1, ?2, 0, NULL)",
+        "INSERT INTO project_accounts (project_id, account_id, position, spend_cap) VALUES (?1, ?2, 0, NULL)",
         params![project_id, account_id(&other_client)],
     )
     .unwrap();
     db.execute(
-        "INSERT INTO project_accounts VALUES (?1, ?2, 1, NULL)",
+        "INSERT INTO project_accounts (project_id, account_id, position, spend_cap) VALUES (?1, ?2, 1, NULL)",
         params![project_id, account_id(&project)],
     )
     .unwrap();
     db.execute(
-        "INSERT INTO project_accounts VALUES (?1, ?2, 2, NULL)",
+        "INSERT INTO project_accounts (project_id, account_id, position, spend_cap) VALUES (?1, ?2, 2, NULL)",
         params![project_id, account_id(&role)],
     )
     .unwrap();
@@ -1181,7 +1181,7 @@ fn removal_rejects_a_live_binding_and_clears_project_and_role_preferences() {
     )
     .unwrap();
     db.execute(
-        "INSERT INTO project_accounts VALUES (?1, ?2, 0, NULL)",
+        "INSERT INTO project_accounts (project_id, account_id, position, spend_cap) VALUES (?1, ?2, 0, NULL)",
         params![project, id],
     )
     .unwrap();
@@ -1767,6 +1767,66 @@ fn claude_sign_in_and_bound_shell_use_the_selected_home() {
     let list = ok(fx.core.request(&mut *plain, 15, "terminal.list", json!({})));
     for terminal in list["terminals"].as_array().unwrap() {
         assert!(terminal.get("accounts").is_none());
+    }
+}
+
+#[test]
+fn codex_catalogue_is_available_after_restart_without_account_detection() {
+    let mut fx = Fixture::new();
+    let home = fx.dir(".codex");
+    let mut cache: Value = serde_json::from_str(include_str!(
+        "../fixtures/model_catalog/codex-models-cache.json"
+    ))
+    .unwrap();
+    cache["fetched_at"] = json!("2026-12-10T15:37:00Z");
+    fs::write(home.join("models_cache.json"), cache.to_string()).unwrap();
+
+    let version_probes = Arc::new(AtomicUsize::new(0));
+    let probes = Arc::clone(&version_probes);
+    fx.fake_codex(move |ctx, args| match args.as_slice() {
+        [command] if command == "--version" => {
+            probes.fetch_add(1, Ordering::SeqCst);
+            ctx.write_out(b"codex-cli 0.178.0\n").unwrap();
+        }
+        [command] if command == "app-server" => {
+            assert_eq!(codex_request(&ctx)["method"], "account/read");
+            codex_reply(
+                &ctx,
+                json!({"account":{"type":"chatgpt","planType":"pro"},"requiresOpenaiAuth":true}),
+            );
+        }
+        _ => panic!("Unexpected Codex command {args:?}"),
+    });
+    let account = fx.register("codex", &home);
+    let status = ok(fx.read(
+        "account.check_sign_in",
+        json!({"account_id": account["id"]}),
+    ));
+    assert_eq!(status["account"]["sign_in"]["state"], "signed_in");
+    fx.restart();
+    assert_eq!(version_probes.load(Ordering::SeqCst), 0);
+
+    let mut picker = fx.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["accounts", "account_model_catalog"]);
+    fx.core.write(&mut *picker, &greeting);
+    assert_eq!(fx.core.read(&mut *picker)["features"], greeting["features"]);
+    for id in [1, 2] {
+        let options = ok(fx.core.request(
+            &mut *picker,
+            id,
+            "account.model_options",
+            json!({"client":"codex","account_id":account["id"]}),
+        ));
+        assert_eq!(options["catalog"]["source"], "vendor_cache");
+        assert_eq!(options["catalog"]["fetched_at"], "2026-12-10T15:37:00.000Z");
+        assert_eq!(options["catalog"]["status"], "stale");
+        assert_eq!(options["catalog"]["refreshable"], false);
+        let models = options["models"].as_array().unwrap();
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0]["id"], "gpt-6.2-sol");
+        assert_eq!(models[2]["id"], "subscription-only-fixture");
+        assert_eq!(version_probes.load(Ordering::SeqCst), 1);
     }
 }
 

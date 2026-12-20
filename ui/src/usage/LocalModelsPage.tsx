@@ -22,7 +22,8 @@ import type {
   Local_models_reviewed_fit as ReviewedFit,
   Local_models_reviewed_model as ReviewedModel,
 } from "../ipc/wire.generated";
-import { strings } from "../strings";
+import { language, strings } from "../strings";
+import { formatDecimalSize, formatVramSize } from "./local-model-size";
 import { LlamaModelActions, ManagedLlama } from "./ManagedLlama";
 import { installing, managedFailure, ManagedOllama } from "./ManagedOllama";
 import "./local-models.css";
@@ -30,38 +31,35 @@ import "./local-models.css";
 const text = strings.localModels;
 type Action = Args<"local_models.action">;
 type View = Result<"local_models.get">;
-const memoryNumber = new Intl.NumberFormat(strings.locale, {
-  maximumFractionDigits: 1,
-});
-
-function memorySize(bytes: number | null | undefined): string {
-  if (bytes == null) return text.memoryUnknown;
-  return text.gib(memoryNumber.format(bytes / 1024 ** 3));
+function decimalSize(bytes: number | null | undefined): string {
+  return bytes == null
+    ? text.memoryUnknown
+    : formatDecimalSize(bytes, language());
 }
 
-function size(bytes: number): string {
-  const [value, unit] =
-    bytes >= 1e9 ? [bytes / 1e9, "GB"] : [bytes / 1e6, "MB"];
-  return new Intl.NumberFormat(strings.locale, {
-    style: "unit",
-    unit: unit === "GB" ? "gigabyte" : "megabyte",
-    unitDisplay: "short",
-    maximumFractionDigits: 1,
-  }).format(value);
+function vramSize(
+  bytes: number | null | undefined,
+  minimumFractionDigits = 0,
+): string {
+  return bytes == null
+    ? text.memoryUnknown
+    : formatVramSize(bytes, language(), minimumFractionDigits);
 }
 
 function fitLabel(profile: FitProfile): string {
   switch (profile.kind) {
-    case "gpu":
+    case "gpu": {
+      const memory = vramSize(profile.vram_gib * 1024 ** 3);
       return profile.cards === 1
-        ? text.oneGpu(text.gib(String(profile.vram_gib)))
-        : text.severalGpus(profile.cards, text.gib(String(profile.vram_gib)));
+        ? text.oneGpu(memory)
+        : text.severalGpus(profile.cards, memory);
+    }
     case "ram":
-      return text.needsRam(text.gib(String(profile.ram_gib)));
+      return text.needsRam(decimalSize(profile.ram_gib * 1024 ** 3));
     case "unified":
-      return text.needsUnified(text.gib(String(profile.ram_gib)));
+      return text.needsUnified(decimalSize(profile.ram_gib * 1024 ** 3));
     case "server":
-      return text.serverRam(text.gib(String(profile.ram_gib)));
+      return text.serverRam(decimalSize(profile.ram_gib * 1024 ** 3));
   }
 }
 
@@ -69,13 +67,15 @@ function packageSize(pack: ReviewedModel["packages"][number]): number {
   return pack.files.reduce((total, file) => total + file.bytes, 0);
 }
 
-function requiredModelSize(model: ReviewedModel): string {
-  return memorySize(
-    model.packages.reduce(
-      (total, pack) => total + (pack.optional ? 0 : packageSize(pack)),
-      0,
-    ),
+function requiredModelBytes(model: ReviewedModel): number {
+  return model.packages.reduce(
+    (total, pack) => total + (pack.optional ? 0 : packageSize(pack)),
+    0,
   );
+}
+
+function needsVram(model: ReviewedModel): boolean {
+  return model.profiles.every((profile) => profile.kind === "gpu");
 }
 
 function verdictLabel(fit: MemoryFit, needsVram: boolean) {
@@ -100,16 +100,15 @@ function ReviewedModelItem(props: {
           <span class="local-models-metadata muted">
             <span>{model().variant}</span>
             <span>{model().model.licence}</span>
-            <span>{text.variantSize(requiredModelSize(model()))}</span>
+            <span>
+              {text.variantSize(decimalSize(requiredModelBytes(model())))}
+            </span>
           </span>
           <Show when={primaryFit()}>
             {(fit) => <span>{fitLabel(fit())}</span>}
           </Show>
           <span data-memory-fit={verdict()}>
-            {verdictLabel(
-              verdict(),
-              model().profiles.every((profile) => profile.kind === "gpu"),
-            )}
+            {verdictLabel(verdict(), needsVram(model()))}
           </span>
           <Show when={model().engine}>
             {(engine) => (
@@ -184,7 +183,7 @@ function ReviewedModelItem(props: {
                   rel="noopener noreferrer"
                 >
                   {pack.optional
-                    ? text.optionalFiles(memorySize(packageSize(pack)))
+                    ? text.optionalFiles(decimalSize(packageSize(pack)))
                     : text.pinnedFiles}
                 </a>
                 {" · "}
@@ -230,17 +229,17 @@ function ReviewedCatalogue(props: {
                 <span>
                   {text.gpuMemory(
                     index() + 1,
-                    memorySize(gpu.available_bytes),
-                    memorySize(gpu.total_bytes),
+                    vramSize(gpu.available_bytes, 1),
+                    vramSize(gpu.total_bytes),
                   )}
                 </span>
               )}
             </For>
             <Show when={props.ram != null}>
-              <span>{text.availableRam(memorySize(props.ram))}</span>
+              <span>{text.availableRam(decimalSize(props.ram))}</span>
             </Show>
             <Show when={props.disk != null}>
-              <span>{text.llama.freeDisk(memorySize(props.disk))}</span>
+              <span>{text.llama.freeDisk(decimalSize(props.disk))}</span>
             </Show>
           </p>
         </Show>
@@ -301,7 +300,10 @@ function ReviewedCatalogue(props: {
 
 function problemText(problem: Problem): string {
   if (problem.code === "disk_shortage")
-    return text.diskShortage(size(problem.required), size(problem.available));
+    return text.diskShortage(
+      decimalSize(problem.required),
+      decimalSize(problem.available),
+    );
   if (problem.code === "store_unreadable")
     return text.storeUnreadable(problem.path);
   return text.problems[problem.code];
@@ -373,8 +375,8 @@ function JobCard(props: {
         <p class="muted">
           {props.job.completed_bytes
             ? text.progress(
-                size(props.job.completed_bytes),
-                size(props.job.total_bytes),
+                decimalSize(props.job.completed_bytes),
+                decimalSize(props.job.total_bytes),
               )
             : text.checking}
         </p>
@@ -574,10 +576,10 @@ export function LocalModelsPage(props: { title: string }) {
       <Show when={!merged}>
         <p class="local-models-metadata muted">
           <span>
-            {text.availableRam(memorySize(view()?.ram_available_bytes))}
+            {text.availableRam(decimalSize(view()?.ram_available_bytes))}
           </span>
           <span>
-            {text.availableVram(memorySize(view()?.vram_available_bytes))}
+            {text.availableVram(vramSize(view()?.vram_available_bytes, 1))}
           </span>
         </p>
         <p class="muted">{text.memoryHint}</p>
@@ -617,7 +619,7 @@ export function LocalModelsPage(props: { title: string }) {
               </Show>
               <span>{model.publisher}</span>
               <span>{model.licence}</span>
-              <span>{size(model.download_bytes)}</span>
+              <span>{decimalSize(model.download_bytes)}</span>
               <span>
                 {text.context}{" "}
                 {model.context_tokens.toLocaleString(strings.locale)}
@@ -633,7 +635,10 @@ export function LocalModelsPage(props: { title: string }) {
             <p class="local-models-metadata">
               <strong data-memory-fit={model.fit}>{text.fit[model.fit]}</strong>
               <span class="muted">
-                {text.memoryNeed(memorySize(model.memory_bytes))}
+                {text.memoryNeed(
+                  decimalSize(model.memory_bytes),
+                  vramSize(model.memory_bytes),
+                )}
               </span>
             </p>
           </div>
@@ -692,13 +697,17 @@ export function LocalModelsPage(props: { title: string }) {
               {(engine) => (
                 <LlamaModelActions
                   model={model.name}
-                  downloadSize={requiredModelSize(model)}
+                  modelBytes={requiredModelBytes(model)}
+                  vramWarning={
+                    needsVram(model) &&
+                    view()?.reviewed_fit?.[model.name]?.fit === "insufficient"
+                  }
                   engine={engine()}
                   disabled={disabled()}
                   pending={pending()}
                   act={llamaAction}
                   openEngines={openEngines}
-                  size={size}
+                  size={decimalSize}
                 />
               )}
             </Show>
@@ -739,7 +748,7 @@ export function LocalModelsPage(props: { title: string }) {
                   disabled={disabled()}
                   pending={pending()}
                   act={llamaAction}
-                  size={size}
+                  size={decimalSize}
                 />
               )}
             </Show>
@@ -750,7 +759,7 @@ export function LocalModelsPage(props: { title: string }) {
                   disabled={disabled()}
                   pending={pending()}
                   act={(action) => void act(action)}
-                  size={size}
+                  size={decimalSize}
                 />
               )}
             </Show>
@@ -871,7 +880,7 @@ export function LocalModelsPage(props: { title: string }) {
                       <div class="local-models-line">
                         <div class="local-models-name">
                           <code title={model.tag}>{model.tag}</code>
-                          <p class="muted">{size(model.bytes)}</p>
+                          <p class="muted">{decimalSize(model.bytes)}</p>
                         </div>
                         <div class="local-models-actions">
                           <button

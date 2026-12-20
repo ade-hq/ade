@@ -230,7 +230,7 @@ function AgentRow(props: {
         <Show when={props.pick.client} keyed>
           {(_client) => (
             <ModelPicker
-              options={options()}
+              live={options}
               model={props.pick.model}
               effort={props.pick.effort}
               onModel={(model) => props.onPick({ model, effort: "" })}

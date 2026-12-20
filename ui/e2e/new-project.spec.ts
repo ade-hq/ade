@@ -991,7 +991,12 @@ function coreBridge(setup: Setup) {
                 t: "welcome",
                 protocol: 1,
                 core,
-                features: ["agents", "accounts", "create_project"],
+                features: [
+                  "agents",
+                  "accounts",
+                  "account_model_catalog",
+                  "create_project",
+                ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -1142,6 +1147,17 @@ function coreBridge(setup: Setup) {
                     },
                   ],
                   efforts: ["low", "high"],
+                  catalog: {
+                    account_id: frame.args.account_id ?? null,
+                    account_kind: "subscription",
+                    source: "ade_builtin",
+                    fetched_at: null,
+                    stale_at: null,
+                    published_on: "2026-12-17",
+                    refreshable: false,
+                    status: "ready",
+                    error: null,
+                  },
                 });
                 break;
               case "account.list":
@@ -2212,7 +2228,8 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
     name: /^Claude Opus.*В 2 раза дороже/,
   });
   await expect(opus).toBeVisible();
-  await expect(opus).toHaveAttribute("title", /40.*1 млн токенов/);
+  await expect(opus).toHaveAttribute("title", "opus");
+  await expect(opus).not.toContainText("токенов");
   await expect(
     box.getByRole("option", { name: /^Claude Sonnet.*В 2 раза дешевле/ }),
   ).toBeVisible();
@@ -2227,7 +2244,7 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   ).toBeVisible();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
-  await expect(model).toHaveText("Claude Opus");
+  await expect(model).toHaveText("Claude Opus 5.5");
   await tabTo(page, box.getByRole("button", { name: "Далее", exact: true }));
   await page.keyboard.press("Enter");
   await expect(

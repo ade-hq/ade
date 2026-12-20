@@ -118,7 +118,7 @@ Each account carries `projects`: every live project with at least one relation t
 ### 2.5 Ceilings and shares
 
 - `ceiling`: on a subscription whose `limit_ceiling_percent` is set, that percent and its gate, the same as `Account.ceiling` (accounts 3.4, 4.4; `accounts/gate.rs` `ceiling`). Omitted otherwise.
-- `share` on each project of a subscription's `projects`: the project's `limit_share_percent` (null when the project sets none) and the gate `account.project.get` returns for the pair in `shares` (`gate.rs` `project_shares`). With a null limit that gate has state `none` and still carries the share as its percent, which the detail shows as the project's share without a limit. Accounts that are not subscriptions have no share.
+- For a legacy project, `share` is its `limit_share_percent` and the gate returned by `account.project.get` in `shares`. With a null limit that gate has state `none` and carries the estimate when available. For a managed project, `plan_limits` matches the row of the same name in `account.project.get` for live accounts. The `share` field carries the managed primary entry's weekly share. The five-hour share and the overflow maximum are in `plan_limits`. Only subscription accounts have share estimates.
 
 A gate's percent is not always an observed use. Each `ceiling` and `share` carries `basis`, derived from its gate and the reading, first match in the table's order, so that «сейчас {M}%» appears only for an observed value:
 
@@ -266,6 +266,7 @@ Coverage says how many launches in the result's scope have recorded usage, per c
 
 - Scope. A launch counts when it is a generation of a role tab (a terminal with a `role_id`), started before `to` and not ended before `from` (`generations.started_at`, `ended_at`). The filter applies as to buckets: `project_id` by the terminal's project, `role_id` by its role, `client` by `launch.client`, and `account_id` by `launch.account_id` (`null`: launches without an account). `model` does not apply. A bucket's model is the response's own and only falls back to the launch's, so the launch cannot say which model it served. With a `model` filter, `model_filter_ignored` is true and the UI says «запуски без учёта модели».
 - `intake` is a property of the client, fixed in the core build: `supported` for `claude_code`, `codex`, `qwen_code` and `antigravity`, whose adapters record usage (adapters 7).
+- For Quick sessions and terminals adopted from Quick sessions, use the generation's recorded project and role at admission for launch coverage and later usage attribution. A Quick agent generation belongs to the space even when its cwd is inside a registered checkout. A Quick shell has no role launch or usage ledger entry. An attach into a project applies the destination attribution to later generations. See [Quick sessions](quick-sessions.md#5-move-to-a-project-and-send-from-news).
 - `launches` counts the launches in scope; `with_usage` counts those with at least one bucket in the period under the filter without `model` (joined on terminal and generation).
 - One entry per client with a launch in scope or a bucket in the result, in the client order of 2.4.
 
@@ -1229,6 +1230,35 @@ shows the amount, currency and rolling period and explains that ADE does not
 enforce it. No saved cap is shown as such. There is no separate global
 cash-budget setting, and ADE does not sum project caps into an account cap.
 `usage.limits` exposes `metered` using the determination in accounts 1.4.
+
+### 10.1 Provider credits, model windows and API grants (ADE-310)
+
+The row and expanded account detail use the observations from accounts 4.1.
+The optional fields are backward-compatible with older cores and stored
+readings. They inform the owner and have no role in admission or spending.
+
+| Scope | `usage.limits` fields | Russian / English labels |
+| --- | --- | --- |
+| Codex subscription | `codex_credits.balance` or `unlimited`, `codex_reset_grants.available_count` and `earliest_reported_expires_at` | «Кредиты Codex» / “Codex credits”, «Полные сбросы» / “Full resets”, «Сбросы действуют до» / “Full resets expire” |
+| Claude subscription | `reading.windows[].model` alongside the scoped weekly window's stable `name` | For example, «Неделя (Fable)» / “Week (Fable)” on the row and in the expanded list of windows. |
+| API-key and prepaid accounts | `api_grant.remaining_usd`, `spent_usd`, `expires_at`, `spend_usd_per_day` and `observed_at` | «Осталось» / “Remaining”, «Потрачено» / “Spent”, «Кредиты действуют до» / “Credits expire”, «Расход в день» / “Daily spend”, «Обновлено» / “Updated” |
+
+Omit unreported fields. A missing window in the table shows a dash. If an
+API account has no grant observation, its row shows «Бюджет: нет данных» /
+“Budget: No data”. Display reported zero, round the visible Codex balance to
+at most two decimal places, and show «< 0,01» / “< 0.01” when a positive
+balance would round to zero. Unlimited credits show «без лимита» /
+“unlimited”. Codex's count belongs to the read time. The expiry is the
+earliest dated reset grant the vendor reported. Grant expiry, reset grant
+expiry and observation time use the local date and time, with the year
+shown when it differs from the current local year. API amounts belong to
+the same recorded grant. Show grant figures once on the row. API accounts
+open for linked projects or reported windows, with the grant's update time
+in the detail. The project list includes each project's relation, share and
+budget when reported. A row without detail shows the update time in the
+row. The phone and desktop lists use the same client groups outside a
+project scope. Quota resets and project caps do not supply grant amounts
+or dates.
 
 Two successive zero-use, unreached observations with explicit moving resets
 do not break an otherwise continuous history (2.3.1). A reset that goes

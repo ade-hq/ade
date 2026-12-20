@@ -10,12 +10,15 @@ import {
   For,
   Loading,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { SettingsSwitch } from "../components/SettingsSwitch";
+import { PastSessions, createPastSessions } from "./PastSessions";
 import { NoAccount } from "../accounts/NoAccount";
 import { createStarts } from "../accounts/StartAccounts";
 import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
@@ -26,11 +29,14 @@ import type {
   Common_ControlApproval,
   Common_Terminal,
 } from "../ipc/wire.generated";
-import type { ControlActions } from "../data/projects-source";
+import type { AccountActions, ControlActions } from "../data/projects-source";
 import { LimitRing } from "../overview/LimitRing";
-import { Card, noValue } from "../overview/parts";
+import { Card } from "../overview/parts";
+import { planReason } from "../accounts/AccountPlanStatus";
+import { CoreError, type CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
-import { ArrowRight, PlayIcon } from "../shell/icons";
+import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
+import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { pendingApprovals } from "./approvals";
 import {
@@ -39,9 +45,11 @@ import {
   keptConsents,
   useControlActions,
 } from "./ApprovalRows";
-import { ErrorMessage, Progress } from "./parts";
+import { createAction, ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
+import { adoptionReason, type RoleLaunchDefaults } from "./CoreRoleForm";
+import type { RoleAdoption } from "./RoleAdoption";
 
 const text = strings.terminal.single;
 
@@ -63,13 +71,22 @@ export function SingleAgent(props: {
   controls: ProjectTerminalActions;
   /** The overview is on screen: ask the core. */
   open: boolean;
+  terminal?: Common_Terminal;
+  startClient: Common_AccountClient;
+  startSelection?: StartSelection;
+  onStartClient: (client: Common_AccountClient) => void;
+  adoption: RoleAdoption;
+  modeHref: string;
+  onMode: () => void;
+  onOpenTerminal: (id: string) => void;
   /** Opens «Терминалы», where the terminals are. */
   onTerminals: () => void;
   /** The overview's blocks, under the agent's card. */
   children?: JSX.Element;
 }) {
   const heading = createUniqueId();
-  const { action, client, roleTab } = props.controls;
+  const { action, client } = props.controls;
+  const roleTab = () => (props.terminal?.agent ? props.terminal : undefined);
   /** «Диалог» and «Ждёт вас»: the agent's own tab on «Терминалы», dialogue in view. */
   const toDialog = () => {
     const current = roleTab();
@@ -87,6 +104,12 @@ export function SingleAgent(props: {
   const waiting = () => waitingFor(roleTab());
   // control.md section 10: the approvals agents need wait here too.
   const control = useControlActions();
+  const owner = () => {
+    const connected = client();
+    return connected?.welcome.principal.kind === "owner"
+      ? connected
+      : undefined;
+  };
   const approvals = createMemo(() => {
     const actions = control();
     return actions
@@ -119,11 +142,31 @@ export function SingleAgent(props: {
               <Show
                 when={roleTab()}
                 fallback={
-                  <AgentIdle
-                    controls={props.controls}
-                    open={props.open}
-                    onTerminals={props.onTerminals}
-                  />
+                  <Show
+                    when={
+                      props.terminal?.hand_session?.client && props.terminal
+                    }
+                    fallback={
+                      <AgentIdle
+                        controls={props.controls}
+                        open={props.open}
+                        client={props.startClient}
+                        selection={props.startSelection}
+                        onClient={props.onStartClient}
+                        onTerminals={props.onTerminals}
+                      />
+                    }
+                  >
+                    {(terminal) => (
+                      <HandAgent
+                        terminal={terminal()}
+                        controls={props.controls}
+                        adoption={props.adoption}
+                        open={props.open}
+                        onOpen={() => props.onOpenTerminal(terminal().id)}
+                      />
+                    )}
+                  </Show>
                 }
               >
                 {(current) => (
@@ -146,8 +189,44 @@ export function SingleAgent(props: {
             />
           </Show>
           <Show when={props.controls.operationError()}>
-            {(error) => <ErrorMessage error={error()} />}
+            {(error) => (
+              <ErrorMessage
+                error={error()}
+                texts={() => adoptionReason(error())}
+              />
+            )}
           </Show>
+          <div class="role-tab-mode">
+            <span class="role-tab-mode-name">
+              <UsersIcon />
+              {text.mode}
+            </span>
+            <Show
+              when={control()}
+              fallback={
+                <Show when={owner()} keyed>
+                  {(connected) => (
+                    <OwnerTeamSwitch
+                      client={connected}
+                      projectId={props.controls.projectId()}
+                    />
+                  )}
+                </Show>
+              }
+            >
+              <a
+                class="quiet role-tab-team"
+                href={props.modeHref}
+                onClick={(event) => {
+                  followInApp(event, props.modeHref);
+                  if (event.defaultPrevented) props.onMode();
+                }}
+              >
+                {text.team}
+                <ChevronRight />
+              </a>
+            </Show>
+          </div>
           <Show when={!anyWaiting()}>
             {/* Where focus goes once the last approval leaves «Ждёт вас». */}
             <p class="single-agent-waiting-none" tabindex="-1">
@@ -174,34 +253,123 @@ export function SingleAgent(props: {
   );
 }
 
+function OwnerTeamSwitch(props: { client: CoreClient; projectId: string }) {
+  const [confirming, setConfirming] = createSignal(false);
+  const action = createAction(undefined);
+  const confirmationId = createUniqueId();
+  let trigger: HTMLButtonElement | undefined;
+  let cancel: HTMLButtonElement | undefined;
+
+  function dismiss() {
+    if (action.running()) return;
+    action.clear();
+    setConfirming(false);
+    onSettled(() => trigger?.focus());
+  }
+
+  async function enableTeam() {
+    if (action.running()) return;
+    const changed = await action.run(() =>
+      props.client.request("settings.set", {
+        id: "agent_mode",
+        value: "team",
+        project_id: props.projectId,
+      }),
+    );
+    if (changed) setConfirming(false);
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        class="quiet role-tab-team"
+        ref={(element) => (trigger = element)}
+        aria-expanded={confirming() ? "true" : "false"}
+        aria-controls={confirming() ? confirmationId : undefined}
+        disabled={action.running()}
+        onClick={() => {
+          if (confirming()) dismiss();
+          else {
+            setConfirming(true);
+            onSettled(() => cancel?.focus());
+          }
+        }}
+      >
+        {text.team}
+        <ChevronRight />
+      </button>
+      <Show when={confirming()}>
+        <div
+          class="core-confirm"
+          id={confirmationId}
+          role="group"
+          aria-label={text.teamQuestion}
+          aria-busy={action.running() ? "true" : "false"}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") dismiss();
+          }}
+        >
+          <p>{text.teamEffect}</p>
+          <button
+            type="button"
+            class="primary"
+            disabled={action.running()}
+            onClick={() => void enableTeam()}
+          >
+            {text.teamConfirm}
+          </button>
+          <button
+            type="button"
+            class="quiet"
+            ref={(element) => (cancel = element)}
+            disabled={action.running()}
+            onClick={dismiss}
+          >
+            {strings.terminal.role.cancel}
+          </button>
+          <Show when={action.error()}>
+            {(error) => <ErrorMessage error={error()} plain />}
+          </Show>
+        </div>
+      </Show>
+    </>
+  );
+}
+
 /**
  * ADE-73 (v3-single): the agent before its start is one row, its client, the
  * model and its state; «Запустить» opens the form under it.
  */
-function AgentIdle(props: {
+export function AgentIdle(props: {
   controls: ProjectTerminalActions;
   open: boolean;
-  onTerminals: () => void;
+  client: Common_AccountClient;
+  selection?: StartSelection;
+  onClient: (client: Common_AccountClient) => void;
+  onTerminals?: () => void;
+  compact?: boolean;
 }) {
   const formId = createUniqueId();
   const [shown, setShown] = createSignal(false);
-  const [chosen, setChosen] = createSignal<Common_AccountClient>("claude_code");
   let box: HTMLDivElement | undefined;
   return (
     <div class="single-agent-idle" ref={(element) => (box = element)}>
       <div class="single-agent-row">
-        <span class="role-tab-tile" aria-hidden="true">
-          <ClientMark client={chosen()} />
-        </span>
-        <div class="single-agent-row-who">
-          <span class="single-agent-row-client">
-            <ClientName client={chosen()}>
-              {strings.accounts.clients[chosen()]}
-            </ClientName>
-            <span class="muted"> · {text.modelDefault}</span>
+        <Show when={!props.compact}>
+          <span class="role-tab-tile" aria-hidden="true">
+            <ClientMark client={props.client} />
           </span>
-          <span class="single-agent-idle-state">{text.idle}</span>
-        </div>
+          <div class="single-agent-row-who">
+            <span class="single-agent-row-client">
+              <ClientName client={props.client}>
+                {strings.accounts.clients[props.client]}
+              </ClientName>
+              <span class="muted"> · {text.modelDefault}</span>
+            </span>
+            <span class="single-agent-idle-state">{text.idle}</span>
+          </div>
+        </Show>
         <button
           type="button"
           class={
@@ -212,14 +380,17 @@ function AgentIdle(props: {
           onClick={() => {
             const opening = !shown();
             setShown(opening);
-            // The form takes the focus on its own start button.
+            // Keep the submit button focused while history loads.
             if (opening)
               onSettled(() =>
-                box
-                  ?.querySelector<HTMLElement>(
-                    '.single-agent-start button[type="submit"]',
+                (
+                  box?.querySelector<HTMLElement>(
+                    '.single-agent-start button[type="submit"]:enabled',
+                  ) ??
+                  box?.querySelector<HTMLElement>(
+                    '.single-agent-start [role="combobox"]',
                   )
-                  ?.focus(),
+                )?.focus(),
               );
           }}
         >
@@ -227,14 +398,163 @@ function AgentIdle(props: {
           {text.open}
         </button>
       </div>
-      <StartForm
-        controls={props.controls}
-        open={props.open}
-        onTerminals={props.onTerminals}
-        onClient={setChosen}
-        id={formId}
-        collapsed={!shown()}
-      />
+      <Show when={props.open}>
+        <StartForm
+          controls={props.controls}
+          open={props.open}
+          onTerminals={props.onTerminals}
+          selectedClient={props.client}
+          selection={props.selection}
+          onClient={props.onClient}
+          id={formId}
+          collapsed={!shown()}
+        />
+      </Show>
+    </div>
+  );
+}
+
+function HandAgent(props: {
+  terminal: Common_Terminal;
+  controls: ProjectTerminalActions;
+  adoption: RoleAdoption;
+  open: boolean;
+  onOpen: () => void;
+}) {
+  const live = strings.team.roster.live;
+  const client = () => props.terminal.hand_session!.client!;
+  const [pending, setPending] = createSignal<RoleLaunchDefaults>();
+  let confirmStop: HTMLInputElement | undefined;
+  let adoptButton: HTMLButtonElement | undefined;
+  const adoption = props.adoption.forTerminal(
+    () => props.terminal,
+    client,
+    (_button, defaults) => {
+      props.controls.action.clear();
+      setPending(defaults);
+      if (defaults.resume) onSettled(() => confirmStop?.focus());
+    },
+  );
+  const canAdopt = () =>
+    !props.controls.roleTab() &&
+    ["owner", "phone"].includes(
+      props.controls.client()?.welcome.principal.kind ?? "",
+    );
+  createEffect(
+    () =>
+      JSON.stringify([
+        props.terminal.id,
+        props.terminal.generation,
+        props.terminal.hand_session,
+      ]),
+    () => setPending(undefined),
+  );
+  return (
+    <div class="single-agent-idle">
+      <div class="single-agent-row">
+        <span class="role-tab-tile" aria-hidden="true">
+          <ClientMark client={client()} />
+        </span>
+        <div class="single-agent-row-who">
+          <span class="single-agent-row-client">
+            <ClientName client={client()}>
+              {strings.accounts.clients[client()]}{" "}
+              {strings.team.global.handStarted.toLocaleLowerCase(
+                strings.locale,
+              )}
+            </ClientName>
+          </span>
+          <button type="button" class="quiet" onClick={props.onOpen}>
+            {text.openTerminal(props.terminal.title)}
+          </button>
+        </div>
+        <Show when={canAdopt() && adoption.visible() && !pending()}>
+          <button
+            type="button"
+            class="primary"
+            ref={(element) => (adoptButton = element)}
+            disabled={props.controls.busy() || props.adoption.checking()}
+            aria-describedby={adoption.reason() ? adoption.id : undefined}
+            onClick={(event) => void adoption.check(event.currentTarget)}
+          >
+            {adoption.label(text.adopt, text.startNew)}
+          </button>
+        </Show>
+      </div>
+      <Show when={adoption.reason()}>
+        {(reason) => (
+          <p id={adoption.id} class="muted" role="status">
+            {reason()}
+          </p>
+        )}
+      </Show>
+      <Show when={pending()}>
+        {(defaults) => (
+          <Show
+            when={defaults().resume}
+            fallback={
+              <StartForm
+                controls={props.controls}
+                open={props.open}
+                initialClient={defaults().client}
+                onTerminals={props.onOpen}
+              />
+            }
+          >
+            {(resume) => (
+              <form
+                class="core-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!new FormData(event.currentTarget).has("confirm_stop"))
+                    return;
+                  props.controls.mutateRole("agent.start", {
+                    project_id: props.controls.projectId(),
+                    role: { key: "agent", title: strings.terminal.role.title },
+                    client: defaults().client,
+                    resume_from_session: { ...resume(), confirm_stop: true },
+                  });
+                }}
+              >
+                <p>
+                  {resume().session_id
+                    ? strings.team.global.adoptionHint
+                    : strings.team.global.adoptionFreshHint}
+                </p>
+                <label class="choice">
+                  <input
+                    type="checkbox"
+                    name="confirm_stop"
+                    required
+                    ref={(element) => (confirmStop = element)}
+                  />
+                  <span>{live.confirmStop}</span>
+                </label>
+                <p class="muted">{live.confirmStopHint}</p>
+                <div class="core-form-actions">
+                  <button
+                    type="submit"
+                    class="primary"
+                    disabled={props.controls.busy()}
+                  >
+                    {text.adopt}
+                  </button>
+                  <button
+                    type="button"
+                    class="quiet"
+                    onClick={() => {
+                      setPending(undefined);
+                      onSettled(() => adoptButton?.focus());
+                    }}
+                  >
+                    {strings.terminal.role.cancel}
+                  </button>
+                </div>
+              </form>
+            )}
+          </Show>
+        )}
+      </Show>
     </div>
   );
 }
@@ -328,25 +648,136 @@ function windowName(window: Common_AccountLimitWindow): string {
   return window.name;
 }
 
-/** «Лимиты агента»: the windows of the account the agent runs on. */
-export function AgentLimits(props: { controls: ProjectTerminalActions }) {
-  const account = () => {
-    const id = props.controls.roleTab()?.accounts?.[0]?.account_id;
-    return id
-      ? props.controls
-          .accounts()
-          ?.list()
-          .find((entry) => entry.id === id)
-      : undefined;
+type StartSelection = { id?: string; reason?: string; managed?: true };
+
+export function createSingleStartSelection(
+  controls: ProjectTerminalActions,
+  startClient: () => Common_AccountClient,
+  open: () => boolean,
+) {
+  const [selection, setSelection] = createSignal<StartSelection>();
+  const { accounts, projectId } = controls;
+  let previousActions: AccountActions | null = null;
+  let previousClient: Common_AccountClient | undefined;
+  createEffect(
+    () => ({
+      actions: open() ? accounts() : null,
+      client: startClient(),
+      version: accounts()?.projectRevision(projectId()),
+      accounts: accounts()?.list(),
+    }),
+    ({ actions, client }) => {
+      // Account and plan events refresh the selection without clearing the rings.
+      if (actions !== previousActions || client !== previousClient)
+        setSelection(undefined);
+      previousActions = actions;
+      previousClient = client;
+      if (!actions) return;
+      let active = true;
+      async function select() {
+        if (!actions) return;
+        try {
+          const project_id = projectId();
+          if (actions.planAvailable()) {
+            const saved = await actions.getPlan(project_id);
+            if (!active) return;
+            if (saved.mode === "managed") {
+              const preview = await actions.previewPlan({
+                project_id,
+                target: "new_agent",
+              });
+              if (active) {
+                setSelection({
+                  managed: true,
+                  id: preview.next?.account_id,
+                  reason: preview.reason
+                    ? planReason(preview.reason)
+                    : undefined,
+                });
+              }
+              return;
+            }
+          }
+          const { account } = await actions.resolve({ project_id, client });
+          if (active) setSelection({ id: account.id });
+        } catch (error) {
+          if (!active) return;
+          if (error instanceof CoreError) {
+            if (error.code === "no_account") {
+              setSelection({
+                reason: text.limitsNoAccount(strings.accounts.clients[client]),
+              });
+              return;
+            }
+            const { account_id, reason } = error.payload.details;
+            if (typeof account_id === "string") {
+              setSelection({
+                id: account_id,
+                reason:
+                  typeof reason === "string" ? planReason(reason) : undefined,
+              });
+              return;
+            }
+          }
+          setSelection({ reason: text.limitsUnavailable });
+        }
+      }
+      void select();
+      return () => {
+        active = false;
+      };
+    },
+  );
+  return selection;
+}
+
+/** The bound account, or the core's selection for the next start. */
+export function AgentLimits(props: {
+  controls: ProjectTerminalActions;
+  terminal?: Common_Terminal;
+  selection?: StartSelection;
+}) {
+  const actions = props.controls.accounts;
+  const boundId = () =>
+    props.terminal?.agent
+      ? props.terminal.accounts?.[0]?.account_id
+      : props.terminal?.hand_session?.account_id;
+  const account = () =>
+    actions()
+      ?.list()
+      .find(
+        (entry) =>
+          entry.id === (props.terminal ? boundId() : props.selection?.id),
+      );
+  const settings = (reason: string) => {
+    const href = settingsHref("accounts");
+    return (
+      <p class="no-account muted">
+        {reason}{" "}
+        <a href={href} onClick={(event) => followInApp(event, href)}>
+          {text.limitsSettings}
+        </a>
+      </p>
+    );
+  };
+  const missing = () => {
+    if (props.terminal) return text.limitsUnknownAccount;
+    if (!actions()) return text.limitsUnavailable;
+    return (
+      props.selection?.reason ??
+      (props.selection ? text.limitsUnavailable : text.limitsLoading)
+    );
   };
   return (
     <Card area="limits" title={text.limits}>
       <Show
         when={account()}
         fallback={
-          <p class="muted" title={text.limitsPending}>
-            {noValue}
-          </p>
+          missing() === text.limitsLoading ? (
+            <p class="muted">{missing()}</p>
+          ) : (
+            settings(missing())
+          )
         }
       >
         {(current) => (
@@ -355,8 +786,17 @@ export function AgentLimits(props: { controls: ProjectTerminalActions }) {
               {current().label}
             </span>
             <Show
-              when={(current().limits?.windows.length ?? 0) > 0}
-              fallback={<span class="muted">{noValue}</span>}
+              when={
+                current().sign_in.state !== "signed_out" &&
+                current().sign_in.state !== "expired" &&
+                (current().limits?.windows.length ?? 0) > 0
+              }
+              fallback={settings(
+                current().sign_in.state === "signed_out" ||
+                  current().sign_in.state === "expired"
+                  ? text.limitsSignedOut
+                  : (props.selection?.reason ?? text.limitsNoReading),
+              )}
             >
               <ul class="ov-agent-windows">
                 <For each={current().limits?.windows ?? []}>
@@ -398,11 +838,14 @@ export function AgentLimits(props: { controls: ProjectTerminalActions }) {
 export function StartForm(props: {
   controls: ProjectTerminalActions;
   open: boolean;
-  onTerminals: () => void;
+  onTerminals?: () => void;
   /** After the start is sent, as a team moves to «Терминалы». */
   onStarted?: () => void;
   /** The client chosen, for the row the form opened from. */
   onClient?: (client: Common_AccountClient) => void;
+  selectedClient?: Common_AccountClient;
+  initialClient?: Common_AccountClient;
+  selection?: StartSelection;
   /** The form's id, for the button that opens it. */
   id?: string;
   /**
@@ -411,7 +854,13 @@ export function StartForm(props: {
    */
   collapsed?: boolean;
 }) {
-  const [client, setClient] = createSignal<Common_AccountClient>("claude_code");
+  const [ownClient, setClient] = createSignal<Common_AccountClient>(
+    props.initialClient ?? "claude_code",
+  );
+  const client = () => props.selectedClient ?? ownClient();
+  const past = createPastSessions(props.controls, () =>
+    props.open && !props.collapsed ? client() : undefined,
+  );
   const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
   const ids = {
@@ -426,7 +875,7 @@ export function StartForm(props: {
     props.controls.accounts,
     props.controls.projectId,
     supported,
-    () => props.open,
+    () => props.open && !props.selection?.managed,
   );
   const resolved = () =>
     starts.starts()?.find((entry) => entry.client === client())?.start;
@@ -435,6 +884,15 @@ export function StartForm(props: {
       (account) => account.client === selected,
     );
   const launchOrder = () => {
+    if (props.selection?.managed) {
+      const account = props.controls
+        .accounts()
+        ?.list()
+        .find((entry) => entry.id === props.selection?.id);
+      return account
+        ? text.launchOrderAccount(account.label)
+        : text.launchOrder;
+    }
     const start = resolved();
     return start?.kind === "account"
       ? text.launchOrderAccount(start.label)
@@ -442,13 +900,20 @@ export function StartForm(props: {
   };
   /** What stops the default start before the core is asked. */
   const blocked = () => {
+    if (props.selection?.managed) return undefined;
     const start = resolved();
     if (start?.kind === "notInstalled") {
       if (client() === "claude_code" && managed())
-        return accounts(client()).length === 0 ? text.noAccount : undefined;
+        return !past.selected() && accounts(client()).length === 0
+          ? text.noAccount
+          : undefined;
       return text.notInstalled;
     }
-    if (start?.kind === "none" && accounts(client()).length === 0)
+    if (
+      !past.selected() &&
+      start?.kind === "none" &&
+      accounts(client()).length === 0
+    )
       return text.noAccount;
     return undefined;
   };
@@ -464,40 +929,55 @@ export function StartForm(props: {
         aria-describedby={ids.lead}
         onSubmit={(event) => {
           event.preventDefault();
+          if (past.loading() || busy() || blocked()) return;
           const values = new FormData(event.currentTarget);
-          const account = String(values.get("account") ?? "");
+          const resume = past.resume();
+          const account = resume
+            ? past.destination()
+            : String(values.get("account") ?? "");
           const model = String(values.get("model") ?? "").trim();
           const effort = String(values.get("effort") ?? "");
           const folder = String(values.get("folder") ?? "");
           const selected = client();
-          props.controls.mutateRole("agent.start", {
-            project_id: props.controls.projectId(),
-            role: {
-              key: "agent",
-              title:
-                selected === "codex"
-                  ? strings.accounts.clients.codex
-                  : strings.terminal.role.title,
+          props.controls.mutateRole(
+            "agent.start",
+            {
+              project_id: props.controls.projectId(),
+              role: {
+                key: "agent",
+                title:
+                  selected === "codex"
+                    ? strings.accounts.clients.codex
+                    : strings.terminal.role.title,
+              },
+              client: selected,
+              ...(selected === "claude_code" && managed()
+                ? { managed: true }
+                : {}),
+              ...(resume
+                ? { resume_past: resume }
+                : {
+                    cwd: folder
+                      ? { kind: "worktree" as const, worktree_id: folder }
+                      : { kind: "project" as const },
+                  }),
+              ...(account ? { account_id: account } : {}),
+              ...(model ? { model } : {}),
+              ...(effort ? { effort } : {}),
             },
-            client: selected,
-            ...(selected === "claude_code" && values.has("managed")
-              ? { managed: true }
-              : {}),
-            cwd: folder
-              ? { kind: "worktree", worktree_id: folder }
-              : { kind: "project" },
-            ...(account ? { account_id: account } : {}),
-            ...(model ? { model } : {}),
-            ...(effort ? { effort } : {}),
-          });
-          props.onStarted?.();
+            resume ? props.onStarted : undefined,
+            resume ? past.refresh : undefined,
+          );
+          if (!resume) props.onStarted?.();
         }}
       >
         <div class="single-agent-start-head">
           <h5 id={ids.title}>{strings.terminal.role.title}</h5>
-          <button type="button" class="quiet" onClick={props.onTerminals}>
-            {text.terminals}
-          </button>
+          <Show when={props.onTerminals}>
+            <button type="button" class="quiet" onClick={props.onTerminals}>
+              {text.terminals}
+            </button>
+          </Show>
         </div>
         <p id={ids.lead} class="visually-hidden">
           {text.lead}
@@ -539,33 +1019,39 @@ export function StartForm(props: {
                   ? {
                       client: selected,
                       project_id: props.controls.projectId(),
-                      account_id: account() || undefined,
+                      account_id: past.selected()
+                        ? (past.destination() ??
+                          past.selected()?.account_id ??
+                          undefined)
+                        : account() || undefined,
                     }
                   : undefined,
               );
               return (
                 <>
-                  <div class="single-agent-field">
-                    <label for={ids.account}>{text.account}</label>
-                    <Dropdown
-                      id={ids.account}
-                      class="start-account"
-                      label={text.account}
-                      name="account"
-                      value={account()}
-                      disabled={busy()}
-                      options={[
-                        { value: "", label: launchOrder() },
-                        ...accounts(selected).map((entry) => ({
-                          value: entry.id,
-                          label: entry.label,
-                        })),
-                      ]}
-                      onChange={setAccount}
-                    />
-                  </div>
+                  <Show when={!past.selected()}>
+                    <div class="single-agent-field">
+                      <label for={ids.account}>{text.account}</label>
+                      <Dropdown
+                        id={ids.account}
+                        class="start-account"
+                        label={text.account}
+                        name="account"
+                        value={account()}
+                        disabled={busy()}
+                        options={[
+                          { value: "", label: launchOrder() },
+                          ...accounts(selected).map((entry) => ({
+                            value: entry.id,
+                            label: entry.label,
+                          })),
+                        ]}
+                        onChange={setAccount}
+                      />
+                    </div>
+                  </Show>
                   <ModelPicker
-                    options={options()}
+                    live={options}
                     model={model()}
                     effort={effort()}
                     onModel={(value) => {
@@ -582,54 +1068,59 @@ export function StartForm(props: {
             }}
           </Show>
           <Show when={client() === "claude_code"}>
-            <label class="single-agent-field">
-              <input
-                type="checkbox"
-                name="managed"
-                checked={managed()}
-                onChange={(event) => setManaged(event.currentTarget.checked)}
-              />
-              {strings.terminal.dialogue.composer.enable}
-            </label>
+            <SettingsSwitch
+              class="single-agent-managed"
+              label={strings.terminal.dialogue.composer.enable}
+              checked={managed()}
+              onChange={setManaged}
+              disabled={busy()}
+            />
           </Show>
-          {/* The worktrees arrive on their own; the field waits for them
+          <Show when={!past.selected()}>
+            {/* The worktrees arrive on their own; the field waits for them
               alone. */}
-          <Loading fallback={null}>
-            <div class="single-agent-field">
-              <label for={ids.folder}>{strings.terminal.checkout}</label>
-              <Dropdown
-                id={ids.folder}
-                label={strings.terminal.checkout}
-                name="folder"
-                value={folder()}
-                disabled={busy()}
-                options={[
-                  { value: "", label: strings.terminal.mainCheckout },
-                  ...props.controls.worktrees().map((worktree) => ({
-                    value: worktree.id,
-                    label: worktree.path,
-                  })),
-                ]}
-                onChange={setFolder}
-              />
-            </div>
-          </Loading>
+            <Loading fallback={null}>
+              <div class="single-agent-field">
+                <label for={ids.folder}>{strings.terminal.checkout}</label>
+                <Dropdown
+                  id={ids.folder}
+                  label={strings.terminal.checkout}
+                  name="folder"
+                  value={folder()}
+                  disabled={busy()}
+                  options={[
+                    { value: "", label: strings.terminal.mainCheckout },
+                    ...props.controls.worktrees().map((worktree) => ({
+                      value: worktree.id,
+                      label: worktree.path,
+                    })),
+                  ]}
+                  onChange={setFolder}
+                />
+              </div>
+            </Loading>
+          </Show>
         </div>
+        <PastSessions picker={past} disabled={busy()} />
         <div class="core-form-actions">
           <button
             type="submit"
             class="primary"
             disabled={busy() || Boolean(blocked())}
+            aria-disabled={past.loading() ? "true" : undefined}
+            aria-busy={past.loading() ? "true" : undefined}
             aria-describedby={blocked() ? ids.reason : undefined}
           >
             <ClientMark client={client()} />
-            {client() === "codex"
-              ? strings.shell.palette.actions.launchCodex
-              : text.start}
+            {past.selected()
+              ? strings.terminal.past.submit
+              : client() === "codex"
+                ? strings.shell.palette.actions.launchCodex
+                : text.start}
           </button>
         </div>
       </form>
-      <Show when={blocked()}>
+      <Show when={!props.collapsed && blocked()}>
         {(reason) => (
           <Show
             when={reason() === text.noAccount}

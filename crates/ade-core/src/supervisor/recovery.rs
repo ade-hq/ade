@@ -80,7 +80,11 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
     for operation in store.operations_for_recovery()? {
         if operation.finished.is_none() {
             let id = operation.request.op_id;
-            settle_remaining_operation(&mut store, operation)?;
+            if operation.request.op == "pick.policy.replace" {
+                crate::ipc::recover_policy(service, &mut store, operation)?;
+            } else {
+                settle_remaining_operation(&mut store, operation)?;
+            }
             if let OperationLookup::Found(record) = store.operation(id, now())?
                 && record.finished.is_some()
                 && let Some(operation) = operation_view(*record)
@@ -374,7 +378,7 @@ fn settle_remaining_operation(
         // A creation's operations are settled together with their creation, below.
         "project.create" | "project.create_choose_account" | "project.create_cancel" => Ok(()),
         "terminal.close" => settle_terminal_close(store, id, &operation.request.scope, &progress),
-        "terminal.create" | "terminal.respawn" => {
+        "terminal.create" | "terminal.respawn" | "project.run.start" => {
             progress.phase = Some("spawning".into());
             let outcome = interrupted("spawning");
             store.update_operation(id, &progress, Some(&outcome), now(), &[])

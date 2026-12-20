@@ -5,8 +5,8 @@ use super::{
     common::Uuid7,
     control,
     envelope::{Approval, RequestTag},
-    lan, local_models, meetings, projects, remote, session, settings, sprints, tasks, telemetry,
-    terminals, usage, worktrees,
+    lan, local_models, meetings, owner_pages, pick, projects, remote, search, session, settings,
+    sprints, tasks, telemetry, terminals, usage, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +60,17 @@ macro_rules! requests {
 }
 
 requests! {
+    ProposalSubmit(IdempotentCall<owner_pages::Submit>) => "proposal.submit", "owner-pages", "submit_request";
+    ProposalList(Call<owner_pages::ProposalList>) => "proposal.list", "owner-pages", "proposal_list_request";
+    ProposalGet(Call<owner_pages::ProposalGet>) => "proposal.get", "owner-pages", "proposal_get_request";
+    ProposalMediaRead(Call<owner_pages::MediaRead>) => "proposal.media.read", "owner-pages", "media_read_request";
+    ProposalVerdict(IdempotentCall<owner_pages::Verdict>) => "proposal.verdict", "owner-pages", "verdict_request";
+    DecisionAdd(IdempotentCall<owner_pages::DecisionAdd>) => "decision.add", "owner-pages", "decision_add_request";
+    DecisionWithdraw(IdempotentCall<owner_pages::DecisionWithdraw>) => "decision.withdraw", "owner-pages", "decision_withdraw_request";
+    DecisionList(Call<owner_pages::DecisionList>) => "decision.list", "owner-pages", "decision_list_request";
+    OwnerPagesImportPreview(Call<owner_pages::ImportPreview>) => "owner_pages.import_preview", "owner-pages", "import_preview_request";
+    OwnerPagesImportConfirm(IdempotentCall<owner_pages::ImportSelection>) => "owner_pages.import_confirm", "owner-pages", "import_confirm_request";
+    OwnerPagesImportCancel(Call<owner_pages::ImportSelection>) => "owner_pages.import_cancel", "owner-pages", "import_cancel_request";
     MeetingList(Call<meetings::ProjectArgs>) => "meeting.list", "meetings", "list_request";
     MeetingImport(Call<meetings::Import>) => "meeting.import", "meetings", "import_request";
     MeetingGet(Call<meetings::Selection>) => "meeting.get", "meetings", "get_request";
@@ -76,6 +87,8 @@ requests! {
     ControlSessionList(Call<EmptyArgs>) => "control.session.list", "control", "session_list_request";
     ControlSessionEnd(Call<control::SessionEndArgs>) => "control.session.end", "control", "session_end_request";
     RoleSetControl(Call<control::SetControlArgs>) => "role.set_control", "control", "role_set_control_request";
+    AdapterCompactionContext(Call<control::CompactionContextArgs>) => "adapter.compaction_context", "control", "adapter_compaction_context_request";
+    AdapterPromptContext(Call<agents::PromptContextArgs>) => "adapter.prompt_context", "agents", "adapter_prompt_context_request";
     RoleKeep(Call<control::KeepArgs>) => "role.keep", "control", "role_keep_request";
     RoleReap(Call<control::ReapArgs>) => "role.reap", "control", "role_reap_request";
     ProjectSetAgentMode(Call<control::SetAgentModeArgs>) => "project.set_agent_mode", "control", "project_set_agent_mode_request";
@@ -101,9 +114,13 @@ requests! {
     AccountQwenConsoleReport(Call<accounts::QwenConsoleArgs>) => "account.qwen_console_report", "accounts", "qwen_console_report_request";
     AccountSignIn(IdempotentCall<accounts::AccountIdArgs>) => "account.sign_in", "accounts", "sign_in_request";
     AccountModelOptions(Call<accounts::ResolveArgs>) => "account.model_options", "accounts", "model_options_request";
+    AccountModelOptionsRefresh(Call<accounts::ModelOptionsRefreshArgs>) => "account.model_options_refresh", "accounts", "model_options_refresh_request";
     AccountResolve(Call<accounts::ResolveArgs>) => "account.resolve", "accounts", "resolve_request";
     AccountProjectGet(Call<accounts::AccountProjectGetArgs>) => "account.project.get", "accounts", "project_get_request";
     AccountProjectSet(Call<accounts::AccountProjectSettings>) => "account.project.set", "accounts", "project_set_request";
+    AccountPlanGet(Call<accounts::AccountPlanGetArgs>) => "account.plan.get", "accounts", "plan_get_request";
+    AccountPlanSet(Call<accounts::AccountPlanSetArgs>) => "account.plan.set", "accounts", "plan_set_request";
+    AccountPlanPreview(Call<accounts::AccountPlanPreviewArgs>) => "account.plan.preview", "accounts", "plan_preview_request";
     AccountMove(IdempotentCall<accounts::MoveArgs>) => "account.move", "accounts", "move_request";
     AccountMoveGet(Call<accounts::MoveGetArgs>) => "account.move.get", "accounts", "move_get_request";
     AccountMovePreview(Call<accounts::MovePreviewArgs>) => "account.move.preview", "accounts", "move_preview_request";
@@ -167,6 +184,7 @@ requests! {
     UsageModels(Call<usage::UsageModelsArgs>) => "usage.models", "usage", "models_request";
     LocalModelsGet(Call<EmptyArgs>) => "local_models.get", "local_models", "get_request";
     LocalModelsAction(Call<local_models::Action>) => "local_models.action", "local_models", "action_request";
+    SearchQuery(Call<search::QueryArgs>) => "search.query", "search", "query_request";
     CoreStatus(Call<EmptyArgs>) => "core.status", "session", "status_request";
     CoreAutostart(Call<EmptyArgs>) => "core.autostart", "session", "autostart_request";
     CoreSetAutostart(Call<session::SetAutostartArgs>) => "core.set_autostart", "session", "set_autostart_request";
@@ -186,6 +204,18 @@ requests! {
     OperationGet(Call<session::OperationGetArgs>) => "operation.get", "session", "operation_get_request";
     ProjectCi(Call<telemetry::ProjectCiArgs>) => "project.ci", "projects", "ci_request";
     ProjectList(Call<EmptyArgs>) => "project.list", "projects", "list_request";
+    PickPolicyGet(Call<EmptyArgs>) => "pick.policy.get", "pick", "policy_get_request";
+    PickPolicyReplace(IdempotentCall<pick::ReplaceArgs>) => "pick.policy.replace", "pick", "policy_replace_request";
+    PickHoldList(Call<pick::HoldListArgs>) => "pick.hold.list", "pick", "hold_list_request";
+    PickHoldSet(IdempotentCall<pick::HoldSetArgs>) => "pick.hold.set", "pick", "hold_set_request";
+    PickHoldLift(IdempotentCall<pick::HoldLiftArgs>) => "pick.hold.lift", "pick", "hold_lift_request";
+    PickExceptionRecord(IdempotentCall<pick::ExceptionArgs>) => "pick.exception.record", "pick", "exception_record_request";
+    PickHistory(Call<pick::HistoryArgs>) => "pick.history", "pick", "history_request";
+    ProjectRunShow(Call<super::project_run::ProjectArgs>) => "project.run.show", "projects", "run_show_request";
+    ProjectRunSet(IdempotentCall<super::project_run::SetArgs>) => "project.run.set", "projects", "run_set_request";
+    ProjectRunClear(IdempotentCall<super::project_run::ProjectArgs>) => "project.run.clear", "projects", "run_clear_request";
+    ProjectRunStart(IdempotentCall<super::project_run::StartArgs>) => "project.run.start", "projects", "run_start_request";
+    ProjectRunStop(IdempotentCall<super::project_run::StopArgs>) => "project.run.stop", "projects", "run_stop_request";
     ProjectRegister(IdempotentCall<projects::RegisterArgs>) => "project.register", "projects", "register_request";
     ProjectRemove(IdempotentCall<projects::RemoveArgs>) => "project.remove", "projects", "remove_request";
     ProjectPlan(Call<projects::PlanArgs>) => "project.plan", "projects", "plan_request";

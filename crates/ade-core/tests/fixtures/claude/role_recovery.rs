@@ -588,14 +588,33 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "DROP TABLE account_import_receipts; DROP TABLE account_import_roles;
+            "DROP VIEW messages_with_verdict;
+             DROP TABLE owner_proposal_verdict_mail; DROP TABLE owner_pages_imports;
+             DROP TABLE owner_decisions; DROP TABLE owner_proposal_media;
+             DROP TABLE owner_proposal_verdicts; DROP TABLE owner_proposal_rounds;
+             DROP TABLE owner_proposals;
+             DROP TABLE pick_history; DROP TABLE pick_exceptions;
+             DROP TABLE pick_hold_revision; DROP TABLE pick_holds;
+             DROP TABLE account_plan_default;
+             DROP TABLE project_account_overflow;
+             ALTER TABLE project_account_settings DROP COLUMN legacy_policy;
+             ALTER TABLE project_account_settings DROP COLUMN revision;
+             ALTER TABLE project_account_settings DROP COLUMN plan_mode;
+             ALTER TABLE project_accounts DROP COLUMN five_hour_share_percent;
+             ALTER TABLE project_accounts DROP COLUMN limit_share_percent;
+             DROP TABLE project_compaction_settings;
+             ALTER TABLE roles DROP COLUMN corrections_path;
+             ALTER TABLE roles DROP COLUMN restart_path;
+             ALTER TABLE roles DROP COLUMN idle_compaction;
+             DROP TABLE project_run_mail; DROP TABLE project_runs; DROP TABLE project_run_bindings;
+             DROP TABLE account_import_receipts; DROP TABLE account_import_roles;
              DROP TABLE recovery_history; DROP TABLE recovery_episodes; DROP TABLE recovery_marks;
              DROP TABLE recovery_drains; DROP TABLE role_recovery; PRAGMA user_version = 19;",
         )
         .unwrap();
     let platform = fixture.machine.another_instance();
     (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
-    assert_eq!(fixture.count("PRAGMA user_version"), 21);
+    assert_eq!(fixture.count("PRAGMA user_version"), 27);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
     assert!(fixture.role_view(&role).get("recovery").is_none());
 

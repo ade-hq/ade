@@ -100,6 +100,8 @@ pub struct HandSession {
     pub account_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transcript_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 impl Terminal {
@@ -129,14 +131,36 @@ impl Terminal {
 #[serde(deny_unknown_fields)]
 pub struct ListArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub past_sessions: Option<PastQuery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub project_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_closed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adoption: Option<AdoptionQuery>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub past_sessions: Option<PastSessions>,
     pub terminals: Vec<Terminal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adoption: Option<AdoptionPreview>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptionQuery {
+    pub terminal_id: Uuid7,
+    pub expect_generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptionPreview {
+    pub client: super::agents::AccountClient,
+    pub account_id: Uuid7,
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +190,10 @@ pub struct EnvEntry {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_past: Option<super::agents::PastSessionRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_account_id: Option<Uuid7>,
     pub cwd: Cwd,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accounts: Option<Vec<super::accounts::AccountBinding>>,
@@ -343,3 +371,29 @@ pub type SignalResponse = Success<SignalResult>;
 pub type RenameResponse = Success<TerminalResult>;
 pub type CloseResponse = Success<CloseResult>;
 pub type RespawnResponse = Success<TerminalResult>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PastQuery {
+    pub client: super::agents::AccountClient,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PastSessions {
+    pub plan_account_id: Option<Uuid7>,
+    pub sessions: Vec<PastSession>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PastSession {
+    pub client: super::agents::AccountClient,
+    pub session_id: String,
+    pub account_id: Option<Uuid7>,
+    pub worktree_id: Option<Uuid7>,
+    pub title: String,
+    pub last_activity: Timestamp,
+    pub live: bool,
+    pub can_move_to_plan: bool,
+}

@@ -14,6 +14,7 @@ import {
   type TestInfo,
 } from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import type { Args } from "../src/ipc/wire";
 import type {
   Common_Account,
   Common_AdapterRole,
@@ -346,6 +347,11 @@ type Setup = FixtureBuild & {
   unreadableCode: string;
   /** Projects whose `role.list` answers only on `releaseRoles()`. */
   held: string[];
+  starts: { role: Common_AdapterRole; terminal: Common_Terminal }[];
+};
+
+type RosterRequests = {
+  rosterRequests: { op: string; args: Record<string, unknown> }[];
 };
 
 /** What the fake core adds to the page. */
@@ -396,7 +402,9 @@ function coreBridge(setup: Setup) {
   Object.assign(window, release);
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
-  const ev = 1;
+  let ev = 1;
+  const rosterRequests: RosterRequests["rosterRequests"] = [];
+  Object.assign(window, { rosterRequests });
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const send = (frame: object) => {
@@ -407,6 +415,8 @@ function coreBridge(setup: Setup) {
   };
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
+  const publish = (name: string, data: object) =>
+    send({ t: "evt", sub: 1, ev: ++ev, name, data });
   const refuse = (id: number, code: string, details: object) =>
     send({
       t: "res",
@@ -429,7 +439,11 @@ function coreBridge(setup: Setup) {
   function answer(id: number, op: string, args: Record<string, unknown>) {
     switch (op) {
       case "core.status":
-        return reply(id, { ...status, limits });
+        return reply(id, {
+          ...status,
+          limits,
+          ...(setup.starts.length ? { control: { available: true } } : {}),
+        });
       case "events.subscribe":
         return reply(id, {
           sub: 1,
@@ -445,12 +459,101 @@ function coreBridge(setup: Setup) {
         });
       case "events.unsubscribe":
         return reply(id, {});
-      case "terminal.list":
-        return reply(id, { terminals: setup.terminals });
+      case "terminal.list": {
+        const { adoption } = args as Args<"terminal.list">;
+        if (!adoption) return reply(id, { terminals: setup.terminals });
+        rosterRequests.push({ op, args });
+        const source = setup.terminals.find(
+          (tab) =>
+            tab.id === adoption.terminal_id &&
+            tab.generation === adoption.expect_generation,
+        );
+        const hand = source?.hand_session;
+        return hand?.account_id && hand.client
+          ? reply(id, {
+              terminals: setup.terminals,
+              adoption: {
+                client: hand.client,
+                account_id: hand.account_id,
+                session_id: hand.session_id ?? null,
+              },
+            })
+          : refuse(id, "not_resumable", {});
+      }
       case "worktree.list":
         return reply(id, { worktrees: [] });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "control.approval.list":
+        return reply(id, { approvals: [] });
+      case "control.session.list":
+        return reply(id, { sessions: [] });
+      case "project.set_agent_mode": {
+        const found = setup.projects.find(
+          (item) => item.id === args.project_id,
+        );
+        if (!found || args.mode !== "team") return refuse(id, "invalid", {});
+        rosterRequests.push({ op, args });
+        found.agent_mode = args.mode;
+        publish("project.updated", { project: found });
+        return reply(id, { project: found });
+      }
+      case "agent.start": {
+        const start = args as Args<"agent.start">;
+        const fixture = setup.starts.find(
+          (item) => item.role.project_id === start.project_id,
+        );
+        const source = start.resume_from_session;
+        const old = setup.terminals.find(
+          (tab) => tab.id === source?.terminal_id,
+        );
+        if (
+          !fixture ||
+          (source &&
+            (!old?.hand_session ||
+              source.session_id !== old.hand_session.session_id ||
+              source.expect_generation !== old.generation ||
+              !source.confirm_stop))
+        )
+          return refuse(id, "invalid", {});
+        rosterRequests.push({ op, args });
+        const role = { ...fixture.role, ...start.role };
+        const terminal = {
+          ...fixture.terminal,
+          title: role.title,
+          generation: old ? old.generation + 1 : 1,
+        };
+        setup.roles.push(role);
+        if (old) {
+          setup.terminals = setup.terminals.filter((tab) => tab.id !== old.id);
+          if (terminal.id !== old.id)
+            publish("terminal.removed", { terminal_id: old.id });
+        }
+        setup.terminals.push(terminal);
+        publish(
+          old?.id === terminal.id ? "terminal.updated" : "terminal.added",
+          { terminal },
+        );
+        publish("role.added", { role });
+        return reply(id, { terminal, role });
+      }
+      case "agent.relaunch": {
+        const found = setup.terminals.find(
+          (tab) =>
+            tab.agent?.role_id === args.role_id &&
+            tab.generation === args.expect_generation,
+        );
+        const role = setup.roles.find((role) => role.id === args.role_id);
+        if (!found || found.state !== "lost" || !found.agent || !role)
+          return refuse(id, "invalid", {});
+        rosterRequests.push({ op, args });
+        found.state = "running";
+        found.generation++;
+        found.agent.state = "running";
+        role.state = "running";
+        publish("terminal.updated", { terminal: found });
+        return reply(id, { terminal: found, role });
+      }
       case "role.list": {
         const projectId = String(args.project_id);
         if (setup.unreadable.includes(projectId))
@@ -508,9 +611,13 @@ function coreBridge(setup: Setup) {
                 t: "welcome",
                 protocol: 1,
                 core,
-                // No role control: each project's roles come from its own
-                // `role.list`, which can fail for one of them.
-                features: ["agents", "accounts", "tasks"],
+                // Keep per-project role reads for the read-failure scenarios.
+                features: [
+                  "agents",
+                  "accounts",
+                  "tasks",
+                  ...(setup.starts.length ? ["control"] : []),
+                ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -534,21 +641,34 @@ async function addCore(
     tasks?: Common_TaskSummary[];
     unreadable?: Common_Project[];
     held?: Common_Project[];
+    terminals?: Common_Terminal[];
+    starts?: RoleSpec[];
   },
 ) {
   await addCoreBridge<Setup>(page, coreBridge, {
     epoch,
     at,
     projects: options.projects,
-    terminals: roles
-      .map(terminalOf)
-      .filter((item): item is Common_Terminal => item !== null),
+    terminals: [
+      ...roles
+        .map(terminalOf)
+        .filter(
+          (item): item is Common_Terminal =>
+            item !== null &&
+            !options.terminals?.some((tab) => tab.id === item.id),
+        ),
+      ...(options.terminals ?? []),
+    ],
     roles: roles.map(roleOf),
     accounts: [claudeAccount, codexAccount, qwenAccount, longAccount],
     tasks: options.tasks ?? [],
     unreadable: (options.unreadable ?? []).map((item) => item.id),
     unreadableCode,
     held: (options.held ?? []).map((item) => item.id),
+    starts: (options.starts ?? []).map((spec) => ({
+      role: roleOf(spec),
+      terminal: terminalOf(spec)!,
+    })),
   });
 }
 
@@ -643,6 +763,292 @@ async function openAgents(page: Page, url: string) {
   await page.goto(url);
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
   await expect(heading(page)).toBeVisible();
+}
+
+const solo = {
+  ...project(90, "solo", "Single project", 0),
+  agent_mode: "single",
+} as const;
+const handProject = {
+  ...project(91, "hand", "Plain terminal project", 1),
+  agent_mode: "single",
+} as const;
+const recoveryProject = {
+  ...project(92, "recovery", "Recovery project", 0),
+  agent_mode: "single",
+} as const;
+const soloStart: RoleSpec = {
+  serial: 90,
+  project: solo,
+  key: "agent",
+  title: "Агент",
+  client: "claude_code",
+  model: "claude-opus-5-5",
+  state: "running",
+  account: claudeAccount,
+};
+const adopted = { ...soloStart, serial: 91, project: handProject };
+const interrupted = { ...soloStart, serial: 92, project: recoveryProject };
+const handSession = uuid(6, 1);
+const plainTab = {
+  ...terminalOf(adopted)!,
+  agent: undefined,
+  generation: 3,
+  shell: { program: "/bin/sh", args: [] },
+  title: "Shell",
+  title_user: null,
+  hand_session: {
+    client: adopted.client,
+    account_id: claudeAccount.id,
+    session_id: handSession,
+  },
+} satisfies Common_Terminal;
+const stoppedTab = terminalOf(interrupted)!;
+const lostTab = {
+  ...stoppedTab,
+  state: "lost",
+  generation: 4,
+  agent: {
+    ...stoppedTab.agent!,
+    session: {
+      ...stoppedTab.agent!.session,
+      id: uuid(6, 2),
+      verification: "verified",
+      resumable: true,
+    },
+  },
+} satisfies Common_Terminal;
+
+function actionCore(page: Page) {
+  return addCore(page, [interrupted], {
+    projects: [solo, handProject, recoveryProject],
+    terminals: [plainTab, lostTab],
+    starts: [soloStart, adopted],
+  });
+}
+
+function projectWithoutRoles(page: Page, key: string) {
+  return page.locator(`.global-roster-teamless li[data-project="${key}"]`);
+}
+
+function requests(page: Page) {
+  return page.evaluate(
+    () => (window as unknown as RosterRequests).rosterRequests,
+  );
+}
+
+test("the empty roster describes single-agent projects as not started", async ({
+  page,
+}) => {
+  await addCore(page, [], { projects: [solo] });
+  await openAgents(page, "/?section=agents");
+  await expect(page.locator(".global-roster-empty .empty-title")).toHaveText(
+    "Агенты не запущены",
+  );
+  await expect(group(page, "Проекты без настроенных агентов")).toBeVisible();
+});
+
+test("single-agent project actions open the overview, start form and project mode", async ({
+  page,
+}) => {
+  await actionCore(page);
+  await openAgents(page, "/?section=agents");
+  const entry = projectWithoutRoles(page, solo.key);
+  await expect(group(page, "Проекты без настроенных агентов")).toBeVisible();
+  await expect(
+    entry.getByText("Агент не запущен", { exact: true }),
+  ).toBeVisible();
+  const launch = entry.getByRole("button", {
+    name: "Запустить агента",
+    exact: true,
+  });
+  const team = entry.getByRole("button", {
+    name: "Собрать команду",
+    exact: true,
+  });
+  await expect(launch).toHaveClass("primary");
+  await expect(team).toHaveClass("quiet role-tab-team");
+
+  await entry
+    .getByRole("link", { name: "Открыть проект", exact: true })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`[?&]project=${solo.id}(?:&|$)`));
+  await expect(
+    page.getByRole("tab", { name: "Обзор", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await page.goBack();
+  await expect(heading(page)).toBeVisible();
+
+  await launch.click();
+  const form = entry.getByRole("form", { name: "Агент", exact: true });
+  await expect(form.getByRole("combobox", { name: "Клиент" })).toBeVisible();
+  await expect(form.getByRole("combobox", { name: "Аккаунт" })).toBeVisible();
+  await expect(
+    form.getByRole("combobox", { name: "Модель", exact: true }),
+  ).toBeVisible();
+  const submit = form.getByRole("button", {
+    name: "Запустить Claude Code",
+    exact: true,
+  });
+  await expect(submit).toBeFocused();
+  await submit.click();
+  await expect(row(page, "Агент", solo.name)).toBeVisible();
+  expect(await requests(page)).toContainEqual({
+    op: "agent.start",
+    args: expect.objectContaining({
+      project_id: solo.id,
+      client: "claude_code",
+      role: { key: "agent", title: "Агент" },
+      cwd: { kind: "project" },
+    }),
+  });
+
+  const hand = projectWithoutRoles(page, handProject.key);
+  await hand
+    .getByRole("button", { name: "Собрать команду", exact: true })
+    .click();
+  await expect(
+    hand.getByRole("button", { name: "Сделать ролью", exact: true }),
+  ).toBeVisible();
+  await expect(hand.getByText("вне роли", { exact: true })).toBeVisible();
+  await expect(page.locator(".global-roster-summary")).toContainText(
+    "1 агент вне ролей",
+  );
+  await expect(
+    hand.getByRole("button", { name: "Собрать команду", exact: true }),
+  ).toHaveCount(0);
+  expect(await requests(page)).toContainEqual({
+    op: "project.set_agent_mode",
+    args: { project_id: handProject.id, mode: "team" },
+  });
+});
+
+test("a project's hand-started Claude Code becomes its single agent", async ({
+  page,
+}) => {
+  await actionCore(page);
+  await openAgents(page, "/?section=agents");
+  const entry = projectWithoutRoles(page, handProject.key);
+  await expect(entry.getByText("Claude Code", { exact: true })).toBeVisible();
+  await expect(
+    entry.getByText("Запущен вручную", { exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".global-roster-summary")).toContainText(
+    "1 агент запущен вручную",
+  );
+  const adopt = entry.getByRole("button", {
+    name: "Сделать агентом",
+    exact: true,
+  });
+  await expect(adopt).toHaveClass("primary");
+  await adopt.click();
+  const form = entry.getByRole("form", {
+    name: "Сделать агентом",
+    exact: true,
+  });
+  await form.getByRole("checkbox").check();
+  await form.getByRole("button", { name: "Продолжить", exact: true }).click();
+  await expect(row(page, "Агент", handProject.name)).toBeVisible();
+  await expect(entry).toHaveCount(0);
+  await expect(page.locator(".global-roster-summary")).toHaveText(
+    "2 роли в 2 проектах",
+  );
+  const sent = await requests(page);
+  expect(sent.map(({ op }) => op)).toEqual(["terminal.list", "agent.start"]);
+  expect(sent[1]?.args).toMatchObject({
+    project_id: handProject.id,
+    role: { key: "agent", title: "Агент" },
+    resume_from_session: {
+      terminal_id: plainTab.id,
+      expect_generation: plainTab.generation,
+      session_id: handSession,
+      confirm_stop: true,
+    },
+  });
+});
+
+test("an interrupted role resumes directly from its row", async ({ page }) => {
+  await actionCore(page);
+  await openAgents(page, "/?section=agents");
+  const role = row(page, interrupted.title, recoveryProject.name);
+  await expect(role.locator(".agent-row-state")).toHaveText("Прерван");
+  await role
+    .locator("..")
+    .getByRole("button", { name: "Продолжить", exact: true })
+    .click();
+  await expect(role.locator(".agent-row-state")).toHaveText("Работает");
+  expect(await requests(page)).toContainEqual({
+    op: "agent.relaunch",
+    args: {
+      role_id: lostTab.agent.role_id,
+      expect_generation: lostTab.generation,
+      session: "resume",
+    },
+  });
+});
+
+for (const locale of ["ru", "en"] as const) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    test(`global agent actions at ${width}px in ${locale}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript((language) => {
+        localStorage.setItem("ade.ui.language.v1", language);
+      }, locale);
+      await actionCore(page);
+      await page.goto("/?section=agents");
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      const team = projectWithoutRoles(page, solo.key).getByRole("button", {
+        name: locale === "ru" ? "Собрать команду" : "Build a team",
+        exact: true,
+      });
+      await expect(team).toHaveClass("quiet role-tab-team");
+      await expect(team).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+      const openProject = projectWithoutRoles(page, solo.key).getByRole(
+        "link",
+        {
+          name: locale === "ru" ? "Открыть проект" : "Open project",
+          exact: true,
+        },
+      );
+      await expect(openProject).toHaveClass("quiet role-tab-team");
+      await expect(openProject).toHaveCSS("text-decoration-line", "none");
+      await expect(team).toHaveCSS("text-decoration-line", "none");
+      await expect(
+        projectWithoutRoles(page, handProject.key).getByText(
+          locale === "ru" ? "Запущен вручную" : "Started by hand",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(
+        projectWithoutRoles(page, handProject.key).getByRole("button", {
+          name:
+            locale === "ru" ? "Сделать агентом" : "Make it the project agent",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        group(page, recoveryProject.name).locator(
+          ".global-roster-relaunch button",
+        ),
+      ).toBeEnabled();
+      if (width === 1024) {
+        await page.addStyleTag({
+          content: `
+            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+            .sections { grid-row: 2; grid-column: 1; display: flex; }
+            .shell { grid-row: 2; grid-column: 2; }
+            .topbar-menu { display: none; }
+          `,
+        });
+      }
+      if (width !== 390)
+        await expect(page.locator(".sections")).toBeInViewport();
+      expect(await horizontalOverflow(page)).toEqual([]);
+      await capture(page, info, `actions-${locale}`);
+    });
+  }
 }
 
 // -------------------------------------------------------------------- Tests

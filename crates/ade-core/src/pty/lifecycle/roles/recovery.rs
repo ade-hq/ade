@@ -3,11 +3,14 @@
 //! (recovery.md, reconcile and resume).
 
 use crate::{
-    accounts::moves::BillingCheck,
+    accounts::{gate, moves::BillingCheck},
     claude::{Confirmation, StartSource},
     homes::codex_process::Recorded,
     ipc::receipts::Receipt,
-    store::{Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite},
+    store::{
+        AccountRecord, Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite,
+        account_plan::EffectiveAccountPlan,
+    },
     supervisor::duty::MAX_ATTEMPTS,
     wire::{
         JsonObject,
@@ -54,6 +57,7 @@ pub(in crate::pty::lifecycle) struct Admission {
     episode: Episode,
     op_id: String,
     account_id: String,
+    plan: Option<EffectiveAccountPlan>,
     /// The assigned duty role that asked, or `None` for ADE's own writer.
     duty: Option<String>,
     /// The account as its billing route and sign-in were checked: an owner's
@@ -61,8 +65,20 @@ pub(in crate::pty::lifecycle) struct Admission {
     route: String,
 }
 
+struct ExactResume {
+    role: AdapterRole,
+    row: TerminalRecord,
+    location: Location,
+    project: ProjectRecord,
+    binding: AdapterSession,
+    resume_supported: bool,
+    account: Option<AccountRecord>,
+    source: String,
+    plan: Option<EffectiveAccountPlan>,
+}
+
 /// What the billing route and sign-in checks of an account depended on.
-fn route_key(row: &crate::store::AccountRecord) -> String {
+fn route_key(row: &AccountRecord) -> String {
     let account = &row.account;
     json!([
         account.client,
@@ -87,6 +103,57 @@ fn refused(reason: &str) -> Failure {
 }
 
 impl Admission {
+    fn check_plan(&self, store: &Store) -> Result<()> {
+        let plan = super::super::managed_plan::read(store, &self.episode.project_id)?;
+        if plan != self.plan {
+            return Err(refused("plan_changed"));
+        }
+        if let Some(plan) = plan
+            && gate::managed::entry(&plan.plan, &self.account_id).is_none()
+        {
+            return Err(refused("account_policy"));
+        }
+        Ok(())
+    }
+
+    fn check_account(&self, service: &Service, store: &Store) -> Result<AccountRecord> {
+        let account = store
+            .account(&self.account_id)
+            .map_err(store_failure)?
+            .ok_or_else(|| refused("account"))?;
+        if route_key(&account) != self.route {
+            return Err(refused("account"));
+        }
+        if service.recovery_verdict(&account) != LimitVerdict::Room {
+            return Err(refused("reading"));
+        }
+        Ok(account)
+    }
+
+    /// Account settings or readings may change after the spawn intent commits.
+    pub(in crate::pty::lifecycle) fn recheck_before_spawn(
+        &self,
+        service: &Service,
+        store: &Store,
+    ) -> Result<()> {
+        self.check_plan(store)?;
+        if self.plan.is_some() {
+            let account = self.check_account(service, store)?;
+            if let Some(refusal) = gate::start_refusal(
+                store,
+                &account,
+                Some(&self.episode.project_id),
+                now(),
+                service.accounts.limits.fresh_ms,
+            )
+            .map_err(store_failure)?
+            {
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     /// Under the tab fence and the store lock, right where the spawn is
     /// committed: the same episode, policy, authority and room as planned.
     pub(in crate::pty::lifecycle) fn admit(
@@ -113,6 +180,9 @@ impl Admission {
             .is_some()
         {
             return Err(refused("stopped"));
+        }
+        if now() >= episode.deadline_at {
+            return Err(refused("deadline"));
         }
         store
             .recovery_policy(&episode.role_id)
@@ -144,13 +214,8 @@ impl Admission {
         {
             return Err(refused("crash_budget"));
         }
-        let account = store
-            .account(&self.account_id)
-            .map_err(store_failure)?
-            .ok_or_else(|| refused("account"))?;
-        if route_key(&account) != self.route {
-            return Err(refused("account"));
-        }
+        self.check_plan(store)?;
+        self.check_account(service, store)?;
         if let Some((client, _)) = &episode.session
             && crate::accounts::select(
                 store,
@@ -164,9 +229,6 @@ impl Admission {
             .is_err()
         {
             return Err(refused("account_policy"));
-        }
-        if service.recovery_verdict(&account) != LimitVerdict::Room {
-            return Err(refused("reading"));
         }
         episode.state = EpisodeState::Starting;
         episode.attempts += 1;
@@ -251,6 +313,21 @@ impl Manager {
     ) -> Attempt {
         match self.recover_role_inner(service, store, episode, op_id, duty) {
             Ok(attempt) => attempt,
+            Err(failure)
+                if failure.retryable
+                    && failure
+                        .details
+                        .get("reason")
+                        .and_then(|value| value.as_str())
+                        == Some("pick_state_changed") =>
+            {
+                Attempt::Wait {
+                    reason: "plan_changed",
+                    until: None,
+                    evidence: false,
+                    account: episode.account_id.clone(),
+                }
+            }
             Err(failure) => {
                 let reason = failure
                     .details
@@ -289,27 +366,51 @@ impl Manager {
             let mut guard = store.lock().expect("store poisoned");
             self.recovery_checks(service, &mut guard, episode, writer)?
         };
-        let (role, row, location, project, binding, account) = match checked {
+        let exact = match checked {
             Ok(checked) => checked,
             Err(attempt) => return Ok(attempt),
         };
-        let account_id = account.account.id.clone();
+        let ExactResume {
+            role,
+            row,
+            project,
+            binding,
+            source,
+            plan,
+            ..
+        } = &exact;
+        let mut order = Some(_order);
+        let mut replace = |otherwise| {
+            if !plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
+                return Ok(otherwise);
+            }
+            drop(order.take());
+            Ok(self
+                .recover_on_successor(service, store, &exact, episode, op_id, duty)?
+                .unwrap_or(otherwise))
+        };
         let wait = |reason, until, evidence| Attempt::Wait {
             reason,
             until,
             evidence,
-            account: Some(account_id.clone()),
+            account: Some(source.clone()),
+        };
+        if !exact.resume_supported {
+            return replace(Attempt::GiveUp("not_resumable".into()));
+        }
+        let Some(mut account) = exact.account.clone() else {
+            return replace(Attempt::GiveUp("account_policy".into()));
         };
         // Room on a current reading and every start gate clear. A missing,
         // stale or incomplete reading cannot authorize a launch, so the reader
         // is asked once within its interval; an unknown gate is read once too.
-        let mut account = account;
-        let unknown_gate = |account: &crate::store::AccountRecord| {
-            crate::accounts::gate::start_blockers(
+        let unknown_gate = |account: &AccountRecord| {
+            gate::start_blockers(
                 &store.lock().expect("store poisoned"),
                 account,
                 Some(&project.id),
                 now(),
+                service.accounts.limits.fresh_ms,
             )
             .map(|blockers| {
                 blockers
@@ -341,7 +442,7 @@ impl Manager {
             .filter(|reset| *reset > now());
         let verdict = service.recovery_verdict(&account);
         if verdict == LimitVerdict::Unknown {
-            return Ok(wait("reading", recorded_reset, recorded_reset.is_some()));
+            return replace(wait("reading", recorded_reset, recorded_reset.is_some()));
         }
         // Every blocker counts: the latest known reset among the reached
         // windows and the gates schedules the wake when all of them have one
@@ -351,11 +452,12 @@ impl Manager {
             blockers.push(("limit", reading_reset(&account).or(recorded_reset)));
         }
         blockers.extend(
-            crate::accounts::gate::start_blockers(
+            gate::start_blockers(
                 &store.lock().expect("store poisoned"),
                 &account,
                 Some(&project.id),
                 now(),
+                service.accounts.limits.fresh_ms,
             )
             .map_err(store_failure)?
             .into_iter()
@@ -364,7 +466,7 @@ impl Manager {
         if let Some((reason, _)) = blockers.first() {
             let known = blockers.iter().all(|(_, reset)| reset.is_some());
             let until = blockers.iter().filter_map(|(_, reset)| *reset).max();
-            return Ok(wait(reason, until.filter(|_| known), known));
+            return replace(wait(reason, until.filter(|_| known), known));
         }
         // The billing route and the live sign-in, as a move checks its target.
         let adapter = store
@@ -383,35 +485,50 @@ impl Manager {
         };
         match service.recovery_route(&account, row.cwd_canonical.as_path(), billing) {
             Ok(()) => {}
-            Err((true, reason)) => return Ok(wait(reason, None, false)),
-            Err((false, reason)) => return Ok(Attempt::GiveUp(reason.into())),
+            Err((true, reason)) => return replace(wait(reason, None, false)),
+            Err((false, reason)) => return replace(Attempt::GiveUp(reason.into())),
         }
         let route = route_key(&account);
         let Ok(turn) = repository_turn(service, store, &project.id) else {
             return Ok(wait("repository", None, false));
         };
-        let session = self.session(&row)?;
+        let session = self.session(row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         if session.running().is_some() {
             return Ok(Attempt::Cancel("superseded"));
         }
+        if super::super::moves::refuse_moving(&session).is_err()
+            || super::super::handovers::refuse(&store.lock().expect("store poisoned"), &role.id)
+                .is_err()
+        {
+            return Ok(wait("transition_in_progress", None, false));
+        }
+        let location = {
+            let db = store.lock().expect("store poisoned");
+            role_location(service, &db, &project.id, &role_cwd(row))?
+        };
         let mut launch = match plan_role(
             service,
-            role,
-            row,
+            role.clone(),
+            row.clone(),
             location,
-            &project,
+            project,
             LaunchOptions {
                 // The resume keeps the previous generation's mode.
                 managed: None,
                 account_id: Some(&account.account.id),
                 registered_role: true,
                 prompt: None,
-                resume: Some(&binding),
+                resume: Some(binding),
                 gated: true,
             },
         ) {
             Ok(launch) => launch,
+            Err(failure) if failure.code == ErrorCode::NotResumable => {
+                drop(_fence);
+                drop(turn);
+                return replace(Attempt::GiveUp("not_resumable".into()));
+            }
             Err(failure) if failure.retryable => return Ok(wait("busy", None, false)),
             Err(failure) => return Err(failure),
         };
@@ -436,6 +553,7 @@ impl Manager {
             episode: episode.clone(),
             op_id: op_id.into(),
             account_id: account.account.id.clone(),
+            plan: plan.clone(),
             duty: duty.map(|(role, _)| role.to_owned()),
             route,
         });
@@ -468,31 +586,214 @@ impl Manager {
                     .ok()
                     .and_then(|code| code.as_str().map(str::to_owned))
                     .unwrap_or_else(|| "internal".into());
+                let reason = failure
+                    .details
+                    .get("recovery")
+                    .and_then(|value| value.as_str());
                 if admitted {
-                    return Ok(Attempt::Failed(code));
+                    return Ok(Attempt::Failed(reason.map_or(code, str::to_owned)));
                 }
-                Ok(
-                    match failure
-                        .details
-                        .get("recovery")
-                        .and_then(|value| value.as_str())
-                    {
-                        Some("changed") => Attempt::Cancel("superseded"),
-                        Some("stopped") => Attempt::Cancel("stopped"),
-                        Some("policy") => Attempt::Cancel("authority_changed"),
-                        Some("reading" | "account") => wait("reading", None, false),
-                        Some("account_policy") => Attempt::GiveUp("account_policy".into()),
-                        Some("attempts") => Attempt::GiveUp("attempts".into()),
-                        Some("crash_budget") => Attempt::GiveUp("crash_budget".into()),
-                        _ if failure.code == ErrorCode::AccountUnusable => {
-                            wait("gate", None, false)
-                        }
-                        _ if failure.retryable => wait("busy", None, false),
-                        _ => Attempt::GiveUp(code),
-                    },
-                )
+                Ok(match reason {
+                    Some("changed") => Attempt::Cancel("superseded"),
+                    Some("stopped") => Attempt::Cancel("stopped"),
+                    Some("policy") => Attempt::Cancel("authority_changed"),
+                    Some("reading" | "account") => wait("reading", None, false),
+                    Some("plan_changed") => wait("plan_changed", None, false),
+                    Some("account_policy") => Attempt::GiveUp("account_policy".into()),
+                    Some("attempts") => Attempt::GiveUp("attempts".into()),
+                    Some("crash_budget") => Attempt::GiveUp("crash_budget".into()),
+                    _ if failure.code == ErrorCode::AccountUnusable => wait("gate", None, false),
+                    _ if failure.retryable => wait("busy", None, false),
+                    _ => Attempt::GiveUp(code),
+                })
             }
         }
+    }
+
+    fn recover_on_successor(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        exact: &ExactResume,
+        episode: &Episode,
+        op_id: &str,
+        duty: Option<(&str, &Receipt)>,
+    ) -> Result<Option<Attempt>> {
+        use super::super::{handovers, managed_plan};
+        let Some(plan) = &exact.plan else {
+            return Ok(None);
+        };
+        let adapter = store
+            .lock()
+            .expect("store poisoned")
+            .claude_generation(&exact.row.id, exact.row.generation)
+            .map_err(store_failure)?
+            .ok_or_else(|| refused("unverified"))?;
+        let id = exact
+            .binding
+            .id
+            .as_deref()
+            .ok_or_else(|| refused("unverified"))?;
+        let mut excluded = std::collections::BTreeSet::from([exact.source.clone()]);
+        let (kind, review) = managed_plan::active_route(store, &exact.role)?;
+        loop {
+            let pick = match managed_plan::choose(
+                service,
+                store,
+                plan.clone(),
+                managed_plan::successor(&exact.role, kind, &exact.source, true),
+                review.clone(),
+                exact.location.cwd.as_path(),
+                excluded.clone(),
+            ) {
+                Ok(pick) => Arc::new(pick),
+                Err(cause) if cause.code == ErrorCode::NoAccount => return Ok(None),
+                Err(cause) => return Err(cause),
+            };
+            let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
+            let admission = Admission {
+                episode: episode.clone(),
+                op_id: op_id.into(),
+                account_id: account.account.id.clone(),
+                plan: exact.plan.clone(),
+                duty: duty.map(|(role, _)| role.to_owned()),
+                route: route_key(&account),
+            };
+            let resume =
+                if exact.resume_supported && pick.selected.tuple.client == exact.binding.client {
+                    self.resume_on_successor(
+                        service,
+                        store,
+                        exact,
+                        (&adapter, id),
+                        (pick.clone(), admission),
+                        duty,
+                    )?
+                } else {
+                    Err(not_resumable("different_client"))
+                };
+            let result = match resume {
+                Err(cause)
+                    if cause.code == ErrorCode::MoveNotSupported
+                        || cause.code == ErrorCode::NotResumable =>
+                {
+                    self.managed_handover(
+                        service,
+                        store,
+                        handovers::ManagedHandover {
+                            role_id: &exact.role.id,
+                            generation: exact.row.generation,
+                            source: handovers::ManagedSource::Ended,
+                            pick,
+                            recovery: Some(Admission {
+                                episode: episode.clone(),
+                                op_id: op_id.into(),
+                                account_id: account.account.id.clone(),
+                                plan: exact.plan.clone(),
+                                duty: duty.map(|(role, _)| role.to_owned()),
+                                route: route_key(&account),
+                            }),
+                            recovery_receipt: duty.map(|(_, receipt)| receipt),
+                            recovery_op_id: Some(op_id),
+                        },
+                    )
+                }
+                result => result,
+            };
+            if let Ok(result) = result {
+                return Ok(Some(Attempt::Started {
+                    target: exact.row.generation + 1,
+                    result: duty.is_some().then_some(result),
+                }));
+            }
+            let db = store.lock().expect("store poisoned");
+            if db
+                .open_episode(&episode.role_id)
+                .map_err(store_failure)?
+                .is_some_and(|current| {
+                    current.op_id.as_deref() == Some(op_id)
+                        && current.state == EpisodeState::Starting
+                })
+            {
+                return Ok(Some(Attempt::Failed("replacement_spawn".into())));
+            }
+            if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
+                return Ok(Some(Attempt::Cancel("superseded")));
+            }
+            excluded.insert(account.account.id);
+        }
+    }
+
+    fn resume_on_successor(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        exact: &ExactResume,
+        (adapter, id): (&crate::claude::Generation, &str),
+        (pick, admission): (Arc<super::super::managed_plan::Pick>, Admission),
+        duty: Option<(&str, &Receipt)>,
+    ) -> Result<Result<JsonObject>> {
+        use super::super::{handovers, moves};
+        let operations = self.project_role_operations(&exact.project.id);
+        let _order = operations.lock().expect("role operations poisoned");
+        let turn = repository_turn(service, store, &exact.project.id)?;
+        let session = self.session(&exact.row)?;
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let target = {
+            let db = store.lock().expect("store poisoned");
+            handovers::refuse(&db, &exact.role.id)?;
+            moves::refuse_moving(&session)?;
+            let current = terminal(&db, &exact.row.id)?;
+            check_respawn(&current, exact.row.generation)?;
+            // Check the same authority before writing into the successor's history.
+            let mut next = current;
+            next.generation += 1;
+            admission.admit(service, &db, &next)?;
+            pick.recheck(service, &db, None)?
+        };
+        if let Err(cause) = moves::prepare_recovery_resume(service, adapter, &target, id) {
+            return Ok(Err(cause));
+        }
+        let mut role = exact.role.clone();
+        pick.apply(&mut role);
+        let location = role_location(
+            service,
+            &store.lock().expect("store poisoned"),
+            &exact.project.id,
+            &role_cwd(&exact.row),
+        )?;
+        let mut launch = match plan_role(
+            service,
+            role,
+            exact.row.clone(),
+            location,
+            &exact.project,
+            LaunchOptions {
+                managed: None,
+                account_id: Some(&target.account.id),
+                registered_role: true,
+                prompt: None,
+                resume: Some(&exact.binding),
+                gated: true,
+            },
+        ) {
+            Ok(launch) => launch,
+            Err(cause) => return Ok(Err(cause)),
+        };
+        pick.pin(service, &target, &mut launch.plan)?;
+        launch.saves_account = false;
+        launch.non_metered = true;
+        launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
+        launch.recovery = Some(admission);
+        launch.account_pick = Some(pick);
+        Ok(self.launch_role(
+            service,
+            store,
+            duty.map(|(_, receipt)| receipt),
+            &session,
+            (launch, turn),
+            false,
+        ))
     }
 
     /// An idle Codex resume's proof where R3 has one (accounts.md 5.4): the
@@ -569,19 +870,7 @@ impl Manager {
         store: &mut Store,
         episode: &Episode,
         writer: RecoverySource,
-    ) -> Result<
-        std::result::Result<
-            (
-                AdapterRole,
-                TerminalRecord,
-                Location,
-                ProjectRecord,
-                AdapterSession,
-                crate::store::AccountRecord,
-            ),
-            Attempt,
-        >,
-    > {
+    ) -> Result<std::result::Result<ExactResume, Attempt>> {
         let stop = |attempt| Ok(Err(attempt));
         let give_up = |reason: &str| Ok(Err(Attempt::GiveUp(reason.into())));
         let Some(policy) = store
@@ -657,10 +946,7 @@ impl Manager {
         {
             return give_up("binding_changed");
         }
-        if !binding.resumable {
-            return give_up("not_resumable");
-        }
-        if store
+        let supported_version = !store
             .claude_generation(&row.id, row.generation)
             .map_err(store_failure)?
             .is_some_and(|adapter| {
@@ -668,10 +954,7 @@ impl Manager {
                     .binding
                     .notes
                     .contains(&AdapterNote::UnsupportedVersion)
-            })
-        {
-            return give_up("unsupported_resume");
-        }
+            });
         let id = binding
             .id
             .as_deref()
@@ -709,17 +992,43 @@ impl Manager {
         {
             return give_up("account_policy");
         }
-        let Some(account) = store.account(&source).map_err(store_failure)? else {
-            return give_up("account_removed");
-        };
-        if crate::accounts::moves::metered_refusal(&account).is_some() {
-            return give_up("metered");
+        let plan = super::super::managed_plan::read(store, &project.id)?;
+        if !supported_version && !plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
+            return give_up("unsupported_resume");
         }
-        if matches!(
-            account.account.sign_in.state,
-            SignInState::SignedOut | SignInState::Expired
-        ) {
-            return give_up("sign_in");
+        let account = store.account(&source).map_err(store_failure)?;
+        if account
+            .as_ref()
+            .is_some_and(|account| account.account.client != binding.client)
+        {
+            return give_up("binding_changed");
+        }
+        let refusal = if plan
+            .as_ref()
+            .is_some_and(|plan| gate::managed::entry(&plan.plan, &source).is_none())
+        {
+            Some("account_policy")
+        } else {
+            match &account {
+                None => Some("account_removed"),
+                Some(account) if crate::accounts::moves::metered_refusal(account).is_some() => {
+                    Some("metered")
+                }
+                Some(account)
+                    if matches!(
+                        account.account.sign_in.state,
+                        SignInState::SignedOut | SignInState::Expired
+                    ) =>
+                {
+                    Some("sign_in")
+                }
+                Some(_) => None,
+            }
+        };
+        if let Some(reason) = refusal
+            && !plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
+        {
+            return give_up(reason);
         }
         let Ok(location) = role_location(service, store, &project.id, &role_cwd(&row)) else {
             return give_up("checkout");
@@ -728,7 +1037,18 @@ impl Manager {
             return give_up("checkout");
         }
         let binding = binding.clone();
-        Ok(Ok((role, row, location, project, binding, account)))
+        let resume_supported = binding.resumable && supported_version;
+        Ok(Ok(ExactResume {
+            role,
+            row,
+            location,
+            project,
+            binding,
+            resume_supported,
+            account: account.filter(|_| refusal.is_none()),
+            source,
+            plan,
+        }))
     }
 
     /// Stop an attempted generation that did not prove its session, through

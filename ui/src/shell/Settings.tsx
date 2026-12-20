@@ -5,6 +5,7 @@
 import {
   For,
   Show,
+  createEffect,
   createSignal,
   onSettled,
   useContext,
@@ -16,9 +17,12 @@ import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { CliSessions } from "../core/CliSessions";
+import { EditorSetting } from "../core/Editor";
 import { NotificationSettings } from "../core/NotificationSettings";
+import { PickPolicySettings } from "../core/PickPolicySettings";
 import { createAction, ErrorMessage, useCore } from "../core/parts";
 import {
+  pickPolicySetting,
   settingText,
   settingsRegistry,
   settingsSummary,
@@ -56,6 +60,7 @@ const text = strings.shell;
 const sectionOrder = [
   "general",
   "accounts",
+  pickPolicySetting,
   "catalogue",
   "notifications",
   "access",
@@ -71,6 +76,7 @@ const sectionIds = sectionOrder.filter((section) =>
 const icons: Record<SettingsSection, () => JSX.Element> = {
   general: GearIcon,
   accounts: UsersIcon,
+  [pickPolicySetting]: LayersIcon,
   catalogue: LayersIcon,
   notifications: BellIcon,
   access: ShieldIcon,
@@ -81,8 +87,32 @@ const icons: Record<SettingsSection, () => JSX.Element> = {
 
 const param = "settings";
 
+/**
+ * The sections «Настройки» shows: the developer's only with its tools on;
+ * «Навыки и MCP» runs on demo data until the catalogue's wire (S11-j,
+ * S11-b) lands, so on a core only with demo data shown (S11-f); model
+ * selection only to the owner (ADE-304); and command line access only from
+ * a source with role control (control.md section 10).
+ */
+export function shownSettingsSections(facts: {
+  developer: boolean;
+  core: boolean;
+  developerShown: boolean;
+  control: boolean;
+  owner: boolean;
+}): SettingsSection[] {
+  return sectionIds.filter(
+    (id) =>
+      (id !== "developer" || facts.developer) &&
+      (id !== "catalogue" || !facts.core || facts.developerShown) &&
+      (id !== pickPolicySetting || facts.owner) &&
+      (id !== "cli" || facts.control),
+  );
+}
+
 /** A section's name and hint; «Доступ из командной строки» names its own. */
-function sectionTitle(section: SettingsSection): string {
+export function sectionTitle(section: SettingsSection): string {
+  if (section === pickPolicySetting) return settingText(section, "label");
   return section === "cli"
     ? settingText("cli_sessions", "label")
     : text.settings.sections[section];
@@ -231,6 +261,7 @@ function General(props: { offerDeveloper: boolean }) {
         />
       </div>
     ),
+    editor: () => <EditorSetting />,
     terminal_screen_reader: () => (
       <SettingsSwitch
         class="terminal-screen-reader"
@@ -303,20 +334,24 @@ export function SettingsPage(props: {
   const source = useContext(ProjectsSourceContext);
   const core = source.core;
   const [picked, pick] = createPicked();
+  const [owner, setOwner] = createSignal(false);
+  createEffect(
+    () => core?.terminalClient()?.welcome.principal.kind,
+    (principal) => {
+      if (principal) setOwner(principal === "owner");
+    },
+  );
   const developer = () =>
     props.developer !== undefined &&
     (props.developerShown === true || developerMode());
-  // S11-f: «Навыки и MCP» runs on demo data until the catalogue's wire
-  // (S11-j, S11-b) lands; keep the catalogue in demo mode even when
-  // the preview supplies simulated core actions for other settings.
   const sections = () =>
-    sectionIds.filter(
-      (id) =>
-        (id !== "developer" || developer()) &&
-        (id !== "catalogue" || !core || props.developerShown) &&
-        // control.md section 10: a source without role control has no sessions.
-        (id !== "cli" || source.control !== undefined),
-    );
+    shownSettingsSections({
+      developer: developer(),
+      core: Boolean(core),
+      developerShown: props.developerShown === true,
+      control: source.control !== undefined,
+      owner: owner(),
+    });
   const shown = (): SettingsSection => {
     const current = picked();
     return current && sections().includes(current) ? current : "general";
@@ -342,6 +377,8 @@ export function SettingsPage(props: {
         );
       case "accounts":
         return core ? <AccountsSettings /> : <NeedsCore section={section} />;
+      case pickPolicySetting:
+        return core && <PickPolicySettings core={core} />;
       case "catalogue":
         return <CatalogueSettings />;
       case "notifications":

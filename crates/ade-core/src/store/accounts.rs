@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Change, Millis, Store, StoreError,
+    account_plan::{self, AccountPlanMode, AccountPlanSource, EffectiveAccountPlan},
     entities::{
         apply_changes, enum_text, from_json, from_text, optional_json, read_many, read_one, to_json,
     },
@@ -14,8 +15,7 @@ use crate::{
     wire::{
         accounts::{
             Account, AccountBinding, AccountClient, AccountHome, AccountLimitReading,
-            AccountProjectEntry, AccountProjectSettings, AccountSignIn, HomeState, LimitSource,
-            LimitVerdict,
+            AccountProjectSettings, AccountSignIn, HomeState, LimitSource, LimitVerdict,
         },
         usage::UsageNoneWhy,
     },
@@ -161,6 +161,8 @@ impl Store {
         }
         let stored = reading.clone().or_else(|| {
             failure.map(|_| AccountLimitReading {
+                codex_credits: None,
+                codex_reset_grants: None,
                 source: LimitSource::ClaudeUsageCommand,
                 read_at: timestamp(at),
                 verdict: LimitVerdict::Unknown,
@@ -376,20 +378,10 @@ impl Store {
             [project],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?.unwrap_or_default();
-        let allowed = read_many(
-            &self.connection,
-            "SELECT p.account_id, p.spend_cap, a.client FROM project_accounts p
-             JOIN accounts a ON a.id = p.account_id WHERE p.project_id = ?1
-             ORDER BY p.position, p.account_id",
-            [project],
-            |row| {
-                Ok(AccountProjectEntry {
-                    account_id: row.get("account_id")?,
-                    client: Some(from_text(row, "client")?),
-                    spend_cap: optional_json(row, "spend_cap")?,
-                })
-            },
-        )?;
+        let allowed = account_plan::read_primary(&self.connection, project)?
+            .into_iter()
+            .map(|entry| entry.account)
+            .collect();
         Ok(AccountProjectSettings {
             project_id: project.into(),
             auto_move,
@@ -408,13 +400,67 @@ impl Store {
         Ok(())
     }
 
+    /// The project's saved plan. Creation copies the owner's template into that plan.
+    /// An empty plan stays empty.
+    pub fn effective_account_plan(
+        &self,
+        project: &str,
+    ) -> Result<EffectiveAccountPlan, StoreError> {
+        let saved = self.project_account_plan_in_snapshot(project)?;
+        Ok(EffectiveAccountPlan {
+            source: match saved.mode {
+                AccountPlanMode::Managed => AccountPlanSource::Project,
+                AccountPlanMode::Legacy => AccountPlanSource::Legacy,
+            },
+            revision: saved.revision,
+            plan: saved.adoption_draft(),
+        })
+    }
+
+    /// Whether ADE has ever registered the account, removed ones included.
+    pub(crate) fn knows_account(&self, id: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// New sessions on an account since `since`, oldest first, each with whether its admission is
+    /// still pending. A pending one counts whatever its age. A resumed session and a spawn that
+    /// failed are no new session.
+    pub(crate) fn account_session_starts(
+        &self,
+        id: &str,
+        since: Millis,
+    ) -> Result<Vec<(Millis, bool)>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT started_at, state = 'spawning' AS pending FROM generations
+             WHERE json_extract(launch, '$.account_id') = ?1
+               AND (state = 'spawning' OR started_at > ?2)
+               AND COALESCE(json_extract(launch, '$.adapter.binding.session_mode'), 'new') = 'new'
+               AND COALESCE(end_reason, '') <> 'spawn_failed'
+             ORDER BY started_at, terminal_id, n",
+            params![id, since],
+            |row| Ok((row.get("started_at")?, row.get("pending")?)),
+        )
+    }
+
+    pub(crate) fn has_managed_account_plan(&self, project: &str) -> Result<bool, StoreError> {
+        account_plan::is_managed(&self.connection, project)
+    }
+
     pub(crate) fn account_affected_projects(
         &self,
         id: &str,
     ) -> Result<Vec<AccountProjectSettings>, StoreError> {
         let projects: Vec<String> = read_many(
             &self.connection,
-            "SELECT project_id FROM project_accounts WHERE account_id = ?1 ORDER BY project_id",
+            "SELECT p.project_id FROM project_accounts p
+             LEFT JOIN project_account_settings s ON s.project_id = p.project_id
+             WHERE p.account_id = ?1 AND COALESCE(s.plan_mode, 'legacy') = 'legacy'
+             ORDER BY p.project_id",
             [id],
             |row| Ok(row.get(0)?),
         )?;
@@ -441,29 +487,21 @@ pub(super) fn replace_project_accounts(
     settings: &AccountProjectSettings,
 ) -> Result<(), StoreError> {
     let project = &settings.project_id;
-    connection.execute(
-        "INSERT INTO project_account_settings (project_id, auto_move, limit_share_percent)
-         VALUES (?1, ?2, ?3) ON CONFLICT (project_id) DO UPDATE SET
-         auto_move = excluded.auto_move, limit_share_percent = excluded.limit_share_percent",
+    let changed = connection.execute(
+        "INSERT INTO project_account_settings (project_id, auto_move, limit_share_percent, revision)
+         VALUES (?1, ?2, ?3, 1) ON CONFLICT (project_id) DO UPDATE SET
+         auto_move = excluded.auto_move, limit_share_percent = excluded.limit_share_percent,
+         revision = revision + 1 WHERE plan_mode = 'legacy'",
         params![project, settings.auto_move, settings.limit_share_percent],
     )?;
-    connection.execute(
-        "DELETE FROM project_accounts WHERE project_id = ?1",
-        [project],
-    )?;
-    for (position, entry) in (0_i64..).zip(&settings.allowed) {
-        connection.execute(
-            "INSERT INTO project_accounts (project_id, account_id, position, spend_cap)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![
-                project,
-                entry.account_id,
-                position,
-                entry.spend_cap.as_ref().map(to_json).transpose()?
-            ],
-        )?;
+    if changed == 0 {
+        return Err(StoreError::ManagedAccountPlan);
     }
-    Ok(())
+    account_plan::replace_primary(
+        connection,
+        project,
+        settings.allowed.iter().map(|entry| (entry, None, None)),
+    )
 }
 
 pub(super) fn set_terminal_accounts(
@@ -567,7 +605,19 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
 }
 
 pub(super) fn clear_preferences(connection: &Connection, id: &str) -> Result<(), StoreError> {
-    connection.execute("DELETE FROM project_accounts WHERE account_id = ?1", [id])?;
+    connection.execute(
+        "INSERT INTO project_account_settings (project_id, revision)
+         SELECT project_id, 1 FROM project_accounts WHERE account_id = ?1
+         ON CONFLICT (project_id) DO UPDATE SET revision = revision + 1 WHERE plan_mode = 'legacy'",
+        [id],
+    )?;
+    connection.execute(
+        "DELETE FROM project_accounts WHERE account_id = ?1 AND NOT EXISTS (
+            SELECT 1 FROM project_account_settings s
+            WHERE s.project_id = project_accounts.project_id AND s.plan_mode = 'managed'
+         )",
+        [id],
+    )?;
     connection.execute("DELETE FROM role_accounts WHERE account_id = ?1", [id])?;
     Ok(())
 }

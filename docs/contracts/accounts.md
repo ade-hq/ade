@@ -324,7 +324,7 @@ On both create and respawn, the core checks each binding separately. An unusable
 
 - Role: S2's role record keeps a saved account per client (`role_accounts`, section 7). An explicit role start or restart saves the chosen account for its client. A completed move also updates it (5.4), so the next start without an explicit choice uses the saved account.
 - Subscription: `Account.limit_ceiling_percent` is the maximum share of that subscription's limit ADE may use across projects. It accepts a whole number from 0 through 100, or `null` for no ceiling (the default). Owners set it with `account.update`. An omitted field leaves the ceiling as it was, and `null` clears it. A non-null ceiling requires a subscription. Changing the account to another kind clears its ceiling.
-- Project: `AccountProjectSettings` holds `auto_move` (5.1), `limit_share_percent`, and `allowed`, an ordered list of entries with `account_id` and `spend_cap`.
+- Legacy project policy: `AccountProjectSettings` holds `auto_move` (5.1), `limit_share_percent`, and `allowed`, an ordered list of entries with `account_id` and `spend_cap`.
   - The first allowed account of a client is the project's preferred account for rule 3 of 3.1.
   - The list is authoritative for automatic moves: they take targets from it and from nowhere else (5.3).
   - An empty list means no project preference or automatic move target. A launch continues to rule 4 when rules 1 and 2 name no account.
@@ -332,6 +332,14 @@ On both create and respawn, the core checks each binding separately. An unusable
   - `limit_share_percent` is the share of each subscription's limit this project may use. It accepts a whole number from 0 through 100, or `null` for all limits (the default). Omitting it on replacement has the same meaning as `null`. Projects can share a subscription and work in parallel, subject to the subscription ceiling and each project's own share (4.4).
   - `spend_cap` (`AccountSpendCap`: amount in minor units, ISO 4217 currency, period) is stored for S4, whose spend ledger will enforce it. Until then a cap bounds nothing, and no move lands on a metered or unknown-overage account (5.1).
   - `auto_move` defaults to `false`. Setting it to `true` enables moves onto verified non-metered targets after a verified limit prompt (5.1).
+
+Schema v25 adds managed plan storage under the [Account plan contract](account-plan.md#storage-and-compatibility). Each primary entry adds nullable weekly and five-hour shares. Overflow entries have a separate order and can carry an account-wide maximum for one normalized vendor window. The mode and revision cover both lists. Adoption preserves the legacy policy for rollback and leaves existing role preferences intact. A legacy write to a managed project returns a conflict. Removed account IDs stay in managed lists until edited.
+
+An implicit managed role start uses the per-kind model, effort and account selected by [the native picker](pick.md). It ranks all primary tuples before overflow and uses saved account order to break ties within a tuple. The running account belongs to the generation. Managed selection leaves the saved per-client preferences available to legacy starts.
+
+The optional global template is copied in the registration transaction when project creation initializes a repository or clones a new checkout. Adding an existing folder, restoring or relocating a project, and setting up a sandbox keep their own policies. The storage slice leaves managed edits and template configuration behind the core boundary until the negotiated interface and enforcement are available.
+
+`account.project.get` includes `plan_limits` when a managed plan exists. It returns the primary rows followed by overflow, including unavailable saved accounts and an empty array for an empty plan. The legacy account and share fields remain readable. Usage projects the same managed gates for its live accounts.
 
 ADE stores, shows and enforces the subscription ceiling and the project share (4.4): it refuses starts and stops running sessions at the end of their turn. Team shares will join them as another gate of 4.4.
 
@@ -353,6 +361,36 @@ ADE resolves the CLI executable once for version, auth status, and quota. It ver
 ADE sends a single `get_usage` control frame via `claude -p --input-format stream-json` with the transcript scan disabled. It accepts one matching success reply with zero API duration, cost and model usage, an eligible subscription, and valid structured windows. Extra reply fields and unrelated JSON stream records are ignored after the model-call check. A window with null utilization is kept with `used_percent: null`, so the reading is incomplete and the verdict is `unknown`. A failed or unrecognised response can fall back to headless `/usage` within the original deadline. The fallback requires a successful zero-turn result and validated structured quota rows. Both paths map five-hour, weekly and scoped weekly windows to the same account window names. [Anthropic Agent SDK protocol declarations](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk/v/0.3.346)
 
 Model-call evidence, including an API retry event, blocks idle probes for that account and CLI version across restarts. A launched fallback without a complete bounded capture also blocks that pair. A failed read returns `reading: null` and records a reason for `usage.limits`. A blocked read checks the installed version before deciding whether the account can be tried again. Live ADE sessions continue to report limits through the status line.
+
+#### Display fields for Limits (ADE-310)
+
+- Claude's idle `get_usage` reader keeps `rate_limits.model_scoped[].display_name`.
+  The `/usage` reader keeps `rate_limits.limits[].scope.model.display_name` on
+  `weekly_scoped` windows. The legacy control fields `seven_day_opus` and
+  `seven_day_sonnet` name those model families explicitly. Both readers store
+  the name in optional `AccountLimitWindow.model`. The ordinal window key
+  remains the quota identifier. A scope without a model, including
+  `seven_day_oauth_apps`, can omit the display field.
+- Codex stores the optional `AccountLimitReading.codex_credits` from
+  `rateLimits.credits` (`balance` in Codex credits and `unlimited`) and
+  `codex_reset_grants` from `rateLimitResetCredits` (`available_count` from
+  `availableCount`, and `earliest_reported_expires_at` from the earliest
+  available full-reset detail with a reported expiry). The vendor can return
+  fewer details than the reported count. Values describe the reading at
+  `read_at`; both blocks are display-only, including when windows are absent.
+  ADE never calls the reset-credit redemption operation.
+- An administrator can record API grant observations from the provider console
+  or a budget record in ADE's config directory as `api-grants.json`. The file
+  is a JSON object keyed by live ADE account UUID. Each entry has RFC 3339
+  `observed_at`, optional RFC 3339 `expires_at`, and optional nonnegative
+  amounts in USD in `remaining_usd`, `spent_usd` and `spend_usd_per_day`.
+  Record the amounts from the same grant and leave each unreported field
+  absent. Use a fresh reading after
+  renewing a grant or changing the account's billing identity. The core reads
+  a regular file of at most 256 KiB on each limits query, ignores observations
+  from the future and exposes the values as optional `api_grant` for API-key
+  and prepaid accounts. Project spend caps remain separate. The file holds
+  observation data only and ADE makes no billing calls for it.
 
 ### 4.2 Verdict, freshness, unknown is full
 
@@ -399,6 +437,8 @@ The owner sets how far ADE may use each subscription (`limit_ceiling_percent`, 3
 
 `AccountLimitGate` carries the state, `percent` (the use the gate compares, rounded down to a whole percent, or null), `window` (the window that decides, or null) and `resets_at` (when an `at` gate lifts, or null when no reset time is known).
 
+A managed plan applies each primary entry's weekly and optional five-hour share and each overflow entry's configured maximum. A reached gate or removal from the plan stops a running role at its established turn boundary. With switching enabled, the core considers a successor using the managed order in 5.3.
+
 Windows of a reading. The gate reads the account's stored reading (4.1). A window's length is its `window_minutes`. Without one, `five_hour` has 300 minutes and `seven_day` and `seven_day_scoped.<n>` have 10,080. Other windows have no known length. A window ends at its `resets_at`. Without one, it ends at the reading's `read_at` plus its length when that length is known. Otherwise it has no known end. A window whose end has passed has reset: the vendor restarts that window's use at its reset time, so the gate counts it as 0% used until a later reading says more. This differs from 4.2 on purpose. A move needs proof of room on a target now, while a gate holds a cap, and a vendor's own reset time lifts a cap. A window that has not ended is current.
 
 The subscription ceiling C of account X:
@@ -416,7 +456,9 @@ The share S of project P on subscription X. One formula, stateless, computed whe
 4. P's share of w is U × Pw / Aw. When Aw is 0, ADE recorded no use on X in the window: all of U was used outside ADE, and every project on X carries the whole of it, so P's share is U. The comparison is exact: the share is `at` when U × Pw ≥ S × Aw, or U ≥ S when Aw is 0. `percent` shows the largest share over the windows, rounded down.
 5. `at` when any window is `at`, with the same rule for `window` and `resets_at` as the ceiling. Otherwise `unknown` under the ceiling's `unknown` conditions, or when a current window has no start. Otherwise `under`.
 
-Use that ADE did not see counts against ADE's projects. U includes everything the vendor counted on the account: ADE's sessions in every project, a `claude` or `codex` typed outside ADE, the vendor's own chat apps and other machines. The formula charges that use to ADE's projects in proportion to their own records. A project alone on an account therefore carries the whole reading, and so does every project on an account where ADE recorded no use in the window, such as a Codex account: ADE records no Codex usage yet. The formula may stop a project early, never late. The Settings text says that a share includes use of that account outside ADE. Records the adapter has not committed yet (adapters.md 7 rule 3) shift only the ratio between projects. A share can fall when another project uses more of the same account, and it lifts when the window resets.
+Use that ADE did not see counts against ADE's projects. U includes everything the vendor counted on the account: ADE's sessions in every project, a `claude` or `codex` typed outside ADE, the vendor's own chat apps and other machines. ADE charges that use to projects in proportion to their ledger records, including Codex's verified per-response records. A project alone on an account carries the whole reading. If the ledger has no recorded activity and no known ingestion gap, each project carries the full reading. A share can change when another project uses the same account. Observed usage can overshoot the share during a turn or between vendor readings.
+
+Managed entries use separate weekly and five-hour shares, with the same allocation formula and inclusive comparison. The core recognizes window durations and normalized Claude Code names. A missing required window, a stale vendor reading, or a known unreadable generation overlapping that window makes the configured share unknown. A zero share holds independently of observations. An unlimited share still shows an estimate when available. The managed projection returns the vendor total, estimate and reset from the same window. The subscription ceiling and real vendor limit apply independently across windows. Overflow compares total vendor usage in the named window and holds only when it exceeds the maximum. A missing current observation makes a configured maximum unknown.
 
 New starts. After 3.1 picks account X for a role start or restart in project P (`agent.start`, `agent.relaunch`, and `account.resolve`, which shows what a start would do), the core checks the ceiling of X and then the share of P on X. Neither check applies to accounts other than `subscription` or to sandbox projects. When either gate is `unknown`, the core first reads X's limits once by 4.3's `account.read_limits` path (its minimum interval applies) and checks again. Then the start is refused with `account_unusable` and no fall-through to a later rule (3.1):
 
@@ -569,6 +611,8 @@ A move by hand checks the owner's target against the same four checks, in the or
 
 The target must also pass the gates of 4.4 for the tab's project: its subscription ceiling and the project's share on it, with the one fresh read for an unknown gate that a start has. This comes after the four checks, so the admission order is the four checks, then the gates. A gate that is reached or unknown refuses the move with `account_unusable` and the reasons and `details` of 4.4 (`ceiling_reached`, `ceiling_unknown`, `share_reached`, `share_unknown`), which say why. The whole rule of this section runs again right before the target's spawn (`starting`, 5.4), whatever the age of the move: the four checks with the sign-in the client reports then, a reading taken then, and the gates, as every start checks its gates. A change in between, such as the owner making T metered or T's reading reaching its limit, refuses the move with the reason above and spawns nothing. Sandbox projects and accounts that are not subscriptions are not gated (4.4).
 
+For managed selection, the [account plan](account-plan.md#selection-and-lifecycle) supplies the ordering and handover rules. The lifecycle slice composes the per-kind ranking from ADE-275 with the shared gates, exhausts primary before checking overflow, and routes an eligible target to a same-client resume or fresh handover. The existing live billing and sign-in checks still govern unattended admission.
+
 ### 5.4 Steps and rollback
 
 Admission records the move row (`AccountMove`) under the per-role lock, with:
@@ -594,7 +638,7 @@ The binding changes only in the `done` transaction, so a crash at any step leave
 
 ### 5.5 History per client: what a move carries, and the sharing research
 
-A move needs the session's history to be findable from the target home. Card S10-i researched the sharing per client (reports ADE-87 and ADE-89) and the lead settled it (A2): Claude Code keeps the one-file carry; Codex and Qwen Code share one store among all ADE-created homes and carry nothing; a home ADE did not create, or a Codex home made before the shared store (2.4), is a plain home, whose moves are refused with `plain_home`. A Claude move carries only the one session it resumes, copied into the place where the target home's client looks for it, never the account's whole history. A Codex or Qwen move resumes the session by its id in the target, since the store is the same:
+A move needs the session's history to be findable from the target home. Card S10-i researched the sharing per client (reports ADE-87 and ADE-89) and the lead settled it (A2): Claude Code keeps the one-file carry; Codex and Qwen Code share one store among all ADE-created homes and carry nothing; for Codex and Qwen Code a home ADE did not create, or a Codex home made before the shared store (2.4), is a plain home, whose moves are refused with `plain_home`. [Continuing a past session](past-sessions.md) on its own account needs no move. A Claude Code source can be adopted, including the default home where hand-started sessions live. Refusing it would prevent continuing those sessions on another account. ADE only reads the one file there, as `claude --resume` would. An adopted Claude Code home can also be the target, including the default home. After the target checks pass, ADE may add that one transcript there or extend an earlier byte prefix of it (the rule below). It never overwrites divergent history. A Claude move carries only the one session it resumes, copied into the place where the target home's client looks for it, never the account's whole history. A Codex or Qwen move resumes the session by its id in the target, since the store is the same:
 
 | Client | Where history lives | What the vendor documents for using it from elsewhere | Carry or sharing in S10 | What is left open |
 | --- | --- | --- | --- | --- |
@@ -672,7 +716,7 @@ A tab whose bindings change publishes `terminal.updated` as usual.
 | `move_in_progress` | yes | `move_id`. |
 | `no_move_target` | yes | The owner's target fails the admission rule (5.3). `skipped`: the one `AccountMoveSkip`. |
 | `metered_target` | no | The target is metered or its overage is unknown (5.1, 5.3). `account_id`, `missing`: a list of `enforced_cap` (always before S4; after S4 when the project has no cap for the account) and `confirm_spend`. |
-| `move_not_supported` | no | `reason`: `single_account`, `continuation_pending` (5.2, Claude Code only), `no_session_id`, `no_resume`, `history_conflict` (Claude Code only), `plain_home` (5.5: a Qwen or Codex home without the respective shared store, as source or as target), `codex_trust_pending` (5.3, the target's Codex config lacks approval for an enabled ADE SessionStart hook), and for the limit prompt (5.2) `not_idle`, `not_at_limit`. |
+| `move_not_supported` | no | `reason`: `single_account`, `continuation_pending` (5.2, Claude Code only), `no_session_id`, `no_resume`, `history_conflict` (Claude Code only), `plain_home` (5.5: a Qwen or Codex home without the respective shared store, as source or as target. An adopted Claude Code source is allowed), `codex_trust_pending` (5.3, the target's Codex config lacks approval for an enabled ADE SessionStart hook), and for the limit prompt (5.2) `not_idle`, `not_at_limit`. |
 | `projection_needs_confirm` | no | `projection: ade` on an adopted home without `confirm_sole_writer` (2.5). `account_id` or `path`. |
 
 New `invalid_argument` reasons: `account_variable` (3.2), `owner_setup` (1.8), `home_fixed` (2.4), `auto_move_unavailable` (3.4), `not_a_candidate` (2.2), `same_account` (5.3, the target is the source).

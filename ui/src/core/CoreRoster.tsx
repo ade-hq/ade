@@ -1,8 +1,7 @@
 // «Агенты» on the real source: the project's live roles from the core, the
 // same terminals the role tabs in «Терминалы» read, and the roles that wait
-// for their first start (`role.list`, projects.md 5) with «Запустить» and
-// «Убрать». The table is the roster's (ADE-73); what a team adds (new
-// members, shares, task links) waits for S3.
+// for their first start (`role.list`, projects.md 5). Agents seen in plain
+// terminals share the roster with the managed role rows.
 import {
   For,
   Show,
@@ -10,9 +9,10 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onSettled,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
-import { modelIdAttributes } from "../clients/model-name";
+import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientModel } from "../team/session";
 import type {
   Common_AdapterRole,
@@ -22,7 +22,10 @@ import type {
 import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
 import { ChevronRight } from "../team/icons";
+import { clientNames, terminalClient } from "../terminal/agents";
 import { ErrorMessage } from "./parts";
+import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
+import type { RoleAdoption } from "./RoleAdoption";
 import {
   RoleControlLine,
   unverifiedLaunch,
@@ -213,6 +216,30 @@ function RosterLaunch(props: {
   );
 }
 
+/**
+ * Starts a role that never started, as its row's «Запустить» does; the
+ * controls refuse while one of the project's operations runs.
+ */
+export function startWaitingRole(
+  controls: ProjectTerminalActions,
+  role: Common_AdapterRole,
+  onFailure?: () => void,
+) {
+  controls.mutateRole(
+    "agent.start",
+    {
+      project_id: controls.projectId(),
+      role: { key: role.key, title: role.title },
+      client: role.client,
+      cwd: { kind: "project" },
+      ...(role.model ? { model: role.model } : {}),
+      ...(role.effort ? { effort: role.effort } : {}),
+    },
+    undefined,
+    onFailure,
+  );
+}
+
 /** A role that never started: no tab yet, started or removed from its row. */
 function WaitingRow(props: {
   controls: ProjectTerminalActions;
@@ -223,17 +250,7 @@ function WaitingRow(props: {
   const live = text.roster.live;
   const control = useRoleControl(() => props.role.id);
   const title = () => rosterTitle(props.role.title, control());
-  const start = () => {
-    const role = props.role;
-    props.controls.mutateRole("agent.start", {
-      project_id: props.controls.projectId(),
-      role: { key: role.key, title: role.title },
-      client: role.client,
-      cwd: { kind: "project" },
-      ...(role.model ? { model: role.model } : {}),
-      ...(role.effort ? { effort: role.effort } : {}),
-    });
-  };
+  const start = () => startWaitingRole(props.controls, props.role);
   return (
     <div
       class="agent-row agent-row-waiting"
@@ -379,6 +396,7 @@ export function createCoreRoster(
     );
   return {
     terminals,
+    roles,
     waiting,
     failed: () => liveRoles() === null && read().state === "failed",
     /** The role read; the core's own role list counts as read. */
@@ -434,29 +452,86 @@ function RoleTaskLine(props: { task: RoleTask }) {
 export function CoreRoster(props: {
   controls: ProjectTerminalActions;
   roster: CoreProjectRoster;
+  adoption: RoleAdoption;
   /** Brings the role's terminal into view. */
   onOpen: (terminalId: string) => void;
+  adding: boolean;
+  terminalDefaults?: RoleLaunchDefaults;
+  onAdd: (open: boolean) => void;
   /** The task a role holds, from the task journal; none without it. */
   taskOf?: (roleId: string) => RoleTask | null;
 }) {
   const titleId = createUniqueId();
   const columns = text.roster.columns;
   const { terminals, waiting, failed, count } = props.roster;
+  const standalone = createMemo(() =>
+    props.controls.terminals().flatMap((terminal) => {
+      if (terminal.agent || terminal.state !== "running") return [];
+      const client = terminal.hand_session?.client ?? terminalClient(terminal);
+      return client ? [{ terminal, client }] : [];
+    }),
+  );
+  const team = () =>
+    props.roster
+      .roles()
+      .flatMap((role) =>
+        role.removed_at === null
+          ? [{ name: role.title, state: "idle" as const }]
+          : [],
+      );
+  const [defaults, setDefaults] = createSignal<RoleLaunchDefaults>();
+  let addButton: HTMLButtonElement | undefined;
+  let opener: HTMLButtonElement | undefined;
+  const add = (from: HTMLButtonElement, seed?: RoleLaunchDefaults) => {
+    opener = from;
+    setDefaults(seed);
+    props.controls.action.clear();
+    props.onAdd(true);
+  };
+  const close = () => {
+    props.onAdd(false);
+    setDefaults(undefined);
+    props.controls.action.clear();
+    const button = opener;
+    opener = undefined;
+    onSettled(() => (button?.isConnected ? button : addButton)?.focus());
+  };
   return (
     <section class="team-section" aria-labelledby={titleId}>
       <div class="team-section-head">
         <h3 id={titleId} tabindex="-1" data-view-title>
           {text.roster.title}
         </h3>
-        <span class="count">{strings.number(count())}</span>
+        <span class="count">
+          {strings.number(count() + standalone().length)}
+        </span>
+        <Show when={props.controls.roleAvailable() && !props.adding}>
+          <button
+            ref={(element) => (addButton = element)}
+            type="button"
+            class="roster-add ov-button"
+            disabled={props.controls.busy() || props.adoption.checking()}
+            onClick={(event) => add(event.currentTarget)}
+          >
+            {text.roster.add}
+          </button>
+        </Show>
       </div>
+      <Show when={props.adding}>
+        <CoreRoleForm
+          controls={props.controls}
+          team={team()}
+          defaults={props.terminalDefaults ?? defaults()}
+          onClose={close}
+        />
+      </Show>
       <Show when={failed()}>
         <p class="muted" role="status">
           {text.roster.live.failed}
         </p>
       </Show>
       <Show
-        when={count() > 0}
+        when={count() > 0 || standalone().length > 0}
         fallback={
           <div class="region-empty">
             <p class="empty-title">{text.roster.live.empty}</p>
@@ -464,7 +539,11 @@ export function CoreRoster(props: {
           </div>
         }
       >
-        <div class="roster-table" data-live="">
+        <div
+          class="roster-table"
+          data-live=""
+          data-standalone={standalone().length ? "" : undefined}
+        >
           <div class="roster-columns" aria-hidden="true">
             <span class="roster-column-name">{columns.agent}</span>
             <span>{columns.model}</span>
@@ -504,10 +583,111 @@ export function CoreRoster(props: {
                 </li>
               )}
             </For>
+            <For each={standalone()} keyed={({ terminal }) => terminal.id}>
+              {(item) => {
+                const nameId = createUniqueId();
+                const terminal = () => item().terminal;
+                const client = () => item().client;
+                const facts = () => terminal().hand_session;
+                const adoption = props.adoption.forTerminal(
+                  terminal,
+                  client,
+                  add,
+                );
+                const account = () =>
+                  props.controls
+                    .accounts()
+                    ?.list()
+                    .find((item) => item.id === facts()?.account_id)?.label;
+                const clientName = () => clientNames[client()];
+                return (
+                  <li class="roster-item roster-standalone">
+                    <div class="agent-row agent-row-standalone">
+                      <span class="agent-mark" aria-hidden="true">
+                        {agentShort(clientName())}
+                      </span>
+                      <button
+                        type="button"
+                        class="quiet agent-row-identity"
+                        onClick={() => props.onOpen(terminal().id)}
+                      >
+                        <AgentRowName id={nameId} name={clientName()} />
+                      </button>
+                      <span class="agent-row-details">
+                        <span
+                          class="agent-row-model"
+                          {...modelIdAttributes(facts()?.model)}
+                        >
+                          <ClientName client={client()}>
+                            {modelName(facts()?.model ?? role.default)}
+                          </ClientName>
+                        </span>
+                        <span
+                          class="agent-row-account"
+                          translate="no"
+                          title={account() ?? text.noAccount}
+                        >
+                          {account() ?? text.noAccount}
+                        </span>
+                        <span class="agent-row-state">
+                          <span class="agent-state" data-tone="muted">
+                            <span class="state-dot" aria-hidden="true" />
+                            <span>{strings.terminal.standalone}</span>
+                          </span>
+                        </span>
+                        <span
+                          class="agent-row-task"
+                          translate="no"
+                          title={terminal().cwd}
+                        >
+                          {folder(terminal().cwd)}
+                        </span>
+                      </span>
+                      <div class="agent-row-adopt">
+                        <Show when={adoption.visible()}>
+                          <button
+                            type="button"
+                            class="ov-button"
+                            disabled={
+                              props.adding ||
+                              props.controls.busy() ||
+                              props.adoption.checking()
+                            }
+                            aria-describedby={
+                              adoption.reason() ? adoption.id : undefined
+                            }
+                            onClick={(event) =>
+                              void adoption.check(event.currentTarget)
+                            }
+                          >
+                            {adoption.label()}
+                          </button>
+                        </Show>
+                      </div>
+                    </div>
+                    <Show when={adoption.reason()}>
+                      {(reason) => (
+                        <p
+                          class="muted roster-standalone-choice"
+                          id={adoption.id}
+                          role="status"
+                        >
+                          {reason()}
+                        </p>
+                      )}
+                    </Show>
+                  </li>
+                );
+              }}
+            </For>
           </ul>
         </div>
       </Show>
-      <Show when={waiting().length > 0 && props.controls.action.error()}>
+      <Show
+        when={
+          !props.adding && waiting().length > 0 && props.controls.action.error()
+        }
+      >
         {(error) => <ErrorMessage error={error()} />}
       </Show>
     </section>

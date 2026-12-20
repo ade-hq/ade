@@ -7,6 +7,20 @@ use super::{Args, Client, Command, Failure, output, roles, terminals, worktrees}
 pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitCode, Failure> {
     let project = project(client, args.project.as_deref()).await?;
     match args.command {
+        Command::OwnerPages(ref command) => {
+            return command
+                .execute(
+                    client,
+                    project
+                        .as_deref()
+                        .ok_or_else(|| Failure::usage("This command requires a project"))?,
+                    &args,
+                )
+                .await;
+        }
+        Command::Pick(ref command) => {
+            return command.execute(client, project.as_deref(), &args).await;
+        }
         Command::Settings(ref command) => {
             return command.execute(client, project.as_deref(), args.json).await;
         }
@@ -72,6 +86,31 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
         Command::Context => client.call("control.context", json!({})).await?,
         Command::ProjectList => client.call("project.list", json!({})).await?,
         Command::ProjectCi => client.call("project.ci", scope).await?,
+        Command::ProjectRunShow => client.call("project.run.show", scope).await?,
+        Command::ProjectRunClear => {
+            client
+                .write("project.run.clear", scope, args.op_id, None)
+                .await?
+        }
+        Command::ProjectRunSet {
+            label,
+            command,
+            worktree,
+        } => {
+            client
+                .write(
+                    "project.run.set",
+                    json!({
+                        "project_id": project,
+                        "command": command,
+                        "label": label,
+                        "checkout": {"kind": if *worktree { "caller_worktree" } else { "main" }}
+                    }),
+                    args.op_id,
+                    None,
+                )
+                .await?
+        }
         Command::RoleList => client.call("role.list", scope).await?,
         Command::RoleShow(key) => {
             let role = role(client, &scope, key).await?;
@@ -176,6 +215,8 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
         | Command::Mail(_)
         | Command::Events(_)
         | Command::Reviews(_)
+        | Command::Pick(_)
+        | Command::OwnerPages(_)
         | Command::Settings(_)
         | Command::Merge(_) => {
             unreachable!("handled before the read commands")
