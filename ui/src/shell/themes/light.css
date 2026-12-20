@@ -7,11 +7,12 @@
   color-scheme: light;
 
   /* Surfaces and text: a pale grey page, white blocks, raised rows and menus
-     a step darker so they still part from a block. */
+     a step darker so they still part from a block. The border is the only
+     edge of some controls, so it keeps 3:1 on all three. */
   --canvas: #f3f4f8;
   --surface: #ffffff;
   --surface-raised: #eef0f5;
-  --border: #d6d9e3;
+  --border: #83889c;
   --text: #161a28;
   --text-muted: #4b5266;
 
