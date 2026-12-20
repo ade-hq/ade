@@ -1,0 +1,372 @@
+import { expect, test } from "@playwright/test";
+import { en } from "../src/i18n/en";
+import { ru } from "../src/i18n/ru";
+import type { Args, ClientFrame, Result } from "../src/ipc/wire";
+import type {
+  Common_Account,
+  Common_AccountPlan,
+  Common_Project,
+} from "../src/ipc/wire.generated";
+import { accounts, teamProject } from "./support/control-core";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+
+type Setup = FixtureBuild & {
+  locale: "en" | "ru";
+  project: Common_Project;
+  accounts: Common_Account[];
+};
+
+// The built browser has no desktop file picker. Carry the reviewed IPC values
+// through confirmation and a new page load, so the editor has no preset quotas.
+function bridge(setup: Setup) {
+  localStorage.setItem("ade.ui.language.v1", setup.locale);
+  const epoch = "01a254bc-f780-7000-8000-5eed00000000";
+  const core = {
+    version: "0.1.0",
+    build: setup.build,
+    instance_id: epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: new Date().toISOString(),
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    limits,
+    store: { state: "ok" },
+    git: { available: true, version: null },
+    environment: {
+      source: "inherited",
+      warning: null,
+      read_at: core.started_at,
+    },
+    projects_root: "/projects",
+  };
+  const callbacks = new Map<number, (message: unknown) => void>();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let selected = 0;
+  let reviewed: Common_AccountPlan | undefined;
+  const project = setup.project;
+  const send = (frame: object) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(frame));
+    const message = new Uint8Array(bytes.length + 1);
+    message.set(bytes, 1);
+    channel?.({ index: index++, message });
+  };
+  function answer(frame: Extract<ClientFrame, { t: "req" }>) {
+    const reply = (result: object) =>
+      send({ t: "res", id: frame.id, ev: 1, ok: true, result });
+    switch (frame.op) {
+      case "core.status":
+        return reply(status);
+      case "events.subscribe":
+        return reply({
+          sub: 1,
+          cursor: { epoch, ev: 1 },
+          snapshot: {
+            core: status,
+            projects: [project],
+            accounts: setup.accounts,
+            terminals: [],
+            roles: [],
+            operations: [],
+            worktrees: [],
+          },
+        });
+      case "project.list":
+        return reply({ root: "/projects", projects: [project] });
+      case "account.list":
+        return reply({ accounts: setup.accounts });
+      case "account.detect":
+        return reply({ clients: [], candidates: [] });
+      case "account.client_icons":
+        return reply({ icons: [] });
+      case "terminal.list":
+        return reply({ terminals: [] });
+      case "role.list":
+        return reply({ roles: [] });
+      case "worktree.list":
+        return reply({ worktrees: [] });
+      case "account.project.get":
+        return reply({
+          settings: { project_id: project.id, allowed: [], auto_move: false },
+        });
+      case "account.plan.get": {
+        const saved = sessionStorage.getItem("imported-plan");
+        const projectRead = (frame.args as Args<"account.plan.get">).project_id;
+        return reply({
+          revision: 1,
+          mode: projectRead ? "managed" : "template",
+          plan: projectRead && saved ? JSON.parse(saved) : null,
+          roles: [],
+          limits: [],
+        });
+      }
+      case "account.import.preview": {
+        const choices = (frame.args as Args<"account.import.preview">).choices;
+        const pin = choices?.pins?.[0];
+        const approved = !!(pin?.apply && pin.reduced);
+        const auto_move = pin?.auto_move ?? false;
+        const quotas = setup.accounts.map(
+          ({ label }) =>
+            pin?.quotas?.find((q) => q.source_id === label) ?? {
+              source_id: label,
+              limit_share_percent: null,
+              five_hour_share_percent: null,
+            },
+        );
+        const labels = quotas.map((q) => q.source_id);
+        const ready = approved && !!choices?.holds_reviewed;
+        reviewed = ready
+          ? {
+              auto_move,
+              overflow: [],
+              allowed: setup.accounts.map(({ id, client }, i) => ({
+                account_id: id,
+                client,
+                spend_cap: null,
+                limit_share_percent: quotas[i]!.limit_share_percent,
+                five_hour_share_percent: quotas[i]!.five_hour_share_percent,
+              })),
+            }
+          : undefined;
+        return reply({
+          preview_id: ready
+            ? "01a254bc-f780-7000-8000-5eed00000002"
+            : "01a254bc-f780-7000-8000-5eed00000001",
+          ready,
+          accounts: setup.accounts.map((row) => ({
+            source_id: row.label,
+            label: row.label,
+            client: row.client,
+            home: row.home.path,
+            disposition: "reuse",
+            issue: null,
+            review: false,
+            replacement_required: false,
+            paused: false,
+            kind: row.kind,
+            overage: row.overage,
+            current_ceiling: 85,
+            reserve_ceiling: 90,
+            switch_ceiling: null,
+            ceiling: 85,
+            is_default: row.is_default,
+          })),
+          projects: [{ id: project.id, name: project.name }],
+          roles: [],
+          account_options: [],
+          not_imported: [
+            "accounts.json/accounts[]/share",
+            "accounts.json/projects[]/overflow",
+          ],
+          pins: [
+            {
+              name: project.name,
+              project_id: project.id,
+              disposition: approved ? "update" : "keep",
+              issue: approved ? null : "confirm_reduced_pin",
+              original: [labels[0]!, "Archive", labels[1]!],
+              reduced: labels,
+              current: [],
+              current_share: null,
+              share: null,
+              plan: {
+                managed: false,
+                current_auto_move: false,
+                auto_move,
+                quotas,
+                candidates: [
+                  {
+                    kind: "implementation",
+                    model: "gpt-6.2-sol",
+                    accounts: labels,
+                  },
+                  { kind: "routine", model: "gpt-6.1-terra", accounts: labels },
+                  { kind: "standing", model: null, accounts: [] },
+                ],
+              },
+            },
+          ],
+        } satisfies Result<"account.import.preview">);
+      }
+      case "account.import.confirm":
+        if (!reviewed) throw new Error("Missing reduced-list approval");
+        sessionStorage.setItem("imported-plan", JSON.stringify(reviewed));
+        return reply({ accounts: 0, pins: 1, roles: 0 });
+      default:
+        return reply({});
+    }
+  }
+  Object.assign(window, {
+    isTauri: true,
+    __ADE_DESKTOP__: { locale: setup.locale, ownFrame: false },
+    __TAURI_INTERNALS__: {
+      transformCallback(fn: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, fn);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        if (command === "desktop_build") return setup.desktop;
+        if (command === "plugin:dialog|open")
+          return selected++
+            ? "/fixture/compact.json"
+            : "/fixture/accounts.json";
+        if (command === "core_open") {
+          channel = callbacks.get(
+            (args as { channel: { id: number } }).channel.id,
+          );
+          return { conn: 1 };
+        }
+        if (command === "core_send") {
+          const frame = JSON.parse(
+            new TextDecoder().decode((args as Uint8Array).subarray(1)),
+          ) as ClientFrame;
+          if (frame.t === "hello")
+            send({
+              t: "welcome",
+              protocol: 1,
+              core,
+              limits,
+              features: ["accounts", "account_plan", "agents"],
+              principal: { kind: "owner", via: "peer" },
+              grants: [{ ops: ["*"], scope: { kind: "all" } }],
+            });
+          if (frame.t === "req") answer(frame);
+        }
+        return null;
+      },
+    },
+  });
+}
+
+for (const locale of ["ru", "en"] as const) {
+  const strings = locale === "ru" ? ru : en;
+  const text = strings.accounts.importRouter;
+  const plan = strings.accounts.plan;
+  for (const width of [390, 1024, 1200, 1440]) {
+    test(`Import a reduced managed plan in ${locale} at ${width}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+      const rows = accounts.slice(0, 2).map((account, i) => ({
+        ...account,
+        label: i ? "Studio" : "Work",
+        client: "codex" as const,
+        overage: "none" as const,
+        home: { ...account.home, path: `/accounts/codex-${i}` },
+      }));
+      await addCoreBridge<Setup>(page, bridge, {
+        locale,
+        accounts: rows,
+        project: {
+          ...teamProject,
+          name: locale === "ru" ? "Мастерская" : "Workshop",
+        },
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      await page.getByRole("button", { name: text.title }).click();
+      const dialog = page.getByRole("dialog");
+      for (const file of ["accounts.json", "compact.json"])
+        await dialog
+          .getByRole("button", { name: text.selectFile(file) })
+          .click();
+      await dialog
+        .getByRole("button", { name: text.preview, exact: true })
+        .click();
+      const confirm = dialog.getByRole("button", { name: text.confirm });
+      await dialog.getByLabel(text.holds).check();
+      await dialog.getByRole("button", { name: text.refresh }).click();
+      await expect(
+        dialog.getByText(text.reasons.confirm_reduced_pin),
+      ).toBeVisible();
+      await expect(confirm).toBeDisabled();
+      await dialog.getByLabel(text.applyReduced).check();
+      await dialog.getByLabel(plan.automatic).check();
+      const work = dialog.locator(".import-quota").first();
+      const unlimited = work.getByRole("checkbox", { name: plan.unlimited });
+      await unlimited.first().uncheck();
+      await work.getByLabel(plan.weekly).fill("35");
+      await unlimited.last().uncheck();
+      await work.getByLabel(plan.short).fill("12");
+      await dialog.getByRole("button", { name: text.refresh }).click();
+      await expect(confirm).toBeEnabled();
+      const preview = dialog.locator(".import-plan");
+      await expect(preview).toContainText(text.adoptPlan);
+      await expect(preview).toContainText(text.switchChange(false, true));
+      await expect(preview).toContainText(
+        strings.core.pickPolicy.kinds.implementation,
+      );
+      await expect(preview).toContainText("Work → Studio");
+      await expect(work.getByLabel(plan.weekly)).toHaveValue("35");
+      await expect(work.getByLabel(plan.short)).toHaveValue("12");
+      await expect(dialog.getByLabel(plan.automatic)).toBeChecked();
+      await expect(
+        dialog
+          .locator(".import-quota")
+          .last()
+          .getByLabel(plan.unlimited)
+          .first(),
+      ).toBeChecked();
+      await page.evaluate(() => document.fonts.ready);
+      expect(
+        await dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBe(0);
+      const capture = (name: string) =>
+        shot(page, {
+          path: info.outputPath(`import-plan-${name}-${locale}-${width}.png`),
+          animations: "disabled",
+        });
+      await preview.evaluate((node) => node.scrollIntoView({ block: "start" }));
+      await capture("preview");
+      await preview
+        .locator("dl")
+        .evaluate((node) => node.scrollIntoView({ block: "center" }));
+      await capture("candidates");
+      await confirm.click();
+      await expect(dialog.getByRole("status")).toContainText(
+        locale === "ru" ? "Сохранено" : "Saved",
+      );
+      await page.goto(`/?project=${teamProject.id}&tab=settings`);
+      const editor = page.locator(".account-plan");
+      await editor.getByRole("button", { name: plan.edit }).click();
+      const first = editor.locator("[data-account-id]").first();
+      await expect(first).toContainText("Work");
+      await expect(first.getByLabel(plan.weekly)).toHaveValue("35");
+      await first.locator("summary").click();
+      await expect(first.locator("details")).toContainText("12");
+      await expect(editor.getByLabel(plan.automatic)).toBeChecked();
+      if (width >= 1024) await expect(page.locator("#projects")).toBeVisible();
+      if (width >= 1200) await expect(page.locator(".sections")).toBeVisible();
+      await editor
+        .locator("h4")
+        .evaluate((node) => node.scrollIntoView({ block: "start" }));
+      await page.evaluate(() => document.fonts.ready);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBe(width);
+      await capture("editor");
+      if (width === 1024) {
+        await page.locator(".topbar-menu").click();
+        await expect(page.locator("dialog.drawer[open]")).toBeVisible();
+        await capture("editor-rail");
+      }
+    });
+  }
+}

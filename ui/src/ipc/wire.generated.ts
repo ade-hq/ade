@@ -4344,6 +4344,17 @@ export type Accounts_import_pin_row = {
   current: string[];
   current_share: number | null;
   share: number | null;
+  plan?: {
+    managed: boolean;
+    current_auto_move: boolean;
+    auto_move: boolean;
+    quotas: Accounts_import_quota[];
+    candidates: {
+      kind: Pick_policy_kind;
+      model: string | null;
+      accounts: string[];
+    }[];
+  };
 };
 
 export type Accounts_import_role_row = {
@@ -6324,6 +6335,8 @@ export type Accounts_import_pin_choice = {
   apply?: boolean;
   reduced?: boolean;
   share?: number | null;
+  quotas?: Accounts_import_quota[];
+  auto_move?: boolean;
 };
 
 export type Accounts_import_role_choice = {
@@ -6332,6 +6345,23 @@ export type Accounts_import_role_choice = {
   key?: string | null;
   account?: string | null;
 };
+
+export type Accounts_import_quota = {
+  source_id: string;
+  limit_share_percent: number | null;
+  five_hour_share_percent: number | null;
+};
+
+export type Pick_policy_kind =
+  | "standing"
+  | "client"
+  | "helper"
+  | "routine"
+  | "research"
+  | "implementation"
+  | "review"
+  | "critical"
+  | "design";
 
 export type Common_AccountInstallPlan = {
   platform: "linux" | "macos" | "windows";
@@ -7089,17 +7119,6 @@ export type Pick_policy_tables = {
   critical?: Pick_policy_options;
   design?: Pick_policy_options;
 };
-
-export type Pick_policy_kind =
-  | "standing"
-  | "client"
-  | "helper"
-  | "routine"
-  | "research"
-  | "implementation"
-  | "review"
-  | "critical"
-  | "design";
 
 export type Pick_policy_paused_models = {
   client: Pick_policy_client;

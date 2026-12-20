@@ -1035,6 +1035,20 @@ pub struct ImportPinChoice {
     #[serde(default)]
     pub reduced: bool,
     pub share: Option<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotas: Vec<ImportQuota>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_move: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportQuota {
+    pub source_id: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub limit_share_percent: Option<u8>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub five_hour_share_percent: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1122,6 +1136,24 @@ pub struct ImportPinRow {
     pub current: Vec<String>,
     pub current_share: Option<u8>,
     pub share: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<ImportPinPlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportPinPlan {
+    pub managed: bool,
+    pub current_auto_move: bool,
+    pub auto_move: bool,
+    pub quotas: Vec<ImportQuota>,
+    pub candidates: Vec<ImportCandidates>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportCandidates {
+    pub kind: crate::pick::Kind,
+    pub model: Option<String>,
+    pub accounts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -4501,7 +4501,24 @@ export const en = {
       paused:
         "A zero ceiling is a persistent hold. Change it in Accounts to resume use.",
       change: (before: string, after: string) => `Preview ${before} → ${after}`,
-      pinPolicy: `${appName} selects an explicit account first, then the saved role account, then the first matching client in this list, then the client default. A ceiling can stop a running generation.`,
+      pinPolicy:
+        "Applying an order saves a managed plan. Only accounts in that plan can start automatically. A ceiling can stop a running generation. The import skips overflow rules, grant routing and timed holds.",
+      adoptPlan: "Applying this list turns on managed mode",
+      keepPlan: "Managed mode stays on",
+      oldShare: (share: string) =>
+        `The old project share (${share}) also covered other windows. Check the separate 5-hour share.`,
+      switchChange: (before: boolean, after: boolean): string =>
+        before === after
+          ? after
+            ? "Automatic switching stays on."
+            : "Automatic switching stays off."
+          : after
+            ? "Automatic switching will turn on."
+            : "Automatic switching will turn off.",
+      byKind: "First choices by task",
+      candidateNote:
+        "Accounts are listed in order for the first matching model. At launch, adehq checks model access, sign-in and available quota. Reviews also depend on the author.",
+      noCandidate: "No matching account",
       sourceOrder: "Source order",
       currentOrder: "Current order",
       proposedOrder: "Available in source order",
@@ -4592,6 +4609,8 @@ export const en = {
         pin_empty:
           "No usable account in this pin. Skip it or resolve an account.",
         confirm_reduced_pin: "Approve the reduced list or skip this pin.",
+        invalid_pick_policy:
+          "Check the model selection rules or skip this list.",
         invalid_share: "Use a whole-number share from 0 to 100.",
         choose_role_project: "Choose the role’s project.",
         source_project_unavailable: `Register the role’s source project in ${appName}, then review again.`,

@@ -866,3 +866,39 @@
 .account-import .core-form-actions {
   flex-wrap: wrap;
 }
+
+.account-import :is(.import-plan, .import-quota, .import-candidates) {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.account-import .import-quota {
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  padding-block: var(--space-2);
+  border-block-start: 1px solid var(--border);
+}
+
+.account-import .import-quota strong {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
+.account-import .account-plan-percent {
+  flex-wrap: wrap;
+}
+
+.account-import .import-candidates div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  justify-content: space-between;
+  border-block-start: 1px solid var(--border);
+  padding-block-start: var(--space-1);
+}
+
+.account-import .import-candidates dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

@@ -1,6 +1,40 @@
 {
   "cases": [
     {
+      "name": "adopt a reduced pin with a weekly quota",
+      "ref": "accounts.schema.json#/$defs/import_preview_request",
+      "message": {
+        "t": "req",
+        "id": 171,
+        "op": "account.import.preview",
+        "args": {
+          "accounts_path": "/fixture/accounts.json",
+          "compact_path": "/fixture/compact.json",
+          "choices": {
+            "pins": [
+              {
+                "skip": false,
+                "apply": true,
+                "reduced": true,
+                "share": null,
+                "auto_move": false,
+                "quotas": [
+                  {
+                    "source_id": "studio",
+                    "limit_share_percent": 35,
+                    "five_hour_share_percent": null
+                  }
+                ]
+              }
+            ],
+            "accounts": [],
+            "roles": [],
+            "holds_reviewed": true
+          }
+        }
+      }
+    },
+    {
       "name": "read a project's account plan",
       "ref": "accounts.schema.json#/$defs/plan_get_request",
       "message": {

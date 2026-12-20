@@ -31,7 +31,7 @@ const text = strings.accounts.plan;
 const empty: Plan = { auto_move: false, allowed: [], overflow: [] };
 type Pool = "allowed" | "overflow";
 
-function PercentField(props: {
+export function PercentField(props: {
   label: string;
   value: number | null;
   change: (value: number | null) => void;
