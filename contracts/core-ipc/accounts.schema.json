@@ -125,6 +125,44 @@
       },
       "additionalProperties": false
     },
+    "import_quota": {
+      "type": "object",
+      "required": [
+        "source_id",
+        "limit_share_percent",
+        "five_hour_share_percent"
+      ],
+      "properties": {
+        "source_id": {
+          "type": "string"
+        },
+        "limit_share_percent": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "five_hour_share_percent": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "import_pin_choice": {
       "type": "object",
       "required": [],
@@ -149,6 +187,15 @@
               "type": "null"
             }
           ]
+        },
+        "quotas": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/import_quota"
+          }
+        },
+        "auto_move": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -471,6 +518,67 @@
               "type": "null"
             }
           ]
+        },
+        "plan": {
+          "type": "object",
+          "required": [
+            "managed",
+            "current_auto_move",
+            "auto_move",
+            "quotas",
+            "candidates"
+          ],
+          "properties": {
+            "managed": {
+              "type": "boolean"
+            },
+            "current_auto_move": {
+              "type": "boolean"
+            },
+            "auto_move": {
+              "type": "boolean"
+            },
+            "quotas": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/import_quota"
+              }
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "model",
+                  "accounts"
+                ],
+                "properties": {
+                  "kind": {
+                    "$ref": "pick-policy.schema.json#/$defs/kind"
+                  },
+                  "model": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "accounts": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

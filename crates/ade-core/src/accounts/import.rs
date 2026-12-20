@@ -95,7 +95,7 @@ impl Service {
     pub(crate) fn import_preview(&self, args: &ImportPreviewArgs) -> super::Result<ImportPreview> {
         (|| -> ImportResult<_> {
             let inputs = input::read(&args.accounts_path, &args.compact_path);
-            if let Some(id) = &args.previous_preview_id {
+            let previous = if let Some(id) = &args.previous_preview_id {
                 let previews = self.accounts.imports.0.lock().expect("previews poisoned");
                 let old = previews
                     .iter()
@@ -109,12 +109,18 @@ impl Service {
                 {
                     return Err(ImportError::Decision("source_changed"));
                 }
-            }
+                Some(old.destination)
+            } else {
+                None
+            };
             let inputs = inputs?;
             let ids = plan::Ids::new(&inputs);
             let handle = self.store_handle().ok_or(ImportError::Store)?;
             let store = handle.lock().expect("store poisoned");
             let destination = store.import_destination()?;
+            if previous.is_some_and(|old| old != destination) {
+                return Err(ImportError::Decision("destination_changed"));
+            }
             let plan = plan::build(self, &store, &inputs, &ids, &args.choices)?;
             let view = plan.view;
             let mut previews = self.accounts.imports.0.lock().expect("previews poisoned");
@@ -181,12 +187,17 @@ impl Service {
             }
             let receipt =
                 account_import::apply(&tx, id, &plan.accounts, &plan.pins, &plan.roles, plan.at)?;
+            let settings = plan
+                .pins
+                .iter()
+                .map(|pin| store.project_accounts(&pin.project_id))
+                .collect::<Result<Vec<_>, _>>()?;
             tx.commit().map_err(StoreError::from)?;
             preview.unchanged = receipt == ImportReceipt::default();
-            Ok(Some((receipt, plan)))
+            Ok(Some((receipt, plan, settings)))
         })()
         .map_err(ImportError::wire)?;
-        let Some((receipt, plan)) = plan else {
+        let Some((receipt, plan, settings)) = plan else {
             return Ok(ImportReceipt::default());
         };
         let mut gates = Vec::new();
@@ -202,7 +213,7 @@ impl Service {
             );
             self.publish_account_snapshot(account, added);
         }
-        for settings in plan.pins {
+        for settings in settings {
             gates.push(crate::pty::GateScope::Project(settings.project_id.clone()));
             self.hub
                 .publish(SubscriptionData::AccountProjectUpdated { settings }, None);

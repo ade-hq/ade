@@ -9,16 +9,18 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
+    pick,
     store::{
         AccountRecord, ProjectRecord, Store,
-        account_import::{PendingRole, RoleWrite},
+        account_import::{PendingRole, PinWrite, RoleWrite},
+        account_plan::{AccountPlan, AccountPlanEntry, AccountPlanMode},
     },
     wire::{
         accounts::{
-            AccountBinding, AccountClient, AccountKind, AccountProjectEntry,
-            AccountProjectSettings, ImportAccountChoice, ImportAccountOption, ImportAccountRow,
-            ImportChoices, ImportPinChoice, ImportPinRow, ImportPreview, ImportProject,
-            ImportRoleChoice, ImportRoleRow, ResolvedBy,
+            AccountBinding, AccountClient, AccountKind, AccountProjectEntry, ImportAccountChoice,
+            ImportAccountOption, ImportAccountRow, ImportCandidates, ImportChoices,
+            ImportPinChoice, ImportPinPlan, ImportPinRow, ImportPreview, ImportProject,
+            ImportQuota, ImportRoleChoice, ImportRoleRow, ResolvedBy,
         },
         agents::{AdapterRole, AdapterRoleState},
         control::{ControlRole, ControlSet},
@@ -54,7 +56,7 @@ pub(super) struct Plan {
     pub view: ImportPreview,
     pub paths: Vec<FileId>,
     pub accounts: Vec<(AccountRecord, bool)>,
-    pub pins: Vec<AccountProjectSettings>,
+    pub pins: Vec<PinWrite>,
     pub roles: Vec<RoleWrite>,
 }
 
@@ -124,6 +126,8 @@ pub(super) fn build(
         .filter_map(|row| row["id"].as_str())
         .collect();
     let pins = Pins {
+        live: &live,
+        policy: pick::load(&service.platform.paths.dirs().config, store).ok(),
         service,
         store,
         projects: &projects,
@@ -199,6 +203,7 @@ struct Candidate {
     label: String,
     home: String,
     available: bool,
+    subscription: bool,
 }
 
 impl Candidate {
@@ -210,6 +215,7 @@ impl Candidate {
             client: account.client,
             label: account.label.clone(),
             home: account.home.path.clone(),
+            subscription: account.kind == AccountKind::Subscription,
             available: account.limit_ceiling_percent != Some(0),
         }
     }
@@ -516,6 +522,8 @@ fn account_current(service: &Service, row: &AccountRecord) -> bool {
 }
 
 struct Pins<'a, 'b> {
+    live: &'a [AccountRecord],
+    policy: Option<pick::ActivePolicy>,
     service: &'a Service,
     store: &'a Store,
     projects: &'a [ProjectRecord],
@@ -560,6 +568,7 @@ impl<'a> Pins<'a, '_> {
                     .collect(),
                 reduced: vec![],
                 current: vec![],
+                plan: None,
                 current_share: None,
                 share: None,
             };
@@ -588,11 +597,30 @@ impl<'a> Pins<'a, '_> {
         choice: &ImportPinChoice,
         plan: &mut Plan,
     ) -> ImportResult<()> {
-        let saved = self.store.project_accounts(project)?;
-        let mut settings = saved.clone();
-        pin.current_share = saved.limit_share_percent;
-        pin.share = choice.share.or(saved.limit_share_percent);
-        let mut seen = HashSet::new();
+        let saved = self.store.project_account_plan_in_snapshot(project)?;
+        let managed = saved.mode == AccountPlanMode::Managed;
+        let mut draft = saved.adoption_draft();
+        pin.current_share = saved.legacy_share_percent;
+        pin.share = choice.share.or(pin.current_share);
+        pin.current = draft
+            .allowed
+            .iter()
+            .map(|entry| {
+                let id = &entry.account.account_id;
+                self.live
+                    .iter()
+                    .find(|row| &row.account.id == id)
+                    .map_or_else(|| id.clone(), |row| row.account.label.clone())
+            })
+            .collect();
+
+        // An existing overflow entry cannot also be approved as a primary.
+        // Leave that pool untouched and show the resulting reduction.
+        let mut seen: HashSet<_> = draft
+            .overflow
+            .iter()
+            .map(|entry| &entry.account_id)
+            .collect();
         let candidates: Vec<_> = pin
             .original
             .iter()
@@ -605,50 +633,216 @@ impl<'a> Pins<'a, '_> {
             .iter()
             .map(|(source, _)| (*source).clone())
             .collect();
-        let live = self.store.accounts()?;
-        pin.current = saved
-            .allowed
-            .iter()
-            .map(|entry| {
-                live.iter()
-                    .find(|row| row.account.id == entry.account_id)
-                    .map_or_else(|| entry.account_id.clone(), |row| row.account.label.clone())
-            })
-            .collect();
         if candidates.is_empty() {
             pin.issue = Some("pin_empty".into());
             return Ok(());
         }
         if candidates.len() != pin.original.len() && !(choice.reduced && choice.apply) {
             pin.issue = Some("confirm_reduced_pin".into());
-            return Ok(());
+        }
+
+        let mut edits = HashMap::new();
+        for quota in &choice.quotas {
+            if quota.limit_share_percent.is_some_and(|v| v > 100)
+                || quota.five_hour_share_percent.is_some_and(|v| v > 100)
+                || edits.insert(&quota.source_id, quota).is_some()
+            {
+                pin.issue = Some("invalid_share".into());
+                return Ok(());
+            }
         }
         if choice.share.is_some_and(|share| share > 100) {
             pin.issue = Some("invalid_share".into());
             return Ok(());
         }
-        if choice.apply {
-            settings.allowed = candidates
-                .into_iter()
-                .map(|(_, candidate)| AccountProjectEntry {
+        let mut quotas = Vec::new();
+        let mut allowed = Vec::new();
+        for (source, candidate) in candidates {
+            let retained = draft
+                .allowed
+                .iter()
+                .find(|entry| entry.account.account_id == candidate.id);
+            let mut entry = retained.cloned().unwrap_or_else(|| AccountPlanEntry {
+                account: AccountProjectEntry {
                     account_id: candidate.id.clone(),
                     client: Some(candidate.client),
-                    spend_cap: saved
-                        .allowed
-                        .iter()
-                        .find(|entry| entry.account_id == candidate.id)
-                        .and_then(|entry| entry.spend_cap.clone()),
-                })
-                .collect();
+                    spend_cap: None,
+                },
+                limit_share_percent: None,
+                five_hour_share_percent: None,
+            });
+            if candidate.subscription {
+                if let Some(quota) = edits.remove(source) {
+                    entry.limit_share_percent = quota.limit_share_percent;
+                    entry.five_hour_share_percent = quota.five_hour_share_percent;
+                } else if !managed || retained.is_none() {
+                    // Older previews could supply a single owner-entered weekly percentage.
+                    // A repeated import must not reset an edited managed entry.
+                    entry.limit_share_percent = choice.share.or(entry.limit_share_percent);
+                }
+                quotas.push(ImportQuota {
+                    source_id: source.clone(),
+                    limit_share_percent: entry.limit_share_percent,
+                    five_hour_share_percent: entry.five_hour_share_percent,
+                });
+            }
+            allowed.push(entry);
         }
-        settings.limit_share_percent = pin.share;
-        if settings != saved {
-            pin.disposition = "update".into();
-            plan.pins.push(settings);
-        } else if choice.apply {
-            pin.disposition = "unchanged".into();
+        if !edits.is_empty() {
+            pin.issue = Some("invalid_share".into());
+            return Ok(());
+        }
+        draft.allowed = allowed;
+        let current_auto_move = draft.auto_move;
+        draft.auto_move = choice.auto_move.unwrap_or(current_auto_move);
+        let Some(policy) = &self.policy else {
+            pin.issue = Some("invalid_pick_policy".into());
+            return Ok(());
+        };
+        pin.plan = Some(ImportPinPlan {
+            managed,
+            current_auto_move,
+            auto_move: draft.auto_move,
+            quotas,
+            candidates: self.by_kind(project, &draft, saved.revision, policy, plan)?,
+        });
+        if choice.apply && pin.issue.is_none() {
+            if managed && draft == saved.plan {
+                pin.disposition = "unchanged".into();
+            } else {
+                pin.disposition = "update".into();
+                plan.pins.push(PinWrite {
+                    project_id: project.into(),
+                    revision: saved.revision,
+                    plan: draft,
+                });
+            }
         }
         Ok(())
+    }
+
+    // C1 can project order before sign-in, but cannot inspect credentials, probe
+    // vendors or predict the review subject. Launch rechecks actual eligibility.
+    fn by_kind(
+        &self,
+        project: &str,
+        draft: &AccountPlan,
+        revision: i64,
+        policy: &pick::ActivePolicy,
+        plan: &Plan,
+    ) -> ImportResult<Vec<ImportCandidates>> {
+        use crate::accounts::gate::managed;
+        let mut snapshot = pick::Snapshot {
+            at: plan.at,
+            plan_revision: revision,
+            accounts: Vec::new(),
+            profiles: Vec::new(),
+            capacity_blocks: Vec::new(),
+            review: None,
+            room_percent: self.service.accounts.limits.room_percent,
+            fresh_ms: self.service.accounts.limits.fresh_ms,
+        };
+        let mut labels = HashMap::new();
+        for (id, entry) in managed::entries(draft) {
+            let Some(record) = plan
+                .accounts
+                .iter()
+                .map(|(record, _)| record)
+                .chain(self.live)
+                .find(|row| row.account.id == id)
+            else {
+                continue;
+            };
+            let account = &record.account;
+            let limits = managed::project(
+                self.store,
+                record,
+                project,
+                entry,
+                plan.at,
+                snapshot.fresh_ms,
+            )?;
+            if account.is_metered() || limits.unavailable.is_some() {
+                continue;
+            }
+            labels.insert(id, &account.label);
+            let pool = match entry {
+                managed::Entry::Primary(_) => pick::Pool::Primary,
+                managed::Entry::Overflow(_) => pick::Pool::Overflow,
+            };
+            snapshot.accounts.push(pick::PlanAccount {
+                id: id.into(),
+                client: account.client,
+                pool,
+                unavailable: None,
+                ceiling: account.limit_ceiling_percent,
+                hold_until: None,
+                reading: account.limits.clone(),
+                gates: limits.gates,
+                history: self.store.account_limit_history(id)?,
+                starts: self
+                    .store
+                    .account_session_starts(id, plan.at - 20 * 60 * 1000)?
+                    .into_iter()
+                    .map(|(at, pending)| pick::RecentStart { at, pending })
+                    .collect(),
+            });
+        }
+        Ok(policy
+            .kinds
+            .keys()
+            .map(|&kind| {
+                let request = pick::Request {
+                    project_id: project.into(),
+                    kind,
+                    risk: None,
+                    needs: Default::default(),
+                    image_attachments: false,
+                    intent: pick::Intent::New {
+                        unbound_worker: kind != pick::Kind::Standing,
+                    },
+                    limit_stops: Vec::new(),
+                };
+                let decision = pick::evaluate(policy, &request, &snapshot);
+                // There is deliberately no launch profile in C1. Show the native
+                // ranking conditional on model access and missing readings only.
+                // No candidate here authorizes a start or overrides a known stop.
+                let mut ranked = decision
+                    .candidates
+                    .iter()
+                    .filter(|row| {
+                        row.account_id.is_some()
+                            && row.blockers.iter().all(|block| {
+                                matches!(
+                                    block.reason,
+                                    "model_unsupported"
+                                        | "limits_unknown"
+                                        | "ceiling_unknown"
+                                        | "share_unknown"
+                                        | "overflow_maximum_unknown"
+                                        | "vendor_limit_unknown"
+                                )
+                            })
+                    })
+                    .peekable();
+                let Some(first) = ranked.peek().copied() else {
+                    return ImportCandidates {
+                        kind,
+                        model: None,
+                        accounts: Vec::new(),
+                    };
+                };
+                let accounts = ranked
+                    .filter(|row| row.tuple == first.tuple && row.pool == first.pool)
+                    .filter_map(|row| labels.get(row.account_id.as_deref()?).copied().cloned())
+                    .collect();
+                ImportCandidates {
+                    kind,
+                    model: Some(first.tuple.model.clone()),
+                    accounts,
+                }
+            })
+            .collect())
     }
 }
 
