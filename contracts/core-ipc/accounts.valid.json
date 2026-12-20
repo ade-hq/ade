@@ -266,6 +266,49 @@
       }
     },
     {
+      "name": "explain omissions and the clients for a task without a match",
+      "ref": "accounts.schema.json#/$defs/import_preview_response",
+      "message": {
+        "t": "res",
+        "id": 174,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "preview_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "ready": false,
+          "not_imported": [],
+          "accounts": [],
+          "pins": [{
+            "name": "Fixture",
+            "project_id": "01a254bc-f780-7000-8000-5eed00000002",
+            "disposition": "keep",
+            "issue": "confirm_reduced_pin",
+            "original": ["work", "archive"],
+            "reduced": ["work"],
+            "omitted": [{"source_id": "archive", "reason": "unmapped"}],
+            "current": [],
+            "current_share": null,
+            "share": null,
+            "plan": {
+              "managed": false,
+              "current_auto_move": false,
+              "auto_move": false,
+              "quotas": [],
+              "candidates": [{
+                "kind": "standing",
+                "model": null,
+                "accounts": [],
+                "policy_clients": ["claude_code"]
+              }]
+            }
+          }],
+          "roles": [],
+          "projects": [],
+          "account_options": []
+        }
+      }
+    },
+    {
       "name": "confirm an import preview",
       "ref": "accounts.schema.json#/$defs/import_confirm_request",
       "message": {

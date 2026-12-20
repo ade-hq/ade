@@ -18,7 +18,7 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountProjectEntry, ImportAccountChoice,
-            ImportAccountOption, ImportAccountRow, ImportCandidates, ImportChoices,
+            ImportAccountOption, ImportAccountRow, ImportCandidates, ImportChoices, ImportOmission,
             ImportPinChoice, ImportPinPlan, ImportPinRow, ImportPreview, ImportProject,
             ImportQuota, ImportRoleChoice, ImportRoleRow, ResolvedBy,
         },
@@ -567,6 +567,7 @@ impl<'a> Pins<'a, '_> {
                     .map(str::to_owned)
                     .collect(),
                 reduced: vec![],
+                omitted: vec![],
                 current: vec![],
                 plan: None,
                 current_share: None,
@@ -616,23 +617,30 @@ impl<'a> Pins<'a, '_> {
 
         // An existing overflow entry cannot also be approved as a primary.
         // Leave that pool untouched and show the resulting reduction.
-        let mut seen: HashSet<_> = draft
+        let overflow: HashSet<_> = draft
             .overflow
             .iter()
             .map(|entry| &entry.account_id)
             .collect();
-        let candidates: Vec<_> = pin
-            .original
-            .iter()
-            .filter_map(|source| {
-                let candidate = self.accounts.get(source.as_str())?;
-                (candidate.available && seen.insert(&candidate.id)).then_some((source, candidate))
-            })
-            .collect();
-        pin.reduced = candidates
-            .iter()
-            .map(|(source, _)| (*source).clone())
-            .collect();
+        let mut seen = HashSet::new();
+        let mut candidates = Vec::new();
+        for source in &pin.original {
+            let reason = match self.accounts.get(source.as_str()) {
+                None => "unmapped",
+                Some(candidate) if !candidate.available => "zero_ceiling",
+                Some(candidate) if overflow.contains(&candidate.id) => "in_overflow",
+                Some(candidate) if !seen.insert(&candidate.id) => "duplicate",
+                Some(candidate) => {
+                    pin.reduced.push(source.clone());
+                    candidates.push((source, candidate));
+                    continue;
+                }
+            };
+            pin.omitted.push(ImportOmission {
+                source_id: source.clone(),
+                reason: reason.into(),
+            });
+        }
         if candidates.is_empty() {
             pin.issue = Some("pin_empty".into());
             return Ok(());
@@ -826,10 +834,17 @@ impl<'a> Pins<'a, '_> {
                     })
                     .peekable();
                 let Some(first) = ranked.peek().copied() else {
+                    let mut policy_clients = Vec::new();
+                    for option in policy.options(project, kind) {
+                        if !policy_clients.contains(&option.client) {
+                            policy_clients.push(option.client);
+                        }
+                    }
                     return ImportCandidates {
                         kind,
                         model: None,
                         accounts: Vec::new(),
+                        policy_clients,
                     };
                 };
                 let accounts = ranked
@@ -840,6 +855,7 @@ impl<'a> Pins<'a, '_> {
                     kind,
                     model: Some(first.tuple.model.clone()),
                     accounts,
+                    policy_clients: Vec::new(),
                 }
             })
             .collect())

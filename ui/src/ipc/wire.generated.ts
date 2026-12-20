@@ -4341,6 +4341,10 @@ export type Accounts_import_pin_row = {
   issue: string | null;
   original: string[];
   reduced: string[];
+  omitted?: {
+    source_id: string;
+    reason: string;
+  }[];
   current: string[];
   current_share: number | null;
   share: number | null;
@@ -4351,6 +4355,7 @@ export type Accounts_import_pin_row = {
     quotas: Accounts_import_quota[];
     candidates: {
       kind: Pick_policy_kind;
+      policy_clients?: Common_AccountClient[];
       model: string | null;
       accounts: string[];
     }[];

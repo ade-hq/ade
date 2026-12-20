@@ -182,6 +182,7 @@ function bridge(setup: Setup) {
               issue: approved ? null : "confirm_reduced_pin",
               original: [sources[0]!, "Archive", sources[1]!],
               reduced: sources,
+              omitted: [{ source_id: "Archive", reason: "unmapped" }],
               current: [],
               current_share: null,
               share: null,
@@ -197,7 +198,12 @@ function bridge(setup: Setup) {
                     accounts: expired ? labels.slice(1) : labels,
                   },
                   { kind: "routine", model: "gpt-6.1-terra", accounts: labels },
-                  { kind: "standing", model: null, accounts: [] },
+                  {
+                    kind: "standing",
+                    model: null,
+                    accounts: [],
+                    policy_clients: ["claude_code"],
+                  },
                 ],
               },
             },
@@ -316,7 +322,9 @@ for (const locale of ["ru", "en"] as const) {
         dialog.getByText(text.reasons.confirm_reduced_pin),
       ).toBeVisible();
       await expect(confirm).toBeDisabled();
-      await dialog.getByLabel(text.applyReduced).check();
+      const saveReduced = dialog.getByLabel(text.applyWithout("Archive"));
+      await expect(dialog.getByText(text.pinKeep)).toBeVisible();
+      await saveReduced.check();
       await dialog.getByLabel(plan.automatic).check();
       const work = dialog.locator(".import-quota").first();
       await expect(work.locator("strong")).toContainText("Work (codex-work)");
@@ -329,6 +337,33 @@ for (const locale of ["ru", "en"] as const) {
       await dialog.getByRole("button", { name: text.refresh }).click();
       await expect(confirm).toBeEnabled();
       const preview = dialog.locator(".import-plan");
+      await expect(dialog.getByText(text.pinUpdate)).toBeVisible();
+      const orders = dialog.locator(".import-orders");
+      await expect(orders.locator("dt")).toHaveText([
+        text.sourceOrder,
+        text.currentOrder,
+        text.proposedOrder,
+      ]);
+      await expect(orders.locator("dd")).toHaveText([
+        "Work → Archive → Studio",
+        text.noPlan,
+        "Work → Studio",
+      ]);
+      const omission = dialog.locator(".import-omission");
+      await expect(omission).toContainText("Archive");
+      await expect(omission).toContainText(text.missingAccount);
+      await expect(
+        dialog.getByRole("heading", { name: text.roles, exact: true }),
+      ).toHaveCount(0);
+      const standing = preview
+        .locator(".import-candidates > div")
+        .filter({ hasText: strings.core.pickPolicy.kinds.standing });
+      await expect(standing).toContainText(text.noCandidate);
+      await expect(standing).toContainText(
+        text.standingHelp(strings.accounts.clients.claude_code),
+      );
+      await expect(dialog.getByLabel(text.skipPlan)).toBeVisible();
+      await expect(dialog.getByText(text.reviewHint)).toBeVisible();
       await expect(preview).toContainText(text.adoptPlan);
       await expect(preview).toContainText(text.switchChange(false, true));
       await expect(preview).toContainText(
@@ -345,6 +380,9 @@ for (const locale of ["ru", "en"] as const) {
           .getByLabel(plan.unlimited)
           .first(),
       ).toBeChecked();
+      const studio = dialog.locator(".import-quota").last();
+      await expect(studio.getByLabel(plan.weekly)).toBeHidden();
+      await expect(studio.getByLabel(plan.short)).toBeHidden();
       await page.evaluate(() => document.fonts.ready);
       expect(
         await dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
@@ -354,18 +392,24 @@ for (const locale of ["ru", "en"] as const) {
           path: info.outputPath(`import-plan-${name}-${locale}-${width}.png`),
           animations: "disabled",
         });
-      await preview.evaluate((node) => node.scrollIntoView({ block: "start" }));
+      await orders.evaluate((node) =>
+        node.closest("article")!.scrollIntoView({ block: "start" }),
+      );
+      await expect(omission).toBeInViewport({ ratio: 1 });
+      await expect(standing).toBeInViewport({ ratio: 1 });
       await capture("preview");
       await preview
         .locator("dl")
         .evaluate((node) => node.scrollIntoView({ block: "center" }));
       await capture("candidates");
+      await confirm.evaluate((node) => node.scrollIntoView({ block: "end" }));
+      await capture("quotas");
       await confirm.click();
       await expect(dialog.getByRole("status")).toContainText(text.refreshed);
       const implementation = preview.locator("dd").first();
       await expect(implementation).toContainText("Studio");
       await expect(implementation).not.toContainText("Work");
-      await expect(dialog.getByLabel(text.applyReduced)).toBeChecked();
+      await expect(saveReduced).toBeChecked();
       await expect(dialog.getByLabel(plan.automatic)).toBeChecked();
       await expect(work.getByLabel(plan.weekly)).toHaveValue("35");
       await expect(work.getByLabel(plan.short)).toHaveValue("12");

@@ -867,7 +867,8 @@
   flex-wrap: wrap;
 }
 
-.account-import :is(.import-plan, .import-quota, .import-candidates) {
+.account-import
+  :is(.import-plan, .import-quota, .import-candidates, .import-orders) {
   display: grid;
   gap: var(--space-2);
   min-inline-size: 0;
@@ -889,7 +890,29 @@
   flex-wrap: wrap;
 }
 
-.account-import .import-candidates div {
+.account-import
+  .account-plan-threshold:has(.account-plan-unlimited input:checked)
+  .account-plan-value {
+  display: none;
+}
+
+.account-import .import-orders dt {
+  color: var(--text-muted);
+}
+
+.account-import .import-omission {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+  color: var(--text-muted);
+}
+
+.account-import .import-omission strong {
+  color: var(--text);
+}
+
+.account-import :is(.import-orders, .import-candidates) div {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1) var(--space-3);
@@ -898,7 +921,12 @@
   padding-block-start: var(--space-1);
 }
 
-.account-import .import-candidates dd {
+.account-import :is(.import-orders, .import-candidates) dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.account-import .import-role-help {
+  flex-basis: 100%;
+  color: var(--text-muted);
 }

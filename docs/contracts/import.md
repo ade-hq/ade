@@ -98,7 +98,11 @@ data folder after switching and an adopted account then loses its home.
 [Accounts §3.4](accounts.md#34-role-and-project-settings) and
 [§4.4](accounts.md#44-ceilings-and-project-shares-ade-75) define the ADE target policies. Applying a pin adopts the [managed account plan](account-plan.md#c1-import).
 The preview shows the current and proposed orders, switching state, subscription shares and
-the first matching model and ordered accounts for each kind. Only the managed lists participate
+the first matching model and ordered accounts for each kind. A reduced pin lists each omitted
+source ID and why it was excluded (unmapped account, zero ceiling, existing overflow entry or
+duplicate). For an unmapped account, the account row gives the issue or skip decision if present.
+When no account matches, the preview lists the clients in the project's rules for that kind.
+These hints do not authorize a launch or prevent saving the plan. Only the managed lists participate
 in automatic selection. The legacy resolver still applies to projects that keep their legacy settings.
 
 Realistic event: a pin still lists an API account that C1 defers. Dropping that entry without the

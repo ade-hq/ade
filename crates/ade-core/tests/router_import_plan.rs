@@ -125,6 +125,18 @@ fn reduced_pin_requires_approval_and_preserves_native_plan_edits() {
     assert_eq!(reviewed["result"]["ready"], true, "{reviewed}");
     let pin = &reviewed["result"]["pins"][0];
     assert_eq!(pin["reduced"], json!(["two", "one"]));
+    assert_eq!(
+        pin["omitted"],
+        json!([{"source_id":"skip","reason":"unmapped"}])
+    );
+    let standing = pin["plan"]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "standing")
+        .unwrap();
+    assert_eq!(standing["accounts"], json!([]));
+    assert_eq!(standing["policy_clients"], json!(["claude_code"]));
     assert_eq!(pin["plan"]["managed"], false);
     assert_eq!(pin["plan"]["auto_move"], false);
     let implementation = pin["plan"]["candidates"]
@@ -201,6 +213,26 @@ fn reduced_pin_requires_approval_and_preserves_native_plan_edits() {
     );
 
     args["choices"]["pins"] = json!([{"apply":true,"reduced":true}]);
+    let source_path = dir.join("accounts.json");
+    let source = fs::read(&source_path).unwrap();
+    let mut extra: Value = serde_json::from_slice(&source).unwrap();
+    extra["projects"][0]["accounts"] = json!(["two", "two", "reserve", "one", "missing"]);
+    fs::write(&source_path, extra.to_string()).unwrap();
+    let mut limited = args.clone();
+    limited["choices"]["accounts"] = json!([{"ceiling":0}]);
+    let reduced = send("account.import.preview", limited);
+    let preview = &reduced["result"]["pins"][0];
+    assert_eq!(preview["reduced"], json!(["two"]));
+    assert_eq!(
+        preview["omitted"],
+        json!([
+            {"source_id":"two","reason":"duplicate"},
+            {"source_id":"reserve","reason":"in_overflow"},
+            {"source_id":"one","reason":"zero_ceiling"},
+            {"source_id":"missing","reason":"unmapped"}
+        ])
+    );
+    fs::write(&source_path, source).unwrap();
     let reorder = send("account.import.preview", args.clone());
     assert_eq!(reorder["result"]["pins"][0]["plan"]["auto_move"], true);
     assert_eq!(

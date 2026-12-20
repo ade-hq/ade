@@ -1133,11 +1133,19 @@ pub struct ImportPinRow {
     pub issue: Option<String>,
     pub original: Vec<String>,
     pub reduced: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted: Vec<ImportOmission>,
     pub current: Vec<String>,
     pub current_share: Option<u8>,
     pub share: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<ImportPinPlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportOmission {
+    pub source_id: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1154,6 +1162,8 @@ pub struct ImportCandidates {
     pub kind: crate::pick::Kind,
     pub model: Option<String>,
     pub accounts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy_clients: Vec<AccountClient>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
