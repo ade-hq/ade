@@ -969,7 +969,14 @@ export function AccountImport(props: { actions: AccountActions }) {
                                   </p>
                                 )}
                               </For>
-                              <Show when={row.issue}>
+                              <Show
+                                when={
+                                  picked()?.skip &&
+                                  row.issue === "confirm_reduced_pin"
+                                    ? undefined
+                                    : row.issue
+                                }
+                              >
                                 {(issue) => (
                                   <p class="accounts-warning">
                                     {reason(issue())}
