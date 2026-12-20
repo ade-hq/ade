@@ -1303,6 +1303,7 @@
   max-block-size: 13rem;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scroll-padding-block-end: var(--space-4);
   padding: 3px;
 }
 

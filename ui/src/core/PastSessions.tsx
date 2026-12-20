@@ -5,7 +5,6 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
-  onCleanup,
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -154,7 +153,7 @@ function PastSessionList(props: { children: JSX.Element }) {
     observer.observe(list);
     observer.observe(rows);
     measure();
-    onCleanup(() => observer.disconnect());
+    return () => observer.disconnect();
   });
 
   return (

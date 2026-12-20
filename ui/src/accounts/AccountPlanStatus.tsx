@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import { ErrorMessage } from "../core/parts";
 import type { AccountActions } from "../data/projects-source";
@@ -82,15 +82,12 @@ export function usePlanPreview(input: {
   const [result, setResult] = createSignal<Result<"account.plan.preview">>();
   const [error, setError] = createSignal<unknown>();
   const [loading, setLoading] = createSignal(false);
-  const scope = createMemo(() => {
-    const actions = input.actions();
-    const project_id = input.projectId();
-    const role_id = input.roleId();
-    return actions && project_id && role_id
-      ? { actions, project_id, role_id }
-      : undefined;
+  const scope = () => ({
+    actions: input.actions(),
+    project_id: input.projectId(),
+    role_id: input.roleId(),
   });
-  let previousScope: ReturnType<typeof scope>;
+  let previousScope: ReturnType<typeof scope> | undefined;
   createEffect(
     () => ({
       request: scope(),
@@ -98,12 +95,18 @@ export function usePlanPreview(input: {
       version: input.version(),
     }),
     ({ request, plan }) => {
-      if (request !== previousScope) setResult(undefined);
+      const { actions, project_id, role_id } = request;
+      if (
+        actions !== previousScope?.actions ||
+        project_id !== previousScope?.project_id ||
+        role_id !== previousScope?.role_id
+      ) {
+        setResult(undefined);
+      }
       previousScope = request;
       setError(undefined);
-      setLoading(!!request);
-      if (!request) return;
-      const { actions, project_id, role_id } = request;
+      setLoading(!!actions && !!project_id && !!role_id);
+      if (!actions || !project_id || !role_id) return;
       let active = true;
       const timer = setTimeout(() => {
         void actions

@@ -8,6 +8,7 @@ import type {
   Common_AdapterRole,
   Common_Project,
   Common_Terminal,
+  Events_account_updated,
 } from "../src/ipc/wire.generated";
 import {
   accounts,
@@ -114,6 +115,7 @@ function bridge(setup: Setup) {
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
+  let eventSequence = 1;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
 
@@ -124,10 +126,34 @@ function bridge(setup: Setup) {
     channel?.({ index: index++, message });
   }
 
+  if (setup.holdEditedPreview) {
+    document.addEventListener(
+      "update-preview-account",
+      () => {
+        // The last fixture account is outside the plan, so its label does not
+        // change the text or layout of the preview being measured.
+        const accountIndex = setup.accounts.length - 1;
+        const account = {
+          ...setup.accounts[accountIndex]!,
+          label: "Codex 4 updated",
+        };
+        setup.accounts[accountIndex] = account;
+        send({
+          t: "evt",
+          sub: 1,
+          ev: ++eventSequence,
+          name: "account.updated",
+          data: { account },
+        } satisfies Events_account_updated);
+      },
+      { once: true },
+    );
+  }
+
   function answer(frame: Extract<ClientFrame, { t: "req" }>) {
     const { id, op } = frame;
     const result = (value: object) =>
-      send({ t: "res", id, ev: 1, ok: true, result: value });
+      send({ t: "res", id, ev: eventSequence, ok: true, result: value });
     switch (op) {
       case "core.status":
         return result(status);
@@ -180,7 +206,8 @@ function bridge(setup: Setup) {
             () => result({ ...setup.preview, next }),
             { once: true },
           );
-          document.documentElement.dataset.editedPreview = "held";
+          document.documentElement.dataset.editedPreview =
+            eventSequence === 1 ? "held" : "held-after-account-update";
           return;
         }
         return result(
@@ -552,6 +579,15 @@ test("An edited share keeps the previous preview rows in place until the reply",
   await expect(page.locator("html")).toHaveAttribute(
     "data-edited-preview",
     "held",
+  );
+  expect(await readRows()).toEqual(previous);
+
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("update-preview-account"));
+  });
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-edited-preview",
+    "held-after-account-update",
   );
   expect(await readRows()).toEqual(previous);
 
