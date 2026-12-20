@@ -52,6 +52,7 @@ struct SandboxGeneration {
 
 #[derive(Default)]
 pub(crate) struct Roles {
+    sandbox_recovery: std::sync::Once,
     sandboxes: Mutex<HashMap<GenerationKey, SandboxGeneration>>,
     live: Mutex<HashMap<GenerationKey, Generation>>,
     recovered: Mutex<HashMap<GenerationKey, String>>,
@@ -159,6 +160,42 @@ impl Roles {
             },
         );
         Ok(child)
+    }
+
+    /// The first ready request or autonomous role launch observes the store
+    /// after the supervisor has settled crashed generations. A tree with
+    /// possible survivors waits for the normal end callback.
+    pub(crate) fn recover_sandboxes(&self, service: &Service) {
+        if self.sandbox_recovery.is_completed() {
+            return;
+        }
+        let Some(store) = service.store_handle() else {
+            return;
+        };
+        self.sandbox_recovery.call_once(|| {
+            if !service
+                .platform
+                .paths
+                .dirs()
+                .state
+                .join("worktree-sandbox")
+                .is_dir()
+            {
+                return;
+            }
+            let rows = store.lock().expect("store poisoned").generations(None);
+            let Ok(rows) = rows else {
+                service.trace("sandbox.generation_recovery_failed");
+                return;
+            };
+            for row in rows {
+                if row.ended_at.is_some()
+                    && row.survivors == crate::wire::terminals::Survivors::None
+                {
+                    crate::pty::lifecycle::finish_sandbox(service, &row.terminal_id, row.n);
+                }
+            }
+        });
     }
 
     pub(in crate::ipc) fn sandboxed(&self, key: &GenerationKey) -> bool {

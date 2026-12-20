@@ -688,6 +688,9 @@ impl Service {
         let op_id = call.trace.op_id.as_deref();
         let args = &call.args;
         let state = self.status_data();
+        if state.core.state == CoreState::Ready {
+            self.control_roles.recover_sandboxes(self);
+        }
         let core_only = matches!(request,
             Request::EventsSubscribe(call) if call.args.topics.as_slice() == [Topic::Core]);
         let status_or_unsubscribe = matches!(

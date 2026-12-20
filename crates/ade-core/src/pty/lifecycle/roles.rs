@@ -1700,6 +1700,7 @@ impl Manager {
         admitted: bool,
     ) -> Result<JsonObject> {
         self.check_stopping()?;
+        service.control_roles.recover_sandboxes(service);
         let RoleLaunch {
             mut role,
             row,

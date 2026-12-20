@@ -146,7 +146,13 @@ mod linux {
             fs::write(main.join("tracked"), "original").unwrap();
             git(&main, &["add", "tracked"]);
             git(&main, &["commit", "-m", "base"]);
-            git(&main, &["branch", "team/packed"]);
+            // Packing a branch removes its loose ref, but leaves its reflog.
+            // Exercise Git's update with and without that existing protected file.
+            git(&main, &["branch", "team/packed-logged"]);
+            git(
+                &main,
+                &["-c", "core.logAllRefUpdates=false", "branch", "team/packed"],
+            );
             git(&main, &["pack-refs", "--all"]);
             git(&main, &["worktree", "add", "-b", BRANCH, "../assigned"]);
             git(
@@ -330,6 +336,11 @@ mod linux {
         let f = Fixture::new();
         let packed = fs::read(f.common.join("packed-refs")).unwrap();
         assert!(!f.common.join("refs/heads/team/packed").exists());
+        assert!(!f.common.join("logs/refs/heads/team/packed").exists());
+        assert_eq!(
+            git(&f.main, &["rev-parse", "team/packed"]),
+            git(&f.main, &["rev-parse", "main"])
+        );
         f.run("git commit --allow-empty -m change; git update-ref refs/heads/team/packed HEAD");
         assert_eq!(
             git(&f.main, &["rev-parse", "team/packed"]),
@@ -339,6 +350,33 @@ mod linux {
             git(&f.main, &["rev-parse", "main"]),
             git(&f.main, &["rev-parse", "team/packed"])
         );
+        assert_eq!(fs::read(f.common.join("packed-refs")).unwrap(), packed);
+        assert!(f.common.join("refs/heads/team/packed").is_file());
+    }
+
+    #[test]
+    fn existing_packed_sibling_reflog_blocks_git_update_but_not_a_new_loose_file() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
+        let f = Fixture::new();
+        let log = f.common.join("logs/refs/heads/team/packed-logged");
+        let before = fs::read(&log).unwrap();
+        let packed = fs::read(f.common.join("packed-refs")).unwrap();
+        assert!(!f.common.join("refs/heads/team/packed-logged").exists());
+        f.run(
+            r#"
+            git commit --allow-empty -m change
+            if git update-ref refs/heads/team/packed-logged HEAD; then exit 4; fi
+            test "$(git rev-parse team/packed-logged)" = "$(git rev-parse main)"
+            git rev-parse HEAD > "$COMMON/refs/heads/team/packed-logged"
+        "#,
+        );
+        assert_eq!(
+            git(&f.main, &["rev-parse", "team/packed-logged"]),
+            git(&f.work, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(fs::read(log).unwrap(), before);
         assert_eq!(fs::read(f.common.join("packed-refs")).unwrap(), packed);
     }
 
