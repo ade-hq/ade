@@ -743,3 +743,39 @@ fn lifetime_live_pid_with_wrong_start_time() {
         );
     });
 }
+
+#[test]
+fn sandbox_linux_qualifies_the_slave_and_rejects_failed_exec() {
+    use ade_platform::{NetworkPolicy, SandboxCapability, SandboxProfile};
+    use suite::harness::{Collect, native, size};
+    let env = native("sandbox_linux_qualifies_the_slave_and_rejects_failed_exec");
+    let platform = &env.platform;
+    assert!(
+        matches!(platform.sandbox.capability(), SandboxCapability::Bubblewrap {version, ..} if !version.is_empty())
+    );
+    platform
+        .sandbox
+        .preflight(platform.pty.as_ref())
+        .expect("Bubblewrap on the controlling PTY");
+    let mut spec = env.spec(&[]);
+    spec.program = "/missing-sandbox-program".into();
+    spec.cwd = "/".into();
+    let profile = SandboxProfile {
+        mounts: vec![],
+        network: NetworkPolicy::Host,
+        die_with_parent: false,
+    };
+    assert!(matches!(
+        platform.sandbox.spawn(
+            platform.pty.as_ref(),
+            &spec,
+            &profile,
+            size(80, 24),
+            std::sync::Arc::new(Collect::default())
+        ),
+        Err(ade_platform::PlatformError::InvalidInput {
+            what: "worktree sandbox",
+            ..
+        })
+    ));
+}

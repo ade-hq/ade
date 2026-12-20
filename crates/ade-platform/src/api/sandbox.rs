@@ -1,11 +1,27 @@
-//! The sandbox hook (contract section 7). Interface only in S1.
+//! The sandbox hook (contract section 7).
 
-use std::path::PathBuf;
+use crate::{PtyChild, PtyOutput, PtySize, PtySystem};
+use std::{fs::File, path::PathBuf, sync::Arc};
 
 use crate::error::PlatformError;
 use crate::types::LaunchSpec;
 
 pub trait Sandbox: Send + Sync {
+    /// A real PTY probe, including namespace creation, before replacing a running role.
+    fn preflight(&self, _pty: &dyn PtySystem) -> Result<(), PlatformError> {
+        Err(PlatformError::unsupported("sandbox"))
+    }
+    /// Confirm exec before returning the contained process to the lifecycle.
+    fn spawn(
+        &self,
+        _pty: &dyn PtySystem,
+        _spec: &LaunchSpec,
+        _profile: &SandboxProfile,
+        _size: PtySize,
+        _output: Arc<dyn PtyOutput>,
+    ) -> Result<PtyChild, PlatformError> {
+        Err(PlatformError::unsupported("sandbox"))
+    }
     fn capability(&self) -> SandboxCapability;
     /// A LaunchSpec that runs `spec` inside the sandbox (Linux: bwrap with arguments built from `profile`).
     fn wrap(
@@ -23,12 +39,50 @@ pub enum SandboxCapability {
 
 #[derive(Clone, Debug)]
 pub struct SandboxProfile {
-    pub read_only: Vec<PathBuf>,
-    pub read_write: Vec<PathBuf>,
-    /// Not visible inside: other roles' homes and keys.
-    pub hidden: Vec<PathBuf>,
+    /// Applied in order, including narrower read-only overrides.
+    pub mounts: Vec<SandboxMount>,
     pub network: NetworkPolicy,
     pub die_with_parent: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MountAccess {
+    ReadOnly,
+    ReadWrite,
+}
+
+#[derive(Clone, Debug)]
+pub enum SandboxMount {
+    Bind {
+        source: PathBuf,
+        destination: PathBuf,
+        access: MountAccess,
+    },
+    BindFile {
+        source: Arc<File>,
+        destination: PathBuf,
+        access: MountAccess,
+    },
+    Tmpfs {
+        destination: PathBuf,
+        access: MountAccess,
+    },
+    Mask {
+        destination: PathBuf,
+    },
+    Symlink {
+        target: PathBuf,
+        destination: PathBuf,
+    },
+}
+
+/// Only the platform can prepare a wrapped command and select its inherited descriptors.
+#[derive(Clone)]
+pub struct SandboxLaunch {
+    #[cfg(target_os = "linux")]
+    pub(crate) files: Vec<Arc<File>>,
+    #[cfg(not(target_os = "linux"))]
+    _private: (),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
