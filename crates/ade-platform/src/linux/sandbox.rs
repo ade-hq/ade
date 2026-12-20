@@ -4,13 +4,16 @@
 use std::{
     ffi::OsString,
     fs::{self, File},
-    io,
+    io::{self, Read},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::fs::{FileExt, PermissionsExt},
+        unix::{
+            fs::{FileExt, FileTypeExt, PermissionsExt},
+            net::UnixStream,
+        },
     },
     path::{Component, Path, PathBuf},
-    process::Command,
+    process::{Child, Command, Stdio},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -130,6 +133,16 @@ fn mount(
 }
 
 impl Sandbox for Bubblewrap {
+    fn is_socket(&self, path: &Path) -> bool {
+        path.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_socket())
+    }
+    fn secret_service(&self, id: &str) -> io::Result<Box<dyn crate::SandboxProxy>> {
+        if !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Box::new(Proxy::start(id)?))
+    }
     fn capability(&self) -> SandboxCapability {
         match Command::new(PROGRAM).arg("--version").env_clear().output() {
             Ok(output) if output.status.success() => SandboxCapability::Bubblewrap {
@@ -345,4 +358,72 @@ impl PtyOutput for Discard {
     fn bytes(&self, _: &[u8]) {}
     fn settled(&self, _: Settled) {}
     fn closed(&self, _: OutputEnd) {}
+}
+/// System helper (LGPL-2.1-or-later, https://github.com/flatpak/xdg-dbus-proxy).
+/// Its lifetime fd also goes away on a core crash.
+struct Proxy {
+    child: Child,
+    lifetime: UnixStream,
+    socket: PathBuf,
+}
+
+impl Proxy {
+    fn start(id: &str) -> io::Result<Self> {
+        let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS")
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| io::Error::other("Secret Service requires the session bus"))?;
+        let directory = PathBuf::from(format!("/tmp/ade-bus-{id}"));
+        let socket = directory.join("bus");
+        let (lifetime, remote) = UnixStream::pair()?;
+        lifetime.set_read_timeout(Some(Duration::from_secs(3)))?;
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&directory)?;
+        let child = Command::new("/usr/bin/xdg-dbus-proxy")
+            .arg("--fd=0")
+            .arg(bus)
+            .arg(&socket)
+            .args(["--filter", "--talk=org.freedesktop.secrets"])
+            .stdin(Stdio::from(std::os::fd::OwnedFd::from(remote)))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| {
+                let _ = fs::remove_dir(&directory);
+                io::Error::other("Install xdg-dbus-proxy for Secret Service sign-in")
+            })?;
+        let mut proxy = Self {
+            child,
+            lifetime,
+            socket,
+        };
+        proxy
+            .lifetime
+            .read_exact(&mut [0])
+            .map_err(|_| io::Error::other("Secret Service proxy did not become ready"))?;
+        Ok(proxy)
+    }
+}
+impl crate::SandboxProxy for Proxy {
+    fn socket(&self) -> &Path {
+        &self.socket
+    }
+    fn address(&self) -> io::Result<String> {
+        Ok(format!(
+            "unix:path={}",
+            self.socket
+                .to_str()
+                .ok_or_else(|| io::Error::other("Invalid proxy path"))?
+        ))
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_file(&self.socket);
+        if let Some(dir) = self.socket.parent() {
+            let _ = fs::remove_dir(dir);
+        }
+    }
 }

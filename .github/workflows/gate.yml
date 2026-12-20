@@ -328,7 +328,7 @@ jobs:
       - *setup-node
       - name: Install pinned Bun, the build libraries, the keyring and a user bus
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - *restore-bun
       - *install
       - &restore-cargo

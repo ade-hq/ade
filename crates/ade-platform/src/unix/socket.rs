@@ -101,31 +101,101 @@ impl Listener {
     }
 }
 
+/// On the accepting side the core always needs the caller's host PID.
 pub(crate) fn connection(
     stream: UnixStream,
     expected: &UserId,
+) -> Result<IpcConnection, PlatformError> {
+    checked_connection(stream, expected, false)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn client_connection(
+    stream: UnixStream,
+    expected: &UserId,
+) -> Result<IpcConnection, PlatformError> {
+    checked_connection(stream, expected, true)
+}
+
+fn checked_connection(
+    stream: UnixStream,
+    expected: &UserId,
+    client: bool,
 ) -> Result<IpcConnection, PlatformError> {
     let cred = stream
         .peer_cred()
         .map_err(|_| PlatformError::PeerRejected {
             reason: PeerRejection::NoCredentials,
         })?;
-    if &UserId::Uid(cred.uid()) != expected {
+    // The host has no PID in a descendant namespace. Linux reports exactly
+    // zero in this case. Never infer this from a missing credential or env.
+    let outside = client
+        && cred.pid() == Some(0)
+        && fs::read("/proc/1/comm").is_ok_and(|comm| comm == b"bwrap\n");
+    let peer = checked_identity(expected, cred.uid(), cred.pid(), outside)?;
+    Ok(IpcConnection {
+        stream: Box::new(stream),
+        peer,
+    })
+}
+
+fn checked_identity(
+    expected: &UserId,
+    uid: u32,
+    raw_pid: Option<i32>,
+    outside: bool,
+) -> Result<PeerIdentity, PlatformError> {
+    if &UserId::Uid(uid) != expected {
         return Err(PlatformError::PeerRejected {
             reason: PeerRejection::OtherUser,
         });
     }
-    let pid = cred
-        .pid()
+    let pid = raw_pid
         .and_then(|pid| u32::try_from(pid).ok())
         .filter(|&pid| pid != 0);
-    if cfg!(target_os = "linux") && pid.is_none() {
+    if cfg!(target_os = "linux") && pid.is_none() && !(outside && raw_pid == Some(0)) {
         return Err(PlatformError::PeerRejected {
             reason: PeerRejection::NoCredentials,
         });
     }
-    Ok(IpcConnection {
-        stream: Box::new(stream),
-        peer: PeerIdentity::new(expected.clone(), pid),
-    })
+    Ok(PeerIdentity::new(expected.clone(), pid))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_rejects_zero_missing_and_wrong_user_peers() {
+        let user = UserId::Uid(1000);
+        for pid in [Some(0), None, Some(-1)] {
+            assert!(matches!(
+                checked_identity(&user, 1000, pid, false),
+                Err(PlatformError::PeerRejected {
+                    reason: PeerRejection::NoCredentials
+                })
+            ));
+        }
+        assert!(matches!(
+            checked_identity(&user, 1001, Some(42), false),
+            Err(PlatformError::PeerRejected {
+                reason: PeerRejection::OtherUser
+            })
+        ));
+        assert_eq!(
+            checked_identity(&user, 1000, Some(42), false).unwrap().pid,
+            Some(42)
+        );
+    }
+
+    #[test]
+    fn sandbox_client_accepts_only_zero_from_same_user_outside_namespace() {
+        let user = UserId::Uid(1000);
+        assert_eq!(
+            checked_identity(&user, 1000, Some(0), true).unwrap().pid,
+            None
+        );
+        assert!(checked_identity(&user, 1000, None, true).is_err());
+        assert!(checked_identity(&user, 1001, Some(0), true).is_err());
+    }
 }
