@@ -23,7 +23,14 @@ type Launch =
   | { op: "agent.start"; args: Args<"agent.start"> }
   | { op: "terminal.create"; args: Args<"terminal.create"> };
 
-type Scenario = "blockedPlan" | "sharedCodex" | "stale" | "staleLast";
+type Scenario =
+  | "missingProgram"
+  | "codexSpawnFailed"
+  | "heldList"
+  | "blockedPlan"
+  | "sharedCodex"
+  | "stale"
+  | "staleLast";
 
 type Setup = FixtureBuild & {
   scenario?: Scenario;
@@ -134,12 +141,13 @@ function bridge(setup: Setup) {
             row.client === args.client &&
             (args.account_id ? row.id === args.account_id : row.is_default),
         );
-        if (setup.scenario === "blockedPlan" && account?.is_default) {
-          return refuse(
-            "account_unusable",
-            args.account_id ? "vendor_limit_reached" : "client_not_installed",
-          );
-        }
+        if (
+          setup.scenario === "missingProgram" &&
+          args.client === "claude_code"
+        )
+          return refuse("account_unusable", "client_not_installed");
+        if (setup.scenario === "blockedPlan" && account?.is_default)
+          return refuse("account_unusable", "vendor_limit_reached");
         if (!account) break;
         return reply({
           account,
@@ -171,19 +179,27 @@ function bridge(setup: Setup) {
         const plan = accounts.find(
           (row) => row.client === query.client && row.is_default,
         );
-        return reply({
-          terminals: [],
-          past_sessions: {
-            plan_account_id: plan?.id ?? null,
-            sessions: setup.sessions.filter(
-              (row) => row.client === query.client,
-            ),
-          },
-        });
+        const deliver = () =>
+          reply({
+            terminals: [],
+            past_sessions: {
+              plan_account_id: plan?.id ?? null,
+              sessions: setup.sessions.filter(
+                (row) => row.client === query.client,
+              ),
+            },
+          });
+        if (setup.scenario === "heldList") {
+          Object.assign(window, { ADE_DELIVER_HISTORY: deliver });
+          return;
+        }
+        return deliver();
       }
       case "terminal.create":
       case "agent.start":
         calls.push({ op, args });
+        if (setup.scenario === "codexSpawnFailed" && op === "terminal.create")
+          return refuse("spawn_failed", "client_not_installed");
         if (
           calls.length === 1 &&
           (setup.scenario === "stale" || setup.scenario === "staleLast")
@@ -642,7 +658,7 @@ test("the chevron checks the source and copy target independently of the fresh l
   const entry = page.getByRole("button", {
     name: "Start Claude Code as a separate agent",
   });
-  await expect(entry).toContainText(/not installed/);
+  await expect(entry).toContainText(/Studio.*is skipped/);
   await entry.click();
   const dialog = page.getByRole("dialog", { name: "Claude Code" });
   const submit = dialog.getByRole("button", {
@@ -736,3 +752,67 @@ test("a stale last session leaves the chevron dialog open without launching fres
     args: { resume_past: source },
   });
 });
+
+test("a missing executable blocks the chevron even with history", async ({
+  page,
+}) => {
+  await open(page, "terminals", "en", false, "missingProgram");
+  await page.getByRole("button", { name: "Terminal with an agent" }).click();
+  const entry = page.getByRole("button", {
+    name: "Start Claude Code as a separate agent",
+  });
+  await expect(entry).toBeDisabled();
+  await expect(entry).toHaveAccessibleDescription(
+    /Claude Code: the client is not installed/,
+  );
+  await expect(
+    page.getByRole("button", { name: "Start Codex as a separate agent" }),
+  ).toBeEnabled();
+});
+
+test("the submit keeps focus through empty discovery and cannot launch early", async ({
+  page,
+}) => {
+  await open(page, "overview", "en", true, "heldList");
+  const form = await startForm(page);
+  const submit = form.locator('button[type="submit"]');
+  await expect(submit).toBeFocused();
+  await expect(submit).toBeDisabled();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => "ADE_DELIVER_HISTORY" in window);
+  await page.evaluate(() =>
+    (window as Window & { ADE_DELIVER_HISTORY?: () => void })
+      .ADE_DELIVER_HISTORY!(),
+  );
+  await expect(submit).toBeEnabled();
+  await expect(submit).toBeFocused();
+  expect(
+    await page.evaluate(
+      () => (window as Window & { ADE_PAST_CALLS?: Launch[] }).ADE_PAST_CALLS,
+    ),
+  ).toEqual([]);
+});
+
+for (const empty of [true, false]) {
+  test(`a failed Codex ${empty ? "fresh launch" : "resume"} offers installation instructions`, async ({
+    page,
+  }) => {
+    await open(page, "terminals", "en", empty, "codexSpawnFailed");
+    await page.getByRole("button", { name: "Terminal with an agent" }).click();
+    await page
+      .getByRole("button", { name: "Start Codex as a separate agent" })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Codex" });
+    if (!empty)
+      await dialog
+        .getByRole("button", { name: "Continue session", exact: true })
+        .click();
+    const alert = (empty ? page : dialog)
+      .getByRole("alert")
+      .filter({ hasText: "Codex was not found on PATH" });
+    await expect(
+      alert.getByRole("link", { name: "Installation instructions" }),
+    ).toHaveAttribute("href", "https://learn.chatgpt.com/docs/codex/cli");
+    if (empty) await expect(dialog).toHaveCount(0);
+  });
+}

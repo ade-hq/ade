@@ -675,6 +675,8 @@ export function ProjectTerminals(props: {
     agentClients.map((client) => [client, createUniqueId()]),
   );
   const lineId = (client: Common_AccountClient) => lineIds.get(client) ?? "";
+  // A missing program prevents both starts. Account refusals are checked
+  // separately for the selected session or copy target.
   const launchBlocked = (program: AgentProgram) =>
     starts.notInstalled(agents[program].client);
   /** Review B2: the account a launch uses, or why it goes without one. */
@@ -689,6 +691,29 @@ export function ProjectTerminals(props: {
     const program = props.controls.attemptedAgent();
     return program ? agentLaunchError(program, action.error()) : null;
   };
+  const operationError = () => (
+    <Show when={props.controls.operationError()}>
+      {(error) => (
+        <Show
+          when={launchError()}
+          fallback={<ErrorMessage error={error()} texts={moveErrorText} />}
+        >
+          {(message) => (
+            <div class="core-error" role="alert">
+              <p>{message().text}</p>
+              <a
+                href={message().install}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {text.installAgent}
+              </a>
+            </div>
+          )}
+        </Show>
+      )}
+    </Show>
+  );
   const endedAgent = () => {
     const current = terminal();
     return current &&
@@ -922,7 +947,9 @@ export function ProjectTerminals(props: {
             return (
               <button
                 type="button"
-                disabled={busy() || Boolean(choosing())}
+                disabled={
+                  busy() || Boolean(choosing()) || launchBlocked(program)
+                }
                 aria-describedby={
                   launchBlocked(program)
                     ? lineId(agents[program].client)
@@ -1245,7 +1272,8 @@ export function ProjectTerminals(props: {
               program={program}
               single={Boolean(props.single)}
               freshLabel={launchName(program)}
-              freshBlock={
+              operationError={operationError}
+              programBlock={
                 launchBlocked(program) ? launchHint(program) : undefined
               }
               close={() => setChoosing(undefined)}
@@ -1263,27 +1291,7 @@ export function ProjectTerminals(props: {
       <Show when={!props.controls.managedPreparing()}>
         <Progress action={action} what={text[props.controls.activity()]} />
       </Show>
-      <Show when={props.controls.operationError()}>
-        {(error) => (
-          <Show
-            when={launchError()}
-            fallback={<ErrorMessage error={error()} texts={moveErrorText} />}
-          >
-            {(message) => (
-              <div class="core-error" role="alert">
-                <p>{message().text}</p>
-                <a
-                  href={message().install}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {text.installAgent}
-                </a>
-              </div>
-            )}
-          </Show>
-        )}
-      </Show>
+      {operationError()}
       <Show
         when={props.sandbox}
         fallback={
