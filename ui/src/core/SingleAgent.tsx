@@ -380,7 +380,7 @@ export function AgentIdle(props: {
           onClick={() => {
             const opening = !shown();
             setShown(opening);
-            // During discovery the submit button is disabled. Focus the client instead.
+            // Keep the submit button focused while history loads.
             if (opening)
               onSettled(() =>
                 (
@@ -927,8 +927,8 @@ export function StartForm(props: {
         aria-describedby={ids.lead}
         onSubmit={(event) => {
           event.preventDefault();
+          if (past.loading() || busy() || blocked()) return;
           const values = new FormData(event.currentTarget);
-          if (past.loading()) return;
           const resume = past.resume();
           const account = resume
             ? past.destination()
@@ -1104,7 +1104,9 @@ export function StartForm(props: {
           <button
             type="submit"
             class="primary"
-            disabled={busy() || past.loading() || Boolean(blocked())}
+            disabled={busy() || Boolean(blocked())}
+            aria-disabled={past.loading() ? "true" : undefined}
+            aria-busy={past.loading() ? "true" : undefined}
             aria-describedby={blocked() ? ids.reason : undefined}
           >
             <ClientMark client={client()} />

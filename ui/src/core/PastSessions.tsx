@@ -7,6 +7,7 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { Result } from "../ipc/wire";
 import type {
   Common_AccountClient,
@@ -269,7 +270,8 @@ export function TerminalSessionDialog(props: {
   program: AgentProgram;
   single: boolean;
   freshLabel: string;
-  freshBlock?: string;
+  programBlock?: string;
+  operationError: () => JSX.Element;
   close: () => void;
 }) {
   const heading = createUniqueId();
@@ -283,7 +285,7 @@ export function TerminalSessionDialog(props: {
   const gate = createMemo(() => {
     const id = picker.destination() ?? picker.selected()?.account_id;
     const actions = props.controls.accounts();
-    if (!id || !actions) return;
+    if (!id || !actions || props.programBlock) return;
     return {
       actions,
       id,
@@ -318,12 +320,13 @@ export function TerminalSessionDialog(props: {
   });
   const gateError = () =>
     gate() && checked()?.request === gate() ? checked()?.error : undefined;
-  const freshBlock = () => !picker.selected() && props.freshBlock;
   const blocked = () =>
     !picker.ready() ||
     props.controls.busy() ||
     Boolean(
-      freshBlock() || gateError() || (gate() && gate() !== checked()?.request),
+      props.programBlock ||
+      gateError() ||
+      (gate() && gate() !== checked()?.request),
     );
   const showDialog = () =>
     onSettled(() => {
@@ -353,8 +356,12 @@ export function TerminalSessionDialog(props: {
     const immediate =
       first && !picker.failed() && !picker.rows()?.length && !blocked();
     first = false;
-    if (immediate) void submit();
-    else showDialog();
+    if (immediate) {
+      // No picker opened. Keep the normal terminal error and installation
+      // link accessible if the fresh launch fails.
+      void props.controls.launch(props.program);
+      props.close();
+    } else showDialog();
   });
   return (
     <dialog
@@ -375,12 +382,10 @@ export function TerminalSessionDialog(props: {
         <Show when={props.single && picker.selected()}>
           <p>{text.projectAgent}</p>
         </Show>
-        <Show when={freshBlock()}>
+        <Show when={props.programBlock}>
           {(message) => <p role="alert">{message()}</p>}
         </Show>
-        <Show
-          when={gateError() || (refused() && props.controls.operationError())}
-        >
+        <Show when={gateError()} fallback={refused() && props.operationError()}>
           {(error) => <ErrorMessage error={error()} />}
         </Show>
         <div class="core-form-actions">
