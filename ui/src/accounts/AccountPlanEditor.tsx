@@ -2,6 +2,7 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   onSettled,
@@ -104,11 +105,19 @@ export function AccountPlanEditor(props: {
   const roles = () => saved()?.roles ?? [];
   const roleId = () =>
     roles().find((item) => item.id === role())?.id ?? roles()[0]?.id;
+  const previewPlan = createMemo(() => {
+    const edited = draft()?.plan;
+    const current = saved();
+    // Opening a managed plan for editing leaves its preview inputs intact.
+    return current?.mode === "managed" && edited === current.plan
+      ? undefined
+      : (edited ?? undefined);
+  });
   const preview = usePlanPreview({
     actions: () => props.actions,
     projectId,
     roleId,
-    plan: () => draft()?.plan ?? undefined,
+    plan: previewPlan,
     version: () => [
       saved(),
       props.actions.list(),
