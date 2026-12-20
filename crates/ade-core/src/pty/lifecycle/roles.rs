@@ -277,9 +277,11 @@ pub(super) fn sandbox_account_preflight(
         }
         record.canonical.as_path().to_owned()
     } else {
-        paths.home().join(client.plain_home())
+        default_sandbox_home(paths, client)?
     };
-    if worktree_sandbox::needs_proxy(client, &home).map_err(sandbox_io)? {
+    if worktree_sandbox::needs_proxy(client, &home, || platform.secrets.status())
+        .map_err(sandbox_io)?
+    {
         drop(worktree_sandbox::start_proxy(platform).map_err(sandbox_io)?);
     }
     Ok(())
@@ -1700,7 +1702,6 @@ impl Manager {
         admitted: bool,
     ) -> Result<JsonObject> {
         self.check_stopping()?;
-        service.control_roles.recover_sandboxes(service);
         let RoleLaunch {
             mut role,
             row,
@@ -1797,6 +1798,21 @@ impl Manager {
                     check_lease(&store, &role, &current, binding, false)?;
                 }
             }
+            let preference = approval
+                .as_ref()
+                .map(|approval| approval.sandbox(&store, &role))
+                .transpose()?;
+            mode = preference
+                .as_ref()
+                .map_or(sandbox, |preference| preference.mode);
+            sandbox_preflight(service, mode, &store, row.worktree_id.as_deref())?;
+            sandbox_account_preflight(
+                service,
+                mode,
+                &store,
+                plan.generation.binding.client,
+                account.as_ref().map(|binding| binding.account_id.as_str()),
+            )?;
             // Recheck the episode, policy, authority and room where the spawn is
             // committed; any other start supersedes a pending episode.
             let recovery = match &recovery {
@@ -1825,14 +1841,6 @@ impl Manager {
             } else {
                 None
             };
-            let preference = approval
-                .as_ref()
-                .map(|approval| approval.sandbox(&store, &role))
-                .transpose()?;
-            mode = preference
-                .as_ref()
-                .map_or(sandbox, |preference| preference.mode);
-            sandbox_preflight(service, mode, &store, row.worktree_id.as_deref())?;
             save_sandbox = sandbox_override.and(preference);
             plan.recorded["sandbox"] = json!(mode);
             prepared = store

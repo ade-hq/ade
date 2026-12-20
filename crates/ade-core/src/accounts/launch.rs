@@ -469,6 +469,12 @@ impl AccountRecord {
         let Some(store) = shared_history else {
             return Ok(grants);
         };
+        // An ancestor such as XDG_DATA_HOME can be a link. The managed
+        // directory itself must still be a directory, as at provisioning.
+        if !store.symlink_metadata()?.is_dir() {
+            return Err(moved());
+        }
+        let store = store.canonicalize()?;
         let (key, runtime) = match self.account.client {
             AccountClient::Codex => {
                 for name in CODEX_LINKED {
@@ -480,7 +486,7 @@ impl AccountRecord {
                 }
                 (CODEX_SQLITE_VARIABLE, store.join(CODEX_SQLITE_FOLDER))
             }
-            AccountClient::QwenCode => (QWEN_RUNTIME_VARIABLE, store.to_owned()),
+            AccountClient::QwenCode => (QWEN_RUNTIME_VARIABLE, store),
             _ => return Err(moved()),
         };
         if env.get(OsStr::new(key)) != Some(runtime.as_os_str()) {
@@ -488,5 +494,89 @@ impl AccountRecord {
         }
         grants.push(runtime);
         Ok(grants)
+    }
+}
+
+#[test]
+fn sandbox_storage_checks_canonical_managed_history_and_runtime() {
+    use std::fs;
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let paths = ade_platform::fake::test_paths(&root, "storage").unwrap();
+    let data = root.join("data");
+    let alias = root.join("alias");
+    fs::create_dir(&data).unwrap();
+    paths.link_directory(&data, &alias).unwrap();
+    for (client, folder, variable) in [
+        (
+            AccountClient::Codex,
+            CODEX_STORE_FOLDER,
+            CODEX_SQLITE_VARIABLE,
+        ),
+        (
+            AccountClient::QwenCode,
+            QWEN_RUNTIME_FOLDER,
+            QWEN_RUNTIME_VARIABLE,
+        ),
+    ] {
+        let home = root.join("homes").join(folder);
+        let store = data.join(folder);
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir(&store).unwrap();
+        let mut record = super::new_account(
+            client,
+            "fixture".into(),
+            AccountKind::Subscription,
+            super::Home {
+                path: home.to_str().unwrap().to_owned(),
+                canonical: paths.canonicalize(&home).unwrap(),
+                file_id: paths.file_id(&home).unwrap(),
+                location: HomeLocation::Ade,
+            },
+            1,
+        );
+        record.account.home.origin = HomeOrigin::Created;
+        let mut expected = vec![home.clone()];
+        let runtime = if client == AccountClient::Codex {
+            for name in CODEX_LINKED {
+                fs::create_dir(store.join(name)).unwrap();
+                paths
+                    .link_directory(&store.join(name), &home.join(name))
+                    .unwrap();
+                expected.push(store.join(name));
+            }
+            let sqlite = store.join(CODEX_SQLITE_FOLDER);
+            fs::create_dir(&sqlite).unwrap();
+            sqlite
+        } else {
+            store
+        };
+        let mut env = Environment::new();
+        env.set(variable, &runtime);
+        expected.push(runtime);
+        let grants = |env: &Environment| {
+            record.sandbox_storage(paths.as_ref(), env, Some(&alias.join(folder)))
+        };
+        assert_eq!(grants(&env).unwrap(), expected);
+        env.set(variable, &root);
+        assert!(grants(&env).is_err());
+        env.set(variable, expected.last().unwrap());
+        if client == AccountClient::QwenCode {
+            let managed = data.join(folder);
+            let redirected = managed.with_extension("redirected");
+            fs::rename(&managed, &redirected).unwrap();
+            paths.link_directory(&redirected, &managed).unwrap();
+            env.set(variable, &redirected);
+            assert!(grants(&env).is_err());
+            fs::remove_file(&managed).unwrap();
+            fs::rename(&redirected, &managed).unwrap();
+            env.set(variable, expected.last().unwrap());
+        }
+        fs::rename(&home, home.with_extension("old")).unwrap();
+        fs::create_dir(&home).unwrap();
+        assert!(grants(&env).is_err());
     }
 }

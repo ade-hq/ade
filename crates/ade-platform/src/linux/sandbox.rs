@@ -159,7 +159,9 @@ impl Sandbox for Bubblewrap {
         Ok(Box::new(Proxy::start(id)?))
     }
     fn capability(&self) -> SandboxCapability {
-        match Command::new(PROGRAM).arg("--version").env_clear().output() {
+        let mut command = Command::new(PROGRAM);
+        crate::unix::process::inherit_files(&mut command, None);
+        match command.arg("--version").env_clear().output() {
             Ok(output) if output.status.success() => SandboxCapability::Bubblewrap {
                 program: PROGRAM.into(),
                 version: String::from_utf8_lossy(&output.stdout).trim().into(),
@@ -415,16 +417,18 @@ struct Proxy {
 
 impl Proxy {
     fn start(id: &str) -> io::Result<Self> {
-        let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS")
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| io::Error::other("Secret Service requires the session bus"))?;
+        let bus = zbus::Address::session()
+            .map_err(|_| io::Error::other("Secret Service requires the session bus"))?
+            .to_string();
         let directory = PathBuf::from(format!("/tmp/ade-bus-{id}"));
         let socket = directory.join("bus");
         let (lifetime, remote) = UnixStream::pair()?;
         lifetime.set_read_timeout(Some(Duration::from_secs(3)))?;
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new().mode(0o700).create(&directory)?;
-        let child = Command::new("/usr/bin/xdg-dbus-proxy")
+        let mut command = Command::new("/usr/bin/xdg-dbus-proxy");
+        crate::unix::process::inherit_files(&mut command, None);
+        let child = command
             .arg("--fd=0")
             .arg(bus)
             .arg(&socket)

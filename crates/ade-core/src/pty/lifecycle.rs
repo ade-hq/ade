@@ -609,13 +609,12 @@ impl Manager {
             )
         });
 
-        use crate::ipc::control::callers::{Child, cli_environment};
+        use crate::ipc::control::callers::{Child, SandboxGeneration, cli_environment};
         if !signing_in {
             cli_environment(&service.platform.paths.dirs().data, &mut spec.env);
         }
         let contained = real_sandbox(service, sandbox);
         let mut inner_pid = None;
-        let mut proxy = None;
         let mut opencode = None;
         let mut managed_runtime = None;
         let child = role
@@ -624,34 +623,8 @@ impl Manager {
                 let directory = generation_directory(service, &row);
                 if service.skip_folder_trust()
                     && let Some(project) = trust_project.as_ref()
-                    && crate::agents::folder_trust::prepare(
-                        service.platform.paths.as_ref(),
-                        plan,
-                        &mut spec,
-                        &directory,
-                        project.as_path(),
-                    )
-                    .is_err()
                 {
-                    if plan
-                        .generation
-                        .binding
-                        .notes
-                        .contains(&AdapterNote::ManagedDialogue)
-                    {
-                        return Err(error(
-                            ErrorCode::PermissionDenied,
-                            "Claude Code workspace trust could not be prepared",
-                            false,
-                            json!({"reason": "managed_dialogue_folder_trust"}),
-                        ));
-                    }
-                    if contained {
-                        return Err(sandbox_error(
-                            "Could not prepare the client's folder trust settings",
-                        ));
-                    }
-                    service.trace("adapter.folder_trust_unavailable");
+                    prepare_folder_trust(service, plan, &mut spec, &directory, project.as_path())?;
                 }
                 plan.write_settings(&service.platform, &directory)
                     .map_err(|_| {
@@ -693,13 +666,17 @@ impl Manager {
                         pick.recheck(service, &store.lock().expect("store poisoned"), admitted_at)?;
                     pick.check_billing(service, &account, &spec)?;
                 }
-                let profile = if contained {
+                let (profile, sandbox) = if contained {
                     let plan = role.as_ref().ok_or_else(internal)?;
                     let prepared = prepare_sandbox(service, store, &row, plan, &mut spec)?;
-                    proxy = prepared.proxy;
-                    Some(prepared.profile)
+                    (
+                        Some(prepared.profile),
+                        Some(SandboxGeneration {
+                            _proxy: prepared.proxy,
+                        }),
+                    )
                 } else {
-                    None
+                    (None, None)
                 };
                 if let Some(plan) = role.as_ref().filter(|plan| {
                     plan.generation.binding.client == crate::wire::agents::AccountClient::OpenCode2
@@ -795,6 +772,7 @@ impl Manager {
                             row.generation,
                         ),
                         &mut spec,
+                        sandbox,
                         launch,
                     ),
                     None => launch(&spec),
@@ -886,11 +864,6 @@ impl Manager {
                 return Err(failure);
             }
         };
-        if contained {
-            service
-                .control_roles
-                .track_sandbox(&row.id, row.generation, proxy);
-        }
         // Test build only: the platform created a role's process and neither
         // its result nor its tree is recorded yet (recovery.md, lost spawn
         // result). The point names the generation it spawned.
@@ -1674,6 +1647,19 @@ fn sandbox_io(err: std::io::Error) -> Failure {
     sandbox_error("Check the sandbox paths, client settings and session bus")
 }
 
+impl Manager {
+    // An immediate hook can precede publication of session.running. Let the
+    // launch finish so adapter_report sees the native-process poll and waits
+    // for its result outside the lifecycle lock.
+    pub(crate) fn wait_for_sandbox_launch(&self, terminal: &str) {
+        if let Some(session) = self.get(terminal)
+            && session.running().is_none()
+        {
+            drop(session.lifecycle.lock().expect("PTY lifecycle poisoned"));
+        }
+    }
+}
+
 fn real_sandbox(service: &Service, mode: SandboxMode) -> bool {
     mode == SandboxMode::Worktree && !service.platform.sandbox.simulated()
 }
@@ -1719,6 +1705,51 @@ fn sandbox_state(service: &Service, terminal: &str, generation: u64) -> PathBuf 
         .join("worktree-sandbox")
         .join(terminal)
         .join(generation.to_string())
+}
+
+fn prepare_folder_trust(
+    service: &Service,
+    plan: &mut LaunchPlan,
+    spec: &mut LaunchSpec,
+    directory: &Path,
+    project: &Path,
+) -> Result<()> {
+    if crate::agents::folder_trust::prepare(
+        service.platform.paths.as_ref(),
+        plan,
+        spec,
+        directory,
+        project,
+    )
+    .is_err()
+    {
+        if plan
+            .generation
+            .binding
+            .notes
+            .contains(&AdapterNote::ManagedDialogue)
+        {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                "Claude Code workspace trust could not be prepared",
+                false,
+                json!({"reason": "managed_dialogue_folder_trust"}),
+            ));
+        }
+        service.trace("adapter.folder_trust_unavailable");
+    }
+    Ok(())
+}
+
+fn default_sandbox_home(
+    paths: &dyn ade_platform::Paths,
+    client: crate::wire::agents::AccountClient,
+) -> Result<PathBuf> {
+    paths
+        .home()
+        .join(client.plain_home())
+        .canonicalize()
+        .map_err(|_| sandbox_error("The default client home is unavailable"))
 }
 
 fn prepare_sandbox(
@@ -1767,7 +1798,7 @@ fn prepare_sandbox(
                 "The selected account belongs to another client",
             ));
         }
-        None => vec![paths.home().join(client.plain_home())],
+        None => vec![default_sandbox_home(paths, client)?],
     };
     let ade_platform::EndpointAddress::UnixSocket(socket) =
         platform.ipc.address().map_err(spawn_failure)?
@@ -2655,4 +2686,203 @@ fn record_codex(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod sandbox_tests {
+    use super::*;
+    use crate::{
+        agents::claude::{LaunchAccount, LaunchRequest},
+        wire::accounts::{AccountClient, AccountKind},
+    };
+    use ade_platform::{Sandbox, SandboxCapability, SandboxProfile, fake};
+    use std::fs;
+
+    // Exercise real preflight decisions without launching a client, a proxy or a bus.
+    struct NoProxy;
+
+    impl Sandbox for NoProxy {
+        fn capability(&self) -> SandboxCapability {
+            SandboxCapability::None { reason: "fixture" }
+        }
+
+        fn wrap(
+            &self,
+            _: &LaunchSpec,
+            _: &SandboxProfile,
+        ) -> std::result::Result<LaunchSpec, PlatformError> {
+            panic!("preflight must not wrap a client")
+        }
+    }
+
+    fn fixture(root: &Path) -> (Service, fake::FakeHandle) {
+        let (mut platform, machine) = fake::platform(fake::FakeConfig::new(root)).unwrap();
+        platform.sandbox = Arc::new(NoProxy);
+        fs::create_dir_all(platform.paths.home()).unwrap();
+        let projects = platform.paths.canonicalize(root).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let service = Service::new(
+            platform,
+            guard,
+            projects,
+            crate::ipc::default_limits(),
+            Manager::new(4096, 10, Duration::from_secs(1)),
+        )
+        .unwrap();
+        *service.store.write().unwrap() = Some(Arc::new(Mutex::new(store)));
+        (service, machine)
+    }
+
+    #[test]
+    fn old_antigravity_keeps_interactive_trust_and_version_note() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (service, _) = fixture(&root);
+        let directory = root.join("generation");
+        let account = LaunchAccount {
+            account_id: Uuid::now_v7().to_string(),
+            resolved_by: ResolvedBy::Explicit,
+            kind: AccountKind::Subscription,
+            program: root.join("agy"),
+            home: None,
+            client_version: Some("1.5.27".into()),
+        };
+        let mut plan = LaunchPlan::build_antigravity(
+            LaunchRequest {
+                terminal_id: &Uuid::now_v7().to_string(),
+                role_id: &Uuid::now_v7().to_string(),
+                generation: 1,
+                cwd: &root,
+                owner_home: service.platform.paths.home(),
+                account: &account,
+                resume: None,
+                model: None,
+                effort: None,
+                prompt: None,
+                title: "fixture",
+                forwarder: &root.join("ade-core"),
+                generation_dir: &directory,
+            },
+            Environment::new(),
+            0,
+        )
+        .unwrap();
+        let mut spec = plan.spec.clone();
+        prepare_folder_trust(&service, &mut plan, &mut spec, &directory, &root).unwrap();
+        assert!(plan.settings.is_none());
+        assert_eq!(spec.args, plan.spec.args);
+        assert!(
+            plan.generation
+                .binding
+                .notes
+                .contains(&AdapterNote::UnsupportedVersion)
+        );
+    }
+
+    #[test]
+    fn account_preflight_keeps_auto_file_fallback_only_when_unavailable() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (service, machine) = fixture(&root);
+        let paths = service.platform.paths.as_ref();
+        let client = AccountClient::Codex;
+        let home = root.join("client");
+        fs::create_dir(&home).unwrap();
+        paths
+            .link_directory(&home, &paths.home().join(client.plain_home()))
+            .unwrap();
+        assert_eq!(default_sandbox_home(paths, client).unwrap(), home);
+        let store = service.store_handle().unwrap();
+        let preflight = || {
+            roles::sandbox_account_preflight(
+                &service,
+                SandboxMode::Worktree,
+                &store.lock().unwrap(),
+                client,
+                None,
+            )
+        };
+        let config = home.join("config.toml");
+        fs::write(&config, "cli_auth_credentials_store = 'auto'").unwrap();
+        machine.set_faults(|f| f.secrets.unavailable = true);
+        assert!(preflight().is_err());
+        fs::write(home.join("auth.json"), b"{}").unwrap();
+        preflight().unwrap();
+        machine.set_faults(|f| f.secrets.unavailable = false);
+        machine.lock_secrets(true);
+        assert!(preflight().unwrap_err().message.contains("Unlock"));
+        machine.lock_secrets(false);
+        assert!(preflight().unwrap_err().message.contains("xdg-dbus-proxy"));
+        machine.set_faults(|f| f.secrets.unavailable = true);
+        fs::write(&config, "cli_auth_credentials_store = 'keyring'").unwrap();
+        assert!(preflight().is_err());
+        fs::write(&config, "cli_auth_credentials_store = 'file'").unwrap();
+        preflight().unwrap();
+    }
+
+    #[test]
+    fn recovery_waits_for_empty_even_without_a_saved_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (service, _) = fixture(&root);
+        let paths = service.platform.paths.as_ref();
+        let terminal = Uuid::now_v7().to_string();
+        let host = paths.home().join(".claude.json");
+        let generation = |n, survivors| GenerationRecord {
+            terminal_id: terminal.clone(),
+            n,
+            op_id: None,
+            state: GenerationState::Ended,
+            boot: service.platform.processes.boot_id(),
+            process: None,
+            tree: None,
+            unit_kind: UnitKind::Session,
+            cwd_canonical: paths.canonicalize(&root).unwrap(),
+            core_instance: Uuid::now_v7().to_string(),
+            started_at: 0,
+            ended_at: Some(1),
+            end_reason: Some(EndReason::CoreCrash),
+            exit_status: None,
+            forced: None,
+            final_seq: None,
+            survivors,
+        };
+        let project = root.to_str().unwrap();
+        for n in [1, 2] {
+            let state = sandbox_state(&service, &terminal, n);
+            fs::create_dir_all(state.join("home")).unwrap();
+            let entries = [root.clone(), root.join("checkout")];
+            fs::write(
+                state.join("projects.json"),
+                serde_json::to_vec(&entries).unwrap(),
+            )
+            .unwrap();
+            fs::write(state.join("base"), b"{}").unwrap();
+            let data = json!({"projects":{(project):{(format!("key{n}")): true}}});
+            fs::write(state.join("home/.claude.json"), data.to_string()).unwrap();
+        }
+        let roles = &service.control_roles;
+        roles.recover_sandboxes(
+            &service,
+            &[
+                generation(1, Survivors::None),
+                generation(2, Survivors::Possible),
+            ],
+        );
+        let merged =
+            || serde_json::from_slice::<serde_json::Value>(&fs::read(&host).unwrap()).unwrap();
+        assert_eq!(merged()["projects"][project], json!({"key1":true}));
+        roles.end(&service, &terminal, 2, false);
+        assert_eq!(merged()["projects"][project], json!({"key1":true}));
+        roles.end(&service, &terminal, 2, true);
+        assert_eq!(
+            merged()["projects"][project],
+            json!({"key1":true,"key2":true})
+        );
+        assert!(!sandbox_state(&service, &terminal, 2).exists());
+    }
 }

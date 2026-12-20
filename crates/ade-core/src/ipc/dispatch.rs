@@ -688,9 +688,6 @@ impl Service {
         let op_id = call.trace.op_id.as_deref();
         let args = &call.args;
         let state = self.status_data();
-        if state.core.state == CoreState::Ready {
-            self.control_roles.recover_sandboxes(self);
-        }
         let core_only = matches!(request,
             Request::EventsSubscribe(call) if call.args.topics.as_slice() == [Topic::Core]);
         let status_or_unsubscribe = matches!(
@@ -1533,17 +1530,14 @@ impl Service {
     ) {
         if message.get("op").and_then(Value::as_str) == Some(REPORT_OP) {
             let mut message = message;
-            // Codex's hook observes its parent in the private PID namespace.
-            // Translate only an exact kernel mapping. Admission still requires
-            // both the socket peer's parent and the recorded native process.
-            if let Some(parent) = peer
-                && generation.is_some_and(|key| self.control_roles.sandboxed(key))
-                && message["args"]["source"] == "codex_hook"
-                && message["args"]["host"]["start"].as_u64() == Some(parent.start)
-                && let Some(pid) = self.platform.sandbox.namespace_pid(parent.pid)
-                && message["args"]["host"]["pid"].as_u64() == Some(u64::from(pid))
-            {
-                message["args"]["host"]["pid"] = Value::from(parent.pid);
+            if let Some(terminal) = translate_codex_hook(
+                &mut message,
+                peer,
+                generation,
+                |key| self.control_roles.sandboxed(key),
+                |pid| self.platform.sandbox.namespace_pid(pid),
+            ) {
+                self.pty.wait_for_sandbox_launch(&terminal);
             }
             self.adapter_report(message, agents, peer, generation);
             return;
@@ -1561,6 +1555,35 @@ impl Service {
             ),
         }
     }
+}
+
+// Session containment has no capability binding. The reported generation only
+// selects a sandbox, never a process. Admission still requires the peer's parent
+// and the recorded native process to match the translated stamp exactly.
+fn translate_codex_hook(
+    message: &mut Value,
+    peer: Option<crate::homes::codex_process::ProcessStamp>,
+    generation: Option<&(String, u64)>,
+    sandboxed: impl FnOnce(&(String, u64)) -> bool,
+    namespace_pid: impl FnOnce(u32) -> Option<u32>,
+) -> Option<String> {
+    let parent = peer?;
+    let args = &message["args"];
+    if args["source"] != "codex_hook" || args["host"]["start"].as_u64()? != parent.start {
+        return None;
+    }
+    let key = (
+        args["terminal_id"].as_str()?.to_owned(),
+        args["generation"].as_u64()?,
+    );
+    if generation.is_some_and(|bound| bound != &key)
+        || !sandboxed(&key)
+        || args["host"]["pid"].as_u64()? != u64::from(namespace_pid(parent.pid)?)
+    {
+        return None;
+    }
+    message["args"]["host"]["pid"] = Value::from(parent.pid);
+    Some(key.0)
 }
 
 impl CallTrace {
@@ -2036,4 +2059,55 @@ pub(crate) fn module_error(cause: Error) -> Error<ErrorCode> {
         admitted: cause.admitted,
         details: cause.details,
     }
+}
+
+#[test]
+fn codex_translation_requires_the_exact_sandbox_and_kernel_stamp() {
+    use crate::homes::codex_process::{Admission, ProcessStamp, Recorded, admit_report};
+    let parent = ProcessStamp {
+        pid: 428,
+        start: 91,
+    };
+    let key = ("tab".to_owned(), 3);
+    let report = json!({"args": {
+        "terminal_id": "tab", "generation": 3, "source": "codex_hook",
+        "host": {"pid": 2, "start": 91}
+    }});
+    let translate = |mut message: Value, peer, binding: Option<&(String, u64)>| {
+        let _ = translate_codex_hook(
+            &mut message,
+            peer,
+            binding,
+            |k| k == &key,
+            |pid| (pid == parent.pid).then_some(2),
+        );
+        message["args"]["host"]["pid"].as_u64().unwrap() as u32
+    };
+    for binding in [None, Some(&key)] {
+        let pid = translate(report.clone(), Some(parent), binding);
+        assert_eq!(pid, parent.pid);
+        let recorded = Some(Recorded::Native(parent));
+        let host = Some(ProcessStamp { pid, ..parent });
+        assert_eq!(
+            admit_report(recorded, Some(parent), host),
+            Admission::Admitted
+        );
+        assert_eq!(admit_report(recorded, None, host), Admission::Dropped);
+        assert_eq!(translate(report.clone(), None, binding), 2);
+        let stale = ProcessStamp {
+            start: 92,
+            ..parent
+        };
+        assert_eq!(translate(report.clone(), Some(stale), binding), 2);
+        let mut wrong = report.clone();
+        wrong["args"]["host"]["pid"] = json!(8);
+        assert_eq!(translate(wrong, Some(parent), binding), 8);
+    }
+    assert_eq!(
+        translate(report.clone(), Some(parent), Some(&("other".into(), 3))),
+        2
+    );
+    let mut stale = report;
+    stale["args"]["generation"] = json!(2);
+    assert_eq!(translate(stale, Some(parent), None), 2);
 }

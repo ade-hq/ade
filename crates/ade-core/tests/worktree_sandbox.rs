@@ -257,7 +257,8 @@ mod linux {
                 .unwrap();
             assert_eq!(
                 prepared.proxy.is_some(),
-                sandbox::needs_proxy(client, &storage[0]).unwrap()
+                sandbox::needs_proxy(client, &storage[0], || self.platform.secrets.status())
+                    .unwrap()
             );
             let child = self
                 .platform
@@ -681,6 +682,56 @@ mod linux {
             "touch \"$QWEN_RUNTIME_DIR/run\" \"$QWEN_HOME/login-refresh\"",
         );
     }
+    #[test]
+    fn proxy_uses_runtime_bus_without_an_explicit_address() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
+        // Give a separate process a disposable session bus at the conventional
+        // path. No secrets daemon or vendor client is needed for proxy startup.
+        if std::env::var_os("ADE_FIXTURE_RUNTIME_BUS").is_none() {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let config = root.path().join("bus.conf");
+            fs::write(
+                &config,
+                format!(
+                    r#"<busconfig><type>session</type><listen>unix:path={}/bus</listen>
+                <policy context="default"><allow user="*"/><allow send_destination="*"/>
+                <allow receive_sender="*"/></policy></busconfig>"#,
+                    root.path().display()
+                ),
+            )
+            .unwrap();
+            let status = Command::new("dbus-run-session")
+                .arg(format!("--config-file={}", config.display()))
+                .args(["--", "env", "-u", "DBUS_SESSION_BUS_ADDRESS"])
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "linux::proxy_uses_runtime_bus_without_an_explicit_address",
+                ])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", root.path())
+                .env("XDG_RUNTIME_DIR", root.path())
+                .env("ADE_FIXTURE_RUNTIME_BUS", "yes")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        assert!(std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none());
+        let state = tempfile::tempdir_in("/tmp").unwrap();
+        let platform = ade_platform::native(PlatformConfig {
+            root_override: Some(state.path().into()),
+            instance_suffix: Some("runtimebus".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let proxy = sandbox::start_proxy(&platform).unwrap();
+        assert!(platform.sandbox.is_socket(proxy.socket()));
+    }
+
     #[test]
     fn antigravity_uses_filtered_secret_service() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {

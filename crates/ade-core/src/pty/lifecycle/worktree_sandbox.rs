@@ -275,7 +275,7 @@ impl Bindings<'_> {
             }
             bind(&mut mounts, &target, ReadOnly)?;
         }
-        let proxy = if needs_proxy(self.client, &self.storage[0])? {
+        let proxy = if needs_proxy(self.client, &self.storage[0], || platform.secrets.status())? {
             let proxy = start_proxy(platform)?;
             bind(&mut mounts, proxy.socket(), ReadOnly)?;
             spec.env.set("DBUS_SESSION_BUS_ADDRESS", proxy.address()?);
@@ -300,22 +300,20 @@ impl Bindings<'_> {
 pub(super) fn start_proxy(
     platform: &ade_platform::Platform,
 ) -> io::Result<Box<dyn ade_platform::SandboxProxy>> {
-    match platform.secrets.status() {
-        ade_platform::SecretStoreState::Available => (),
-        ade_platform::SecretStoreState::Locked => {
-            return Err(setup("Unlock the login keyring for this account"));
-        }
-        _ => return Err(setup("Secret Service is unavailable for this account")),
-    }
     platform
         .sandbox
         .secret_service(&Uuid::now_v7().to_string())
         .map_err(|_| setup("Check xdg-dbus-proxy and the desktop session bus"))
 }
 
-pub(super) fn needs_proxy(client: AccountClient, home: &Path) -> io::Result<bool> {
-    match client {
-        AccountClient::Antigravity => Ok(true),
+pub(super) fn needs_proxy(
+    client: AccountClient,
+    home: &Path,
+    status: impl FnOnce() -> ade_platform::SecretStoreState,
+) -> io::Result<bool> {
+    use ade_platform::SecretStoreState;
+    let auto = match client {
+        AccountClient::Antigravity => false,
         AccountClient::Codex => {
             let invalid = || setup("Unsupported Codex credential store setting");
             let config = match fs::read_to_string(home.join("config.toml")) {
@@ -327,12 +325,29 @@ pub(super) fn needs_proxy(client: AccountClient, home: &Path) -> io::Result<bool
                 .get("cli_auth_credentials_store")
                 .map(toml::Value::as_str)
             {
-                None | Some(Some("file" | "ephemeral")) => Ok(false),
-                Some(Some("keyring" | "auto")) => Ok(true),
-                _ => Err(invalid()),
+                None | Some(Some("file" | "ephemeral")) => return Ok(false),
+                Some(Some("keyring")) => false,
+                Some(Some("auto")) => true,
+                _ => return Err(invalid()),
             }
         }
-        _ => Ok(false),
+        _ => return Ok(false),
+    };
+    match status() {
+        SecretStoreState::Available => Ok(true),
+        SecretStoreState::Locked => Err(setup("Unlock the login keyring for this account")),
+        SecretStoreState::Unavailable { .. }
+            if auto
+                && home
+                    .join("auth.json")
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file()) =>
+        {
+            Ok(false)
+        }
+        SecretStoreState::Unavailable { .. } => {
+            Err(setup("Secret Service is unavailable for this account"))
+        }
     }
 }
 

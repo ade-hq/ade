@@ -40,7 +40,8 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
                 project,
             );
         }
-        for generation in store.generations(None)? {
+        let generations = store.generations(None)?;
+        for generation in &generations {
             let state = &service.platform.paths.dirs().state;
             if generation.ended_at.is_some() && store.role_id(&generation.terminal_id)?.is_some() {
                 let _ = std::fs::remove_file(
@@ -67,6 +68,10 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
                 );
             }
         }
+        drop(store);
+        service
+            .control_roles
+            .recover_sandboxes(service, &generations);
     }
 
     service.trace("projects.reconcile");

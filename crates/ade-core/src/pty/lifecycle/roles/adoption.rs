@@ -357,17 +357,16 @@ impl Manager {
                 .map_err(store_failure)?;
             let approval = launch.approval.as_ref().ok_or_else(internal)?;
             let terms = approval.terms(&store, &launch.role, &launch.row)?;
+            launch.preflight_replacement(
+                service,
+                &store,
+                terms.subject.terms.sandbox.unwrap_or_default(),
+            )?;
             let checked =
                 service
                     .approvals
                     .check(service, &store, &approval.request, terms.clone())?;
             LaunchApproval::require_planned_account(&terms, launch.account.as_ref())?;
-            sandbox_preflight(
-                service,
-                terms.subject.terms.sandbox.unwrap_or_default(),
-                &store,
-                launch.row.worktree_id.as_deref(),
-            )?;
             source.recheck(self, service, &store, &launch, scan)?;
             if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(result);

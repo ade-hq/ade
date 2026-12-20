@@ -46,13 +46,12 @@ impl From<PtyChild> for Child {
     }
 }
 
-struct SandboxGeneration {
-    _proxy: Option<Box<dyn ade_platform::SandboxProxy>>,
+pub(crate) struct SandboxGeneration {
+    pub(crate) _proxy: Option<Box<dyn ade_platform::SandboxProxy>>,
 }
 
 #[derive(Default)]
 pub(crate) struct Roles {
-    sandbox_recovery: std::sync::Once,
     sandboxes: Mutex<HashMap<GenerationKey, SandboxGeneration>>,
     live: Mutex<HashMap<GenerationKey, Generation>>,
     recovered: Mutex<HashMap<GenerationKey, String>>,
@@ -117,6 +116,7 @@ impl Roles {
         directory: &Path,
         identity: (&str, &str, &str, u64),
         spec: &mut LaunchSpec,
+        sandbox: Option<SandboxGeneration>,
         spawn: impl FnOnce(&LaunchSpec) -> Result<Child, Error<ErrorCode>>,
     ) -> Result<Child, Error<ErrorCode>> {
         let setup_error = || {
@@ -131,10 +131,13 @@ impl Roles {
         paths
             .ensure_private_dir(directory)
             .map_err(|_| setup_error())?;
-        if !service.control_availability.available {
-            return spawn(spec);
-        }
         let (role_id, project_id, terminal_id, generation) = identity;
+        let start = |spec: &LaunchSpec| {
+            self.spawn_tracked(terminal_id, generation, sandbox, || spawn(spec))
+        };
+        if !service.control_availability.available {
+            return start(spec);
+        }
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| setup_error())?;
         let proof = STANDARD.encode(bytes);
@@ -148,7 +151,7 @@ impl Roles {
         }
         spec.env.set("ADE_CONTROL_FILE", &capability.path);
         let mut roles = self.live.lock().expect("role capabilities poisoned");
-        let child = spawn(spec)?;
+        let child = start(spec)?;
         roles.insert(
             (terminal_id.to_owned(), generation),
             Generation {
@@ -162,40 +165,28 @@ impl Roles {
         Ok(child)
     }
 
-    /// The first ready request or autonomous role launch observes the store
-    /// after the supervisor has settled crashed generations. A tree with
-    /// possible survivors waits for the normal end callback.
-    pub(crate) fn recover_sandboxes(&self, service: &Service) {
-        if self.sandbox_recovery.is_completed() {
+    /// Use the supervisor's settled snapshot. Generations with possible
+    /// survivors wait for end(), even when the crash lost their tree record.
+    pub(crate) fn recover_sandboxes(
+        &self,
+        service: &Service,
+        rows: &[crate::store::GenerationRecord],
+    ) {
+        if !service
+            .platform
+            .paths
+            .dirs()
+            .state
+            .join("worktree-sandbox")
+            .is_dir()
+        {
             return;
         }
-        let Some(store) = service.store_handle() else {
-            return;
-        };
-        self.sandbox_recovery.call_once(|| {
-            if !service
-                .platform
-                .paths
-                .dirs()
-                .state
-                .join("worktree-sandbox")
-                .is_dir()
-            {
-                return;
+        for row in rows {
+            if row.ended_at.is_some() && row.survivors == crate::wire::terminals::Survivors::None {
+                crate::pty::lifecycle::finish_sandbox(service, &row.terminal_id, row.n);
             }
-            let rows = store.lock().expect("store poisoned").generations(None);
-            let Ok(rows) = rows else {
-                service.trace("sandbox.generation_recovery_failed");
-                return;
-            };
-            for row in rows {
-                if row.ended_at.is_some()
-                    && row.survivors == crate::wire::terminals::Survivors::None
-                {
-                    crate::pty::lifecycle::finish_sandbox(service, &row.terminal_id, row.n);
-                }
-            }
-        });
+        }
     }
 
     pub(in crate::ipc) fn sandboxed(&self, key: &GenerationKey) -> bool {
@@ -205,19 +196,29 @@ impl Roles {
             .contains_key(key)
     }
 
-    pub(crate) fn track_sandbox(
+    // Session containment has no live capability entry. Register before exec
+    // in both modes so an immediate hook can resolve the private PID.
+    fn spawn_tracked<T, E>(
         &self,
         terminal: &str,
         generation: u64,
-        proxy: Option<Box<dyn ade_platform::SandboxProxy>>,
-    ) {
+        sandbox: Option<SandboxGeneration>,
+        spawn: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let Some(sandbox) = sandbox else {
+            return spawn();
+        };
+        let key = (terminal.to_owned(), generation);
         self.sandboxes
             .lock()
             .expect("sandbox generations poisoned")
-            .insert(
-                (terminal.to_owned(), generation),
-                SandboxGeneration { _proxy: proxy },
-            );
+            .insert(key.clone(), sandbox);
+        spawn().inspect_err(|_| {
+            self.sandboxes
+                .lock()
+                .expect("sandbox generations poisoned")
+                .remove(&key);
+        })
     }
 
     pub(crate) fn end(&self, service: &Service, terminal: &str, generation: u64, empty: bool) {
@@ -234,8 +235,7 @@ impl Roles {
         }
         roles.remove(&key);
         drop(roles);
-        let recovered = self
-            .recovered
+        self.recovered
             .lock()
             .expect("recovered roles poisoned")
             .remove(&key);
@@ -244,10 +244,8 @@ impl Roles {
             .lock()
             .expect("sandbox generations poisoned")
             .remove(&key);
-        if sandbox.is_some() || recovered.is_some() {
-            drop(sandbox);
-            crate::pty::lifecycle::finish_sandbox(service, terminal, generation);
-        }
+        drop(sandbox);
+        crate::pty::lifecycle::finish_sandbox(service, terminal, generation);
     }
 
     pub(crate) fn recover(&self, terminal: &str, generation: u64, path: &str) {
@@ -541,4 +539,22 @@ fn matches(left: &[u8; 32], right: &[u8; 32]) -> bool {
 
 fn unauthenticated(reason: Reason) -> Fault {
     Fault::ControlAuthentication(reason, None)
+}
+
+#[test]
+fn sandbox_is_visible_during_spawn_and_removed_on_failure() {
+    let roles = Roles::default();
+    let key = ("tab".to_owned(), 2);
+    let sandbox = || Some(SandboxGeneration { _proxy: None });
+    let failed = roles.spawn_tracked(&key.0, key.1, sandbox(), || {
+        assert!(roles.sandboxed(&key));
+        Err::<(), _>("failed confirmation")
+    });
+    assert!(failed.is_err());
+    assert!(!roles.sandboxed(&key));
+    roles
+        .spawn_tracked(&key.0, key.1, sandbox(), || Ok::<_, ()>(()))
+        .unwrap();
+    assert!(roles.sandboxed(&key));
+    assert!(!roles.sandboxed(&("tab".into(), 3)));
 }
