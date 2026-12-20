@@ -6,6 +6,7 @@
 // and «Настройки» with the theme choice open, in light and in dark, plus a
 // terminal in light.
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { addControlCore } from "./support/control-core";
 import { shot } from "./support/core-build";
 
 const sizes = [
@@ -48,6 +49,92 @@ function rootBackground(page: Page): Promise<string> {
 async function expectTheme(page: Page, theme: Theme) {
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await expect.poll(() => rootBackground(page)).toBe(canvas[theme]);
+}
+
+/** What the desktop window says of the system's scheme (src/desktop.ts). */
+async function stateScheme(page: Page, colorScheme: Theme | "none") {
+  await page.addInitScript((scheme) => {
+    Reflect.set(window, "__ADE_DESKTOP__", {
+      locale: "ru",
+      ownFrame: false,
+      colorScheme: scheme,
+    });
+  }, colorScheme);
+}
+
+/** The core's answer to `settings.get` of `theme`, over the control fixture. */
+async function coreTheme(
+  page: Page,
+  answer: { value: Theme | "system"; configured: boolean },
+) {
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+  });
+  await page.addInitScript((result) => {
+    type Packet = { index: number; message: Uint8Array };
+    type Bridge = {
+      invoke(command: string, args: unknown): Promise<unknown>;
+      transformCallback(callback: (packet: Packet) => void): number;
+    };
+    const target = window as unknown as { __TAURI_INTERNALS__?: Bridge };
+    const asked = new Set<number>();
+    const extend = (bridge: Bridge) => {
+      const invoke = bridge.invoke.bind(bridge);
+      bridge.invoke = (command, args) => {
+        if (
+          command === "core_send" &&
+          args instanceof Uint8Array &&
+          args[0] === 0
+        ) {
+          const frame = JSON.parse(
+            new TextDecoder().decode(args.subarray(1)),
+          ) as { id: number; op?: string; args?: { id?: string } };
+          if (frame.op === "settings.get" && frame.args?.id === "theme")
+            asked.add(frame.id);
+        }
+        return invoke(command, args);
+      };
+      const register = bridge.transformCallback.bind(bridge);
+      bridge.transformCallback = (callback) =>
+        register((packet) => {
+          if (packet.message?.[0] !== 0) return callback(packet);
+          const frame = JSON.parse(
+            new TextDecoder().decode(packet.message.subarray(1)),
+          ) as { id: number; t: string; ev: number };
+          if (frame.t !== "res" || !asked.delete(frame.id))
+            return callback(packet);
+          const body = new TextEncoder().encode(
+            JSON.stringify({
+              t: "res",
+              id: frame.id,
+              ev: frame.ev,
+              ok: true,
+              result,
+            }),
+          );
+          const message = new Uint8Array(body.length + 1);
+          message.set(body, 1);
+          callback({ ...packet, message });
+        });
+    };
+    // Init scripts run in no set order, so the bridge may come after this.
+    if (target.__TAURI_INTERNALS__) extend(target.__TAURI_INTERNALS__);
+    else
+      Object.defineProperty(target, "__TAURI_INTERNALS__", {
+        configurable: true,
+        set(bridge: Bridge) {
+          extend(bridge);
+          Object.defineProperty(target, "__TAURI_INTERNALS__", {
+            configurable: true,
+            writable: true,
+            value: bridge,
+          });
+        },
+      });
+  }, answer);
 }
 
 async function open(page: Page, url: string) {
@@ -93,6 +180,23 @@ test.describe("before the first paint", () => {
     await expectTheme(page, "dark");
   });
 
+  test("the page's colour scheme and bar colour follow the theme", async ({
+    page,
+  }) => {
+    await storeChoice(page, "light");
+    await page.goto("/", { waitUntil: "load" });
+    const meta = (name: string) => page.locator(`meta[name="${name}"]`);
+    await expect(meta("color-scheme")).toHaveAttribute("content", "light");
+    await expect(meta("theme-color")).toHaveAttribute("content", "#f3f4f8");
+  });
+
+  test("a desktop that states no preference starts dark", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await stateScheme(page, "none");
+    await page.goto("/", { waitUntil: "load" });
+    await expectTheme(page, "dark");
+  });
+
   test("with no choice stored a light system starts light", async ({
     page,
   }) => {
@@ -111,6 +215,44 @@ test("«Как в системе» follows a change of the system's scheme", asy
   await expectTheme(page, "light");
   await page.emulateMedia({ colorScheme: "dark" });
   await expectTheme(page, "dark");
+});
+
+test("«Как в системе» follows the scheme the desktop window sends", async ({
+  page,
+}) => {
+  await open(page, "/");
+  await expectTheme(page, "dark");
+  const send = (scheme: string) =>
+    page.evaluate((detail) => {
+      window.dispatchEvent(new CustomEvent("ade-color-scheme", { detail }));
+    }, scheme);
+  await send("light");
+  await expectTheme(page, "light");
+  await send("none");
+  await expectTheme(page, "dark");
+});
+
+test("a theme set in the core while the window was closed reaches the device's copy", async ({
+  page,
+}) => {
+  await coreTheme(page, { value: "light", configured: true });
+  await open(page, "/");
+  await expectTheme(page, "light");
+  expect(
+    await page.evaluate((key) => localStorage.getItem(key), themeKey),
+  ).toBe("light");
+});
+
+test("a theme reset in the core while the window was closed reaches the device's copy", async ({
+  page,
+}) => {
+  await storeChoice(page, "light");
+  await coreTheme(page, { value: "system", configured: false });
+  await open(page, "/");
+  await expectTheme(page, "dark");
+  expect(
+    await page.evaluate((key) => localStorage.getItem(key), themeKey),
+  ).toBe("system");
 });
 
 test("a chosen theme stays when the system's scheme changes", async ({
