@@ -510,16 +510,18 @@ fn a_named_cli_session_cannot_clear_an_owner_sandbox() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);
     fixture.account();
     let project = fixture.project.clone();
-    ok(fixture.read(
+    let mut owner = connect_control(&fixture, json!({"scheme":"peer"}));
+    ok(fixture.core.request(
+        &mut *owner,
+        40,
         "project.set_agent_mode",
         json!({"project_id":project,"mode":"team"}),
     ));
     let mut args = fixture.start_args();
     args["role"] = json!({"key":"worker","title":"Worker"});
     args["control"] = json!({"set":"worker"});
-    let started = ok(fixture.write("agent.start", args));
+    let started = ok(send(&fixture, &mut *owner, "agent.start", &args, None));
     let role = &started["role"]["id"];
-    let mut owner = connect_control(&fixture, json!({"scheme":"peer"}));
     let mut outside = connect_control(&fixture, json!({"scheme":"cli-approval"}));
     let mut session = open_session(&fixture, &mut *owner, &mut *outside);
     let call = |connection: &mut dyn IpcStream, mode| {
@@ -744,7 +746,10 @@ fn an_outside_cli_needs_approval_to_launch_and_the_owner_holds_the_approved_mode
     let account = fixture.account();
     allowed(&mut fixture, &account);
     let project = fixture.project.clone();
-    ok(fixture.read(
+    let mut owner = connect_control(&fixture, json!({"scheme":"peer"}));
+    ok(fixture.core.request(
+        &mut *owner,
+        40,
         "project.set_agent_mode",
         json!({"project_id":project,"mode":"team"}),
     ));
@@ -752,9 +757,8 @@ fn an_outside_cli_needs_approval_to_launch_and_the_owner_holds_the_approved_mode
     args["role"] = json!({"key":"worker","title":"Worker"});
     args["control"] = json!({"set":"worker"});
     args["cwd"] = json!({"kind":"worktree","worktree_id":linked_checkout(&fixture)});
-    let first = ok(fixture.write("agent.start", args));
+    let first = ok(send(&fixture, &mut *owner, "agent.start", &args, None));
     let role = &first["role"]["id"];
-    let mut owner = connect_control(&fixture, json!({"scheme":"peer"}));
     let mut outside = connect_control(&fixture, json!({"scheme":"cli-approval"}));
     let set = json!({"role_id":role,"sandbox":"worktree"});
     assert_eq!(

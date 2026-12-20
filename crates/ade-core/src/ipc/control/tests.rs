@@ -1112,7 +1112,7 @@ async fn a_paired_phone_can_use_the_sandbox_preference_and_launch_arguments() {
             HeaderValue::from_static("ade-core.1"),
         );
         let mut socket = client(request, stream).expect("WebSocket upgrade").0;
-        let hello = json!({"t":"hello","protocol":{"versions":[1]},"client":{"name":"phone fixture","version":"1"},"features":["agents","control"],"auth":auth});
+        let hello = json!({"t":"hello","protocol":{"versions":[1]},"client":{"name":"phone-fixture","version":"1"},"features":["agents","control"],"auth":auth});
         socket
             .send(Message::Text(hello.to_string().into()))
             .unwrap();
