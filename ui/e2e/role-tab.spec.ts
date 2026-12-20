@@ -26,7 +26,6 @@ const project: Common_Project = {
   common_dir: "/projects/fixture/.git",
   default_branch: "main",
   state: "ok",
-  agent_mode: "team",
   summary: {
     worktrees: {
       total: 0,
@@ -810,7 +809,7 @@ for (const width of [390, 1024, 1200, 1440]) {
         shell: { program: "C:\\Program Files\\PowerShell\\pwsh.exe", args: [] },
       };
       await addCoreBridge(page, coreBridge, {
-        project,
+        project: { ...project, agent_mode: "team" },
         terminal: role,
         extraTerminals: [shell, detected, windows],
         createdShell: { ...shell, cwd: project.path },
