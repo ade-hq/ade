@@ -520,7 +520,7 @@ fn a_named_cli_session_cannot_clear_an_owner_sandbox() {
     let mut args = fixture.start_args();
     args["role"] = json!({"key":"worker","title":"Worker"});
     args["control"] = json!({"set":"worker"});
-    let started = ok(fixture.write("agent.start", args));
+    let started = ok(send(&fixture, &mut *owner, "agent.start", &args, None));
     let role = &started["role"]["id"];
     let mut outside = connect_control(&fixture, json!({"scheme":"cli-approval"}));
     let mut session = open_session(&fixture, &mut *owner, &mut *outside);
@@ -757,7 +757,7 @@ fn an_outside_cli_needs_approval_to_launch_and_the_owner_holds_the_approved_mode
     args["role"] = json!({"key":"worker","title":"Worker"});
     args["control"] = json!({"set":"worker"});
     args["cwd"] = json!({"kind":"worktree","worktree_id":linked_checkout(&fixture)});
-    let first = ok(fixture.write("agent.start", args));
+    let first = ok(send(&fixture, &mut *owner, "agent.start", &args, None));
     let role = &first["role"]["id"];
     let mut outside = connect_control(&fixture, json!({"scheme":"cli-approval"}));
     let set = json!({"role_id":role,"sandbox":"worktree"});
