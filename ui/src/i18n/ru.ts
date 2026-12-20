@@ -1109,6 +1109,7 @@ export const ru: typeof en = {
     past: {
       session: "Сессия",
       resume: "Продолжить прошлую сессию",
+      previous: "Прошлая сессия",
       fresh: "Новая сессия",
       recent: "Недавние сессии",
       submit: "Продолжить сессию",

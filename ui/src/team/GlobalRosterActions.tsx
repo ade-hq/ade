@@ -207,6 +207,7 @@ export function ProjectWithoutRoles(props: {
           </button>
         </Show>
         <a
+          class="quiet role-tab-team"
           href={overview()}
           onClick={(event) => followInApp(event, overview())}
         >

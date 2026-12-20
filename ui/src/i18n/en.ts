@@ -1115,6 +1115,7 @@ export const en = {
     past: {
       session: "Session",
       resume: "Continue a past session",
+      previous: "Past session",
       fresh: "New session",
       recent: "Recent sessions",
       submit: "Continue session",

@@ -1294,8 +1294,14 @@
   white-space: normal;
 }
 
+.terminal-session-dialog .past-sessions .segmented {
+  flex-wrap: nowrap;
+}
+
 .past-session-list {
   grid-template-columns: minmax(0, 1fr);
+  /* Scroll the list when wrapped details make a row taller. */
+  grid-auto-rows: max-content;
   max-block-size: 13rem;
   overflow-y: auto;
   overscroll-behavior: contain;

@@ -1005,6 +1005,16 @@ for (const locale of ["ru", "en"] as const) {
       });
       await expect(team).toHaveClass("quiet role-tab-team");
       await expect(team).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+      const openProject = projectWithoutRoles(page, solo.key).getByRole(
+        "link",
+        {
+          name: locale === "ru" ? "Открыть проект" : "Open project",
+          exact: true,
+        },
+      );
+      await expect(openProject).toHaveClass("quiet role-tab-team");
+      await expect(openProject).toHaveCSS("text-decoration-line", "none");
+      await expect(team).toHaveCSS("text-decoration-line", "none");
       await expect(
         projectWithoutRoles(page, handProject.key).getByText(
           locale === "ru" ? "Запущен вручную" : "Started by hand",

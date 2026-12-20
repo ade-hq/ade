@@ -139,7 +139,11 @@ export function createPastSessions(
 
 type Picker = ReturnType<typeof createPastSessions>;
 
-export function PastSessions(props: { picker: Picker; disabled: boolean }) {
+export function PastSessions(props: {
+  picker: Picker;
+  disabled: boolean;
+  inDialog?: boolean;
+}) {
   const picker = props.picker;
   const formatter = createMemo(
     () =>
@@ -164,7 +168,7 @@ export function PastSessions(props: { picker: Picker; disabled: boolean }) {
               disabled={props.disabled || !picker.available()}
               onClick={() => picker.setFresh(false)}
             >
-              {text.resume}
+              {props.inDialog ? text.previous : text.resume}
             </button>
             <button
               type="button"
@@ -365,7 +369,7 @@ export function TerminalSessionDialog(props: {
   });
   return (
     <dialog
-      class="core-dialog"
+      class="core-dialog terminal-session-dialog"
       aria-labelledby={heading}
       ref={(el) => (dialog = el)}
       onCancel={props.close}
@@ -378,7 +382,11 @@ export function TerminalSessionDialog(props: {
         }}
       >
         <h2 id={heading}>{strings.accounts.clients[client()]}</h2>
-        <PastSessions picker={picker} disabled={props.controls.busy()} />
+        <PastSessions
+          picker={picker}
+          disabled={props.controls.busy()}
+          inDialog
+        />
         <Show when={props.single && picker.selected()}>
           <p>{text.projectAgent}</p>
         </Show>

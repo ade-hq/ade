@@ -622,6 +622,50 @@ for (const locale of ["ru", "en"] as const) {
       await expect(
         dialog.getByRole("button", { name: ru ? /Остаться на/ : /Stay on/ }),
       ).toHaveAttribute("aria-pressed", "true");
+      if (width === 390) {
+        const liveRow = dialog.getByRole("button", {
+          name: ru ? /Уже запущена/ : /Already running/,
+        });
+        const title = liveRow.locator(".past-session-title");
+        await expect(title).toHaveText(ru ? "Обновить справку" : "Update help");
+        const fullyVisible = await title.evaluate((element) => {
+          const rowBox = element.closest("button")!.getBoundingClientRect();
+          const titleBox = element.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const textBox = range.getBoundingClientRect();
+          return (
+            titleBox.top >= rowBox.top &&
+            titleBox.bottom <= rowBox.bottom &&
+            titleBox.left >= rowBox.left &&
+            titleBox.right <= rowBox.right &&
+            textBox.top >= titleBox.top &&
+            textBox.bottom <= titleBox.bottom &&
+            textBox.left >= titleBox.left &&
+            textBox.right <= titleBox.right
+          );
+        });
+        expect(fullyVisible).toBe(true);
+        await expect(title).toBeInViewport({ ratio: 1 });
+
+        const modes = dialog.getByRole("group", {
+          name: ru ? "Сессия" : "Session",
+          exact: true,
+        });
+        const [previous, fresh] = await Promise.all([
+          modes
+            .getByRole("button", {
+              name: ru ? "Прошлая сессия" : "Past session",
+            })
+            .boundingBox(),
+          modes
+            .getByRole("button", { name: ru ? "Новая сессия" : "New session" })
+            .boundingBox(),
+        ]);
+        expect(previous).not.toBeNull();
+        expect(fresh).not.toBeNull();
+        expect(previous!.y).toBe(fresh!.y);
+      }
       await shot(page, {
         path: info.outputPath(`ade-317-chevron-${size}.png`),
         animations: "disabled",
