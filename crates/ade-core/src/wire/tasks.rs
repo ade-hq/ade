@@ -748,6 +748,14 @@ wire_enum!(TaskMailKind {
 wire_enum!(TaskMailSource { Computer, Phone });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalVerdictMail {
+    pub proposal_id: Uuid7,
+    pub round: u32,
+    pub revision: u32,
+    pub option_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMail {
     pub id: Uuid7,
     pub project_id: Uuid7,
@@ -757,6 +765,8 @@ pub struct TaskMail {
     pub from: TaskActor,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_source: Option<TaskMailSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal_verdict: Option<ProposalVerdictMail>,
     pub to: TaskMailbox,
     pub kind: TaskMailKind,
     #[serde(deserialize_with = "Deserialize::deserialize")]

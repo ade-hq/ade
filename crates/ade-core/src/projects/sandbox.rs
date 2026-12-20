@@ -204,6 +204,8 @@ pub(crate) fn create(
                     title: seat.title.into(),
                 },
                 client: AccountClient::ClaudeCode,
+                resume_past: None,
+                resume_from_session: None,
                 cwd: Some(cwd),
                 account_id: None,
                 model: None,

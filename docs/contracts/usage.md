@@ -1231,6 +1231,35 @@ enforce it. No saved cap is shown as such. There is no separate global
 cash-budget setting, and ADE does not sum project caps into an account cap.
 `usage.limits` exposes `metered` using the determination in accounts 1.4.
 
+### 10.1 Provider credits, model windows and API grants (ADE-310)
+
+The row and expanded account detail use the observations from accounts 4.1.
+The optional fields are backward-compatible with older cores and stored
+readings. They inform the owner and have no role in admission or spending.
+
+| Scope | `usage.limits` fields | Russian / English labels |
+| --- | --- | --- |
+| Codex subscription | `codex_credits.balance` or `unlimited`, `codex_reset_grants.available_count` and `earliest_reported_expires_at` | «Кредиты Codex» / “Codex credits”, «Полные сбросы» / “Full resets”, «Сбросы действуют до» / “Full resets expire” |
+| Claude subscription | `reading.windows[].model` alongside the scoped weekly window's stable `name` | For example, «Неделя (Fable)» / “Week (Fable)” on the row and in the expanded list of windows. |
+| API-key and prepaid accounts | `api_grant.remaining_usd`, `spent_usd`, `expires_at`, `spend_usd_per_day` and `observed_at` | «Осталось» / “Remaining”, «Потрачено» / “Spent”, «Кредиты действуют до» / “Credits expire”, «Расход в день» / “Daily spend”, «Обновлено» / “Updated” |
+
+Omit unreported fields. A missing window in the table shows a dash. If an
+API account has no grant observation, its row shows «Бюджет: нет данных» /
+“Budget: No data”. Display reported zero, round the visible Codex balance to
+at most two decimal places, and show «< 0,01» / “< 0.01” when a positive
+balance would round to zero. Unlimited credits show «без лимита» /
+“unlimited”. Codex's count belongs to the read time. The expiry is the
+earliest dated reset grant the vendor reported. Grant expiry, reset grant
+expiry and observation time use the local date and time, with the year
+shown when it differs from the current local year. API amounts belong to
+the same recorded grant. Show grant figures once on the row. API accounts
+open for linked projects or reported windows, with the grant's update time
+in the detail. The project list includes each project's relation, share and
+budget when reported. A row without detail shows the update time in the
+row. The phone and desktop lists use the same client groups outside a
+project scope. Quota resets and project caps do not supply grant amounts
+or dates.
+
 Two successive zero-use, unreached observations with explicit moving resets
 do not break an otherwise continuous history (2.3.1). A reset that goes
 missing, a passed reset after use, and changes on either side of the idle

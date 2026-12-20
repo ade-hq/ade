@@ -168,6 +168,8 @@ pub enum UsageCurrency {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageLimitWindow {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub class: UsageWindowClass,
     pub used_percent: Option<Number>,
     pub reached: bool,
@@ -259,10 +261,29 @@ pub struct UsageLimitsAccount {
     pub place: Option<UsagePlace>,
     pub reading: UsageLimitsReading,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_credits: Option<super::accounts::CodexCredits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_reset_grants: Option<super::accounts::CodexResetGrants>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_grant: Option<ApiGrantObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qwen_console_why: Option<UsageNoneWhy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ceiling: Option<UsageLimitShare>,
     pub projects: Vec<UsageLimitsProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiGrantObservation {
+    pub observed_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_usd: Option<Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent_usd: Option<Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend_usd_per_day: Option<Number>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

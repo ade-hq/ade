@@ -305,7 +305,7 @@ export function createDialogue(input: {
     },
   );
   // What grew reads what came after, while the newest blocks are held, and a file
-  // that was not there, or not readable, is tried again.
+  // that was not yet bound, present or readable is tried again.
   createEffect(
     () => input.grown(),
     () => {
@@ -313,8 +313,11 @@ export function createDialogue(input: {
       if (phase === "ready") {
         if (onLatest) void follow();
       } else if (
-        phase === "unavailable" &&
-        (unavailable === "file_missing" || unavailable === "file_unreadable")
+        phase === "empty" ||
+        (phase === "unavailable" &&
+          (unavailable === "session_pending" ||
+            unavailable === "file_missing" ||
+            unavailable === "file_unreadable"))
       ) {
         reload();
       }

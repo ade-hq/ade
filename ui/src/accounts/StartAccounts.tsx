@@ -68,6 +68,39 @@ async function resolve(
   }
 }
 
+/** What the project's start list last read, while the accounts are unchanged. */
+export function keptStartsOf(
+  actions: AccountActions,
+  projectId: string,
+): readonly StartEntry[] | null {
+  return (
+    keptStarts.read(actions, projectId, [
+      actions.list(),
+      actions.projectRevision(projectId),
+    ]) ?? null
+  );
+}
+
+/**
+ * Per client, what a new tab of the project gets, read now (the palette,
+ * ADE-281) and kept, so the project's start list shows the same answer.
+ */
+export async function readStarts(
+  actions: AccountActions,
+  projectId: string,
+  clients: readonly Common_AccountClient[],
+): Promise<readonly StartEntry[]> {
+  const stamp = [actions.list(), actions.projectRevision(projectId)] as const;
+  const entries = await Promise.all(
+    clients.map(async (client) => ({
+      client,
+      start: await resolve(actions, client, projectId),
+    })),
+  );
+  keptStarts.write(actions, projectId, stamp, entries);
+  return entries;
+}
+
 /**
  * Per client, what a new tab of the project gets, asked while `shown`. The
  * core looks for each client's program on every request, and the owner may

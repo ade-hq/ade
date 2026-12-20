@@ -13,8 +13,14 @@
 // with those words, shows what it printed, and leaves {status, stdout, stderr}
 // in `$ADE_E2E_TASKS/<role id>.answer` for the harness. Such a line is not a
 // turn: it reports nothing. Every other line goes on as above.
-import { execSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { execSync, spawn } from "node:child_process";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  unlinkSync,
+} from "node:fs";
 import { spawnSync } from "node:child_process";
 import { renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -149,3 +155,31 @@ lines.on("line", (line) => {
   process.stdout.write(`ADE65 working ${turn}\r\n`);
 });
 lines.on("close", () => process.exit(0));
+
+// ADE-309: when the hosted phone fixture supplies a command, execute the CLI
+// as this role. The command file is consumed before starting a mailbox wait.
+const ownerPages = join(process.cwd(), ".owner-pages-fixture");
+if (process.env.ADE_CLI && existsSync(ownerPages)) {
+  const input = join(ownerPages, "command.json");
+  const answer = join(ownerPages, "answer.json");
+  let active = false;
+  setInterval(() => {
+    if (active || !existsSync(input)) return;
+    const words = JSON.parse(readFileSync(input, "utf8"));
+    unlinkSync(input);
+    active = true;
+    const child = spawn(process.env.ADE_CLI, words, {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    let stdout = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (part) => {
+      stdout += part;
+    });
+    child.on("close", (status) => {
+      writeFileSync(answer + ".tmp", JSON.stringify({ status, stdout }));
+      renameSync(answer + ".tmp", answer);
+      active = false;
+    });
+  }, 50).unref();
+}

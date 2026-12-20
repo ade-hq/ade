@@ -24,6 +24,7 @@ fn raw(
     reached: bool,
 ) -> AccountLimitWindow {
     AccountLimitWindow {
+        model: None,
         name: name.into(),
         used_percent: used.and_then(Number::from_f64),
         resets_at: resets_at.map(timestamp),

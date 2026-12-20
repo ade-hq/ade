@@ -716,6 +716,8 @@ Defaults: size 100 x 30, bounds 2-500 columns and 1-500 rows; `stop_grace_ms` 3,
 
 `{project_id?, include_closed?}` returns `{terminals}`. Errors: `not_found`. Events: none.
 
+The owner or paired phone can include `adoption: {terminal_id, expect_generation}` with `project_id` to preview turning a live plain terminal into a role. The response adds `adoption: {client, account_id, session_id}`. The preview performs no stop or launch. Its selection and refusal rules are in [adapters.md §9](adapters.md#adding-a-role-from-the-project).
+
 #### 4.5.3 `terminal.create` (`op_id`)
 
 `{cwd, shell?, env?, size?, title?, accounts?}` returns `{terminal}`. The optional `accounts` bindings require the `accounts` feature and follow [accounts.md 3.3](accounts.md#33-ades-shell-tabs).
@@ -1970,3 +1972,13 @@ names and row indexes, and a stable reason such as `unknown_field`, `required_fi
 keeps pending session IDs, selected clients and accounts, languages, and ordered read paths
 in its private store. The local owner preview displays the pending session ID. Native role
 and event frames have no pending session or role read paths. The receipt contains counts only.
+
+## 23. Project owner pages (ADE-309)
+
+The [owner pages contract](owner-pages.md) adds project proposals with owner verdicts,
+the decision log and a status view fed by existing role, terminal, Run and CI state. It defines the
+`owner_pages` feature, its grants and event topic, and the one-time desktop import.
+
+The proposal round holds ADE-stored media with authenticated byte reads. Decision entries
+keep replacement and withdrawal history, including imported legacy IDs. Verdicts write
+a message through the role mailbox in the same commit as the answer or revision.

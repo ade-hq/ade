@@ -14,6 +14,7 @@ pub(crate) mod install;
 mod launch;
 mod model_catalog;
 mod models;
+mod plan_editor;
 pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable, plain_home};
 pub(crate) mod limits;
 pub(crate) mod moves;

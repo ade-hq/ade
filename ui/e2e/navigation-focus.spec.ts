@@ -3,10 +3,11 @@ import { shot } from "./support/core-build";
 
 async function openSection(page: Page, name: string) {
   await page.keyboard.press("Control+K");
-  const commands = page.getByRole("combobox", { name: "Search commands" });
+  const commands = page.getByRole("combobox", {
+    name: "Search and commands",
+  });
   await expect(commands).toBeFocused();
   await commands.fill(name);
-  if (name === "Projects") await commands.press("ArrowDown");
   const results = page.getByRole("listbox", { name: "Command palette" });
   await expect(results.getByRole("option", { selected: true })).toHaveText(
     name,
@@ -151,7 +152,7 @@ for (const width of [390, 1440]) {
       await expectKeyboardRing(inactive);
 
       await expect(
-        page.getByRole("button", { name: "Start", exact: true }),
+        page.getByRole("button", { name: "Start the agent", exact: true }),
       ).toBeHidden();
     });
   });

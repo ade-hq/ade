@@ -105,8 +105,21 @@ export interface TeamSession {
   removeRole(agentId: string): void;
   /** The team comes from the core (`Team.live`). */
   live: boolean;
-  /** Read a task's whole record when it opens; the demo has it already. */
-  openTask(taskId: string): void;
+  /**
+   * Read a task's whole record when it opens; the demo has it already. With
+   * `message`, the thread reaches back to that message.
+   */
+  openTask(
+    taskId: string,
+    message?: string,
+    didRead?: (found: boolean) => void,
+  ): void;
+  /**
+   * A task the team does not hold yet, read by key: true once it does,
+   * false when the core has no such task; rejects when the read was
+   * refused on a live connection. The demo holds every task it has.
+   */
+  findTask(taskId: string): Promise<boolean>;
   /** A report's text, to read on tap; null when it is not kept. */
   report(reportId: string): Promise<string | null>;
   /** The owner's answer to a question an agent put to them. */
@@ -323,8 +336,12 @@ export function createTeamSession(
     notice: (agentId) => notices[agentId] ?? null,
     live: Boolean(initial.live),
 
-    openTask(taskId) {
-      link?.open(taskId);
+    openTask(taskId, message, didRead) {
+      link?.open(taskId, message, didRead);
+    },
+
+    findTask(taskId) {
+      return link ? link.find(taskId) : Promise.resolve(false);
     },
 
     report(reportId) {

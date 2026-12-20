@@ -1,8 +1,8 @@
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
 use crate::wire::{
-    accounts::{AccountBinding, AccountProjectSettings, ImportReceipt},
+    accounts::{AccountBinding, ImportReceipt},
     agents::{AccountClient, AdapterRole},
 };
 
@@ -18,6 +18,12 @@ pub(crate) struct PendingRole {
     pub session_id: String,
     pub language: Option<String>,
     pub read_paths: Vec<String>,
+}
+
+pub(crate) struct PinWrite {
+    pub project_id: String,
+    pub revision: i64,
+    pub plan: super::account_plan::AccountPlan,
 }
 
 pub(crate) struct RoleWrite {
@@ -98,6 +104,7 @@ impl Store {
              WHERE removed_at IS NULL ORDER BY id",
             "SELECT * FROM project_account_settings ORDER BY project_id",
             "SELECT * FROM project_accounts ORDER BY project_id, position, account_id",
+            "SELECT * FROM project_account_overflow ORDER BY project_id, position, account_id",
             "SELECT id, project_id, key, client, model, effort, seat, session, state FROM roles
              WHERE removed_at IS NULL ORDER BY id",
             "SELECT * FROM role_accounts ORDER BY role_id, client",
@@ -135,10 +142,10 @@ impl Store {
 }
 
 pub(crate) fn apply(
-    connection: &Connection,
+    connection: &Transaction<'_>,
     id: &str,
     account_rows: &[(AccountRecord, bool)],
-    pins: &[AccountProjectSettings],
+    pins: &[PinWrite],
     roles: &[RoleWrite],
     at: i64,
 ) -> Result<ImportReceipt, StoreError> {
@@ -154,7 +161,12 @@ pub(crate) fn apply(
         accounts::put(connection, row)?;
     }
     for pin in pins {
-        accounts::replace_project_accounts(connection, pin)?;
+        super::account_plan::replace_in_transaction(
+            connection,
+            &pin.project_id,
+            pin.revision,
+            pin.plan.clone(),
+        )?;
     }
     for role in roles {
         let row = &role.row;

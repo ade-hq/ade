@@ -16,11 +16,13 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { visits } from "../actions/hosts";
 import { isRendered } from "../format";
 import { LimitsCard } from "../overview/LimitsCard";
 import { strings } from "../strings";
 import { AgentView } from "./AgentView";
 import type { ProjectTeam } from "./project-team";
+import { revealQuietly } from "../actions/arrival";
 import { AddRoleView } from "./RoleForm";
 import type { ProjectTab, TabIds } from "./ProjectTabs";
 import { Roster } from "./Roster";
@@ -28,6 +30,7 @@ import type { TeamSession } from "./session";
 import { NewBoardTask } from "./BoardTaskForm";
 import { TaskBoard, type BoardFilters, type BoardLimits } from "./TaskBoard";
 import { TaskDetail } from "./TaskDetail";
+import type { MessageAsk } from "./TaskParts";
 import "./team.css";
 import "./board.css";
 import "./sprints.css";
@@ -37,9 +40,13 @@ const text = strings.team;
 export type TeamTab = Extract<ProjectTab, "tasks" | "agents">;
 const teamTabs: readonly TeamTab[] = ["tasks", "agents"];
 
-/** A task or an agent another part of the page opens (the overview). */
+/**
+ * A task or an agent another part of the page opens (the overview, the
+ * palette); a task may open on one of its messages.
+ */
 export type TeamTarget =
-  { kind: "task"; id: string } | { kind: "agent"; id: string };
+  | { kind: "task"; id: string; message?: MessageAsk }
+  | { kind: "agent"; id: string };
 
 type TeamView =
   | { kind: "board" }
@@ -194,6 +201,43 @@ function TabArea(props: {
     const current = view();
     return current.kind === "task" ? current.id : null;
   });
+  const message = () => {
+    const current = view();
+    return current.kind === "task" ? current.message : undefined;
+  };
+  // ADE-281: a task of the core opened here goes to the palette's «Недавние»,
+  // once per opening.
+  let visited: string | null = null;
+  createEffect(
+    () => {
+      const id = taskId();
+      return id ? (props.session.task(id) ?? null) : null;
+    },
+    (task) => {
+      if (!task) {
+        visited = null;
+        return;
+      }
+      if (!task.recordId || visited === task.id) return;
+      visited = task.id;
+      const state = task.board?.archived_at
+        ? "archived"
+        : task.status === "merged" || task.status === "closed"
+          ? "closed"
+          : "open";
+      visits.task?.({
+        kind: "task",
+        projectId: props.projectId,
+        id: task.recordId,
+        title: task.title,
+        detail: task.id,
+        state,
+        taskId: null,
+        taskKey: task.id,
+        roleId: null,
+      });
+    },
+  );
   const agentId = createMemo(() => {
     const current = view();
     return current.kind === "agent" ? current.id : null;
@@ -228,6 +272,7 @@ function TabArea(props: {
           <TaskDetail
             session={props.session}
             taskId={id}
+            message={message()}
             backLabel={backLabel()}
             onBack={() => props.nav.back(props.tab)}
             onOpenAgent={openAgent}
@@ -321,10 +366,13 @@ export function TeamPanels(props: {
   onTab: (tab: TeamTab) => void;
   /** Receives the way to open a task or an agent from outside the tabs. */
   onLink?: (open: (target: TeamTarget) => void) => void;
-  /** ADE-73: the launch, at the top of «Агенты». */
+  /** ADE-73: the initial launch at the top of «Агенты». */
   agentsLaunch?: JSX.Element;
   /** With a core, the live roles take the place of the team's roster. */
   agentsLive?: JSX.Element;
+  /** Wrap the Roles view in the project's Agents sections. */
+  agentsLayout?: (roles: () => JSX.Element) => JSX.Element;
+  rolesOpen?: boolean;
 }) {
   const [stacks, setStacks] = createSignal<Stacks>({
     tasks: [{ view: roots.tasks, opener: null, from: null }],
@@ -336,11 +384,13 @@ export function TeamPanels(props: {
     stacks()[tab].at(-1) ?? { view: roots[tab], opener: null, from: null };
 
   /** Show the tab's view from its top and put focus on its title. */
+  // The palette's way here from another tab keeps the page where it was
+  // (arrival.ts, review B36).
   const focusTitle = (tab: TeamTab) => {
     const panel = panels[tab];
     const title = panel?.querySelector<HTMLElement>("[data-view-title]");
     if (!panel || !title) return;
-    panel.scrollIntoView({ block: "start" });
+    revealQuietly(panel, { block: "start" });
     title.focus({ preventScroll: true });
   };
 
@@ -455,34 +505,47 @@ export function TeamPanels(props: {
   return (
     <>
       <For each={props.single ? (["tasks"] as const) : teamTabs}>
-        {(tab) => (
-          <div
-            role="tabpanel"
-            id={props.ids(tab).panel}
-            aria-labelledby={props.ids(tab).tab}
-            class="project-panel team-work"
-            hidden={props.selected !== tab}
-            ref={(element) => (panels[tab] = element)}
-          >
-            {tab === "agents" ? props.agentsLaunch : null}
-            {tab === "agents" && props.agentsLive ? (
-              props.agentsLive
-            ) : (
-              <TeamLoad team={props.team}>
-                {(session) => (
-                  <TabArea
-                    tab={tab}
-                    single={props.single ?? false}
-                    session={session}
-                    nav={nav}
-                    projectId={props.projectId}
-                    open={props.active && props.selected === tab}
-                  />
-                )}
-              </TeamLoad>
-            )}
-          </div>
-        )}
+        {(tab) => {
+          const content = () => (
+            <>
+              {tab === "agents" ? props.agentsLaunch : null}
+              {tab === "agents" && props.agentsLive ? (
+                props.agentsLive
+              ) : (
+                <TeamLoad team={props.team}>
+                  {(session) => (
+                    <TabArea
+                      tab={tab}
+                      single={props.single ?? false}
+                      session={session}
+                      nav={nav}
+                      projectId={props.projectId}
+                      open={
+                        props.active &&
+                        props.selected === tab &&
+                        (tab !== "agents" || props.rolesOpen !== false)
+                      }
+                    />
+                  )}
+                </TeamLoad>
+              )}
+            </>
+          );
+          return (
+            <div
+              role="tabpanel"
+              id={props.ids(tab).panel}
+              aria-labelledby={props.ids(tab).tab}
+              class="project-panel team-work"
+              hidden={props.selected !== tab}
+              ref={(element) => (panels[tab] = element)}
+            >
+              {tab === "agents" && props.agentsLayout
+                ? props.agentsLayout(content)
+                : content()}
+            </div>
+          );
+        }}
       </For>
     </>
   );

@@ -1081,6 +1081,8 @@ impl<'a, 'c> Run<'a, 'c> {
                     title: wanted.title.clone(),
                 },
                 client: wanted.client,
+                resume_past: None,
+                resume_from_session: None,
                 cwd: Some(AdapterCwd::Project),
                 account_id,
                 model: wanted.model.clone(),

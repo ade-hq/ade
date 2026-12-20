@@ -362,6 +362,36 @@ ADE sends a single `get_usage` control frame via `claude -p --input-format strea
 
 Model-call evidence, including an API retry event, blocks idle probes for that account and CLI version across restarts. A launched fallback without a complete bounded capture also blocks that pair. A failed read returns `reading: null` and records a reason for `usage.limits`. A blocked read checks the installed version before deciding whether the account can be tried again. Live ADE sessions continue to report limits through the status line.
 
+#### Display fields for Limits (ADE-310)
+
+- Claude's idle `get_usage` reader keeps `rate_limits.model_scoped[].display_name`.
+  The `/usage` reader keeps `rate_limits.limits[].scope.model.display_name` on
+  `weekly_scoped` windows. The legacy control fields `seven_day_opus` and
+  `seven_day_sonnet` name those model families explicitly. Both readers store
+  the name in optional `AccountLimitWindow.model`. The ordinal window key
+  remains the quota identifier. A scope without a model, including
+  `seven_day_oauth_apps`, can omit the display field.
+- Codex stores the optional `AccountLimitReading.codex_credits` from
+  `rateLimits.credits` (`balance` in Codex credits and `unlimited`) and
+  `codex_reset_grants` from `rateLimitResetCredits` (`available_count` from
+  `availableCount`, and `earliest_reported_expires_at` from the earliest
+  available full-reset detail with a reported expiry). The vendor can return
+  fewer details than the reported count. Values describe the reading at
+  `read_at`; both blocks are display-only, including when windows are absent.
+  ADE never calls the reset-credit redemption operation.
+- An administrator can record API grant observations from the provider console
+  or a budget record in ADE's config directory as `api-grants.json`. The file
+  is a JSON object keyed by live ADE account UUID. Each entry has RFC 3339
+  `observed_at`, optional RFC 3339 `expires_at`, and optional nonnegative
+  amounts in USD in `remaining_usd`, `spent_usd` and `spend_usd_per_day`.
+  Record the amounts from the same grant and leave each unreported field
+  absent. Use a fresh reading after
+  renewing a grant or changing the account's billing identity. The core reads
+  a regular file of at most 256 KiB on each limits query, ignores observations
+  from the future and exposes the values as optional `api_grant` for API-key
+  and prepaid accounts. Project spend caps remain separate. The file holds
+  observation data only and ADE makes no billing calls for it.
+
 ### 4.2 Verdict, freshness, unknown is full
 
 A reading's `verdict`:
@@ -608,7 +638,7 @@ The binding changes only in the `done` transaction, so a crash at any step leave
 
 ### 5.5 History per client: what a move carries, and the sharing research
 
-A move needs the session's history to be findable from the target home. Card S10-i researched the sharing per client (reports ADE-87 and ADE-89) and the lead settled it (A2): Claude Code keeps the one-file carry; Codex and Qwen Code share one store among all ADE-created homes and carry nothing; a home ADE did not create, or a Codex home made before the shared store (2.4), is a plain home, whose moves are refused with `plain_home`. A Claude move carries only the one session it resumes, copied into the place where the target home's client looks for it, never the account's whole history. A Codex or Qwen move resumes the session by its id in the target, since the store is the same:
+A move needs the session's history to be findable from the target home. Card S10-i researched the sharing per client (reports ADE-87 and ADE-89) and the lead settled it (A2): Claude Code keeps the one-file carry; Codex and Qwen Code share one store among all ADE-created homes and carry nothing; for Codex and Qwen Code a home ADE did not create, or a Codex home made before the shared store (2.4), is a plain home, whose moves are refused with `plain_home`. [Continuing a past session](past-sessions.md) on its own account needs no move. A Claude Code source can be adopted, including the default home where hand-started sessions live. Refusing it would prevent continuing those sessions on another account. ADE only reads the one file there, as `claude --resume` would. An adopted Claude Code home can also be the target, including the default home. After the target checks pass, ADE may add that one transcript there or extend an earlier byte prefix of it (the rule below). It never overwrites divergent history. A Claude move carries only the one session it resumes, copied into the place where the target home's client looks for it, never the account's whole history. A Codex or Qwen move resumes the session by its id in the target, since the store is the same:
 
 | Client | Where history lives | What the vendor documents for using it from elsewhere | Carry or sharing in S10 | What is left open |
 | --- | --- | --- | --- | --- |
@@ -686,7 +716,7 @@ A tab whose bindings change publishes `terminal.updated` as usual.
 | `move_in_progress` | yes | `move_id`. |
 | `no_move_target` | yes | The owner's target fails the admission rule (5.3). `skipped`: the one `AccountMoveSkip`. |
 | `metered_target` | no | The target is metered or its overage is unknown (5.1, 5.3). `account_id`, `missing`: a list of `enforced_cap` (always before S4; after S4 when the project has no cap for the account) and `confirm_spend`. |
-| `move_not_supported` | no | `reason`: `single_account`, `continuation_pending` (5.2, Claude Code only), `no_session_id`, `no_resume`, `history_conflict` (Claude Code only), `plain_home` (5.5: a Qwen or Codex home without the respective shared store, as source or as target), `codex_trust_pending` (5.3, the target's Codex config lacks approval for an enabled ADE SessionStart hook), and for the limit prompt (5.2) `not_idle`, `not_at_limit`. |
+| `move_not_supported` | no | `reason`: `single_account`, `continuation_pending` (5.2, Claude Code only), `no_session_id`, `no_resume`, `history_conflict` (Claude Code only), `plain_home` (5.5: a Qwen or Codex home without the respective shared store, as source or as target. An adopted Claude Code source is allowed), `codex_trust_pending` (5.3, the target's Codex config lacks approval for an enabled ADE SessionStart hook), and for the limit prompt (5.2) `not_idle`, `not_at_limit`. |
 | `projection_needs_confirm` | no | `projection: ade` on an adopted home without `confirm_sole_writer` (2.5). `account_id` or `path`. |
 
 New `invalid_argument` reasons: `account_variable` (3.2), `owner_setup` (1.8), `home_fixed` (2.4), `auto_move_unavailable` (3.4), `not_a_candidate` (2.2), `same_account` (5.3, the target is the source).

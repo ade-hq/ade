@@ -73,6 +73,7 @@ fn label(account: &str) -> &str {
 fn window(name: &str, minutes: u64, used: f64, reset: i64) -> AccountLimitWindow {
     AccountLimitWindow {
         name: name.into(),
+        model: None,
         used_percent: serde_json::Number::from_f64(used),
         resets_at: Some(timestamp(reset)),
         window_minutes: Some(minutes),
@@ -90,6 +91,8 @@ fn reading(client: AccountClient, at: i64, weekly: f64, five_hour: f64) -> Accou
         _ => &[("seven_day", "five_hour")],
     };
     AccountLimitReading {
+        codex_credits: None,
+        codex_reset_grants: None,
         source: LimitSource::CodexAppServer,
         read_at: timestamp(at),
         verdict: if weekly.max(five_hour) > 90.0 {
@@ -1534,12 +1537,8 @@ fn the_effective_plan_is_the_project_s_own_then_the_default_and_never_every_acco
         .unwrap()
         .set_default_account_plan(0, Some(default))
         .unwrap();
-    assert_eq!(source(), AccountPlanSource::Default);
-    assert_eq!(
-        pick(),
-        "claude-sonnet-5-5 claude-1",
-        "the default's share holds"
-    );
+    assert_eq!(source(), AccountPlanSource::Legacy);
+    assert_eq!(pick(), REFUSED, "the template applies only at creation");
 
     fixture.allow(PROJECT, CODEX_1, 0);
     assert_eq!(source(), AccountPlanSource::Legacy);
@@ -1573,6 +1572,61 @@ fn the_effective_plan_is_the_project_s_own_then_the_default_and_never_every_acco
     assert_eq!(reasons(&decision, SOL, CODEX_1)[0], "account_removed");
     assert_eq!(reasons(&decision, SOL, CODEX_2), ["account_held"]);
     assert_eq!(retry_at(&decision), Some(NOW + HOUR));
+}
+
+#[test]
+fn the_template_changes_gates_only_for_a_project_that_copies_it_at_creation() {
+    use crate::{accounts::gate, store::Change};
+
+    const NEW_PROJECT: &str = "0198c000-0000-7000-8000-0000000000a2";
+    let fixture = Fixture::new();
+    fixture.project(PROJECT, 0, false);
+    add_account(&fixture, CODEX_1, AccountClient::Codex, 40.0, 10.0);
+    let gates = |project| {
+        fixture.with(|store| {
+            let row = store.account(CODEX_1).unwrap().unwrap();
+            gate::checks(store, &row, Some(project), NOW, 300_000).unwrap()
+        })
+    };
+    let start_refused = |project| {
+        fixture.with(|store| {
+            let row = store.account(CODEX_1).unwrap().unwrap();
+            gate::start_refusal(store, &row, Some(project), NOW, 300_000)
+                .unwrap()
+                .is_some()
+        })
+    };
+    let before = gates(PROJECT);
+    assert!(!start_refused(PROJECT));
+
+    let mut template = managed_plan(&[CODEX_1], &[]);
+    template.allowed[0].limit_share_percent = Some(30);
+    let handle = fixture.service.store_handle().unwrap();
+    let template = handle
+        .lock()
+        .unwrap()
+        .set_default_account_plan(0, Some(template))
+        .unwrap()
+        .plan
+        .unwrap();
+    assert_eq!(gates(PROJECT), before);
+    assert!(!start_refused(PROJECT));
+
+    fixture.project(NEW_PROJECT, 1, false);
+    handle
+        .lock()
+        .unwrap()
+        .apply(&[Change::SnapshotAccountPlan(NEW_PROJECT)])
+        .unwrap();
+    let saved = fixture
+        .with(|store| store.effective_account_plan(NEW_PROJECT))
+        .unwrap();
+    assert_eq!(saved.source, AccountPlanSource::Project);
+    assert_eq!(saved.plan, template);
+    assert!(gates(NEW_PROJECT).iter().any(|check| {
+        check.kind == LimitGateKind::ProjectShare && check.gate.state == LimitGateState::At
+    }));
+    assert!(start_refused(NEW_PROJECT));
 }
 
 #[test]

@@ -7,7 +7,11 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import { arrivalTicket } from "../actions/arrival";
+import type { RunIntent } from "../actions/context";
+import { runHosts } from "../actions/hosts";
 import type { CoreActions } from "../data/projects-source";
+import { isRendered } from "../format";
 import { CoreError, prepareOperation } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
@@ -33,6 +37,9 @@ export function createProjectRun(
 ) {
   const [state, setState] = createSignal<Snapshot>();
   const [noticeRunId, setNoticeRunId] = createSignal<string>();
+  // The core has answered since the page came on screen; until then the
+  // state is what an earlier visit read (review B25).
+  const [fresh, setFresh] = createSignal(false);
   const [connection, setConnection] =
     createSignal<ReturnType<CoreActions["terminalClient"]>>();
   const action = createAction(core);
@@ -80,6 +87,7 @@ export function createProjectRun(
         }
         receivedSnapshot = true;
         setState(result);
+        setFresh(true);
       }
     } catch {
       // Keep the last view for a transient reconnect.
@@ -117,16 +125,19 @@ export function createProjectRun(
       cancel();
       refreshCount += 1;
       receivedSnapshot = false;
+      setFresh(false);
       dismissResult();
     };
   });
 
   return {
+    projectId,
     action,
     bindAction,
     bindFeedback,
     canAskAgent,
     state,
+    fresh,
     noticeRunId,
     dismissResult,
     outputTerminal: (id: string) => core.terminal(id),
@@ -179,6 +190,14 @@ export function createProjectRun(
     async start(binding: Binding, confirmed: boolean) {
       const client = connection();
       if (!client) return;
+      // From the palette, the reply opens the terminal only while no newer
+      // palette action or the owner's own move took over, and the focus
+      // then settles there (arrival.ts, reviews B33, B37, B38).
+      const ticket = arrivalTicket();
+      const open = (id: string) => {
+        if (ticket) ticket.act(() => openTerminal(id));
+        else openTerminal(id);
+      };
       dismissResult();
       const operation = prepareOperation("project.run.start", {
         project_id: projectId,
@@ -189,7 +208,7 @@ export function createProjectRun(
         track(operation.opId);
         try {
           const result = await operation.attempt(client);
-          openTerminal(result.terminal.id);
+          open(result.terminal.id);
         } catch (cause) {
           if (cause instanceof CoreError) {
             const meta = cause.payload.details;
@@ -197,7 +216,7 @@ export function createProjectRun(
               meta?.reason === "run_active" &&
               typeof meta.terminal_id === "string"
             ) {
-              openTerminal(meta.terminal_id);
+              open(meta.terminal_id);
               return;
             }
             if (cause.payload.admitted) return;
@@ -382,6 +401,68 @@ export function ProjectRunButton(props: {
     event.preventDefault();
     props.openTerminal(id);
   }
+  /**
+   * The palette's row still says what the button does: the same run to
+   * stop, or a start of the same binding (reviews B25, B28).
+   */
+  const offers = (intent: RunIntent) =>
+    intent.kind === "stop"
+      ? live() && last()?.id === intent.runId
+      : !live() &&
+        (intent.revision === null || intent.revision === binding()?.revision);
+  /**
+   * The button's press, the palette's too (ADE-281). From the palette it
+   * does what the row offered or, when the button offers something else
+   * now, only takes the focus; the hint of an unbound button opens with
+   * the focus on the button. True when the focus goes into what the press
+   * opens.
+   */
+  function press(intent?: RunIntent): boolean {
+    if (props.run.action.running()) return false;
+    if (intent && !offers(intent)) {
+      runButton?.focus();
+      return true;
+    }
+    const run = last();
+    if (run?.state === "active") {
+      void props.run.stop(run);
+      return false;
+    }
+    const snapshot = binding();
+    if (!snapshot) {
+      if (!intent) {
+        setHint((open) => !open);
+        return false;
+      }
+      setHint(true);
+      runButton?.focus();
+      return true;
+    }
+    if (snapshot.confirmed) {
+      void props.run.start(snapshot, false);
+      return false;
+    }
+    setConfirmation(snapshot);
+    dialog?.showModal();
+    return true;
+  }
+  onSettled(() =>
+    runHosts.register(props.run.projectId, {
+      visible: () => Boolean(control && isRendered(control)),
+      state: () =>
+        props.run.fresh()
+          ? {
+              label: binding()?.label ?? null,
+              revision: binding()?.revision ?? null,
+              live: live(),
+              runId: live() ? (last()?.id ?? null) : null,
+              confirmed: binding()?.confirmed === true,
+              busy: props.run.action.running(),
+            }
+          : "reading",
+      press: (intent) => press(intent),
+    }),
+  );
 
   return (
     <>
@@ -401,24 +482,7 @@ export function ProjectRunButton(props: {
           }
           ref={(element) => (runButton = element)}
           onPointerDown={() => setPointerFocus(true)}
-          onClick={() => {
-            if (props.run.action.running()) return;
-            const run = last();
-            if (run?.state === "active") {
-              void props.run.stop(run);
-              return;
-            }
-            const snapshot = binding();
-            if (!snapshot) {
-              setHint((open) => !open);
-              return;
-            }
-            if (snapshot.confirmed) void props.run.start(snapshot, false);
-            else {
-              setConfirmation(snapshot);
-              dialog?.showModal();
-            }
-          }}
+          onClick={() => press()}
         >
           <Show when={!live()}>
             <PlayIcon />

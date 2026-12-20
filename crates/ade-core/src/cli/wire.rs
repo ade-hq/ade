@@ -53,6 +53,7 @@ impl<'a> Client<'a> {
                 "control",
                 "tasks",
                 "project_run",
+                "owner_pages",
             ]
             .map(String::from)
             .to_vec(),

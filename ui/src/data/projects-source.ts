@@ -25,6 +25,7 @@ import type {
   Common_ControlUnavailableCause,
   Common_ProjectCreation,
   Common_ProjectCreationRef,
+  Common_TaskMail,
   Common_Terminal,
   Common_Worktree,
   Session_CloseBehavior,
@@ -48,7 +49,7 @@ export interface ProjectSummary {
 /** The agent a project card names: its client and what it is doing. */
 export interface ProjectAgent {
   client: Common_AccountClient;
-  state: Common_AdapterState;
+  state: Common_AdapterState | "standalone";
   /** Running, with its session linked only after the first message (ADE-266). */
   firstMessage?: true;
 }
@@ -100,20 +101,37 @@ export interface Project {
 }
 
 /**
- * The agent a card names, from the project's terminals: the first in tab
- * order that has not ended, else the first; null with no agent at all.
+ * The card names an active role, a live standalone agent, or a stopped role,
+ * in that order. Within each group the first tab comes first.
  */
+export function leadingAgentTerminal(terminals: readonly Common_Terminal[]) {
+  const ordered = [...terminals].sort((a, b) => a.position - b.position);
+  const roles = ordered.filter(
+    (terminal) => terminal.agent && terminal.state !== "closed",
+  );
+  const activeRole = roles.find(
+    (terminal) =>
+      (terminal.state === "starting" || terminal.state === "running") &&
+      terminal.agent?.state !== "ended",
+  );
+  return (
+    activeRole ??
+    ordered.find(
+      (terminal) =>
+        terminal.state === "running" &&
+        !terminal.agent &&
+        terminal.hand_session?.client,
+    ) ??
+    roles[0]
+  );
+}
+
 export function leadingAgent(
   terminals: readonly Common_Terminal[],
 ): ProjectAgent | null {
-  const agents = terminals
-    .filter((terminal) => terminal.agent && terminal.state !== "closed")
-    .sort((a, b) => a.position - b.position);
-  const chosen =
-    agents.find(
-      (terminal) =>
-        terminal.state !== "lost" && terminal.agent?.state !== "ended",
-    ) ?? agents[0];
+  const chosen = leadingAgentTerminal(terminals);
+  const client = chosen?.hand_session?.client;
+  if (client && !chosen?.agent) return { client, state: "standalone" };
   const agent = chosen?.agent;
   if (!chosen || !agent) return null;
   return {
@@ -298,6 +316,10 @@ export interface CoreActions {
   localModelsAction(
     args: Args<"local_models.action">,
   ): Promise<Result<"local_models.action">>;
+  /** Tasks, mail, agents and projects across projects (docs/contracts/search.md). */
+  search(args: Args<"search.query">): Promise<Result<"search.query">>;
+  /** One message of a team project, by its id; null when it is not there. */
+  mail(projectId: string, id: string): Promise<Common_TaskMail | null>;
   /** The core's state from its subscription, null before the first snapshot. */
   coreState(): CoreState | null;
   retry(): void;
@@ -478,6 +500,12 @@ export interface AccountActions {
   refreshModelOptions(
     args: Args<"account.model_options_refresh">,
   ): Promise<Result<"account.model_options_refresh">>;
+  planAvailable(): boolean;
+  getPlan(projectId?: string): Promise<Result<"account.plan.get">>;
+  savePlan(args: Args<"account.plan.set">): Promise<Result<"account.plan.set">>;
+  previewPlan(
+    args: Args<"account.plan.preview">,
+  ): Promise<Result<"account.plan.preview">>;
   projectRevision(projectId: string): number | undefined;
   /** The project's settings and its current shares (accounts.md 4.4). */
   getProject(projectId: string): Promise<Result<"account.project.get">>;

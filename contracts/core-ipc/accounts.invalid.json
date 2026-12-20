@@ -1,6 +1,216 @@
 {
   "cases": [
     {
+      "name": "reject a five-hour quota above 100",
+      "ref": "accounts.schema.json#/$defs/import_preview_request",
+      "message": {
+        "t": "req",
+        "id": 171,
+        "op": "account.import.preview",
+        "args": {
+          "accounts_path": "/fixture/accounts.json",
+          "compact_path": "/fixture/compact.json",
+          "choices": {
+            "pins": [
+              {
+                "skip": false,
+                "apply": true,
+                "reduced": true,
+                "share": null,
+                "auto_move": false,
+                "quotas": [
+                  {
+                    "source_id": "studio",
+                    "limit_share_percent": 35,
+                    "five_hour_share_percent": 101
+                  }
+                ]
+              }
+            ],
+            "accounts": [],
+            "roles": [],
+            "holds_reviewed": true
+          }
+        }
+      }
+    },
+    {
+      "name": "plan get rejects a malformed project ID",
+      "ref": "accounts.schema.json#/$defs/plan_get_request",
+      "message": {
+        "t": "req",
+        "id": 801,
+        "op": "account.plan.get",
+        "args": {
+          "project_id": "malformed"
+        }
+      }
+    },
+    {
+      "name": "plan get response requires a revision",
+      "ref": "accounts.schema.json#/$defs/plan_get_response",
+      "message": {
+        "t": "res",
+        "id": 801,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "mode": "managed",
+          "plan": {
+            "auto_move": false,
+            "allowed": [],
+            "overflow": []
+          },
+          "roles": [
+            {
+              "id": "01a254bc-f780-7000-8000-5eed00000002",
+              "title": "Worker 1"
+            }
+          ],
+          "limits": []
+        }
+      }
+    },
+    {
+      "name": "plan set requires a revision",
+      "ref": "accounts.schema.json#/$defs/plan_set_request",
+      "message": {
+        "t": "req",
+        "id": 802,
+        "op": "account.plan.set",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "plan": {
+            "auto_move": true,
+            "allowed": [
+              {
+                "account_id": "01a254bc-f780-7000-8000-5eed00000003",
+                "client": "codex",
+                "spend_cap": null,
+                "limit_share_percent": 30,
+                "five_hour_share_percent": null
+              }
+            ],
+            "overflow": [
+              {
+                "account_id": "01a254bc-f780-7000-8000-5eed00000004",
+                "client": "codex",
+                "maximum": {
+                  "window": "seven_day",
+                  "max_percent": 80
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "plan set response rejects an overflow maximum above 100 percent",
+      "ref": "accounts.schema.json#/$defs/plan_set_response",
+      "message": {
+        "t": "res",
+        "id": 802,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 5,
+          "mode": "managed",
+          "plan": {
+            "auto_move": true,
+            "allowed": [
+              {
+                "account_id": "01a254bc-f780-7000-8000-5eed00000003",
+                "client": "codex",
+                "spend_cap": null,
+                "limit_share_percent": 30,
+                "five_hour_share_percent": null
+              }
+            ],
+            "overflow": [
+              {
+                "account_id": "01a254bc-f780-7000-8000-5eed00000004",
+                "client": "codex",
+                "maximum": {
+                  "window": "seven_day",
+                  "max_percent": 101
+                }
+              }
+            ]
+          },
+          "roles": [
+            {
+              "id": "01a254bc-f780-7000-8000-5eed00000002",
+              "title": "Worker 1"
+            }
+          ],
+          "limits": []
+        }
+      }
+    },
+    {
+      "name": "plan preview requires a role ID",
+      "ref": "accounts.schema.json#/$defs/plan_preview_request",
+      "message": {
+        "t": "req",
+        "id": 803,
+        "op": "account.plan.preview",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "plan": {
+            "auto_move": true,
+            "allowed": [
+              {
+                "account_id": "01a254bc-f780-7000-8000-5eed00000003",
+                "client": "codex",
+                "spend_cap": null,
+                "limit_share_percent": 30,
+                "five_hour_share_percent": null
+              }
+            ],
+            "overflow": [
+              {
+                "account_id": "01a254bc-f780-7000-8000-5eed00000004",
+                "client": "codex",
+                "maximum": {
+                  "window": "seven_day",
+                  "max_percent": 80
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "plan preview response rejects an unknown next transition",
+      "ref": "accounts.schema.json#/$defs/plan_preview_response",
+      "message": {
+        "t": "res",
+        "id": 803,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "outcome": null,
+          "active": {
+            "account_id": "01a254bc-f780-7000-8000-5eed00000003",
+            "client": "codex"
+          },
+          "next": {
+            "account_id": "01a254bc-f780-7000-8000-5eed00000004",
+            "client": "codex",
+            "model": "gpt-5.6",
+            "transition": "switch"
+          },
+          "reason": null,
+          "retry_at": null,
+          "limits": [],
+          "auto_move": true,
+          "skipped": []
+        }
+      }
+    },
+    {
       "name": "import preview requires both paths",
       "ref": "accounts.schema.json#/$defs/import_preview_request",
       "message": {

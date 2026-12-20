@@ -141,6 +141,7 @@ pub(super) fn window_view(
     };
     UsageLimitWindow {
         name: window.name.clone(),
+        model: window.model.clone(),
         class: window_class(window),
         used_percent: window.used_percent.clone(),
         reached: window.reached,
@@ -618,6 +619,9 @@ pub(super) fn compute(
             sign_in: account.sign_in.state,
             place: project.map(|_| place),
             reading: view,
+            codex_credits: reading.and_then(|reading| reading.codex_credits.clone()),
+            codex_reset_grants: reading.and_then(|reading| reading.codex_reset_grants.clone()),
+            api_grant: None,
             qwen_console_why,
             ceiling,
             projects: related,

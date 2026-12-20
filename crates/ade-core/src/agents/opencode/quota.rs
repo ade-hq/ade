@@ -53,6 +53,7 @@ pub(crate) fn read(data: Value, at: i64) -> Option<AccountLimitReading> {
                 meter.filter(|meter| (0.0..=100.0).contains(&meter.percent) && meter.resets_at > at)
             {
                 windows.push(AccountLimitWindow {
+                    model: None,
                     name: name.into(),
                     used_percent: Number::from_f64(meter.percent),
                     resets_at: Some(timestamp(meter.resets_at)),
@@ -77,6 +78,7 @@ pub(crate) fn read(data: Value, at: i64) -> Option<AccountLimitReading> {
             "budget"
         };
         windows.push(AccountLimitWindow {
+            model: None,
             name: format!("OpenCode Console {unit} {}", index + 1),
             used_percent: Number::from_f64(percent),
             resets_at: Some(timestamp(budget.resets_at)),
@@ -88,6 +90,8 @@ pub(crate) fn read(data: Value, at: i64) -> Option<AccountLimitReading> {
         return None;
     }
     Some(AccountLimitReading {
+        codex_credits: None,
+        codex_reset_grants: None,
         source: LimitSource::OpenCode2Console,
         read_at: timestamp(at),
         // The API describes one Console workspace. It cannot guarantee the

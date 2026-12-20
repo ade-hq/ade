@@ -1,5 +1,7 @@
 //! Managed account plans through the role dispatcher and fake vendor processes.
 
+mod past_sessions;
+
 use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Instant,
@@ -10,7 +12,7 @@ use crate::{
     pty::GateScope,
     store::account_plan::{AccountOverflowEntry, AccountPlan, AccountPlanEntry},
     supervisor::timestamp,
-    wire::accounts::{AccountClient, AccountProjectEntry},
+    wire::accounts::{AccountClient, AccountProjectEntry, MoveState},
 };
 
 use super::*;
@@ -1302,17 +1304,28 @@ async fn restarting_before_successor_proof_settles_the_move_once() {
     assert_resume(&pending, &pair.second, &source);
     assert_ne!(move_states(&core, terminal), ["done"]);
     drop(peer);
+    drop(owner);
     core.restart();
-    wait("the interrupted move to settle", || {
-        (move_states(&core, terminal) == ["failed"]).then_some(())
-    })
-    .await;
+    // The endpoint binds before SQLite opens. Wait for startup recovery before
+    // reading the move through the reopened core's store.
+    let _owner = core.owner().await;
     assert!(
         core.launches
             .recv_timeout(Duration::from_millis(500))
             .is_err()
     );
-    assert!(terminal_generation(&core, terminal, 3).is_none());
+    let terminal_id = terminal["id"].as_str().unwrap();
+    let store = core.service().store_handle().unwrap();
+    let store = store.lock().unwrap();
+    let moves = store.moves_of(terminal_id).unwrap();
+    let [moved] = moves.as_slice() else {
+        panic!("expected one interrupted move, got {moves:?}");
+    };
+    assert_eq!(moved.state, MoveState::Failed);
+    assert_eq!(moved.failure.as_ref().unwrap().code, "interrupted");
+    assert!(moved.finished_at.is_some());
+    assert!(moved.outcome.is_none());
+    assert!(store.generation(terminal_id, 3).unwrap().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

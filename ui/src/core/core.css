@@ -267,11 +267,26 @@
 }
 
 .project-terminals {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-inline-size: 0;
   gap: var(--space-2);
   margin-block-start: var(--space-3);
+}
+
+/* A running terminal keeps its frame while the core opens the next one. */
+.project-terminals:has(> .terminal-head) > .core-progress {
+  position: absolute;
+  z-index: 1;
+  inset-inline-end: var(--space-3);
+  inset-block-end: var(--space-3);
+  max-inline-size: calc(100% - 2 * var(--space-3));
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  pointer-events: none;
 }
 
 .project-terminal-actions {
@@ -396,6 +411,24 @@
   min-block-size: var(--touch-target);
 }
 
+.terminal-role-entry {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.terminal-role-entry > .ov-button {
+  white-space: normal;
+  text-align: start;
+}
+
+.terminal-role-entry > p {
+  margin: 0;
+  max-inline-size: 36ch;
+  font-size: var(--text-xs);
+}
+
 /* The terminals as chips, as the project's tabs (ADE-206). */
 .terminal-tabs {
   display: flex;
@@ -494,6 +527,11 @@
 
 .project-terminals .terminal-screen {
   block-size: clamp(18rem, calc(100dvh - 13rem), 64rem);
+}
+
+/* The connecting chip and the attached controls share the same row. */
+.project-terminals .terminal-toolbar {
+  min-block-size: var(--terminal-tools);
 }
 
 /* ADE-266: from 64rem the tab body has the window's height, and the agent's
@@ -813,6 +851,22 @@
   visibility: hidden;
 }
 
+/* A disabled row that says why (ADE-281 review B14): under its label, past
+   the icon, as the button pads them. The row keeps this one line, empty
+   while it can run, so the actions below never move (B9); a longer reason
+   ends in an ellipsis, whole in its tooltip and the button's description. */
+.role-tab-menu .role-tab-action > .role-action-reason {
+  overflow: hidden;
+  block-size: 1rem;
+  margin-block-end: var(--space-1);
+  padding-inline: calc(var(--space-4) + 1rem + var(--space-2)) var(--space-4);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .role-tab-menu .role-tab-action > button.danger {
   color: var(--danger);
 }
@@ -980,6 +1034,17 @@
   font-size: var(--text-sm);
 }
 
+.terminal-adopt.ov-button {
+  white-space: normal;
+  text-align: start;
+}
+
+.terminal-adopt-reason {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
 .role-tab-title .terminal-folder,
 .terminal-standalone[title] {
   min-inline-size: 0;
@@ -1136,7 +1201,7 @@
   font-size: var(--text-sm);
 }
 
-.role-tab-mode > .role-tab-team {
+.quiet.role-tab-team {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -1187,6 +1252,116 @@
 .single-agent-field > input {
   inline-size: 100%;
   min-inline-size: 0;
+}
+
+.single-agent-start .single-agent-managed {
+  flex-wrap: nowrap;
+  align-self: end;
+  justify-content: flex-start;
+  min-block-size: var(--touch-target);
+  gap: var(--space-2);
+  padding: 0;
+  margin: 0;
+}
+
+.single-agent-managed .settings-switch-text {
+  flex: 0 1 auto;
+}
+
+.past-sessions,
+.past-session-rows {
+  display: grid;
+  min-inline-size: 0;
+  gap: var(--space-2);
+}
+
+.past-sessions {
+  grid-template-columns: minmax(0, 1fr);
+  font-size: var(--text-sm);
+  margin-block-start: var(--space-2);
+}
+
+.past-sessions p {
+  margin: 0;
+}
+
+.past-sessions .segmented {
+  justify-self: start;
+  max-inline-size: 100%;
+}
+
+.past-sessions .segmented button {
+  white-space: normal;
+}
+
+.terminal-session-dialog .past-sessions .segmented {
+  flex-wrap: nowrap;
+}
+
+.past-session-list {
+  /* Scroll the list when wrapped details make a row taller. */
+  max-block-size: 13rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block-end: var(--space-4);
+  padding: 3px;
+}
+
+.past-session-rows {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.past-session-list-fade {
+  /* Reveal the surface of the enclosing form or dialog. */
+  mask-image: linear-gradient(
+    var(--surface) calc(100% - var(--space-4)),
+    transparent
+  );
+}
+
+.past-session-list button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  text-align: start;
+  padding-inline: var(--space-3);
+  min-inline-size: 0;
+}
+
+.past-session-title,
+.past-session-detail > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.past-session-detail,
+.past-session-accounts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+}
+
+.past-session-detail {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.past-session-accounts button {
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+.past-session-list button:disabled {
+  background: var(--canvas);
+}
+
+:is(.past-session-list, .past-session-accounts) button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-primary) 12%, var(--surface));
+  box-shadow: inset 3px 0 var(--accent);
 }
 
 .single-agent-field > label {

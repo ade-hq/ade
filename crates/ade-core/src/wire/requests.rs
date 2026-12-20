@@ -5,8 +5,8 @@ use super::{
     common::Uuid7,
     control,
     envelope::{Approval, RequestTag},
-    lan, local_models, meetings, pick, projects, remote, session, settings, sprints, tasks,
-    telemetry, terminals, usage, worktrees,
+    lan, local_models, meetings, owner_pages, pick, projects, remote, search, session, settings,
+    sprints, tasks, telemetry, terminals, usage, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +60,17 @@ macro_rules! requests {
 }
 
 requests! {
+    ProposalSubmit(IdempotentCall<owner_pages::Submit>) => "proposal.submit", "owner-pages", "submit_request";
+    ProposalList(Call<owner_pages::ProposalList>) => "proposal.list", "owner-pages", "proposal_list_request";
+    ProposalGet(Call<owner_pages::ProposalGet>) => "proposal.get", "owner-pages", "proposal_get_request";
+    ProposalMediaRead(Call<owner_pages::MediaRead>) => "proposal.media.read", "owner-pages", "media_read_request";
+    ProposalVerdict(IdempotentCall<owner_pages::Verdict>) => "proposal.verdict", "owner-pages", "verdict_request";
+    DecisionAdd(IdempotentCall<owner_pages::DecisionAdd>) => "decision.add", "owner-pages", "decision_add_request";
+    DecisionWithdraw(IdempotentCall<owner_pages::DecisionWithdraw>) => "decision.withdraw", "owner-pages", "decision_withdraw_request";
+    DecisionList(Call<owner_pages::DecisionList>) => "decision.list", "owner-pages", "decision_list_request";
+    OwnerPagesImportPreview(Call<owner_pages::ImportPreview>) => "owner_pages.import_preview", "owner-pages", "import_preview_request";
+    OwnerPagesImportConfirm(IdempotentCall<owner_pages::ImportSelection>) => "owner_pages.import_confirm", "owner-pages", "import_confirm_request";
+    OwnerPagesImportCancel(Call<owner_pages::ImportSelection>) => "owner_pages.import_cancel", "owner-pages", "import_cancel_request";
     MeetingList(Call<meetings::ProjectArgs>) => "meeting.list", "meetings", "list_request";
     MeetingImport(Call<meetings::Import>) => "meeting.import", "meetings", "import_request";
     MeetingGet(Call<meetings::Selection>) => "meeting.get", "meetings", "get_request";
@@ -107,6 +118,9 @@ requests! {
     AccountResolve(Call<accounts::ResolveArgs>) => "account.resolve", "accounts", "resolve_request";
     AccountProjectGet(Call<accounts::AccountProjectGetArgs>) => "account.project.get", "accounts", "project_get_request";
     AccountProjectSet(Call<accounts::AccountProjectSettings>) => "account.project.set", "accounts", "project_set_request";
+    AccountPlanGet(Call<accounts::AccountPlanGetArgs>) => "account.plan.get", "accounts", "plan_get_request";
+    AccountPlanSet(Call<accounts::AccountPlanSetArgs>) => "account.plan.set", "accounts", "plan_set_request";
+    AccountPlanPreview(Call<accounts::AccountPlanPreviewArgs>) => "account.plan.preview", "accounts", "plan_preview_request";
     AccountMove(IdempotentCall<accounts::MoveArgs>) => "account.move", "accounts", "move_request";
     AccountMoveGet(Call<accounts::MoveGetArgs>) => "account.move.get", "accounts", "move_get_request";
     AccountMovePreview(Call<accounts::MovePreviewArgs>) => "account.move.preview", "accounts", "move_preview_request";
@@ -170,6 +184,7 @@ requests! {
     UsageModels(Call<usage::UsageModelsArgs>) => "usage.models", "usage", "models_request";
     LocalModelsGet(Call<EmptyArgs>) => "local_models.get", "local_models", "get_request";
     LocalModelsAction(Call<local_models::Action>) => "local_models.action", "local_models", "action_request";
+    SearchQuery(Call<search::QueryArgs>) => "search.query", "search", "query_request";
     CoreStatus(Call<EmptyArgs>) => "core.status", "session", "status_request";
     CoreAutostart(Call<EmptyArgs>) => "core.autostart", "session", "autostart_request";
     CoreSetAutostart(Call<session::SetAutostartArgs>) => "core.set_autostart", "session", "set_autostart_request";

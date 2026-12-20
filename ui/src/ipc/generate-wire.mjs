@@ -20,9 +20,13 @@ const families = [
   "accounts",
   "usage",
   "local_models",
+  "search",
   "control",
   "tasks",
   "meetings",
+  "pick",
+  "pick-policy",
+  "owner-pages",
 ];
 const directory = new URL("../../../contracts/core-ipc/", import.meta.url);
 const schemas = Object.fromEntries(
@@ -30,7 +34,15 @@ const schemas = Object.fromEntries(
     families.map(async (family) => [
       family,
       JSON.parse(
-        await readFile(new URL(`${family}.schema.json`, directory), "utf8"),
+        await readFile(
+          new URL(
+            family === "owner-pages"
+              ? "planned/owner-pages.schema.json"
+              : `${family}.schema.json`,
+            directory,
+          ),
+          "utf8",
+        ),
       ).$defs,
     ]),
   ),
@@ -68,7 +80,7 @@ function literal(value) {
 }
 
 function named(family, name) {
-  const alias = `${family[0].toUpperCase()}${family.slice(1)}_${name}`;
+  const alias = `${family[0].toUpperCase()}${family.slice(1).replaceAll("-", "_")}_${name}`;
   if (!definitions.has(alias)) {
     const schema = schemas[family]?.[name];
     if (schema === undefined)
@@ -132,7 +144,7 @@ function toType(schema, family) {
   if (schema === true) return unknown();
   const parts = [];
   if (schema.$ref) {
-    const match = /^(?:(\w+)\.schema\.json)?#\/\$defs\/(\w+)$/.exec(
+    const match = /^(?:([\w-]+)\.schema\.json)?#\/\$defs\/(\w+)$/.exec(
       schema.$ref,
     );
     if (!match) throw new Error(`Unsupported schema reference ${schema.$ref}`);
@@ -184,19 +196,31 @@ for (const family of [
   "accounts",
   "usage",
   "local_models",
+  "search",
   "control",
   "tasks",
   "meetings",
+  "pick",
+  "owner-pages",
 ]) {
   for (const [name, request] of Object.entries(schemas[family])) {
-    if (!name.endsWith("_request")) continue;
+    if (
+      !name.endsWith("_request") ||
+      (family === "owner-pages" && name === "subscribe_request")
+    )
+      continue;
     const response = schemas[family][name.replace(/_request$/, "_response")];
+    const resultName = /^hold_(set|lift)_request$/.test(name)
+      ? "hold_write_result"
+      : name.replace(/_request$/, "_result");
     operations[request.properties.op.const] = typeObject({
       args: toType(request.properties.args, family),
       result:
-        response.$ref === "envelope.schema.json#/$defs/error_response_v1"
+        response?.$ref === "envelope.schema.json#/$defs/error_response_v1"
           ? keyword(SyntaxKind.NeverKeyword)
-          : toType(response.properties.result, family),
+          : response
+            ? toType(response.properties.result, family)
+            : named(family, resultName),
       idempotent: literal(request.required?.includes("op_id") ?? false),
     });
   }
@@ -217,7 +241,10 @@ const wire = declaration(
     topic: named("common", "Topic"),
     size: named("common", "Size"),
     streamEvent: named("events", "stream_event"),
-    subscriptionEvent: named("events", "subscription_event"),
+    subscriptionEvent: ts.createUnionTypeNode([
+      named("events", "subscription_event"),
+      named("owner-pages", "changed_event"),
+    ]),
     lagged: named("events", "events_lagged"),
   }),
 );

@@ -310,6 +310,16 @@ pub(super) fn apply_changes(
             }
             Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
             Change::PutMail(mail) => super::tasks::insert_mail(connection, mail)?,
+            Change::OwnerRound(proposal) => super::owner_pages::insert_round(connection, proposal)?,
+            Change::OwnerVerdict(id, round, verdict, mail) => {
+                super::owner_pages::insert_verdict(connection, id, *round, verdict, *mail)?
+            }
+            Change::OwnerDecision(decision) => {
+                super::owner_pages::insert_decision(connection, decision)?
+            }
+            Change::OwnerImport(project, source, at) => {
+                super::owner_pages::mark_import(connection, project, source, at)?
+            }
             Change::SetPickHold(hold, until) => super::pick::set_hold(connection, hold, *until)?,
             Change::LiftPickHold(hold, at) => super::pick::lift_hold(connection, hold, *at)?,
             Change::PutPickException(record) => super::pick::record_exception(connection, record)?,

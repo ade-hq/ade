@@ -3,7 +3,7 @@
 mod hand_session;
 mod input;
 mod launch_state;
-mod lifecycle;
+pub(crate) mod lifecycle;
 pub(crate) use lifecycle::RecoveryAttempt;
 pub(crate) use lifecycle::terminal_environment;
 mod managed;
@@ -805,7 +805,11 @@ impl Manager {
                     .map_err(store_failure)
             })
             .collect::<Result<_>>()?;
-        Ok(ListResult { terminals })
+        Ok(ListResult {
+            terminals,
+            past_sessions: None,
+            adoption: None,
+        })
     }
 
     pub(crate) fn view(

@@ -705,8 +705,8 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 26);
-    assert_eq!(store.status().unwrap().schema_version, Some(26));
+    assert_eq!(version, 27);
+    assert_eq!(store.status().unwrap().schema_version, Some(27));
 
     // What v7 wrote is still there.
     assert_eq!(
@@ -755,7 +755,7 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(backups.len(), 19, "{backups:?}");
+    assert_eq!(backups.len(), 20, "{backups:?}");
     assert_eq!((backups[0].0, backups[0].1), (7, 8));
     assert_eq!((backups[1].0, backups[1].1), (8, 9));
     assert_eq!((backups[2].0, backups[2].1), (9, 10));
@@ -775,6 +775,7 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     assert_eq!((backups[16].0, backups[16].1), (23, 24));
     assert_eq!((backups[17].0, backups[17].1), (24, 25));
     assert_eq!((backups[18].0, backups[18].1), (25, 26));
+    assert_eq!((backups[19].0, backups[19].1), (26, 27));
     // The row holds the file's name; the file is in the backups folder.
     let backup_path = fixture
         .platform

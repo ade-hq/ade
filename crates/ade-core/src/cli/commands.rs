@@ -7,6 +7,17 @@ use super::{Args, Client, Command, Failure, output, roles, terminals, worktrees}
 pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitCode, Failure> {
     let project = project(client, args.project.as_deref()).await?;
     match args.command {
+        Command::OwnerPages(ref command) => {
+            return command
+                .execute(
+                    client,
+                    project
+                        .as_deref()
+                        .ok_or_else(|| Failure::usage("This command requires a project"))?,
+                    &args,
+                )
+                .await;
+        }
         Command::Pick(ref command) => {
             return command.execute(client, project.as_deref(), &args).await;
         }
@@ -205,6 +216,7 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
         | Command::Events(_)
         | Command::Reviews(_)
         | Command::Pick(_)
+        | Command::OwnerPages(_)
         | Command::Settings(_)
         | Command::Merge(_) => {
             unreachable!("handled before the read commands")

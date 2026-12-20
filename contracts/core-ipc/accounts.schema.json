@@ -3,6 +3,69 @@
   "$id": "https://ade.invalid/core-ipc/v1/accounts.schema.json",
   "title": "Accounts registry operations (optional accounts feature)",
   "$defs": {
+    "plan_get_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.plan.get"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_plan_get_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "plan_get_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_plan_result"
+        }
+      }
+    },
+    "plan_set_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.plan.set"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_plan_set_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "plan_set_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_plan_result"
+        }
+      }
+    },
+    "plan_preview_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.plan.preview"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_plan_preview_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "plan_preview_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_plan_preview_result"
+        }
+      }
+    },
     "import_account_choice": {
       "type": "object",
       "required": [],
@@ -62,6 +125,44 @@
       },
       "additionalProperties": false
     },
+    "import_quota": {
+      "type": "object",
+      "required": [
+        "source_id",
+        "limit_share_percent",
+        "five_hour_share_percent"
+      ],
+      "properties": {
+        "source_id": {
+          "type": "string"
+        },
+        "limit_share_percent": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "five_hour_share_percent": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "import_pin_choice": {
       "type": "object",
       "required": [],
@@ -86,6 +187,15 @@
               "type": "null"
             }
           ]
+        },
+        "quotas": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/import_quota"
+          }
+        },
+        "auto_move": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -379,6 +489,18 @@
             "type": "string"
           }
         },
+        "omitted": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["source_id", "reason"],
+            "properties": {
+              "source_id": { "type": "string" },
+              "reason": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        },
         "current": {
           "type": "array",
           "items": {
@@ -408,6 +530,73 @@
               "type": "null"
             }
           ]
+        },
+        "plan": {
+          "type": "object",
+          "required": [
+            "managed",
+            "current_auto_move",
+            "auto_move",
+            "quotas",
+            "candidates"
+          ],
+          "properties": {
+            "managed": {
+              "type": "boolean"
+            },
+            "current_auto_move": {
+              "type": "boolean"
+            },
+            "auto_move": {
+              "type": "boolean"
+            },
+            "quotas": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/import_quota"
+              }
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "model",
+                  "accounts"
+                ],
+                "properties": {
+                  "kind": {
+                    "$ref": "pick-policy.schema.json#/$defs/kind"
+                  },
+                  "policy_clients": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "common.schema.json#/$defs/AccountClient"
+                    }
+                  },
+                  "model": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "accounts": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

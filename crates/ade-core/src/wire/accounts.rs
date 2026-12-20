@@ -25,6 +25,11 @@ pub(crate) fn strip_receipt_bindings(operation: &mut super::common::Operation) {
 
 pub use super::agents::AccountClient;
 pub const FEATURE: &str = "accounts";
+pub(crate) const PLAN_FEATURE: &str = "account_plan";
+const PLAN_GET: &str = "account.plan.get";
+const PLAN_SET: &str = "account.plan.set";
+const PLAN_PREVIEW: &str = "account.plan.preview";
+pub(crate) const PLAN_OPS: &[&str] = &[PLAN_GET, PLAN_SET, PLAN_PREVIEW];
 pub(crate) const MODEL_CATALOG_FEATURE: &str = "account_model_catalog";
 pub(crate) const MODEL_CATALOG_REFRESH: &str = "account.model_options_refresh";
 pub(crate) const OPS: &[&str] = &[
@@ -46,6 +51,9 @@ pub(crate) const OPS: &[&str] = &[
     "account.model_options",
     "account.project.get",
     "account.project.set",
+    PLAN_GET,
+    PLAN_SET,
+    PLAN_PREVIEW,
     "account.move",
     "account.move.get",
     "account.move.preview",
@@ -363,6 +371,25 @@ pub struct AccountLimitReading {
     pub read_at: Timestamp,
     pub verdict: LimitVerdict,
     pub windows: Vec<AccountLimitWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_credits: Option<CodexCredits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_reset_grants: Option<CodexResetGrants>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodexCredits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlimited: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodexResetGrants {
+    pub available_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earliest_reported_expires_at: Option<Timestamp>,
 }
 
 impl AccountLimitReading {
@@ -395,6 +422,8 @@ pub(crate) fn parse_limit_timestamp(value: &str) -> Option<i64> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountLimitWindow {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub used_percent: Option<serde_json::Number>,
     pub resets_at: Option<Timestamp>,
     pub window_minutes: Option<u64>,
@@ -1006,6 +1035,20 @@ pub struct ImportPinChoice {
     #[serde(default)]
     pub reduced: bool,
     pub share: Option<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotas: Vec<ImportQuota>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_move: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportQuota {
+    pub source_id: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub limit_share_percent: Option<u8>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub five_hour_share_percent: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1090,9 +1133,37 @@ pub struct ImportPinRow {
     pub issue: Option<String>,
     pub original: Vec<String>,
     pub reduced: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted: Vec<ImportOmission>,
     pub current: Vec<String>,
     pub current_share: Option<u8>,
     pub share: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<ImportPinPlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportOmission {
+    pub source_id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportPinPlan {
+    pub managed: bool,
+    pub current_auto_move: bool,
+    pub auto_move: bool,
+    pub quotas: Vec<ImportQuota>,
+    pub candidates: Vec<ImportCandidates>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportCandidates {
+    pub kind: crate::pick::Kind,
+    pub model: Option<String>,
+    pub accounts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy_clients: Vec<AccountClient>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1116,4 +1187,40 @@ pub struct ImportReceipt {
     pub accounts: usize,
     pub pins: usize,
     pub roles: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPlanGetArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid7>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountPlanPreviewTarget {
+    NewAgent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum AccountPlanPreviewArgs {
+    Role {
+        project_id: Uuid7,
+        role_id: Uuid7,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        plan: Option<crate::store::account_plan::AccountPlan>,
+    },
+    Start {
+        project_id: Uuid7,
+        target: AccountPlanPreviewTarget,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPlanSetArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid7>,
+    pub revision: i64,
+    pub plan: Option<crate::store::account_plan::AccountPlan>,
 }

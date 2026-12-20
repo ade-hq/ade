@@ -10,6 +10,11 @@ import {
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
+import {
+  AccountPlanStatus,
+  roleTitle,
+  useRoleAccountPlan,
+} from "../accounts/AccountPlanStatus";
 import { nextGateReset, roleGateLine, type RoleGate } from "../accounts/gates";
 import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
@@ -21,7 +26,6 @@ import { awaitsFirstMessage } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import {
   ChatIcon,
-  ChevronRight,
   GearIcon,
   MemoryIcon,
   MoreIcon,
@@ -30,7 +34,6 @@ import {
   TrashIcon,
   PlayIcon,
   StopIcon,
-  UsersIcon,
 } from "../shell/icons";
 import { placeUnder } from "../shell/MoreMenu";
 import {
@@ -52,6 +55,10 @@ import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
 import { ErrorMessage } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
+import { focusQuietly } from "../actions/arrival";
+import { roleHosts, type RoleHost } from "../actions/hosts";
+import type { ActionState } from "../actions/types";
+import { isRendered } from "../format";
 
 const text = strings.terminal.role;
 
@@ -199,6 +206,8 @@ export function ManagedLaunchNotice(props: {
 }
 
 export function RoleTabHeader(props: {
+  /** The global roster shows only the stopped role's start action. */
+  startOnly?: boolean;
   terminal: Common_Terminal;
   controls: ProjectTerminalActions;
   sandbox?: true;
@@ -222,8 +231,17 @@ export function RoleTabHeader(props: {
    * would hide what the Dialogue asks for.
    */
   notice?: string;
+  accountPlan?: ReturnType<typeof useRoleAccountPlan>;
 }) {
   const heading = createUniqueId();
+  const accountPlan =
+    props.accountPlan ??
+    useRoleAccountPlan({
+      actions: props.controls.accounts,
+      terminal: () => (props.sandbox ? undefined : props.terminal),
+    });
+  const planHref = () =>
+    `/?project=${encodeURIComponent(props.controls.projectId())}&tab=settings#project-account-plan`;
   const folded = () => props.folded === true;
   const blocked = () =>
     props.notice &&
@@ -296,7 +314,7 @@ export function RoleTabHeader(props: {
       return;
     }
     setPending({ label, target: shown, run });
-    onSettled(() => confirmButton?.focus());
+    onSettled(() => focusQuietly(confirmButton));
   };
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
     setPending(undefined);
@@ -547,9 +565,9 @@ export function RoleTabHeader(props: {
   // Why the session cannot be moved yet (accounts.md 5.2): a move needs the
   // session idle at the limit. Claude Code may wait for the limit to reset;
   // Qwen Code does not, and the core checks that nothing reached it since.
-  const moveReason = () => {
-    const busy = busyReason();
-    if (busy) return busy;
+  const moveReason = () => busyReason() ?? moveBlock();
+  /** Why the session cannot move, apart from an operation it waits for. */
+  const moveBlock = () => {
     const client = agent().client;
     if (
       client !== "claude_code" &&
@@ -609,6 +627,12 @@ export function RoleTabHeader(props: {
         : text.moveFailed;
     }
     return `${moveStepText(current) ?? text.moveFailed}. ${text.moving}`;
+  };
+  const switchLine = () => {
+    const state = ownMove()?.state;
+    return state && state !== "done" && state !== "failed"
+      ? moveLine()
+      : (accountPlan.outcome() ?? moveLine());
   };
   const target = (): RoleTarget => ({
     role_id: agent().role_id,
@@ -672,11 +696,21 @@ export function RoleTabHeader(props: {
   const accountPanel = (): "move" | "replace" =>
     moveReason() ? "replace" : "move";
   const replaceAccountId = createUniqueId();
+  /**
+   * Why «Сменить аккаунт…» replaces the agent instead of moving the session
+   * (review B14): the row's live description, so it is current whenever
+   * the row can run.
+   */
+  const accountHint = () => {
+    if (busyReason()) return undefined;
+    const why = moveBlock();
+    return why ? text.moveFallback(why) : undefined;
+  };
   const [menu, setMenu] = createSignal<{
     resume: boolean;
     newSession: boolean;
     replace: boolean;
-    move: boolean;
+    account: boolean;
   }>();
   const menuOpen = () => menu() !== undefined;
   const canRestart = () =>
@@ -703,10 +737,11 @@ export function RoleTabHeader(props: {
   /** Focuses the field with `id`, else the options' first field. */
   const focusOptions = (id?: string) => {
     onSettled(() =>
-      (id
-        ? document.getElementById(id)
-        : optionsForm?.querySelector<HTMLElement>('[role="combobox"]')
-      )?.focus(),
+      focusQuietly(
+        id
+          ? document.getElementById(id)
+          : optionsForm?.querySelector<HTMLElement>('[role="combobox"]'),
+      ),
     );
   };
   const toggleOptions = (
@@ -753,6 +788,19 @@ export function RoleTabHeader(props: {
     if (request.interrupts) guarded(strings.handover.submit, send)();
     else send(target());
   };
+  const openMenu = () => {
+    const available = !busyReason();
+    const running = lead() === "stop";
+    setMenu({
+      resume: canRestart(),
+      newSession:
+        available && (running || startsResume()) && !managedFallback(),
+      replace: available,
+      // Review B14: kept for a role the menu opened on while it was busy,
+      // as a start, so the row is there once it can run.
+      account: !props.sandbox,
+    });
+  };
   const toggleMenu = () => {
     if (optionsOpen()) {
       closeOptions();
@@ -762,15 +810,7 @@ export function RoleTabHeader(props: {
       closeMenu();
       return;
     }
-    const available = !busyReason();
-    const running = lead() === "stop";
-    setMenu({
-      resume: canRestart(),
-      newSession:
-        available && (running || startsResume()) && !managedFallback(),
-      replace: available,
-      move: !props.sandbox && !moveReason(),
-    });
+    openMenu();
   };
   // Session verification can finish while the menu is open. Add Restart
   // when ready, and keep its slot for this opening if it becomes unavailable.
@@ -788,7 +828,7 @@ export function RoleTabHeader(props: {
     menuOpen,
     () => menuButton,
     () => menuPanel,
-    { fixedWhileOpen: true },
+    { fixedWhileOpen: true, expanded: setForm },
   );
   placeUnder(
     optionsOpen,
@@ -846,7 +886,13 @@ export function RoleTabHeader(props: {
   const managedNoteId = createUniqueId();
   const startAction = () => (
     <RoleAction
-      label={text.start}
+      label={
+        props.startOnly
+          ? startsResume()
+            ? text.resume
+            : text.newSession
+          : text.start
+      }
       icon={<PlayIcon />}
       reason={
         managedFallback()
@@ -856,13 +902,16 @@ export function RoleTabHeader(props: {
             : busyReason()
       }
       describedBy={
-        [
-          limitNote()?.describes ? limitNoteId : undefined,
-          managedFallback() ? managedNoteId : undefined,
-        ]
-          .filter(Boolean)
-          .join(" ") || undefined
+        props.startOnly
+          ? undefined
+          : [
+              limitNote()?.describes ? limitNoteId : undefined,
+              managedFallback() ? managedNoteId : undefined,
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined
       }
+      showReason={props.startOnly}
       run={closeThen(() => {
         const fallback = managedFallback();
         if (fallback) {
@@ -878,6 +927,7 @@ export function RoleTabHeader(props: {
       compact
     />
   );
+  if (props.startOnly) return startAction();
   const changeAccount = (
     event: MouseEvent & { currentTarget: HTMLButtonElement },
   ) => {
@@ -907,7 +957,6 @@ export function RoleTabHeader(props: {
       compact
     />
   );
-  const teamReason = createUniqueId();
 
   const restoreNote = () => (
     <Show when={restored()}>
@@ -980,9 +1029,176 @@ export function RoleTabHeader(props: {
     </Show>
   );
 
+  // ADE-281: the palette reads the reasons these buttons show and runs an
+  // action through them, so a stop still asks first and a form still opens.
+  let section: HTMLElement | undefined;
+  const answer = (reason: string | undefined): ActionState =>
+    reason === undefined
+      ? { kind: "ready" }
+      : props.controls.client() && reason === busyReason()
+        ? { kind: "busy", reason }
+        : { kind: "unavailable", reason };
+  /**
+   * Focuses the first control inside the open form's part `selector`. From
+   * the palette's other tab the forms here take the focus without a scroll
+   * (arrival.ts, review B32).
+   */
+  const focusIn = (selector: string) =>
+    onSettled(() =>
+      focusQuietly(
+        optionsForm?.querySelector<HTMLElement>(
+          `${selector} :is(button, [role="combobox"], select, input)`,
+        ),
+      ),
+    );
+  const host: RoleHost = {
+    visible: () => Boolean(section && isRendered(section)),
+    state(id) {
+      switch (id) {
+        case "role.terminal":
+          return props.onScreen ? answer(undefined) : undefined;
+        case "role.dialogue":
+          return props.onDialog ? answer(undefined) : undefined;
+        case "role.start":
+          if (props.terminal.state === "running")
+            return {
+              kind: "unavailable",
+              reason: strings.actions.reasons.running,
+            };
+          // While the managed copy is fetched, «Запустить» starts the role
+          // in its terminal (ADE-266 B11), as the button does.
+          if (managedFallback()) return answer(undefined);
+          return answer(startsResume() ? resumeReason() : busyReason());
+        case "role.stop":
+          return answer(stopReason());
+        case "role.resume":
+          return props.sandbox ? undefined : answer(resumeReason());
+        case "role.restart":
+        case "role.replace":
+          return answer(busyReason());
+        case "role.changeModel":
+        case "role.changeAccount":
+        case "role.remove":
+          return props.sandbox ? undefined : answer(busyReason());
+        case "role.changeSet":
+          return !props.sandbox && control() && canChangeSet()
+            ? answer(undefined)
+            : undefined;
+        case "role.compaction":
+          return !props.sandbox && control() && canEditCompaction()
+            ? answer(undefined)
+            : undefined;
+        case "role.recovery":
+          return !props.sandbox && control() ? answer(undefined) : undefined;
+      }
+    },
+    run(id) {
+      closeMenu();
+      // A question asks only while the agent works (see `guarded`).
+      const asks = props.terminal.state === "running";
+      switch (id) {
+        case "role.terminal":
+          props.onScreen?.();
+          return Boolean(props.onScreen);
+        case "role.dialogue":
+          props.onDialog?.();
+          return Boolean(props.onDialog);
+        case "role.start": {
+          const fallback = managedFallback();
+          if (fallback) {
+            fallback();
+            return false;
+          }
+          const session = startsResume() ? "resume" : "new";
+          guarded(session === "resume" ? text.resume : text.newSession, (at) =>
+            relaunch(at, session),
+          )();
+          return asks;
+        }
+        case "role.stop":
+          guarded(stopLabel(), (at) =>
+            props.controls.mutateRole("agent.stop", {
+              ...at,
+              ...(props.terminal.return_stop_pending ? { stop_now: true } : {}),
+            }),
+          )();
+          return asks;
+        case "role.resume": {
+          // A working agent's «⋯» names this «Перезапустить ту же сессию».
+          const label = lead() === "stop" ? text.restartSession : text.resume;
+          guarded(label, (at) => relaunch(at, "resume"))();
+          return asks;
+        }
+        case "role.restart":
+          guarded(text.newSession, (at) => relaunch(at, "new"))();
+          return asks;
+        case "role.changeModel":
+          if (!replacing()) toggleOptions("replace");
+          focusIn(".handover-model");
+          return true;
+        case "role.changeAccount":
+          if (panel() !== accountPanel())
+            toggleOptions(
+              accountPanel(),
+              accountPanel() === "replace" ? replaceAccountId : undefined,
+            );
+          else
+            focusOptions(
+              accountPanel() === "replace" ? replaceAccountId : undefined,
+            );
+          return true;
+        case "role.replace":
+          if (!replacing()) toggleOptions("replace");
+          else focusOptions();
+          return true;
+        case "role.changeSet":
+          // The set's choices open inside «⋯» and take the focus there.
+          closeOptions(false);
+          openMenu();
+          setSetForm(true);
+          onSettled(() => {
+            const form = menuPanel?.querySelector(".role-set-form");
+            focusQuietly(
+              form?.querySelector<HTMLElement>("input:checked") ??
+                form?.querySelector<HTMLElement>("input"),
+            );
+          });
+          return true;
+        // ADE-289's settings in «⋯»; each form takes the focus when it opens.
+        case "role.compaction":
+        case "role.recovery": {
+          const kind = id === "role.compaction" ? "compaction" : "recovery";
+          if (panel() === kind)
+            onSettled(() =>
+              focusQuietly(
+                optionsPanel?.querySelector<HTMLElement>(
+                  "input, button, select",
+                ),
+              ),
+            );
+          else toggleOptions(kind);
+          return true;
+        }
+        case "role.remove":
+          setRemoving(true);
+          onSettled(() =>
+            focusQuietly(
+              section?.querySelector<HTMLElement>(".role-tab-remove button"),
+            ),
+          );
+          return true;
+      }
+    },
+  };
+  createEffect(
+    () => agent().role_id,
+    (roleId) => roleHosts.register(roleId, host),
+  );
+
   return (
     <section
       class="role-tab-header"
+      ref={(element) => (section = element)}
       aria-labelledby={heading}
       data-single={props.single ? "" : undefined}
       data-folded={folded() ? "" : undefined}
@@ -1152,7 +1368,9 @@ export function RoleTabHeader(props: {
             </Show>
             <Show
               when={
-                menu()?.replace || menu()?.move || (!props.sandbox && control())
+                menu()?.replace ||
+                menu()?.account ||
+                (!props.sandbox && control())
               }
             >
               <div class="role-menu-group">
@@ -1164,12 +1382,28 @@ export function RoleTabHeader(props: {
                     run={closeThen(() => toggleOptions("replace"))}
                   />
                 </Show>
-                <Show when={menu()?.move}>
+                {/* ADE-281 (PM point b): one way to change the account, at
+                    any time: the session moves where the client allows,
+                    else the handover form opens at its account. While the
+                    role is busy it stays in view, disabled, and says why
+                    in words touch can read (review B14), on a line the row
+                    keeps at all times, so nothing below it moves (B9);
+                    while idle the line says what the click does. */}
+                <Show when={menu()?.account}>
                   <RoleAction
-                    label={text.moveAction}
+                    label={strings.actions.labels.roleAccount}
                     icon={<SwapIcon />}
-                    unavailable={Boolean(moveReason())}
-                    run={closeThen(() => toggleOptions("move"))}
+                    reason={busyReason()}
+                    showReason
+                    note={text.accountNote[accountPanel()]}
+                    hint={accountHint()}
+                    run={closeThen(() => {
+                      const kind = accountPanel();
+                      toggleOptions(
+                        kind,
+                        kind === "replace" ? replaceAccountId : undefined,
+                      );
+                    })}
                   />
                 </Show>
                 <Show when={!props.sandbox && control()}>
@@ -1395,7 +1629,25 @@ export function RoleTabHeader(props: {
           {text.returnStopPending}
         </p>
       </Show>
-      <Show when={moveLine()}>
+      <Show when={accountPlan.enabled()}>
+        <AccountPlanStatus
+          preview={accountPlan.preview}
+          role={roleTitle(props.terminal.title)}
+          name={accountPlan.name}
+          editHref={planHref()}
+          showBlocked={
+            (props.terminal.state !== "running" &&
+              props.terminal.state !== "starting") ||
+            !!(
+              gateReason() ||
+              reachedLimit() ||
+              props.terminal.account_move_blocked
+            )
+          }
+          showUsage
+        />
+      </Show>
+      <Show when={switchLine()}>
         {(line) => (
           <p class="role-tab-notice" role="status">
             {line()}
@@ -1443,7 +1695,7 @@ export function RoleTabHeader(props: {
         </p>
       </Show>
       <Show when={removing()}>
-        <div class="core-confirm">
+        <div class="core-confirm role-tab-remove">
           <p>{text.removeConfirm}</p>
           <button
             type="button"
@@ -1465,28 +1717,6 @@ export function RoleTabHeader(props: {
           >
             {text.cancel}
           </button>
-        </div>
-      </Show>
-      {/* As v3-single: the mode under the agent, and the way to a team. */}
-      <Show when={props.single}>
-        <div class="role-tab-mode">
-          <span class="role-tab-mode-name">
-            <UsersIcon />
-            {strings.terminal.single.mode}
-          </span>
-          <button
-            type="button"
-            class="quiet role-tab-team"
-            disabled
-            title={strings.terminal.single.secondRole}
-            aria-describedby={teamReason}
-          >
-            {strings.terminal.single.team}
-            <ChevronRight />
-          </button>
-          <span id={teamReason} class="visually-hidden">
-            {strings.terminal.single.secondRole}
-          </span>
         </div>
       </Show>
       {props.launchers}
@@ -1523,12 +1753,34 @@ export function RoleAction(props: {
   icon?: JSX.Element;
   /** An element on the page that also describes the action. */
   describedBy?: string;
+  /** What running it will do, as its tooltip and description. */
+  hint?: string;
+  /**
+   * The reason is drawn under the label as well, where touch reads it, on
+   * a line kept while there is none, so the rows below stay put.
+   */
+  showReason?: boolean;
+  /**
+   * What running it does, said on that line while there is no reason; it
+   * describes the action unless the hint does.
+   */
+  note?: string;
 }) {
   const reason = createUniqueId();
+  const hint = createUniqueId();
+  const hinted = () => !props.reason && Boolean(props.hint);
+  const line = () =>
+    props.reason ?? (props.showReason ? props.note : undefined);
+  const lineDescribes = () =>
+    Boolean(props.reason) || (!hinted() && Boolean(line()));
   const accessibleLabel = () =>
     props.shortLabel || (props.compact && props.icon) ? props.label : undefined;
   const description = () =>
-    [props.reason ? reason : undefined, props.describedBy]
+    [
+      lineDescribes() ? reason : undefined,
+      hinted() ? hint : undefined,
+      props.describedBy,
+    ]
       .filter(Boolean)
       .join(" ") || undefined;
   return (
@@ -1540,7 +1792,13 @@ export function RoleAction(props: {
         type="button"
         ref={(element) => props.buttonRef?.(element)}
         class={props.primary ? "primary" : props.danger ? "danger" : "quiet"}
-        title={props.compact ? (props.reason ?? accessibleLabel()) : undefined}
+        title={
+          props.compact
+            ? (props.reason ?? accessibleLabel())
+            : hinted()
+              ? props.hint
+              : undefined
+        }
         aria-label={accessibleLabel()}
         disabled={Boolean(props.reason) || props.unavailable}
         aria-describedby={description()}
@@ -1556,9 +1814,19 @@ export function RoleAction(props: {
         {props.icon}
         <span class="role-action-label">{props.shortLabel ?? props.label}</span>
       </button>
-      <Show when={props.reason}>
-        <small id={reason} class="visually-hidden">
-          {props.reason}
+      <Show when={props.reason || props.showReason}>
+        <small
+          id={reason}
+          class={props.showReason ? "role-action-reason" : "visually-hidden"}
+          title={props.showReason ? line() : undefined}
+          aria-hidden={line() && !lineDescribes() ? "true" : undefined}
+        >
+          {line()}
+        </small>
+      </Show>
+      <Show when={hinted()}>
+        <small id={hint} class="visually-hidden">
+          {props.hint}
         </small>
       </Show>
     </div>

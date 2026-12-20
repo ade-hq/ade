@@ -59,8 +59,9 @@ export function terminalAgent(terminal: Common_Terminal) {
   );
 }
 
-/** The executable for direct launches, or the client's PTY title in a shell. */
+/** The observed foreground client, executable or PTY title. */
 export function terminalClient(terminal: Common_Terminal) {
+  if (terminal.hand_session?.client) return terminal.hand_session.client;
   const executable = terminal.shell.program
     .split(/[\\/]/)
     .at(-1)

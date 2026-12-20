@@ -3,9 +3,10 @@
 // (fake-claude.mjs), which reports through ADE's real hooks. The owner opens
 // the project and presses one button; the agent's tab starts and shows
 // waiting for you, working, waiting again with the run's tokens. A second
-// role is refused with its reason, and the actions that stop a working agent
-// ask first while it works (ADE-58 N2), bound to the run they were asked
-// about (review B1). Screens at 1440 and 390 px.
+// role is unavailable and the Overview shows the mode without a link on
+// this core without role control. The actions that stop a working agent ask
+// first while it works (ADE-58 N2), bound to the run they were asked about
+// (review B1). Screens at 1440 and 390 px.
 //
 // The tests run in order on one core and one agent, and each pairs this
 // browser anew. The first four follow the start; from the fifth on, each
@@ -194,7 +195,7 @@ test("one button starts Claude Code, whose fresh session is not written yet", as
     header.getByRole("button", { name: restartSession }),
   ).toHaveCount(0);
   await expect(
-    header.getByRole("button", { name: "Новая сессия" }),
+    header.getByRole("button", { name: "Перезапустить с новой сессией" }),
   ).toBeEnabled();
 });
 
@@ -212,7 +213,10 @@ test("the agent works, then waits for you, with this run's tokens", async ({
   await expect(roleHeader(agent).getByText(/^1\s234$/)).toBeVisible();
 });
 
-test("a second role is refused with its reason", async ({ page, request }) => {
+test("a paired phone without role control shows the mode without a team action", async ({
+  page,
+  request,
+}) => {
   const agent = await openAgent(page, request);
   const header = roleHeader(agent);
   await openMore(agent);
@@ -220,17 +224,36 @@ test("a second role is refused with its reason", async ({ page, request }) => {
   await expect(
     menu.getByRole("button", { name: "Добавить агента" }),
   ).toHaveCount(0);
-  const second = header.getByRole("button", { name: "Собрать команду" });
-  await expect(second).toBeDisabled();
-  await expect(second).toHaveAccessibleDescription(
-    "В этом проекте работает один агент. Второй появится вместе с командным режимом.",
-  );
+  await header.getByRole("button", { name: "Ещё действия" }).click();
+  await expect(
+    agent.getByText("Режим: один агент", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    agent
+      .getByRole("link", { name: "Собрать команду", exact: true })
+      .or(agent.getByRole("button", { name: "Собрать команду", exact: true })),
+  ).toHaveCount(0);
+  await page.getByRole("tab", { name: "Настройки", exact: true }).click();
+  const settings = page.getByRole("tabpanel", { name: "Настройки" });
+  await expect(settings).toBeVisible();
+  await expect(
+    settings.getByRole("combobox", { name: "Режим проекта", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+  await expect(
+    agent.getByText("Режим: один агент", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("tab", { name: "Агенты", exact: true }),
+  ).toHaveCount(0);
 });
 
 /** Start a new generation, asking for a fresh session when Start would resume. */
 async function startFresh(agent: Locator) {
   const header = roleHeader(agent);
-  const fresh = header.getByRole("button", { name: "Новая сессия" });
+  const fresh = header.getByRole("button", {
+    name: "Перезапустить с новой сессией",
+  });
   const start = header.getByRole("button", { name: "Запустить", exact: true });
   await ((await fresh.isVisible()) ? fresh : start).click();
 }
@@ -329,16 +352,20 @@ test("«Остановить» asks first while the agent works", async ({
   await shots(page, agent, info, "single-agent-waiting");
 });
 
-test("«Новая сессия» asks first while the agent works", async ({
+test("«Перезапустить с новой сессией» asks first while the agent works", async ({
   page,
   request,
 }) => {
   const agent = await workingAgent(page, request);
-  const fresh = roleHeader(agent).getByRole("button", { name: "Новая сессия" });
+  const fresh = roleHeader(agent).getByRole("button", {
+    name: "Перезапустить с новой сессией",
+  });
   await openMore(agent);
   await fresh.click();
   await expect(
-    question(agent).getByRole("button", { name: "Да, новая сессия" }),
+    question(agent).getByRole("button", {
+      name: "Да, перезапустить с новой сессией",
+    }),
   ).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(question(agent)).toHaveCount(0);
@@ -348,7 +375,7 @@ test("«Новая сессия» asks first while the agent works", async ({
   await openMore(agent);
   await fresh.click();
   await question(agent)
-    .getByRole("button", { name: "Да, новая сессия" })
+    .getByRole("button", { name: "Да, перезапустить с новой сессией" })
     .click();
   await expect
     .poll(async () => (await agentState(request)).generation, {
@@ -397,9 +424,11 @@ test("a question asked before a restart from another connection sends nothing", 
   const agent = await workingAgent(page, request);
   const header = roleHeader(agent);
   await openMore(agent);
-  await header.getByRole("button", { name: "Новая сессия" }).click();
+  await header
+    .getByRole("button", { name: "Перезапустить с новой сессией" })
+    .click();
   const yes = question(agent).getByRole("button", {
-    name: "Да, новая сессия",
+    name: "Да, перезапустить с новой сессией",
   });
   await expect(yes).toBeFocused();
 

@@ -1,6 +1,7 @@
 // Pieces the real source's controls share: an action's state while the core
 // works on it, and its error in Russian.
 import { For, Show, createSignal, useContext, type Accessor } from "solid-js";
+import { arrivalTicket } from "../actions/arrival";
 import {
   ProjectsSourceContext,
   type CoreActions,
@@ -59,6 +60,9 @@ export function createAction(core: CoreActions | undefined): Action {
     },
     async run(work) {
       const mine = generation;
+      // A request a palette action started holds its ticket until the
+      // reply, however long that takes (arrival.ts, review B37).
+      const release = arrivalTicket()?.hold();
       setRunning(true);
       setError(null);
       setOpId(null);
@@ -72,6 +76,7 @@ export function createAction(core: CoreActions | undefined): Action {
         return false;
       } finally {
         if (mine === generation) setRunning(false);
+        release?.();
       }
     },
     clear: () => setError(null),
