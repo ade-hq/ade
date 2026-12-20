@@ -49,8 +49,9 @@ pub use api::shell::*;
 pub use backup::{Published, Verdict, publish_backup};
 pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
 pub use desktop::{
-    EDITOR_SUPPORTED, EditorOption, OWN_WINDOW_FRAME, WebviewProfile, desktop_notification,
-    editor_options, interface_locale, open_editor, place_qwen_window, webview_profile,
+    EDITOR_SUPPORTED, EditorOption, OWN_WINDOW_FRAME, SystemScheme, WebviewProfile,
+    desktop_notification, editor_options, interface_locale, open_editor, place_qwen_window,
+    system_scheme, webview_profile,
 };
 pub use error::{OsCode, PathRefusal, PlatformError};
 pub use host::{
