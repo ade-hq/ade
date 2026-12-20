@@ -308,6 +308,11 @@ for (const locale of ["ru", "en"] as const) {
       await page.goto("/?section=settings&settings=accounts");
       await page.getByRole("button", { name: text.title }).click();
       const dialog = page.getByRole("dialog");
+      const capture = (name: string) =>
+        shot(page, {
+          path: info.outputPath(`import-plan-${name}-${locale}-${width}.png`),
+          animations: "disabled",
+        });
       for (const file of ["accounts.json", "compact.json"])
         await dialog
           .getByRole("button", { name: text.selectFile(file) })
@@ -324,6 +329,24 @@ for (const locale of ["ru", "en"] as const) {
       await expect(confirm).toBeDisabled();
       const saveReduced = dialog.getByLabel(text.applyWithout("Archive"));
       await expect(dialog.getByText(text.pinKeep)).toBeVisible();
+      if (locale === "en" && width === 1440) {
+        const policy = dialog.getByText(text.pinPolicy);
+        await page.evaluate(() => document.fonts.ready);
+        await policy.evaluate((node) =>
+          node.scrollIntoView({ block: "start" }),
+        );
+        await expect(dialog.getByText(text.pinKeep)).toBeInViewport();
+        await capture("preview-keep");
+        const skip = dialog.getByLabel(text.skipPlan);
+        await skip.check();
+        const skipped = dialog.getByText(text.pinSkip, { exact: true });
+        await skipped.evaluate((node) =>
+          node.closest("article")!.scrollIntoView({ block: "start" }),
+        );
+        await expect(skipped).toBeInViewport();
+        await capture("preview-skip");
+        await skip.uncheck();
+      }
       await saveReduced.check();
       await dialog.getByLabel(plan.automatic).check();
       const work = dialog.locator(".import-quota").first();
@@ -337,6 +360,11 @@ for (const locale of ["ru", "en"] as const) {
       await dialog.getByRole("button", { name: text.refresh }).click();
       await expect(confirm).toBeEnabled();
       const preview = dialog.locator(".import-plan");
+      await expect(
+        preview.getByText(text.byKind, { exact: true }),
+      ).toBeVisible();
+      await expect(preview).toHaveCSS("border-block-start-width", "1px");
+      await expect(preview).toHaveCSS("border-block-start-style", "solid");
       await expect(dialog.getByText(text.pinUpdate)).toBeVisible();
       const orders = dialog.locator(".import-orders");
       await expect(orders.locator("dt")).toHaveText([
@@ -387,11 +415,6 @@ for (const locale of ["ru", "en"] as const) {
       expect(
         await dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
       ).toBe(0);
-      const capture = (name: string) =>
-        shot(page, {
-          path: info.outputPath(`import-plan-${name}-${locale}-${width}.png`),
-          animations: "disabled",
-        });
       await orders.evaluate((node) =>
         node.closest("article")!.scrollIntoView({ block: "start" }),
       );

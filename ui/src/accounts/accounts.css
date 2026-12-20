@@ -881,6 +881,11 @@
   border-block-start: 1px solid var(--border);
 }
 
+.account-import .import-plan {
+  padding-block-start: var(--space-2);
+  border-block-start: 1px solid var(--border);
+}
+
 .account-import .import-quota strong {
   grid-column: 1 / -1;
   overflow-wrap: anywhere;

@@ -66,6 +66,7 @@ type Setup = FixtureBuild & {
   initial: Read;
   preview: Preview;
   collide: boolean;
+  holdEditedPreview?: boolean;
   reviewerSignedOutAccount?: string;
 };
 
@@ -166,10 +167,24 @@ function bridge(setup: Setup) {
         return result(
           (frame.args as Args<"account.plan.get">).project_id ? plan : template,
         );
-      case "account.plan.preview":
+      case "account.plan.preview": {
+        const args = frame.args as Args<"account.plan.preview">;
+        if (
+          setup.holdEditedPreview &&
+          args.plan?.allowed.some((row) => row.limit_share_percent === 35) &&
+          setup.preview.next
+        ) {
+          const next = { ...setup.preview.next, model: "gpt-5.6-updated" };
+          document.addEventListener(
+            "release-edited-preview",
+            () => result({ ...setup.preview, next }),
+            { once: true },
+          );
+          document.documentElement.dataset.editedPreview = "held";
+          return;
+        }
         return result(
-          (frame.args as Args<"account.plan.preview">).role_id ===
-            setup.roles[0]?.id
+          args.role_id === setup.roles[0]?.id
             ? setup.preview
             : {
                 ...setup.preview,
@@ -189,6 +204,7 @@ function bridge(setup: Setup) {
                   : [],
               },
         );
+      }
       case "account.plan.set": {
         const args = frame.args as Args<"account.plan.set">;
         const current = args.project_id ? plan : template;
@@ -278,7 +294,11 @@ async function open(
   page: Page,
   language: Language,
   path: string,
-  options: { collide?: boolean; reviewerSignedOut?: boolean } = {},
+  options: {
+    collide?: boolean;
+    reviewerSignedOut?: boolean;
+    holdEditedPreview?: boolean;
+  } = {},
 ) {
   const source = terminals[0];
   const agent = source?.agent;
@@ -362,6 +382,7 @@ async function open(
       extra,
     ],
     collide: options.collide ?? false,
+    holdEditedPreview: options.holdEditedPreview,
     reviewerSignedOutAccount: options.reviewerSignedOut ? claude.id : undefined,
     initial: {
       revision: 1,
@@ -498,6 +519,47 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+test("An edited share keeps the previous preview rows in place until the reply", async ({
+  page,
+}) => {
+  const text = catalogs.en.accounts.plan;
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await open(page, "en", projectSettings, { holdEditedPreview: true });
+  const editor = page.locator(".account-plan");
+  await editor.getByRole("button", { name: text.edit }).click();
+  const preview = editor.locator(".account-plan-preview");
+  await preview.locator("summary").click();
+  const rows = preview.locator(".account-plan-status p");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.last()).toContainText("gpt-5.6");
+  await page.evaluate(() => document.fonts.ready);
+  const readRows = () =>
+    rows.evaluateAll((elements) =>
+      elements.map((element) => ({
+        text: element.textContent,
+        top:
+          element.getBoundingClientRect().top -
+          element.closest(".account-plan")!.getBoundingClientRect().top,
+      })),
+    );
+  const previous = await readRows();
+
+  await editor
+    .locator(`[data-account-id="${active.id}"]`)
+    .getByRole("spinbutton", { name: text.weekly })
+    .fill("35");
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-edited-preview",
+    "held",
+  );
+  expect(await readRows()).toEqual(previous);
+
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("release-edited-preview"));
+  });
+  await expect(rows.last()).toContainText("gpt-5.6-updated");
+});
 
 test("Keyboard and drag reorder, addition, removal and revision conflict", async ({
   page,

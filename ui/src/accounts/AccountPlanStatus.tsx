@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import { ErrorMessage } from "../core/parts";
 import type { AccountActions } from "../data/projects-source";
@@ -82,19 +82,28 @@ export function usePlanPreview(input: {
   const [result, setResult] = createSignal<Result<"account.plan.preview">>();
   const [error, setError] = createSignal<unknown>();
   const [loading, setLoading] = createSignal(false);
+  const scope = createMemo(() => {
+    const actions = input.actions();
+    const project_id = input.projectId();
+    const role_id = input.roleId();
+    return actions && project_id && role_id
+      ? { actions, project_id, role_id }
+      : undefined;
+  });
+  let previousScope: ReturnType<typeof scope>;
   createEffect(
     () => ({
-      actions: input.actions(),
-      project_id: input.projectId(),
-      role_id: input.roleId(),
+      request: scope(),
       plan: input.plan?.(),
       version: input.version(),
     }),
-    ({ actions, project_id, role_id, plan }) => {
-      setResult(undefined);
+    ({ request, plan }) => {
+      if (request !== previousScope) setResult(undefined);
+      previousScope = request;
       setError(undefined);
-      setLoading(!!actions && !!project_id && !!role_id);
-      if (!actions || !project_id || !role_id) return;
+      setLoading(!!request);
+      if (!request) return;
+      const { actions, project_id, role_id } = request;
       let active = true;
       const timer = setTimeout(() => {
         void actions
@@ -107,6 +116,7 @@ export function usePlanPreview(input: {
             },
             (problem: unknown) => {
               if (!active) return;
+              setResult(undefined);
               setError(() => problem);
               setLoading(false);
             },
@@ -131,7 +141,7 @@ export function AccountPlanStatus(props: {
 }) {
   return (
     <div class="account-plan-status">
-      <Show when={props.preview.loading()}>
+      <Show when={props.preview.loading() && !props.preview.result()}>
         <p class="muted" role="status">
           {text.checking}
         </p>

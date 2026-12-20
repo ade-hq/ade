@@ -622,7 +622,16 @@ for (const locale of ["ru", "en"] as const) {
       await expect(
         dialog.getByRole("button", { name: ru ? /Остаться на/ : /Stay on/ }),
       ).toHaveAttribute("aria-pressed", "true");
+      const list = dialog.locator(".past-session-list");
       if (width === 390) {
+        await expect
+          .poll(() =>
+            list.evaluate(
+              (element) => element.scrollHeight > element.clientHeight,
+            ),
+          )
+          .toBe(true);
+        await expect(list).toHaveCSS("mask-image", /^linear-gradient\(/);
         const liveRow = dialog.getByRole("button", {
           name: ru ? /Уже запущена/ : /Already running/,
         });
@@ -670,6 +679,12 @@ for (const locale of ["ru", "en"] as const) {
         path: info.outputPath(`ade-317-chevron-${size}.png`),
         animations: "disabled",
       });
+      if (width === 390) {
+        await list.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+        });
+        await expect(list).toHaveCSS("mask-image", "none");
+      }
     });
     test(`no session controls for an empty history at ${size}`, async ({
       page,
