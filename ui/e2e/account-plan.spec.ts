@@ -516,7 +516,13 @@ test("Keyboard and drag reorder, addition, removal and revision conflict", async
     "data-account-id",
     active.id,
   );
-  await row(next.id).locator("[draggable]").dragTo(row(active.id));
+  const dropTarget = row(active.id);
+  await row(next.id).locator("[draggable]").hover();
+  await page.mouse.down();
+  // The first move can start the drag. Move again to deliver dragover.
+  await dropTarget.hover();
+  await dropTarget.hover();
+  await page.mouse.up();
   await expect(primary.locator("li").first()).toHaveAttribute(
     "data-account-id",
     next.id,
