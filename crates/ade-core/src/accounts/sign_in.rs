@@ -299,9 +299,10 @@ impl Service {
             home,
             now(),
         );
-        self.require_account_home(&row)?;
+        let binding = registered.as_ref().unwrap_or(&row);
+        self.require_account_home(binding)?;
         let sign_in = self.read_sign_in(&row, true, false);
-        self.require_account_home(&row)?;
+        self.require_account_home(binding)?;
         Ok(ProbeHomeResult { sign_in })
     }
 
