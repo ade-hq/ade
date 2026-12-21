@@ -1482,7 +1482,7 @@ mod tests {
 
         let mut fixture = fixture();
         let home = fixture.root.path().join("selected-profile");
-        let project = home.join("projects/project");
+        let project = home.join("projects").join("project");
         fs::create_dir_all(&project).unwrap();
         let paths = std::sync::Arc::new(SyntheticPaths {
             paths: fixture._platform.paths.clone(),
