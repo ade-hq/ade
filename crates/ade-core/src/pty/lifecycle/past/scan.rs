@@ -318,8 +318,7 @@ pub(super) fn report_history_stages(
 ) {
     let root = fixture_root
         .canonicalize()
-        .ok()
-        .expect("fixture history root exists");
+        .unwrap_or_else(|_| panic!("fixture history root exists"));
     let admitted = homes.iter().any(|home| home.root == root);
     let relative = transcript
         .strip_prefix(fixture_root)
@@ -365,8 +364,7 @@ pub(super) fn report_history_stages(
 pub(super) fn assert_checkout_controls(client: AccountClient, checkout: &Path) {
     let parent = checkout.parent().expect("fixture checkout has a parent");
     let control = tempfile::tempdir_in(parent)
-        .ok()
-        .expect("checkout control directory is available");
+        .unwrap_or_else(|_| panic!("checkout control directory is available"));
     let unrelated = control.path().join("unrelated");
     assert!(fs::create_dir(&unrelated).is_ok());
     let folder = match client {

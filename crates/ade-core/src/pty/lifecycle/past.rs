@@ -216,18 +216,15 @@ impl Service {
         let db = self.store_handle().expect("fixture store is available");
         let store = db.lock().expect("fixture store is unlocked");
         let row = roles::role_project_record(&store, &project.id)
-            .ok()
-            .expect("fixture project is stored");
+            .unwrap_or_else(|_| panic!("fixture project is stored"));
         let checkouts = [row.canonical_path.as_path().to_owned()];
         let accounts = store
             .history_accounts()
-            .ok()
-            .expect("fixture accounts load");
+            .unwrap_or_else(|_| panic!("fixture accounts load"));
         let ownership_allowed = self.history_session_allowed(&store, client, session_id);
         drop(store);
         let homes = roots(self, client, &accounts, &checkouts)
-            .ok()
-            .expect("fixture history roots load");
+            .unwrap_or_else(|_| panic!("fixture history roots load"));
         let raw_cwd = Path::new(&project.path);
         let raw_resolves_to_project = self
             .platform
