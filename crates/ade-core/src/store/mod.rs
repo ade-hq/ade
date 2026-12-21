@@ -19,6 +19,7 @@ mod census;
 mod claude;
 pub(crate) mod control;
 mod creations;
+pub mod daily;
 mod database;
 mod entities;
 mod handovers;

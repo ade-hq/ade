@@ -14,8 +14,11 @@ use std::{
     fmt,
     net::Ipv4Addr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
-    time::Duration,
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use ade_platform::{
@@ -32,7 +35,7 @@ use crate::{
     git::{self, GitContext, GitRunner, RepositoryQueue},
     ipc::{self, Authentication, Decoder, Local, connection},
     pty::Manager,
-    store::{Store, StoreError, UnitKind},
+    store::{Store, StoreError, UnitKind, daily},
     wire::{
         common::{CoreInfo, CoreState, EnvInfo, EnvironmentSource, GitInfo, StoreInfo, StoreState},
         events::{CoreData, SubscriptionData},
@@ -46,6 +49,7 @@ pub(crate) use views::{project as project_view, snapshot, terminal as terminal_v
 const REQUEST_DRAIN: Duration = Duration::from_secs(1);
 /// How long shutdown waits for a stopped installer to finish its cleanup.
 const INSTALL_STOP_BOUND: Duration = Duration::from_secs(5);
+const DAILY_BACKUP_BUDGET: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 pub struct Options {
@@ -499,6 +503,24 @@ impl Service {
         {
             self.trace("store.retention_failed");
         }
+    }
+
+    fn daily_backup(&self, at: DateTime<Utc>, stopping: &AtomicBool) -> Result<(), StoreError> {
+        let store = self.store_handle().ok_or(StoreError::InvalidData(
+            "daily backup requires a ready store",
+        ))?;
+        let backup = store
+            .try_lock()
+            .map_err(|_| StoreError::InvalidData("store is busy"))?
+            .daily_backup();
+        backup.run_until_stopped(
+            self.platform.paths.as_ref(),
+            &self.guard,
+            at,
+            DAILY_BACKUP_BUDGET,
+            stopping,
+        )?;
+        Ok(())
     }
 
     fn open(self: &Arc<Self>) {
@@ -1047,6 +1069,11 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     let period = Duration::from_secs(3600);
     let mut retention = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     retention.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut daily_tick = tokio::time::interval(Duration::from_secs(60));
+    daily_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut daily_schedule = daily::Schedule::default();
+    let mut daily_backup = JoinSet::new();
+    let stop_daily = Arc::new(AtomicBool::new(false));
     service.lan.boot(&service);
     service.remote.boot(&service);
     let lan_period = crate::lan::REFRESH_PERIOD;
@@ -1106,6 +1133,23 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 let service = service.clone();
                 clients.spawn_blocking(move || service.prune_expired_records());
             }
+            _ = daily_tick.tick(), if initialized && daily_backup.is_empty() => {
+                let at = Utc::now();
+                if service.with_core_state(|state| state.core.state == CoreState::Ready)
+                    && daily_schedule.start(at.date_naive(), Instant::now())
+                {
+                    let service = service.clone();
+                    let stopping = stop_daily.clone();
+                    daily_backup.spawn_blocking(move || service.daily_backup(at, &stopping));
+                }
+            }
+            result = daily_backup.join_next(), if !daily_backup.is_empty() => {
+                if matches!(result, Some(Ok(Ok(())))) {
+                    daily_schedule.complete();
+                } else {
+                    service.trace("store.daily_backup_failed");
+                }
+            }
             _ = lan_refresh.tick() => {
                 let service = service.clone();
                 clients.spawn_blocking(move || service.lan.refresh(&service));
@@ -1126,6 +1170,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         }
     };
 
+    stop_daily.store(true, Ordering::Relaxed);
+    daily_backup.abort_all();
     machine.abort();
     ci.abort();
     dispatch_queue.abort();
@@ -1159,6 +1205,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         if drained.is_err() {
             service.trace("requests.drain_timeout");
         }
+        while daily_backup.join_next().await.is_some() {}
         let stopping = service.clone();
         tokio::task::spawn_blocking(move || {
             stopping.pty.stop_all(&stopping);
