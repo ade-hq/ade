@@ -1,0 +1,162 @@
+.task-changes,
+.task-changes .tc-view,
+.task-changes .tc-comment {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.task-changes {
+  padding-block-start: var(--space-3);
+  border-block-start: 1px solid var(--border);
+  overflow-wrap: normal;
+}
+
+.task-changes :is(h4, h5, p) {
+  margin: 0;
+  overflow-wrap: normal;
+}
+
+.task-changes :is(.dropdown-option-label, .dropdown-option-hint) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-changes .tc-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.task-changes .tc-scroll {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  white-space: nowrap;
+  overscroll-behavior-inline: contain;
+}
+
+.task-changes .tc-revision,
+.task-changes .tc-row,
+.task-changes code {
+  font: var(--text-xs) / 1.6 var(--font-terminal);
+}
+
+.task-changes .tc-revision {
+  color: var(--text-muted);
+}
+
+.task-changes .tc-comment-anchor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+}
+
+.task-changes .tc-comment-revision {
+  color: var(--text-muted);
+}
+
+.task-changes .tc-file,
+.task-changes .tc-comment {
+  min-inline-size: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--surface-raised);
+}
+
+.task-changes .tc-file > :is(h5, p),
+.task-changes .tc-comment {
+  padding: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.task-changes .tc-comment textarea {
+  display: block;
+  inline-size: 100%;
+  margin-block-start: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  resize: vertical;
+  background: var(--surface);
+  color: var(--text);
+  font: var(--text-md) / 1.5 var(--font-ui);
+}
+
+.task-changes .tc-lines {
+  display: grid;
+  grid-template-columns: max-content max-content minmax(max-content, 1fr);
+  border-block-start: 1px solid var(--border);
+  background: var(--surface);
+  max-block-size: min(55vh, 38rem);
+  border-radius: 0 0 0.75rem 0.75rem;
+}
+
+.task-changes .tc-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+.task-changes .tc-row > :is(span, button) {
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-inline-end: 1px solid var(--border);
+  border-radius: 0;
+  color: var(--text-muted);
+  background: transparent;
+  font: inherit;
+  text-align: end;
+}
+
+.task-changes .tc-row button:not(:disabled) {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.task-changes .tc-row button:is(:hover, :focus-visible) {
+  outline-offset: -3px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.task-changes .tc-row code {
+  padding-inline: var(--space-2);
+  white-space: pre;
+  tab-size: 4;
+  unicode-bidi: isolate;
+}
+
+.task-changes .tc-row[data-kind="add"] {
+  background: color-mix(in srgb, var(--ok) 13%, transparent);
+}
+
+.task-changes .tc-row[data-kind="delete"] {
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+}
+
+.task-changes .tc-label,
+.task-changes .tc-row[data-kind="hunk"] {
+  background: var(--surface-raised);
+  color: var(--text-muted);
+}
+
+.task-changes .tc-label {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
+@media (pointer: coarse), (max-width: 43.99rem) {
+  .task-changes button {
+    min-block-size: 2.75rem;
+    min-inline-size: 2.75rem;
+  }
+}

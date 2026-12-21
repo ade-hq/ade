@@ -4,6 +4,7 @@
 // (`core-team-source.ts`), which maps the task journal onto these types.
 import { createContext } from "solid-js";
 import { createDemoTeamSource } from "./demo-team-source";
+import type { TaskJournalActions } from "./task-actions";
 import type {
   Common_Sprint,
   Common_SprintDetails,
@@ -576,6 +577,8 @@ export interface Team {
    * then the owner's notes wait, as the holder shown may be an older one.
    */
   ready?: boolean;
+  /** Journal actions bound to the live project and its negotiated grants. */
+  taskActions?: TaskJournalActions;
 }
 
 /** A change the core reports for a team on screen. */

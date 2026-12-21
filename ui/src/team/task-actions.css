@@ -1,0 +1,60 @@
+.task-journal-action {
+  display: grid;
+  min-inline-size: 0;
+  gap: 0.65rem;
+  margin-block: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+  background: var(--surface);
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.task-journal-action summary {
+  cursor: pointer;
+  font-weight: 600;
+  min-block-size: 2.75rem;
+  align-content: center;
+}
+
+.task-journal-action p,
+.task-journal-action h4 {
+  margin: 0;
+}
+
+.task-journal-action-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.65rem;
+  margin-block: 0.55rem;
+}
+
+.task-journal-action-controls label {
+  display: grid;
+  gap: 0.3rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.task-journal-action button,
+.task-journal-action select {
+  justify-self: start;
+  min-block-size: 2.75rem;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+.task-journal-action code {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.task-journal-member {
+  display: grid;
+  min-inline-size: 0;
+  gap: 0.45rem;
+  padding-block: 0.65rem;
+  border-block-start: 1px solid var(--border);
+}

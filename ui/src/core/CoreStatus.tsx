@@ -29,16 +29,23 @@ export function CoreStatus() {
               <div class="core-status" data-core="restart-failed">
                 <p>{text.build.failed}</p>
                 <ErrorMessage error={failed().error} />
-                <button
-                  type="button"
-                  onClick={() => actions().dismissRestart()}
-                >
-                  {text.build.reconnect}
-                </button>
+                <Show when={actions().startupStore()?.core !== "degraded"}>
+                  <button
+                    type="button"
+                    onClick={() => actions().dismissRestart()}
+                  >
+                    {text.build.reconnect}
+                  </button>
+                </Show>
               </div>
             )}
           </Match>
-          <Match when={actions().connection().state === "connecting"}>
+          <Match
+            when={
+              actions().connection().state === "connecting" &&
+              !actions().startupStore()
+            }
+          >
             <p class="core-status" role="status" data-core="connecting">
               {text.connecting}
             </p>
@@ -128,6 +135,12 @@ type Tone = "ok" | "warn" | "danger" | "muted";
  */
 export function CoreSystemState(props: { core: CoreActions }) {
   const shown = (): { text: string; tone: Tone } => {
+    const startup = props.core.startupStore();
+    if (startup)
+      return {
+        text: text.system[startup.core],
+        tone: startup.core === "degraded" ? "warn" : "muted",
+      };
     const connection = props.core.connection();
     if (connection.state === "connecting")
       return { text: text.system.connecting, tone: "muted" };

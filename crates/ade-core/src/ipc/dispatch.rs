@@ -182,6 +182,7 @@ impl Call {
                 | Request::EventWait(_)
                 | Request::TaskList(_)
                 | Request::TaskGet(_)
+                | Request::TaskDiff(_)
                 | Request::TaskDispatch(_)
                 | Request::MergeRecord(_)
                 | Request::ReviewSubmit(_)
@@ -277,6 +278,7 @@ impl Service {
         let decoded = if (op == crate::wire::accounts::MODEL_CATALOG_REFRESH
             && !features.account_model_catalog)
             || (crate::wire::accounts::PLAN_OPS.contains(&op.as_str()) && !features.account_plan)
+            || (op == crate::wire::tasks::DIFF_OP && !features.task_diff)
         {
             Err(DecodeError::UnknownOp { id, op: op.clone() })
         } else {
@@ -291,6 +293,15 @@ impl Service {
                     (control, tasks),
                 )
                 .and_then(|request| {
+                    if let Request::MailSend(send) = &request
+                        && !features.task_diff
+                        && send.args.expected_task.is_some()
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: "/args/expected_task".into(),
+                        });
+                    }
                     if !sandbox
                         && matches!(
                             request,
