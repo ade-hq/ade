@@ -110,6 +110,7 @@ type Notice =
 export function createDailyBackups(instance: () => string | undefined) {
   const [activity, setActivity] = createSignal<Operation>();
   const [notice, setNotice] = createSignal<Notice>();
+  const [initialFailure, setInitialFailure] = createSignal(false);
   const [revision, invalidateList] = createSignal(0);
   const [unsupported, setUnsupported] = createSignal(false);
 
@@ -119,6 +120,7 @@ export function createDailyBackups(instance: () => string | undefined) {
     setActivity("status");
     const result = await call("status");
     acceptStatus(result, before, initial);
+    setInitialFailure(initial && result.status === "failed");
     setActivity(undefined);
   }
 
@@ -152,11 +154,13 @@ export function createDailyBackups(instance: () => string | undefined) {
     if (!current() || activity() || notice() || unsupported()) return;
     setActivity("list");
     const result = await call("list");
+    if (result.status === "ready" && current()) setInitialFailure(false);
     if (result.status === "unsupported") setUnsupported(true);
     if (result.status === "pending" && current()) {
       // The list indicates a marker. The status command owns the retry choice.
       setActivity("status");
       acceptStatus(await call("status"));
+      setInitialFailure(false);
     }
     setActivity(undefined);
     return current() && result.status !== "pending" ? result : undefined;
@@ -239,6 +243,7 @@ export function createDailyBackups(instance: () => string | undefined) {
     activity,
     check,
     dismiss: () => setNotice(undefined),
+    initialFailure,
     instance,
     list,
     notice,

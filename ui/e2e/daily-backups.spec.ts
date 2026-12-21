@@ -481,6 +481,69 @@ for (const next of ["pending", "ready"] as const) {
   });
 }
 
+test("an initial status failure can be rechecked before any core reply", async ({
+  page,
+}) => {
+  await install(page, {
+    connection: "offline",
+    replies: {
+      daily_backup_status: [{ status: "failed", choices: [] }, pending],
+    },
+  });
+  const section = recovery(page);
+  await expect(section).toContainText(
+    "could not read daily backup information",
+  );
+  await expect(confirmation(page)).toHaveCount(0);
+  expect(await callNames(page)).toEqual(["daily_backup_status"]);
+
+  await section.getByRole("button", { name: "Check backup status" }).click();
+  await expect(section).toContainText("before the database opens");
+  await expect(section).toContainText("Dec 17, 2026");
+  await expect(confirmation(page)).toHaveCount(0);
+  expect(await page.evaluate(() => window.ADE_TEST_DAILY.coreRequests)).toEqual(
+    [],
+  );
+  expect(await callNames(page)).toEqual([
+    "daily_backup_status",
+    "daily_backup_status",
+  ]);
+
+  const review = section.getByRole("button", {
+    name: "Review pending restore",
+  });
+  await review.click();
+  await expect(confirmation(page)).toContainText("Dec 17, 2026");
+  await confirmation(page).getByRole("button", { name: "Cancel" }).click();
+  await expect(review).toBeFocused();
+  expect(await callNames(page)).toEqual([
+    "daily_backup_status",
+    "daily_backup_status",
+  ]);
+});
+
+test("a healthy startup does not show a recovery banner after a helper status failure", async ({
+  page,
+}) => {
+  await install(page, {
+    replies: {
+      daily_backup_status: [{ status: "failed", choices: [] }],
+      daily_backup_list: [empty],
+    },
+  });
+  await expect(
+    page.locator("main .rail").getByText(teamProject.name, { exact: true }),
+  ).toBeVisible();
+  await expect.poll(() => callNames(page)).toEqual(["daily_backup_status"]);
+  await expect(recovery(page)).toHaveCount(0);
+  await openGeneral(page);
+  await browse(page);
+  await expect(picker(page)).toContainText(
+    "There are no verified daily backups",
+  );
+  await expect(recovery(page)).toHaveCount(0);
+});
+
 test("a pending restore is reachable before any core reply and requires its own confirmation", async ({
   page,
 }) => {

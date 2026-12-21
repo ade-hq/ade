@@ -270,10 +270,26 @@ export function App(props: {
   onSettled(() => {
     void untrack(() => backups?.check(true));
   });
+  // Keep the recheck available during the core's connection backoff.
+  const coreUnavailable = createMemo((previous = false) => {
+    const state = core?.connection().state;
+    return (
+      state !== "live" &&
+      (previous || state === "failed" || startupStore()?.core === "degraded")
+    );
+  });
+  const backupStartupFailed = () =>
+    coreUnavailable() &&
+    backups?.initialFailure() === true &&
+    !backups.unsupported();
   const dailyOffline = () =>
     !startupStore() &&
     core?.connection().state !== "live" &&
-    Boolean(backups?.notice() || backups?.activity() === "restore");
+    Boolean(
+      backups?.notice() ||
+      backups?.activity() === "restore" ||
+      backupStartupFailed(),
+    );
   syncPreferences(core);
   // The wizard is a concept on demo data. On the real source it creates on a
   // core with `create_project` (projects.md); without it the source adds by path.
@@ -592,6 +608,7 @@ export function App(props: {
           {backups && (
             <DailyBackupRecovery
               backups={backups}
+              initialFailed={backupStartupFailed()}
               navigation={`${sections.section()}:${navigation.projectId() ?? ""}`}
             />
           )}

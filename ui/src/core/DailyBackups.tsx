@@ -272,6 +272,7 @@ export function DailyBackupSettings() {
 
 export function DailyBackupRecovery(props: {
   backups: DailyBackups;
+  initialFailed: boolean;
   navigation: string;
 }) {
   const backups = props.backups;
@@ -296,7 +297,13 @@ export function DailyBackupRecovery(props: {
   };
 
   return (
-    <Show when={backups.notice() || backups.activity() === "restore"}>
+    <Show
+      when={
+        backups.notice() ||
+        backups.activity() === "restore" ||
+        props.initialFailed
+      }
+    >
       <section class="daily-recovery" aria-labelledby="daily-recovery-title">
         <h2 id="daily-recovery-title" tabindex="-1">
           {text().recovery}
@@ -339,6 +346,9 @@ export function DailyBackupRecovery(props: {
                 </>
               )}
             </Match>
+            <Match when={props.initialFailed}>
+              <p>{text().failed}</p>
+            </Match>
           </Switch>
         </div>
         <Show when={pending()} keyed>
@@ -356,7 +366,12 @@ export function DailyBackupRecovery(props: {
               />
             )}
           </Show>
-          <Show when={(pending() || problem()) && !backups.unsupported()}>
+          <Show
+            when={
+              (pending() || problem() || props.initialFailed) &&
+              !backups.unsupported()
+            }
+          >
             <button
               type="button"
               disabled={!!backups.activity()}
