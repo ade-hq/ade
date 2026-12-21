@@ -636,21 +636,24 @@ fn model_options_follows_account_selection_without_starting_an_agent() {
     ))["account"]["id"]
         .clone();
 
-    let launch_order = ok(fixture.read("account.model_options", json!({"client":"claude_code"})));
-    assert_eq!(launch_order["default_model"], "default-fixture");
-    let models = launch_order["models"].as_array().unwrap();
-    let position = |id: &str| models.iter().position(|model| model["id"] == id).unwrap();
-    assert!(position("claude-sonnet-5-5") < position("claude-opus-5-5"));
-    assert!(
-        launch_order["models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|model| {
-                model["id"] == "claude-opus-5-5" && model["output_micros_per_mtok"].is_number()
-            })
+    let legacy = ok(fixture.read("account.model_options", json!({"client":"claude_code"})));
+    assert_eq!(
+        legacy,
+        json!({"default_model":"default-fixture","models":[],"efforts":legacy["efforts"]})
     );
-    assert!(launch_order.get("catalog").is_none());
+    assert!(
+        legacy["efforts"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+    );
+    let legacy_other = ok(fixture.read(
+        "account.model_options",
+        json!({"client":"claude_code","account_id":other}),
+    ));
+    assert_eq!(
+        legacy_other,
+        json!({"default_model":"other-fixture","models":[],"efforts":legacy["efforts"]})
+    );
     let refresh = json!({ "client": "claude_code", "account_id": other, "mode": "force" });
     let unnegotiated = fixture.read("account.model_options_refresh", refresh.clone());
     assert_eq!(unnegotiated["error"]["code"], "unknown_op");
@@ -672,27 +675,42 @@ fn model_options_follows_account_selection_without_starting_an_agent() {
     let catalog = &selected["catalog"];
     assert_eq!(catalog["account_id"], other);
     assert_eq!(catalog["account_kind"], "subscription");
-    assert_eq!(catalog["source"], "ade_builtin");
-    assert_eq!(catalog["published_on"], "2026-12-17");
-    assert_eq!(catalog["status"], "ready");
+    assert_eq!(catalog["source"], Value::Null);
+    assert_eq!(catalog["published_on"], Value::Null);
+    assert_eq!(catalog["status"], "unavailable");
+    assert_eq!(catalog["error"], "unsupported");
     assert_eq!(catalog["refreshable"], false);
     assert_eq!(catalog["fetched_at"], Value::Null);
-    let rows = selected["models"].as_array().unwrap();
-    assert!(rows.iter().all(|model| model["id"] != "other-fixture"));
+    assert_eq!(catalog["stale_at"], Value::Null);
+    assert_eq!(selected["models"], json!([]));
+    assert_eq!(selected["efforts"], legacy["efforts"]);
     assert_eq!(
         ok(fixture
             .core
             .request(&mut *conn, 11, "account.model_options_refresh", refresh)),
         selected,
     );
+    assert_eq!(
+        ok(fixture.core.request(
+            &mut *conn,
+            12,
+            "account.model_options_refresh",
+            json!({"client":"claude_code","account_id":other,"mode":"if_stale"}),
+        )),
+        selected,
+    );
     let missing = ok(fixture.core.request(
         &mut *conn,
-        12,
+        13,
         "account.model_options",
         json!({"client":"antigravity"}),
     ));
     assert_eq!(missing["models"], json!([]));
     assert_eq!(missing["catalog"]["account_id"], Value::Null);
+    assert_eq!(
+        ok(fixture.read("account.model_options", json!({"client":"antigravity"}))),
+        json!({"default_model":null,"models":[],"efforts":missing["efforts"]}),
+    );
     assert!(fixture.listed().is_empty());
 }
 

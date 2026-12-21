@@ -533,6 +533,90 @@ struct Pair {
     second: Account,
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (mut picker, _) = core
+        .hello(core.owner_pid, None, &["accounts", "account_model_catalog"])
+        .await;
+    let options = picker
+        .req(
+            "account.model_options",
+            json!({"client":"claude_code","account_id":pair.first.id,"project_id":pair.project}),
+        )
+        .await;
+    let options = ok(&options);
+    assert_eq!(options["models"], json!([]));
+    assert_eq!(options["catalog"]["error"], "unsupported");
+
+    let settings = pair.first.home.join("settings.json");
+    fs::write(
+        &settings,
+        r#"{"env":{"ANTHROPIC_BASE_URL":"https://fixture.invalid"}}"#,
+    )
+    .unwrap();
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let response = start(&mut owner, &pair.project, "billing-refused").await;
+    assert_eq!(response["error"]["code"], "no_account");
+    let has_blocker = |response: &Value, account: &Account, reason: &str| {
+        response["error"]["details"]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|candidate| {
+                candidate["account_id"] == account.id
+                    && candidate["model"] == "claude-sonnet-5-5"
+                    && candidate["reasons"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(reason))
+            })
+    };
+    assert!(
+        has_blocker(&response, &pair.first, "billing_unverified"),
+        "{response}"
+    );
+    assert_no_launch(&core);
+
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        false,
+    );
+    let response = start(&mut owner, &pair.project, "eligible-fallback").await;
+    assert_account(ok(&response), &pair.second);
+    let launch = last_launch(&core);
+    assert_home(&launch, &pair.second);
+    assert_model(&launch, "claude-sonnet-5-5");
+
+    fs::remove_file(settings).unwrap();
+    assert_eq!(
+        core.db()
+            .execute(
+                "UPDATE accounts SET home_file_id = ?1 WHERE id = ?2",
+                params!["fixture-prior-home-id", pair.first.id],
+            )
+            .unwrap(),
+        1
+    );
+    pair.second.reading(&core, 100, now() + 3_600_000);
+    let response = start(&mut owner, &pair.project, "changed-profile").await;
+    assert_eq!(response["error"]["code"], "no_account");
+    assert!(
+        has_blocker(&response, &pair.first, "account_model_unavailable"),
+        "{response}"
+    );
+    assert!(
+        has_blocker(&response, &pair.second, "vendor_limit_reached"),
+        "{response}"
+    );
+    assert_no_launch(&core);
+}
+
 impl Pair {
     async fn claude(core: &Core, owner: &mut Client, prefer_second: bool) -> Self {
         let project = core.project("team");
