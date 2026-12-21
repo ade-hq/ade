@@ -114,7 +114,7 @@ export function ModelPicker(props: {
       <div class="model-catalog-status">
         <span role="status">
           <span>{catalogLabel()}</span>
-          <Show when={!source() && catalogLabel()}> {text.fallback}</Show>
+          <Show when={!source() && catalogLabel()}>{`. ${text.fallback}`}</Show>
         </span>
         <Show when={canRefresh() || refreshFocused()}>
           <span aria-hidden="true">·</span>
