@@ -820,6 +820,13 @@ test("Keyboard and drag reorder, addition, removal and revision conflict", async
       active.id,
     );
     const dropTarget = row(active.id);
+    await primary
+      .locator("ol")
+      .evaluate((list) => list.scrollIntoView({ block: "center" }));
+    await expect(row(next.id).locator("[draggable]")).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(dropTarget).toBeInViewport({ ratio: 1 });
     await row(next.id).locator("[draggable]").hover();
     await page.mouse.down();
     // The first move can start the drag. Move again to deliver dragover.
