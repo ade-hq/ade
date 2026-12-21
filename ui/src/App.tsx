@@ -1,3 +1,4 @@
+import { isTauri } from "@tauri-apps/api/core";
 import {
   Errored,
   For,
@@ -10,11 +11,15 @@ import {
   lazy,
   onCleanup,
   onSettled,
+  untrack,
   useContext,
 } from "solid-js";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
 import { DesktopWindowClose } from "./core/DesktopWindowClose";
 import { CoreStatus } from "./core/CoreStatus";
+import { DailyBackupRecovery, DailyBackupsContext } from "./core/DailyBackups";
+import { createDailyBackups } from "./core/daily-backups";
+import { dailyBackupsText } from "./core/daily-backups-copy";
 import { StoreDiagnostics } from "./core/StoreDiagnostics";
 import { storeDiagnosticsText } from "./core/store-diagnostics-strings";
 import { syncPreferences } from "./core/settings-preferences";
@@ -255,6 +260,48 @@ export function App(props: {
   const team = useContext(TeamSourceContext);
   const core = source.core;
   const startupStore = () => core?.startupStore();
+  const backups =
+    core &&
+    isTauri() &&
+    (props.surface === undefined || props.surface === "window")
+      ? createDailyBackups(
+          () => core.terminalClient()?.welcome.core.instance_id,
+        )
+      : undefined;
+  onSettled(() => {
+    void untrack(() => backups?.check(true));
+  });
+  // Keep the recheck available during the core's connection backoff.
+  const coreUnavailable = createMemo<boolean>(
+    (previous: boolean = false): boolean => {
+      const state = core?.connection().state;
+      return (
+        state !== "live" &&
+        (previous || state === "failed" || startupStore()?.core === "degraded")
+      );
+    },
+  );
+  const backupStartupProblem = () => {
+    // A healthy snapshot, including an empty one, retires the startup prompt.
+    if (
+      !backups ||
+      !core ||
+      core.cachedProjects() !== null ||
+      !coreUnavailable()
+    )
+      return;
+    return backups.startupProblem();
+  };
+  const dailyRecoveryShown = () =>
+    Boolean(
+      backups?.notice() ||
+      backups?.activity() === "restore" ||
+      backupStartupProblem(),
+    );
+  const dailyOffline = () =>
+    !startupStore() &&
+    core?.connection().state !== "live" &&
+    dailyRecoveryShown();
   syncPreferences(core);
   // The wizard is a concept on demo data. On the real source it creates on a
   // core with `create_project` (projects.md); without it the source adds by path.
@@ -379,7 +426,7 @@ export function App(props: {
   });
   const inProjects = () => sections.section() === "projects";
   const cachedProjects = createMemo(() => {
-    if (!startupStore()) return null;
+    if (!startupStore() && !dailyOffline()) return null;
     const projects = core?.cachedProjects();
     return projects?.length ? projects : null;
   });
@@ -443,17 +490,19 @@ export function App(props: {
     },
   );
   const skipTarget = () =>
-    startupStore()
-      ? "store-startup-title"
-      : terminalDemo
-        ? "terminal-title"
-        : !inProjects()
-          ? "section-title"
-          : wizardOpen()
-            ? "wizard-title"
-            : navigation.projectId()
-              ? "project-title"
-              : "projects-heading";
+    dailyRecoveryShown()
+      ? "daily-recovery-title"
+      : startupStore()
+        ? "store-startup-title"
+        : terminalDemo
+          ? "terminal-title"
+          : !inProjects()
+            ? "section-title"
+            : wizardOpen()
+              ? "wizard-title"
+              : navigation.projectId()
+                ? "project-title"
+                : "projects-heading";
   /** Section links keep the open project, so they change with it. */
   const sectionHref = (section: Section) => {
     navigation.projectId();
@@ -483,7 +532,7 @@ export function App(props: {
         ? "project"
         : "list";
 
-  return (
+  const renderShell = () => (
     <NoticeProvider>
       <div class="workspace" data-ui-ready data-view={view()}>
         <a
@@ -491,13 +540,15 @@ export function App(props: {
           href={`#${skipTarget()}`}
           onClick={(event) => skipTo(event, skipTarget())}
         >
-          {terminalDemo
-            ? strings.terminal.skip
-            : !inProjects()
-              ? strings.shell.skipToSection
-              : navigation.projectId() || wizardOpen()
-                ? strings.skipToPage
-                : strings.skipToList}
+          {dailyRecoveryShown()
+            ? dailyBackupsText().skip
+            : terminalDemo
+              ? strings.terminal.skip
+              : !inProjects()
+                ? strings.shell.skipToSection
+                : navigation.projectId() || wizardOpen()
+                  ? strings.skipToPage
+                  : strings.skipToList}
         </a>
         <TopBar
           platform={platform}
@@ -565,10 +616,18 @@ export function App(props: {
           id="main"
           class="shell"
           tabindex="-1"
-          data-store-startup={startupStore() ? "" : undefined}
+          data-store-startup={startupStore() || dailyOffline() ? "" : undefined}
+          data-daily-offline={dailyOffline() ? "" : undefined}
         >
+          {backups && (
+            <DailyBackupRecovery
+              backups={backups}
+              startupProblem={backupStartupProblem()}
+              navigation={`${sections.section()}:${navigation.projectId() ?? ""}`}
+            />
+          )}
           <Show
-            when={startupStore()}
+            when={startupStore() || dailyOffline()}
             fallback={
               <Errored
                 fallback={(_error, reset) => (
@@ -621,45 +680,52 @@ export function App(props: {
               </Errored>
             }
           >
-            {(status) => (
-              <>
-                <Show
-                  when={cachedProjects()}
-                  fallback={
-                    <aside class="rail" aria-labelledby="projects-heading">
-                      <div class="rail-heading">
-                        <h2 id="projects-heading" tabindex="-1">
-                          {strings.projects.heading}
-                        </h2>
-                      </div>
-                      <p class="muted">
-                        {storeDiagnosticsText().projectsUnavailable}
-                      </p>
-                    </aside>
-                  }
-                >
-                  {(projects) => (
-                    <ProjectsRail
-                      projects={projects()}
-                      selectedId={navigation.projectId()}
-                      href={navigation.href}
-                      onOpen={(id) => {
-                        if (!inProjects()) sections.open("projects");
-                        navigation.open(id);
-                      }}
-                    />
-                  )}
-                </Show>
-                <StoreDiagnostics
-                  status={status()}
-                  retry={() => core?.retry()}
-                />
-              </>
-            )}
+            <>
+              <Show
+                when={cachedProjects()}
+                fallback={
+                  <aside class="rail" aria-labelledby="projects-heading">
+                    <div class="rail-heading">
+                      <h2 id="projects-heading" tabindex="-1">
+                        {strings.projects.heading}
+                      </h2>
+                    </div>
+                    <p class="muted">
+                      {storeDiagnosticsText().projectsUnavailable}
+                    </p>
+                  </aside>
+                }
+              >
+                {(projects) => (
+                  <ProjectsRail
+                    projects={projects()}
+                    selectedId={navigation.projectId()}
+                    href={navigation.href}
+                    onOpen={(id) => {
+                      if (!inProjects()) sections.open("projects");
+                      navigation.open(id);
+                    }}
+                  />
+                )}
+              </Show>
+              <Show when={startupStore()}>
+                {(status) => (
+                  <StoreDiagnostics
+                    status={status()}
+                    retry={() => core?.retry()}
+                  />
+                )}
+              </Show>
+            </>
           </Show>
         </main>
       </div>
       <DesktopWindowClose />
     </NoticeProvider>
+  );
+  return backups ? (
+    <DailyBackupsContext value={backups}>{renderShell()}</DailyBackupsContext>
+  ) : (
+    renderShell()
   );
 }

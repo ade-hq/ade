@@ -1,0 +1,122 @@
+.daily-backups,
+.daily-recovery,
+.daily-confirm[open] {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.daily-backups :is(h4, p),
+.daily-recovery :is(h2, p),
+.daily-confirm :is(h2, p),
+.daily-copy-details,
+.daily-copy-details dd {
+  margin: 0;
+}
+
+.daily-backups :is(button, h4, p),
+.daily-recovery :is(button, h2, p),
+.daily-confirm :is(button, h2, p) {
+  overflow-wrap: normal;
+}
+
+.daily-backups {
+  padding-block-start: var(--space-3);
+  border-block-start: 1px solid var(--border);
+}
+
+.daily-backups h4,
+.daily-recovery h2 {
+  font-size: var(--text-lg);
+}
+
+.daily-backups [role="status"]:empty,
+.daily-actions:empty {
+  display: none;
+}
+
+.daily-copy-list,
+.daily-messages {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.daily-copy-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  border-block-start: 1px solid var(--border);
+  padding-block: var(--space-2);
+}
+
+.daily-copy-details,
+.daily-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+
+.daily-copy-details dt {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+:is(.daily-actions, .daily-copy-list) button {
+  min-block-size: var(--touch-target);
+  white-space: normal;
+}
+
+.daily-recovery {
+  grid-column: 1 / -1;
+  justify-self: stretch;
+  align-self: start;
+  margin: var(--space-4);
+  padding: clamp(var(--space-4), 3vw, var(--space-6));
+  max-inline-size: 44rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.daily-confirm[open] {
+  inline-size: min(30rem, calc(100% - 2 * var(--space-4)));
+  max-block-size: calc(100dvh - 2 * var(--space-4));
+  overflow: auto;
+}
+
+.daily-warning {
+  border-inline-start: 3px solid var(--danger);
+  padding-inline-start: var(--space-3);
+}
+
+.daily-confirm button.daily-confirm-action {
+  border-color: var(--danger);
+}
+
+@media (min-width: 44rem) {
+  .shell[data-store-startup] > .daily-recovery {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .shell[data-store-startup]:has(> .daily-recovery) > .rail {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .shell[data-store-startup]:has(> .daily-recovery):has(> .store-startup) {
+    align-content: start;
+  }
+
+  .shell[data-store-startup]:has(> .daily-recovery):has(> .store-startup)
+    > .rail {
+    grid-row: 1 / span 2;
+  }
+
+  .shell[data-store-startup]:has(> .daily-recovery) > .store-startup {
+    grid-column: 2;
+    grid-row: 2;
+  }
+}
