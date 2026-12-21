@@ -8,6 +8,7 @@ mod detection;
 pub(crate) mod gate;
 mod generator;
 mod generator_choices;
+mod home_binding;
 pub(crate) mod icons;
 pub(crate) mod import;
 pub(crate) mod install;
@@ -351,6 +352,7 @@ impl Service {
             if row.account.client != args.client {
                 return Err(invalid("/args/account_id", "client_mismatch"));
             }
+            self.require_account_home(&row)?;
             let account = self.account_view(row);
             if let Some(reason) = unusable_reason(&account) {
                 return Err(unusable(&id, reason));

@@ -3,36 +3,22 @@ use std::{collections::HashSet, fs::File, io::Read, path::Path};
 
 use serde_json::Value;
 
-use super::{Result, get, internal, invalid, select};
+use super::Result;
 use crate::{
     supervisor::{Service, now},
-    wire::{
-        accounts::{
-            AccountClient, AccountKind, AccountModelOption, ModelOptionsResult, ResolveArgs,
-        },
-        common::ErrorCode,
+    wire::accounts::{
+        AccountClient, AccountKind, AccountModelOption, ModelOptionsResult, ResolveArgs,
     },
 };
 
 impl Service {
     pub(crate) fn account_model_options(&self, args: &ResolveArgs) -> Result<ModelOptionsResult> {
-        let store = self.store_handle().ok_or_else(internal)?;
-        let account = {
-            let store = store.lock().expect("store poisoned");
-            match select(&store, args) {
-                Ok((id, _)) => {
-                    let row = get(&store, &id)?;
-                    if row.account.client != args.client {
-                        return Err(invalid("/args/account_id", "client_mismatch"));
-                    }
-                    Some(row)
-                }
-                Err(error) if error.code == ErrorCode::NoAccount => None,
-                Err(error) => return Err(error),
-            }
-        };
+        let account = self.model_catalog_account(args)?;
         let mut models = Vec::new();
-        let default_model = account.as_ref().and_then(|row| {
+        let eligible = account
+            .as_ref()
+            .filter(|row| self.catalogue_access(row).is_ok());
+        let mut default_model = eligible.and_then(|row| {
             let home = row.canonical.as_path();
             match args.client {
                 AccountClient::ClaudeCode | AccountClient::Antigravity => {
@@ -47,6 +33,7 @@ impl Service {
                         .get("model_catalog_json")
                         .and_then(toml::Value::as_str)
                         .unwrap_or("models_cache.json");
+                    self.catalogue_access(row).ok()?;
                     models.extend(codex_models(&home.join(catalogue), row.account.kind));
                     config.get("model")?.as_str().and_then(model_id)
                 }
@@ -75,11 +62,20 @@ impl Service {
                 }
             }
         });
+        let unavailable = if let Some(row) = eligible {
+            !self.catalogue_still_selected(args, row)?
+        } else {
+            account.is_some()
+        };
+        if unavailable {
+            models.clear();
+            default_model = None;
+        }
         let at = now();
         let rates = &self.usage.rates;
         // Codex access comes from the selected account's catalogue. Prices annotate
         // those entries; neither a price nor a configured default proves access.
-        if args.client != AccountClient::Codex {
+        if !unavailable && args.client != AccountClient::Codex {
             for rate in rates.models_for(args.client, at) {
                 models.push((rate.model.clone(), None));
             }

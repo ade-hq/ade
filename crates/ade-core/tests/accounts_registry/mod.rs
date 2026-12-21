@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 use super::service_helpers::{Core, hello};
 
+mod profile_binding;
 mod usage;
 
 const CLAUDE_OVERRIDES: [&str; 7] = [

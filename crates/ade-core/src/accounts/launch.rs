@@ -6,14 +6,14 @@ use std::{
     sync::Mutex,
 };
 
-use super::{Result, detection, get, home_state, invalid, select, store_error, unusable};
+use super::{Result, detection, get, invalid, select, store_error, unusable};
 use crate::{
     store::{AccountRecord, Store},
     supervisor::Service,
     wire::{
         accounts::{
             Account, AccountBinding, AccountClient, AccountKind, HomeLocation, HomeOrigin,
-            HomeState, ResolveArgs, ResolvedBy, SignInState,
+            ResolveArgs, ResolvedBy, SignInState,
         },
         common::{ErrorCode, Principal},
     },
@@ -173,12 +173,15 @@ impl Service {
                 .iter()
                 .filter_map(|binding| match self.bound_account(&store, env, binding) {
                     Err(error) if skip_unusable(binding, error.code) => None,
-                    result => Some(result),
+                    result => Some(result.map(|row| (binding, row))),
                 })
                 .collect::<Result<Vec<_>>>()?
         };
-        for row in rows {
-            self.refresh_before_launch(row, Some(principal))?;
+        for (binding, row) in rows {
+            match self.refresh_before_launch(row, Some(principal)) {
+                Err(error) if skip_unusable(binding, error.code) => {}
+                result => result?,
+            }
         }
         Ok(())
     }
@@ -290,6 +293,7 @@ impl Service {
     pub(crate) fn apply_qwen_runtime(&self, env: &mut Environment, account_id: &str) -> Result<()> {
         let store = self.store_handle().ok_or_else(crate::ipc::internal)?;
         let row = get(&store.lock().expect("store poisoned"), account_id)?;
+        self.require_account_home(&row)?;
         self.set_qwen_runtime(env, &row.account)
     }
 
@@ -385,6 +389,9 @@ impl Service {
     /// refused with `store_unavailable`: it would otherwise run on its own database and split
     /// the history.
     pub(crate) fn codex_sqlite(&self, row: &AccountRecord) -> Result<Option<PathBuf>> {
+        if row.account.client == AccountClient::Codex {
+            self.require_account_home(row)?;
+        }
         let unavailable = || unusable(&row.account.id, "store_unavailable");
         if !self.codex_store_home(row).map_err(|()| unavailable())? {
             return Ok(None);
@@ -422,9 +429,7 @@ impl Service {
         if detection::program(&self.platform, binding.client, env).is_none() {
             return Err(unusable(&binding.account_id, "client_not_installed"));
         }
-        if home_state(row.canonical.as_path()) != HomeState::Ok {
-            return Err(unusable(&binding.account_id, "home_missing"));
-        }
+        self.require_account_home(&row)?;
         Ok(row)
     }
 }

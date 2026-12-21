@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::FileId;
+use ade_platform::{CanonicalPath, FileId};
 use chrono::{DateTime, Datelike, Utc};
 use serde_json::Value;
 
@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     ipc::Fault,
-    store::AccountRecord,
+    store::{AccountRecord, Store},
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
@@ -46,6 +46,7 @@ struct Snapshot {
 
 #[derive(Clone, PartialEq, Eq)]
 struct AccountBinding {
+    path: CanonicalPath,
     home: FileId,
     kind: AccountKind,
     sign_in: SignInState,
@@ -56,6 +57,7 @@ struct AccountBinding {
 impl From<&AccountRecord> for AccountBinding {
     fn from(row: &AccountRecord) -> Self {
         Self {
+            path: row.canonical.clone(),
             home: row.file_id.clone(),
             kind: row.account.kind,
             sign_in: row.account.sign_in.state,
@@ -82,6 +84,34 @@ impl Catalogs {
 
     pub(super) fn unbind_api(&self, id: &str) {
         self.api.lock().expect("API catalogues poisoned").remove(id);
+    }
+
+    pub(super) fn unbind_home(&self, row: &AccountRecord) {
+        let id = &row.account.id;
+        let mut map = self.api.lock().expect("API catalogues poisoned");
+        if map.get(id).is_some_and(|scope| {
+            scope.account.path == row.canonical && scope.account.home == row.file_id
+        }) {
+            map.remove(id);
+        }
+    }
+
+    fn is_api_scope(&self, id: &str, scope: &Arc<Refresh>) -> bool {
+        self.api
+            .lock()
+            .expect("API catalogues poisoned")
+            .get(id)
+            .is_some_and(|current| Arc::ptr_eq(current, scope))
+    }
+
+    fn discard_api_scope(&self, id: &str, scope: &Arc<Refresh>) {
+        let mut map = self.api.lock().expect("API catalogues poisoned");
+        if map
+            .get(id)
+            .is_some_and(|current| Arc::ptr_eq(current, scope))
+        {
+            map.remove(id);
+        }
     }
 
     fn api_scope(&self, row: &AccountRecord, key: &anthropic::Key) -> Arc<Refresh> {
@@ -240,7 +270,7 @@ impl Service {
             .into_iter()
             .filter(|row| row.account.client == client)
         {
-            let (_, catalogue) = self.model_catalog_local(&row);
+            let (_, catalogue) = self.model_catalog_local(&row, Some(store));
             if catalogue.snapshot.is_some_and(|snapshot| {
                 snapshot.rows.iter().any(|model| {
                     model.id == tuple.model
@@ -262,7 +292,11 @@ impl Service {
         let Some(row) = self.model_catalog_account(args)? else {
             return Ok(self.model_catalog_result(args.client, None, None, Catalogue::default()));
         };
-        let (default, catalogue) = self.model_catalog_local(&row);
+        let (mut default, mut catalogue) = self.model_catalog_local(&row, None);
+        if !self.catalogue_still_selected(args, &row)? {
+            default = None;
+            catalogue = Catalogue::local(Err(Why::AuthRequired), false);
+        }
         Ok(self.model_catalog_result(args.client, Some(&row), default, catalogue))
     }
 
@@ -282,7 +316,7 @@ impl Service {
             .ok_or_else(internal)?;
         if row.account.client != AccountClient::ClaudeCode
             || row.account.kind != AccountKind::ApiKey
-            || signed_out(&row)
+            || self.catalogue_access(&row).is_err()
         {
             return self.read_model_catalog(&selection);
         }
@@ -290,7 +324,19 @@ impl Service {
             Ok(key) => key,
             Err(_) => return self.read_model_catalog(&selection),
         };
-        let scope = self.accounts.model_catalogs.api_scope(&row, &key);
+        let scope = {
+            let store = self.store_handle().ok_or_else(internal)?;
+            let store = store.lock().expect("store poisoned");
+            let Some(scope) = self.current_api_scope(&store, &row, &key) else {
+                return Ok(self.model_catalog_result(
+                    args.client,
+                    Some(&row),
+                    None,
+                    Catalogue::local(Err(Why::AuthRequired), false),
+                ));
+            };
+            scope
+        };
         let catalogue = {
             let mut state = scope.state.lock().expect("API catalogue poisoned");
             if state.running {
@@ -322,45 +368,81 @@ impl Service {
                 }
                 drop(state);
 
-                let result = anthropic::fetch(self, key);
+                let admitting = self.catalogue_still_selected(&selection, &row);
+                let result = (matches!(admitting, Ok(true))
+                    && self
+                        .accounts
+                        .model_catalogs
+                        .is_api_scope(&row.account.id, &scope))
+                .then(|| anthropic::fetch(self, key));
+                let current = self.api_scope_is_current(&selection, &row, &scope);
+                if result.is_none() || !matches!(current, Ok(true)) {
+                    self.accounts
+                        .model_catalogs
+                        .discard_api_scope(&row.account.id, &scope);
+                }
                 let mut state = scope.state.lock().expect("API catalogue poisoned");
-                // The result stays under the binding that started the request.
-                state.record(result);
+                if matches!(current, Ok(true))
+                    && let Some(result) = result
+                {
+                    state.record(result);
+                }
                 state.running = false;
                 scope.complete.notify_all();
+                admitting?;
+                current?;
                 Catalogue::api(&state, false)
             }
         };
 
-        let current = self
-            .model_catalog_account(&selection)?
-            .ok_or_else(internal)?;
-        if AccountBinding::from(&current) != scope.account
-            || !anthropic::account_key(self, &current).is_ok_and(|key| {
-                Arc::ptr_eq(
-                    &scope,
-                    &self.accounts.model_catalogs.api_scope(&current, &key),
-                )
-            })
-        {
-            let result = self.read_model_catalog(&selection)?;
-            let _pass = self
-                .lan
-                .fence
-                .pass(principal)
-                .map_err(|_| Fault::CapabilityRevoked.into_error())?;
-            return Ok(result);
-        }
+        let default = self
+            .catalogue_still_selected(&selection, &row)?
+            .then(|| default_model(&row))
+            .flatten();
+        let current = self.api_scope_is_current(&selection, &row, &scope)?;
         let _pass = self
             .lan
             .fence
             .pass(principal)
             .map_err(|_| Fault::CapabilityRevoked.into_error())?;
-        let default = default_model(&current);
-        Ok(self.model_catalog_result(args.client, Some(&current), default, catalogue))
+        if !current {
+            self.accounts
+                .model_catalogs
+                .discard_api_scope(&row.account.id, &scope);
+            return Ok(self.model_catalog_result(
+                args.client,
+                Some(&row),
+                None,
+                Catalogue::local(Err(Why::AuthRequired), false),
+            ));
+        }
+        Ok(self.model_catalog_result(args.client, Some(&row), default, catalogue))
     }
 
-    fn model_catalog_account(&self, args: &ResolveArgs) -> Result<Option<AccountRecord>> {
+    fn api_scope_is_current(
+        &self,
+        args: &ResolveArgs,
+        row: &AccountRecord,
+        scope: &Arc<Refresh>,
+    ) -> Result<bool> {
+        if !self.catalogue_still_selected(args, row)? {
+            return Ok(false);
+        }
+        let Ok(key) = anthropic::account_key(self, row) else {
+            return Ok(false);
+        };
+        Ok(key.fingerprint() == scope.fingerprint
+            && self.catalogue_still_selected(args, row)?
+            && self
+                .accounts
+                .model_catalogs
+                .is_api_scope(&row.account.id, scope))
+    }
+
+    pub(super) fn model_catalog_account(
+        &self,
+        args: &ResolveArgs,
+    ) -> Result<Option<AccountRecord>> {
         let store = self.store_handle().ok_or_else(internal)?;
         let store = store.lock().expect("store poisoned");
         let row = match select(&store, args) {
@@ -374,43 +456,84 @@ impl Service {
         Ok(Some(row))
     }
 
-    fn model_catalog_local(&self, row: &AccountRecord) -> (Option<String>, Catalogue) {
+    pub(super) fn catalogue_still_selected(
+        &self,
+        args: &ResolveArgs,
+        row: &AccountRecord,
+    ) -> Result<bool> {
+        let current = self.model_catalog_account(args)?;
+        Ok(self.catalogue_access(row).is_ok()
+            && current.is_some_and(|current| {
+                current.account.id == row.account.id
+                    && AccountBinding::from(&current) == AccountBinding::from(row)
+            }))
+    }
+
+    pub(super) fn catalogue_access(&self, row: &AccountRecord) -> std::result::Result<(), Why> {
+        self.check_account_home(row)
+            .map_err(|_| Why::AuthRequired)?;
+        if signed_out(row) {
+            self.accounts.model_catalogs.unbind_home(row);
+            return Err(Why::AuthRequired);
+        }
+        Ok(())
+    }
+
+    fn model_catalog_local(
+        &self,
+        row: &AccountRecord,
+        store: Option<&Store>,
+    ) -> (Option<String>, Catalogue) {
+        if let Err(reason) = self.catalogue_access(row) {
+            return (None, Catalogue::local(Err(reason), false));
+        }
         let default = default_model(row);
-        let matching_home = self
-            .platform
-            .paths
-            .file_id(row.canonical.as_path())
-            .is_ok_and(|id| id == row.file_id);
-        let catalogue = if signed_out(row) || !matching_home {
-            self.accounts.model_catalogs.unbind_api(&row.account.id);
-            Catalogue::local(Err(Why::AuthRequired), false)
-        } else {
-            match (row.account.client, row.account.kind) {
-                (AccountClient::ClaudeCode, AccountKind::Subscription) => {
-                    Catalogue::local(Ok(builtin_claude()), false)
-                }
-                (AccountClient::ClaudeCode, AccountKind::ApiKey) => {
-                    match anthropic::account_key(self, row) {
-                        Ok(key) => {
-                            let scope = self.accounts.model_catalogs.api_scope(row, &key);
-                            Catalogue::api(
-                                &scope.state.lock().expect("API catalogue poisoned"),
-                                false,
-                            )
-                        }
-                        Err(error) => {
-                            self.accounts.model_catalogs.unbind_api(&row.account.id);
-                            Catalogue::local(Err(error), false)
-                        }
+        if let Err(reason) = self.catalogue_access(row) {
+            return (None, Catalogue::local(Err(reason), false));
+        }
+        let catalogue = match (row.account.client, row.account.kind) {
+            (AccountClient::ClaudeCode, AccountKind::Subscription) => {
+                Catalogue::local(Ok(builtin_claude()), false)
+            }
+            (AccountClient::ClaudeCode, AccountKind::ApiKey) => {
+                match anthropic::account_key(self, row) {
+                    Ok(key) => {
+                        let scope = if let Some(store) = store {
+                            self.current_api_scope(store, row, &key)
+                        } else {
+                            self.store_handle().and_then(|store| {
+                                self.current_api_scope(
+                                    &store.lock().expect("store poisoned"),
+                                    row,
+                                    &key,
+                                )
+                            })
+                        };
+                        scope.map_or_else(
+                            || Catalogue::local(Err(Why::AuthRequired), false),
+                            |scope| {
+                                Catalogue::api(
+                                    &scope.state.lock().expect("API catalogue poisoned"),
+                                    false,
+                                )
+                            },
+                        )
+                    }
+                    Err(error) => {
+                        self.accounts.model_catalogs.unbind_home(row);
+                        Catalogue::local(Err(error), false)
                     }
                 }
-                (AccountClient::Codex, _) => self.codex_catalogue(row),
-                (AccountClient::QwenCode, AccountKind::ApiKey | AccountKind::Prepaid) => {
-                    Catalogue::local(qwen_configured(self, row), true)
-                }
-                _ => Catalogue::local(Err(Why::Unsupported), false),
             }
+            (AccountClient::Codex, _) => self.codex_catalogue(row, store),
+            (AccountClient::QwenCode, AccountKind::ApiKey | AccountKind::Prepaid) => {
+                Catalogue::local(qwen_configured(self, row), true)
+            }
+            _ => Catalogue::local(Err(Why::Unsupported), false),
         };
+        if let Err(reason) = self.catalogue_access(row) {
+            return (None, Catalogue::local(Err(reason), false));
+        }
         (default, catalogue)
     }
 
@@ -460,7 +583,19 @@ impl Service {
         }
     }
 
-    fn codex_catalogue(&self, row: &AccountRecord) -> Catalogue {
+    fn current_api_scope(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        key: &anthropic::Key,
+    ) -> Option<Arc<Refresh>> {
+        self.catalogue_access(row).ok()?;
+        let current = get(store, &row.account.id).ok()?;
+        (AccountBinding::from(&current) == AccountBinding::from(row))
+            .then(|| self.accounts.model_catalogs.api_scope(row, key))
+    }
+
+    fn codex_catalogue(&self, row: &AccountRecord, store: Option<&Store>) -> Catalogue {
         let home = row.canonical.as_path();
         let config = match codex_config(home) {
             Ok(config) => config,
@@ -494,13 +629,14 @@ impl Service {
             });
             return Catalogue::local(result, true);
         }
-        Catalogue::local(self.codex_cache(row, &config), false)
+        Catalogue::local(self.codex_cache(row, &config, store), false)
     }
 
     fn codex_cache(
         &self,
         row: &AccountRecord,
         config: &toml::Table,
+        store: Option<&Store>,
     ) -> std::result::Result<Snapshot, Why> {
         let mut env = self
             .platform
@@ -539,6 +675,7 @@ impl Service {
         ) {
             return Err(Why::AuthRequired);
         }
+        self.catalogue_access(row)?;
         let path = row.canonical.as_path().join("models_cache.json");
         if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
             return Err(Why::SourceFailed);
@@ -547,14 +684,40 @@ impl Service {
         if raw["client_version"].as_str().is_none() || raw["identity"].is_null() {
             return Err(Why::Unsupported);
         }
-        let version =
-            super::versions::verified(self, AccountClient::Codex, &env, CODEX_VERSION_BUDGET)
+        self.catalogue_access(row)?;
+        let version = if store.is_some() {
+            // Pick exceptions run under the store lock and use offline evidence.
+            let program = super::detection::program(&self.platform, AccountClient::Codex, &env)
                 .ok_or(Why::Unsupported)?;
+            self.accounts.versions.observed(
+                self.platform.paths.as_ref(),
+                AccountClient::Codex,
+                &program,
+            )
+        } else {
+            super::versions::verified(self, AccountClient::Codex, &env, CODEX_VERSION_BUDGET)
+        }
+        .ok_or(Why::Unsupported)?;
         let (snapshot, identity) = codex_snapshot(&raw, &version, row.account.kind, now())?;
+        if let Some(store) = store {
+            self.accept_codex_identity(store, row, identity)?;
+        } else {
+            let store = self.store_handle().ok_or(Why::SourceFailed)?;
+            let store = store.lock().expect("store poisoned");
+            self.accept_codex_identity(&store, row, identity)?;
+        }
+        Ok(snapshot)
+    }
+
+    fn accept_codex_identity(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        identity: &Value,
+    ) -> std::result::Result<(), Why> {
         let binding = AccountBinding::from(row);
-        let store = self.store_handle().ok_or(Why::SourceFailed)?;
-        let store = store.lock().expect("store poisoned");
-        if !get(&store, &row.account.id)
+        self.catalogue_access(row)?;
+        if !get(store, &row.account.id)
             .is_ok_and(|current| AccountBinding::from(&current) == binding)
         {
             return Err(Why::AuthRequired);
@@ -572,7 +735,7 @@ impl Service {
             return Err(Why::AuthRequired);
         }
         accepted.insert(row.account.id.clone(), (binding, identity.clone()));
-        Ok(snapshot)
+        Ok(())
     }
 }
 
@@ -746,6 +909,7 @@ fn qwen_configured(service: &Service, row: &AccountRecord) -> std::result::Resul
         .shells
         .base_environment(false)
         .map_err(|_| Why::Unsupported)?;
+    service.catalogue_access(row)?;
     let paths = crate::agents::qwen::billing_settings(&env.env, home, home);
     // A managed override or defaults layer can change both the auth selection and provider registry.
     if paths

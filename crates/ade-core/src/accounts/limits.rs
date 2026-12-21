@@ -115,6 +115,7 @@ impl Service {
             let store = handle.lock().expect("store poisoned");
             self.pty.opencode_endpoint(&store, id)
         };
+        self.require_account_home(initial)?;
         let reading = endpoint.and_then(|endpoint| {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -126,6 +127,8 @@ impl Service {
         let at = now();
         let mut store = handle.lock().expect("store poisoned");
         let mut row = get(&store, id)?;
+        self.require_account_home(initial)?;
+        self.require_account_home(&row)?;
         if row.account.updated_at == initial.account.updated_at
             && row.file_id == initial.file_id
             && let Some(reading) = reading
@@ -149,6 +152,7 @@ impl Service {
             let Some(source) = row.account.client.definition().capabilities.limit_probe else {
                 return Ok(self.limit_result(id, row.account.limits, at));
             };
+            self.require_account_home(&row)?;
             if source == LimitSource::ClaudeUsageCommand
                 && store.has_live_claude_account(id).map_err(store_error)?
             {
@@ -186,6 +190,7 @@ impl Service {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             if claude_unavailable {
+                self.require_account_home(&row)?;
                 if store
                     .save_account_limits(&mut row, None, at)
                     .map_err(store_error)?
@@ -210,6 +215,7 @@ impl Service {
         let idle_claude = source == LimitSource::ClaudeUsageCommand;
         let mut credits = None;
         let mut reset_grants = None;
+        self.require_account_home(&row)?;
         let (source, windows, failure, block_version) = if idle_claude {
             let (outcome, version) = match claude_usage::prepare(&self.platform, &row, timeout) {
                 Ok(probe) => {
@@ -233,6 +239,7 @@ impl Service {
                             .unwrap_or(UsageNoneWhy::ProbeBlocked);
                         claude_usage::Outcome::Unavailable(why)
                     } else {
+                        self.require_account_home(&row)?;
                         probe.read(&self.platform, &row)
                     };
                     (outcome, Some(version))
@@ -260,13 +267,18 @@ impl Service {
             (source, windows, None, None)
         };
         let mut store = handle.lock().expect("store poisoned");
+        let mut current = get(&store, id)?;
+        self.require_account_home(&row)?;
+        self.require_account_home(&current)?;
         // A status-line update can supersede a reading while the block still applies.
-        if let Some(version) = block_version {
+        if let Some(version) = block_version
+            && current.file_id == row.file_id
+            && current.canonical == row.canonical
+        {
             store
                 .block_claude_usage_probe(id, &version)
                 .map_err(store_error)?;
         }
-        let mut current = get(&store, id)?;
         let at = now();
         // A reading taken across a sign-in change belongs to neither sign-in.
         let same_home = current.file_id == row.file_id

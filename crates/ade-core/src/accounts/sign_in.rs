@@ -10,8 +10,8 @@ use chrono::DateTime;
 use serde::Deserialize;
 
 use super::{
-    Result, agy_usage, codex, detection, get, home_state, invalid, new_account, store_error,
-    unusable, vendor_output,
+    Result, agy_usage, codex, detection, get, invalid, new_account, store_error, unusable,
+    vendor_output,
 };
 use crate::{
     ipc::{error, internal},
@@ -137,6 +137,7 @@ impl Service {
         row: AccountRecord,
         principal: Option<&Principal>,
     ) -> Result<()> {
+        self.require_account_home(&row)?;
         if !reads_sign_in(row.account.client)
             || row
                 .account
@@ -160,6 +161,7 @@ impl Service {
         principal: Option<&Principal>,
         after_tab: bool,
     ) -> Result<AccountResult> {
+        self.require_account_home(&snapshot)?;
         // Antigravity's one run gives the sign-in and the windows together (accounts.md 1.5).
         let (sign_in, agy_windows) = if snapshot.account.client == AccountClient::Antigravity {
             let (sign_in, windows) = agy_probe(self, &snapshot, now());
@@ -174,6 +176,7 @@ impl Service {
             .transpose()
             .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
         let mut row = get(&store, &snapshot.account.id)?;
+        self.require_account_home(&row)?;
         let at = now();
         // Keep observations from the current home and auth kind, in probe-start order.
         // A restoration resets the observation before starting its own check.
@@ -205,6 +208,7 @@ impl Service {
         {
             row.account.overage = AccountOverage::Possible;
         }
+        self.require_account_home(&row)?;
         if let Some(windows) = agy_windows {
             // The reading of this run replaces the stored one, and without a readable report no
             // reading is kept: the other sign-in's quota is never shown for this one.
@@ -272,6 +276,23 @@ impl Service {
         if !self.is_home_candidate(args.client, &home.canonical) {
             return Err(invalid("/args/path", "not_a_candidate"));
         }
+        let store = self.store_handle().ok_or_else(internal)?;
+        let registered = store
+            .lock()
+            .expect("store poisoned")
+            .accounts()
+            .map_err(store_error)?
+            .into_iter()
+            .find(|row| {
+                row.account.client == args.client
+                    && (row.canonical == home.canonical || row.account.home.path == args.path)
+            });
+        if let Some(registered) = &registered {
+            self.require_account_home(registered)?;
+            if registered.canonical != home.canonical || registered.file_id != home.file_id {
+                return Err(unusable(&registered.account.id, "home_missing"));
+            }
+        }
         let row = new_account(
             args.client,
             String::new(),
@@ -279,9 +300,10 @@ impl Service {
             home,
             now(),
         );
-        Ok(ProbeHomeResult {
-            sign_in: self.read_sign_in(&row, true, false),
-        })
+        self.require_account_home(&row)?;
+        let sign_in = self.read_sign_in(&row, true, false);
+        self.require_account_home(&row)?;
+        Ok(ProbeHomeResult { sign_in })
     }
 
     /// The sign-in Claude Code reports for the home of `row` when it runs in
@@ -304,13 +326,12 @@ impl Service {
         cwd: Option<&Path>,
     ) -> Option<AccountSignIn> {
         let home = row.canonical.as_path();
-        if home_state(home) != HomeState::Ok {
-            return None;
-        }
+        self.check_account_home(row).ok()?;
         let mut env = self.platform.shells.base_environment(false).ok()?.env;
         let program = detection::program(&self.platform, AccountClient::ClaudeCode, &env)?;
         super::launch::apply_environment(&mut env, row);
-        let (code, bytes) = vendor_output(
+        self.check_account_home(row).ok()?;
+        let output = vendor_output(
             &self.platform,
             &LaunchSpec {
                 program,
@@ -322,7 +343,9 @@ impl Service {
             },
             self.accounts.vendor_timeout,
             STATUS_BYTES,
-        )?;
+        );
+        self.check_account_home(row).ok()?;
+        let (code, bytes) = output?;
         let status: Status = serde_json::from_slice(&bytes).ok()?;
         let reported = self
             .platform
@@ -375,9 +398,7 @@ impl Service {
                 serde_json::json!({"what": "account.sign_in"}),
             ));
         }
-        if home_state(row.canonical.as_path()) != HomeState::Ok {
-            return Err(unusable(id, "home_missing"));
-        }
+        self.require_account_home(&row)?;
         Ok(row)
     }
 
