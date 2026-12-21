@@ -883,7 +883,7 @@ function MergeItemRow(props: { item: MergeItem; target: string | null }) {
   );
 }
 
-function MergeItems(props: {
+export function MergeItems(props: {
   items: MergeItem[];
   label: string;
   target?: string | null;
