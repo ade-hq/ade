@@ -1,0 +1,40 @@
+{
+  "jobs": [
+    {
+      "completed_at": "2026-12-20T21:12:02Z",
+      "conclusion": "success",
+      "created_at": "2026-12-20T21:09:04Z",
+      "name": "Plan and quick checks",
+      "runner_id": 1000024448,
+      "started_at": "2026-12-20T21:09:07Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-20T21:47:24Z",
+      "conclusion": "success",
+      "created_at": "2026-12-20T21:12:02Z",
+      "name": "macOS check and unit tests",
+      "runner_id": 1000024474,
+      "started_at": "2026-12-20T21:12:06Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-20T21:12:02Z",
+      "conclusion": "skipped",
+      "created_at": "2026-12-20T21:12:03Z",
+      "name": "matrix.name",
+      "runner_id": null,
+      "started_at": "2026-12-20T21:12:03Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-20T21:47:37Z",
+      "conclusion": "success",
+      "created_at": "2026-12-20T21:47:24Z",
+      "name": "gate",
+      "runner_id": 1000024477,
+      "started_at": "2026-12-20T21:47:27Z",
+      "status": "completed"
+    }
+  ]
+}
