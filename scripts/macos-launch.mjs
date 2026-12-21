@@ -36,7 +36,8 @@
 //   shot      window.png is cut in half;
 //   hang      the check stops with everything open until the job interrupts it;
 //   ps        the same, and there is no `ps` any more;
-//   slow      the same, and `ps` and `pgrep` take 2 s for each answer.
+//   slow      the same, and `ps` and `pgrep` answer only after the time that an
+//             interrupted run has to end its processes.
 //
 // The app uses the real folders of the user, so this runs on a GitHub-hosted
 // macOS runner only, and refuses when ADE already has data there.
@@ -93,6 +94,8 @@ if (!release || !commit) {
   process.exit(2);
 }
 
+/** No process of this run is older. */
+const BEGAN = Date.now();
 /** A name that no palette action matches, so the project is the first row. */
 const PROJECT = "packaged-check";
 const WINDOW_BOUND = 30_000;
@@ -188,6 +191,182 @@ let pgrep = "/usr/bin/pgrep";
 let ours = new Map();
 
 /**
+ * What the system's libproc told of the processes of this run while the core
+ * lived: the start time to the microsecond, the user and the program's path.
+ */
+let identities = [];
+
+/**
+ * Runs inside `osascript` and needs neither `ps` nor `pgrep`: libproc names
+ * the start time, the user and the program of each process. A process is of
+ * this run when all three are right:
+ *
+ * - its program is in the bundle, a random folder made for this run, it is
+ *   the user's and it started after the check did; or
+ * - it is the user's and a living process of this run started it; or
+ * - it still has the start time, the user and the program noted in `known`.
+ *
+ * One that is known by less than that and cannot be told from another process
+ * is `unknown` and gets no signal. With `until` the others get SIGKILL right
+ * after they were checked, again and again until none is left.
+ */
+function byIdentity({ programs, user, began, known, remembered, until }) {
+  /* global ObjC, $, delay */
+  ObjC.import("Foundation");
+  const functions = {
+    proc_listallpids: ["int", ["void *", "int"]],
+    proc_pidinfo: [
+      "int",
+      ["int", "int", "unsigned long long", "void *", "int"],
+    ],
+    proc_pidpath: ["int", ["int", "void *", "unsigned int"]],
+    kill: ["int", ["int", "int"]],
+    __error: ["int *", []],
+  };
+  for (const name of Object.keys(functions))
+    ObjC.bindFunction(name, functions[name]);
+  // From <sys/proc_info.h>, <sys/proc.h>, <sys/errno.h> and <signal.h>.
+  const PROC_PIDTBSDINFO = 3;
+  const INFO_SIZE = 136;
+  const PATH_SIZE = 4096;
+  const SZOMB = 5;
+  const ESRCH = 3;
+  const SIGKILL = 9;
+  const LATIN1 = 5;
+  const UTF8 = 4;
+
+  const buffer = $.NSMutableData.dataWithLength(1 << 18);
+  const text = (length, encoding) =>
+    ObjC.unwrap(
+      $.NSString.alloc.initWithDataEncoding(
+        buffer.subdataWithRange($.NSMakeRange(0, length)),
+        encoding,
+      ),
+    );
+  const number = (bytes, at) =>
+    [3, 2, 1, 0].reduce((sum, i) => sum * 256 + bytes.charCodeAt(at + i), 0);
+
+  /** Nothing for a process that ended, `{ pid }` for one that stays closed. */
+  const look = (pid) => {
+    const size = $.proc_pidinfo(
+      pid,
+      PROC_PIDTBSDINFO,
+      1,
+      buffer.mutableBytes,
+      INFO_SIZE,
+    );
+    if (size !== INFO_SIZE)
+      return $.__error()[0] === ESRCH ? undefined : { pid };
+    const info = text(INFO_SIZE, LATIN1);
+    if (number(info, 4) === SZOMB) return undefined;
+    const length = $.proc_pidpath(pid, buffer.mutableBytes, PATH_SIZE);
+    return {
+      pid,
+      parent: number(info, 16),
+      user: number(info, 20),
+      seconds: number(info, 120) + number(info, 124) * 2 ** 32,
+      micros: number(info, 128),
+      path: length > 0 ? text(length, UTF8) : "",
+    };
+  };
+  const list = () => {
+    const count = $.proc_listallpids(buffer.mutableBytes, buffer.length);
+    if (count <= 0) throw new Error("libproc listed no processes");
+    const bytes = text(count * 4, LATIN1);
+    const all = [];
+    for (let i = 0; i < count; i++) {
+      const pid = number(bytes, i * 4);
+      if (pid > 1) all.push(pid);
+    }
+    return all.map(look).filter((each) => each && each.path);
+  };
+  const started = (each) => each.seconds + each.micros / 1e6;
+  const same = (a, b) =>
+    a.pid === b.pid &&
+    a.seconds === b.seconds &&
+    a.micros === b.micros &&
+    a.user === b.user &&
+    a.path === b.path;
+
+  const noted = [...known];
+  const ended = [];
+  for (;;) {
+    const mine = list().filter((each) => each.user === user);
+    const living = new Map();
+    for (let size = -1; size !== living.size;) {
+      size = living.size;
+      for (const each of mine) {
+        const parent = living.get(each.parent);
+        if (
+          (each.path.startsWith(programs) && started(each) >= began) ||
+          (parent && started(each) >= started(parent)) ||
+          noted.some((one) => same(one, each))
+        )
+          living.set(each.pid, each);
+      }
+    }
+    // A shell outlives its core: from now on it is known by itself.
+    for (const each of living.values())
+      if (!noted.some((one) => same(one, each))) noted.push(each);
+    if (until)
+      for (const each of living.values()) {
+        const now = look(each.pid);
+        if (!now || !same(now, each)) continue;
+        $.kill(each.pid, SIGKILL);
+        if (!ended.some((one) => same(one, each))) ended.push(each);
+      }
+    if (!until || !living.size || Date.now() >= until) {
+      const unknown = [...known, ...remembered]
+        .filter(({ pid, seconds }) => {
+          const now = look(pid);
+          // Another start time: the number went to another process.
+          return (
+            now &&
+            !living.has(pid) &&
+            (now.seconds === undefined || now.seconds === seconds)
+          );
+        })
+        .map(({ pid }) => pid);
+      return {
+        living: [...living.values()],
+        ended,
+        unknown: [...new Set(unknown)],
+      };
+    }
+    delay(0.05);
+  }
+}
+
+/** Asks libproc; kills what is surely of this run when `until` is given. */
+async function checked(bound, until) {
+  const input = {
+    programs,
+    user: process.getuid(),
+    began: BEGAN / 1000,
+    known: identities,
+    remembered: [...ours].map(([key, pid]) => ({
+      pid,
+      seconds: Date.parse(`${key.slice(key.indexOf(" ") + 1)} UTC`) / 1000,
+    })),
+    until,
+  };
+  const script = `JSON.stringify((${byIdentity})(${JSON.stringify(input)}))`;
+  try {
+    return JSON.parse(
+      await tool(
+        "/usr/bin/osascript",
+        ["-l", "JavaScript", "-e", script],
+        bound,
+      ),
+    );
+  } catch (error) {
+    // The message of a failed tool repeats the whole script before the cause.
+    const cause = error.message.trim().split("\n").at(-1);
+    throw new Error(cause, { cause: error });
+  }
+}
+
+/**
  * Lists the processes and remembers those of this run. One that ended and only
  * waits for its parent (state Z) is not listed.
  */
@@ -196,7 +375,7 @@ async function listed(bound) {
     ps,
     ["-axww", "-o", "pid=,ppid=,stat=,lstart=,command="],
     bound,
-    { LC_ALL: "C" },
+    { LC_ALL: "C", TZ: "UTC" },
   );
   const all = printed
     .split("\n")
@@ -282,8 +461,8 @@ function alive(pid) {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return error.code === "EPERM";
   }
 }
 
@@ -296,31 +475,67 @@ function signal(pid, name) {
 }
 
 /**
- * Kills every process of the run, a frozen one too, and returns how many are
- * left when none is found any more or `KILL_BOUND` is over.
+ * Kills what `ps` or `pgrep` finds until nothing is found, `deadline` or
+ * `over.now`. Returns whether one of them ever answered.
  */
-async function killAll() {
-  const deadline = Date.now() + KILL_BOUND;
-  const killed = new Set();
+async function killListed(deadline, over) {
+  let answered = false;
   let problem;
   for (;;) {
     const rest = deadline - Date.now();
-    if (rest <= 0) break;
+    if (rest <= 0 || over.now) break;
     try {
       const pids = await left(Math.min(LISTING_BOUND, rest));
-      if (!pids.length) return 0;
-      if (!killed.size) say(`processes to end: ${pids.join(" ")}`);
-      for (const pid of pids) {
-        killed.add(pid);
-        signal(pid, "SIGKILL");
-      }
+      if (over.now) break;
+      if (!answered && pids.length) say(`processes to end: ${pids.join(" ")}`);
+      answered = true;
+      if (!pids.length) break;
+      for (const pid of pids) signal(pid, "SIGKILL");
     } catch (error) {
+      if (over.now) break;
       if (!problem) say(`the processes could not be listed: ${error.message}`);
       problem = error;
     }
     await sleep(100);
   }
-  return new Set([...killed, ...ours.values()].filter(alive)).size;
+  return answered;
+}
+
+/**
+ * Kills every process of the run, a frozen one too, within `KILL_BOUND` and
+ * returns those that are left. libproc and the listings start at once, so
+ * neither waits for the other to fail. A process that cannot be told for sure
+ * is returned as unknown, never as ended.
+ */
+async function killAll() {
+  const deadline = Date.now() + KILL_BOUND;
+  const over = { now: false };
+  const listing = killListed(deadline, over);
+  try {
+    let answer;
+    try {
+      // It stops earlier than its bound, so that it can still tell the rest.
+      answer = await checked(KILL_BOUND, deadline - 500);
+      const ended = answer.ended.map(
+        ({ pid, path }) => `${pid} (${basename(path)})`,
+      );
+      say(`ended without ps and pgrep: ${ended.join(", ") || "none"}`);
+      if (!answer.living.length && !answer.unknown.length) return [];
+    } catch (error) {
+      say(`libproc gave no answer: ${error.message}`);
+    }
+    const answered = await listing;
+    const unknown = answer ? answer.unknown : [...ours.values()];
+    const rest = [
+      ...(answer?.living ?? []).map(({ pid }) => pid).filter(alive),
+      ...unknown.filter(alive).map((pid) => `${pid} (unknown)`),
+    ];
+    return rest.length || answer || answered ? rest : ["unknown"];
+  } finally {
+    // A tool that still runs has the bundle's path among its arguments.
+    over.now = true;
+    for (const child of tools) child.kill("SIGKILL");
+  }
 }
 
 const late = new Error("no answer came in time");
@@ -621,7 +836,7 @@ for (const name of ["SIGINT", "SIGTERM"])
     try {
       say(`FAIL interrupted by ${name}`);
       for (const child of tools) child.kill("SIGKILL");
-      say(`processes left: ${await killAll()}`);
+      say(`processes left: ${(await killAll()).join(", ") || 0}`);
     } finally {
       keepLogs();
       say(`ended ${Date.now() - started} ms after ${name}`);
@@ -748,6 +963,10 @@ try {
       TERMINAL_BOUND,
       async () => (await opened())?.seq_head > 0,
     );
+    // Now the shell runs its own program, so this is what it is known by.
+    identities = (await checked(within(15_000))).living;
+    if (!identities.some((each) => each.pid === shell))
+      throw new Error("the terminal's shell is not a process of this run");
     await sleep(1_000);
     if (broken === "terminal") signal(shell, "SIGSTOP");
     // The typed line holds no "packaged-42", so only the shell can print it.
@@ -787,7 +1006,7 @@ try {
     if (broken === "slow") {
       const slowly = (program) => {
         const path = join(work, `slow-${basename(program)}`);
-        const script = `#!/bin/sh\nsleep 2\nexec ${program} "$@"\n`;
+        const script = `#!/bin/sh\nsleep ${KILL_BOUND / 1000 + 1}\nexec ${program} "$@"\n`;
         writeFileSync(path, script, { mode: 0o755 });
         return path;
       };
@@ -822,7 +1041,7 @@ try {
 
 core?.close();
 finishBy = Date.now() + CLOSING_BOUND;
-let remaining = 0;
+let remaining = [];
 try {
   await step("stop", async () => {
     // A frozen process would hold up the ordered stop.
@@ -844,6 +1063,6 @@ try {
 } finally {
   keepLogs();
 }
-say(`processes left: ${remaining}`);
-if (remaining) failure ??= new Error("processes of the run are left");
+say(`processes left: ${remaining.join(", ") || 0}`);
+if (remaining.length) failure ??= new Error("processes of the run are left");
 if (failure) process.exitCode = 1;
