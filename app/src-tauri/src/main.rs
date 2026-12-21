@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+#[cfg(not(feature = "e2e"))]
+mod daily_backup;
 mod editors;
 // Like ade-core's test-loopback: the e2e harness never reaches a release build.
 #[cfg(all(feature = "e2e", not(debug_assertions)))]
@@ -87,6 +89,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         bridge::core_send,
         bridge::core_close,
         upgrade::core_restart,
+        daily_backup::daily_backup_status,
+        daily_backup::daily_backup_list,
+        daily_backup::daily_backup_restore,
         window_close::window_watch_close,
         window_close::window_close_response,
         window_close::window_finish_close,
@@ -133,7 +138,7 @@ fn main() {
     #[cfg(feature = "e2e")]
     let builder = builder
         .register_uri_scheme_protocol(e2e::WEBVIEW_FIXTURE_SCHEME, |_, _| e2e::webview_fixture());
-    builder
+    let app = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Bridge::new(platform_config()))
@@ -167,6 +172,10 @@ fn main() {
             }
             _ => {}
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("start adehq");
+    #[cfg(not(feature = "e2e"))]
+    daily_backup::exit_after_operations(app.run_return(|_, _| {}));
+    #[cfg(feature = "e2e")]
+    app.run(|_, _| {});
 }

@@ -1,0 +1,643 @@
+//! Offline daily recovery through the installed ade-core sibling.
+
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, TryLockError, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ade_platform::portable::names::CORE_EXE;
+use ade_platform::{HostOs, Platform, build_id, host_os};
+use serde::{Deserialize, Serialize};
+use tauri::{Manager, Webview};
+use tokio::sync::oneshot;
+
+use crate::bridge::{Bridge, start_core};
+use crate::upgrade::{VERSION_BOUND, parse_version};
+
+const MAX_OUTPUT: usize = 4096;
+const MAX_CHOICES: usize = 7;
+// The helper gets 30 seconds for core work. Leave room for it to finish and report.
+const OPERATION_BOUND: Duration = Duration::from_secs(35);
+static OPERATIONS: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Ready,
+    Pending,
+    Restored,
+    Unsupported,
+    Mismatch,
+    Busy,
+    Unavailable,
+    Failed,
+    RestartFailed,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Choice {
+    id: String,
+    date: String,
+    schema: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reply {
+    status: Status,
+    choices: Vec<Choice>,
+}
+
+impl Reply {
+    fn without_choices(status: Status) -> Self {
+        Self {
+            status,
+            choices: Vec::new(),
+        }
+    }
+}
+
+enum Operation {
+    Status,
+    List,
+    Restore(String),
+}
+
+impl Operation {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::List => "list",
+            Self::Restore(_) => "restore",
+        }
+    }
+}
+
+// Check that the fixed token carries only the agreed selection metadata. The
+// matching core still owns schema support and verification of the selected bytes.
+fn selection(id: &str) -> Option<(u64, String)> {
+    let (basename, digest) = id.split_once('@')?;
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let (schema, rest) = basename.strip_prefix("ade-v")?.split_once("-daily-")?;
+    let version: u64 = schema.parse().ok()?;
+    if version == 0 || schema != version.to_string() {
+        return None;
+    }
+    let (date, slot) = rest.strip_suffix(".sqlite3")?.split_once('-')?;
+    if !matches!(slot.as_bytes(), [b'0'..=b'7'])
+        || date.len() != 8
+        || !date.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let year: u16 = date[..4].parse().ok()?;
+    let month: usize = date[4..6].parse().ok()?;
+    let day: u16 = date[6..].parse().ok()?;
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let month_days = [
+        31,
+        28 + u16::from(leap),
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if !(1..=*month_days.get(month.checked_sub(1)?)?).contains(&day) {
+        return None;
+    }
+    Some((version, format!("{year:04}-{month:02}-{day:02}")))
+}
+
+struct ChildReply {
+    success: bool,
+    stdout: Vec<u8>,
+}
+
+fn decode(operation: &Operation, child: ChildReply) -> Result<Reply, Status> {
+    if child.stdout.len() > MAX_OUTPUT {
+        return Err(Status::Failed);
+    }
+    let reply: Reply = serde_json::from_slice(&child.stdout).map_err(|_| Status::Failed)?;
+    let count = reply.choices.len();
+    let consistent = match (child.success, reply.status, operation) {
+        (true, Status::Ready, Operation::Status) => count == 0,
+        (true, Status::Ready, Operation::List) => count <= MAX_CHOICES,
+        (true, Status::Pending, Operation::Status | Operation::List) => count == 1,
+        (true, Status::Restored, Operation::Restore(_)) => count == 0,
+        (
+            false,
+            Status::Unsupported
+            | Status::Mismatch
+            | Status::Busy
+            | Status::Unavailable
+            | Status::Failed,
+            _,
+        ) => count == 0,
+        _ => false,
+    };
+    if !consistent {
+        return Err(Status::Failed);
+    }
+    for (index, choice) in reply.choices.iter().enumerate() {
+        if !selection(&choice.id)
+            .is_some_and(|(schema, date)| schema == choice.schema && date == choice.date)
+            || reply.choices[..index]
+                .iter()
+                .any(|previous| previous.id == choice.id || previous.date < choice.date)
+        {
+            return Err(Status::Failed);
+        }
+    }
+    Ok(reply)
+}
+
+fn run_operation<T>(
+    operations: &Mutex<()>,
+    os: HostOs,
+    operation: &Operation,
+    prepare: impl FnOnce() -> Result<T, Status>,
+    call: impl FnOnce(&T, &Operation) -> Result<ChildReply, Status>,
+    restart: impl FnOnce(&T) -> bool,
+) -> Result<Reply, Status> {
+    if os == HostOs::Windows {
+        return Err(Status::Unsupported);
+    }
+    let _operation = operations.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => Status::Busy,
+        TryLockError::Poisoned(_) => Status::Failed,
+    })?;
+    if let Operation::Restore(id) = operation
+        && selection(id).is_none()
+    {
+        return Err(Status::Failed);
+    }
+    let prepared = prepare()?;
+    let reply = decode(operation, call(&prepared, operation)?)?;
+    if reply.status == Status::Restored && !restart(&prepared) {
+        return Err(Status::RestartFailed);
+    }
+    Ok(reply)
+}
+
+// Read concurrently with the child so a full pipe cannot block its exit. Retain
+// only enough to detect overflow. Drain excess output without closing the pipe
+// under a restore that could still be installing the database.
+fn read_output(mut reader: impl Read, tx: mpsc::Sender<io::Result<Vec<u8>>>) {
+    let mut stdout = Vec::new();
+    let result = reader
+        .by_ref()
+        .take(MAX_OUTPUT as u64 + 1)
+        .read_to_end(&mut stdout)
+        .map(|_| stdout);
+    let oversized = result.as_ref().is_ok_and(|bytes| bytes.len() > MAX_OUTPUT);
+    let _ = tx.send(result);
+    if oversized {
+        let _ = io::copy(&mut reader, &mut io::sink());
+    }
+}
+
+// A restore may outlive its response deadline. Keep the operation slot until
+// the child exits, and discard any late result. Reads and probes can be stopped.
+fn capture(
+    mut command: Command,
+    bound: Duration,
+    late_restore: Option<impl FnOnce()>,
+) -> Option<ChildReply> {
+    let deadline = Instant::now() + bound;
+    let (reader, writer) = io::pipe().ok()?;
+    let (tx, rx) = mpsc::channel();
+    let output_reader = thread::Builder::new()
+        .spawn(move || read_output(reader, tx))
+        .ok()?;
+    drop(output_reader);
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(writer))
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    drop(command);
+
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let left = deadline.checked_duration_since(Instant::now())?;
+                let stdout = rx.recv_timeout(left).ok()?.ok()?;
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                return Some(ChildReply {
+                    success: status.code()? == 0,
+                    stdout,
+                });
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Err(_) => break,
+        }
+    }
+    if let Some(report_failure) = late_restore {
+        report_failure();
+    } else {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    None
+}
+
+fn sibling(platform: &Platform) -> Result<PathBuf, Status> {
+    platform
+        .paths
+        .bundled_exe(CORE_EXE)
+        .map_err(|_| Status::Unavailable)
+}
+
+fn matching_build(core: &Path) -> Result<(), Status> {
+    let mut command = Command::new(core);
+    command.arg("--version");
+    let output = capture(command, VERSION_BOUND, None::<fn()>).ok_or(Status::Unavailable)?;
+    if !output.success || output.stdout.len() > MAX_OUTPUT {
+        return Err(Status::Unavailable);
+    }
+    let build = std::str::from_utf8(&output.stdout)
+        .ok()
+        .filter(|text| text.lines().count() == 1)
+        .and_then(parse_version);
+    compare_build(build.as_deref(), build_id())
+}
+
+fn compare_build(found: Option<&str>, own: &str) -> Result<(), Status> {
+    match found {
+        Some(build) if build == own => Ok(()),
+        Some(_) => Err(Status::Mismatch),
+        None => Err(Status::Unavailable),
+    }
+}
+
+fn call_core(
+    core: &Path,
+    operation: &Operation,
+    report_late_restore: impl FnOnce(),
+) -> Result<ChildReply, Status> {
+    let mut command = Command::new(core);
+    command.args(["--desktop-daily", build_id(), operation.name()]);
+    let late_restore = if let Operation::Restore(id) = operation {
+        command.arg(id);
+        Some(report_late_restore)
+    } else {
+        None
+    };
+    capture(command, OPERATION_BOUND, late_restore).ok_or(Status::Failed)
+}
+
+// Tauri checks the invoking frame's origin before dispatch. These commands have
+// no remote capability and accept only the main webview.
+async fn invoke(webview: Webview, operation: Operation) -> Reply {
+    if webview.label() != "main" || webview.window().label() != "main" {
+        return Reply::without_choices(Status::Unavailable);
+    }
+    let app = webview.app_handle().clone();
+    let (tx, rx) = oneshot::channel();
+    // The blocking worker owns the child and the operation slot even if the
+    // invoking webview disappears before it receives a reply.
+    let _worker = tauri::async_runtime::spawn_blocking(move || {
+        let mut tx = Some(tx);
+        let result = run_operation(
+            &OPERATIONS,
+            host_os(),
+            &operation,
+            || {
+                let platform = app
+                    .state::<Bridge>()
+                    .platform()
+                    .map_err(|_| Status::Unavailable)?;
+                let core = sibling(&platform)?;
+                matching_build(&core)?;
+                Ok((platform, core))
+            },
+            |(_, core), operation| {
+                call_core(core, operation, || {
+                    if let Some(tx) = tx.take() {
+                        let _ = tx.send(Reply::without_choices(Status::Failed));
+                    }
+                })
+            },
+            |(platform, _)| {
+                sibling(platform)
+                    .and_then(|core| matching_build(&core))
+                    .is_ok()
+                    && start_core(platform).is_ok()
+            },
+        );
+        if let Some(tx) = tx {
+            let _ = tx.send(result.unwrap_or_else(Reply::without_choices));
+        }
+    });
+    rx.await
+        .unwrap_or_else(|_| Reply::without_choices(Status::Failed))
+}
+
+// The last window may have closed while the worker still owns a child. Wait
+// outside the event loop and keep the slot closed to new work until exit.
+pub(crate) fn exit_after_operations(code: i32) -> ! {
+    let _operation = OPERATIONS.lock().unwrap_or_else(|error| error.into_inner());
+    std::process::exit(code)
+}
+
+#[tauri::command]
+pub(crate) async fn daily_backup_status(webview: Webview) -> Reply {
+    invoke(webview, Operation::Status).await
+}
+
+#[tauri::command]
+pub(crate) async fn daily_backup_list(webview: Webview) -> Reply {
+    invoke(webview, Operation::List).await
+}
+
+#[tauri::command]
+pub(crate) async fn daily_backup_restore(webview: Webview, id: String) -> Reply {
+    invoke(webview, Operation::Restore(id)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn child(success: bool, stdout: impl Into<Vec<u8>>) -> ChildReply {
+        ChildReply {
+            success,
+            stdout: stdout.into(),
+        }
+    }
+
+    fn id(date: &str) -> String {
+        format!("ade-v27-daily-{date}-0.sqlite3@{}", "a".repeat(64))
+    }
+
+    fn listed(date: &str, day: &str) -> serde_json::Value {
+        json!({"id": id(day), "date": date, "schema": 27})
+    }
+
+    #[test]
+    fn a_pending_choice_can_be_read_and_retried_without_listing() {
+        let pending = json!({
+            "status": "pending",
+            "choices": [listed("2026-12-20", "20261220")]
+        });
+        for operation in [Operation::Status, Operation::List] {
+            let reply = run_operation(
+                &Mutex::new(()),
+                HostOs::Linux,
+                &operation,
+                || Ok(()),
+                |(), _| Ok(child(true, pending.to_string())),
+                |()| panic!("reading pending recovery started the core"),
+            )
+            .unwrap();
+            assert_eq!(reply.status, Status::Pending);
+            assert_eq!(reply.choices[0].id, id("20261220"));
+        }
+        let selected = pending["choices"][0]["id"].as_str().unwrap();
+        let reply = run_operation(
+            &Mutex::new(()),
+            HostOs::Macos,
+            &Operation::Restore(selected.to_owned()),
+            || Ok(()),
+            |(), operation| {
+                assert!(matches!(operation, Operation::Restore(value) if value == selected));
+                Ok(child(true, r#"{"status":"restored","choices":[]}"#))
+            },
+            |()| true,
+        )
+        .unwrap();
+        assert_eq!(reply.status, Status::Restored);
+    }
+
+    #[test]
+    fn malformed_extra_and_oversized_output_fail_closed() {
+        for output in [
+            "",
+            "{}",
+            r#"{"status":"unknown","choices":[]}"#,
+            r#"{"status":"ready","choices":[],"detail":"private"}"#,
+            r#"{"status":"ready","choices":[]} {}"#,
+            r#"{"status":"ready","choices":[],"choices":[]}"#,
+        ] {
+            assert_eq!(
+                decode(&Operation::List, child(true, output)).unwrap_err(),
+                Status::Failed
+            );
+        }
+        let ready = br#"{"status":"ready","choices":[]}"#;
+        let mut output = ready.to_vec();
+        output.resize(MAX_OUTPUT, b' ');
+        assert_eq!(
+            decode(&Operation::List, child(true, output.clone()))
+                .unwrap()
+                .status,
+            Status::Ready
+        );
+        output.push(b' ');
+        let (tx, rx) = mpsc::channel();
+        read_output(output.as_slice(), tx);
+        assert_eq!(
+            decode(&Operation::List, child(true, rx.recv().unwrap().unwrap())).unwrap_err(),
+            Status::Failed
+        );
+    }
+
+    #[test]
+    fn reply_must_agree_with_the_operation_exit_and_choice_metadata() {
+        let older = listed("2026-12-19", "20261219");
+        let newer = listed("2026-12-20", "20261220");
+        let mut wrong_schema = newer.clone();
+        wrong_schema["schema"] = json!(26);
+        let mut path = newer.clone();
+        path["id"] = json!("../backup.sqlite3");
+        for (status, choices) in [
+            ("ready", vec![older.clone(), newer.clone()]),
+            ("ready", vec![newer.clone(), newer.clone()]),
+            ("ready", vec![newer.clone(); 8]),
+            ("ready", vec![wrong_schema]),
+            ("ready", vec![path]),
+            ("ready", vec![listed("2026-02-29", "20260229")]),
+            ("pending", Vec::new()),
+            ("pending", vec![newer.clone(), older]),
+            ("restored", Vec::new()),
+            ("restart_failed", Vec::new()),
+        ] {
+            let value = json!({ "status": status, "choices": choices });
+            assert_eq!(
+                decode(&Operation::List, child(true, value.to_string())).unwrap_err(),
+                Status::Failed
+            );
+        }
+        let value = json!({ "status": "ready", "choices": [newer] });
+        assert_eq!(
+            decode(&Operation::Status, child(true, value.to_string())).unwrap_err(),
+            Status::Failed
+        );
+        let unavailable = r#"{"status":"unavailable","choices":[]}"#;
+        assert_eq!(
+            decode(&Operation::Status, child(false, unavailable))
+                .unwrap()
+                .status,
+            Status::Unavailable
+        );
+        assert_eq!(
+            decode(&Operation::Status, child(true, unavailable)).unwrap_err(),
+            Status::Failed
+        );
+    }
+
+    #[test]
+    fn absent_and_wrong_builds_do_not_invoke_the_operation() {
+        for (build, status) in [
+            (None, Status::Unavailable),
+            (Some("stale"), Status::Mismatch),
+        ] {
+            assert_eq!(
+                run_operation(
+                    &Mutex::new(()),
+                    HostOs::Linux,
+                    &Operation::Restore(id("20261220")),
+                    || compare_build(build, "matching"),
+                    |(), _| panic!("called a missing or mismatched sibling"),
+                    |()| panic!("startup after a build refusal"),
+                )
+                .unwrap_err(),
+                status
+            );
+        }
+    }
+
+    #[test]
+    fn failed_child_never_starts_the_core() {
+        let operation = Operation::Restore(id("20261220"));
+        let restored = r#"{"status":"restored","choices":[]}"#;
+        for output in [
+            Ok(child(false, restored)),
+            Ok(child(true, r#"{"status":"ready","choices":[]}"#)),
+            Err(Status::Failed),
+        ] {
+            assert_eq!(
+                run_operation(
+                    &Mutex::new(()),
+                    HostOs::Linux,
+                    &operation,
+                    || Ok(()),
+                    |(), _| output,
+                    |()| panic!("startup after an unsuccessful restore"),
+                )
+                .unwrap_err(),
+                Status::Failed
+            );
+        }
+    }
+
+    #[test]
+    fn other_requests_are_busy_while_restore_owns_the_slot() {
+        let operations = Mutex::new(());
+        let active = Operation::Restore(id("20261220"));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            let restore = scope.spawn({
+                let operations = &operations;
+                let active = &active;
+                move || {
+                    run_operation(
+                        operations,
+                        HostOs::Linux,
+                        active,
+                        || Ok(()),
+                        |(), _| {
+                            entered_tx.send(()).unwrap();
+                            release_rx.recv().unwrap();
+                            Ok(child(true, r#"{"status":"restored","choices":[]}"#))
+                        },
+                        |()| true,
+                    )
+                }
+            });
+            entered_rx.recv().unwrap();
+            let during = [
+                Operation::Status,
+                Operation::List,
+                Operation::Restore(id("20261219")),
+            ]
+            .map(|operation| {
+                run_operation(
+                    &operations,
+                    HostOs::Linux,
+                    &operation,
+                    || Ok(()),
+                    |(), _| Ok(child(true, r#"{"status":"ready","choices":[]}"#)),
+                    |()| false,
+                )
+            });
+            release_tx.send(()).unwrap();
+            assert_eq!(restore.join().unwrap().unwrap().status, Status::Restored);
+            for result in during {
+                assert_eq!(result.unwrap_err(), Status::Busy);
+            }
+        });
+    }
+
+    #[test]
+    fn startup_failure_after_installation_has_its_own_status() {
+        let calls = std::cell::Cell::new(0);
+        let result = run_operation(
+            &Mutex::new(()),
+            HostOs::Macos,
+            &Operation::Restore(id("20261220")),
+            || Ok(()),
+            |(), _| {
+                calls.set(calls.get() + 1);
+                Ok(child(true, r#"{"status":"restored","choices":[]}"#))
+            },
+            |()| false,
+        )
+        .unwrap_or_else(Reply::without_choices);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(result.status, Status::RestartFailed);
+        assert!(result.choices.is_empty());
+    }
+
+    #[test]
+    fn windows_is_unsupported_before_touching_the_sibling() {
+        for operation in [
+            Operation::Status,
+            Operation::List,
+            Operation::Restore(id("20261220")),
+        ] {
+            assert_eq!(
+                run_operation(
+                    &Mutex::new(()),
+                    HostOs::Windows,
+                    &operation,
+                    || -> Result<(), Status> { panic!("Windows started recovery preparation") },
+                    |(), _| panic!("Windows spawned a recovery child"),
+                    |()| panic!("Windows attempted startup"),
+                )
+                .unwrap_err(),
+                Status::Unsupported
+            );
+        }
+    }
+}

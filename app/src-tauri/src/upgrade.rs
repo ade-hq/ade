@@ -17,7 +17,7 @@ use crate::bridge::Bridge;
 use crate::bridge::BridgeError;
 
 /// How long `ade-core --version` may take before the window counts the sibling as unusable.
-const VERSION_BOUND: Duration = Duration::from_secs(5);
+pub(crate) const VERSION_BOUND: Duration = Duration::from_secs(5);
 
 /// What `desktop_build` reports.
 #[derive(Debug, Serialize)]
@@ -31,7 +31,7 @@ pub struct DesktopBuild {
 }
 
 /// The id after `ade-core ` on the first line of `ade-core --version`.
-fn parse_version(output: &str) -> Option<String> {
+pub(crate) fn parse_version(output: &str) -> Option<String> {
     let id = output
         .lines()
         .next()?
