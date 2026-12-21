@@ -675,6 +675,66 @@ for (const language of ["en", "ru"] as const) {
       : "Нет вариантов из аккаунта по умолчанию.";
   const maxEffort = language === "en" ? "Maximum" : "Максимальное";
   for (const width of [390, 1024, 1200, 1440]) {
+    test(`Manual model validation at ${width}px in ${language}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const policy = shortPolicy();
+      policy.kinds.standing = policy.kinds.standing.slice(0, 1);
+      const editor = await open(page, language, "valid", {
+        policy,
+        catalogMode: "unavailable",
+      });
+      const row = editor
+        .locator('[data-pick-kind="standing"]')
+        .getByRole("group", { name: `${text.row} 1`, exact: true });
+      await choose(
+        row.getByRole("combobox", { name: text.model }),
+        language === "en" ? "Enter model ID…" : "Ввести ID модели…",
+        page,
+      );
+      const manual = row.locator(".pick-rule-model-input");
+      const input = manual.getByRole("textbox", {
+        name: language === "en" ? "Model ID" : "Идентификатор модели",
+      });
+      const apply = manual.getByRole("button", {
+        name: language === "en" ? "Use model ID" : "Использовать ID",
+        exact: true,
+      });
+      const cancel = manual.getByRole("button", {
+        name: language === "en" ? "Cancel" : "Отмена",
+        exact: true,
+      });
+      const validation = manual.getByRole("alert");
+      await input.fill("invalid id");
+      await apply.click();
+      await expect(input).toHaveAttribute("aria-invalid", "true");
+      await expect(validation).toHaveText(
+        language === "en"
+          ? "Enter a valid model ID without spaces."
+          : "Введите корректный ID модели без пробелов.",
+      );
+
+      await page.evaluate(() => document.fonts.ready);
+      await manual.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await expect(page.locator("dialog.drawer[open]")).toHaveCount(0);
+      if (width >= 1200)
+        await expect(page.locator(".sections")).toBeInViewport();
+      for (const element of [input, apply, cancel, validation]) {
+        await expect(element).toBeVisible();
+        await expect(element).toBeInViewport({ ratio: 1 });
+      }
+      await shot(page, {
+        path: info.outputPath(
+          `${info.project.name}-pick-policy-${language}-${width}-manual-model-validation.png`,
+        ),
+        animations: "disabled",
+        fullPage: false,
+      });
+    });
+
     test(`Three numbered pick rules at ${width}px in ${language}`, async ({
       page,
     }, info) => {
