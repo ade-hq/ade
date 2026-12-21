@@ -253,6 +253,11 @@ export const en = {
       chooseClient: "Client…",
       chooseModel: "Choose a model",
       noModels: "No models in the catalog",
+      defaultSuggestions: (account: string) =>
+        `Suggestions from the client’s default account (${account}).`,
+      lastKnownSuggestions: (account: string) =>
+        `Last known suggestions from the client’s default account (${account}).`,
+      suggestionsUnavailable: "Default account suggestions are unavailable.",
       fixedEffort: "Fixed by model",
       chosenEffort: "Chosen by adehq",
       noEffortOptions: "No effort options",

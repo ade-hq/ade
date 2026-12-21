@@ -43,8 +43,43 @@ type TierLookup = (client: string, model: string) => number | null;
 
 type Catalogs = ReadonlyMap<
   Common_AccountClient,
-  ReturnType<typeof createModelOptions>
+  ReturnType<typeof createRuleSuggestions>
 >;
+
+function createRuleSuggestions(
+  accounts: () => AccountActions | null,
+  client: Common_AccountClient,
+) {
+  const live = createModelOptions(accounts, () => ({ client }));
+  const suggestions = createMemo(() => {
+    const options = live.options();
+    const catalog = options?.catalog;
+    if (
+      !options ||
+      !catalog?.source ||
+      catalog.source === "ade_builtin" ||
+      catalog.status === "unavailable"
+    )
+      return;
+
+    const account = accounts()
+      ?.list()
+      .find(
+        (row) =>
+          row.client === client &&
+          row.is_default &&
+          row.id === catalog.account_id &&
+          row.kind === catalog.account_kind,
+      );
+    if (!account) return;
+    const label =
+      catalog.status === "ready"
+        ? text.defaultSuggestions(account.label)
+        : text.lastKnownSuggestions(account.label);
+    return { options, label };
+  });
+  return { suggestions, open: live.open };
+}
 
 function field(row: Policy, key: string) {
   const value = row[key];
@@ -96,25 +131,29 @@ function RuleRow(props: {
     typeof props.row.tier === "number" ? props.row.tier : undefined;
   const effort = () => field(props.row, "effort");
   const catalog = () => props.catalogs.get(client() as Common_AccountClient);
-  const models = () => catalog()?.options()?.models ?? [];
+  const suggestions = () => catalog()?.suggestions();
+  const models = () => suggestions()?.options.models ?? [];
   // The pick evaluator reads effort suffixes on Antigravity models.
   const encodedEffort = (modelId: string) =>
     client() === "antigravity" &&
     efforts.some((level) => modelId.endsWith("-" + level));
   const availableEfforts = (modelId: string) => {
-    if (!modelId || encodedEffort(modelId)) return [];
-    const levels =
-      models().find((entry) => entry.id === modelId)?.efforts ??
-      catalog()?.options()?.efforts ??
-      [];
+    if (encodedEffort(modelId)) return [];
+    const entry = models().find((entry) => entry.id === modelId);
+    if (!entry) return [];
+    const levels = entry.efforts ?? suggestions()?.options.efforts ?? [];
     return efforts.filter((level) => levels.includes(level));
   };
   const allowedEfforts = () => availableEfforts(model());
+  const savedEffort = () =>
+    allowedEfforts().includes(effort()) ? "" : effort();
   const [editingTier, setEditingTier] = createSignal(false);
   const needsTier = () =>
     model() && (editingTier() || !validTier(props.row.tier));
   const missingModel = () => props.issue?.field === "model" && !model();
+  const sourceId = id + "-source";
   const describe = () => (props.issue ? id + "-issue" : undefined);
+  const describeSuggestions = () => (catalog() ? sourceId : undefined);
   const issueNotice = () => (
     <p
       class="core-error pick-rule-issue"
@@ -139,9 +178,7 @@ function RuleRow(props: {
     {
       value: "",
       label:
-        catalog()?.options() && !models().length
-          ? text.noModels
-          : text.chooseModel,
+        suggestions() && !models().length ? text.noModels : text.chooseModel,
       disabled: true,
     },
     ...models().map((entry) => ({
@@ -162,11 +199,16 @@ function RuleRow(props: {
           ? text.fixedEffort
           : text.noEffortOptions,
     },
-    ...efforts
-      .filter((value) => value === effort() || allowedEfforts().includes(value))
-      .map((value) => ({ value, label: effortLabel(value) })),
-    ...(effort() && !efforts.includes(effort())
-      ? [{ value: effort(), label: effortLabel(effort()), disabled: true }]
+    ...allowedEfforts().map((value) => ({ value, label: effortLabel(value) })),
+    ...(savedEffort()
+      ? [
+          {
+            value: savedEffort(),
+            label: effortLabel(savedEffort()),
+            description: strings.ownerPages.states.unavailable,
+            disabled: true,
+          },
+        ]
       : []),
   ];
 
@@ -209,7 +251,7 @@ function RuleRow(props: {
           value={model()}
           options={modelOptions()}
           disabled={props.disabled || !catalog()}
-          describedBy={describe()}
+          describedBy={describe() ?? describeSuggestions()}
           onOpen={() => catalog()?.open()}
           onChange={(value) => {
             if (value === model()) return;
@@ -233,7 +275,9 @@ function RuleRow(props: {
           value={effort()}
           options={effortOptions()}
           disabled={props.disabled || !allowedEfforts().length}
-          describedBy={missingModel() ? undefined : describe()}
+          describedBy={
+            missingModel() ? undefined : (describe() ?? describeSuggestions())
+          }
           onChange={(value) =>
             props.onChange({ ...props.row, effort: value || null })
           }
@@ -273,6 +317,11 @@ function RuleRow(props: {
           <TrashIcon />
         </button>
       </div>
+      <Show when={catalog()}>
+        <p id={sourceId} class="muted pick-rule-source">
+          {suggestions()?.label ?? text.suggestionsUnavailable}
+        </p>
+      </Show>
       <Show when={needsTier()}>
         <div class="pick-rule-tier-input">
           <label for={id + "-tier"}>{text.strength}</label>
@@ -464,7 +513,7 @@ export function PickRuleForm(props: {
   const catalogs = new Map(
     clients.map((client) => [
       client,
-      createModelOptions(props.accounts, () => ({ client })),
+      createRuleSuggestions(props.accounts, client),
     ]),
   );
   const tables = () =>

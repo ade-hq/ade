@@ -258,6 +258,11 @@ export const ru: typeof en = {
       chooseClient: "Клиент…",
       chooseModel: "Выберите модель",
       noModels: "В каталоге нет моделей",
+      defaultSuggestions: (account: string) =>
+        `Варианты из аккаунта клиента по умолчанию (${account}).`,
+      lastKnownSuggestions: (account: string) =>
+        `Последние известные варианты из аккаунта клиента по умолчанию (${account}).`,
+      suggestionsUnavailable: "Нет вариантов из аккаунта по умолчанию.",
       fixedEffort: "Задано моделью",
       chosenEffort: "Выбирает adehq",
       noEffortOptions: "Нет вариантов усилия",
