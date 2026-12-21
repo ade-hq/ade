@@ -1376,7 +1376,7 @@ mod tests {
                     StalledChild {
                         first_poll: None,
                         killed: false,
-                        on_reap: |killed| {
+                        on_reap: |killed: bool| {
                             assert!(!killed);
                             release_rx.recv().unwrap();
                         },
