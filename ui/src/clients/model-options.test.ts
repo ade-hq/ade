@@ -93,9 +93,9 @@ function fixture() {
     projectRevision: revision,
     modelOptions,
     refreshModelOptions,
-  } as AccountActions;
-  const [actions, setActions] = createSignal<AccountActions | null>(owner);
-  const mount = (args = scope, source = actions) =>
+  };
+  const [actions, setActions] = createSignal<typeof owner | null>(owner);
+  const mount = (args = scope, source: () => typeof owner | null = actions) =>
     createRoot((dispose) => ({
       picker: createModelOptions(source, () => ({ ...args })),
       dispose,

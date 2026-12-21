@@ -4,21 +4,25 @@ import type { Args, Result } from "../ipc/wire";
 
 type Scope = Args<"account.model_options">;
 type Options = Result<"account.model_options">;
+type CatalogueActions = Pick<
+  AccountActions,
+  "list" | "projectRevision" | "modelOptions" | "refreshModelOptions"
+>;
 
 const pollDelay = 2_000;
 
 type Pending = {
-  snapshot: ReturnType<AccountActions["list"]>;
+  snapshot: ReturnType<CatalogueActions["list"]>;
   answer: Promise<Options>;
   forget: () => void;
 };
 
 // Share only live work, within one actions object and identical resolution
 // arguments. A reconnect replaces the subscription snapshot.
-const requests = new WeakMap<AccountActions, Map<string, Pending>>();
+const requests = new WeakMap<CatalogueActions, Map<string, Pending>>();
 
 function request(
-  actions: AccountActions,
+  actions: CatalogueActions,
   key: string,
   send: () => Promise<Options>,
 ): Pending {
@@ -39,7 +43,7 @@ function request(
   return entry;
 }
 
-function resolutionKey(actions: AccountActions, scope: Scope): string {
+function resolutionKey(actions: CatalogueActions, scope: Scope): string {
   const { client, account_id, project_id, role_id } = scope;
   const candidates = actions
     .list()
@@ -97,7 +101,7 @@ function verified(result: Options, accountId?: string): Options {
 }
 
 export function createModelOptions(
-  actions: () => AccountActions | null,
+  actions: () => CatalogueActions | null,
   scope: () => Scope | undefined,
 ) {
   const selection = createMemo(
@@ -125,9 +129,10 @@ export function createModelOptions(
   let picker:
     { open: () => void; close: () => void; refresh: () => void } | undefined;
 
-  createEffect(selection, (selected) => {
+  createEffect(selection, (value) => {
     setView(undefined);
-    if (!selected) return;
+    if (!value) return;
+    const selected = value;
     const { owner, args, key } = selected;
     let mounted = true;
     let pending: Pending | undefined;
