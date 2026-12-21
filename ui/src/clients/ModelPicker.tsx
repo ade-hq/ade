@@ -1,18 +1,16 @@
 import {
   Show,
-  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
   onSettled,
 } from "solid-js";
-import type { AccountActions } from "../data/projects-source";
 import type { ClientId } from "../team/team-source";
-import type { Args } from "../ipc/wire";
 import type { Common_account_model_options_result } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { modelName, resolveClaudeAlias } from "./model-name";
+import { createModelOptions } from "./model-options";
 import "./model-picker.css";
 
 const text = strings.modelPicker;
@@ -26,109 +24,7 @@ export function effortLabel(value: string) {
     : value;
 }
 
-export function createModelOptions(
-  actions: () => AccountActions | null,
-  scope: () => Args<"account.model_options"> | undefined,
-) {
-  const [options, setOptions] =
-    createSignal<Common_account_model_options_result>();
-  const [refreshing, setRefreshing] = createSignal(false);
-  const [refreshNotice, setRefreshNotice] = createSignal("");
-  const selection = createMemo(scope, {
-    equals: (previous, next) =>
-      previous?.client === next?.client &&
-      previous?.account_id === next?.account_id &&
-      previous?.project_id === next?.project_id &&
-      previous?.role_id === next?.role_id,
-  });
-  let picker: { open: () => void; refresh: () => void } | undefined;
-  createEffect(
-    () => ({ actions: actions(), scope: selection() }),
-    ({ actions, scope }) => {
-      setOptions(undefined);
-      setRefreshing(false);
-      setRefreshNotice("");
-      if (!actions || !scope) return;
-      let current = true;
-      let reading = false;
-      let opened = false;
-      let busy = false;
-
-      const refresh = async (mode: "if_stale" | "force") => {
-        const catalog = options()?.catalog;
-        const id = catalog?.account_id;
-        if (!current || busy || !id || !catalog.refreshable) return;
-        busy = true;
-        setRefreshNotice("");
-        setRefreshing(true);
-        try {
-          const result = await actions.refreshModelOptions({
-            client: scope.client,
-            account_id: id,
-            mode,
-          });
-          if (current && result.catalog.account_id === id) {
-            setOptions(result);
-            if (result.refresh_throttled && mode === "force") {
-              setRefreshNotice(text.tryLater);
-            } else if (result.catalog.status === "ready") {
-              setRefreshNotice(text.refreshed);
-            } else if (result.catalog.status !== "offline") {
-              setRefreshNotice(text.refreshFailed);
-            }
-          }
-        } catch {
-          if (current) setRefreshNotice(text.refreshFailed);
-        } finally {
-          busy = false;
-          if (current) setRefreshing(false);
-        }
-      };
-
-      const read = async () => {
-        if (reading || busy) return;
-        reading = true;
-        try {
-          const result = await actions.modelOptions(scope);
-          if (!current) return;
-          setOptions(result);
-          if (
-            opened &&
-            (result.catalog?.status === "stale" ||
-              result.catalog?.status === "offline" ||
-              result.catalog?.status === "unavailable")
-          ) {
-            void refresh("if_stale");
-          }
-        } catch {
-          // A disconnected core leaves Default and custom model entry usable.
-        } finally {
-          reading = false;
-          opened = false;
-        }
-      };
-      picker = {
-        open: () => {
-          opened = true;
-          void read();
-        },
-        refresh: () => void refresh("force"),
-      };
-      void read();
-      return () => {
-        current = false;
-        picker = undefined;
-      };
-    },
-  );
-  return {
-    options,
-    refreshing,
-    refreshNotice,
-    open: () => picker?.open(),
-    refresh: () => picker?.refresh(),
-  };
-}
+export { createModelOptions };
 
 function catalogTime(value: string) {
   const date = new Date(value);
@@ -181,13 +77,13 @@ export function ModelPicker(props: {
   const effortId = createUniqueId();
   const [editing, setEditing] = createSignal(false);
   let input: HTMLInputElement | undefined;
-  const options = () => props.live?.options() ?? props.options;
+  const options = () => (props.live ? props.live.options() : props.options);
   const models = () => options()?.models ?? [];
   const defaultModel = () => options()?.default_model;
   const catalog = () => options()?.catalog;
   const catalogLabel = () => {
     const list = catalog();
-    if (!list) return "";
+    if (!list) return props.live?.unavailable() ? text.unavailable : "";
     if (list.published_on) {
       const date = new Date(list.published_on + "T00:00:00Z");
       return text.builtIn(
@@ -201,6 +97,10 @@ export function ModelPicker(props: {
     if (list.source === "configured") return text.configured;
     if (list.source === "vendor_cache") return text.cached;
     return text.unavailable;
+  };
+  const refreshNotice = () => {
+    const notice = props.live?.refreshNotice();
+    return notice ? text[notice] : "";
   };
   const footer = () => (
     <div class="model-catalog-footer">
@@ -229,12 +129,12 @@ export function ModelPicker(props: {
         <Show
           when={
             options()?.refresh_throttled &&
-            props.live?.refreshNotice() === text.tryLater
+            props.live?.refreshNotice() === "tryLater"
           }
         >
           <div>{text.tryLater}</div>
         </Show>
-        <span class="visually-hidden">{props.live?.refreshNotice()}</span>
+        <span class="visually-hidden">{refreshNotice()}</span>
       </div>
     </div>
   );
@@ -269,6 +169,7 @@ export function ModelPicker(props: {
   const selection = () =>
     editing() ? other : props.model ? listed(selectedModel()) : "";
   const efforts = () => {
+    if (props.live && props.model && !current() && !editing()) return [];
     const selected = selectedModel() || defaultModel();
     return (
       models().find((item) => item.id === selected)?.efforts ??
@@ -276,13 +177,32 @@ export function ModelPicker(props: {
       []
     );
   };
-  const availableEfforts = () => {
-    const available = efforts();
-    const saved = props.effort;
-    return saved && !available.includes(saved)
-      ? [...available, saved]
-      : available;
+  const savedEffort = () => {
+    const value = props.effort;
+    return value && !efforts().includes(value) ? value : undefined;
   };
+  const effortOptions = () => {
+    const saved = savedEffort();
+    return [
+      { value: "", label: text.default },
+      ...efforts().map((level) => ({
+        value: level,
+        label: effortLabel(level),
+      })),
+      ...(saved
+        ? [
+            {
+              value: saved,
+              label: effortLabel(saved),
+              description: strings.ownerPages.states.unavailable,
+              disabled: true,
+            },
+          ]
+        : []),
+    ];
+  };
+  const open = () => props.live?.setOpen(true);
+  const close = () => props.live?.setOpen(false);
   const chooseModel = (value: string) => {
     const custom = value === other;
     setEditing(custom);
@@ -306,8 +226,13 @@ export function ModelPicker(props: {
           id={modelId}
           label={text.model}
           describedBy={props.describedBy}
-          onOpen={props.live?.open}
-          footer={props.live ? () => catalog() && footer() : undefined}
+          onOpen={open}
+          onClose={close}
+          footer={
+            props.live
+              ? () => (catalog() || props.live?.unavailable()) && footer()
+              : undefined
+          }
           anchored={props.anchored}
           value={selection()}
           options={[
@@ -359,6 +284,7 @@ export function ModelPicker(props: {
             value={props.model}
             maxlength={200}
             autocomplete="off"
+            autocapitalize="off"
             spellcheck={false}
             required
             disabled={props.disabled}
@@ -369,22 +295,19 @@ export function ModelPicker(props: {
           <input type="hidden" name={props.modelName} value={props.model} />
         </Show>
       </div>
-      <Show when={props.onEffort && availableEfforts().length > 0}>
+      <Show when={props.onEffort && (efforts().length > 0 || savedEffort())}>
         <div class="single-agent-field">
           <label for={effortId}>{text.effort}</label>
           <Dropdown
             id={effortId}
             label={text.effort}
+            class="model-effort-picker"
+            onOpen={open}
+            onClose={close}
             anchored={props.anchored}
             name={props.effortName}
             value={props.effort ?? ""}
-            options={[
-              { value: "", label: text.default },
-              ...availableEfforts().map((level) => ({
-                value: level,
-                label: effortLabel(level),
-              })),
-            ]}
+            options={effortOptions()}
             onChange={(value) => props.onEffort?.(value)}
             disabled={props.disabled}
           />

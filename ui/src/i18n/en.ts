@@ -604,6 +604,65 @@ export const en = {
       unknown: "could not check",
     },
     account: "Account",
+    profile: {
+      title: "Profile recovery",
+      changed: "Profile folder changed",
+      changedNext:
+        "Review the folder and the affected account choices before deciding whether to register it.",
+      missing: "Profile folder is missing",
+      missingNext:
+        "Restore the folder on the desktop or choose a different account.",
+      notDirectory: "Profile path is not a folder",
+      notDirectoryNext:
+        "Restore the folder at that location on the desktop or choose a different account.",
+      unreadable: "Access to the profile folder is denied",
+      unreadableNext:
+        "Check the folder permissions on the desktop or choose a different account.",
+      unsupported: "Model discovery is unavailable for this account",
+      unsupportedNext: "Use the default or enter a model ID manually.",
+      auth: "Account sign-in required",
+      authNext: "Check the sign-in in Accounts or choose a different account.",
+      denied: "Model list access denied",
+      deniedNext:
+        "Check account access in Accounts or choose a different account.",
+      desktop:
+        "Open adehq on the computer where this profile is registered to review it.",
+      upgrade:
+        "Update adehq and its desktop core to a build that supports profile review, or choose a different account.",
+      review: "Review profile",
+      reviewing: "Checking the profile and account choices…",
+      identity:
+        "adehq cannot verify that this folder belongs to the previous account.",
+      future:
+        "Registering this folder creates a separate account for future use. Existing sessions, history, limits and permissions stay with the original account. Defaults, projects and roles keep their existing selections until you change them.",
+      default: "Default for Codex",
+      defaultAffected:
+        "The default still points to the original account and needs review.",
+      projects: "Affected projects",
+      roles: "Affected roles",
+      none: "None",
+      cancel: "Cancel review",
+      register: "Register for future use",
+      registering: "Registering the folder…",
+      expired: "This review expired. Review the profile again.",
+      reviewAgain:
+        "The profile or its account choices may have changed. Review the profile again.",
+      reviewFailed:
+        "Could not review the profile. Try again or choose a different account.",
+      uncertain:
+        "Could not confirm the result. Check Accounts before attempting another registration.",
+      success: "Profile registered",
+      select: "Select new account",
+      waitingForAccount: "Waiting for the new account to appear in the list…",
+      freshSession:
+        "This registration is for future use. Start a new session to use it.",
+      chooseAccount: "Select an available account for the replacement.",
+      attention: "Needs attention",
+      chooseRegistration: "Choose the new registration in the account field.",
+      reviewFor: (label: string) => `Original registration “${label}”.`,
+      registered: (label: string) =>
+        `“${label}” is ready to select in this draft.`,
+    },
     defaultAccount: (label: string | null) =>
       label ? `Default · ${label}` : "Default",
     limitLine: (value: string) => `Limit: ${value}`,

@@ -342,6 +342,7 @@ type Setup = FixtureBuild & {
   handovers: Record<string, Common_AdapterHandover>;
   handoverId: string;
   excerptOnly: boolean;
+  liveCatalog?: boolean;
 };
 
 function handoverBridge({
@@ -355,6 +356,7 @@ function handoverBridge({
   handovers: initialHandovers,
   handoverId,
   excerptOnly,
+  liveCatalog,
   build,
   desktop,
 }: Setup) {
@@ -447,6 +449,52 @@ function handoverBridge({
     });
   const terminalOf = (role: string) =>
     state.terminals.find((each) => each.agent?.role_id === role);
+  // Opt-in catalogue for the picker regression. A partial replacement is
+  // visible to reads until the fixture publishes a complete result.
+  let catalogState: "initial" | "partial" | "updated" = "initial";
+  function switchCatalogDefault() {
+    catalogState = "partial";
+    for (const [index, row] of accounts.entries()) {
+      if (row.client !== "claude_code") continue;
+      const updated = { ...row, is_default: index === 1 };
+      accounts[index] = updated;
+      send({
+        t: "evt",
+        sub: 1,
+        ev: ++ev,
+        name: "account.updated",
+        data: { account: updated },
+      });
+    }
+  }
+  function readLiveCatalog() {
+    const own = accounts.find(
+      (row) => row.client === "claude_code" && row.is_default,
+    );
+    const model =
+      catalogState === "initial" ? "claude-opus-5-5" : "fixture-new-model";
+    const efforts =
+      catalogState === "initial" ? ["high"] : ["fixture-new-effort"];
+    const valid = catalogState !== "partial";
+    return {
+      default_model: valid ? model : null,
+      models: valid
+        ? [{ id: model, output_micros_per_mtok: null, efforts }]
+        : [],
+      efforts: [],
+      catalog: {
+        account_id: own?.id ?? null,
+        account_kind: "subscription",
+        source: valid ? "vendor_cache" : null,
+        fetched_at: null,
+        stale_at: null,
+        published_on: null,
+        refreshable: false,
+        status: valid ? "ready" : "unavailable",
+        error: valid ? null : "invalid_catalog",
+      },
+    };
+  }
   const roleOf = (terminal: Common_Terminal) => ({
     id: terminal.agent!.role_id,
     project_id: terminal.project_id,
@@ -571,6 +619,15 @@ function handoverBridge({
       parts,
     };
   };
+
+  if (liveCatalog) {
+    Object.assign(window, {
+      ADE_HANDOVER_SWITCH_CATALOG: switchCatalogDefault,
+      ADE_HANDOVER_COMPLETE_CATALOG: () => {
+        catalogState = "updated";
+      },
+    });
+  }
 
   Object.assign(window, {
     isTauri: true,
@@ -697,6 +754,10 @@ function handoverBridge({
                 });
                 break;
               case "account.model_options": {
+                if (liveCatalog && frame.args.client === "claude_code") {
+                  reply(frame.id, readLiveCatalog());
+                  break;
+                }
                 const codex = frame.args.client === "codex";
                 reply(frame.id, {
                   default_model: codex ? "gpt-5.5-codex" : "claude-opus-5-5",
@@ -960,6 +1021,7 @@ async function start(
     terminals?: Common_Terminal[];
     handovers?: Record<string, Common_AdapterHandover>;
     excerptOnly?: boolean;
+    liveCatalog?: boolean;
   } = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -975,6 +1037,7 @@ async function start(
     handovers: options.handovers ?? {},
     handoverId,
     excerptOnly: options.excerptOnly ?? false,
+    liveCatalog: options.liveCatalog,
   });
 }
 
@@ -1884,3 +1947,86 @@ test("the pack's check keeps the keyboard inside it on a phone", async ({
   await expect(review).toBeFocused();
   expect(await requests(page)).toEqual([]);
 });
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`an open picker follows the implicit account and keeps the draft at ${width}px`, async ({
+    page,
+  }, info) => {
+    await start(page, width, {
+      liveCatalog: true,
+      terminals: [{ ...idle, accounts: [] }, sandboxTerminal],
+    });
+    const header = await singleAgent(page);
+    if (width >= 1024)
+      await expect(page.locator("nav.rail .project-list")).toBeVisible();
+    const form = await openPanel(header);
+    await form
+      .getByRole("radio", { name: "Новая сессия с передачей контекста" })
+      .check();
+    const note = form.getByRole("textbox", {
+      name: "Что передать дополнительно",
+    });
+    await note.fill("Keep the draft");
+    const model = form.getByRole("combobox", { name: "Модель" });
+    const menu = form.getByRole("listbox", { name: "Модель" });
+    await model.click();
+    const namedDefault = menu.getByRole("option", {
+      name: /По умолчанию · Claude Opus/,
+    });
+    const savedModel = menu.getByRole("option", {
+      name: "Claude Opus 5.5",
+      exact: true,
+    });
+    await expect(namedDefault).toBeVisible();
+    await expect(savedModel).toHaveAttribute("aria-selected", "true");
+
+    await page.evaluate(() => {
+      (Reflect.get(window, "ADE_HANDOVER_SWITCH_CATALOG") as () => void)();
+    });
+    await expect(namedDefault).toHaveCount(0);
+    await expect(savedModel).toHaveAttribute("aria-disabled", "true");
+    await expect(form.getByText("Список моделей недоступен")).toBeVisible();
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+
+    await page.evaluate(() => {
+      (Reflect.get(window, "ADE_HANDOVER_COMPLETE_CATALOG") as () => void)();
+    });
+    await expect(
+      menu.getByRole("option", { name: "fixture-new-model", exact: true }),
+    ).toBeVisible();
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+    await expect(savedModel).toHaveAttribute("aria-disabled", "true");
+    await expect(note).toHaveValue("Keep the draft");
+    await expect
+      .poll(async () => {
+        const button = await model.boundingBox();
+        const popup = await menu.boundingBox();
+        return (
+          button &&
+          popup &&
+          Math.abs(button.x - popup.x) < 1 &&
+          Math.abs(button.width - popup.width) < 1
+        );
+      })
+      .toBe(true);
+    await fitsWidth(page, width);
+    await shot(page, {
+      path: info.outputPath(`ade-357-open-model-picker-${width}.png`),
+      animations: "disabled",
+    });
+
+    await model.press("Escape");
+    const effort = form.getByRole("combobox", { name: "Усилие" });
+    await effort.click();
+    const savedEffort = form
+      .getByRole("listbox", { name: "Усилие" })
+      .getByRole("option", { name: "Высокое" });
+    await expect(savedEffort).toHaveAttribute("aria-selected", "true");
+    await expect(savedEffort).toHaveAttribute("aria-disabled", "true");
+    await effort.press("Escape");
+    await choose(form, "Модель", /^fixture-new-model$/);
+    await choose(form, "Усилие", /^fixture-new-effort$/);
+    await expect(note).toHaveValue("Keep the draft");
+    expect(await requests(page)).toEqual([]);
+  });
+}

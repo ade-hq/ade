@@ -440,9 +440,32 @@ export interface CreationActions {
   outcome(opId: string): Promise<Result<"operation.get">["operation"]>;
 }
 
+export interface ProfileRecoveryReview {
+  review_id: string;
+  account_id: string;
+  expires_at: string;
+  was_default: boolean;
+  projects: { id: string; name: string }[];
+  roles: { id: string; name: string }[];
+}
+
+export interface ProfileRecoveryRegistration {
+  account_id: string;
+  new_account_id: string;
+  label: string;
+}
+
+/** Negotiated for the local desktop owner. Confirm is a single operation. */
+export interface ProfileRecoveryActions {
+  review(accountId: string): Promise<ProfileRecoveryReview>;
+  confirm(reviewId: string): Promise<ProfileRecoveryRegistration>;
+  cancel(reviewId: string): Promise<{ cancelled: boolean }>;
+}
+
 /** The core's accounts (accounts.md 6.2), live from the `accounts` topic. */
 export interface AccountActions {
   list(): readonly Common_Account[];
+  profileRecovery?(): ProfileRecoveryActions | null;
   /** `rescan` walks the folders again; otherwise a scan under ten minutes old answers. */
   detect(rescan?: boolean): Promise<Result<"account.detect">>;
   importPreview(

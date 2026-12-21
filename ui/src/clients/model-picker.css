@@ -69,7 +69,8 @@
 }
 
 .dropdown[data-has-footer] .dropdown-option-label,
-.dropdown[data-has-footer] .dropdown-option-hint {
+.dropdown[data-has-footer] .dropdown-option-hint,
+.model-effort-picker .dropdown-option-label {
   overflow: hidden;
   overflow-wrap: normal;
   text-overflow: ellipsis;
