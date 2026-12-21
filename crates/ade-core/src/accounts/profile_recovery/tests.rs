@@ -1,4 +1,4 @@
-use ade_platform::fake::{FakeConfig, platform};
+use ade_platform::fake::{FakeConfig, FakeHandle, platform};
 use tempfile::TempDir;
 
 use super::*;
@@ -15,7 +15,11 @@ use crate::{
 };
 
 fn open(root: &Path) -> Service {
-    let (platform, _) = platform(FakeConfig::new(root)).unwrap();
+    open_fixture(root).0
+}
+
+fn open_fixture(root: &Path) -> (Service, FakeHandle) {
+    let (platform, fake) = platform(FakeConfig::new(root)).unwrap();
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
     let root = platform.paths.canonicalize(root).unwrap();
@@ -28,7 +32,7 @@ fn open(root: &Path) -> Service {
     )
     .unwrap();
     *service.store.write().unwrap() = Some(Arc::new(Mutex::new(store)));
-    service
+    (service, fake)
 }
 
 fn owner() -> Principal {
@@ -250,11 +254,10 @@ fn changed_snapshot_and_colliding_registration_do_not_admit() {
     assert!(service.profile_review(&other.account.id).is_err());
 }
 
-#[cfg(unix)]
 #[test]
 fn a_second_directory_change_invalidates_the_review_and_the_original_stays_retired() {
     let temp = tempfile::tempdir().unwrap();
-    let service = open(temp.path());
+    let (service, fake) = open_fixture(temp.path());
     let home = temp.path().join("registered-home");
     let row = record(&service, AccountClient::Codex, &home);
     store_row(&service, &row);
@@ -263,9 +266,28 @@ fn a_second_directory_change_invalidates_the_review_and_the_original_stays_retir
     fs::rename(&home, &original).unwrap();
     assert!(service.profile_review(&row.account.id).is_err());
     fs::create_dir(&home).unwrap();
+    let paths = service.platform.paths.as_ref();
+    // Some fakes derive identity from the path. Supply distinct identities for
+    // the two real replacement directories only when their native fake IDs coincide.
+    let reports_same_id = paths.file_id(&home).unwrap() == row.file_id;
+    let replacement_id = |name| {
+        if reports_same_id {
+            fake.set_faults(|faults| {
+                let id = serde_json::from_value(json!(name)).unwrap();
+                faults.paths.file_id_override = Some((row.canonical.as_path().to_owned(), id));
+            });
+        }
+        paths.file_id(&home).unwrap()
+    };
+    let first_file_id = replacement_id("synthetic-first-replacement");
+    assert_ne!(first_file_id, row.file_id);
     let first = review(&service, &row);
     fs::rename(&home, temp.path().join("first-replacement")).unwrap();
     fs::create_dir(&home).unwrap();
+    assert_ne!(
+        replacement_id("synthetic-second-replacement"),
+        first_file_id
+    );
     assert!(
         service
             .profile_confirm(&confirm(&first), &first, true)
@@ -277,7 +299,9 @@ fn a_second_directory_change_invalidates_the_review_and_the_original_stays_retir
         .profile_confirm(&confirm(&second), &second, true)
         .unwrap();
     fs::rename(&home, temp.path().join("confirmed-directory")).unwrap();
-    fs::rename(original, home).unwrap();
+    fs::rename(original, &home).unwrap();
+    fake.set_faults(|faults| faults.paths.file_id_override = None);
+    assert_eq!(paths.file_id(&home).unwrap(), row.file_id);
     let db = service.store_handle().unwrap();
     let retired = db
         .lock()
@@ -571,32 +595,34 @@ fn past_sessions_skip_the_changed_default_and_keep_running_bindings() {
     );
 }
 
-#[cfg(unix)]
 #[test]
-fn a_healthy_created_codex_home_keeps_independent_shared_history() {
+fn a_healthy_created_home_keeps_independent_shared_history() {
     let temp = tempfile::tempdir().unwrap();
     let service = open(temp.path());
-    let old = changed(&service);
+    let client = AccountClient::QwenCode;
+    let default_home = service.platform.paths.home().join(client.plain_home());
+    let mut old = record(&service, client, &default_home);
+    old.account.home.origin = HomeOrigin::Created;
+    old.account.is_default = true;
+    old.file_id = different_id();
+    store_row(&service, &old);
     let project = project(&service, &temp);
-    let mut healthy = record(
-        &service,
-        AccountClient::Codex,
-        &temp.path().join("healthy-home"),
-    );
+    let mut healthy = record(&service, client, &temp.path().join("healthy-home"));
     healthy.account.home.origin = HomeOrigin::Created;
     let db = service.store_handle().unwrap();
-    service
-        .link_codex_home(healthy.canonical.as_path(), &healthy.account.id)
-        .unwrap();
+    let runtime = service.ensure_qwen_runtime().unwrap();
     store_row(&service, &healthy);
     let shared = service.shared_history(&healthy).unwrap();
-    let meta =
-        json!({"type": "session_meta", "payload": { "id": Uuid::now_v7(), "cwd": project.path }});
-    fs::write(
-        shared.join("sessions/rollout-shared.jsonl"),
-        format!("{meta}\n"),
-    )
-    .unwrap();
+    assert_eq!(
+        shared.canonicalize().unwrap(),
+        runtime.canonicalize().unwrap()
+    );
+    let chats = shared.join("projects/synthetic-project/chats");
+    fs::create_dir_all(&chats).unwrap();
+    let id = Uuid::now_v7();
+    let message = json!({"type": "user", "sessionId": id, "cwd": project.path,
+        "message": {"parts": [{"text": "Shared fixture conversation"}]}});
+    fs::write(chats.join(format!("{id}.jsonl")), format!("{message}\n")).unwrap();
     assert!(service.shared_history(&old).is_none());
     let past = crate::pty::lifecycle::past_sessions(
         &service,
@@ -604,7 +630,7 @@ fn a_healthy_created_codex_home_keeps_independent_shared_history() {
         &owner(),
         Some(&project.id),
         &PastQuery {
-            client: AccountClient::Codex,
+            client,
             role_key: None,
         },
     )

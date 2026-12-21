@@ -145,6 +145,8 @@ pub enum Durability {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PathsFaults {
+    /// Identity reported for one existing directory at this canonical fixture path.
+    pub file_id_override: Option<(PathBuf, crate::FileId)>,
     pub sync_file: Durability,
     /// `Unsupported` refuses before renaming; `Fails` renames, then fails the directory flush
     /// (`NotDurable`).
