@@ -5,10 +5,10 @@ mod service_helpers;
 use std::{
     ffi::OsStr,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -64,6 +64,12 @@ fn connect(core: &Core, features: &[&str]) -> Box<dyn IpcStream> {
     stream
 }
 
+struct JournalChange {
+    db: PathBuf,
+    sql: &'static str,
+    id: String,
+}
+
 #[test]
 fn reads_only_the_current_committed_subject_and_pins_mail_across_replay() {
     let scratch = tempfile::tempdir().unwrap();
@@ -94,6 +100,8 @@ fn reads_only_the_current_committed_subject_and_pins_mail_across_replay() {
     let admin = common.join("worktrees/topic");
     let move_tip = Arc::new(AtomicBool::new(false));
     let change = move_tip.clone();
+    let change_journal = Arc::new(Mutex::new(None::<JournalChange>));
+    let during_comparison = change_journal.clone();
     let checkout = tree.clone();
     let program = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .find(|dir| dir.is_absolute())
@@ -111,6 +119,17 @@ fn reads_only_the_current_committed_subject_and_pins_mail_across_replay() {
             let output = command(cwd).args(&args).envs(env.iter()).output().unwrap();
             if args.iter().any(|arg| arg == "diff-tree") && change.swap(false, Ordering::SeqCst) {
                 git(&checkout, &["commit", "--allow-empty", "-m", "advanced"]);
+            }
+            if args.iter().any(|arg| arg == "symbolic-ref")
+                && let Some(change) = during_comparison.lock().unwrap().take()
+            {
+                assert_eq!(
+                    Connection::open(change.db)
+                        .unwrap()
+                        .execute(change.sql, [change.id])
+                        .unwrap(),
+                    1
+                );
             }
             let _ = ctx.write_out(&output.stdout);
             ctx.exit(output.status.code().unwrap_or(1) as u32);
@@ -264,9 +283,328 @@ fn reads_only_the_current_committed_subject_and_pins_mail_across_replay() {
     assert_eq!(diff(&mut *stream, &args)["error"]["code"], "stale_head");
     db.execute("UPDATE tasks SET head=NULL", []).unwrap();
     assert_eq!(diff(&mut *stream, &args)["error"]["code"], "conflict");
+    db.execute(
+        "UPDATE tasks SET head=?1 WHERE id=?2",
+        params![parent_head, parent],
+    )
+    .unwrap();
+    unpinned_mail(&core, &db, &mut *stream, &tree, &args, &change_journal);
     drop(legacy);
     drop(db);
     core.stop(&mut *stream);
+}
+
+fn unpinned_mail(
+    core: &Core,
+    db: &Connection,
+    stream: &mut dyn IpcStream,
+    tree: &Path,
+    args: &Value,
+    change_journal: &Mutex<Option<JournalChange>>,
+) {
+    let task = args["task_id"].as_str().unwrap();
+    let project = args["project_id"].as_str().unwrap();
+    let base = args["base"].as_str().unwrap();
+    let head = git(tree, &["rev-parse", "HEAD"]);
+    let role = id();
+    let assignment = id();
+    db.execute("UPDATE tasks SET head=?1 WHERE id=?2", params![head, task])
+        .unwrap();
+    db.execute(
+        "INSERT INTO roles (id,project_id,key,title,client,state,created_at,updated_at,seat)
+         VALUES (?1,?2,'holder','Holder','codex','never_started',1,1,'worker')",
+        params![role, project],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO task_assignments (id,task_id,role_id,purpose,attempt,by_actor,started_at)
+         VALUES (?1,?2,?3,'lead',1,'{\"kind\":\"owner\"}',3)",
+        params![assignment, task, role],
+    )
+    .unwrap();
+    let mail = json!({
+        "project_id":project,"task_id":task,
+        "to":{"kind":"role_key","key":"holder"},"text":"added, new line 1",
+        "expected_task":{"assignment_id":assignment,"base":base,"head":head}
+    });
+    let read = |stream: &mut dyn IpcStream, head: &str| {
+        core.request(
+            stream,
+            2,
+            "task.diff",
+            json!({
+                "project_id":project,"task_id":task,"base":base,"head":head
+            }),
+        )
+    };
+    assert_eq!(read(stream, &head)["result"]["head"], head);
+    for purpose in ["lead", "plan", "work"] {
+        db.execute(
+            "UPDATE task_assignments SET purpose=?1 WHERE id=?2",
+            params![purpose, assignment],
+        )
+        .unwrap();
+        let response = write(core, stream, &id(), &mail);
+        assert_eq!(response["result"]["message"]["to"]["role_id"], role);
+    }
+    let (parent, parent_head): (String, String) = db
+        .query_row("SELECT id,head FROM tasks WHERE key='APP-2'", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    db.execute(
+        "UPDATE tasks SET stacked_on=?1 WHERE id=?2",
+        params![parent, task],
+    )
+    .unwrap();
+    let mut stacked = mail.clone();
+    stacked["expected_task"]["base"] = json!(parent_head);
+    assert_eq!(
+        write(core, stream, &id(), &stacked)["result"]["message"]["to"]["role_id"],
+        role
+    );
+    db.execute("UPDATE tasks SET stacked_on=NULL WHERE id=?1", [task])
+        .unwrap();
+    let old_review: String = db
+        .query_row(
+            "SELECT id FROM task_assignments WHERE task_id=?1 AND purpose='review'",
+            [task],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let report = id();
+    let review = id();
+    db.execute(
+        "INSERT INTO task_reports (id,task_id,sha256,bytes) VALUES (?1,?2,?3,0)",
+        params![report, task, "0".repeat(64)],
+    )
+    .unwrap();
+    // A review for this head with a different base must block the fallback.
+    let subject = json!({"kind":"commit","base":head,"head":head});
+    db.execute(
+        "INSERT INTO review_receipts
+         (id,task_id,assignment_id,round,subject,by_actor,vendors,author_vendors,verdict,report_id,at)
+         VALUES (?1,?2,?3,1,?4,'{\"kind\":\"owner\"}','[]','[]','changes',?5,4)",
+        params![review, task, old_review, subject.to_string(), report],
+    )
+    .unwrap();
+    let count = |db: &Connection| {
+        db.query_row("SELECT count(*) FROM messages", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let before = count(db);
+    assert_eq!(
+        write(core, stream, &id(), &mail)["error"]["code"],
+        "conflict"
+    );
+    let reviewed = json!({"kind":"commit","base":base,"head":head});
+    db.execute(
+        "UPDATE review_receipts SET subject=?1 WHERE id=?2",
+        params![reviewed.to_string(), review],
+    )
+    .unwrap();
+    git(tree, &["commit", "--allow-empty", "-m", "fix"]);
+    // While the stored review still covers the recorded head it remains
+    // authoritative. The journal advances to the fix before a new comment.
+    let fixed = git(tree, &["rev-parse", "HEAD"]);
+    db.execute("UPDATE tasks SET head=?1 WHERE id=?2", params![fixed, task])
+        .unwrap();
+    assert_eq!(read(stream, &fixed)["result"]["head"], fixed);
+    let mut fresh = mail.clone();
+    fresh["expected_task"]["head"] = json!(fixed);
+    let mut obsolete_base = fresh.clone();
+    obsolete_base["expected_task"]["base"] = json!(head);
+    assert_eq!(
+        write(core, stream, &id(), &obsolete_base)["error"]["code"],
+        "conflict"
+    );
+    assert_eq!(
+        write(core, stream, &id(), &mail)["error"]["code"],
+        "conflict"
+    );
+    git(tree, &["branch", "-f", "same", &head]);
+    db.execute(
+        "UPDATE projects SET task_policy=json_set(task_policy,'$.target.branch','same') WHERE id=?1",
+        [project],
+    )
+    .unwrap();
+    assert_eq!(
+        write(core, stream, &id(), &fresh)["error"]["code"],
+        "conflict"
+    );
+    db.execute(
+        "UPDATE projects SET task_policy=json_set(task_policy,'$.target.branch','main') WHERE id=?1",
+        [project],
+    )
+    .unwrap();
+    refuse_ambiguous_base(core, db, stream, tree, &fresh, base);
+    let mut wrong_recipient = fresh.clone();
+    wrong_recipient["to"]["key"] = json!("second");
+    assert_eq!(
+        write(core, stream, &id(), &wrong_recipient)["error"]["code"],
+        "conflict"
+    );
+    db.execute(
+        "UPDATE task_assignments SET purpose='review' WHERE id=?1",
+        [&assignment],
+    )
+    .unwrap();
+    assert_eq!(
+        write(core, stream, &id(), &fresh)["error"]["code"],
+        "conflict"
+    );
+    db.execute(
+        "UPDATE task_assignments SET purpose='work' WHERE id=?1",
+        [&assignment],
+    )
+    .unwrap();
+    let change_on_read = |sql, id: &str| {
+        *change_journal.lock().unwrap() = Some(JournalChange {
+            db: db.path().unwrap().into(),
+            sql,
+            id: id.into(),
+        });
+    };
+    change_on_read(
+        "UPDATE task_assignments SET purpose='lead' WHERE id=?1",
+        &assignment,
+    );
+    assert_eq!(
+        write(core, stream, &id(), &fresh)["error"]["code"],
+        "conflict"
+    );
+    assert!(change_journal.lock().unwrap().is_none());
+    change_on_read(
+        "UPDATE task_assignments SET role_id=(SELECT id FROM roles WHERE key='second') WHERE id=?1",
+        &assignment,
+    );
+    assert_eq!(
+        write(core, stream, &id(), &fresh)["error"]["code"],
+        "conflict"
+    );
+    assert!(change_journal.lock().unwrap().is_none());
+    db.execute(
+        "UPDATE task_assignments SET role_id=?1 WHERE id=?2",
+        params![role, assignment],
+    )
+    .unwrap();
+    change_on_read(
+        "UPDATE review_receipts SET subject=json_set(subject, '$.head',
+            (SELECT head FROM tasks WHERE id=review_receipts.task_id)) WHERE id=?1",
+        &review,
+    );
+    assert_eq!(
+        write(core, stream, &id(), &fresh)["error"]["code"],
+        "conflict"
+    );
+    assert!(change_journal.lock().unwrap().is_none());
+    db.execute(
+        "UPDATE review_receipts SET subject=?1 WHERE id=?2",
+        params![reviewed.to_string(), review],
+    )
+    .unwrap();
+    // The address stops resolving during Git observation, with the same holder.
+    change_on_read("UPDATE roles SET key='spare' WHERE id=?1", &role);
+    let unstable = write(core, stream, &id(), &fresh);
+    assert_eq!(unstable["error"]["code"], "not_found");
+    assert!(change_journal.lock().unwrap().is_none());
+    db.execute("UPDATE roles SET key='holder' WHERE id=?1", [&role])
+        .unwrap();
+    assert_eq!(count(db), before);
+    let op = id();
+    let mut duplicate = connect(core, &["agents", "tasks", "task_diff"]);
+    let request = json!({"t":"req","id":12,"op":"mail.send","op_id":op,"args":fresh});
+    core.write(stream, &request);
+    core.write(&mut *duplicate, &request);
+    let sent = core.read(stream);
+    assert_eq!(sent["result"]["message"]["to"]["role_id"], role);
+    assert_eq!(core.read(&mut *duplicate)["result"], sent["result"]);
+    git(tree, &["commit", "--allow-empty", "-m", "move after send"]);
+    assert_eq!(
+        write(core, stream, &id(), &fresh)["error"]["code"],
+        "stale_head"
+    );
+    db.execute(
+        "UPDATE task_assignments SET ended_at=5 WHERE id=?1",
+        [&assignment],
+    )
+    .unwrap();
+    assert_eq!(
+        write(core, stream, &id(), &fresh)["error"]["code"],
+        "conflict"
+    );
+    assert_eq!(write(core, stream, &op, &fresh)["result"], sent["result"]);
+    assert_eq!(count(db), before + 1);
+}
+
+fn refuse_ambiguous_base(
+    core: &Core,
+    db: &Connection,
+    stream: &mut dyn IpcStream,
+    tree: &Path,
+    mail: &Value,
+    base: &str,
+) {
+    let project = mail["project_id"].as_str().unwrap();
+    let task = mail["task_id"].as_str().unwrap();
+    let head = mail["expected_task"]["head"].as_str().unwrap();
+    let contents = git(tree, &["rev-parse", "HEAD^{tree}"]);
+    let side = git(tree, &["commit-tree", &contents, "-p", base, "-m", "side"]);
+    let topic = git(
+        tree,
+        &[
+            "commit-tree",
+            &contents,
+            "-p",
+            head,
+            "-p",
+            &side,
+            "-m",
+            "topic merge",
+        ],
+    );
+    let target = git(
+        tree,
+        &[
+            "commit-tree",
+            &contents,
+            "-p",
+            &side,
+            "-p",
+            head,
+            "-m",
+            "target merge",
+        ],
+    );
+    let bases = git(tree, &["merge-base", "--all", &topic, &target]);
+    assert_eq!(bases.lines().count(), 2);
+    let displayed = git(tree, &["merge-base", &topic, &target]);
+    git(tree, &["branch", "-f", "same", &target]);
+    git(tree, &["reset", "--soft", &topic]);
+    db.execute("UPDATE tasks SET head=?1 WHERE id=?2", params![topic, task])
+        .unwrap();
+    db.execute(
+        "UPDATE projects SET task_policy=json_set(task_policy,'$.target.branch','same') WHERE id=?1",
+        [project],
+    )
+    .unwrap();
+    let mut request = mail.clone();
+    request["expected_task"]["base"] = json!(displayed);
+    request["expected_task"]["head"] = json!(topic);
+    assert_eq!(
+        write(core, stream, &id(), &request)["error"]["code"],
+        "conflict"
+    );
+    git(tree, &["reset", "--soft", head]);
+    db.execute("UPDATE tasks SET head=?1 WHERE id=?2", params![head, task])
+        .unwrap();
+    db.execute(
+        "UPDATE projects SET task_policy=json_set(task_policy,'$.target.branch','main') WHERE id=?1",
+        [project],
+    )
+    .unwrap();
 }
 
 fn guarded_mail(

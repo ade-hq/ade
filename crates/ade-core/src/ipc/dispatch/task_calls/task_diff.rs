@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use super::{Caller, Fault, Service, Store, TaskFault, chain, internal, returns, tasks};
 use crate::{
-    git::{Comparison, ComparisonReads},
+    git::{Comparison, ComparisonReads, MergeRead, RepositoryTurn},
     store::ProjectRecord,
     tasks::returns::{Checkout, git_unavailable},
     wire::{
@@ -19,7 +19,7 @@ const MAX_READS: usize = 4;
 static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_READS);
 
 #[derive(PartialEq, Eq)]
-struct Input {
+pub(super) struct Input {
     project: ProjectRecord,
     task_id: String,
     event: Option<u64>,
@@ -30,7 +30,11 @@ struct Input {
 }
 
 impl Input {
-    fn load(store: &Store, caller: &Caller, args: &TaskDiffArgs) -> Result<Self, TaskFault> {
+    pub(super) fn load(
+        store: &Store,
+        caller: &Caller,
+        args: &TaskDiffArgs,
+    ) -> Result<Self, TaskFault> {
         let project = tasks::project(store, caller, DIFF_OP, &args.project_id)?;
         let task = chain::find(store, caller, DIFF_OP, &args.task_id)?;
         if task.summary.project_id != project.id {
@@ -71,7 +75,60 @@ impl Input {
         })
     }
 
-    fn observe(&self, service: &Service, args: &TaskDiffArgs) -> Result<Comparison, TaskFault> {
+    pub(super) fn reserve<'a>(
+        &self,
+        service: &'a Service,
+    ) -> Result<(tokio::sync::SemaphorePermit<'static>, RepositoryTurn<'a>), TaskFault> {
+        let permit = READS
+            .try_acquire()
+            .map_err(|_| Fault::TooManyRequests(MAX_READS as u64).into_error())?;
+        let turn = service
+            .repositories
+            .enter(&self.project.common_dir)
+            .map_err(|_| git_unavailable())?;
+        Ok((permit, turn))
+    }
+
+    pub(super) fn verify(&self, service: &Service, base: &str) -> Result<(), TaskFault> {
+        let comparison = self.observe(service, base)?;
+        if self.checkout.stacked_head.as_deref() != Some(base) {
+            // The regular comparison displays one merge base. An anchored
+            // write requires a unique one when the target supplies the base.
+            let repo = MergeRead {
+                runner: &service.git,
+                path: self.checkout.path(service)?,
+            };
+            let target = &self.checkout.policy.target;
+            let resolve = |name: &str| repo.resolve(name).map_err(|_| git_unavailable());
+            let tracking = match &target.remote {
+                Some(remote) => resolve(&format!("refs/remotes/{remote}/{}", target.branch))?,
+                None => None,
+            };
+            let tip = match tracking {
+                Some(tip) => tip,
+                None => resolve(&format!("refs/heads/{}", target.branch))?
+                    .ok_or_else(git_unavailable)?,
+            };
+            let output = self
+                .checkout
+                .git(service, &["merge-base", "--all", &comparison.head, &tip])?
+                .checked()
+                .map_err(|_| git_unavailable())?;
+            if !output
+                .split(|byte| byte.is_ascii_whitespace())
+                .filter(|part| !part.is_empty())
+                .eq([base.as_bytes()])
+            {
+                return Err(chain::conflict("changed"));
+            }
+        }
+        if comparison != self.observe(service, base)? {
+            return Err(chain::conflict("changed"));
+        }
+        Ok(())
+    }
+
+    fn observe(&self, service: &Service, base: &str) -> Result<Comparison, TaskFault> {
         self.checkout.path(service)?;
         let comparison = Comparison::observe(
             &service.git,
@@ -83,7 +140,7 @@ impl Input {
         )
         .map_err(|_| git_unavailable())?;
         returns::check_tip(&self.head, &comparison.head)?;
-        if comparison.base != args.base {
+        if comparison.base != base {
             return Err(chain::conflict("changed"));
         }
         Ok(comparison)
@@ -98,22 +155,16 @@ pub(super) fn read(
 ) -> Result<TaskDiffResult, TaskFault> {
     let load = || Input::load(&shared.lock().expect("store poisoned"), caller, args);
     let input = load()?;
-    let _permit = READS
-        .try_acquire()
-        .map_err(|_| Fault::TooManyRequests(MAX_READS as u64).into_error())?;
-    let _turn = service
-        .repositories
-        .enter(&input.project.common_dir)
-        .map_err(|_| git_unavailable())?;
+    let (_permit, _turn) = input.reserve(service)?;
     if input != load()? {
         return Err(chain::conflict("changed"));
     }
     let reads = ComparisonReads::enter();
-    let comparison = input.observe(service, args)?;
+    let comparison = input.observe(service, &args.base)?;
     let (files, truncated) = comparison
         .files(&reads, &service.git, &input.project)
         .map_err(|_| git_unavailable())?;
-    if comparison != input.observe(service, args)? || input != load()? {
+    if comparison != input.observe(service, &args.base)? || input != load()? {
         return Err(chain::conflict("changed"));
     }
     Ok(TaskDiffResult {

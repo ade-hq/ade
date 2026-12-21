@@ -468,8 +468,8 @@ impl Service {
         request: &Request,
         written: &mut Option<Written>,
     ) -> Result<JsonObject, TaskFault> {
-        let store = self.store_handle().ok_or_else(internal)?;
-        let mut store = store.lock().expect("store poisoned");
+        let shared = self.store_handle().ok_or_else(internal)?;
+        let mut store = shared.lock().expect("store poisoned");
         if let Request::MailList(request) = request {
             return mail::list(self, &store, caller, &request.args).map(object);
         }
@@ -487,8 +487,8 @@ impl Service {
             Request::MailAck(request) => {
                 mail::ack(self, &mut store, caller, &request.args).map(object)
             }
-            Request::MailSend(request) => {
-                let mut receipt = receipts::request(
+            Request::MailSend(send) => {
+                let receipt = receipts::request(
                     principal,
                     self.status_data().core.instance_id,
                     call.trace.op.as_str(),
@@ -498,31 +498,105 @@ impl Service {
                 if let Some(result) = receipt.check(&*store)? {
                     return Ok(result);
                 }
-                let outgoing = mail::prepare_send(self, &store, caller, principal, &request.args)?;
-                let project = &outgoing.mail.project_id;
-                receipt.request.scope.project_id = Some(project.clone());
-                receipt
-                    .request
-                    .scope
-                    .task
-                    .clone_from(&outgoing.mail.task_id);
-                receipt.request.target = Some(OperationTarget {
-                    kind: "message".into(),
-                    id: outgoing.mail.id.clone(),
-                });
-                // The receipt transaction takes the fence again and holds it through commit.
+                let check_scope = |store: &Store| {
+                    super::grants::scope(
+                        store,
+                        caller,
+                        principal,
+                        &call.trace.op,
+                        request,
+                        &call.args,
+                    )
+                };
+                if send.args.expected_task.is_some() {
+                    check_scope(&store)?;
+                }
+                let outgoing = mail::prepare_send(self, &store, caller, principal, &send.args)?;
+                if let Some(assignment) = &outgoing.comparison_assignment {
+                    let expected = send.args.expected_task.as_ref().ok_or_else(internal)?;
+                    let task_id = outgoing.mail.task_id.as_deref().ok_or_else(internal)?;
+                    let args = TaskDiffArgs {
+                        task_id: task_id.into(),
+                        project_id: outgoing.mail.project_id.clone(),
+                        base: expected.base.clone(),
+                        head: expected.head.clone(),
+                    };
+                    let input = task_diff::Input::load(&store, caller, &args)?;
+                    drop(pass);
+                    drop(store);
+
+                    // Keep the repository turn through admission. Both the
+                    // queue wait and Git run outside the store and LAN pass.
+                    let reservation = input.reserve(self);
+                    {
+                        let store = shared.lock().expect("store poisoned");
+                        let _pass = self
+                            .lan
+                            .fence
+                            .pass(principal)
+                            .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+                        if let Some(result) = receipt.check(&*store)? {
+                            return Ok(result);
+                        }
+                    }
+                    let observation = reservation
+                        .as_ref()
+                        .map_err(Clone::clone)
+                        .and_then(|_| input.verify(self, &args.base));
+
+                    let mut store = shared.lock().expect("store poisoned");
+                    let pass = self
+                        .lan
+                        .fence
+                        .pass(principal)
+                        .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+                    if let Some(result) = receipt.check(&*store)? {
+                        return Ok(result);
+                    }
+                    check_scope(&store)?;
+                    let fresh = mail::prepare_send(self, &store, caller, principal, &send.args)?;
+                    if fresh.mail.to != outgoing.mail.to
+                        || fresh.comparison_assignment.as_ref() != Some(assignment)
+                        || task_diff::Input::load(&store, caller, &args)? != input
+                    {
+                        return Err(chain::conflict("changed"));
+                    }
+                    observation?;
+                    drop(pass);
+                    return self.complete_mail(&mut store, receipt, fresh);
+                }
                 drop(pass);
-                let result = self.complete_journal(
-                    &mut store,
-                    receipt,
-                    object(outgoing.result),
-                    &[Change::PutMail(&outgoing.mail)],
-                )?;
-                mail::sent(self, &store, &outgoing.mail);
-                Ok(result)
+                self.complete_mail(&mut store, receipt, outgoing)
             }
             _ => Err(tasks::unsupported()),
         }
+    }
+
+    fn complete_mail(
+        self: &Arc<Self>,
+        store: &mut Store,
+        mut receipt: receipts::Receipt,
+        outgoing: mail::Outgoing,
+    ) -> Result<JsonObject, TaskFault> {
+        receipt.request.scope.project_id = Some(outgoing.mail.project_id.clone());
+        receipt
+            .request
+            .scope
+            .task
+            .clone_from(&outgoing.mail.task_id);
+        receipt.request.target = Some(OperationTarget {
+            kind: "message".into(),
+            id: outgoing.mail.id.clone(),
+        });
+        // Admission takes the fence and holds it through the commit.
+        let result = self.complete_journal(
+            store,
+            receipt,
+            object(outgoing.result),
+            &[Change::PutMail(&outgoing.mail)],
+        )?;
+        mail::sent(self, store, &outgoing.mail);
+        Ok(result)
     }
 
     fn complete_task(

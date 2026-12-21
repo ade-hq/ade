@@ -463,8 +463,18 @@ for (const width of [390, 1024, 1200, 1440]) {
       const text = labels[locale];
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await open(page, locale);
+      if (width === 1024) {
+        await page.locator(".topbar-menu").click();
+        const drawer = page.locator("dialog.drawer[open]");
+        await expect(drawer.locator(".sections-nav")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(drawer).toHaveCount(0);
+      } else if (width > 1024) {
+        await expect(
+          page.locator(".workspace > .sections .sections-nav"),
+        ).toBeVisible();
+      }
       if (width !== 390) {
-        await expect(page.locator(".sections-nav")).toBeVisible();
         await expect(page.locator("#projects")).toBeVisible();
       }
       const dispatch = page.locator("details.task-journal-action");
