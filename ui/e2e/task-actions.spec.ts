@@ -106,6 +106,20 @@ type Setup = FixtureBuild & {
   assignment: string;
 };
 
+type ApprovalTrace = {
+  captures: {
+    trusted: boolean;
+    enabled: boolean;
+    previousHead: string | null;
+  }[];
+  reads: { op: string; args: unknown; head?: string | null }[];
+};
+
+type ApprovalFixture = {
+  approvalTrace: ApprovalTrace;
+  moveHeadOnApproval(button: Element, head: string): void;
+};
+
 function bridge(setup: Setup) {
   const core = {
     version: "0.1.0",
@@ -146,6 +160,7 @@ function bridge(setup: Setup) {
   };
   const callbacks = new Map<number, (message: unknown) => void>();
   const requests: { op: string; args: unknown; opId?: string }[] = [];
+  const approvalTrace: ApprovalTrace = { captures: [], reads: [] };
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   let channel: ((message: unknown) => void) | undefined;
@@ -168,6 +183,18 @@ function bridge(setup: Setup) {
     opId?: string,
   ) {
     requests.push({ op, args, opId });
+    if (approvalTrace.captures.length) {
+      if (op === "task.get")
+        approvalTrace.reads.push({ op, args, head: setup.task.head });
+      else if (op === "merge.check")
+        approvalTrace.reads.push({
+          op,
+          args,
+          head: setup.check.integration_head,
+        });
+      else if (op === "task.events" || op === "mail.list")
+        approvalTrace.reads.push({ op, args });
+    }
     const reply = (result: object) =>
       send({ t: "res", id, ev, ok: true, result });
     const refuse = (code: string) =>
@@ -299,11 +326,27 @@ function bridge(setup: Setup) {
       for (const sub of projectSubscriptions)
         send({ t: "evt", sub, ev, name: "project.updated", data: { project } });
     },
-    changeTaskHead(head: string) {
-      setup.task.head = head;
-      setup.check.integration_head = head;
-      for (const member of setup.check.members)
-        if (member.subject.kind === "commit") member.subject.head = head;
+    approvalTrace,
+    moveHeadOnApproval(button: Element, head: string) {
+      if (!(button instanceof HTMLButtonElement) || button.disabled)
+        throw new Error("Expected an enabled approval button");
+      button.addEventListener(
+        "click",
+        (event) => {
+          approvalTrace.captures.push({
+            trusted: event.isTrusted,
+            enabled: !button.disabled,
+            previousHead: setup.task.head,
+          });
+          if (!event.isTrusted || button.disabled) return;
+          // Update future read replies without notifying the UI.
+          setup.task.head = head;
+          setup.check.integration_head = head;
+          for (const member of setup.check.members)
+            if (member.subject.kind === "commit") member.subject.head = head;
+        },
+        { capture: true },
+      );
     },
     isTauri: true,
     __TAURI_INTERNALS__: {
@@ -581,6 +624,37 @@ for (const width of [390, 1024, 1200, 1440]) {
         path: info.outputPath(`task-approval-${locale}-${width}.png`),
         animations: "disabled",
       });
+      await approve.evaluate((button) =>
+        button.scrollIntoView({ block: "center", behavior: "instant" }),
+      );
+      await expect(approve).toBeInViewport({ ratio: 1 });
+      const coveringChrome = await approve.evaluate((button) => {
+        const control = button.getBoundingClientRect();
+        return Array.from(
+          document.querySelectorAll(".app-header.topbar, .project-head-main"),
+        )
+          .filter((header) => {
+            const style = getComputedStyle(header);
+            const bounds = header.getBoundingClientRect();
+            return (
+              style.position === "sticky" &&
+              style.visibility === "visible" &&
+              bounds.left < control.right &&
+              bounds.right > control.left &&
+              bounds.top < control.bottom &&
+              bounds.bottom > control.top
+            );
+          })
+          .map((header) => header.className);
+      });
+      expect(coveringChrome, "sticky chrome over the approval button").toEqual(
+        [],
+      );
+      await expect(approve).toBeDisabled();
+      await shot(page, {
+        path: info.outputPath(`task-approval-control-${locale}-${width}.png`),
+        animations: "disabled",
+      });
       expect(await actionRequests(page)).toEqual([]);
     });
   }
@@ -657,6 +731,10 @@ for (const moved of [false, true]) {
       const merge = await openMerge(page);
       const checkButton = merge.getByRole("button", { name: text.check });
       const approve = merge.getByRole("button", { name: text.approve });
+      // The detail read publishes this list after updating the action stamp.
+      await expect(
+        merge.getByRole("list", { name: "Merge conditions", exact: true }),
+      ).toBeVisible();
       await checkButton.click();
       await expect(approve).toBeDisabled();
       await merge.getByRole("button", { name: text.view, exact: true }).click();
@@ -671,25 +749,43 @@ for (const moved of [false, true]) {
 
       if (moved) {
         const nextHead = "c".repeat(40);
-        // Do not deliver an event: approval must detect movement on its own
-        // fresh read even if the journal subscription has not reported it.
-        await page.evaluate((head) => {
-          (
-            window as typeof window & { changeTaskHead: (head: string) => void }
-          ).changeTaskHead(head);
+        const staleWarning = merge.getByText(
+          "The task or its evidence changed. Refresh and review the current state.",
+          { exact: true },
+        );
+        await expect(staleWarning).toBeHidden();
+        await expect(approve).toBeVisible();
+        await approve.evaluate((button, head) => {
+          const fixture = window as typeof window & ApprovalFixture;
+          fixture.moveHeadOnApproval(button, head);
         }, nextHead);
         await approve.click();
-        await expect(
-          merge.getByText(
-            "The task or its evidence changed. Refresh and review the current state.",
-          ),
-        ).toBeVisible();
+        await expect(staleWarning).toBeVisible();
+        const trace = await page.evaluate(
+          () => (window as typeof window & ApprovalFixture).approvalTrace,
+        );
+        expect(trace.captures).toEqual([
+          { trusted: true, enabled: true, previousHead: head },
+        ]);
+        expect(trace.reads).toEqual([
+          {
+            op: "task.get",
+            args: { task: { task_id: task.id } },
+            head: nextHead,
+          },
+          {
+            op: "merge.check",
+            args: { project_id: task.project_id, task_ids: [task.id] },
+            head: nextHead,
+          },
+        ]);
         expect(await actionRequests(page)).toEqual([]);
         await checkButton.click();
         await expect(
           merge.getByText(nextHead, { exact: true }).first(),
         ).toBeVisible();
         await expect(approve).toBeDisabled();
+        expect(await actionRequests(page)).toEqual([]);
       } else {
         await approve.click();
         await expect(
