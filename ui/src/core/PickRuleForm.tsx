@@ -125,12 +125,19 @@ function modelTiers(tables: Policy | undefined) {
   return tiers;
 }
 
+type ManualEditor = {
+  activeId: () => string | undefined;
+  open: (id: string) => boolean;
+  close: (id: string) => void;
+};
+
 function RuleRow(props: {
   row: Policy;
   catalogs: Catalogs;
   index: number;
   count: number;
   disabled: boolean;
+  manualEditor: ManualEditor;
   issue?: RuleIssue;
   tierFor: TierLookup;
   onChange: (row: Policy) => void;
@@ -138,6 +145,11 @@ function RuleRow(props: {
   onRemove: () => void;
 }) {
   const id = createUniqueId();
+  const manualHintId = id + "-manual-help";
+  const editingManualModel = () =>
+    props.manualEditor.activeId() === manualHintId;
+  const controlsLocked = () =>
+    props.disabled || !!props.manualEditor.activeId();
   const client = () => field(props.row, "client");
   const model = () => field(props.row, "model");
   const tier = () =>
@@ -164,7 +176,7 @@ function RuleRow(props: {
   const savedEffort = () =>
     allowedEfforts().includes(effort()) ? "" : effort();
   const canClearEffort = () => !!listed() && !!savedEffort();
-  const [manualModel, setManualModel] = createSignal<string>();
+  const [manualModel, setManualModel] = createSignal("");
   const [invalidModel, setInvalidModel] = createSignal(false);
   let modelInput: HTMLInputElement | undefined;
   let releaseModelMenu: (() => void) | undefined;
@@ -172,13 +184,12 @@ function RuleRow(props: {
     releaseModelMenu?.();
     releaseModelMenu = undefined;
   };
-  onCleanup(closeModelMenu);
-  createEffect(
-    () => [client(), model()],
-    () => setManualModel(undefined),
-  );
+  onCleanup(() => {
+    closeModelMenu();
+    props.manualEditor.close(manualHintId);
+  });
   const endManualEdit = () => {
-    setManualModel(undefined);
+    props.manualEditor.close(manualHintId);
     onSettled(() => document.getElementById(id + "-model")?.focus());
   };
   const changeModel = (value: string) => {
@@ -192,14 +203,14 @@ function RuleRow(props: {
   };
   const applyManualModel = () => {
     const value = manualModel();
-    if (value === undefined || props.disabled) return;
+    if (!editingManualModel() || props.disabled) return;
     if (!modelPattern.test(value)) {
       setInvalidModel(true);
       modelInput?.focus();
       return;
     }
-    changeModel(value);
     endManualEdit();
+    changeModel(value);
   };
   const [editingTier, setEditingTier] = createSignal(false);
   const needsTier = () =>
@@ -292,7 +303,7 @@ function RuleRow(props: {
           label={text.client}
           value={client()}
           options={clientOptions()}
-          disabled={props.disabled}
+          disabled={controlsLocked()}
           describedBy={missingModel() ? undefined : describe()}
           onChange={(value) => {
             if (value === client()) return;
@@ -316,7 +327,7 @@ function RuleRow(props: {
               class={model() ? undefined : "pick-rule-placeholder"}
               value={model() ? listedModel(model()) : ""}
               options={modelOptions()}
-              disabled={props.disabled || source === "no-client"}
+              disabled={controlsLocked() || source === "no-client"}
               describedBy={describe() ?? describeSuggestions()}
               onOpen={() => {
                 if (typeof source !== "string")
@@ -324,9 +335,11 @@ function RuleRow(props: {
               }}
               onClose={closeModelMenu}
               onChange={(value) => {
+                if (controlsLocked()) return;
                 if (value === manualOption) {
-                  setInvalidModel(false);
                   setManualModel(model());
+                  setInvalidModel(false);
+                  if (!props.manualEditor.open(manualHintId)) return;
                   onSettled(() => modelInput?.focus());
                 } else {
                   changeModel(value.slice("model:".length));
@@ -345,7 +358,7 @@ function RuleRow(props: {
           value={effort()}
           options={effortOptions()}
           disabled={
-            props.disabled || (!allowedEfforts().length && !canClearEffort())
+            controlsLocked() || (!allowedEfforts().length && !canClearEffort())
           }
           describedBy={
             missingModel() ? undefined : (describe() ?? describeSuggestions())
@@ -362,7 +375,7 @@ function RuleRow(props: {
           data-move="-1"
           aria-label={text.moveUp}
           title={text.moveUp}
-          disabled={props.disabled || props.index === 0}
+          disabled={controlsLocked() || props.index === 0}
           onClick={() => props.onMove(-1)}
         >
           <ChevronDown />
@@ -373,7 +386,7 @@ function RuleRow(props: {
           data-move="1"
           aria-label={text.moveDown}
           title={text.moveDown}
-          disabled={props.disabled || props.index === props.count - 1}
+          disabled={controlsLocked() || props.index === props.count - 1}
           onClick={() => props.onMove(1)}
         >
           <ChevronDown />
@@ -383,7 +396,7 @@ function RuleRow(props: {
           type="button"
           aria-label={text.removeRule}
           title={text.removeRule}
-          disabled={props.disabled || props.count === 1}
+          disabled={controlsLocked() || props.count === 1}
           onClick={props.onRemove}
         >
           <TrashIcon />
@@ -399,7 +412,7 @@ function RuleRow(props: {
           {text.savedModelId} <bdi title={model()}>{model()}</bdi>
         </p>
       </Show>
-      <Show when={manualModel() !== undefined}>
+      <Show when={editingManualModel()}>
         <div class="pick-rule-model-input">
           <label for={id + "-manual-model"}>{strings.modelPicker.custom}</label>
           <input
@@ -414,7 +427,9 @@ function RuleRow(props: {
             disabled={props.disabled}
             aria-invalid={invalidModel() ? "true" : undefined}
             aria-describedby={
-              invalidModel() ? id + "-invalid-model" : undefined
+              invalidModel()
+                ? manualHintId + " " + id + "-invalid-model"
+                : manualHintId
             }
             onInput={(event) => {
               setManualModel(event.currentTarget.value);
@@ -438,6 +453,9 @@ function RuleRow(props: {
           <button type="button" onClick={endManualEdit}>
             {text.cancelModelId}
           </button>
+          <p id={manualHintId} class="muted pick-rule-model-hint">
+            {text.finishModelId}
+          </p>
           <Show when={invalidModel()}>
             <p
               id={id + "-invalid-model"}
@@ -459,7 +477,7 @@ function RuleRow(props: {
             max={maxTier}
             step={1}
             value={tier() ?? ""}
-            disabled={props.disabled}
+            disabled={controlsLocked()}
             aria-describedby={[id + "-tier-help", describe()]
               .filter(Boolean)
               .join(" ")}
@@ -488,10 +506,13 @@ function RuleKind(props: {
   rows: unknown;
   catalogs: Catalogs;
   disabled: boolean;
+  manualEditor: ManualEditor;
   issue?: RuleIssue;
   tierFor: TierLookup;
   onChange: (rows: unknown[]) => void;
 }) {
+  const controlsLocked = () =>
+    props.disabled || !!props.manualEditor.activeId();
   const rows = (): unknown[] => (Array.isArray(props.rows) ? props.rows : []);
   const malformed = () =>
     props.rows !== undefined && !Array.isArray(props.rows);
@@ -522,6 +543,7 @@ function RuleKind(props: {
   });
 
   function move(index: number, step: number) {
+    if (controlsLocked()) return;
     const moved = rows().slice();
     const next = index + step;
     [moved[index], moved[next]] = [moved[next], moved[index]];
@@ -546,7 +568,12 @@ function RuleKind(props: {
       open={props.kind === "standing" || props.kind === "client"}
       ref={(element) => (details = element)}
     >
-      <summary>
+      <summary
+        aria-disabled={props.manualEditor.activeId() ? "true" : undefined}
+        onClick={(event) => {
+          if (props.manualEditor.activeId()) event.preventDefault();
+        }}
+      >
         <span>{text.kinds[props.kind]}</span>
         <span class="muted">{rows().length}</span>
       </summary>
@@ -587,6 +614,7 @@ function RuleKind(props: {
                   index={index}
                   count={rows().length}
                   disabled={props.disabled}
+                  manualEditor={props.manualEditor}
                   issue={rowIssue(index)}
                   tierFor={props.tierFor}
                   onChange={(updated) =>
@@ -596,6 +624,7 @@ function RuleKind(props: {
                   }
                   onMove={(step) => move(index, step)}
                   onRemove={() => {
+                    if (controlsLocked()) return;
                     props.onChange(rows().filter((_, i) => i !== index));
                     onSettled(() => add?.focus());
                   }}
@@ -608,8 +637,9 @@ function RuleKind(props: {
       <button
         type="button"
         ref={(element) => (add = element)}
-        disabled={props.disabled || malformed()}
+        disabled={controlsLocked() || malformed()}
         onClick={() => {
+          if (controlsLocked()) return;
           props.onChange([
             ...rows(),
             { client: "", model: "", effort: null, tier: null },
@@ -634,6 +664,7 @@ export function PickRuleForm(props: {
   policy: Policy;
   accounts: () => AccountActions | null;
   disabled: boolean;
+  manualEditor: ManualEditor;
   issue?: RuleIssue;
   onChange: (policy: Policy) => void;
 }) {
@@ -665,6 +696,7 @@ export function PickRuleForm(props: {
                 rows={tables()[kind]}
                 catalogs={catalogs}
                 disabled={props.disabled}
+                manualEditor={props.manualEditor}
                 issue={props.issue}
                 tierFor={tierFor}
                 onChange={(rows) =>

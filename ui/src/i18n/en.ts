@@ -261,6 +261,7 @@ export const en = {
       enterModelId: "Enter model ID…",
       useModelId: "Use model ID",
       cancelModelId: "Cancel",
+      finishModelId: "Use the model ID or cancel to continue editing.",
       invalidModelId: "Enter a valid model ID without spaces.",
       savedModelId: "Saved model ID",
       clearEffort: "Clear effort",

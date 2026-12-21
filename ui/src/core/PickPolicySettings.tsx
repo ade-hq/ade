@@ -210,6 +210,9 @@ function PolicyEditor(props: { core: CoreActions }) {
   const [discarding, setDiscarding] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
   const [advanced, setAdvanced] = createSignal(false);
+  const [manualEditorId, setManualEditorId] = createSignal<string>();
+  // Event handlers need the current editor before Solid flushes the view.
+  let activeManualEditorId: string | undefined;
   const parsed = createMemo(() => {
     try {
       return parsePolicy(draft());
@@ -219,7 +222,25 @@ function PolicyEditor(props: { core: CoreActions }) {
   });
   const issue = createMemo(() => ruleIssue(action.error()));
   const locked = () => action.running() || discarding();
+  const manualEditing = () => !!manualEditorId() || !!activeManualEditorId;
+  const blocked = () => locked() || manualEditing();
+  const manualEditor = {
+    activeId: manualEditorId,
+    open(id: string) {
+      if (blocked() || advanced()) return false;
+      activeManualEditorId = id;
+      setManualEditorId(id);
+      return true;
+    },
+    close(id: string) {
+      if (activeManualEditorId !== id) return;
+      activeManualEditorId = undefined;
+      setManualEditorId(undefined);
+    },
+  };
   function edit(document: string) {
+    // Apply releases the editor and updates the draft in the same turn.
+    if (locked() || activeManualEditorId) return;
     setSaved(false);
     action.clear();
     setDraft(document);
@@ -240,7 +261,7 @@ function PolicyEditor(props: { core: CoreActions }) {
   createEffect(
     () => loadError() ?? diagnostic() ?? conflict(),
     (issue) => {
-      if (issue) setAdvanced(true);
+      if (issue && !manualEditing()) setAdvanced(true);
     },
   );
 
@@ -254,6 +275,7 @@ function PolicyEditor(props: { core: CoreActions }) {
   }
 
   function load() {
+    if (manualEditing() || action.running()) return;
     setDiscarding(false);
     return action.run(async () => {
       const current = await loadPolicy();
@@ -271,6 +293,7 @@ function PolicyEditor(props: { core: CoreActions }) {
   });
 
   function loadLatest() {
+    if (blocked()) return;
     void action.run(async () => {
       const latest = await loadPolicy();
       if (latest) setConflict({ latest });
@@ -280,7 +303,7 @@ function PolicyEditor(props: { core: CoreActions }) {
   function rebase() {
     const initial = base();
     const latest = conflict()?.latest;
-    if (!initial || !latest || action.running()) return;
+    if (!initial || !latest || blocked()) return;
     void action.run(async () => {
       const policy = parsePolicy(draft());
       if (latest.diagnostic) {
@@ -298,7 +321,7 @@ function PolicyEditor(props: { core: CoreActions }) {
   function save(event: SubmitEvent) {
     event.preventDefault();
     const initial = base();
-    if (!initial || action.running() || conflict() || discarding()) return;
+    if (!initial || conflict() || blocked()) return;
     void action.run(async (track) => {
       const policy = parsePolicy(draft());
       const client = requiredClient(props.core.terminalClient());
@@ -347,6 +370,7 @@ function PolicyEditor(props: { core: CoreActions }) {
                 policy={policy()}
                 accounts={props.core.accounts}
                 disabled={locked()}
+                manualEditor={manualEditor}
                 issue={issue()}
                 onChange={(next) => edit(formatted(next))}
               />
@@ -373,9 +397,22 @@ function PolicyEditor(props: { core: CoreActions }) {
       <details
         class="pick-policy-advanced"
         open={advanced()}
-        onToggle={(event) => setAdvanced(event.currentTarget.open)}
+        onToggle={(event) => {
+          if (manualEditing()) {
+            event.currentTarget.open = false;
+            return;
+          }
+          setAdvanced(event.currentTarget.open);
+        }}
       >
-        <summary>{text.advanced}</summary>
+        <summary
+          aria-disabled={manualEditorId() ? "true" : undefined}
+          onClick={(event) => {
+            if (manualEditing()) event.preventDefault();
+          }}
+        >
+          {text.advanced}
+        </summary>
         <div>
           <Show when={base()}>
             <p class="muted">{text.returnToForm}</p>
@@ -395,7 +432,7 @@ function PolicyEditor(props: { core: CoreActions }) {
                   autocomplete="off"
                   translate="no"
                   value={draft()}
-                  readonly={locked()}
+                  readonly={blocked()}
                   onInput={(event) => edit(event.currentTarget.value)}
                 />
               </div>
@@ -447,7 +484,7 @@ function PolicyEditor(props: { core: CoreActions }) {
           {(error) => <PickError error={error} />}
         </Show>
       </Show>
-      <Show when={action.running() || saved()}>
+      <Show when={action.running() || (saved() && !manualEditorId())}>
         <p class="muted" role="status" id="pick-policy-status">
           {action.running() ? text.working : text.saved}
         </p>
@@ -467,15 +504,16 @@ function PolicyEditor(props: { core: CoreActions }) {
               <button
                 class="primary"
                 type="submit"
-                disabled={action.running() || !!conflict() || unchanged()}
+                disabled={blocked() || !!conflict() || unchanged()}
                 aria-describedby={
-                  action.running()
+                  manualEditorId() ??
+                  (action.running()
                     ? "pick-policy-status"
                     : conflict()
                       ? "pick-policy-conflict"
                       : unchanged()
                         ? "pick-policy-unchanged"
-                        : undefined
+                        : undefined)
                 }
               >
                 {base()?.diagnostic ? text.repair : text.save}
@@ -487,18 +525,14 @@ function PolicyEditor(props: { core: CoreActions }) {
                 fallback={
                   <button
                     type="button"
-                    disabled={action.running()}
+                    disabled={blocked()}
                     onClick={loadLatest}
                   >
                     {text.loadLatest}
                   </button>
                 }
               >
-                <button
-                  type="button"
-                  disabled={action.running()}
-                  onClick={rebase}
-                >
+                <button type="button" disabled={blocked()} onClick={rebase}>
                   {text.rebase}
                 </button>
               </Show>
@@ -506,8 +540,9 @@ function PolicyEditor(props: { core: CoreActions }) {
             <button
               class="quiet"
               type="button"
-              disabled={action.running()}
+              disabled={blocked()}
               onClick={() => {
+                if (blocked()) return;
                 if (changed() || conflict()) setDiscarding(true);
                 else void load();
               }}
