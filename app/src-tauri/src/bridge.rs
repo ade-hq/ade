@@ -175,7 +175,9 @@ enum Launch {
     #[default]
     Idle,
     Submitting,
-    AwaitingInstance,
+    AwaitingInstance {
+        retry_at: Instant,
+    },
 }
 
 #[cfg(not(feature = "e2e"))]
@@ -227,36 +229,43 @@ impl CoreStarts {
         prepare: impl FnOnce() -> Result<(), PlatformError>,
         running: impl FnOnce() -> Result<bool, PlatformError>,
         submit: impl FnOnce() -> Result<Started, PlatformError>,
+        now: impl Fn() -> Instant,
     ) -> Result<(), PlatformError> {
         self.check(admission)?;
         prepare()?;
         let mut slot = self.lock();
         self.check_admission(&slot, admission)?;
-        match slot.launch {
-            Launch::AwaitingInstance => {
-                let id = slot.launch_id;
-                drop(slot);
-                let observed = self.observe_launch(admission, id, running)?;
-                self.check(admission)?;
-                if observed {
-                    return Ok(());
-                }
-                return Err(PlatformError::Conflict {
-                    what: "core startup",
-                    reason: "a previous start has yet to report a live instance".into(),
-                });
+        if matches!(slot.launch, Launch::AwaitingInstance { .. }) {
+            let id = slot.launch_id;
+            drop(slot);
+            let observed = self.observe_launch(admission, id, running)?;
+            slot = self.lock();
+            self.check_admission(&slot, admission)?;
+            if observed && slot.launch_id == id {
+                return Ok(());
             }
+        }
+        match slot.launch {
             Launch::Submitting => {
                 return Err(PlatformError::Conflict {
                     what: "core startup",
                     reason: "another start is being submitted".into(),
                 });
             }
-            Launch::Idle => {
-                slot.launch_id = slot.launch_id.wrapping_add(1);
-                slot.launch = Launch::Submitting;
+            Launch::AwaitingInstance { retry_at } if now() < retry_at => {
+                return Err(PlatformError::Conflict {
+                    what: "core startup",
+                    reason: "a previous start is still within its instance observation window"
+                        .into(),
+                });
             }
+            _ => {}
         }
+        // The retry window permits another idempotent start. Close must still
+        // account for the outstanding submission if the retry is refused.
+        let previous = slot.launch;
+        slot.launch_id = slot.launch_id.wrapping_add(1);
+        slot.launch = Launch::Submitting;
         drop(slot);
 
         // Close can see this submission before the platform call returns. A
@@ -264,8 +273,14 @@ impl CoreStarts {
         let result = submit();
         self.lock().launch = match &result {
             Ok(Started::AlreadyRunning { .. } | Started::Detached { .. })
-            | Err(PlatformError::Unsupported { .. }) => Launch::Idle,
-            Ok(Started::ServiceManager) | Err(_) => Launch::AwaitingInstance,
+                if previous == Launch::Idle =>
+            {
+                Launch::Idle
+            }
+            Err(PlatformError::Unsupported { .. }) => previous,
+            Ok(_) | Err(_) => Launch::AwaitingInstance {
+                retry_at: now() + START_BOUND,
+            },
         };
         result.and_then(|_| self.check(admission))
     }
@@ -285,7 +300,7 @@ impl CoreStarts {
         if slot.launch_id != id {
             return Ok(false);
         }
-        if slot.launch == Launch::AwaitingInstance {
+        if matches!(slot.launch, Launch::AwaitingInstance { .. }) {
             slot.launch = Launch::Idle;
         }
         Ok(true)
@@ -293,7 +308,7 @@ impl CoreStarts {
 
     fn awaiting_instance(&self) -> Option<u64> {
         let slot = self.lock();
-        (slot.launch == Launch::AwaitingInstance).then_some(slot.launch_id)
+        matches!(slot.launch, Launch::AwaitingInstance { .. }).then_some(slot.launch_id)
     }
 
     pub(crate) fn begin_close(self: &Arc<Self>) -> Result<ClosingCore, PlatformError> {
@@ -338,11 +353,11 @@ impl ClosingCore {
                 Launch::Idle => return stop().map(drop),
                 // A rendezvous that disappears before stop leaves the launch
                 // unresolved, just as an empty rendezvous does.
-                Launch::AwaitingInstance if running()? && stop()? != Stopped::NotRunning => {
+                Launch::AwaitingInstance { .. } if running()? && stop()? != Stopped::NotRunning => {
                     self.starts.lock().launch = Launch::Idle;
                     return Ok(());
                 }
-                Launch::Submitting | Launch::AwaitingInstance => {}
+                Launch::Submitting | Launch::AwaitingInstance { .. } => {}
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -412,6 +427,7 @@ pub(crate) fn start_core(
         },
         || core_has_record(platform),
         || platform.lifetime.start(StartWait::No),
+        Instant::now,
     )
 }
 
@@ -473,10 +489,17 @@ pub async fn core_open(
     {
         let starts = bridge.core_starts.clone();
         if let Some(id) = starts.awaiting_instance() {
-            let _observer = tauri::async_runtime::spawn_blocking(move || {
+            // Let a successful connection settle its launch before callers can
+            // act on the connected core, including a later upgrade restart.
+            let _ = tauri::async_runtime::spawn_blocking(move || {
                 starts.observe_launch(admission, id, || core_has_record(&platform))
-            });
+            })
+            .await;
         }
+        bridge
+            .core_starts
+            .check(admission)
+            .map_err(|_| BridgeError::closed("the window is closing"))?;
     }
     let (reader, writer) = tokio::io::split(connection.stream);
     let label = webview.label().to_owned();

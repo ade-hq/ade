@@ -515,7 +515,7 @@ pub(crate) async fn daily_backup_restore(webview: Webview, id: String) -> Reply 
 mod tests {
     use super::*;
     use crate::bridge::CoreStarts;
-    use ade_platform::{PlatformError, Started, Stopped};
+    use ade_platform::{PlatformError, START_BOUND, Started, Stopped};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -1030,6 +1030,7 @@ mod tests {
                 },
                 || panic!("the late install did not submit a start"),
                 || panic!("submitted a start after close"),
+                Instant::now,
             );
             assert!(matches!(start, Err(PlatformError::Closed { .. })));
             assert_eq!(starts.admit().is_ok(), !stop_succeeds);
@@ -1053,6 +1054,7 @@ mod tests {
                 assert!(matches!(stopped, Err(PlatformError::Timeout { .. })));
                 Ok(Started::ServiceManager)
             },
+            Instant::now,
         );
         assert!(matches!(start, Err(PlatformError::Closed { .. })));
 
@@ -1070,6 +1072,7 @@ mod tests {
                 Ok(true)
             },
             || panic!("submitted another start while the first was unresolved"),
+            Instant::now,
         );
         assert!(matches!(
             stale_observation,
@@ -1100,5 +1103,91 @@ mod tests {
             .unwrap();
         closing.keep_closed();
         assert!(starts.admit().is_err());
+    }
+
+    #[test]
+    fn ambiguous_submission_error_allows_bounded_retry_without_losing_stop_evidence() {
+        let starts = Arc::new(CoreStarts::default());
+        let clock = std::cell::Cell::new(Instant::now());
+        let now = || clock.get();
+        let attempt = |submit: fn() -> Result<Started, PlatformError>| {
+            starts.start(
+                starts.admit().unwrap(),
+                || Ok(()),
+                || Ok(false),
+                submit,
+                now,
+            )
+        };
+        let wait_for_start = PlatformError::Timeout {
+            what: "submit the native start",
+            after: START_BOUND,
+        };
+        assert!(matches!(
+            starts.start(
+                starts.admit().unwrap(),
+                || Ok(()),
+                || panic!("first submission has no prior launch"),
+                || Err(wait_for_start),
+                now,
+            ),
+            Err(PlatformError::Timeout { .. })
+        ));
+
+        let unobserved_close = || {
+            let closing = starts.begin_close().unwrap();
+            let stopped = closing.stop_after_starts(
+                Duration::ZERO,
+                || Ok(false),
+                || panic!("stop cannot settle a launch without a record"),
+            );
+            assert!(matches!(stopped, Err(PlatformError::Timeout { .. })));
+        };
+        unobserved_close();
+        assert!(matches!(
+            attempt(|| panic!("retried before the observation window elapsed")),
+            Err(PlatformError::Conflict { .. })
+        ));
+
+        clock.set(now() + START_BOUND);
+        assert!(matches!(
+            attempt(|| Err(PlatformError::unsupported("test start after timeout"))),
+            Err(PlatformError::Unsupported { .. })
+        ));
+        unobserved_close();
+
+        // The repaired start succeeds while the earlier manager submission
+        // still lacks a confirmed instance.
+        attempt(|| Ok(Started::Detached { pid: 42 })).unwrap();
+        unobserved_close();
+        let closing = starts.begin_close().unwrap();
+        closing
+            .stop_after_starts(Duration::ZERO, || Ok(true), || Ok(Stopped::Graceful))
+            .unwrap();
+        closing.keep_closed();
+        assert!(starts.admit().is_err());
+    }
+
+    #[test]
+    fn definite_start_refusal_without_a_prior_submission_leaves_close_idle() {
+        let starts = Arc::new(CoreStarts::default());
+        assert!(matches!(
+            starts.start(
+                starts.admit().unwrap(),
+                || Ok(()),
+                || panic!("first submission has no prior launch"),
+                || Err(PlatformError::unsupported("test start")),
+                Instant::now,
+            ),
+            Err(PlatformError::Unsupported { .. })
+        ));
+        let closing = starts.begin_close().unwrap();
+        closing
+            .stop_after_starts(
+                Duration::ZERO,
+                || panic!("a definite refusal created an outstanding launch"),
+                || Ok(Stopped::NotRunning),
+            )
+            .unwrap();
     }
 }
