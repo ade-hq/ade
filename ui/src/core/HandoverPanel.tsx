@@ -610,7 +610,7 @@ export function HandoverPanel(props: {
           <span aria-hidden="true">×</span>
         </button>
       </div>
-      <div class="handover-columns">
+      <div class="handover-columns" data-place-scroll="">
         <div class="handover-fields">
           <div class="single-agent-field">
             <label for={ids.client}>{text.client}</label>
