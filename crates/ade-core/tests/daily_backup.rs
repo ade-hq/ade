@@ -297,8 +297,13 @@ fn uses_the_platform_durability_retry_and_reports_unconfirmed_publication() {
     assert!(fixture.directory().join(&first.id).exists());
     assert!(daily::candidates(fixture.platform.paths.as_ref(), &guard, BUDGET).is_err());
     fixture.faults.set_faults(|faults| {
-        faults.paths.rename = Durability::Works;
         faults.paths.sync_dir = Durability::Works;
+        faults.paths.sync_file = Durability::Fails;
+    });
+    assert!(daily::candidates(fixture.platform.paths.as_ref(), &guard, BUDGET).is_err());
+    fixture.faults.set_faults(|faults| {
+        faults.paths.rename = Durability::Works;
+        faults.paths.sync_file = Durability::Works;
     });
     assert!(matches!(
         fixture.run(&backup, &guard, 2).unwrap(),
@@ -355,20 +360,13 @@ fn native_platform_publishes_a_private_standalone_snapshot() {
             .unwrap(),
         Outcome::AlreadyPublished(candidate)
     );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(
-            fs::metadata(path.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
-        );
+    let directory = path.parent().unwrap();
+    assert!(fs::symlink_metadata(&path).unwrap().is_file());
+    assert!(fs::symlink_metadata(directory).unwrap().is_dir());
+    if let Some(mode) = fake::unix_mode(&path) {
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    if let Some(mode) = fake::unix_mode(directory) {
+        assert_eq!(mode & 0o777, 0o700);
     }
 }

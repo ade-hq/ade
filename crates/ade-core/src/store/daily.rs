@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ade_platform::backup::TEMP_INFIX;
+use ade_platform::backup::{TEMP_INFIX, sync_backup_directory, sync_published_backup_file};
 use ade_platform::{
     InstanceGuard, Paths, PlatformError, Verdict, is_link, open_regular_nofollow, publish_backup,
     sqlite_nofollow_path,
@@ -437,23 +437,13 @@ fn confirm(
     }
     // A final basename may survive an interrupted publication. Reconfirm it
     // before use, including the directory entry that first created the folder.
-    // On Windows the platform confirms file metadata with FlushFileBuffers.
     for candidate in candidates {
         work.check()?;
-        paths.sync_file(&open_regular_nofollow(&directory.join(&candidate.id))?)?;
+        sync_published_backup_file(paths, &directory.join(&candidate.id))?;
     }
-    sync_directory(paths, directory)?;
-    sync_directory(paths, &paths.dirs().state)?;
+    sync_backup_directory(paths, directory)?;
+    sync_backup_directory(paths, &paths.dirs().state)?;
     work.check()
-}
-
-fn sync_directory(paths: &dyn Paths, directory: &Path) -> Result<(), StoreError> {
-    match paths.sync_dir(directory) {
-        // Windows' durability path uses the file flush when directory flush
-        // is unsupported. An actual I/O error still prevents confirmation.
-        Err(PlatformError::Unsupported { .. }) if cfg!(windows) => Ok(()),
-        result => result.map_err(Into::into),
-    }
 }
 
 fn rotate(
@@ -467,7 +457,7 @@ fn rotate(
         remove_if_exists(&directory.join(&candidate.id))
     })?;
     if candidates.len() > KEEP {
-        sync_directory(paths, directory)?;
+        sync_backup_directory(paths, directory)?;
     }
     work.check()
 }
