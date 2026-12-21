@@ -137,6 +137,7 @@ function fakeDesktop(setup: Setup) {
           error: {
             code: "permission_denied",
             message: "fixture refusal",
+            details: {},
             retryable: false,
             admitted: false,
           },
@@ -216,6 +217,7 @@ function fakeDesktop(setup: Setup) {
       },
       async invoke(command: string, args: unknown) {
         if (command === "desktop_build") return setup.desktop;
+        if (command === "editor_options") return [];
         if (command === "core_open") {
           if (connection === "offline")
             throw new Error("Fixture endpoint unavailable");
