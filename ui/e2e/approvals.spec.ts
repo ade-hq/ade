@@ -1567,6 +1567,7 @@ for (const language of ["ru", "en"] as const) {
   }, info) => {
     const beforeRead: PermissionBoundsRead = {};
     const afterRead: PermissionBoundsRead = {};
+    let failedIterationWidth: number | null = null;
     try {
       const ru = language === "ru";
       await page.addInitScript((locale) => {
@@ -1586,6 +1587,7 @@ for (const language of ["ru", "en"] as const) {
         name: ru ? "Изменить права роли" : "Change role permissions",
       });
       for (const width of [390, 1024, 1200, 1440]) {
+        failedIterationWidth = width;
         await page.setViewportSize({
           width,
           height: width === 390 ? 844 : 900,
@@ -1650,6 +1652,7 @@ for (const language of ["ru", "en"] as const) {
         // order. Browser callback times and runner times have separate origins.
         const evidence = {
           width: 390,
+          failedIterationWidth,
           language,
           runnerMonotonicMs: { before: beforeRead, after: afterRead },
           pageMonotonic: recording ?? "unknown",
