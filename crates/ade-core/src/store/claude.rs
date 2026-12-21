@@ -1666,7 +1666,7 @@ mod tests {
         let reported_text_matches = reported_text == reader_text;
         assert_eq!(
             reported_text_matches,
-            !cfg!(windows),
+            std::path::MAIN_SEPARATOR == '/',
             "unexpected spelling relationship in the synthetic fixture"
         );
 
