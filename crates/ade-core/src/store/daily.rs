@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::ffi::{c_int, c_void};
 use std::fs::{self, File, TryLockError};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -18,6 +18,7 @@ use ade_platform::{
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{OpenFlags, ffi};
+use sha2::{Digest, Sha256};
 
 use super::database::{
     DATABASE, SCHEMA_VERSION, connect, file_exists, remove_if_exists, verify_backup,
@@ -273,6 +274,106 @@ pub fn resolve(
     Ok(Some(path))
 }
 
+/// Captures the exact verified bytes to show for confirmation. Pass the returned
+/// opaque ID to `store::restore_daily`. A missing or invalid copy returns None.
+pub fn restore_id(
+    paths: &dyn Paths,
+    _guard: &InstanceGuard,
+    basename: &str,
+    budget: Duration,
+) -> Result<Option<String>, StoreError> {
+    let stopping = AtomicBool::new(false);
+    let work = Work::new(budget, &stopping)?;
+    let candidate =
+        parse(basename).ok_or(StoreError::InvalidData("invalid daily backup basename"))?;
+    require_directory(&paths.dirs().state)?;
+    let Some(directory) = existing_directory(paths)? else {
+        return Ok(None);
+    };
+    let _lock = lock(paths, &directory)?;
+    let path = directory.join(basename);
+    if !file_exists(&path)? {
+        return Ok(None);
+    }
+    let digest = hash_copy(open_regular_nofollow(&path)?, io::sink(), &work)?;
+    if verify(&path, &candidate, &work)? != Verdict::Valid {
+        return Ok(None);
+    }
+    confirm(paths, &directory, &[candidate], &work)?;
+    if hash_copy(open_regular_nofollow(&path)?, io::sink(), &work)? != digest
+        || has_sidecars(&path)?
+    {
+        return Err(StoreError::InvalidData(
+            "daily backup changed during confirmation",
+        ));
+    }
+    Ok(Some(format!("{basename}@{}", hex::encode(digest))))
+}
+
+pub(super) fn parse_restore_id(id: &str) -> Result<(Candidate, [u8; 32]), StoreError> {
+    let invalid = || StoreError::InvalidData("invalid daily restore ID");
+    let (basename, digest) = id.split_once('@').ok_or_else(invalid)?;
+    let candidate = parse(basename).ok_or_else(invalid)?;
+    let mut bytes = [0; 32];
+    if digest.bytes().any(|byte| byte.is_ascii_uppercase())
+        || hex::decode_to_slice(digest, &mut bytes).is_err()
+    {
+        return Err(invalid());
+    }
+    Ok((candidate, bytes))
+}
+
+pub(super) fn require_directory(path: &Path) -> Result<(), StoreError> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || is_link(&metadata) {
+        return Err(StoreError::InvalidData("invalid offline restore directory"));
+    }
+    Ok(())
+}
+
+/// Hold the daily lock while staging the chosen source. The caller also holds
+/// the exclusive instance guard, fencing the scheduler.
+pub(super) fn with_restore_source<T>(
+    paths: &dyn Paths,
+    candidate: &Candidate,
+    stage: impl FnOnce(File) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    let missing = || StoreError::InvalidData("selected daily backup is no longer available");
+    let directory = existing_directory(paths)?.ok_or_else(missing)?;
+    let _lock = lock(paths, &directory)?;
+    let path = directory.join(&candidate.id);
+    if !file_exists(&path)? {
+        return Err(missing());
+    }
+    let file = open_regular_nofollow(&path)?;
+    if has_sidecars(&path)? {
+        return Err(StoreError::InvalidData("daily backup has SQLite sidecars"));
+    }
+    let staged = stage(file)?;
+    if has_sidecars(&path)? {
+        return Err(StoreError::InvalidData("daily backup has SQLite sidecars"));
+    }
+    Ok(staged)
+}
+
+pub(super) fn hash_copy(
+    mut source: File,
+    mut destination: impl Write,
+    work: &Work<'_>,
+) -> Result<[u8; 32], StoreError> {
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 32 * 1024];
+    loop {
+        work.check()?;
+        let count = source.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(hash.finalize().into());
+        }
+        destination.write_all(&buffer[..count])?;
+        hash.update(&buffer[..count]);
+    }
+}
+
 fn existing_directory(paths: &dyn Paths) -> Result<Option<PathBuf>, StoreError> {
     let directory = paths.dirs().state.join(DIRECTORY);
     match fs::symlink_metadata(&directory) {
@@ -377,7 +478,11 @@ fn scan(directory: &Path, work: &Work<'_>) -> Result<Vec<Candidate>, StoreError>
     Ok(candidates)
 }
 
-fn verify(path: &Path, backup: &Candidate, work: &Work<'_>) -> Result<Verdict, StoreError> {
+pub(super) fn verify(
+    path: &Path,
+    backup: &Candidate,
+    work: &Work<'_>,
+) -> Result<Verdict, StoreError> {
     work.check()?;
     let meta = fs::symlink_metadata(path)?;
     let invalid = || Verdict::Invalid {
@@ -498,13 +603,13 @@ fn prune(
     Ok(())
 }
 
-struct Work<'a> {
+pub(super) struct Work<'a> {
     deadline: Instant,
     stopping: &'a AtomicBool,
 }
 
 impl<'a> Work<'a> {
-    fn new(budget: Duration, stopping: &'a AtomicBool) -> Result<Self, StoreError> {
+    pub(super) fn new(budget: Duration, stopping: &'a AtomicBool) -> Result<Self, StoreError> {
         let deadline = Instant::now()
             .checked_add(budget)
             .ok_or(StoreError::InvalidData("invalid daily backup time budget"))?;
@@ -515,7 +620,7 @@ impl<'a> Work<'a> {
         self.stopping.load(Ordering::Relaxed)
     }
 
-    fn check(&self) -> Result<(), StoreError> {
+    pub(super) fn check(&self) -> Result<(), StoreError> {
         if self.stopped() {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "daily backup stopped").into());
         }
