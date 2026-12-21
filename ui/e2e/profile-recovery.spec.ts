@@ -825,6 +825,8 @@ const labels = {
     more: "More actions",
     open: "Replace agent…",
     form: "Replace agent",
+    replace: "Replace",
+    cancelReplace: "Cancel",
     account: "Account",
     model: "Model",
     other: "Other model…",
@@ -848,6 +850,8 @@ const labels = {
     more: "Ещё действия",
     open: "Заменить агента…",
     form: "Заменить агента",
+    replace: "Заменить",
+    cancelReplace: "Отмена",
     account: "Аккаунт",
     model: "Модель",
     other: "Другая модель…",
@@ -909,19 +913,35 @@ async function expectClearOfFooter(target: Locator) {
     .poll(() =>
       target.evaluate((element) => {
         const panel = element.closest(".role-options-popover");
+        const scroller = panel?.querySelector(".handover-columns");
         const footer = panel?.querySelector(".handover-actions");
-        if (!panel || !footer) return null;
+        if (!panel || !scroller || !footer) return null;
+        const targetBox = element.getBoundingClientRect();
+        const scrollerBox = scroller.getBoundingClientRect();
         const footerBox = footer.getBoundingClientRect();
+        const panelStyle = getComputedStyle(panel);
         const panelBottom =
           panel.getBoundingClientRect().bottom -
-          Number.parseFloat(getComputedStyle(panel).borderBottomWidth);
+          Number.parseFloat(panelStyle.borderBottomWidth) -
+          Number.parseFloat(panelStyle.paddingBottom);
         return {
-          aboveFooter: element.getBoundingClientRect().bottom <= footerBox.top,
+          aboveFooter: targetBox.bottom <= footerBox.top,
+          insideScroller:
+            targetBox.top >= scrollerBox.top &&
+            targetBox.bottom <= scrollerBox.bottom,
+          scrollerAboveFooter: scrollerBox.bottom <= footerBox.top,
+          footerInsideViewport: footerBox.bottom <= window.innerHeight,
           footerAtPanelEdge: Math.abs(footerBox.bottom - panelBottom) <= 1,
         };
       }),
     )
-    .toEqual({ aboveFooter: true, footerAtPanelEdge: true });
+    .toEqual({
+      aboveFooter: true,
+      insideScroller: true,
+      scrollerAboveFooter: true,
+      footerInsideViewport: true,
+      footerAtPanelEdge: true,
+    });
 }
 
 for (const language of ["en", "ru"] as const) {
@@ -968,6 +988,26 @@ for (const language of ["en", "ru"] as const) {
       const agentNote = form.getByRole("checkbox", { name: text.agentNote });
       await agentNote.uncheck();
 
+      if (width === 390) {
+        const sheet = header.getByRole("dialog", { name: text.form });
+        const actions = form.locator(".handover-actions");
+        for (const height of [360, 844]) {
+          await page.setViewportSize({ width, height });
+          if (height === 360) await noteField.scrollIntoViewIfNeeded();
+          await expect(sheet).toBeInViewport({ ratio: 1 });
+          await expectClearOfFooter(noteField);
+          await expect(
+            actions.getByRole("button", { name: text.replace, exact: true }),
+          ).toBeInViewport({ ratio: 1 });
+          await expect(
+            actions.getByRole("button", {
+              name: text.cancelReplace,
+              exact: true,
+            }),
+          ).toBeInViewport({ ratio: 1 });
+        }
+      }
+
       const modelFieldButton = form.getByRole("combobox", {
         name: text.model,
         exact: true,
@@ -992,6 +1032,7 @@ for (const language of ["en", "ru"] as const) {
       await review.focus();
       if (width === 390) {
         await expect(review).toBeFocused();
+        await expectClearOfFooter(review);
         await expectClearOfFooter(
           form.getByRole("region", { name: text.changed }),
         );
@@ -1023,6 +1064,12 @@ for (const language of ["en", "ru"] as const) {
           (element) => element.scrollWidth - element.clientWidth,
         ),
       ).toBeLessThanOrEqual(1);
+      if (width === 390)
+        expect(
+          await form
+            .locator(".handover-columns")
+            .evaluate((element) => element.scrollWidth - element.clientWidth),
+        ).toBeLessThanOrEqual(1);
       await shot(page, {
         path: info.outputPath(`profile-review-${language}-${width}.png`),
         animations: "disabled",
@@ -1067,7 +1114,12 @@ for (const language of ["en", "ru"] as const) {
       }
       await backend.publishRegistration();
       await expect(select).toBeEnabled();
-      if (width === 390) await expectClearOfFooter(success);
+      if (width === 390) {
+        await expectClearOfFooter(success);
+        const registered = form.getByRole("region", { name: text.success });
+        await expectClearOfFooter(registered.getByRole("status"));
+        await expectClearOfFooter(select);
+      }
       await expect(accountField).toContainText(account.label);
       if (proveStableScope) {
         await select.focus();
