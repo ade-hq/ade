@@ -16,7 +16,8 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 27;
+// Provisional on the profile-history branch. Renumber after the other migrations land.
+pub(super) const SCHEMA_VERSION: u64 = 28;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -293,6 +294,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v25(&transaction)?;
     install_v26(&transaction)?;
     install_v27(&transaction)?;
+    install_profile_history(&transaction)?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
@@ -397,6 +399,7 @@ fn migrate_transaction(
         24 => install_v25(&transaction)?,
         25 => install_v26(&transaction)?,
         26 => install_v27(&transaction)?,
+        27 => install_profile_history(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -597,6 +600,11 @@ fn install_v27(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+fn install_profile_history(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-profile-history.sql"))?;
+    Ok(())
+}
+
 fn read_installation_id(connection: &Connection) -> Result<Uuid, StoreError> {
     let id: String = connection.query_row(
         "SELECT id FROM installation WHERE singleton = 1",
@@ -753,6 +761,323 @@ mod tests {
 
     use super::*;
 
+    const INSERT_PROFILE_ACCOUNT: &str = "
+        INSERT INTO accounts (
+            id, client, label, kind, overage, home_path, home_canonical, home_file_id,
+            home_location, home_origin, is_default, projection, sole_writer_confirmed_at,
+            sign_in, created_at, updated_at, removed_at, limit_ceiling_percent, adapter_version
+        ) VALUES (
+            ?1, 'codex', ?1, 'subscription', 'possible', '/fixture/display', ?2, ?3,
+            'elsewhere', 'adopted', ?4, 'external', 4, '{\"state\":\"unknown\",\"source\":\"none\"}',
+            5, 6, ?5, 83, 2
+        )";
+    const PROFILE_HOME: &str = "/fixture/profile";
+
+    fn profile_rows(connection: &Connection, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
+        let mut statement = connection.prepare(sql).unwrap();
+        let columns = statement.column_count();
+        statement
+            .query_map([], |row| {
+                (0..columns).map(|column| row.get(column)).collect()
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn fresh_store_installs_profile_history_constraints() {
+        use rusqlite::{ffi, types::Value};
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_eq!(store.status().unwrap().schema_version, Some(28));
+        assert!(store.status().unwrap().last_backup.is_none());
+        let connection = &store.connection;
+        connection
+            .execute(
+                INSERT_PROFILE_ACCOUNT,
+                params!["original", PROFILE_HOME, "11:1", true, None::<i64>],
+            )
+            .unwrap();
+        for (value, code) in [
+            (Value::Null, ffi::SQLITE_CONSTRAINT_NOTNULL),
+            (Value::Integer(-1), ffi::SQLITE_CONSTRAINT_CHECK),
+            (Value::Integer(2), ffi::SQLITE_CONSTRAINT_CHECK),
+        ] {
+            let error = connection
+                .execute("UPDATE accounts SET profile_retired = ?1", [value])
+                .unwrap_err();
+            assert_eq!(error.sqlite_error().unwrap().extended_code, code);
+        }
+        assert_eq!(
+            profile_rows(connection, "SELECT profile_retired FROM accounts"),
+            vec![vec![Value::Integer(0)]]
+        );
+        let error = connection
+            .execute(
+                INSERT_PROFILE_ACCOUNT,
+                params!["replacement", PROFILE_HOME, "11:2", false, None::<i64>],
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.sqlite_error().unwrap().extended_code,
+            ffi::SQLITE_CONSTRAINT_UNIQUE
+        );
+        check_foreign_keys(connection).unwrap();
+    }
+
+    #[test]
+    fn profile_history_preserves_v27_bindings_and_restores_the_verified_backup() {
+        use rusqlite::{ffi, types::Value};
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let state = &paths.dirs().state;
+        let db = state.join(DATABASE);
+        paths.ensure_private_dir(state).unwrap();
+        paths.create_private_file(&db).unwrap();
+        let legacy = connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        super::task_store_fixture::legacy_schema(&legacy, 16);
+        for install in [
+            install_v17,
+            install_v18,
+            install_v19,
+            install_v20,
+            install_v21,
+            install_v22,
+            install_v23,
+            install_v24,
+            install_v25,
+            install_v26,
+            install_v27,
+        ] {
+            install(&legacy).unwrap();
+        }
+        legacy.pragma_update(None, "user_version", 27).unwrap();
+        configure_connection(&legacy).unwrap();
+        legacy
+            .execute(
+                INSERT_PROFILE_ACCOUNT,
+                params!["original", PROFILE_HOME, "11:1", true, None::<i64>],
+            )
+            .unwrap();
+        legacy
+            .execute(
+                INSERT_PROFILE_ACCOUNT,
+                params!["removed", PROFILE_HOME, "11:0", false, Some(7_i64)],
+            )
+            .unwrap();
+        legacy
+            .execute_batch(
+                "INSERT INTO projects (
+                     id,key,name,path,canonical_path,file_id,common_dir,common_dir_file_id,
+                     state,added_at,updated_at)
+                 VALUES ('p','project','Project','/fixture/project','/fixture/project',
+                     '12:1','/fixture/project/.git','12:2','ok',1,1);
+                 INSERT INTO roles (id,project_id,key,title,client,session,state,created_at,updated_at)
+                 VALUES ('r','p','worker','Worker','codex','{}','running',1,1);
+                 INSERT INTO terminals (
+                     id,project_id,role_id,cwd,cwd_canonical,shell_program,shell_args,env_names,
+                     cols,rows,state,generation,position,created_at,updated_at)
+                 VALUES ('t','p','r','/fixture/project','/fixture/project','sh','[]','[]',
+                     80,24,'running',1,0,1,1);
+                 INSERT INTO generations (
+                     terminal_id,n,state,boot,unit_kind,cwd_canonical,core_instance,started_at,launch)
+                 VALUES ('t',1,'running','fixture-boot','session','/fixture/project','fixture',1,
+                     '{\"account_id\":\"original\"}');
+                 INSERT INTO role_accounts VALUES ('r','codex','original');
+                 INSERT INTO terminal_accounts VALUES ('t','codex','original','role');
+                 INSERT INTO project_accounts (project_id,account_id,position,spend_cap)
+                 VALUES ('p','original',0,'{\"amount_minor\":1250,\"currency\":\"USD\",\"period\":\"month\"}'),
+                        ('p','removed',1,NULL);
+                 INSERT INTO account_readings VALUES
+                     ('original','{\"source\":\"codex_app_server\",\"read_at\":\"2026-01-01T00:00:00Z\",
+                         \"verdict\":\"room\",\"windows\":[]}',1767225600000),
+                     ('removed','{\"source\":\"codex_app_server\",\"read_at\":\"2026-01-02T00:00:00Z\",
+                         \"verdict\":\"unknown\",\"windows\":[]}',1767312000000);
+                 INSERT INTO control_overage VALUES ('p','original','possible',10);
+                 INSERT INTO control_sessions VALUES ('fixture','p','lead',zeroblob(32),10,4102444800000);
+                 INSERT INTO usage_buckets (
+                     terminal_id,generation,session_id,model,hour,project_id,role_id,client,
+                     account_id,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,
+                     cost_usd_estimate,source)
+                 VALUES ('t',1,'fixture-session','fixture-model',0,'p','r','codex','original',
+                     10,2,0,5,0.25,'session_file');",
+            )
+            .unwrap();
+        check_foreign_keys(&legacy).unwrap();
+        let snapshots = [
+            "SELECT id,client,label,kind,overage,home_path,home_canonical,home_file_id,
+                    home_location,home_origin,is_default,projection,sole_writer_confirmed_at,
+                    sign_in,created_at,updated_at,removed_at,limit_ceiling_percent,adapter_version
+             FROM accounts WHERE id IN ('original','removed') ORDER BY id",
+            "SELECT * FROM projects",
+            "SELECT * FROM roles",
+            "SELECT * FROM terminals",
+            "SELECT * FROM generations",
+            "SELECT * FROM role_accounts",
+            "SELECT * FROM terminal_accounts",
+            "SELECT * FROM project_accounts ORDER BY account_id",
+            "SELECT * FROM account_readings ORDER BY account_id",
+            "SELECT * FROM control_overage",
+            "SELECT * FROM control_sessions",
+            "SELECT * FROM usage_buckets",
+        ]
+        .map(|sql| (sql, profile_rows(&legacy, sql)));
+        let assert_preserved = |connection: &Connection| {
+            for (sql, rows) in &snapshots {
+                assert_eq!(&profile_rows(connection, sql), rows, "{sql}");
+            }
+            check_foreign_keys(connection).unwrap();
+        };
+        let installation = read_installation_id(&legacy).unwrap();
+        drop(legacy);
+
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(paths, &guard).unwrap();
+        let status = store.status().unwrap();
+        assert_eq!(status.schema_version, Some(28));
+        assert!(!status.last_backup_missing);
+        assert_eq!(store.installation_id(), installation);
+        let backup_path = PathBuf::from(status.last_backup.unwrap());
+        assert_eq!(backup_version(&backup_path), Some(27));
+        assert_eq!(
+            verify_backup(&backup_path, Some(27)).unwrap(),
+            Verdict::Valid
+        );
+        assert_eq!(
+            profile_rows(
+                &store.connection,
+                "SELECT from_version, to_version FROM backups"
+            ),
+            vec![vec![Value::Integer(27), Value::Integer(28)]]
+        );
+        let backup = connect(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_preserved(&backup);
+        assert!(
+            backup
+                .prepare("SELECT profile_retired FROM accounts")
+                .is_err()
+        );
+        drop(backup);
+
+        let retirement = "SELECT id, profile_retired FROM accounts ORDER BY id";
+        let before = vec![
+            vec![Value::Text("original".into()), Value::Integer(0)],
+            vec![Value::Text("removed".into()), Value::Integer(0)],
+        ];
+        assert_preserved(&store.connection);
+        assert_eq!(profile_rows(&store.connection, retirement), before);
+        let insert = |connection: &Connection, id: &str| {
+            connection.execute(
+                INSERT_PROFILE_ACCOUNT,
+                params![id, PROFILE_HOME, "11:2", false, None::<i64>],
+            )
+        };
+        let assert_duplicate = |connection: &Connection| {
+            let error = insert(connection, "duplicate").unwrap_err();
+            assert_eq!(
+                error.sqlite_error().unwrap().extended_code,
+                ffi::SQLITE_CONSTRAINT_UNIQUE
+            );
+        };
+        assert_duplicate(&store.connection);
+
+        let retire_original = |connection: &Connection| {
+            assert_eq!(
+                connection
+                    .execute(
+                        "UPDATE accounts SET profile_retired = 1 WHERE id = 'original'",
+                        []
+                    )
+                    .unwrap(),
+                1
+            );
+        };
+        {
+            let transaction = store
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            retire_original(&transaction);
+            insert(&transaction, "replacement").unwrap();
+            assert_duplicate(&transaction);
+            transaction.rollback().unwrap();
+        }
+        assert_eq!(profile_rows(&store.connection, retirement), before);
+        assert_preserved(&store.connection);
+        let transaction = store
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        retire_original(&transaction);
+        insert(&transaction, "replacement").unwrap();
+        transaction.commit().unwrap();
+        drop(store);
+
+        let reopened = Store::open(paths, &guard).unwrap();
+        assert_eq!(reopened.status().unwrap().schema_version, Some(28));
+        let after = vec![
+            vec![Value::Text("original".into()), Value::Integer(1)],
+            vec![Value::Text("removed".into()), Value::Integer(0)],
+            vec![Value::Text("replacement".into()), Value::Integer(0)],
+        ];
+        assert_eq!(profile_rows(&reopened.connection, retirement), after);
+        assert_eq!(
+            profile_rows(
+                &reopened.connection,
+                "SELECT id FROM accounts WHERE is_default = 1"
+            ),
+            vec![vec![Value::Text("original".into())]]
+        );
+        assert_preserved(&reopened.connection);
+        assert_duplicate(&reopened.connection);
+        drop(reopened);
+        drop(guard);
+
+        let archive = restoration::restore(
+            paths,
+            platform.lifetime.as_ref(),
+            &backup_path,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let archived = connect(&archive.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_preserved(&archived);
+        assert_eq!(profile_rows(&archived, retirement), after);
+        drop(archived);
+        let restored = connect(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(
+            profile_rows(&restored, "PRAGMA user_version"),
+            vec![vec![Value::Integer(27)]]
+        );
+        assert!(
+            restored
+                .prepare("SELECT profile_retired FROM accounts")
+                .is_err()
+        );
+        assert_eq!(read_installation_id(&restored).unwrap(), installation);
+        assert_preserved(&restored);
+        assert_eq!(
+            profile_rows(&restored, "SELECT id FROM accounts ORDER BY id"),
+            vec![
+                vec![Value::Text("original".into())],
+                vec![Value::Text("removed".into())]
+            ]
+        );
+        drop(restored);
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let migrated = Store::open(paths, &guard).unwrap();
+        assert_eq!(migrated.status().unwrap().schema_version, Some(28));
+        assert_eq!(profile_rows(&migrated.connection, retirement), before);
+        assert_preserved(&migrated.connection);
+    }
+
     #[test]
     fn version_18_rebuild_preserves_accounts_roles_and_account_cleanup() {
         use crate::{
@@ -845,6 +1170,11 @@ mod tests {
         ).unwrap();
         let expected = tables.map(|table| {
             let mut rows = rows(&legacy, table);
+            if table == "accounts" {
+                for row in &mut rows {
+                    row.push(Value::Integer(0));
+                }
+            }
             if table == "roles" {
                 for row in &mut rows {
                     row.extend([Value::Integer(0), Value::Null, Value::Null]);
@@ -861,7 +1191,17 @@ mod tests {
             Value::Text(text) => text.split_whitespace().collect::<Vec<_>>().join(" "),
             other => format!("{other:?}"),
         };
-        let schema_before: Vec<_> = objects(&legacy).iter().flatten().map(normalize).collect();
+        let mut expected_objects = objects(&legacy);
+        let live_home = expected_objects
+            .iter_mut()
+            .find(|object| matches!(&object[0], Value::Text(name) if name == "accounts_live_home"))
+            .expect("the historical live-home index");
+        let Value::Text(sql) = &mut live_home[2] else {
+            panic!("the historical live-home index must have SQL");
+        };
+        assert!(sql.ends_with(" WHERE removed_at IS NULL"));
+        sql.push_str(" AND profile_retired = 0");
+        let schema_before: Vec<_> = expected_objects.iter().flatten().map(normalize).collect();
         drop(legacy);
         let guard = platform.lifetime.acquire_instance().unwrap();
         let mut store = Store::open(paths, &guard).unwrap();
@@ -1017,7 +1357,7 @@ mod tests {
 
         let guard = platform.lifetime.acquire_instance().unwrap();
         let mut store = Store::open(paths, &guard).unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(27));
+        assert_eq!(store.status().unwrap().schema_version, Some(28));
         let backup: String = store
             .connection
             .query_row(
