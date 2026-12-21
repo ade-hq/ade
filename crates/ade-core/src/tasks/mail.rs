@@ -287,17 +287,23 @@ fn read(service: &Service, store: &Store, ids: &[String]) -> Result<Vec<TaskMail
         .collect()
 }
 
-/// How the recipient can reach this message now (tasks.md 3.3).
-pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> TaskMailDeliveryReach {
-    use TaskMailDeliveryReach as Reach;
-    let holder = match &message.to {
-        TaskMailbox::Owner => return Reach::Owner,
+fn mailbox_holder(to: &TaskMailbox) -> Option<TaskHolder> {
+    Some(match to {
+        TaskMailbox::Owner => return None,
         TaskMailbox::Role { role_id } => TaskHolder::Role {
             role_id: role_id.clone(),
         },
         TaskMailbox::Cli { session } => TaskHolder::Cli {
             session: session.clone(),
         },
+    })
+}
+
+/// How the recipient can reach this message now (tasks.md 3.3).
+pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> TaskMailDeliveryReach {
+    use TaskMailDeliveryReach as Reach;
+    let Some(holder) = mailbox_holder(&message.to) else {
+        return Reach::Owner;
     };
     match &holder {
         TaskHolder::Role { role_id } => {
@@ -396,6 +402,7 @@ impl Service {
 pub(crate) struct Outgoing {
     pub(crate) mail: NewMail,
     pub(crate) result: MailResult,
+    pub(crate) comparison_assignment: Option<TaskAssignment>,
 }
 
 pub(crate) fn prepare_send(
@@ -416,21 +423,20 @@ pub(crate) fn prepare_send(
         Some(MailSendArgsKind::Question) => TaskMailKind::Question,
         Some(MailSendArgsKind::Answer) => TaskMailKind::Answer,
     };
-    if let Some(task_id) = &args.task_id
-        && record::find(
-            store,
-            caller,
-            OP,
-            &TaskRef::Id {
-                task_id: task_id.clone(),
-            },
-        )?
-        .summary
-        .project_id
-            != project.id
-    {
-        return Err(missing(caller, OP, "task", task_id));
-    }
+    let comparison_assignment = if let Some(task_id) = &args.task_id {
+        let task = chain::find(store, caller, OP, task_id)?;
+        if task.summary.project_id != project.id {
+            return Err(missing(caller, OP, "task", task_id));
+        }
+        match &args.expected_task {
+            Some(expected) => check_expected_task(store, &task, &to, expected)?,
+            None => None,
+        }
+    } else if args.expected_task.is_some() {
+        return Err(invalid("/args/task_id", "A guarded message needs a task"));
+    } else {
+        None
+    };
     let replied = args
         .reply_to
         .as_ref()
@@ -498,7 +504,80 @@ pub(crate) fn prepare_send(
     Ok(Outgoing {
         mail,
         result: MailResult { message },
+        comparison_assignment,
     })
+}
+
+/// A returned assignment needs a live comparison. A stored subject is
+/// sufficient only when it pins the assignment or covers the current head.
+fn check_expected_task(
+    store: &Store,
+    task: &crate::store::tasks::TaskRecord,
+    to: &TaskMailbox,
+    expected: &ExpectedTask,
+) -> Result<Option<TaskAssignment>, TaskFault> {
+    let stale = || conflict("changed");
+    let summary = &task.summary;
+    let current = summary.holder.as_ref().ok_or_else(stale)?;
+    let recipient = mailbox_holder(to).ok_or_else(stale)?;
+    if summary.state != TaskState::Open
+        || summary.head.as_ref() != Some(&expected.head)
+        || current.assignment_id != expected.assignment_id
+        || current.holder != recipient
+    {
+        return Err(stale());
+    }
+    let assignment = chain::assignments(store, task)?
+        .into_iter()
+        .find(|item| {
+            item.id == current.assignment_id
+                && item.holder == current.holder
+                && item.purpose == current.purpose
+                && item.state == TaskAssignmentState::Open
+        })
+        .ok_or_else(stale)?;
+    let matches = |subject: &TaskSubject| {
+        matches!(subject, TaskSubject::Commit { base, head }
+            if base == &expected.base && head == &expected.head)
+    };
+    if let Some(subject) = &assignment.subject {
+        return matches(subject).then_some(None).ok_or_else(stale);
+    }
+    if assignment.purpose == TaskPurpose::Review {
+        return Err(stale());
+    }
+    let mut stored = false;
+    let mut check = |subject: &TaskSubject| {
+        if let TaskSubject::Commit { head, .. } = subject
+            && head == &expected.head
+        {
+            if !matches(subject) {
+                return Err(stale());
+            }
+            stored = true;
+        }
+        Ok(())
+    };
+    if let Some(merge) = store.task_merge(task).map_err(|_| internal())? {
+        let mut members = merge
+            .members
+            .into_iter()
+            .filter(|member| member.task_id == summary.id);
+        let member = members.next().ok_or_else(stale)?;
+        if members.next().is_some() {
+            return Err(stale());
+        }
+        check(&member.subject)?;
+    }
+    let journal = store.task_reviews(&summary.id).map_err(|_| internal())?;
+    if let Some(review) = journal.latest(task) {
+        check(
+            journal
+                .verification(review)
+                .map_or(&review.subject, |fix| &fix.subject),
+        )?;
+    }
+    Ok((!stored).then_some(assignment))
 }
 
 /// The address of tasks.md 3.1. Who may write to whom is the request's scope;

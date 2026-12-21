@@ -3,6 +3,7 @@
 // `events.subscribe` (core-ipc.md 7.4), and the core's actions on them.
 import { createSignal, untrack } from "solid-js";
 import { showLocalIcons } from "../clients/marks";
+import { readStoreStartup, type StoreStartup } from "../core/store-diagnostics";
 import { CoreClient, CoreError, prepareOperation } from "../ipc/client";
 import { createCoreStore, offersControl } from "../ipc/store";
 import type { Args, Mutation, Result } from "../ipc/wire";
@@ -128,7 +129,7 @@ export interface CoreSourceOptions {
   desktopBuild?: () => Promise<DesktopBuild>;
   /** Stops the core and starts its sibling (the desktop bridge's `core_restart`). */
   restartCore?: () => Promise<void>;
-  /** How long a restart waits for the replacement's `welcome`. */
+  /** How long a restart waits for the replacement to be live or degraded. */
   restartBoundMs?: number;
 }
 
@@ -152,7 +153,7 @@ const CREATE_FEATURE = "create_project";
 
 /** How long a starting core may take to become ready before the attempt fails. */
 const READY_BOUND_MS = 60_000;
-/** How long a restart waits for the replacement to become live. */
+/** How long a restart waits for the replacement to be live or degraded. */
 const RESTART_BOUND_MS = 60_000;
 
 /** A restart whose replacement did not come up as this window's build. */
@@ -202,6 +203,9 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const [connection, setConnection] = createSignal<CoreConnection>({
     state: "connecting",
   });
+  const [startupStore, setStartupStore] = createSignal<StoreStartup | null>(
+    null,
+  );
   const [root, setRoot] = createSignal<string | null>(null);
   const [closeBehavior, setCloseBehavior] =
     createSignal<Session_CloseBehavior>();
@@ -225,7 +229,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   // before CT-1, which names nothing.
   const [controlOffer, setControlOffer] =
     createSignal<Common_ControlAvailability | null>(null);
-  // Set while a restart waits for its replacement; the run loop settles it on the next live connection.
+  // A replacement can report a degraded store before it can serve subscriptions.
   let replacement:
     { own: string; settle: (failure: Error | null) => void } | undefined;
 
@@ -276,11 +280,21 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const firstLive = deferred();
   let wake = deferred();
 
-  async function ready(connected: CoreClient): Promise<Session_status_result> {
+  function requireCurrent(connected: CoreClient) {
+    if (stopped || client !== connected) throw new CoreNotReady("disconnected");
+  }
+
+  async function readStartup(
+    connected: CoreClient,
+  ): Promise<Session_status_result> {
     const deadline = Date.now() + READY_BOUND_MS;
     for (let pause = 100; ; pause = Math.min(pause * 2, 1_000)) {
+      requireCurrent(connected);
       const status = await connected.request("core.status", {});
-      if (status.core.state === "ready") return status;
+      requireCurrent(connected);
+      setStartupStore(readStoreStartup(status));
+      if (status.core.state === "ready" || status.core.state === "degraded")
+        return status;
       if (status.core.state !== "starting" || Date.now() > deadline)
         throw new CoreNotReady(status.core.state);
       await wait(pause, wake.promise);
@@ -293,28 +307,54 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       let connected: CoreClient | undefined;
       try {
         connected = await options.connect();
+        if (stopped) {
+          connected.close();
+          return;
+        }
         client = connected;
+        const current = connected;
         const lost = new Promise<Error>((resolve) => {
-          connected?.onClose(resolve);
+          current.onClose((error) => {
+            if (client === current) {
+              client = undefined;
+              setStartupStore(null);
+            }
+            resolve(error);
+          });
         });
         const build = connected.welcome.core.build ?? null;
         setCoreBuild(build);
-        const status = await ready(connected);
-        setRoot(status.projects_root);
-        setControlOffer(status.control ?? null);
-        updateCloseStatus(status);
-        // The snapshot can defer the UI's signal updates while views reload.
-        const subscription = await store.connect(connected);
-        if (!subscription.ok)
-          throw subscription.error ?? new Error("The core subscription failed");
+        const status = await readStartup(connected);
+        requireCurrent(connected);
+        // A degraded replacement can serve its startup status. Project topics
+        // and live actions have to wait for a ready core.
+        if (status.core.state !== "degraded") {
+          setRoot(status.projects_root);
+          setControlOffer(status.control ?? null);
+          updateCloseStatus(status);
+          // The snapshot can defer the UI's signal updates while views reload.
+          const subscription = await store.connect(connected);
+          requireCurrent(connected);
+          if (!subscription.ok)
+            throw (
+              subscription.error ?? new Error("The core subscription failed")
+            );
+          everLive = true;
+          setSnapshotKnown(true);
+          setConnection({ state: "live" });
+          // A later healthy connection can supersede a completed restart's failure.
+          if (
+            !replacement &&
+            restart().step === "failed" &&
+            build === desktop()?.own
+          )
+            setRestart({ step: "idle" });
+          firstLive.resolve();
+          void readDesktop();
+          void readClientIcons(connected);
+          void readCreations(connected);
+        }
         attempt = 0;
-        everLive = true;
-        setSnapshotKnown(true);
-        setConnection({ state: "live" });
-        firstLive.resolve();
-        void readDesktop();
-        void readClientIcons(connected);
-        void readCreations(connected);
         const waiting = replacement;
         if (waiting)
           waiting.settle(
@@ -617,8 +657,18 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     liveRoles,
     connection,
-    coreState: () => store.core()?.core.state ?? null,
+    coreState() {
+      const startup = startupStore();
+      if (startup) return startup.core;
+      return connection().state === "live"
+        ? (store.core()?.core.state ?? null)
+        : null;
+    },
+    startupStore,
+    cachedProjects: () =>
+      snapshotKnown() ? projectList(store.projects()) : null,
     retry() {
+      if (startupStore()?.core === "degraded") client?.close();
       wake.resolve();
     },
     projectsRoot,

@@ -9,10 +9,13 @@ use super::{
 };
 
 pub const FEATURE: &str = "tasks";
+pub const DIFF_FEATURE: &str = "task_diff";
+pub const DIFF_OP: &str = "task.diff";
 pub const TOPIC: Topic = Topic::Tasks;
 pub const OPS: &[&str] = &[
     "task.list",
     "task.get",
+    DIFF_OP,
     "task.events",
     "task.report",
     "task.create",
@@ -1275,6 +1278,61 @@ pub struct TaskGetResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TaskDiffArgs {
+    pub task_id: Uuid7,
+    pub project_id: Uuid7,
+    pub base: String,
+    pub head: String,
+}
+
+wire_enum!(TaskDiffStatus {
+    Added,
+    Deleted,
+    Modified,
+    Renamed
+});
+
+wire_enum!(TaskDiffKind {
+    Context,
+    Add,
+    Delete,
+    Hunk
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDiffLine {
+    pub kind: TaskDiffKind,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub old_line: Option<u32>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub new_line: Option<u32>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDiffFile {
+    pub status: TaskDiffStatus,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub old_path: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub new_path: Option<String>,
+    pub binary: bool,
+    pub truncated: bool,
+    pub lines: Vec<TaskDiffLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDiffResult {
+    pub task_id: Uuid7,
+    pub project_id: Uuid7,
+    pub base: String,
+    pub head: String,
+    pub files: Vec<TaskDiffFile>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaskEventsArgs {
     pub task_id: Uuid7,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1548,6 +1606,14 @@ wire_enum!(MailSendArgsKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ExpectedTask {
+    pub assignment_id: Uuid7,
+    pub base: String,
+    pub head: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MailSendArgs {
     pub project_id: Uuid7,
     pub to: TaskMailTo,
@@ -1556,6 +1622,8 @@ pub struct MailSendArgs {
     pub text: TaskMailText,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_task: Option<ExpectedTask>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<Uuid7>,
 }

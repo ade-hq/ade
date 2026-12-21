@@ -110,6 +110,7 @@ pub(crate) fn project(
                 op,
                 "task.list"
                     | "task.get"
+                    | "task.diff"
                     | "task.events"
                     | "task.create"
                     | "task.update"
