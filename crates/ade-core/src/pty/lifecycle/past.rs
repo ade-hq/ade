@@ -202,6 +202,56 @@ fn discover(
     Ok(result)
 }
 
+#[cfg(test)]
+impl Service {
+    pub(crate) fn report_past_history_stages(
+        &self,
+        project: &crate::store::ProjectRecord,
+        client: AccountClient,
+        root: &Path,
+        transcript: &Path,
+        session_id: &str,
+        listed: &PastSessions,
+    ) {
+        let db = self.store_handle().expect("fixture store is available");
+        let store = db.lock().expect("fixture store is unlocked");
+        let row = roles::role_project_record(&store, &project.id)
+            .unwrap_or_else(|_| panic!("fixture project is stored"));
+        let checkouts = [row.canonical_path.as_path().to_owned()];
+        let accounts = store
+            .history_accounts()
+            .unwrap_or_else(|_| panic!("fixture accounts load"));
+        let ownership_allowed = self.history_session_allowed(&store, client, session_id);
+        drop(store);
+        let homes = roots(self, client, &accounts, &checkouts)
+            .unwrap_or_else(|_| panic!("fixture history roots load"));
+        let raw_cwd = Path::new(&project.path);
+        let raw_resolves_to_project = self
+            .platform
+            .paths
+            .canonicalize(raw_cwd)
+            .is_ok_and(|path| path == row.canonical_path);
+        let listed_session = listed
+            .sessions
+            .iter()
+            .any(|row| row.session_id == session_id);
+        eprintln!(
+            "history filter: raw_resolves_to_project={raw_resolves_to_project} ownership_checked={} ownership_allowed={} listed_count={} listed_session={listed_session}",
+            ownership_allowed.is_ok(),
+            ownership_allowed.is_ok_and(|allowed| allowed),
+            listed.sessions.len(),
+        );
+        scan::report_history_stages(client, &homes, &checkouts, root, transcript, raw_cwd);
+    }
+
+    pub(crate) fn assert_past_checkout_controls(
+        client: AccountClient,
+        project: &crate::store::ProjectRecord,
+    ) {
+        scan::assert_checkout_controls(client, project.canonical_path.as_path());
+    }
+}
+
 fn plain_live(
     service: &Service,
     terminals: &[TerminalRecord],
