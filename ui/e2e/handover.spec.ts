@@ -343,6 +343,7 @@ type Setup = FixtureBuild & {
   handoverId: string;
   excerptOnly: boolean;
   liveCatalog?: boolean;
+  passiveCodexCatalog?: boolean;
 };
 
 function handoverBridge({
@@ -357,6 +358,7 @@ function handoverBridge({
   handoverId,
   excerptOnly,
   liveCatalog,
+  passiveCodexCatalog,
   build,
   desktop,
 }: Setup) {
@@ -620,6 +622,24 @@ function handoverBridge({
     };
   };
 
+  const passiveFeature = "account_model_catalog_passive";
+  let passiveNegotiated = false;
+  let codexCacheReplaced = false;
+  const codexCatalogueReads: Record<string, unknown>[] = [];
+  let codexRefreshes = 0;
+  if (passiveCodexCatalog) {
+    Object.assign(window, {
+      ADE_HANDOVER_REPLACE_CODEX_CACHE: () => {
+        codexCacheReplaced = true;
+      },
+      ADE_HANDOVER_CODEX_CATALOGUE_CALLS: () => ({
+        foreground: codexCatalogueReads.filter((args) => args.passive !== true),
+        passive: codexCatalogueReads.filter((args) => args.passive === true),
+        refreshes: codexRefreshes,
+      }),
+    });
+  }
+
   if (liveCatalog) {
     Object.assign(window, {
       ADE_HANDOVER_SWITCH_CATALOG: switchCatalogDefault,
@@ -668,11 +688,21 @@ function handoverBridge({
               args: Record<string, unknown>;
             };
             if (frame.t === "hello") {
+              const requested: unknown = Reflect.get(frame, "features");
+              passiveNegotiated =
+                passiveCodexCatalog === true &&
+                Array.isArray(requested) &&
+                requested.includes(passiveFeature);
               send({
                 t: "welcome",
                 protocol: 1,
                 core,
-                features: ["agents", "accounts", "account_model_catalog"],
+                features: [
+                  "agents",
+                  "accounts",
+                  "account_model_catalog",
+                  ...(passiveNegotiated ? [passiveFeature] : []),
+                ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -754,6 +784,43 @@ function handoverBridge({
                 });
                 break;
               case "account.model_options": {
+                if (passiveCodexCatalog && frame.args.client === "codex") {
+                  codexCatalogueReads.push(frame.args);
+                  const passive = frame.args.passive === true;
+                  if (passive && !passiveNegotiated) {
+                    refuse(frame.id, "invalid_argument");
+                    break;
+                  }
+                  const updated = passive && codexCacheReplaced;
+                  const model = updated
+                    ? "fixture-codex-new-model"
+                    : "gpt-5.5-codex";
+                  reply(frame.id, {
+                    default_model: model,
+                    models: [
+                      {
+                        id: model,
+                        output_micros_per_mtok: null,
+                        efforts: updated
+                          ? ["fixture-codex-new-effort"]
+                          : ["high"],
+                      },
+                    ],
+                    efforts: [],
+                    catalog: {
+                      account_id: frame.args.account_id,
+                      account_kind: "subscription",
+                      source: "vendor_cache",
+                      fetched_at: at,
+                      stale_at: null,
+                      published_on: null,
+                      refreshable: true,
+                      status: updated ? "stale" : "ready",
+                      error: null,
+                    },
+                  });
+                  break;
+                }
                 if (liveCatalog && frame.args.client === "claude_code") {
                   reply(frame.id, readLiveCatalog());
                   break;
@@ -959,6 +1026,12 @@ function handoverBridge({
                 break;
               }
               default:
+                if (
+                  passiveCodexCatalog &&
+                  frame.op === "account.model_options_refresh" &&
+                  frame.args.client === "codex"
+                )
+                  codexRefreshes++;
                 refuse(frame.id, "unsupported");
             }
             return null;
@@ -1022,6 +1095,7 @@ async function start(
     handovers?: Record<string, Common_AdapterHandover>;
     excerptOnly?: boolean;
     liveCatalog?: boolean;
+    passiveCodexCatalog?: boolean;
   } = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -1038,6 +1112,7 @@ async function start(
     handoverId,
     excerptOnly: options.excerptOnly ?? false,
     liveCatalog: options.liveCatalog,
+    passiveCodexCatalog: options.passiveCodexCatalog,
   });
 }
 
@@ -2027,6 +2102,99 @@ for (const width of [390, 1024, 1200, 1440]) {
     await choose(form, "Модель", /^fixture-new-model$/);
     await choose(form, "Усилие", /^fixture-new-effort$/);
     await expect(note).toHaveValue("Keep the draft");
+    expect(await requests(page)).toEqual([]);
+  });
+}
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`open Codex Model discovers a cache replacement through negotiated passive reads at ${width}px`, async ({
+    page,
+  }, info) => {
+    if (!idle.agent) throw new Error("Expected the fixture's running agent");
+    const codex: Common_Terminal = {
+      ...idle,
+      shell: { program: "/usr/bin/codex", args: [] },
+      accounts: [
+        { client: "codex", account_id: codexAccountId, resolved_by: "role" },
+      ],
+      agent: {
+        ...idle.agent,
+        client: "codex",
+        model: "gpt-5.5-codex",
+        session: { ...idle.agent.session, client: "codex" },
+      },
+    };
+    await start(page, width, {
+      passiveCodexCatalog: true,
+      terminals: [codex, sandboxTerminal],
+    });
+    const header = await singleAgent(page);
+    if (width >= 1024)
+      await expect(page.locator("nav.rail .project-list")).toBeVisible();
+    const form = await openPanel(header);
+    await form
+      .getByRole("radio", { name: "Новая сессия с передачей контекста" })
+      .check();
+    const note = form.getByRole("textbox", {
+      name: "Что передать дополнительно",
+    });
+    await note.fill("Keep the Codex draft");
+    const model = form.getByRole("combobox", { name: "Модель" });
+    await model.click();
+    const menu = form.getByRole("listbox", { name: "Модель" });
+    const saved = menu.getByRole("option", {
+      name: "GPT-5.5-Codex",
+      exact: true,
+    });
+    await expect(saved).toHaveAttribute("aria-selected", "true");
+    await expect(saved).not.toHaveAttribute("aria-disabled", "true");
+    await page.evaluate(() => {
+      const replace: unknown = Reflect.get(
+        window,
+        "ADE_HANDOVER_REPLACE_CODEX_CACHE",
+      );
+      if (typeof replace !== "function")
+        throw new Error("Missing Codex cache fixture");
+      replace();
+    });
+
+    const added = menu.getByRole("option", {
+      name: "fixture-codex-new-model",
+      exact: true,
+    });
+    await expect(added).toBeVisible();
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+    await expect(saved).toHaveAttribute("aria-disabled", "true");
+    await expect(note).toHaveValue("Keep the Codex draft");
+    await fitsWidth(page, width);
+    await shot(page, {
+      path: info.outputPath(`ade-357-passive-codex-picker-${width}.png`),
+      animations: "disabled",
+    });
+
+    await added.click();
+    await choose(form, "Усилие", /^fixture-codex-new-effort$/);
+    await expect(note).toHaveValue("Keep the Codex draft");
+    const calls = await page.evaluate(() => {
+      const read: unknown = Reflect.get(
+        window,
+        "ADE_HANDOVER_CODEX_CATALOGUE_CALLS",
+      );
+      if (typeof read !== "function") throw new Error("Missing Codex call log");
+      const calls: unknown = read();
+      return calls;
+    });
+    const selection = {
+      client: "codex",
+      account_id: codexAccountId,
+      project_id: projectId,
+      role_id: roleId,
+    };
+    expect(calls).toEqual({
+      foreground: [selection, selection],
+      passive: expect.arrayContaining([{ ...selection, passive: true }]),
+      refreshes: 0,
+    });
     expect(await requests(page)).toEqual([]);
   });
 }

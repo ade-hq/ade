@@ -505,3 +505,86 @@ test.each(["auth_required", "wrong account"] as const)(
     }
   },
 );
+
+test("negotiated Codex polling stays passive, coalesces and stops when capability disappears", async () => {
+  vi.useFakeTimers();
+  const fake = fixture();
+  fake.patchAccount("a", { client: "codex" });
+  const args: Args<"account.model_options"> = { ...scope, client: "codex" };
+  const passiveReads: ReturnType<typeof deferred<Options>>[] = [];
+  const readPassive = vi.fn<AccountActions["modelOptions"]>(() => {
+    const read = deferred<Options>();
+    passiveReads.push(read);
+    return read.promise;
+  });
+  const resolve = (
+    read: (typeof passiveReads)[number] | undefined,
+    options: Options,
+  ) => {
+    if (!read) throw new Error("Expected a pending catalogue read");
+    read.resolve(options);
+  };
+  let negotiated = true;
+  const owner = {
+    ...fake.owner,
+    passiveModelOptions: () => (negotiated ? readPassive : null),
+  };
+  const a = fake.mount(args, () => owner);
+  const b = fake.mount(args, () => owner);
+  try {
+    flush();
+    const initial = result("a", "codex-fixture-before");
+    initial.catalog.source = "vendor_cache";
+    resolve(fake.reads[0], initial);
+    await settle();
+
+    a.picker.setOpen("effort", true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fake.modelOptions).toHaveBeenCalledTimes(1);
+    expect(readPassive).not.toHaveBeenCalled();
+    a.picker.setOpen("effort", false);
+
+    a.picker.setOpen("model", true);
+    resolve(fake.reads[1], initial);
+    await settle();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(readPassive.mock.calls).toEqual([[args]]);
+    expect(fake.modelOptions).toHaveBeenCalledTimes(2);
+
+    b.picker.setOpen("model", true);
+    expect(fake.modelOptions).toHaveBeenCalledTimes(3);
+    const replacement = result("a", "codex-fixture-after");
+    replacement.models = [
+      {
+        id: "codex-fixture-after",
+        output_micros_per_mtok: null,
+        efforts: ["after-upgrade"],
+      },
+    ];
+    replacement.catalog.source = "vendor_cache";
+    replacement.catalog.status = "stale";
+    resolve(fake.reads[2], initial);
+    resolve(passiveReads[0], replacement);
+    await settle();
+    expect(a.picker.options()?.models).toEqual(replacement.models);
+    expect(b.picker.options()?.default_model).toBe(initial.default_model);
+    expect(fake.refreshModelOptions).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(readPassive).toHaveBeenCalledTimes(2);
+    b.picker.setOpen("model", false);
+    negotiated = false;
+    resolve(passiveReads[1], initial);
+    await settle();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a.picker.options()?.default_model).toBe(replacement.default_model);
+    expect(b.picker.options()?.default_model).toBe(initial.default_model);
+    expect(readPassive).toHaveBeenCalledTimes(2);
+    expect(fake.modelOptions).toHaveBeenCalledTimes(3);
+    expect(fake.refreshModelOptions).not.toHaveBeenCalled();
+  } finally {
+    a.dispose();
+    b.dispose();
+    vi.useRealTimers();
+  }
+});

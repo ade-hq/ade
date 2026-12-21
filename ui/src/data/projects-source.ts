@@ -497,6 +497,11 @@ export interface AccountActions {
   modelOptions(
     args: Args<"account.model_options">,
   ): Promise<Result<"account.model_options">>;
+  passiveModelOptions?():
+    | ((
+        args: Args<"account.model_options">,
+      ) => Promise<Result<"account.model_options">>)
+    | null;
   refreshModelOptions(
     args: Args<"account.model_options_refresh">,
   ): Promise<Result<"account.model_options_refresh">>;

@@ -7,7 +7,11 @@ type Scope = Args<"account.model_options">;
 type Options = Result<"account.model_options">;
 type CatalogueActions = Pick<
   AccountActions,
-  "list" | "projectRevision" | "modelOptions" | "refreshModelOptions"
+  | "list"
+  | "projectRevision"
+  | "modelOptions"
+  | "passiveModelOptions"
+  | "refreshModelOptions"
 >;
 
 const pollDelay = 2_000;
@@ -193,25 +197,41 @@ export function createModelOptions(
     const current = () => mounted && untrack(selection) === selected;
     const visible = () => globalThis.document?.visibilityState !== "hidden";
     const stopTimer = () => clearTimeout(timer);
-    // On the original wire a Codex read can probe a new executable. Enable
-    // this route once the core guarantees that catalogue reads are passive.
-    const canPoll = () => {
+    const foreground = (scope: Scope) => owner.modelOptions(scope);
+    const codex = args.client === "codex";
+    const pollKey = codex ? JSON.stringify([key, "passive"]) : key;
+    const pollingMenuOpen = () => (codex ? menus.has("model") : menuOpen());
+    const pollReader = () => {
       const list = state.options?.catalog;
-      if (args.client === "codex" || !list) return false;
-      return (
-        list.source === "vendor_cache" ||
-        list.source === "vendor_api" ||
-        list.source === "configured" ||
-        (list.source === null &&
-          (list.refreshable ||
-            list.error === "invalid_catalog" ||
-            list.error === "source_failed"))
-      );
+      if (!list) return null;
+      const { source, refreshable, error } = list;
+      const mutable =
+        source === "vendor_cache" ||
+        source === "vendor_api" ||
+        source === "configured" ||
+        (codex && source === "vendor_client");
+      const recoverable =
+        source === null &&
+        (refreshable ||
+          error === "invalid_catalog" ||
+          error === "source_failed");
+      if (!mutable && !recoverable) return null;
+      // Only the negotiated read may poll Codex. Its foreground read can
+      // qualify an executable by starting a client process.
+      return codex
+        ? (untrack(() => owner.passiveModelOptions?.()) ?? null)
+        : foreground;
     };
 
     function schedule() {
       stopTimer();
-      if (!pending && current() && menuOpen() && visible() && canPoll()) {
+      if (
+        !pending &&
+        current() &&
+        pollingMenuOpen() &&
+        visible() &&
+        pollReader()
+      ) {
         timer = setTimeout(() => void read(true), pollDelay);
       }
     }
@@ -291,8 +311,9 @@ export function createModelOptions(
     }
 
     async function read(passive: boolean) {
-      if (!current() || (passive && (!menuOpen() || !visible() || !canPoll())))
-        return;
+      if (!current() || (passive && (!pollingMenuOpen() || !visible()))) return;
+      const reader = passive ? pollReader() : foreground;
+      if (!reader) return;
       if (pending) {
         if (!passive) readQueued = true;
         return;
@@ -301,10 +322,14 @@ export function createModelOptions(
       const started = activity;
       const accepted = () =>
         current() &&
-        (!passive || (started === activity && menuOpen() && visible()));
+        (!passive ||
+          (started === activity &&
+            pollingMenuOpen() &&
+            visible() &&
+            pollReader()));
       try {
-        pending = request(owner, key, key, retired, () =>
-          owner.modelOptions(args),
+        pending = request(owner, key, passive ? pollKey : key, retired, () =>
+          reader(args),
         );
         const result = verified(await pending.answer, args.account_id);
         if (!accepted()) return;
@@ -353,12 +378,14 @@ export function createModelOptions(
     };
     const visibility = () => {
       close();
-      if (menuOpen() && visible() && canPoll() && !pending) void read(true);
+      if (menuOpen() && visible() && !pending) void read(true);
     };
     picker = {
       open,
       watch: schedule,
-      close,
+      close: () => {
+        if (!pollingMenuOpen()) close();
+      },
       refresh: () => void refresh("force"),
     };
     globalThis.document?.addEventListener("visibilitychange", visibility);
@@ -393,7 +420,7 @@ export function createModelOptions(
         else picker?.watch();
       } else {
         menus.delete(menu);
-        if (!menuOpen()) picker?.close();
+        picker?.close();
       }
     },
     refresh: () => picker?.refresh(),
