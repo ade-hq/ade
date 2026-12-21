@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+import type { Common_EnvInfo, Common_Grant } from "../ipc/wire.generated";
+import {
+  clientResult,
+  hasSetupGrant,
+  refreshedGit,
+  reportedGit,
+  setupPlatform,
+} from "./setup-checks";
+
+describe("first-run checks", () => {
+  it("distinguishes missing clients from an unsupported or empty reply", () => {
+    expect(clientResult([{ installed: false }])).toBe("missing");
+    expect(clientResult([{ installed: false, launch_available: false }])).toBe(
+      "unavailable",
+    );
+    expect(clientResult([])).toBe("unknown");
+    expect(clientResult([{ installed: false }, { installed: true }])).toBe(
+      "ready",
+    );
+  });
+
+  it("requires an all-scope grant for the specific host read", () => {
+    const grants: Common_Grant[] = [
+      { ops: ["account.list"], scope: { kind: "all" } },
+      {
+        ops: ["*"],
+        scope: {
+          kind: "project",
+          project_id: "01a254bc-f780-7000-8000-5eed00000001",
+        },
+      },
+    ];
+    expect(hasSetupGrant(grants, "account.list")).toBe(true);
+    expect(hasSetupGrant(grants, "account.detect")).toBe(false);
+    expect(hasSetupGrant(grants, "core.reload_environment")).toBe(false);
+  });
+
+  it("labels the status snapshot without inferring a missing Git binary", () => {
+    expect(reportedGit({ available: false, version: null }, "linux")).toBe(
+      "reportedUnavailable",
+    );
+    expect(reportedGit({ available: true, version: null }, "macos")).toBe(
+      "reportedReady",
+    );
+    expect(reportedGit({ available: false, version: null }, "windows")).toBe(
+      "unavailable",
+    );
+    expect(reportedGit(undefined, "linux")).toBe("unknown");
+  });
+
+  it("confirms fresh Git only against the environment returned by the refresh", () => {
+    const before: Common_EnvInfo = {
+      source: "login_shell",
+      warning: null,
+      read_at: "2026-01-01T00:00:01.000Z",
+    };
+    const after = { ...before, read_at: "2026-01-01T00:00:02.000Z" };
+    const available = { available: true, version: "git version 2.50.0" };
+    expect(refreshedGit(available, before, after, after)).toBe("ready");
+    expect(refreshedGit(available, before, after, before)).toBe("unknown");
+    expect(refreshedGit(available, before, before, before)).toBe("unknown");
+    expect(
+      refreshedGit(available, before, { ...after, warning: "fallback" }, after),
+    ).toBe("unknown");
+    expect(
+      refreshedGit({ available: false, version: null }, before, after, after),
+    ).toBe("unavailable");
+  });
+
+  it("uses host-neutral guidance for handheld user agents", () => {
+    expect(setupPlatform("X11; Linux x86_64")).toBe("linux");
+    expect(setupPlatform("Macintosh; Intel Mac OS X")).toBe("macos");
+    expect(setupPlatform("Windows NT 10.0; Win64; x64")).toBe("windows");
+    expect(setupPlatform("Linux; Android")).toBe("other");
+    expect(setupPlatform("iPhone; CPU iPhone OS like Mac OS X")).toBe("other");
+  });
+});

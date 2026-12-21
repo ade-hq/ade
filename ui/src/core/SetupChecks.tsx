@@ -1,0 +1,213 @@
+import { isTauri } from "@tauri-apps/api/core";
+import type { JSX } from "@solidjs/web";
+import { Show, createSignal, createUniqueId, onCleanup } from "solid-js";
+import type { CoreActions } from "../data/projects-source";
+import type { CoreClient } from "../ipc/client";
+import { followInApp, settingsHref } from "../shell/section-list";
+import { language } from "../strings";
+import { setupCopy } from "./setup-checks-copy";
+import {
+  canRefreshSetup,
+  setupPlatform,
+  setupReads,
+  type SetupGitResult,
+  type SetupResult,
+} from "./setup-checks";
+import "./setup-checks.css";
+
+const copy = () => setupCopy[language()];
+type Result = SetupGitResult | "checking";
+type Results = {
+  git: Result;
+  clients: SetupResult | "checking";
+  accounts: SetupResult | "checking";
+};
+const checking: Results = {
+  git: "checking",
+  clients: "checking",
+  accounts: "checking",
+};
+
+function CheckRow(props: {
+  label: string;
+  result: Result;
+  children?: JSX.Element;
+}) {
+  return (
+    <li class="setup-check-row">
+      <div class="setup-check-line">
+        <strong>{props.label}</strong>
+        <span data-setup-result={props.result}>
+          {copy().state[props.result]}
+        </span>
+      </div>
+      {props.children}
+    </li>
+  );
+}
+
+export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
+  const titleId = createUniqueId();
+  const refreshHelpId = createUniqueId();
+  const desktop = isTauri();
+  const client = () => props.core.terminalClient();
+  const localDesktop = () =>
+    desktop && client()?.welcome.principal.kind === "owner";
+  const platform = () =>
+    localDesktop() ? setupPlatform(navigator.userAgent) : "other";
+  const [run, setRun] = createSignal<{
+    client: CoreClient;
+    refresh: boolean;
+    results: Results;
+  }>();
+  let generation = 0;
+  onCleanup(() => {
+    generation += 1;
+  });
+
+  function check() {
+    const connected = client();
+    if (!connected || refreshing()) return;
+    const refresh = refreshOffered();
+    const mine = ++generation;
+    setRun({ client: connected, refresh, results: checking });
+    const current = () => mine === generation && client() === connected;
+    const reads = setupReads(connected, platform(), desktop, refresh, current);
+
+    function publish<K extends keyof Results>(
+      key: K,
+      read: Promise<Results[K]>,
+    ) {
+      void read.then((result) => {
+        if (!current()) return;
+        setRun((previous) =>
+          previous
+            ? { ...previous, results: { ...previous.results, [key]: result } }
+            : previous,
+        );
+      });
+    }
+
+    publish("git", reads.git);
+    publish("clients", reads.clients);
+    publish("accounts", reads.accounts);
+  }
+
+  const liveRun = () => {
+    const checked = run();
+    return checked?.client === client() ? checked : undefined;
+  };
+  const refreshOffered = () => {
+    const connected = client();
+    return Boolean(
+      liveRun() && connected && canRefreshSetup(connected, desktop),
+    );
+  };
+  const refreshing = () => {
+    const checked = liveRun();
+    return (
+      checked?.refresh && Object.values(checked.results).includes("checking")
+    );
+  };
+  const accountsHref = () => settingsHref("accounts");
+
+  return (
+    <section class="setup-checks" aria-labelledby={titleId}>
+      <h3 id={titleId}>{copy().title}</h3>
+      <Show when={!client()}>
+        <p class="muted" role="status">
+          {copy().disconnected}
+        </p>
+      </Show>
+      <Show when={liveRun()?.results}>
+        {(state) => (
+          <ul class="setup-check-results" aria-live="polite">
+            <CheckRow label={copy().git} result={state().git}>
+              <Show
+                when={
+                  state().git === "missing" ||
+                  state().git === "reportedUnavailable"
+                }
+              >
+                <p class="muted">{copy().gitHelp[platform()]}</p>
+              </Show>
+              <Show
+                when={state().git === "reportedUnavailable" && localDesktop()}
+              >
+                <Show when={!refreshOffered()}>
+                  <p class="muted">{copy().restartCore}</p>
+                </Show>
+              </Show>
+              <Show when={state().git === "unknown" && liveRun()?.refresh}>
+                <p class="muted">{copy().refreshUnconfirmed}</p>
+              </Show>
+              <Show when={state().git === "unavailable" && localDesktop()}>
+                <p class="muted">
+                  {platform() === "windows" ? copy().windowsHelp + " " : ""}
+                  {copy().gitHelp[platform()]}
+                </p>
+              </Show>
+            </CheckRow>
+            <CheckRow label={copy().clients} result={state().clients}>
+              <Show when={state().clients === "missing"}>
+                <p class="muted">{copy().clientHelp[platform()]}</p>
+              </Show>
+              <Show
+                when={
+                  state().clients === "unavailable" && platform() === "windows"
+                }
+              >
+                <p class="muted">
+                  {copy().windowsHelp} {copy().clientHelp.windows}
+                </p>
+              </Show>
+            </CheckRow>
+            <CheckRow label={copy().accounts} result={state().accounts}>
+              <Show when={state().accounts === "missing"}>
+                <p class="muted">{copy().accountsHelp}</p>
+                <a
+                  href={accountsHref()}
+                  onClick={(event) => followInApp(event, accountsHref())}
+                >
+                  {copy().accountsLink}
+                </a>
+              </Show>
+            </CheckRow>
+            <Show
+              when={
+                !localDesktop() &&
+                Object.values(state()).includes("unavailable")
+              }
+            >
+              <li class="setup-check-row">
+                <p class="muted">{copy().desktopHelp}</p>
+              </li>
+            </Show>
+          </ul>
+        )}
+      </Show>
+      <Show when={refreshOffered()}>
+        <p class="muted" id={refreshHelpId}>
+          {copy().refreshHelp}
+        </p>
+      </Show>
+      <div class="setup-check-actions">
+        <button
+          type="button"
+          disabled={!client() || refreshing()}
+          aria-describedby={refreshOffered() ? refreshHelpId : undefined}
+          onClick={check}
+        >
+          {refreshOffered()
+            ? copy().refresh
+            : run()
+              ? copy().recheck
+              : copy().check}
+        </button>
+        <button type="button" class="quiet" onClick={props.onSkip}>
+          {copy().skip}
+        </button>
+      </div>
+    </section>
+  );
+}

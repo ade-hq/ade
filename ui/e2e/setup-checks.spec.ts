@@ -1,0 +1,599 @@
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import type {
+  Common_Account,
+  Common_Project,
+  Common_Grant,
+} from "../src/ipc/wire.generated";
+import {
+  addCoreBridge,
+  fixtureBuild,
+  shot,
+  type FixtureBuild,
+} from "./support/core-build";
+
+const at = "2026-01-01T00:00:00.000Z";
+const later = "2026-01-01T00:00:01.000Z";
+const epoch = "01a254bc-f780-7000-8000-5eed00000000";
+const root = "/synthetic/projects";
+const project: Common_Project = {
+  id: "01a254bc-f780-7001-8001-5eed00000001",
+  key: "sample",
+  name: "Sample project",
+  path: root + "/sample",
+  canonical_path: root + "/sample",
+  common_dir: root + "/sample/.git",
+  default_branch: "main",
+  state: "ok",
+  summary: {
+    worktrees: {
+      total: 1,
+      sibling: 0,
+      external: 0,
+      missing: 0,
+      possible_survivors: 0,
+    },
+    terminals: { running: 0 },
+  },
+  added_at: at,
+  agent_mode: "single",
+};
+const account: Common_Account = {
+  id: "01a254bc-f780-7002-8002-5eed00000002",
+  client: "codex",
+  label: "Synthetic account detail",
+  kind: "subscription",
+  overage: "none",
+  home: {
+    path: "/synthetic/account-home",
+    canonical_path: "/synthetic/account-home",
+    location: "ade",
+    origin: "created",
+    state: "ok",
+  },
+  is_default: true,
+  sign_in: {
+    state: "configured",
+    source: "credential_present",
+    method: null,
+    checked_at: null,
+    identity: null,
+    plan: null,
+    expires_at: null,
+  },
+  limits: null,
+  projection: "none",
+  created_at: at,
+  updated_at: at,
+};
+const limits = {
+  max_frame_bytes: 4_194_304,
+  max_inflight: 64,
+  max_input_bytes: 65_536,
+  input_queue_bytes: 1_048_576,
+  max_snapshot_bytes: 2_097_152,
+  max_outbound_bytes: 16_777_216,
+  journal_events: 10_000,
+  journal_ms: 600_000,
+  max_sub_pending: 2000,
+  hello_timeout_ms: 5000,
+};
+type Request = { t: string; id?: number; op?: string; args?: unknown };
+type Options = {
+  candidate?: boolean;
+  existing?: boolean;
+  phone?: boolean;
+  ops?: Common_Grant["ops"];
+  holdFirstDetection?: boolean;
+  refresh?: "stale" | "fail";
+};
+
+function fixture(options: Options = {}) {
+  const requests: Request[] = [];
+  const core = {
+    version: "0.1.0",
+    build: fixtureBuild().build,
+    instance_id: epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: at,
+  };
+  const environment = (read_at: string) => ({
+    source: "login_shell",
+    warning: null,
+    read_at,
+  });
+  let installed = Boolean(options.existing);
+  let readAt = at;
+  const status = () => ({
+    core,
+    store: {
+      state: "ok",
+      schema_version: 27,
+      path: "/synthetic/store",
+      last_backup: null,
+    },
+    environment: environment(readAt),
+    git: { available: installed, version: null },
+    projects_root: root,
+  });
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let detections = 0;
+
+  async function answer(frame: Request) {
+    if (frame.t === "hello")
+      return {
+        t: "welcome",
+        protocol: 1,
+        core,
+        features: ["accounts"],
+        limits,
+        principal: options.phone
+          ? { kind: "phone", via: "phone-session" }
+          : { kind: "owner", via: "peer" },
+        grants: [{ ops: options.ops ?? ["*"], scope: { kind: "all" } }],
+      };
+    if (frame.t !== "req") return;
+    requests.push(frame);
+    const reply = (result: object) => ({
+      t: "res",
+      id: frame.id,
+      ok: true,
+      ev: 1,
+      result,
+    });
+    const error = (code: string) => ({
+      t: "res",
+      id: frame.id,
+      ok: false,
+      ev: 1,
+      error: {
+        code,
+        message: "Synthetic failure at /synthetic/program",
+        retryable: false,
+        admitted: false,
+        details: {},
+      },
+    });
+    switch (frame.op) {
+      case "core.status":
+        return reply({ ...status(), limits });
+      case "core.reload_environment":
+        if (options.refresh === "fail") return error("timeout");
+        if (options.refresh !== "stale") readAt = later;
+        return reply({ environment: environment(later) });
+      case "events.subscribe":
+        return reply({
+          sub: 1,
+          cursor: { epoch, ev: 1 },
+          snapshot: {
+            core: status(),
+            projects: options.existing ? [project] : [],
+            terminals: [],
+            operations: [],
+            worktrees: [],
+            accounts: [],
+          },
+        });
+      case "events.unsubscribe":
+        return reply({ sub: 1 });
+      case "account.client_icons":
+        return reply({ icons: [] });
+      case "account.list":
+        return reply({ accounts: installed ? [account] : [] });
+      case "account.detect": {
+        const present = installed;
+        if (++detections === 1 && options.holdFirstDetection) await held;
+        return reply({
+          clients: [
+            {
+              client: "codex",
+              installed: present,
+              launch_available: true,
+              program: present ? "/synthetic/program" : null,
+              version: null,
+              home_variable: null,
+              default_home: "/synthetic/client-home",
+              multi_account: true,
+              checked_at: readAt,
+            },
+          ],
+          candidates: [],
+          scan_partial: false,
+        });
+      }
+      case "terminal.list":
+        return reply({ terminals: [] });
+      default:
+        return error("unsupported");
+    }
+  }
+  return {
+    requests,
+    answer,
+    release: () => release(),
+    fix: () => {
+      installed = true;
+    },
+  };
+}
+
+type Bridge = FixtureBuild & { candidate: boolean; project: Common_Project };
+function desktopBridge({ desktop, candidate, project }: Bridge) {
+  const receive = window as Window & {
+    adeSetupFrame: (request: Request) => Promise<object | undefined>;
+    adeSetupDisconnect?: () => void;
+    adeSetupDetectionsDelivered?: number;
+  };
+  const callbacks = new Map<number, (message: unknown) => void>();
+  let nextCallback = 1;
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let disconnected = false;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  function send(type: number, frame: object) {
+    const payload = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(payload.length + 1);
+    message[0] = type;
+    message.set(payload, 1);
+    channel?.({ index: index++, message });
+  }
+  receive.adeSetupDisconnect = () => {
+    disconnected = true;
+    send(255, { reason: "fixture" });
+  };
+  Object.assign(window, {
+    isTauri: true,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = nextCallback++;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "desktop_build":
+            return desktop;
+          case "list_repositories":
+            return candidate
+              ? [{ name: project.name, path: project.path }]
+              : [];
+          case "core_open": {
+            if (disconnected) throw new Error("Synthetic core disconnected");
+            const { channel: opened } = args as { channel: { id: number } };
+            channel = callbacks.get(opened.id);
+            index = 0;
+            return { conn: 1 };
+          }
+          case "core_send": {
+            const body = args as Uint8Array;
+            const frame = JSON.parse(
+              decoder.decode(body.subarray(1)),
+            ) as Request;
+            void receive.adeSetupFrame(frame).then((response) => {
+              if (!response || disconnected) return;
+              send(0, response);
+              if (frame.op === "account.detect")
+                receive.adeSetupDetectionsDelivered =
+                  (receive.adeSetupDetectionsDelivered ?? 0) + 1;
+            });
+            return null;
+          }
+          default:
+            return null;
+        }
+      },
+    },
+  });
+}
+
+async function openDesktop(page: Page, options: Options = {}) {
+  const core = fixture(options);
+  await page.exposeFunction("adeSetupFrame", core.answer);
+  await addCoreBridge(page, desktopBridge, {
+    candidate: Boolean(options.candidate),
+    project,
+  });
+  await page.goto("/");
+  await expect(page.locator("#projects")).toBeVisible();
+  await expect(page.locator("[data-new-project]")).toBeEnabled();
+  return core;
+}
+
+async function capture(
+  page: Page,
+  info: TestInfo,
+  locale: string,
+  width: number,
+  suffix = "",
+) {
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await shot(page, {
+    path: info.outputPath(
+      `setup-${info.project.name}-${locale}-${width}${suffix}.png`,
+    ),
+    fullPage: width === 390,
+    animations: "disabled",
+  });
+}
+
+function panel(page: Page) {
+  return page.locator(".setup-checks");
+}
+
+for (const [locale, check, missing] of [
+  ["en-US", "Check setup", "Missing"],
+  ["ru-RU", "Проверить", "Не найдено"],
+] as const) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    test.describe(`setup at ${width}px in ${locale}`, () => {
+      test.use({
+        locale,
+        viewport: { width, height: width === 390 ? 844 : 900 },
+        hasTouch: width === 390,
+        isMobile: width === 390,
+        userAgent: "Mozilla/5.0 (X11; Linux x86_64)",
+      });
+      test("shows guidance within the projects rail", async ({
+        page,
+      }, info) => {
+        const core = await openDesktop(page);
+        const button = panel(page).getByRole("button", { name: check });
+        if (width === 390) await button.tap();
+        else {
+          await button.focus();
+          await page.keyboard.press("Enter");
+        }
+        await expect(
+          panel(page).getByText(missing, { exact: true }),
+        ).toHaveCount(2);
+        await expect(
+          panel(page).locator('[data-setup-result="reportedUnavailable"]'),
+        ).toBeVisible();
+        await expect(panel(page)).not.toContainText("/synthetic");
+        expect(
+          core.requests.filter(({ op }) => op === "core.reload_environment"),
+        ).toEqual([]);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        expect(
+          await panel(page).evaluate(
+            (element) => element.scrollWidth - element.clientWidth,
+          ),
+        ).toBe(0);
+        if (width >= 1200)
+          await expect(page.locator(".workspace > .sections")).toBeVisible();
+        await capture(page, info, locale, width);
+        if (width === 1024) {
+          await page.locator(".topbar-menu").click();
+          await expect(page.locator(".drawer[open]")).toBeVisible();
+          await capture(page, info, locale, width, "-navigation");
+        }
+      });
+    });
+  }
+}
+
+test.describe("setup behavior", () => {
+  test.use({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+
+  test("explicit refresh verifies Git and rechecks clients without applying an older reply", async ({
+    page,
+  }) => {
+    const core = await openDesktop(page, {
+      candidate: true,
+      holdFirstDetection: true,
+    });
+    const setup = panel(page);
+    const discovery = page.getByRole("heading", {
+      name: "Repositories in the projects folder",
+    });
+    await expect(discovery).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Add Sample project to adehq" }),
+    ).toBeVisible();
+    await setup.getByRole("button", { name: "Check setup" }).click();
+    await expect
+      .poll(
+        () => core.requests.filter(({ op }) => op === "account.detect").length,
+      )
+      .toBe(1);
+    await expect(setup.getByText("Last reported unavailable")).toBeVisible();
+    core.fix();
+    await setup
+      .getByRole("button", { name: "Refresh environment and check" })
+      .click();
+    await expect(setup.getByText("Found", { exact: true })).toHaveCount(3);
+    expect(
+      core.requests
+        .filter(({ op }) => op === "account.detect")
+        .map(({ args }) => args),
+    ).toEqual([{ rescan: true }, { rescan: true }]);
+    const ops = core.requests.map(({ op }) => op);
+    const refresh = ops.indexOf("core.reload_environment");
+    expect(refresh).toBeGreaterThan(0);
+    expect(ops.lastIndexOf("core.status")).toBeGreaterThan(refresh);
+    expect(ops.lastIndexOf("account.detect")).toBeGreaterThan(refresh);
+    core.release();
+    await expect
+      .poll(() =>
+        page.evaluate(() => Reflect.get(window, "adeSetupDetectionsDelivered")),
+      )
+      .toBe(2);
+    await expect(setup.getByText("Found", { exact: true })).toHaveCount(3);
+    await expect(setup).not.toContainText(
+      /Synthetic account detail|\/synthetic/,
+    );
+    await setup.getByRole("button", { name: "Skip" }).click();
+    await expect(setup).toHaveCount(0);
+    await expect(discovery).toBeVisible();
+    expect(
+      core.requests.filter(({ op }) => op === "core.reload_environment"),
+    ).toHaveLength(1);
+  });
+
+  for (const refresh of ["stale", "fail"] as const) {
+    test(`reports unknown Git after a ${refresh} refresh outcome`, async ({
+      page,
+    }) => {
+      const core = await openDesktop(page, { refresh });
+      const setup = panel(page);
+      await setup.getByRole("button", { name: "Check setup" }).click();
+      await expect(setup.getByText("Last reported unavailable")).toBeVisible();
+      core.fix();
+      await setup
+        .getByRole("button", { name: "Refresh environment and check" })
+        .click();
+      await expect(
+        setup.getByText("Could not confirm Git after the environment refresh."),
+      ).toBeVisible();
+      await expect(setup.getByText("Last reported unavailable")).toHaveCount(0);
+      expect(
+        core.requests.filter(({ op }) => op === "account.detect"),
+      ).toHaveLength(1);
+    });
+  }
+
+  test("allows skip before checking with zero candidates and remembers it in this window", async ({
+    page,
+  }) => {
+    const core = await openDesktop(page);
+    await expect(page.getByText(/No Git repositories found/)).toBeVisible();
+    await panel(page).getByRole("button", { name: "Skip" }).click();
+    await expect(panel(page)).toHaveCount(0);
+    await expect(page.locator("#projects-heading")).toBeFocused();
+    expect(
+      core.requests.some(({ op }) =>
+        ["core.reload_environment", "account.detect", "account.list"].includes(
+          op ?? "",
+        ),
+      ),
+    ).toBe(false);
+    await page.reload();
+    await expect(page.getByText(/No Git repositories found/)).toBeVisible();
+    await expect(panel(page)).toHaveCount(0);
+  });
+
+  test("leaves an established project list and setup alone", async ({
+    page,
+  }) => {
+    const core = await openDesktop(page, { existing: true, candidate: true });
+    await expect(
+      page.getByRole("link", { name: "Sample project", exact: true }),
+    ).toBeVisible();
+    await expect(panel(page)).toHaveCount(0);
+    expect(
+      core.requests.some(
+        ({ op }) => op === "account.detect" || op === "core.reload_environment",
+      ),
+    ).toBe(false);
+  });
+
+  test("clears results on disconnect and keeps skip available", async ({
+    page,
+  }) => {
+    const core = await openDesktop(page, { holdFirstDetection: true });
+    await panel(page).getByRole("button", { name: "Check setup" }).click();
+    await expect(
+      panel(page).getByText("Last reported unavailable"),
+    ).toBeVisible();
+    await page.evaluate(() => Reflect.get(window, "adeSetupDisconnect")());
+    await expect(
+      panel(page).getByRole("button", { name: "Check again" }),
+    ).toBeDisabled();
+    await expect(panel(page).getByRole("status")).toContainText("disconnected");
+    core.release();
+    await expect(
+      panel(page).getByText("Last reported unavailable"),
+    ).toHaveCount(0);
+    await panel(page).getByRole("button", { name: "Skip" }).click();
+    await expect(panel(page)).toHaveCount(0);
+  });
+
+  test("allows a local owner with only read grants to recheck without refreshing", async ({
+    page,
+  }) => {
+    const core = await openDesktop(page, {
+      ops: ["core.status", "events.subscribe", "account.list"],
+    });
+    const setup = panel(page);
+    await setup.getByRole("button", { name: "Check setup" }).click();
+    await expect(setup.getByText("Unavailable", { exact: true })).toBeVisible();
+    await expect(
+      setup.getByRole("link", { name: "Open Accounts" }),
+    ).toHaveAttribute("href", /settings=accounts/);
+    await setup.getByRole("button", { name: "Check again" }).click();
+    await expect
+      .poll(
+        () => core.requests.filter(({ op }) => op === "account.list").length,
+      )
+      .toBe(2);
+    expect(
+      core.requests.some(
+        ({ op }) => op === "account.detect" || op === "core.reload_environment",
+      ),
+    ).toBe(false);
+  });
+
+  test("a paired browser uses only granted reads and never offers refresh", async ({
+    page,
+  }) => {
+    const core = fixture({
+      phone: true,
+      ops: [
+        "core.status",
+        "events.subscribe",
+        "account.detect",
+        "core.reload_environment",
+      ],
+    });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.lan.device.v1", "fixture-session"),
+    );
+    await page.route(
+      (url) => url.pathname === "/",
+      async (route) => {
+        const response = await route.fetch();
+        const body = (await response.text()).replace(
+          "<head>",
+          '<head><meta name="ade-core" content="lan">',
+        );
+        await route.fulfill({ response, body });
+      },
+    );
+    await page.routeWebSocket("**/core", (socket) => {
+      socket.onMessage(async (message) => {
+        const response = await core.answer(
+          JSON.parse(message.toString()) as Request,
+        );
+        if (response) socket.send(JSON.stringify(response));
+      });
+    });
+    await page.goto("/");
+    const setup = panel(page);
+    await setup.getByRole("button", { name: "Check setup" }).click();
+    await expect(setup.getByText("Missing", { exact: true })).toBeVisible();
+    await expect(setup.getByText("Unavailable", { exact: true })).toBeVisible();
+    await expect(page.locator("#projects")).not.toContainText(
+      "/synthetic/projects",
+    );
+    await setup.getByRole("button", { name: "Check again" }).click();
+    await expect
+      .poll(
+        () => core.requests.filter(({ op }) => op === "account.detect").length,
+      )
+      .toBe(2);
+    expect(
+      core.requests.some(
+        ({ op }) => op === "account.list" || op === "core.reload_environment",
+      ),
+    ).toBe(false);
+  });
+});
