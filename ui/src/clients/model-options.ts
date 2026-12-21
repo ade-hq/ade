@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
+import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 
 type Scope = Args<"account.model_options">;
@@ -11,36 +12,66 @@ type CatalogueActions = Pick<
 
 const pollDelay = 2_000;
 
+type Menu = "model" | "effort";
 type Pending = {
+  scope: string;
   snapshot: ReturnType<CatalogueActions["list"]>;
   answer: Promise<Options>;
-  forget: () => void;
+  waiters: number;
 };
+type Lease = { answer: Promise<Options>; release: () => void };
 
-// Share only live work, within one actions object and identical resolution
-// arguments. A reconnect replaces the subscription snapshot.
+// Share only live work for identical requests on the same actions object
+// and account subscription snapshot.
 const requests = new WeakMap<CatalogueActions, Map<string, Pending>>();
 
 function request(
   actions: CatalogueActions,
+  scope: string,
   key: string,
+  retired: WeakSet<Pending>,
   send: () => Promise<Options>,
-): Pending {
+): Lease {
   const known = requests.get(actions);
   const pool = known ?? new Map<string, Pending>();
   if (!known) requests.set(actions, pool);
   const snapshot = actions.list();
   const existing = pool.get(key);
-  if (existing?.snapshot === snapshot) return existing;
+  const share =
+    existing && existing.snapshot === snapshot && !retired.has(existing);
+  const entry = share
+    ? existing
+    : { scope, snapshot, answer: send(), waiters: 0 };
 
   const forget = () => {
     if (pool.get(key) === entry) pool.delete(key);
   };
-  const answer = send();
-  const entry = { snapshot, answer, forget };
-  pool.set(key, entry);
-  void answer.then(forget, forget);
-  return entry;
+  if (!share) {
+    pool.set(key, entry);
+    void entry.answer.then(forget, forget);
+  }
+  entry.waiters++;
+  return {
+    answer: entry.answer,
+    release: () => {
+      entry.waiters--;
+      if (entry.waiters === 0) forget();
+    },
+  };
+}
+
+function catalogueSnapshot(options: Options): string {
+  const { catalog, default_model, models, efforts } = options;
+  return JSON.stringify([catalog, default_model, models, efforts]);
+}
+
+function transientRefreshFailure(error: unknown): boolean {
+  return (
+    error instanceof CoreError &&
+    (error.code === "too_many_requests" ||
+      error.code === "not_ready" ||
+      error.code === "timeout")
+  );
 }
 
 function resolutionKey(actions: CatalogueActions, scope: Scope): string {
@@ -55,13 +86,14 @@ function resolutionKey(actions: CatalogueActions, scope: Scope): string {
       row.client,
       row.kind,
       !account_id && row.is_default,
+      row.home.path,
       row.home.canonical_path,
       row.home.state,
       row.sign_in.state,
+      row.sign_in.source,
       row.sign_in.method,
       row.sign_in.identity,
-      row.projection,
-      row.updated_at,
+      row.sign_in.expires_at,
     ])
     .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   return JSON.stringify([
@@ -125,9 +157,17 @@ export function createModelOptions(
     const state = view();
     return state?.selection === selection() ? state : undefined;
   };
-  let menuOpen = false;
+  const menus = new Set<Menu>();
+  const menuOpen = () => menus.size > 0;
+  const retired = new WeakSet<Pending>();
   let picker:
-    { open: () => void; close: () => void; refresh: () => void } | undefined;
+    | {
+        open: () => void;
+        watch: () => void;
+        close: () => void;
+        refresh: () => void;
+      }
+    | undefined;
 
   createEffect(selection, (value) => {
     setView(undefined);
@@ -135,7 +175,7 @@ export function createModelOptions(
     const selected = value;
     const { owner, args, key } = selected;
     let mounted = true;
-    let pending: Pending | undefined;
+    let pending: Lease | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let activity = 0;
     let readQueued = false;
@@ -148,19 +188,33 @@ export function createModelOptions(
     // On the original wire a Codex read can probe a new executable. Enable
     // this route once the core guarantees that catalogue reads are passive.
     const canPoll = () => {
-      const result = currentView()?.options;
-      return args.client !== "codex" && (!result || !!result.catalog);
+      const list = currentView()?.options?.catalog;
+      if (args.client === "codex" || !list) return false;
+      return (
+        list.source === "vendor_cache" ||
+        list.source === "vendor_api" ||
+        list.source === "configured" ||
+        (list.source === null &&
+          (list.refreshable ||
+            list.error === "invalid_catalog" ||
+            list.error === "source_failed"))
+      );
     };
 
     function schedule() {
       stopTimer();
-      if (current() && menuOpen && visible() && canPoll()) {
+      if (!pending && current() && menuOpen() && visible() && canPoll()) {
         timer = setTimeout(() => void read(true), pollDelay);
       }
     }
 
-    function next() {
+    function release() {
+      pending?.release();
       pending = undefined;
+    }
+
+    function next() {
+      release();
       if (!current()) return;
       if (forceQueued) {
         forceQueued = false;
@@ -187,19 +241,22 @@ export function createModelOptions(
         return;
       }
       stopTimer();
-      setView((state) => ({
-        ...state,
-        selection: selected,
-        refreshing: true,
-        notice: undefined,
-      }));
+      autoRefresh = false;
+      readQueued = false;
+      const previous = currentView()?.options;
+      setView({ selection: selected, options: previous, refreshing: true });
       try {
-        pending = request(owner, JSON.stringify([key, accountId, mode]), () =>
-          owner.refreshModelOptions({
-            client: args.client,
-            account_id: accountId,
-            mode,
-          }),
+        pending = request(
+          owner,
+          key,
+          JSON.stringify([key, accountId, mode]),
+          retired,
+          () =>
+            owner.refreshModelOptions({
+              client: args.client,
+              account_id: accountId,
+              mode,
+            }),
         );
         const result = verified(await pending.answer, accountId);
         if (!current()) return;
@@ -212,20 +269,22 @@ export function createModelOptions(
                 ? undefined
                 : "refreshFailed";
         setView({ selection: selected, options: result, notice });
-      } catch {
-        if (current())
-          setView({
-            selection: selected,
-            failed: true,
-            notice: "refreshFailed",
-          });
+      } catch (error) {
+        if (!current()) return;
+        const options = transientRefreshFailure(error) ? previous : undefined;
+        setView({
+          selection: selected,
+          options,
+          failed: !options,
+          notice: "refreshFailed",
+        });
       } finally {
         next();
       }
     }
 
     async function read(passive: boolean) {
-      if (!current() || (passive && (!menuOpen || !visible()))) return;
+      if (!current() || (passive && (!menuOpen() || !visible()))) return;
       if (pending) {
         if (!passive) readQueued = true;
         return;
@@ -234,14 +293,17 @@ export function createModelOptions(
       const started = activity;
       const accepted = () =>
         current() &&
-        (!passive || (started === activity && menuOpen && visible()));
+        (!passive || (started === activity && menuOpen() && visible()));
       try {
-        pending = request(owner, key, () => owner.modelOptions(args));
+        pending = request(owner, key, key, retired, () =>
+          owner.modelOptions(args),
+        );
         const result = verified(await pending.answer, args.account_id);
         if (!accepted()) return;
         setView((state) =>
           state?.selection === selected &&
-          JSON.stringify(state.options) === JSON.stringify(result)
+          state.options &&
+          catalogueSnapshot(state.options) === catalogueSnapshot(result)
             ? state
             : { selection: selected, options: result },
         );
@@ -263,7 +325,7 @@ export function createModelOptions(
           currentView()?.options?.catalog?.account_id;
         if (!passive && !readQueued) autoRefresh = false;
         if (refreshOnOpen) {
-          pending = undefined;
+          release();
           void refresh("if_stale");
         } else {
           next();
@@ -278,24 +340,34 @@ export function createModelOptions(
       stopTimer();
     };
     const open = () => {
-      if (!visible()) return;
+      if (!visible() || currentView()?.refreshing) return;
       autoRefresh = true;
       void read(false);
     };
     const visibility = () => {
       close();
-      if (menuOpen && visible() && canPoll() && !pending) void read(true);
+      if (menuOpen() && visible() && canPoll() && !pending) void read(true);
     };
-    picker = { open, close, refresh: () => void refresh("force") };
+    picker = {
+      open,
+      watch: schedule,
+      close,
+      refresh: () => void refresh("force"),
+    };
     globalThis.document?.addEventListener("visibilitychange", visibility);
-    autoRefresh = menuOpen && visible();
+    autoRefresh = menus.has("model") && visible();
     void read(false);
 
     return () => {
       mounted = false;
       picker = undefined;
       stopTimer();
-      pending?.forget();
+      // Siblings may still use these replies. This picker must not rejoin
+      // them if it returns to the same scope after a switch.
+      for (const entry of requests.get(owner)?.values() ?? []) {
+        if (entry.scope === key) retired.add(entry);
+      }
+      release();
       globalThis.document?.removeEventListener("visibilitychange", visibility);
     };
   });
@@ -307,10 +379,15 @@ export function createModelOptions(
     refreshNotice: () => currentView()?.notice,
     // Pick rules use a one-shot open read with their existing dropdown.
     open: () => picker?.open(),
-    setOpen: (open: boolean) => {
-      menuOpen = open;
-      if (open) picker?.open();
-      else picker?.close();
+    setOpen: (menu: Menu, open: boolean) => {
+      if (open) {
+        menus.add(menu);
+        if (menu === "model") picker?.open();
+        else picker?.watch();
+      } else {
+        menus.delete(menu);
+        if (!menuOpen()) picker?.close();
+      }
     },
     refresh: () => picker?.refresh(),
   };

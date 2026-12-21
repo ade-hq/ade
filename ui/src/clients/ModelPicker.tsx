@@ -201,8 +201,6 @@ export function ModelPicker(props: {
         : []),
     ];
   };
-  const open = () => props.live?.setOpen(true);
-  const close = () => props.live?.setOpen(false);
   const chooseModel = (value: string) => {
     const custom = value === other;
     setEditing(custom);
@@ -226,8 +224,8 @@ export function ModelPicker(props: {
           id={modelId}
           label={text.model}
           describedBy={props.describedBy}
-          onOpen={open}
-          onClose={close}
+          onOpen={() => props.live?.setOpen("model", true)}
+          onClose={() => props.live?.setOpen("model", false)}
           footer={
             props.live
               ? () => (catalog() || props.live?.unavailable()) && footer()
@@ -302,8 +300,8 @@ export function ModelPicker(props: {
             id={effortId}
             label={text.effort}
             class="model-effort-picker"
-            onOpen={open}
-            onClose={close}
+            onOpen={() => props.live?.setOpen("effort", true)}
+            onClose={() => props.live?.setOpen("effort", false)}
             anchored={props.anchored}
             name={props.effortName}
             value={props.effort ?? ""}
