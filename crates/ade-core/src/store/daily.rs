@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ade_platform::backup::{TEMP_INFIX, sync_backup_directory, sync_published_backup_file};
+use ade_platform::backup::{
+    TEMP_INFIX, publish_verified_backup, sync_backup_directory, sync_backup_file,
+};
 use ade_platform::{
     InstanceGuard, Paths, PlatformError, Verdict, is_link, open_regular_nofollow, publish_backup,
     sqlite_nofollow_path,
@@ -48,6 +50,7 @@ pub enum Outcome {
 
 /// Captured from a ready store. The scheduler can move this handle to a blocking
 /// worker and release the store mutex before any backup I/O.
+#[derive(Clone)]
 pub struct DailyBackup {
     source: PathBuf,
 }
@@ -139,22 +142,26 @@ fn publish_today(
     let published = publish_backup(
         paths,
         &directory.join(&candidate.id),
-        &mut |temp| write_snapshot(paths, source, temp, work).map_err(|e| e.to_string()),
+        &mut |temp| {
+            ensure_publication_room(directory, work)
+                .and_then(|()| write_snapshot(paths, source, temp, work))
+                .map_err(|e| e.to_string())
+        },
         &mut |temp| {
             let backup = staged_candidate(temp).ok_or("unrecognized daily backup filename")?;
-            // Recover at most one interrupted attempt per earlier day.
-            // The publisher retains today's valid same-name leftovers.
-            if backup.id != candidate.id && (backup.date >= date || days.contains(&backup.date)) {
-                return Err("daily backup already covered or pending".into());
-            }
-            if has_sidecars(temp).map_err(|e| e.to_string())?
-                || has_sidecars(&directory.join(&backup.id)).map_err(|e| e.to_string())?
-            {
+            if has_sidecars(temp).map_err(|e| e.to_string())? {
                 return Err("interrupted daily backup has a SQLite sidecar".into());
             }
             let verdict = verify(temp, &backup, work).map_err(|e| e.to_string())?;
-            if verdict == Verdict::Valid && backup.id != candidate.id {
-                days.insert(backup.date);
+            if verdict != Verdict::Valid {
+                return Ok(verdict);
+            }
+            if has_sidecars(&directory.join(&backup.id)).map_err(|e| e.to_string())? {
+                return Err("daily backup destination has a SQLite sidecar".into());
+            }
+            // Recover at most one valid interrupted attempt per earlier day.
+            if backup.id != candidate.id && (backup.date >= date || !days.insert(backup.date)) {
+                return Err("daily backup already covered or pending".into());
             }
             Ok(verdict)
         },
@@ -179,8 +186,10 @@ fn recover_today(
     let mut staged = Vec::new();
     for (index, entry) in fs::read_dir(directory)?.enumerate() {
         work.check()?;
-        if index + 1 >= MAX_ENTRIES {
-            return Err(StoreError::InvalidData("no room in daily backup directory"));
+        if index >= MAX_ENTRIES {
+            return Err(StoreError::InvalidData(
+                "daily backup directory entry limit exceeded",
+            ));
         }
         let path = entry?.path();
         if let Some(candidate) = staged_candidate(&path).filter(|candidate| candidate.date == date)
@@ -190,18 +199,35 @@ fn recover_today(
     }
     staged.sort_unstable_by(|(a, _), (b, _)| b.cmp(a));
     for (temp, candidate) in staged {
+        work.check()?;
         let target = directory.join(&candidate.id);
-        if file_exists(&target)?
+        let metadata = fs::symlink_metadata(&temp)?;
+        if !metadata.is_file()
+            || is_link(&metadata)
+            || has_sidecars(&temp)?
+            || file_exists(&target)?
             || has_sidecars(&target)?
-            || verify(&temp, &candidate, work)? != Verdict::Valid
         {
             continue;
         }
-        paths.sync_file(&open_regular_nofollow(&temp)?)?;
-        paths.durable_rename(&temp, &target)?;
-        return Ok(Some(candidate));
+        sync_backup_file(paths, &temp)?;
+        if verify(&temp, &candidate, work)? == Verdict::Valid {
+            publish_verified_backup(paths, &temp, &target)?;
+            return Ok(Some(candidate));
+        }
     }
     Ok(None)
+}
+
+fn ensure_publication_room(directory: &Path, work: &Work<'_>) -> Result<(), StoreError> {
+    for (index, entry) in fs::read_dir(directory)?.enumerate() {
+        work.check()?;
+        entry?;
+        if index + 1 >= MAX_ENTRIES {
+            return Err(StoreError::InvalidData("no room in daily backup directory"));
+        }
+    }
+    Ok(())
 }
 
 /// Verified and confirmed daily candidates, newest first. Suitable for local
@@ -439,7 +465,7 @@ fn confirm(
     // before use, including the directory entry that first created the folder.
     for candidate in candidates {
         work.check()?;
-        sync_published_backup_file(paths, &directory.join(&candidate.id))?;
+        sync_backup_file(paths, &directory.join(&candidate.id))?;
     }
     sync_backup_directory(paths, directory)?;
     sync_backup_directory(paths, &paths.dirs().state)?;

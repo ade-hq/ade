@@ -63,16 +63,10 @@ pub fn publish_backup(
             Ok(Verdict::Valid) if name == final_name || exists(&target) => {
                 published.retained.push(leftover);
             }
-            Ok(Verdict::Valid) => match paths.durable_rename(&leftover, &target) {
+            Ok(Verdict::Valid) => match publish_verified_backup(paths, &leftover, &target) {
                 Ok(()) => published.recovered.push(target),
-                // Renamed, but its directory entry is not confirmed: repeat the flush once, as step 6
-                // does, and report the file where it now is.
-                Err(PlatformError::NotDurable { .. }) => {
-                    match repeat_durability(paths, dir, &target) {
-                        Ok(()) => published.recovered.push(target),
-                        Err(_) => published.unconfirmed.push(target),
-                    }
-                }
+                // The rename happened and the repeated flush failed.
+                Err(PlatformError::NotDurable { .. }) => published.unconfirmed.push(target),
                 // Conflict, Unsupported or an OS failure: nothing was renamed (4.8).
                 Err(_) => published.retained.push(leftover),
             },
@@ -124,20 +118,41 @@ pub fn publish_backup(
     }
 
     // Step 6: publish.
-    match paths.durable_rename(&temp, final_path) {
+    match publish_verified_backup(paths, &temp, final_path) {
         Ok(()) => Ok(published),
-        Err(PlatformError::NotDurable { .. }) => match repeat_durability(paths, dir, final_path) {
-            Ok(()) => Ok(published),
-            Err(error) => Err(PlatformError::NotDurable {
-                path: final_path.to_path_buf(),
-                detail: error.to_string(),
-            }),
-        },
+        Err(error @ PlatformError::NotDurable { .. }) => Err(error),
         Err(error) => {
             // Conflict, Unsupported or an OS failure: nothing was renamed, so the file is ours.
             remove_quietly(&temp);
             Err(error)
         }
+    }
+}
+
+/// Publishes a flushed, verified backup from a staging name in the same
+/// directory. A failed post-rename flush is retried once under contract 4.9.
+pub fn publish_verified_backup(
+    paths: &dyn Paths,
+    staged_path: &Path,
+    final_path: &Path,
+) -> Result<(), PlatformError> {
+    let Some(dir) = final_path
+        .parent()
+        .filter(|dir| dir.is_absolute() && staged_path.parent() == Some(*dir))
+    else {
+        return Err(PlatformError::InvalidInput {
+            what: "backup publication",
+            reason: "staging and publication must share an absolute directory".into(),
+        });
+    };
+    match paths.durable_rename(staged_path, final_path) {
+        Err(PlatformError::NotDurable { .. }) => {
+            repeat_durability(paths, dir, final_path).map_err(|error| PlatformError::NotDurable {
+                path: final_path.to_path_buf(),
+                detail: error.to_string(),
+            })
+        }
+        result => result,
     }
 }
 
@@ -205,11 +220,11 @@ fn sync_path(paths: &dyn Paths, path: &Path) -> Result<(), PlatformError> {
     paths.sync_file(&file)
 }
 
-/// Flushes a verified backup at its published name. Windows reopens it with
+/// Flushes a staged or published backup without following links. Windows opens it with
 /// write access and write-through, as when repeating a failed publication flush.
-pub fn sync_published_backup_file(paths: &dyn Paths, path: &Path) -> Result<(), PlatformError> {
+pub fn sync_backup_file(paths: &dyn Paths, path: &Path) -> Result<(), PlatformError> {
     let file = open_write_through(path).unwrap_or_else(|| {
-        open_regular_nofollow(path).map_err(|e| PlatformError::io("open a published backup", e))
+        open_regular_nofollow(path).map_err(|e| PlatformError::io("open a backup file", e))
     })?;
     paths.sync_file(&file)
 }
@@ -280,7 +295,7 @@ fn open_write_through(path: &Path) -> Option<Result<std::fs::File, PlatformError
                 }
                 Ok(file)
             })
-            .map_err(|e| PlatformError::io("open a published backup for write-through", e)),
+            .map_err(|e| PlatformError::io("open a backup file for write-through", e)),
     )
 }
 
@@ -373,7 +388,7 @@ mod tests {
             f.paths.sync_dir = Unsupported;
             f.paths.sync_file = Works;
         });
-        sync_published_backup_file(paths, &published).expect("flush published file");
+        sync_backup_file(paths, &published).expect("flush published file");
         for directory in [&dir, &root] {
             assert_eq!(
                 sync_backup_directory(paths, directory).is_ok(),
@@ -384,7 +399,7 @@ mod tests {
             f.paths.sync_dir = Fails;
             f.paths.sync_file = Fails;
         });
-        assert!(sync_published_backup_file(paths, &published).is_err());
+        assert!(sync_backup_file(paths, &published).is_err());
         for directory in [&dir, &root] {
             assert!(sync_backup_directory(paths, directory).is_err());
         }

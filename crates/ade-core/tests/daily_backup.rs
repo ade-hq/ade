@@ -1,15 +1,22 @@
+pub mod service_helpers;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use ade_core::store::{
     Store, StoreError,
     daily::{self, Candidate, DailyBackup, Outcome},
 };
 use ade_platform::fake::{self, Durability, FakeConfig, FakeHandle};
-use ade_platform::{InstanceGuard, Platform, PlatformConfig, PlatformError, native};
+use ade_platform::{
+    InstanceGuard, Platform, PlatformConfig, PlatformError, Stage, TraceEvent, TraceSink, native,
+};
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{Connection, OpenFlags};
+use service_helpers::Core;
 use tempfile::TempDir;
 
 const BUDGET: Duration = Duration::from_secs(20);
@@ -23,7 +30,12 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let (platform, faults) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let config = FakeConfig::new(root.path());
+        Self::from_config(root, config)
+    }
+
+    fn from_config(root: TempDir, config: FakeConfig) -> Self {
+        let (platform, faults) = fake::platform(config).unwrap();
         Self {
             platform,
             faults,
@@ -215,13 +227,66 @@ fn recovers_a_verified_staged_copy_left_by_an_interrupted_attempt() {
     let bytes = fs::read(&final_path).unwrap();
     fs::rename(&final_path, &staged).unwrap();
     assert_eq!(fixture.candidates(&guard), vec![first.clone()]);
+    fixture
+        .faults
+        .set_faults(|faults| faults.paths.sync_file = Durability::Fails);
+    assert!(fixture.run(&backup, &guard, 2).is_err());
+    assert_eq!(fs::read(&staged).unwrap(), bytes);
+    assert!(!final_path.exists());
+    fixture.faults.set_faults(|faults| {
+        faults.paths.sync_file = Durability::Works;
+        faults.paths.not_durable_onto.push(final_path.clone());
+    });
     assert_eq!(
         fixture.run(&backup, &guard, 2).unwrap(),
         Outcome::Published(second.clone())
     );
-    assert_eq!(fs::read(final_path).unwrap(), bytes);
+    assert_eq!(fs::read(&final_path).unwrap(), bytes);
     assert!(!staged.exists());
+    assert_eq!(fixture.candidates(&guard), vec![second.clone(), first]);
+
+    fs::rename(&final_path, &staged).unwrap();
+    fixture
+        .faults
+        .set_faults(|faults| faults.paths.sync_dir = Durability::Fails);
+    assert!(matches!(
+        fixture.run(&backup, &guard, 2),
+        Err(StoreError::Platform(PlatformError::NotDurable { path, .. })) if path == final_path
+    ));
+    assert_eq!(fs::read(&final_path).unwrap(), bytes);
+    assert!(!staged.exists());
+    fixture
+        .faults
+        .set_faults(|faults| faults.paths.sync_dir = Durability::Works);
+    assert_eq!(
+        fixture.run(&backup, &guard, 2).unwrap(),
+        Outcome::AlreadyPublished(second)
+    );
+}
+
+#[test]
+fn publication_cleans_only_provably_corrupt_staging_for_a_covered_day() {
+    let fixture = Fixture::new();
+    let (guard, store) = fixture.open();
+    let backup = store.daily_backup();
+    let first = published(fixture.run(&backup, &guard, 1).unwrap());
+    let directory = fixture.directory();
+    let corrupt = directory.join(format!("{}.tmp-0000000000000001", first.id));
+    let valid = directory.join(format!("{}.tmp-0000000000000002", first.id));
+    let inconclusive_name = format!("{}.tmp-0000000000000003", first.id);
+    let inconclusive = directory.join(&inconclusive_name);
+    let sidecar = directory.join(format!("{inconclusive_name}-wal"));
+    fs::write(&corrupt, b"invalid").unwrap();
+    fs::copy(directory.join(&first.id), &valid).unwrap();
+    fs::write(&inconclusive, b"partial").unwrap();
+    fs::write(&sidecar, b"leftover").unwrap();
+
+    let second = published(fixture.run(&backup, &guard, 2).unwrap());
     assert_eq!(fixture.candidates(&guard), vec![second, first]);
+    assert!(!corrupt.exists());
+    assert!(valid.is_file());
+    assert!(inconclusive.is_file());
+    assert!(sidecar.is_file());
 }
 
 #[test]
@@ -368,5 +433,131 @@ fn native_platform_publishes_a_private_standalone_snapshot() {
     }
     if let Some(mode) = fake::unix_mode(directory) {
         assert_eq!(mode & 0o777, 0o700);
+    }
+}
+
+struct CoreMarkers(mpsc::Sender<&'static str>);
+
+impl TraceSink for CoreMarkers {
+    fn event(&self, event: &TraceEvent) {
+        if let Stage::Core(marker) = event.stage {
+            let _ = self.0.send(marker);
+        }
+    }
+}
+
+fn traced_fixture() -> (Fixture, mpsc::Receiver<&'static str>) {
+    let root = tempfile::tempdir().unwrap();
+    let (send, receive) = mpsc::channel();
+    let mut config = FakeConfig::new(root.path());
+    config.trace_sinks.push(Arc::new(CoreMarkers(send)));
+    (Fixture::from_config(root, config), receive)
+}
+
+fn await_markers(markers: &mpsc::Receiver<&'static str>, expected: &[&str]) {
+    let deadline = Instant::now() + BUDGET;
+    for &wanted in expected {
+        loop {
+            let seen = markers
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("supervisor reached the expected trace stage");
+            if seen == wanted {
+                break;
+            }
+            assert!(
+                !expected.contains(&seen),
+                "unexpected early core marker {seen}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ready_supervisor_publishes_its_snapshot_and_closes_in_order() {
+    let (fixture, markers) = traced_fixture();
+    let directory = fixture.directory();
+    let client = fixture.faults.another_instance();
+    let mut core = Core::start(fixture.platform, fixture.faults.another_instance());
+    let mut stream = core.connect();
+    core.greet(&mut *stream);
+    assert_eq!(
+        core.wait_initialized(&mut *stream)["result"]["core"]["state"],
+        "ready"
+    );
+    let deadline = Instant::now() + BUDGET;
+    loop {
+        let published = match fs::read_dir(&directory) {
+            Ok(entries) => entries
+                .map(|entry| entry.unwrap())
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "sqlite3")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => panic!("could not enumerate daily backups: {error}"),
+        };
+        if published {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Ready core never published a daily snapshot"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(core.stop(&mut *stream)["code"], "shutting_down");
+    let observed: Vec<_> = markers
+        .try_iter()
+        .filter(|marker| {
+            matches!(
+                *marker,
+                "core.ready" | "store.daily_backup_failed" | "core.stopping" | "store.closed"
+            )
+        })
+        .collect();
+    assert_eq!(observed, ["core.ready", "core.stopping", "store.closed"]);
+
+    let guard = client.lifetime.acquire_instance().unwrap();
+    let copies = daily::candidates(client.paths.as_ref(), &guard, BUDGET).unwrap();
+    assert_eq!(copies.len(), 1);
+    let file = daily::resolve(client.paths.as_ref(), &guard, &copies[0].id, BUDGET)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pragma::<String>(&read(&file), "integrity_check"), "ok");
+}
+
+#[test]
+fn supervisor_skips_a_foreign_store_and_traces_a_ready_backup_failure() {
+    for ready in [false, true] {
+        let (fixture, markers) = traced_fixture();
+        let directory = fixture.directory();
+        if ready {
+            fs::create_dir_all(directory.join(".lock")).unwrap();
+        } else {
+            let live = fixture.live();
+            fs::create_dir_all(live.parent().unwrap()).unwrap();
+            Connection::open(live)
+                .unwrap()
+                .execute_batch("CREATE TABLE foreign_store(value TEXT);")
+                .unwrap();
+        }
+
+        let mut core = Core::start(fixture.platform, fixture.faults.another_instance());
+        let mut stream = core.connect();
+        core.greet(&mut *stream);
+        assert_eq!(
+            core.wait_initialized(&mut *stream)["result"]["core"]["state"],
+            if ready { "ready" } else { "degraded" }
+        );
+        if ready {
+            await_markers(&markers, &["core.ready", "store.daily_backup_failed"]);
+        }
+        assert_eq!(core.stop(&mut *stream)["code"], "shutting_down");
+        let observed: Vec<_> = markers.try_iter().collect();
+        assert!(observed.contains(&"store.closed"));
+        assert!(!observed.contains(&"store.daily_backup_failed"));
+        if ready {
+            assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+        } else {
+            assert!(observed.contains(&"core.degraded"));
+            assert!(!directory.exists());
+        }
     }
 }
