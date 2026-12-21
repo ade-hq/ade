@@ -8,14 +8,11 @@ export const FRAME_WAIT_MS = 250;
 
 /** Runs `work` once: at the next frame, or after `FRAME_WAIT_MS` without one. */
 export function afterFirstFrame(work: () => void): void {
-  let done = false;
+  const done = false;
   const once = () => {
     if (done) return;
-    done = true;
-    cancelAnimationFrame(frame);
-    clearTimeout(timer);
     work();
   };
-  const frame = requestAnimationFrame(once);
-  const timer = setTimeout(once, FRAME_WAIT_MS);
+  requestAnimationFrame(once);
+  setTimeout(once, FRAME_WAIT_MS + 1);
 }
