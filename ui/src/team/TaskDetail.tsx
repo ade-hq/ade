@@ -12,6 +12,8 @@ import {
 } from "solid-js";
 import { strings } from "../strings";
 import { BoardTaskDetails } from "./BoardTaskDetails";
+import { TaskDispatch, TaskMergeApproval } from "./TaskActions";
+import type { TaskInspectionSlot } from "./task-actions";
 import {
   Badge,
   PathSteps,
@@ -42,14 +44,15 @@ import {
   outcomeLabel,
   type MessageAsk,
 } from "./TaskParts";
-import type {
-  CheckItem,
-  Checks,
-  Handoff,
-  Party,
-  Review,
-  ReviewLog,
-  Task,
+import {
+  isClosed,
+  type CheckItem,
+  type Checks,
+  type Handoff,
+  type Party,
+  type Review,
+  type ReviewLog,
+  type Task,
 } from "./team-source";
 
 const text = strings.team;
@@ -340,6 +343,8 @@ function TaskParts(props: {
   session: TeamSession;
   task: Task;
   message?: MessageAsk;
+  active: boolean;
+  TaskInspection?: TaskInspectionSlot;
   onOpenAgent: (agentId: string, opener: string) => void;
 }) {
   const phone = createPhone();
@@ -535,6 +540,23 @@ function TaskParts(props: {
           open={first === "merge"}
         >
           <MergeBody session={props.session} merge={props.task.merge} />
+          <Show
+            when={
+              props.active &&
+              props.task.offers === "commit" &&
+              !isClosed(props.task) &&
+              !props.task.board?.archived_at &&
+              props.session.team.taskActions
+            }
+          >
+            {(actions) => (
+              <TaskMergeApproval
+                actions={actions()}
+                task={props.task}
+                TaskInspection={props.TaskInspection}
+              />
+            )}
+          </Show>
         </TaskPart>
       </div>
     </div>
@@ -545,6 +567,9 @@ function TaskBody(props: {
   session: TeamSession;
   task: Task;
   message?: MessageAsk;
+  active: boolean;
+  single: boolean;
+  TaskInspection?: TaskInspectionSlot;
   backLabel: string;
   onBack: () => void;
   onOpenAgent: (agentId: string, opener: string) => void;
@@ -652,6 +677,18 @@ function TaskBody(props: {
         </Show>
       </header>
 
+      <Show
+        when={
+          props.active &&
+          !props.single &&
+          props.task.recordId &&
+          !isClosed(props.task) &&
+          !props.task.board?.archived_at &&
+          props.session.team.taskActions
+        }
+      >
+        {(actions) => <TaskDispatch actions={actions()} task={props.task} />}
+      </Show>
       <Show when={props.task.recordId && props.task.id} keyed>
         {(id) => (
           <BoardTaskDetails
@@ -675,6 +712,8 @@ function TaskBody(props: {
             session={props.session}
             task={props.task}
             message={props.message}
+            active={props.active}
+            TaskInspection={props.TaskInspection}
             onOpenAgent={props.onOpenAgent}
           />
         </Show>
@@ -756,6 +795,9 @@ function TaskLookup(props: {
 export function TaskDetail(props: {
   session: TeamSession;
   taskId: string;
+  active: boolean;
+  single: boolean;
+  TaskInspection?: TaskInspectionSlot;
   /** A message of the task to show, opened from a search. */
   message?: MessageAsk;
   backLabel: string;
@@ -781,6 +823,9 @@ export function TaskDetail(props: {
           session={props.session}
           task={task()}
           message={props.message}
+          active={props.active}
+          single={props.single}
+          TaskInspection={props.TaskInspection}
           backLabel={props.backLabel}
           onBack={props.onBack}
           onOpenAgent={props.onOpenAgent}

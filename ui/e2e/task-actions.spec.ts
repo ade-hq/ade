@@ -1,0 +1,481 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { Common_TaskDetail, Common_TaskMergeCheck } from "../src/ipc/wire.generated";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import { epoch, leadRole, roles, singleProject, teamId, teamProject, terminals, workerRole } from "./support/control-core";
+
+const at = "2026-01-01T00:00:00.000Z";
+const uuid = (n: number) => `01a254bc-f780-7034-8034-${String(n).padStart(12, "0")}`;
+const base = "a".repeat(40);
+const head = "b".repeat(40);
+const task: Common_TaskDetail = {
+  id: uuid(1),
+  project_id: teamId,
+  key: "TASK-1",
+  title: "Example change",
+  kind: "implementation",
+  state: "open",
+  step: "lead",
+  status: "working",
+  board: { status: "in_progress", position: 1024, assignees: [], labels: [], sprint_id: null, archived_at: null },
+  holder: { holder: { kind: "role", role_id: leadRole }, purpose: "lead", assignment_id: uuid(2) },
+  parent_id: null,
+  worktree_id: null,
+  branch: "example-change",
+  head,
+  report_id: null,
+  stacked_on: null,
+  review: null,
+  ci: "failed",
+  outcome: null,
+  created_at: at,
+  updated_at: at,
+  body: "Add the example label.",
+  words: [],
+  max_review_rounds: 2,
+  created_by: { kind: "owner" },
+  assignments: [],
+  reviews: [],
+  verifications: [],
+  findings: [],
+  same_maker: [],
+  checks: [],
+  merge: null,
+  close: null,
+  earlier_closes: [],
+};
+
+const check: Common_TaskMergeCheck = {
+  project_id: teamId,
+  target: "main",
+  target_head: base,
+  integration_head: head,
+  ready: false,
+  items: [{ name: "ci_passed", state: "fail", reason: "missing", evidence: {} }],
+  members: [{
+    task_id: task.id,
+    subject: { kind: "commit", base, head },
+    items: [
+      { name: "head_is_tip", state: "pass", reason: null, evidence: {} },
+      { name: "review_approved", state: "pass", reason: null, evidence: {} },
+    ],
+    covered_by: [],
+    commits: [],
+  }],
+  at,
+};
+
+type Setup = FixtureBuild & {
+  task: Common_TaskDetail;
+  check: Common_TaskMergeCheck;
+  epoch: string;
+  roles: typeof roles;
+  terminals: typeof terminals;
+  projects: (typeof teamProject)[];
+  phone: boolean;
+  denyDispatch: boolean;
+  supportsDiff: boolean;
+  truncated: boolean;
+  assignment: string;
+};
+
+function bridge(setup: Setup) {
+  const core = {
+    version: "0.1.0",
+    instance_id: setup.epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: setup.task.created_at,
+    build: setup.build,
+  };
+  const limits = {
+    max_frame_bytes: 4_194_304,
+    max_inflight: 64,
+    max_input_bytes: 65_536,
+    input_queue_bytes: 1_048_576,
+    max_snapshot_bytes: 2_097_152,
+    journal_events: 10_000,
+    journal_ms: 600_000,
+    max_sub_pending: 2_000,
+    max_outbound_bytes: 16_777_216,
+    hello_timeout_ms: 5_000,
+  };
+  const status = {
+    core,
+    store: { state: "ok", schema_version: 16, path: "/state/ade.sqlite3", last_backup: null, last_backup_missing: false },
+    environment: { source: "inherited", warning: null, read_at: setup.task.created_at },
+    git: { available: true, version: null },
+    projects_root: "/projects",
+  };
+  const callbacks = new Map<number, (message: unknown) => void>();
+  const requests: { op: string; args: unknown; opId?: string }[] = [];
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let sub = 0;
+
+  function send(frame: object) {
+    const payload = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(payload.length + 1);
+    message.set(payload, 1);
+    channel?.({ index: index++, message });
+  }
+
+  function answer(id: number, op: string, args: Record<string, unknown>, opId?: string) {
+    requests.push({ op, args, opId });
+    const reply = (result: object) => send({ t: "res", id, ev: 1, ok: true, result });
+    const refuse = (code: string) => send({
+      t: "res", id, ev: 1, ok: false,
+      error: { code, message: "Fixture refusal", retryable: false, admitted: false, details: {} },
+    });
+    const forProject = <T extends { project_id: string | null }>(rows: T[]) =>
+      rows.filter((row) => !args.project_id || row.project_id === args.project_id);
+    switch (op) {
+      case "core.status":
+        return reply({ ...status, limits });
+      case "events.subscribe":
+        return reply({
+          sub: ++sub,
+          cursor: { epoch: setup.epoch, ev: 1 },
+          snapshot: {
+            core: status,
+            projects: setup.projects,
+            roles: forProject(setup.roles),
+            terminals: forProject(setup.terminals),
+            operations: [],
+            worktrees: [],
+            accounts: [],
+          },
+        });
+      case "events.unsubscribe":
+        return reply({});
+      case "project.list":
+        return reply({ projects: setup.projects });
+      case "role.list":
+        return reply({ roles: forProject(setup.roles) });
+      case "terminal.list":
+        return reply({ terminals: forProject(setup.terminals) });
+      case "worktree.list":
+        return reply({ worktrees: [] });
+      case "account.list":
+        return reply({ accounts: [] });
+      case "task.list":
+        return reply({ tasks: forProject([setup.task]), next: null });
+      case "task.get":
+        return reply({ task: setup.task });
+      case "task.events":
+        return reply({ events: [], next: null });
+      case "mail.list":
+        return reply({ messages: [], next: null });
+      case "merge.check":
+        return reply({ check: setup.check });
+      case "task.diff":
+        return reply({
+          project_id: setup.task.project_id,
+          task_id: setup.task.id,
+          base: setup.check.target_head,
+          head: setup.task.head,
+          truncated: setup.truncated,
+          files: [{
+            status: "modified",
+            old_path: "example.txt",
+            new_path: "example.txt",
+            binary: false,
+            truncated: false,
+            lines: [{ kind: "add", old_line: null, new_line: 1, text: "example label" }],
+          }],
+        });
+      case "merge.approve": {
+        if (setup.task.merge || args.integration_head !== setup.task.head)
+          return refuse("stale_head");
+        setup.task.merge = {
+          id: setup.assignment,
+          project_id: setup.task.project_id,
+          state: "approved",
+          target: setup.check.target,
+          target_before: setup.check.target_head,
+          integration_head: setup.check.integration_head,
+          approved_at: setup.task.updated_at,
+          approved_by: { kind: "owner" },
+          items: setup.check.items,
+          members: setup.check.members,
+          method: null,
+          commit: null,
+          recorded_by: null,
+          merged_at: null,
+        };
+        return reply({ receipt: setup.task.merge, tasks: [setup.task] });
+      }
+      case "task.dispatch":
+        return setup.denyDispatch
+          ? refuse("role_busy")
+          : reply({ task: setup.task, assignment_id: setup.assignment });
+      default:
+        return refuse("unsupported");
+    }
+  }
+
+  Object.assign(window, {
+    taskActionRequests: requests,
+    changeTaskHead(head: string) {
+      setup.task.head = head;
+      setup.check.integration_head = head;
+      for (const member of setup.check.members)
+        if (member.subject.kind === "commit") member.subject.head = head;
+    },
+    isTauri: true,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "desktop_build":
+            return setup.desktop;
+          case "core_open":
+            channel = callbacks.get((args as { channel: { id: number } }).channel.id);
+            index = 0;
+            return { conn: 1 };
+          case "list_repositories":
+            return [];
+          case "core_send": {
+            const frame = JSON.parse(decoder.decode((args as Uint8Array).subarray(1))) as {
+              t: string;
+              id: number;
+              op: string;
+              args: Record<string, unknown>;
+              op_id?: string;
+            };
+            if (frame.t === "hello")
+              send({
+                t: "welcome", protocol: 1, core, limits,
+                features: ["agents", "accounts", "tasks", ...(setup.supportsDiff ? ["task_diff"] : [])],
+                principal: setup.phone
+                  ? { kind: "phone", via: "phone-session" }
+                  : { kind: "owner", via: "peer" },
+                grants: [{
+                  ops: setup.phone ? ["task.get", "task.list", "merge.check"] : ["*"],
+                  scope: { kind: "all" },
+                }],
+              });
+            if (frame.t === "req") answer(frame.id, frame.op, frame.args, frame.op_id);
+            return null;
+          }
+          default:
+            return null;
+        }
+      },
+    },
+  });
+}
+
+const labels = {
+  en: {
+    dispatch: "Dispatch an agent",
+    choose: "Find eligible agents",
+    agent: "Agent",
+    send: "Dispatch",
+    check: "Refresh merge check",
+    approve: "Approve this revision",
+    blockers: "The merge check has blockers.",
+    view: "View changes",
+    reviewed: "I reviewed these changes",
+  },
+  ru: {
+    dispatch: "Передать задачу агенту",
+    choose: "Найти подходящих агентов",
+    agent: "Агент",
+    send: "Передать задачу",
+    check: "Обновить проверку слияния",
+    approve: "Одобрить эту ревизию",
+    blockers: "Проверка выявила препятствия для слияния.",
+    view: "Посмотреть изменения",
+    reviewed: "Я проверил изменения",
+  },
+};
+
+async function open(
+  page: Page,
+  locale: keyof typeof labels,
+  options: { phone?: boolean; denyDispatch?: boolean; supportsDiff?: boolean; ready?: boolean; truncated?: boolean } = {},
+) {
+  await addCoreBridge<Setup>(page, bridge, {
+    phone: options.phone ?? false,
+    denyDispatch: options.denyDispatch ?? false,
+    supportsDiff: options.supportsDiff ?? true,
+    truncated: options.truncated ?? false,
+    epoch, task, roles, terminals,
+    check: options.ready
+      ? { ...check, ready: true, items: [{ name: "ci_passed", state: "pass", reason: null, evidence: {} }] }
+      : check,
+    projects: [teamProject, singleProject],
+    assignment: uuid(3),
+  });
+  await page.addInitScript((value) => localStorage.setItem("ade.ui.language.v1", value), locale);
+  await page.goto(`/?project=${teamId}&tab=tasks`);
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+  await page.getByRole("button", { name: `${task.key} ${task.title}`, exact: true }).click();
+  await expect(page.getByRole("heading", { name: task.title, exact: true })).toBeFocused();
+}
+
+async function actionRequests(page: Page) {
+  return page.evaluate(() => {
+    const requests = (window as Window & {
+      taskActionRequests: { op: string; args: unknown; opId?: string }[];
+    }).taskActionRequests;
+    return requests.filter(({ op }) => ["task.dispatch", "merge.approve", "merge.record", "worktree.merge", "agent.start"].includes(op));
+  });
+}
+
+async function openMerge(page: Page) {
+  const merge = page.locator(".task-part.task-merge");
+  const toggle = merge.locator(".task-part-toggle");
+  if (await toggle.count() && await toggle.getAttribute("aria-expanded") === "false")
+    await toggle.click();
+  return merge;
+}
+
+for (const width of [390, 1024, 1200, 1440]) {
+  for (const locale of ["en", "ru"] as const) {
+    test(`task actions at ${width}px in ${locale}`, async ({ page }, info) => {
+      const text = labels[locale];
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await open(page, locale);
+      if (width !== 390) {
+        await expect(page.locator(".sections-nav")).toBeVisible();
+        await expect(page.locator("#projects")).toBeVisible();
+      }
+      const dispatch = page.locator("details.task-journal-action");
+      const summary = dispatch.getByText(text.dispatch, { exact: true });
+      await summary.focus();
+      await summary.press("Enter");
+      await dispatch.getByRole("button", { name: text.choose }).click();
+      const select = dispatch.getByLabel(text.agent, { exact: true });
+      await expect(select.locator("option")).toHaveCount(2);
+      await select.selectOption(workerRole);
+      const send = dispatch.getByRole("button", { name: text.send, exact: true });
+      await expect(send).toBeEnabled();
+      await send.scrollIntoViewIfNeeded();
+      await shot(page, { path: info.outputPath(`task-dispatch-${locale}-${width}.png`), animations: "disabled" });
+
+      const merge = await openMerge(page);
+      await merge.getByRole("button", { name: text.check }).click();
+      await expect(merge.getByText(text.blockers, { exact: true })).toBeVisible();
+      await merge.getByRole("button", { name: text.view, exact: true }).click();
+      await expect(merge.getByText("+ example label", { exact: true })).toBeVisible();
+      await merge.getByRole("button", { name: text.reviewed, exact: true }).click();
+      await expect(merge.getByText(head, { exact: true }).first()).toBeVisible();
+      const approve = merge.getByRole("button", { name: text.approve });
+      await expect(approve).toBeDisabled();
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await merge.scrollIntoViewIfNeeded();
+      await shot(page, { path: info.outputPath(`task-approval-${locale}-${width}.png`), animations: "disabled" });
+      expect(await actionRequests(page)).toEqual([]);
+    });
+  }
+}
+
+for (const denyDispatch of [false, true]) {
+  test(denyDispatch ? "shows a dispatch refusal" : "shows the actual assignment receipt", async ({ page }) => {
+    await open(page, "en", { phone: false, denyDispatch });
+    const text = labels.en;
+    const dispatch = page.locator("details.task-journal-action");
+    await dispatch.getByText(text.dispatch, { exact: true }).click();
+    await dispatch.getByRole("button", { name: text.choose }).click();
+    await dispatch.getByLabel(text.agent, { exact: true }).selectOption(workerRole);
+    await dispatch.getByRole("button", { name: text.send, exact: true }).click();
+    if (denyDispatch)
+      await expect(dispatch.getByText(/Refused by the core \(role_busy\)/)).toBeVisible();
+    else
+      await expect(dispatch.getByText(uuid(3), { exact: true })).toBeVisible();
+    expect(await actionRequests(page)).toEqual([
+      expect.objectContaining({
+        op: "task.dispatch",
+        args: { task_id: task.id, purpose: "work", to: { kind: "role", role_id: workerRole } },
+        opId: expect.any(String),
+      }),
+    ]);
+  });
+}
+
+test("a restricted phone grant surfaces each unsupported action without writes", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, "en", { phone: true, denyDispatch: false });
+  await page.getByText(labels.en.dispatch, { exact: true }).click();
+  await expect(page.getByText("This phone cannot dispatch agents. Open this task on the desktop.")).toBeVisible();
+  const merge = await openMerge(page);
+  await expect(merge.getByText("This phone cannot approve a merge. Open this task on the desktop.")).toBeVisible();
+  expect(await actionRequests(page)).toEqual([]);
+});
+
+for (const moved of [false, true]) {
+  test(moved ? "a new head invalidates the displayed proof before approval" : "approval requires the real acknowledged comparison and displays its receipt", async ({ page }) => {
+    await open(page, "en", { ready: true });
+    const text = labels.en;
+    const merge = await openMerge(page);
+    const checkButton = merge.getByRole("button", { name: text.check });
+    const approve = merge.getByRole("button", { name: text.approve });
+    await checkButton.click();
+    await expect(approve).toBeDisabled();
+    await merge.getByRole("button", { name: text.view, exact: true }).click();
+    await expect(merge.getByText("+ example label", { exact: true })).toBeVisible();
+    await expect(approve).toBeDisabled();
+    await merge.getByRole("button", { name: text.reviewed, exact: true }).click();
+    await expect(approve).toBeEnabled();
+
+    if (moved) {
+      const nextHead = "c".repeat(40);
+      // Do not deliver an event: approval must detect movement on its own
+      // fresh read even if the journal subscription has not reported it.
+      await page.evaluate((head) => {
+        (window as Window & { changeTaskHead: (head: string) => void }).changeTaskHead(head);
+      }, nextHead);
+      await approve.click();
+      await expect(merge.getByText("The task or its evidence changed. Refresh and review the current state.")).toBeVisible();
+      expect(await actionRequests(page)).toEqual([]);
+      await checkButton.click();
+      await expect(merge.getByText(nextHead, { exact: true }).first()).toBeVisible();
+      await expect(approve).toBeDisabled();
+    } else {
+      await approve.click();
+      await expect(merge.getByText("Merge approved", { exact: true })).toBeVisible();
+      await expect(merge.getByText(uuid(3), { exact: true })).toBeVisible();
+      await checkButton.click();
+      await expect(merge.locator(".task-journal-member")).toBeVisible();
+      await expect(merge.getByRole("button", { name: text.view })).toHaveCount(0);
+      await expect(approve).toHaveCount(0);
+      expect(await actionRequests(page)).toEqual([
+        expect.objectContaining({
+          op: "merge.approve",
+          args: { project_id: task.project_id, integration_head: head, members: [{ task_id: task.id, head }] },
+          opId: expect.any(String),
+        }),
+      ]);
+    }
+  });
+}
+
+test("missing comparison capability leaves a ready check ineligible for approval", async ({ page }) => {
+  await open(page, "en", { ready: true, supportsDiff: false });
+  const merge = await openMerge(page);
+  await merge.getByRole("button", { name: labels.en.check }).click();
+  await expect(merge.getByText("This connection does not support task comparisons.")).toBeVisible();
+  await expect(merge.getByRole("button", { name: labels.en.approve })).toBeDisabled();
+  expect(await actionRequests(page)).toEqual([]);
+});
+
+test("a truncated change view cannot acknowledge a ready comparison", async ({ page }) => {
+  await open(page, "en", { ready: true, truncated: true });
+  const merge = await openMerge(page);
+  await merge.getByRole("button", { name: labels.en.check }).click();
+  await merge.getByRole("button", { name: labels.en.view, exact: true }).click();
+  await expect(merge.getByText("The full change is unavailable. Review cannot be confirmed.")).toBeVisible();
+  await expect(merge.getByRole("button", { name: labels.en.reviewed })).toHaveCount(0);
+  await expect(merge.getByRole("button", { name: labels.en.approve })).toBeDisabled();
+  expect(await actionRequests(page)).toEqual([]);
+});

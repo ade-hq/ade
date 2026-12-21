@@ -13,7 +13,13 @@
 // reads are done: a note typed while the core is away stays in its field and
 // is sent again by the owner, to the holder the window shows then. The
 // team's size follows the `roles` topic when the connection carries it.
-import { createEffect, createRoot, untrack } from "solid-js";
+import {
+  createEffect,
+  createRoot,
+  createSignal,
+  untrack,
+  type Accessor,
+} from "solid-js";
 import {
   CoreError,
   newOpId,
@@ -33,6 +39,8 @@ import type {
 import { CoreNotReady, type CoreSource } from "../data/core-source";
 import { strings } from "../strings";
 import { createDemoTeamSource } from "./demo-team-source";
+import { mergeChecksKey, type TaskJournalActions } from "./task-actions";
+import { createTaskJournalActions } from "./task-actions-core";
 import {
   detailTask,
   policyOf,
@@ -162,6 +170,9 @@ interface Feed {
   synced: number;
   /** The policy's required jobs for «Проверки»; null when every job counts. */
   required: readonly Common_TaskCiRequirement[] | null;
+  actionRevision: [Accessor<number>, (update: (value: number) => number) => void];
+  mergeObservations: Map<string, { key: string | null; revision: number }>;
+  taskActions: TaskJournalActions;
 }
 
 /** When a read started: its connection, and its task's changes or summary. */
@@ -205,7 +216,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   function feedOf(projectId: string): Feed {
     let feed = feeds.get(projectId);
     if (!feed) {
-      feed = {
+      const entry: Feed = {
         projectId,
         byId: new Map(),
         byKey: new Map(),
@@ -224,7 +235,55 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         epoch: 0,
         synced: -1,
         required: null,
+        actionRevision: createSignal(0),
+        mergeObservations: new Map(),
+        taskActions: createTaskJournalActions({
+          projectId,
+          client: core.currentClient,
+          ready: () => {
+            entry.actionRevision[0]();
+            return ready(entry);
+          },
+          version: (id, merge) => {
+            entry.actionRevision[0]();
+            const ids = merge ? [id, ...below(entry, id)] : [id];
+            return JSON.stringify([
+              entry.epoch,
+              ids.map((member) => {
+                const row = entry.byId.get(member);
+                return [
+                  member,
+                  entry.summaries.get(member),
+                  row?.holder,
+                  row?.state,
+                  row?.head,
+                  row?.stacked_on,
+                  row?.updated_at,
+                ];
+              }),
+              merge
+                ? [
+                    entry.mergeObservations.get(id)?.revision,
+                    core.projectCiUpdates().get(projectId),
+                  ]
+                : liveRoles(entry)?.map(
+                    ({ id, terminal_id, state, worktree_id, control }) => [
+                      id,
+                      terminal_id,
+                      state,
+                      worktree_id,
+                      control?.set,
+                    ],
+                  ),
+            ]);
+          },
+          summaries: () => entry.byId.values(),
+          refresh: (id) => {
+            if (entry.opened.has(id)) refreshDetail(entry, id);
+          },
+        }),
       };
+      feed = entry;
       feeds.set(projectId, feed);
     }
     return feed;
@@ -269,6 +328,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   function restart(feed: Feed) {
     feed.epoch += 1;
     feed.summaries.clear();
+    feed.mergeObservations.clear();
+    feed.actionRevision[1]((revision) => revision + 1);
     emit(feed, { kind: "ready", ready: false });
   }
 
@@ -471,6 +532,15 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     ]);
     if (!current(feed, id, start)) return null;
     remember(feed, detail);
+    const observation = check ? mergeChecksKey(check) : null;
+    const previous = feed.mergeObservations.get(id);
+    if (!previous || previous.key !== observation) {
+      feed.mergeObservations.set(id, {
+        key: observation,
+        revision: (previous?.revision ?? 0) + 1,
+      });
+      feed.actionRevision[1]((revision) => revision + 1);
+    }
     const task = detailTask(
       detail,
       {
@@ -577,6 +647,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       emit(feed, { kind: "questions", questions: questionsOf(feed, mail) });
     // Every row is this connection's: the owner may act and write again.
     feed.synced = epoch;
+    feed.actionRevision[1]((revision) => revision + 1);
     emit(feed, { kind: "ready", ready: true });
     for (const id of feed.opened) refreshDetail(feed, id);
     await readEnded(client, feed);
@@ -596,6 +667,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         ?.assignment_id;
       const assignment = summary.holder?.assignment_id;
       remember(feed, summary);
+      feed.actionRevision[1]((revision) => revision + 1);
       const journal = event.data.event;
       // The marker belongs to the current assignment and its generation.
       const currentAssignment =
@@ -737,6 +809,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       ...(names.roles === undefined ? {} : { roles: names.roles }),
       live: true,
       ready: ready(feed),
+      taskActions: feed.taskActions,
     };
   }
 
