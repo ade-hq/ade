@@ -111,9 +111,9 @@ fn restart(platform: &Platform, starts: &CoreStarts) -> Result<(), ade_platform:
             });
         }
     }
-    starts.check(admission)?;
-    platform.lifetime.stop(ade_platform::DEFAULT_STOP_BUDGET)?;
-    crate::bridge::start_core(platform, starts, admission)
+    let replacement = starts.begin_replacement(admission)?;
+    replacement.stop(platform)?;
+    replacement.start(platform)
 }
 
 /// Not in an e2e build: its test core belongs to the script, and the window has no way to stop it.

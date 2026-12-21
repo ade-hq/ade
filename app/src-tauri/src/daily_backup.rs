@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{Manager, Webview};
 use tokio::sync::oneshot;
 
-use crate::bridge::{Bridge, start_core};
+use crate::bridge::{Bridge, Replacement};
 use crate::upgrade::{VERSION_BOUND, parse_version};
 
 const MAX_OUTPUT: usize = 4096;
@@ -243,7 +243,7 @@ fn run_operation<T>(
     operation: &Operation,
     prepare: impl FnOnce() -> Result<T, Status>,
     call: impl FnOnce(&T, &Operation) -> Result<ChildReply, Status>,
-    restart: impl FnOnce(&T) -> bool,
+    restart: impl FnOnce(T) -> bool,
 ) -> Result<Reply, Status> {
     if os == HostOs::Windows {
         return Err(Status::Unsupported);
@@ -259,7 +259,7 @@ fn run_operation<T>(
         return Err(Status::Unavailable);
     }
     let reply = decode(operation, call(&prepared, operation)?)?;
-    if reply.status == Status::Restored && !restart(&prepared) {
+    if reply.status == Status::Restored && !restart(prepared) {
         return Err(Status::RestartFailed);
     }
     Ok(reply)
@@ -296,6 +296,7 @@ fn capture(
     gate: Gate<'_>,
     mut command: Command,
     bound: Duration,
+    allowed: impl FnOnce() -> bool,
     late_restore: Option<impl FnOnce()>,
 ) -> Option<ChildReply> {
     let deadline = Instant::now() + bound;
@@ -305,7 +306,7 @@ fn capture(
         .spawn(move || read_output(reader, tx))
         .ok()?;
     drop(output_reader);
-    if !gate.open() {
+    if !gate.open() || !allowed() {
         return None;
     }
     let child = command
@@ -392,7 +393,8 @@ fn sibling(platform: &Platform) -> Result<PathBuf, Status> {
 fn matching_build(gate: Gate<'_>, core: &Path) -> Result<(), Status> {
     let mut command = Command::new(core);
     command.arg("--version");
-    let output = capture(gate, command, VERSION_BOUND, None::<fn()>).ok_or(Status::Unavailable)?;
+    let output =
+        capture(gate, command, VERSION_BOUND, || true, None::<fn()>).ok_or(Status::Unavailable)?;
     validate_build(output, build_id())
 }
 
@@ -419,6 +421,7 @@ fn call_core(
     gate: Gate<'_>,
     core: &Path,
     operation: &Operation,
+    replacement: Option<&Replacement<'_>>,
     report_late_restore: impl FnOnce(),
 ) -> Result<ChildReply, Status> {
     let mut command = Command::new(core);
@@ -429,7 +432,14 @@ fn call_core(
     } else {
         None
     };
-    capture(gate, command, OPERATION_BOUND, late_restore).ok_or(Status::Failed)
+    capture(
+        gate,
+        command,
+        OPERATION_BOUND,
+        || replacement.is_none_or(|owner| owner.check().is_ok()),
+        late_restore,
+    )
+    .ok_or(Status::Failed)
 }
 
 fn is_main_webview(webview: &str, window: &str) -> bool {
@@ -458,27 +468,40 @@ async fn invoke(webview: Webview, operation: Operation) -> Reply {
             host_os(),
             &operation,
             || {
+                let replacement = if matches!(&operation, Operation::Restore(_)) {
+                    let starts = &bridge.core_starts;
+                    let admission = starts.admit().map_err(|_| Status::Busy)?;
+                    Some(
+                        starts
+                            .begin_replacement(admission)
+                            .map_err(|_| Status::Busy)?,
+                    )
+                } else {
+                    None
+                };
                 let platform = bridge.platform().map_err(|_| Status::Unavailable)?;
                 let core = sibling(&platform)?;
                 matching_build(gate, &core)?;
-                Ok((platform, core))
+                Ok((platform, core, replacement))
             },
-            |(_, core), operation| {
-                call_core(gate, core, operation, || {
+            |(_, core, replacement), operation| {
+                call_core(gate, core, operation, replacement.as_ref(), || {
                     if let Some(tx) = tx.take() {
                         let _ = tx.send(Reply::without_choices(Status::Failed));
                     }
                 })
             },
-            |(platform, _)| {
-                let starts = &bridge.core_starts;
-                let Ok(admission) = starts.admit() else {
+            |(platform, _, replacement)| {
+                let Some(replacement) = replacement else {
                     return false;
                 };
+                if replacement.check().is_err() {
+                    return false;
+                }
                 start_after_restore(
                     gate,
-                    || sibling(platform).and_then(|core| matching_build(gate, &core)),
-                    || start_core(platform, starts, admission).is_ok(),
+                    || sibling(&platform).and_then(|core| matching_build(gate, &core)),
+                    || replacement.start(&platform).is_ok(),
                 )
             },
         );
@@ -514,8 +537,8 @@ pub(crate) async fn daily_backup_restore(webview: Webview, id: String) -> Reply 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::CoreStarts;
-    use ade_platform::{PlatformError, START_BOUND, Started, Stopped};
+    use crate::bridge::{CoreStarts, StartAttempt};
+    use ade_platform::{InstancePhase, PlatformError, START_BOUND, Started, Stopped};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -1052,7 +1075,7 @@ mod tests {
                     || panic!("stop cannot settle an in-flight submission"),
                 );
                 assert!(matches!(stopped, Err(PlatformError::Timeout { .. })));
-                Ok(Started::ServiceManager)
+                StartAttempt::Started(Started::ServiceManager)
             },
             Instant::now,
         );
@@ -1065,7 +1088,7 @@ mod tests {
                 let closing = starts.begin_close().unwrap();
                 let stopped = closing.stop_after_starts(
                     Duration::ZERO,
-                    || Ok(true),
+                    || Ok(Some(InstancePhase::Serving)),
                     || Ok(Stopped::NotRunning),
                 );
                 assert!(matches!(stopped, Err(PlatformError::Timeout { .. })));
@@ -1083,7 +1106,7 @@ mod tests {
         assert!(matches!(
             closing.stop_after_starts(
                 Duration::ZERO,
-                || Ok(false),
+                || Ok(None),
                 || panic!("stop cannot confirm a launch with no live record"),
             ),
             Err(PlatformError::Timeout { .. })
@@ -1092,14 +1115,22 @@ mod tests {
 
         let closing = starts.begin_close().unwrap();
         assert!(matches!(
-            closing.stop_after_starts(Duration::ZERO, || Ok(true), || Ok(Stopped::NotRunning)),
+            closing.stop_after_starts(
+                Duration::ZERO,
+                || Ok(Some(InstancePhase::Serving)),
+                || Ok(Stopped::NotRunning)
+            ),
             Err(PlatformError::Timeout { .. })
         ));
         drop(closing);
 
         let closing = starts.begin_close().unwrap();
         closing
-            .stop_after_starts(Duration::ZERO, || Ok(true), || Ok(Stopped::Graceful))
+            .stop_after_starts(
+                Duration::ZERO,
+                || Ok(Some(InstancePhase::Serving)),
+                || Ok(Stopped::Graceful),
+            )
             .unwrap();
         closing.keep_closed();
         assert!(starts.admit().is_err());
@@ -1110,7 +1141,7 @@ mod tests {
         let starts = Arc::new(CoreStarts::default());
         let clock = std::cell::Cell::new(Instant::now());
         let now = || clock.get();
-        let attempt = |submit: fn() -> Result<Started, PlatformError>| {
+        let attempt = |submit: fn() -> StartAttempt| {
             starts.start(
                 starts.admit().unwrap(),
                 || Ok(()),
@@ -1128,7 +1159,7 @@ mod tests {
                 starts.admit().unwrap(),
                 || Ok(()),
                 || panic!("first submission has no prior launch"),
-                || Err(wait_for_start),
+                || StartAttempt::Uncertain(wait_for_start),
                 now,
             ),
             Err(PlatformError::Timeout { .. })
@@ -1138,7 +1169,7 @@ mod tests {
             let closing = starts.begin_close().unwrap();
             let stopped = closing.stop_after_starts(
                 Duration::ZERO,
-                || Ok(false),
+                || Ok(None),
                 || panic!("stop cannot settle a launch without a record"),
             );
             assert!(matches!(stopped, Err(PlatformError::Timeout { .. })));
@@ -1151,7 +1182,7 @@ mod tests {
 
         clock.set(now() + START_BOUND);
         assert!(matches!(
-            attempt(|| Err(PlatformError::Unsupported {
+            attempt(|| StartAttempt::Refused(PlatformError::Unsupported {
                 what: "test start after timeout",
             })),
             Err(PlatformError::Unsupported { .. })
@@ -1160,11 +1191,15 @@ mod tests {
 
         // The repaired start succeeds while the earlier manager submission
         // still lacks a confirmed instance.
-        attempt(|| Ok(Started::Detached { pid: 42 })).unwrap();
+        attempt(|| StartAttempt::Started(Started::Detached { pid: 42 })).unwrap();
         unobserved_close();
         let closing = starts.begin_close().unwrap();
         closing
-            .stop_after_starts(Duration::ZERO, || Ok(true), || Ok(Stopped::Graceful))
+            .stop_after_starts(
+                Duration::ZERO,
+                || Ok(Some(InstancePhase::Serving)),
+                || Ok(Stopped::Graceful),
+            )
             .unwrap();
         closing.keep_closed();
         assert!(starts.admit().is_err());
@@ -1178,7 +1213,10 @@ mod tests {
                 starts.admit().unwrap(),
                 || Ok(()),
                 || panic!("first submission has no prior launch"),
-                || Err(PlatformError::Unsupported { what: "test start" }),
+                || StartAttempt::from_native(
+                    HostOs::Windows,
+                    Err(PlatformError::Unsupported { what: "test start" }),
+                ),
                 Instant::now,
             ),
             Err(PlatformError::Unsupported { .. })
@@ -1191,5 +1229,231 @@ mod tests {
                 || Ok(Stopped::NotRunning),
             )
             .unwrap();
+    }
+
+    #[test]
+    fn offline_restore_fences_reconnect_and_can_replace_an_accepted_launch_immediately() {
+        let starts = CoreStarts::default();
+        let stale_reconnect = starts.admit().unwrap();
+        let now = Instant::now();
+        starts
+            .start(
+                starts.admit().unwrap(),
+                || Ok(()),
+                || panic!("there is no previous launch"),
+                || StartAttempt::Started(Started::ServiceManager),
+                || now,
+            )
+            .unwrap();
+        let submissions = std::cell::Cell::new(0);
+        let result = run_operation(
+            test_gate(&Operations::new()),
+            HostOs::Linux,
+            &Operation::Restore(id("20261220")),
+            || Ok(starts.begin_replacement(starts.admit().unwrap()).unwrap()),
+            |replacement, _| {
+                replacement.check().unwrap();
+                assert!(starts.admit().is_err());
+                let stale = starts.start(
+                    stale_reconnect,
+                    || panic!("stale reconnect reached installation during restore"),
+                    || panic!("stale reconnect reached observation during restore"),
+                    || panic!("stale reconnect submitted during restore"),
+                    || now,
+                );
+                assert!(matches!(stale, Err(PlatformError::Closed { .. })));
+                Ok(child(true, r#"{"status":"restored","choices":[]}"#))
+            },
+            |replacement| {
+                replacement
+                    .start_with(|starts, admission| {
+                        starts.start(
+                            admission,
+                            || {
+                                assert!(starts.admit().is_err());
+                                Ok(())
+                            },
+                            || panic!("the replacement reused the pre-restore launch"),
+                            || {
+                                submissions.set(submissions.get() + 1);
+                                StartAttempt::Started(Started::ServiceManager)
+                            },
+                            || now,
+                        )
+                    })
+                    .is_ok()
+            },
+        );
+        assert_eq!(result.unwrap().status, Status::Restored);
+        assert_eq!(submissions.get(), 1);
+
+        starts
+            .start(
+                starts.admit().unwrap(),
+                || panic!("a caller joining an accepted launch attempted installation"),
+                || Ok(false),
+                || panic!("a caller joining an accepted launch submitted another start"),
+                || now,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn upgrade_fences_a_late_install_through_stop_and_the_replacement_start() {
+        let starts = CoreStarts::default();
+        let now = Instant::now();
+        let stale = starts.start(
+            starts.admit().unwrap(),
+            || {
+                let upgrade = starts.begin_replacement(starts.admit().unwrap()).unwrap();
+                upgrade
+                    .stop_after_starts(
+                        Duration::ZERO,
+                        || panic!("no startup was submitted before upgrade"),
+                        || {
+                            assert!(starts.admit().is_err());
+                            Ok(Stopped::Graceful)
+                        },
+                    )
+                    .unwrap();
+                upgrade
+                    .start_with(|starts, admission| {
+                        starts.start(
+                            admission,
+                            || Ok(()),
+                            || panic!("an upgrade should submit its replacement"),
+                            || {
+                                assert!(starts.admit().is_err());
+                                StartAttempt::Started(Started::ServiceManager)
+                            },
+                            || now,
+                        )
+                    })
+                    .unwrap();
+                Ok(())
+            },
+            || panic!("stale reconnect joined a replacement against an old ticket"),
+            || panic!("late installation resurrected a pre-upgrade start"),
+            || now,
+        );
+        assert!(matches!(stale, Err(PlatformError::Closed { .. })));
+        starts
+            .start(
+                starts.admit().unwrap(),
+                || panic!("accepted upgrade launch should proceed to IPC"),
+                || Ok(false),
+                || panic!("reconnect attempted a duplicate upgrade launch"),
+                || now,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn detached_restore_retains_replacement_admission_after_a_failed_close() {
+        let starts = Arc::new(CoreStarts::default());
+        starts
+            .start(
+                starts.admit().unwrap(),
+                || Ok(()),
+                || panic!("there is no previous launch"),
+                || StartAttempt::Started(Started::ServiceManager),
+                Instant::now,
+            )
+            .unwrap();
+        let operations = Operations::new();
+        let gate = test_gate(&operations);
+        let (late_tx, late_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            let worker_starts = starts.clone();
+            let worker = scope.spawn(move || {
+                let owner = worker_starts
+                    .begin_replacement(worker_starts.admit().unwrap())
+                    .unwrap();
+                let (_output_tx, output_rx) = mpsc::channel();
+                let result = supervise(
+                    gate,
+                    StalledChild {
+                        first_poll: None,
+                        killed: false,
+                        on_reap: |killed| {
+                            assert!(!killed);
+                            release_rx.recv().unwrap();
+                        },
+                    },
+                    Instant::now(),
+                    output_rx,
+                    Some(|| late_tx.send(()).unwrap()),
+                );
+                (result.is_none(), owner.check().is_err())
+            });
+            let reported = late_rx.recv_timeout(Duration::from_secs(2));
+            let before_close = starts.admit().is_err();
+            let denied_close = starts.begin_close().map(|closing| {
+                closing.stop_after_starts(
+                    Duration::ZERO,
+                    || Ok(None),
+                    || panic!("an unobserved start cannot be stopped"),
+                )
+            });
+            let after_close = starts.admit().is_err();
+            let _ = release_tx.send(());
+            assert_eq!(worker.join().unwrap(), (true, true));
+            assert_eq!(reported, Ok(()));
+            assert!(before_close && after_close);
+            assert!(matches!(
+                denied_close,
+                Ok(Err(PlatformError::Timeout { .. }))
+            ));
+        });
+
+        assert!(starts.admit().is_ok());
+        let closing = starts.begin_close().unwrap();
+        closing
+            .stop_after_starts(
+                Duration::ZERO,
+                || Ok(Some(InstancePhase::Stopping)),
+                || Ok(Stopped::Graceful),
+            )
+            .unwrap();
+        closing.keep_closed();
+    }
+
+    #[test]
+    fn native_start_errors_require_evidence_of_the_submission_stage() {
+        let previous_core_timeout = || PlatformError::Timeout {
+            what: "wait for the previous core",
+            after: START_BOUND,
+        };
+        let detached_spawn_error = || PlatformError::Io {
+            op: "start detached core",
+            source: io::Error::from(io::ErrorKind::PermissionDenied),
+        };
+        assert!(matches!(
+            StartAttempt::from_native(HostOs::Linux, Err(previous_core_timeout())),
+            StartAttempt::Refused(_)
+        ));
+        assert!(matches!(
+            StartAttempt::from_native(HostOs::Macos, Err(previous_core_timeout())),
+            StartAttempt::Refused(_)
+        ));
+        assert!(matches!(
+            StartAttempt::from_native(HostOs::Linux, Err(detached_spawn_error())),
+            StartAttempt::Refused(_)
+        ));
+        assert!(matches!(
+            StartAttempt::from_native(HostOs::Macos, Err(detached_spawn_error())),
+            StartAttempt::Uncertain(_)
+        ));
+        assert!(matches!(
+            StartAttempt::from_native(
+                HostOs::Linux,
+                Err(PlatformError::Timeout {
+                    what: "systemctl --user",
+                    after: START_BOUND
+                })
+            ),
+            StartAttempt::Uncertain(_)
+        ));
     }
 }
