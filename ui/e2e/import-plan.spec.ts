@@ -7,7 +7,7 @@ import type {
   Common_AccountPlan,
   Common_Project,
 } from "../src/ipc/wire.generated";
-import { accounts, teamProject } from "./support/control-core";
+import { accounts, singleProject, teamProject } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 type Setup = FixtureBuild & {
@@ -15,6 +15,7 @@ type Setup = FixtureBuild & {
   project: Common_Project;
   accounts: Common_Account[];
   managedPreview?: "reversed" | "matching";
+  unrelatedProject?: Common_Project;
 };
 
 // The built browser has no desktop file picker. Carry the reviewed IPC values
@@ -61,6 +62,8 @@ function bridge(setup: Setup) {
   let expired = false;
   let reviewed: Common_AccountPlan | undefined;
   const project = setup.project;
+  const unrelated = setup.unrelatedProject;
+  const projects = unrelated ? [project, unrelated] : [project];
   const send = (frame: object) => {
     const bytes = new TextEncoder().encode(JSON.stringify(frame));
     const message = new Uint8Array(bytes.length + 1);
@@ -79,7 +82,7 @@ function bridge(setup: Setup) {
           cursor: { epoch, ev: 1 },
           snapshot: {
             core: status,
-            projects: [project],
+            projects,
             accounts: setup.accounts,
             terminals: [],
             roles: [],
@@ -88,7 +91,7 @@ function bridge(setup: Setup) {
           },
         });
       case "project.list":
-        return reply({ root: "/projects", projects: [project] });
+        return reply({ root: "/projects", projects });
       case "account.list":
         return reply({ accounts: setup.accounts });
       case "account.detect":
@@ -181,7 +184,7 @@ function bridge(setup: Setup) {
             ceiling: 85,
             is_default: row.is_default,
           })),
-          projects: [{ id: project.id, name: project.name }],
+          projects: projects.map(({ id, name }) => ({ id, name })),
           roles: [],
           account_options: [],
           not_imported: [
@@ -233,6 +236,30 @@ function bridge(setup: Setup) {
                 ],
               },
             },
+            ...(unrelated
+              ? [
+                  {
+                    name: unrelated.name,
+                    project_id: unrelated.id,
+                    disposition: choices?.pins?.[1]?.apply
+                      ? "unchanged"
+                      : "keep",
+                    issue: null,
+                    original: sources.slice(1),
+                    reduced: sources.slice(1),
+                    current: labels.slice(1),
+                    current_share: null,
+                    share: null,
+                    plan: {
+                      managed: true,
+                      current_auto_move: false,
+                      auto_move: false,
+                      quotas: currentQuotas.slice(1),
+                      candidates: [],
+                    },
+                  },
+                ]
+              : []),
             ...(setup.managedPreview
               ? [
                   {
@@ -720,9 +747,11 @@ for (const locale of ["ru", "en"] as const) {
     }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
       const projectName = locale === "ru" ? "Мастерская" : "Workshop";
+      const unrelatedName = locale === "ru" ? "Галерея" : "Gallery";
       await addCoreBridge<Setup>(page, bridge, {
         locale,
         project: { ...teamProject, name: projectName },
+        unrelatedProject: { ...singleProject, name: unrelatedName },
         accounts: accounts.slice(0, 2).map((account, index) => ({
           ...account,
           label: index ? "Studio" : "Work",
@@ -746,6 +775,9 @@ for (const locale of ["ru", "en"] as const) {
       const row = dialog.locator(".import-row").filter({
         has: page.getByRole("heading", { name: projectName, exact: true }),
       });
+      const unrelatedRow = dialog.locator(".import-row").filter({
+        has: page.getByRole("heading", { name: unrelatedName, exact: true }),
+      });
       const preview = row.locator(".import-plan");
       const automatic = row.getByLabel(plan.automatic);
       const work = preview.locator(".import-quota").first();
@@ -764,6 +796,7 @@ for (const locale of ["ru", "en"] as const) {
         await expect(row).not.toContainText(text.pinUpdate);
         await expect(preview).not.toContainText(text.keepPlan);
         await expect(preview).not.toContainText(text.standingFallback(true));
+        await expect(unrelatedRow).toContainText(text.pinUnchanged);
         await expect(confirm).toBeDisabled();
         await expect(review).toBeEnabled();
       };
@@ -771,6 +804,7 @@ for (const locale of ["ru", "en"] as const) {
         await expect(row).toContainText(text.pinUnchanged);
         await expect(pending).toBeHidden();
         await expect(row).not.toContainText(text.pinUpdate);
+        await expect(unrelatedRow).toContainText(text.pinUnchanged);
         await expect(automatic).toBeChecked();
         await expect(weekly).toHaveValue("35");
         await expect(short).toHaveValue("12");
@@ -783,6 +817,7 @@ for (const locale of ["ru", "en"] as const) {
         "Work → Studio",
       ]);
       await apply.check();
+      await unrelatedRow.getByLabel(text.applyPin).check();
       await dialog.getByLabel(text.holds).check();
       await expect(confirm).toBeDisabled();
       await review.click();
@@ -842,6 +877,34 @@ for (const locale of ["ru", "en"] as const) {
       await review.click();
       await expectUnchanged();
 
+      await weekly.fill("");
+      await expect(weekly).toHaveValue("");
+      expect(await weekly.evaluate((input) => input.matches(":invalid"))).toBe(
+        true,
+      );
+      await expectPending();
+      await weekly.fill("35");
+      expect(await weekly.evaluate((input) => input.matches(":valid"))).toBe(
+        true,
+      );
+      await expectPending();
+      await review.click();
+      await expectUnchanged();
+
+      await short.fill("101");
+      await expect(short).toHaveValue("101");
+      expect(await short.evaluate((input) => input.matches(":invalid"))).toBe(
+        true,
+      );
+      await expectPending();
+      await short.fill("12");
+      expect(await short.evaluate((input) => input.matches(":valid"))).toBe(
+        true,
+      );
+      await expectPending();
+      await review.click();
+      await expectUnchanged();
+
       await short.fill("17");
       await expectPending();
       await expect(weekly).toHaveValue("35");
@@ -855,6 +918,22 @@ for (const locale of ["ru", "en"] as const) {
       await expect(weekly).toHaveValue("35");
       await expect(short).toHaveValue("17");
       await expect(confirm).toBeEnabled();
+
+      await short.fill("12");
+      await review.click();
+      await expectUnchanged();
+      const workAccount = dialog.locator(".import-row").filter({
+        has: page.getByRole("heading", { name: /^Work ·/ }),
+      });
+      await workAccount.getByLabel(text.skip, { exact: true }).check();
+      await expect(apply).not.toBeChecked();
+      await expect(row).toContainText(text.pinKeep);
+      await expect(pending).toBeHidden();
+      await expect(unrelatedRow).toContainText(text.pinUnchanged);
+      await expect(confirm).toBeDisabled();
+      await apply.check();
+      await expectPending();
+
       await dialog.getByRole("button", { name: text.cancel }).click();
       await expect(dialog).toBeHidden();
       expect(
