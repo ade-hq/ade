@@ -2,11 +2,11 @@ import { expect, it, vi } from "vitest";
 import { createCoreSource } from "../data/core-source";
 import { fixtureWelcome } from "../ipc/fake/core";
 import { CoreHarness } from "../ipc/fake/harness";
-import type {
-  Common_CoreState,
-  Common_StoreInfo,
-} from "../ipc/wire.generated";
-import { readStoreStartup, serializeStoreDiagnostics } from "./store-diagnostics";
+import type { Common_CoreState, Common_StoreInfo } from "../ipc/wire.generated";
+import {
+  readStoreStartup,
+  serializeStoreDiagnostics,
+} from "./store-diagnostics";
 
 const pathCanary = "/fixture/private-canary/database.sqlite3";
 const secretCanary = "synthetic-sensitive-marker";

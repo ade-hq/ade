@@ -239,7 +239,8 @@ async function openStore(
 ) {
   if (!options.desktop) {
     await page.route("**/*", async (route) => {
-      if (route.request().resourceType() !== "document") return route.fallback();
+      if (route.request().resourceType() !== "document")
+        return route.fallback();
       const response = await route.fetch();
       const body = (await response.text()).replace(
         "<head>",
@@ -282,7 +283,9 @@ async function stubClipboard(page: Page, legacy?: "accept" | "refuse") {
                 finishWrite = (allowed) => {
                   if (allowed) resolve();
                   else
-                    reject(new DOMException("Clipboard refused", "NotAllowedError"));
+                    reject(
+                      new DOMException("Clipboard refused", "NotAllowedError"),
+                    );
                 };
               });
             },
@@ -323,7 +326,9 @@ test("a paired phone shows a failed migration before projects and exports on req
   await expect(card.getByRole("heading")).toHaveText(
     "The database update could not finish",
   );
-  await expect(card.getByText("The core did not report a backup.")).toBeVisible();
+  await expect(
+    card.getByText("The core did not report a backup."),
+  ).toBeVisible();
   await expect(card.getByRole("button", { name: /restore/i })).toHaveCount(0);
   await expect(page.locator("[download]")).toHaveCount(0);
   const exportButton = card.getByRole("button", { name: "Export diagnostics" });
@@ -427,7 +432,9 @@ test("copy waits for an explicit gesture and for clipboard completion", async ({
   await finishClipboard(page, true);
   await expect(dialog.getByRole("status")).toHaveText("Diagnostics copied.");
   await expect(copy).toBeEnabled();
-  await expect(dialog.getByRole("link", { name: "Download JSON" })).toBeVisible();
+  await expect(
+    dialog.getByRole("link", { name: "Download JSON" }),
+  ).toBeVisible();
 });
 
 test("refused clipboard writes leave the exact JSON selected for manual copy", async ({
@@ -494,7 +501,9 @@ for (const mode of ["accept", "refuse"] as const) {
     await copy.click();
     expect(await clipboardWrites(page)).toEqual([json]);
     if (mode === "accept") {
-      await expect(dialog.getByRole("status")).toHaveText("Diagnostics copied.");
+      await expect(dialog.getByRole("status")).toHaveText(
+        "Diagnostics copied.",
+      );
       await expect(copy).toBeFocused();
     } else {
       await expect(dialog.getByRole("status")).toContainText(
@@ -537,12 +546,16 @@ test("an absent desktop core shows the existing connection recovery", async ({
   await openStore(page, { initial: "offline", desktop: true, lang: "en" });
   await expect(page.locator('[data-core="failed"]')).toBeVisible();
   await expect(page.locator(".store-startup")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Export diagnostics" })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Export diagnostics" }),
+  ).toHaveCount(0);
   expect(await page.evaluate(() => window.ADE_TEST_STORE.requests)).toEqual([]);
 });
 
 for (const lang of ["en", "ru"] as const) {
-  test(`startup diagnostics fit the shell in ${lang}`, async ({ page }, info) => {
+  test(`startup diagnostics fit the shell in ${lang}`, async ({
+    page,
+  }, info) => {
     await openStore(page, { initial: "store_too_new", lang });
     const card = page.locator(".store-startup-card");
     await expect(card.getByRole("heading")).toHaveText(
@@ -556,18 +569,22 @@ for (const lang of ["en", "ru"] as const) {
       await expect
         .poll(() => card.evaluate((el) => el.scrollWidth <= el.clientWidth))
         .toBe(true);
-      if (width >= 1024) await expect(page.locator("main > .rail")).toBeVisible();
-      if (width >= 1200)
-        await expect(page.locator(".sections")).toBeVisible();
+      if (width >= 1024)
+        await expect(page.locator("main > .rail")).toBeVisible();
+      if (width >= 1200) await expect(page.locator(".sections")).toBeVisible();
       await shot(page, {
-        path: info.outputPath(`${info.project.name}-store-${lang}-${width}.png`),
+        path: info.outputPath(
+          `${info.project.name}-store-${lang}-${width}.png`,
+        ),
         animations: "disabled",
       });
       if (width === 1024) {
         await page.locator(".topbar-menu").click();
         await expect(page.getByRole("dialog")).toBeVisible();
         await shot(page, {
-          path: info.outputPath(`${info.project.name}-store-${lang}-1024-menu.png`),
+          path: info.outputPath(
+            `${info.project.name}-store-${lang}-1024-menu.png`,
+          ),
           animations: "disabled",
         });
         await page.keyboard.press("Escape");
@@ -578,7 +595,8 @@ for (const lang of ["en", "ru"] as const) {
       });
       await showExport.click();
       const dialog = page.getByRole("dialog", {
-        name: lang === "en" ? "Database diagnostics" : "Диагностика базы данных",
+        name:
+          lang === "en" ? "Database diagnostics" : "Диагностика базы данных",
       });
       await expect(
         dialog.getByRole("button", {

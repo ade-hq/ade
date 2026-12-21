@@ -203,7 +203,9 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const [connection, setConnection] = createSignal<CoreConnection>({
     state: "connecting",
   });
-  const [startupStore, setStartupStore] = createSignal<StoreStartup | null>(null);
+  const [startupStore, setStartupStore] = createSignal<StoreStartup | null>(
+    null,
+  );
   const [root, setRoot] = createSignal<string | null>(null);
   const [closeBehavior, setCloseBehavior] =
     createSignal<Session_CloseBehavior>();
@@ -656,7 +658,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         : null;
     },
     startupStore,
-    cachedProjects: () => (snapshotKnown() ? projectList(store.projects()) : null),
+    cachedProjects: () =>
+      snapshotKnown() ? projectList(store.projects()) : null,
     retry() {
       if (startupStore()?.core === "degraded") client?.close();
       wake.resolve();

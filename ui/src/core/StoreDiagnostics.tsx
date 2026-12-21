@@ -34,8 +34,9 @@ export function StoreDiagnostics(props: {
     status: DegradedStoreStartup;
     json: string;
   }>();
-  const [copyState, setCopyState] =
-    createSignal<"pending" | "copied" | "manual">();
+  const [copyState, setCopyState] = createSignal<
+    "pending" | "copied" | "manual"
+  >();
   const status = () => props.status;
   const heading = () => {
     const value = status();
@@ -210,11 +211,7 @@ export function StoreDiagnostics(props: {
                             {text().download}
                           </a>
                         </Show>
-                        <button
-                          type="button"
-                          autofocus
-                          onClick={closeExport}
-                        >
+                        <button type="button" autofocus onClick={closeExport}>
                           {canDownload ? text().cancel : text().close}
                         </button>
                       </div>

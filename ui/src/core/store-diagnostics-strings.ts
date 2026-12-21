@@ -40,7 +40,8 @@ const en = {
   exportTitle: "Database diagnostics",
   copy: "Copy diagnostics",
   copied: "Diagnostics copied.",
-  manualCopy: "Could not copy automatically. Select and copy the JSON manually.",
+  manualCopy:
+    "Could not copy automatically. Select and copy the JSON manually.",
   download: "Download JSON",
   close: "Close",
   cancel: "Cancel",
