@@ -7,7 +7,7 @@ use crate::{
     ipc::{default_limits, receipts},
     store::{ProjectRecord, TerminalRecord},
     wire::{
-        accounts::SignInSource,
+        accounts::{ProbeHomeArgs, SignInSource},
         common::{AuthScheme, Size},
         projects::{ProjectOrigin, ProjectState},
         terminals::{PastQuery, Shell, State},
@@ -134,6 +134,15 @@ fn single_account_and_durable_replay_keep_the_historical_default() {
     );
     assert_eq!(db.lock().unwrap().accounts().unwrap().len(), 1);
     let receipt = confirm(id);
+    let mut non_peer = confirm(id);
+    non_peer.request.principal.via = AuthScheme::LoopbackToken;
+    assert_eq!(
+        service
+            .profile_confirm(&non_peer, id, true)
+            .unwrap_err()
+            .code,
+        ErrorCode::PermissionDenied
+    );
     let result = service.profile_confirm(&receipt, id, true).unwrap();
     let new_id = result["new_account_id"].as_str().unwrap();
     assert_ne!(new_id, old.account.id);
@@ -385,8 +394,16 @@ fn no_receipt_or_retirement_survives_a_failed_transaction() {
 #[test]
 fn removal_and_registration_preserve_the_retirement_tombstone() {
     let temp = tempfile::tempdir().unwrap();
-    let service = open(temp.path());
+    let (service, fake) = open_fixture(temp.path());
     let old = changed(&service);
+    let probe = ProbeHomeArgs {
+        client: AccountClient::Codex,
+        path: old.account.home.path.clone(),
+    };
+    assert_eq!(
+        service.probe_home(&probe).unwrap_err().code,
+        ErrorCode::AccountUnusable
+    );
     let id = review(&service, &old);
     let result = service.profile_confirm(&confirm(&id), &id, true).unwrap();
     let new_id = result["new_account_id"].as_str().unwrap();
@@ -422,7 +439,64 @@ fn removal_and_registration_preserve_the_retirement_tombstone() {
             .any(|row| row.account.id == old.account.id && row.profile_retired)
     );
     drop(store);
+
+    let project = project(&service, &temp);
+    let old_session = Uuid::now_v7();
+    let plain_session = Uuid::now_v7().to_string();
+    ended_codex_launch(
+        &service,
+        &project,
+        &json!({"client": "codex", "account_id": old.account.id, "session_id": old_session}),
+    );
+    let sessions = Path::new(&probe.path).join("sessions");
+    fs::create_dir(&sessions).unwrap();
+    for session in [old_session.to_string(), plain_session.clone()] {
+        let meta = json!({"type": "session_meta", "payload": {"id": session, "cwd": project.path}});
+        fs::write(
+            sessions.join(format!("rollout-{session}.jsonl")),
+            format!("{meta}\n"),
+        )
+        .unwrap();
+    }
+    let list = || {
+        crate::pty::lifecycle::past_sessions(
+            &service,
+            &service.store_handle().unwrap(),
+            &owner(),
+            Some(&project.id),
+            &PastQuery {
+                client: AccountClient::Codex,
+                role_key: None,
+            },
+        )
+        .unwrap()
+    };
     let args = json!({"client": "codex", "path": old.account.home.path, "kind": "subscription"});
+    fake.set_faults(|faults| {
+        faults.paths.file_id_override =
+            Some((old.canonical.as_path().to_owned(), old.file_id.clone()));
+    });
+    assert_eq!(
+        service.probe_home(&probe).unwrap_err().details["reason"],
+        "home_changed"
+    );
+    assert!(list().sessions.is_empty());
+    let retired_attempt = request("account.register", object(&args));
+    let failure = service
+        .register_account(
+            &retired_attempt,
+            &serde_json::from_value(args.clone()).unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(failure.details["state"], "profile_retired");
+
+    fake.set_faults(|faults| faults.paths.file_id_override = None);
+    service.probe_home(&probe).unwrap();
+    let plain = list();
+    assert_eq!(plain.sessions.len(), 1);
+    assert_eq!(plain.sessions[0].session_id, plain_session);
+    assert_eq!(plain.sessions[0].account_id, None);
+
     let receipt = request("account.register", object(&args));
     let result = service
         .register_account(&receipt, &serde_json::from_value(args).unwrap())
@@ -430,6 +504,13 @@ fn removal_and_registration_preserve_the_retirement_tombstone() {
     assert_eq!(result["outcome"], "registered");
     assert_ne!(result["account"]["id"], old.account.id);
     assert_ne!(result["account"]["id"], new_id);
+    let registered = list();
+    assert_eq!(registered.sessions.len(), 1);
+    assert_eq!(registered.sessions[0].session_id, plain_session);
+    assert_eq!(
+        registered.sessions[0].account_id.as_deref(),
+        result["account"]["id"].as_str()
+    );
 }
 
 fn project(service: &Service, temp: &TempDir) -> ProjectRecord {
@@ -462,6 +543,121 @@ fn project(service: &Service, temp: &TempDir) -> ProjectRecord {
         .apply(&[Change::PutProject(&row)])
         .unwrap();
     row
+}
+
+fn ended_codex_launch(service: &Service, project: &ProjectRecord, launch: &serde_json::Value) {
+    let terminal = Uuid::now_v7().to_string();
+    let cwd = project.canonical_path.as_str();
+    let connection =
+        rusqlite::Connection::open(service.platform.paths.dirs().state.join("ade.sqlite3"))
+            .unwrap();
+    connection
+        .execute(
+            "INSERT INTO terminals (id, cwd, cwd_canonical, shell_program, shell_args,
+                env_names, cols, rows, state, generation, position, created_at, updated_at)
+             VALUES (?1, ?2, ?2, 'synthetic-shell', '[]', '[]', 80, 24, 'exited', 1, 0, ?3, ?3)",
+            rusqlite::params![terminal, cwd, now()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                core_instance, started_at, ended_at, launch)
+             VALUES (?1, 1, 'ended', 'synthetic-boot', 'unknown', ?2, 'synthetic-core', ?3, ?3, ?4)",
+            rusqlite::params![terminal, cwd, now(), launch.to_string()],
+        )
+        .unwrap();
+}
+
+#[test]
+fn review_rechecks_saved_and_imported_accounts_after_a_client_handover() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = open(temp.path());
+    let old = changed(&service);
+    let other = record(&service, AccountClient::Codex, &temp.path().join("other"));
+    store_row(&service, &other);
+    let project = project(&service, &temp);
+    let role = |key: &str| -> crate::wire::agents::AdapterRole {
+        serde_json::from_value(json!({
+            "id": Uuid::now_v7(), "project_id": project.id, "key": key, "title": key,
+            "client": "claude_code", "history": [], "state": "never_started",
+            "created_at": timestamp(now()), "updated_at": timestamp(now()),
+        }))
+        .unwrap()
+    };
+    let saved = role("saved");
+    let imported = role("imported");
+    let unbound = role("unbound");
+    let mut binding = AccountBinding {
+        client: AccountClient::Codex,
+        account_id: old.account.id.clone(),
+        resolved_by: ResolvedBy::Explicit,
+    };
+    let db = service.store_handle().unwrap();
+    db.lock()
+        .unwrap()
+        .apply(&[
+            Change::PutRole(&saved, now()),
+            Change::PutRole(&imported, now()),
+            Change::PutRole(&unbound, now()),
+            Change::PutRoleAccount {
+                role: &saved.id,
+                binding: &binding,
+            },
+        ])
+        .unwrap();
+    let connection =
+        rusqlite::Connection::open(service.platform.paths.dirs().state.join("ade.sqlite3"))
+            .unwrap();
+    connection
+        .execute(
+            "INSERT INTO account_import_roles (role_id, client, account_id, session_id, read_paths)
+             VALUES (?1, 'codex', ?2, ?3, '[]')",
+            rusqlite::params![imported.id, old.account.id, Uuid::now_v7().to_string()],
+        )
+        .unwrap();
+
+    let preview = service.profile_review(&old.account.id).unwrap();
+    assert_eq!(
+        preview["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|role| role["id"].as_str().unwrap())
+            .collect::<std::collections::BTreeSet<_>>(),
+        std::collections::BTreeSet::from([saved.id.as_str(), imported.id.as_str()])
+    );
+    binding.account_id = other.account.id;
+    db.lock()
+        .unwrap()
+        .apply(&[Change::PutRoleAccount {
+            role: &saved.id,
+            binding: &binding,
+        }])
+        .unwrap();
+    let review_id = preview["review_id"].as_str().unwrap();
+    assert_eq!(
+        service
+            .profile_confirm(&confirm(review_id), review_id, true)
+            .unwrap_err()
+            .details["state"],
+        "profile_review_stale"
+    );
+
+    let review_id = review(&service, &old);
+    connection
+        .execute(
+            "UPDATE account_import_roles SET session_id = ?2 WHERE role_id = ?1",
+            rusqlite::params![imported.id, Uuid::now_v7().to_string()],
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .profile_confirm(&confirm(&review_id), &review_id, true)
+            .unwrap_err()
+            .details["state"],
+        "profile_review_stale"
+    );
 }
 
 #[test]
@@ -651,28 +847,7 @@ fn a_healthy_created_codex_home_keeps_independent_shared_history() {
             "leased_sessions": [initial, intermediate, latest],
         },
     });
-    let terminal = Uuid::now_v7().to_string();
-    let cwd = project.canonical_path.as_str();
-    let connection =
-        rusqlite::Connection::open(service.platform.paths.dirs().state.join("ade.sqlite3"))
-            .unwrap();
-    connection
-        .execute(
-            "INSERT INTO terminals (id, cwd, cwd_canonical, shell_program, shell_args,
-                env_names, cols, rows, state, generation, position, created_at, updated_at)
-             VALUES (?1, ?2, ?2, 'synthetic-shell', '[]', '[]', 80, 24, 'exited', 1, 0, ?3, ?3)",
-            rusqlite::params![terminal, cwd, now()],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
-                core_instance, started_at, ended_at, launch)
-             VALUES (?1, 1, 'ended', 'synthetic-boot', 'unknown', ?2, 'synthetic-core', ?3, ?3, ?4)",
-            rusqlite::params![terminal, cwd, now(), launch.to_string()],
-        )
-        .unwrap();
-    drop(connection);
+    ended_codex_launch(&service, &project, &launch);
 
     let meta =
         json!({"type": "session_meta", "payload": {"id": intermediate, "cwd": project.path}});

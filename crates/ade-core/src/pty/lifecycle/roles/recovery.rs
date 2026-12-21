@@ -285,6 +285,11 @@ fn transcript_visible(
             crate::agents::claude::launch_home(&record.account)?
         }
         None => {
+            match check_plain_resume_session(service, store, binding) {
+                Ok(()) => {}
+                Err(failure) if failure.code == ErrorCode::NotResumable => return Ok(false),
+                Err(failure) => return Err(failure),
+            }
             if check_plain_resume_home(
                 service,
                 store,
