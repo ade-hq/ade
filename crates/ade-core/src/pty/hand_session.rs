@@ -113,24 +113,33 @@ impl Observation {
                     })
             })
             .collect();
+        let intact = |dir: &ProfileDirectory| {
+            observed
+                .as_ref()
+                .is_some_and(|home| dir.same_directory(home))
+                && dir.current(paths.as_ref())
+        };
         let mut eligible = overlaps.iter().filter(|(row, dir)| {
             !row.profile_retired
                 && row.removed_at.is_none()
-                && row.created_at < process.started_ms
-                && selected.is_none_or(|binding| binding.account_id == row.account.id)
-                && observed
-                    .as_ref()
-                    .is_some_and(|home| dir.same_directory(home))
-                && dir.current(paths.as_ref())
+                // The applied binding precedes the shell. Without it, equal or
+                // earlier process times cannot establish which registration ran.
+                && selected.map_or(row.created_at < process.started_ms, |binding| {
+                    binding.account_id == row.account.id
+                })
+                && intact(dir)
         });
         let registration = eligible
             .next()
             .filter(|_| eligible.next().is_none())
             .map(|(row, dir)| (row.account.id.clone(), dir.clone()));
+        let plain = match overlaps.as_slice() {
+            [] => true,
+            [(row, dir)] => row.removed_at.is_some() && !row.profile_retired && intact(dir),
+            _ => false,
+        };
         let directory = match observed {
-            Some(dir) if overlaps.is_empty() || registration.is_some() => {
-                ProfileScope::Bound(paths, dir)
-            }
+            Some(dir) if plain || registration.is_some() => ProfileScope::Bound(paths, dir),
             _ => ProfileScope::Unavailable,
         };
         Self {
@@ -688,15 +697,29 @@ mod tests {
 
     #[test]
     fn absent_facts_and_unknown_home_are_omitted() {
-        let client = AccountClient::Codex;
-        let facts = HandSession {
-            client: Some(client),
-            model: None,
-            effort: None,
-            account_id: account_for_home(client, Path::new("/workspace/unknown"), &[]),
-            transcript_path: None,
-            session_id: None,
+        use ade_platform::fake;
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(fake::FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let home = root.path().join("unknown");
+        fs::create_dir(&home).unwrap();
+        let foreground = ForegroundSession {
+            client: ForegroundClient::Codex,
+            pid: 12,
+            started_ms: 1,
+            cwd: root.path().into(),
+            home: Some(home),
         };
+        let facts = Observation::capture(
+            &foreground,
+            platform.paths.clone(),
+            &store.history_accounts().unwrap(),
+            &[],
+        )
+        .wire(&store)
+        .unwrap();
         assert_eq!(
             serde_json::to_value(facts).unwrap(),
             serde_json::json!({"client": "codex"})

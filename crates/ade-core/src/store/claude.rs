@@ -1402,6 +1402,78 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_codex_default_generation_stops_following_a_replaced_home() {
+        use crate::{
+            agents::codex_binding,
+            pty::{SyntheticPaths, synthetic_account},
+            store::Change,
+            wire::accounts::HomeLocation,
+        };
+
+        let mut fixture = fixture();
+        let client = AccountClient::Codex;
+        let home = fixture._platform.paths.home().join(client.plain_home());
+        let day = home.join("sessions/2026/12/11");
+        fs::create_dir_all(&day).unwrap();
+        let paths = std::sync::Arc::new(SyntheticPaths {
+            paths: fixture._platform.paths.clone(),
+            profile: home.clone(),
+        });
+        let mut account = synthetic_account(paths.as_ref(), "codex-default", &home, client, 0);
+        account.account.home.location = HomeLocation::ClientDefault;
+        fixture.store.set_profile_paths(paths);
+        fixture
+            .store
+            .apply(&[Change::PutAccount(&account)])
+            .unwrap();
+
+        let mut state = generation();
+        state.home = home.clone();
+        state.binding.client = client;
+        state.binding.session.client = client;
+        state.binding.session.verification = AdapterVerification::Verified;
+        fixture.store.connection.execute(
+            "UPDATE generations SET launch = json_object('account_id', ?1, 'client', 'codex', 'adapter', json(?2))",
+            params![account.account.id, serde_json::to_string(&state).unwrap()],
+        ).unwrap();
+        let mut state = fixture
+            .store
+            .claude_generation(TERMINAL, 1)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&state.profile, ProfileScope::Bound(..)));
+        assert!(state.profile.current());
+
+        let rollout = day.join(format!("rollout-2026-12-11T00-00-00-{SESSION}.jsonl"));
+        let meta = serde_json::json!({"type": "session_meta", "payload": {"id": SESSION}});
+        let started = serde_json::json!({
+            "timestamp": "2026-12-11T00:00:01.000Z",
+            "type": "event_msg", "payload": {"type": "task_started"},
+        });
+        fs::write(&rollout, format!("{meta}\n{started}\n")).unwrap();
+        codex_binding::follow_rollout(&mut state, 2_000);
+        assert_eq!(state.binding.state, AdapterState::Running);
+        let mut watch = crate::dialogue::Watch::default();
+        assert_eq!(
+            watch.grown(&state, 2_000),
+            Some(fs::metadata(&rollout).unwrap().len())
+        );
+
+        fs::rename(&home, fixture.root.path().join("parked-codex-home")).unwrap();
+        fs::create_dir_all(&day).unwrap();
+        fs::write(home.join("directory-v2"), b"").unwrap();
+        let completed = serde_json::json!({
+            "timestamp": "2026-12-11T00:00:02.000Z",
+            "type": "event_msg", "payload": {"type": "task_complete"},
+        });
+        fs::write(&rollout, format!("{meta}\n{started}\n{completed}\n")).unwrap();
+        codex_binding::follow_rollout(&mut state, 3_000);
+        assert_eq!(state.binding.state, AdapterState::Running);
+        assert_eq!(watch.grown(&state, 3_000), Some(0));
+        assert_eq!(watch.grown(&state, 4_000), None);
+    }
+
+    #[test]
     fn a_saved_generation_cannot_count_replacement_transcript_bytes() {
         use crate::{
             pty::{SyntheticPaths, synthetic_account},
@@ -1464,7 +1536,7 @@ mod tests {
         assert_eq!(count(&fixture.store, "usage_records"), 1);
         assert!(
             crate::dialogue::read(&state, &dialogue)
-                .unwrap()
+                .unwrap_or_else(|_| panic!("expected a dialogue response for the intact profile"))
                 .size
                 .is_some()
         );
@@ -1490,7 +1562,9 @@ mod tests {
             "a detached reader also revalidates"
         );
         assert_eq!(
-            crate::dialogue::read(&state, &dialogue).unwrap().reason,
+            crate::dialogue::read(&state, &dialogue)
+                .unwrap_or_else(|_| panic!("expected a dialogue response for the replaced profile"))
+                .reason,
             Some(crate::wire::agents::DialogueUnavailable::FileUnreadable)
         );
         assert!(
