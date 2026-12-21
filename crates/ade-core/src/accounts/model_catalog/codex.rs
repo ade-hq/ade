@@ -433,14 +433,16 @@ pub(super) fn read(
     args: &ResolveArgs,
     row: &AccountRecord,
     probe: bool,
+    requested_cwd: Option<&Path>,
     evidence: Option<(&LaunchDirectory, &mut CatalogueFiles)>,
 ) -> Result<(Option<String>, Catalogue)> {
     let unavailable = |why| (None, Catalogue::local(Err(why), false));
     if let Err(why) = service.catalogue_access(row) {
         return Ok(unavailable(why));
     }
-    let directory = service.catalogue_launch_directory(args)?;
-    if (directory.is_none() && (args.project_id.is_some() || args.role_id.is_some()))
+    let directory = service.catalogue_launch_directory(args, requested_cwd)?;
+    if (directory.is_none()
+        && (requested_cwd.is_some() || args.project_id.is_some() || args.role_id.is_some()))
         || evidence
             .as_ref()
             .is_some_and(|(expected, _)| directory.as_ref() != Some(*expected))
@@ -460,7 +462,7 @@ pub(super) fn read(
     if !service.catalogue_still_selected(args, row)? {
         return Ok(unavailable(Why::AuthRequired));
     }
-    if service.catalogue_launch_directory(args)? != directory {
+    if service.catalogue_launch_directory(args, requested_cwd)? != directory {
         return Ok(unavailable(Why::Unsupported));
     }
     let result = {
@@ -478,7 +480,7 @@ pub(super) fn read(
         Err(why) => return Ok(unavailable(why)),
     };
     if !service.catalogue_still_selected(args, row)?
-        || service.catalogue_launch_directory(args)? != directory
+        || service.catalogue_launch_directory(args, requested_cwd)? != directory
         || !scopes
             .lock()
             .expect("catalogue scopes poisoned")

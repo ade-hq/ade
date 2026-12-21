@@ -27,7 +27,7 @@ use super::{
 use crate::{
     ipc::Fault,
     pick::Tuple,
-    store::{AccountRecord, Store, StoreError, account_plan::EffectiveAccountPlan},
+    store::{AccountRecord, ProjectRecord, Store, StoreError, account_plan::EffectiveAccountPlan},
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
@@ -159,7 +159,7 @@ impl Catalogs {
 }
 
 #[derive(PartialEq, Eq)]
-struct LaunchDirectory {
+pub(crate) struct LaunchDirectory {
     cwd: CanonicalPath,
     file: FileId,
     project: String,
@@ -168,6 +168,37 @@ struct LaunchDirectory {
 }
 
 impl LaunchDirectory {
+    fn for_cwd(
+        store: &Store,
+        project: ProjectRecord,
+        cwd: &Path,
+    ) -> std::result::Result<Option<Self>, StoreError> {
+        let (cwd, file, worktree) = if project.canonical_path.as_path() == cwd {
+            (project.canonical_path, project.file_id, None)
+        } else {
+            let Some(tree) = store.worktrees(&project.id)?.into_iter().find(|tree| {
+                tree.state == worktrees::State::Ready
+                    && tree
+                        .canonical_path
+                        .as_ref()
+                        .is_some_and(|path| path.as_path() == cwd)
+            }) else {
+                return Ok(None);
+            };
+            let (Some(path), Some(file)) = (tree.canonical_path, tree.file_id) else {
+                return Ok(None);
+            };
+            (path, file, Some(tree.id))
+        };
+        Ok(Some(Self {
+            cwd,
+            file,
+            project: project.id,
+            worktree,
+            generation: None,
+        }))
+    }
+
     fn is_current(&self, paths: &dyn Paths) -> bool {
         let path = self.cwd.as_path();
         path.is_dir()
@@ -568,9 +599,9 @@ impl Service {
                     let mut source = CatalogueFiles::default();
                     let evidence = Some((&launch.directory, &mut source));
                     let read = if tuple.client == AccountClient::Codex {
-                        codex::read(self, &args, &account, false, evidence)
+                        codex::read(self, &args, &account, false, None, evidence)
                     } else {
-                        self.qwen_model_catalog(&args, &account, evidence)
+                        self.qwen_model_catalog(&args, &account, None, evidence)
                     };
                     let (_, catalogue) = match read {
                         Ok(catalogue) => catalogue,
@@ -655,7 +686,33 @@ impl Service {
     }
 
     pub(crate) fn read_model_catalog(&self, args: &ResolveArgs) -> Result<ModelOptionsResult> {
-        self.read_model_catalog_inner(args, true)
+        self.read_model_catalog_inner(args, true, None)
+    }
+
+    pub(crate) fn read_model_catalog_at_cwd(
+        &self,
+        args: &ResolveArgs,
+        cwd: &Path,
+    ) -> Result<ModelOptionsResult> {
+        self.read_model_catalog_inner(args, true, Some(cwd))
+    }
+
+    pub(crate) fn managed_catalogue_directory(
+        &self,
+        store: &Store,
+        project: &str,
+        cwd: &Path,
+    ) -> Result<Option<LaunchDirectory>> {
+        let Some(project) = store
+            .project(project)
+            .map_err(super::store_error)?
+            .filter(|row| row.removed_at.is_none())
+        else {
+            return Ok(None);
+        };
+        Ok(LaunchDirectory::for_cwd(store, project, cwd)
+            .map_err(super::store_error)?
+            .filter(|dir| dir.is_current(self.platform.paths.as_ref())))
     }
 
     /// Existing offline model support for managed Claude subscription routing.
@@ -680,20 +737,21 @@ impl Service {
         &self,
         args: &ResolveArgs,
     ) -> Result<ModelOptionsResult> {
-        self.read_model_catalog_inner(args, false)
+        self.read_model_catalog_inner(args, false, None)
     }
 
     fn read_model_catalog_inner(
         &self,
         args: &ResolveArgs,
         probe: bool,
+        cwd: Option<&Path>,
     ) -> Result<ModelOptionsResult> {
         let Some(row) = self.model_catalog_account(args)? else {
             return Ok(self.model_catalog_result(args.client, None, None, Catalogue::default()));
         };
         let (mut default, mut catalogue) = match args.client {
-            AccountClient::Codex => codex::read(self, args, &row, probe, None)?,
-            AccountClient::QwenCode => self.qwen_model_catalog(args, &row, None)?,
+            AccountClient::Codex => codex::read(self, args, &row, probe, cwd, None)?,
+            AccountClient::QwenCode => self.qwen_model_catalog(args, &row, cwd, None)?,
             _ => self.model_catalog_local(&row),
         };
         if !self.catalogue_still_selected(args, &row)? {
@@ -717,7 +775,11 @@ impl Service {
         if args.client == AccountClient::Codex {
             // A deliberate refresh can qualify a cold executable via the adapter's
             // bounded version probe. If-stale uses the same local reads as passive picking.
-            return self.read_model_catalog_inner(&selection, args.mode == ModelRefreshMode::Force);
+            return self.read_model_catalog_inner(
+                &selection,
+                args.mode == ModelRefreshMode::Force,
+                None,
+            );
         }
         let row = self
             .model_catalog_account(&selection)?
@@ -996,7 +1058,11 @@ impl Service {
             .then(|| self.accounts.model_catalogs.api_scope(row, key))
     }
 
-    fn catalogue_launch_directory(&self, args: &ResolveArgs) -> Result<Option<LaunchDirectory>> {
+    fn catalogue_launch_directory(
+        &self,
+        args: &ResolveArgs,
+        cwd: Option<&Path>,
+    ) -> Result<Option<LaunchDirectory>> {
         if args.role_id.is_none() && args.project_id.is_none() {
             return Ok(None);
         }
@@ -1028,6 +1094,12 @@ impl Service {
         else {
             return Ok(None);
         };
+        if let Some(cwd) = cwd {
+            let directory =
+                LaunchDirectory::for_cwd(&store, project, cwd).map_err(super::store_error)?;
+            drop(store);
+            return Ok(directory.filter(|dir| dir.is_current(self.platform.paths.as_ref())));
+        }
         let terminal_id = role.as_ref().and_then(|role| role.terminal_id.as_deref());
         let terminal = terminal_id
             .map(|id| store.terminal(id))
@@ -1077,13 +1149,14 @@ impl Service {
         &self,
         args: &ResolveArgs,
         row: &AccountRecord,
+        cwd: Option<&Path>,
         evidence: Option<(&LaunchDirectory, &mut CatalogueFiles)>,
     ) -> Result<(Option<String>, Catalogue)> {
         let unavailable = |why| (None, Catalogue::local(Err(why), false));
         if let Err(why) = self.catalogue_access(row) {
             return Ok(unavailable(why));
         }
-        let Some(directory) = self.catalogue_launch_directory(args)? else {
+        let Some(directory) = self.catalogue_launch_directory(args, cwd)? else {
             return Ok(unavailable(Why::Unsupported));
         };
         if evidence
@@ -1114,7 +1187,7 @@ impl Service {
             &env,
             evidence.map(|(_, files)| files),
         );
-        if self.catalogue_launch_directory(args)?.as_ref() != Some(&directory) {
+        if self.catalogue_launch_directory(args, cwd)?.as_ref() != Some(&directory) {
             return Ok(unavailable(Why::Unsupported));
         }
         // The account-only refresh request cannot recover this launch directory.
