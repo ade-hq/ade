@@ -83,6 +83,7 @@ const limits = {
 type Request = { t: string; id?: number; op?: string; args?: unknown };
 type Options = {
   candidate?: boolean;
+  creation?: boolean;
   existing?: boolean;
   phone?: boolean;
   ops?: Common_Grant["ops"];
@@ -146,7 +147,9 @@ function fixture(options: Options = {}) {
         t: "welcome",
         protocol: 1,
         core,
-        features: ["accounts"],
+        features: options.creation
+          ? ["accounts", "create_project"]
+          : ["accounts"],
         limits,
         principal: options.phone
           ? { kind: "phone", via: "phone-session" }
@@ -610,6 +613,17 @@ for (const [locale, check, missing] of [
   ["en-US", "Check setup", "Missing"],
   ["ru-RU", "Проверить", "Не найдено"],
 ] as const) {
+  const ru = locale === "ru-RU";
+  const intro = ru
+    ? `Git-репозитории, найденные прямо в ${root}. Добавьте нужные в список adehq.`
+    : `adehq found these Git repositories directly under ${root}. Add the ones you want to see in the project list.`;
+  const settingsHint = ru
+    ? "Папку проектов можно изменить в «Настройках»."
+    : "You can change the projects folder in Settings.";
+  const empty = ru
+    ? `В ${root} нет Git-репозиториев. Укажите путь через «Добавить существующий».`
+    : `No Git repositories found in ${root}. Use Add existing to enter a path.`;
+
   for (const width of [390, 1024, 1200, 1440]) {
     test.describe(`setup at ${width}px in ${locale}`, () => {
       test.use({
@@ -649,6 +663,15 @@ for (const [locale, check, missing] of [
         ).toBe(0);
         if (width >= 1200)
           await expect(page.locator(".workspace > .sections")).toBeVisible();
+        const discovery = page.locator(".first-run");
+        await expect(discovery.getByText(empty, { exact: true })).toBeVisible();
+        await expect(discovery.getByText(intro, { exact: true })).toHaveCount(
+          0,
+        );
+        await expect(discovery.locator("[data-projects-root-hint]")).toHaveText(
+          settingsHint,
+        );
+        await expect(discovery.getByRole("button")).toHaveCount(0);
         await capture(page, info, locale, width);
         if (width === 1024) {
           await page.locator(".topbar-menu").click();
@@ -656,8 +679,57 @@ for (const [locale, check, missing] of [
           await capture(page, info, locale, width, "-navigation");
         }
       });
+
+      test("offers to add discovered repositories", async ({ page }, info) => {
+        await openDesktop(page, { candidate: true });
+        const discovery = page.locator(".first-run");
+        await expect(discovery.getByText(intro, { exact: true })).toBeVisible();
+        await expect(discovery.getByText(empty, { exact: true })).toHaveCount(
+          0,
+        );
+        await expect(discovery.locator("[data-projects-root-hint]")).toHaveText(
+          settingsHint,
+        );
+        await expect(
+          discovery.getByRole("button", {
+            name: ru
+              ? `Добавить ${project.name} в adehq`
+              : `Add ${project.name} to adehq`,
+            exact: true,
+          }),
+        ).toBeVisible();
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await capture(page, info, locale, width, "-candidates");
+      });
     });
   }
+
+  test(`an empty scan offers New project when creation is available in ${locale}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(
+      (lang) => localStorage.setItem("ade.ui.language.v1", lang),
+      ru ? "ru" : "en",
+    );
+    await openDesktop(page, { creation: true });
+    const discovery = page.locator(".first-run");
+    const emptyWithCreation = ru
+      ? `В ${root} нет Git-репозиториев. Создайте проект или укажите папку через «Новый проект».`
+      : `No Git repositories found in ${root}. Create a project or enter a folder with New project.`;
+    await expect(
+      discovery.getByText(emptyWithCreation, { exact: true }),
+    ).toBeVisible();
+    await expect(discovery.getByText(empty, { exact: true })).toHaveCount(0);
+    await expect(discovery.getByText(intro, { exact: true })).toHaveCount(0);
+    await expect(discovery.locator("[data-projects-root-hint]")).toHaveText(
+      settingsHint,
+    );
+    await expect(discovery.getByRole("button")).toHaveCount(0);
+    await capture(page, info, locale, 390, "-creation");
+  });
 }
 
 test.describe("setup behavior", () => {

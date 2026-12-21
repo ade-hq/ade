@@ -73,6 +73,7 @@ function Candidates(props: {
   projects: readonly Project[];
   /** Every repository found is in the list now: the hint has done its job. */
   onDone?: () => void;
+  introduction?: JSX.Element;
   children?: JSX.Element;
 }) {
   const found = createMemo(() => props.core.listRepositories());
@@ -87,6 +88,7 @@ function Candidates(props: {
   );
   return (
     <>
+      <Show when={left().length > 0}>{props.introduction}</Show>
       {props.children}
       <Show
         when={left().length > 0}
@@ -118,6 +120,7 @@ export function RepositoryDiscovery(props: {
   projects: readonly Project[];
   onDone?: () => void;
   offerSettings?: boolean;
+  introduction?: JSX.Element;
   children?: JSX.Element;
 }) {
   return (
@@ -235,8 +238,8 @@ function CoreFirstRun(props: {
                 projects={props.projects}
                 onDone={() => setHidden(true)}
                 offerSettings
+                introduction={<p class="muted">{text.text(root())}</p>}
               >
-                <p class="muted">{text.text(root())}</p>
                 <Show when={explainRoot}>
                   <p class="muted" data-projects-root-hint="">
                     {text.settings}

@@ -26,11 +26,11 @@ const en = {
     unknown: "Check the database on the computer running the core.",
   },
   backup: {
-    missing: "The last recorded backup file is missing.",
+    missing: "The last recorded pre-upgrade database backup file is missing.",
     reported:
-      "The core reported a backup. Its availability for recovery is unconfirmed.",
-    unreported: "The core did not report a backup.",
-    unknown: "Backup status is unknown.",
+      "The core reported a database backup made before an upgrade. Its availability for recovery is unconfirmed.",
+    unreported: "The core did not report a pre-upgrade database backup.",
+    unknown: "The status of the pre-upgrade database backup is unknown.",
   },
   schemaVersion: "Database schema version",
   projectsUnavailable:
@@ -75,11 +75,12 @@ const ru: typeof en = {
     unknown: "Проверьте базу данных на компьютере с ядром.",
   },
   backup: {
-    missing: "Файл последней зарегистрированной резервной копии отсутствует.",
+    missing:
+      "Файл последней учтённой копии базы перед обновлением отсутствует.",
     reported:
-      "Ядро сообщило о резервной копии. Её доступность для восстановления не подтверждена.",
-    unreported: "Ядро не сообщило о резервной копии.",
-    unknown: "Состояние резервной копии неизвестно.",
+      "Ядро сообщило о копии базы перед обновлением. Возможность восстановления из неё не подтверждена.",
+    unreported: "Ядро не сообщило о копии базы перед обновлением.",
+    unknown: "Состояние копии базы перед обновлением неизвестно.",
   },
   schemaVersion: "Версия схемы базы данных",
   projectsUnavailable:

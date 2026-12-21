@@ -57,6 +57,7 @@ function fakeCore(
     desktopMode?: boolean;
     restartInto?: StoreState;
     backupMissing?: boolean;
+    backup?: "reported" | "unknown";
     lang: "en" | "ru";
     welcome: Wire["welcome"];
     project: Common_Project;
@@ -93,10 +94,14 @@ function fakeCore(
       state,
       schema_version: 26,
       path: `${pathCanary}/store.sqlite3`,
-      last_backup: options.backupMissing
-        ? `${pathCanary}/backup.sqlite3`
-        : null,
-      last_backup_missing: options.backupMissing ?? false,
+      last_backup:
+        options.backupMissing || options.backup === "reported"
+          ? `${pathCanary}/backup.sqlite3`
+          : null,
+      last_backup_missing:
+        options.backup === "unknown"
+          ? undefined
+          : (options.backupMissing ?? false),
     },
     projects_root: pathCanary,
     git: { available: true, version: null },
@@ -262,7 +267,12 @@ async function openStore(
   page: Page,
   options: Pick<
     Parameters<typeof fakeCore>[0],
-    "initial" | "desktopMode" | "restartInto" | "backupMissing" | "lang"
+    | "initial"
+    | "desktopMode"
+    | "restartInto"
+    | "backupMissing"
+    | "backup"
+    | "lang"
   >,
 ) {
   if (!options.desktopMode) {
@@ -357,7 +367,9 @@ test("a paired phone shows a failed migration before projects and exports on req
     "The database update could not finish",
   );
   await expect(
-    card.getByText("The core did not report a backup."),
+    card.getByText("The core did not report a pre-upgrade database backup.", {
+      exact: true,
+    }),
   ).toBeVisible();
   await expect(card.getByRole("button", { name: /restore/i })).toHaveCount(0);
   await expect(page.locator("[download]")).toHaveCount(0);
@@ -653,7 +665,12 @@ test("Linux desktop offers selectable diagnostics and reports a missing backup",
   });
   const card = page.locator(".store-startup");
   await expect(
-    card.getByText("The last recorded backup file is missing."),
+    card.getByText(
+      "The last recorded pre-upgrade database backup file is missing.",
+      {
+        exact: true,
+      },
+    ),
   ).toBeVisible();
   await card.getByRole("button", { name: "Export diagnostics" }).click();
   const dialog = page.getByRole("dialog", { name: "Database diagnostics" });
@@ -681,6 +698,61 @@ test("an absent desktop core shows the existing connection recovery", async ({
 });
 
 for (const lang of ["en", "ru"] as const) {
+  for (const [status, en, ru] of [
+    [
+      "missing",
+      "The last recorded pre-upgrade database backup file is missing.",
+      "Файл последней учтённой копии базы перед обновлением отсутствует.",
+    ],
+    [
+      "reported",
+      "The core reported a database backup made before an upgrade. Its availability for recovery is unconfirmed.",
+      "Ядро сообщило о копии базы перед обновлением. Возможность восстановления из неё не подтверждена.",
+    ],
+    [
+      "unreported",
+      "The core did not report a pre-upgrade database backup.",
+      "Ядро не сообщило о копии базы перед обновлением.",
+    ],
+    [
+      "unknown",
+      "The status of the pre-upgrade database backup is unknown.",
+      "Состояние копии базы перед обновлением неизвестно.",
+    ],
+  ] as const) {
+    test(`describes a ${status} pre-upgrade backup in ${lang}`, async ({
+      page,
+    }) => {
+      await openStore(page, {
+        initial: "migration_failed",
+        desktopMode: true,
+        backupMissing: status === "missing",
+        backup:
+          status === "reported" || status === "unknown" ? status : undefined,
+        lang,
+      });
+      const card = page.locator(".store-startup-card");
+      await expect(
+        card.getByText(lang === "en" ? en : ru, { exact: true }),
+      ).toBeVisible();
+      await card
+        .getByRole("button", {
+          name: lang === "en" ? "Export diagnostics" : "Экспорт диагностики",
+          exact: true,
+        })
+        .click();
+      const dialog = page.getByRole("dialog");
+      const output = await dialog.getByRole("textbox").inputValue();
+      expect(JSON.parse(output)).toEqual({
+        version: 1,
+        core_state: "degraded",
+        store_state: "migration_failed",
+        schema_version: 26,
+        backup_status: status,
+      });
+    });
+  }
+
   test(`startup diagnostics fit the shell in ${lang}`, async ({
     page,
   }, info) => {

@@ -1020,15 +1020,40 @@ for (const lang of ["en", "ru"] as const) {
       await fit(panel);
       await capture(page, "picker");
 
-      await panel.getByRole("listitem").last().getByRole("button").click();
+      await panel
+        .getByRole("listitem")
+        .last()
+        .getByRole("button", {
+          name:
+            lang === "en" ? "Review restore" : "К подтверждению восстановления",
+          exact: true,
+        })
+        .click();
       const dialog = confirmation(page);
       await fit(dialog);
       await expect(dialog.locator(".daily-warning")).toBeVisible();
+      await expect(dialog.locator("time")).toBeVisible();
+      await expect(dialog.locator("time")).toHaveAttribute(
+        "datetime",
+        older.date,
+      );
+      await expect(dialog.locator(".daily-warning")).toHaveText(
+        lang === "en"
+          ? "ADE stops the core and interrupts sessions. It replaces stored state with this copy and keeps the prior store."
+          : "ADE остановит ядро и прервёт сессии. Данные будут заменены данными из этой копии. Прежняя база сохранится.",
+      );
       await expect(
         dialog.getByRole("button", {
           name: lang === "en" ? "Cancel" : "Отмена",
         }),
       ).toBeFocused();
+      await expect(
+        dialog.getByRole("button", {
+          name: lang === "en" ? "Restore backup" : "Восстановить из копии",
+          exact: true,
+        }),
+      ).toBeEnabled();
+      expect(await restoreCalls(page)).toEqual([]);
       await capture(page, "stop-warning");
       await page.keyboard.press("Escape");
       expect(await restoreCalls(page)).toEqual([]);
@@ -1090,6 +1115,14 @@ for (const lang of ["en", "ru"] as const) {
         "data-store-state",
         "unavailable",
       );
+      await expect(
+        diagnostics.getByText(
+          lang === "en"
+            ? "The status of the pre-upgrade database backup is unknown."
+            : "Состояние копии базы перед обновлением неизвестно.",
+          { exact: true },
+        ),
+      ).toBeVisible();
       const panel = recovery(page);
       const recheck = panel.getByRole("button", {
         name:
