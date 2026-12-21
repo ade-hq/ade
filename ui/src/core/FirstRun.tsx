@@ -12,6 +12,7 @@ import {
   createUniqueId,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isTauri } from "@tauri-apps/api/core";
 import type { CoreActions, Project, Repository } from "../data/projects-source";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
@@ -22,6 +23,7 @@ import {
   createAction,
   useCore,
 } from "./parts";
+import { SetupChecks } from "./SetupChecks";
 
 const text = strings.core.firstRun;
 
@@ -148,7 +150,26 @@ export function RepositoryDiscovery(props: {
 }
 
 const rootHintKey = "ade.ui.projects-root-hint.v1";
+const setupSkipKey = "ade.ui.setup-checks-skipped.v1";
 let rootHintShown = false;
+let setupSkipped = false;
+
+function skippedSetup() {
+  try {
+    return setupSkipped || sessionStorage.getItem(setupSkipKey) === "true";
+  } catch {
+    return setupSkipped;
+  }
+}
+
+function skipSetup() {
+  setupSkipped = true;
+  try {
+    sessionStorage.setItem(setupSkipKey, "true");
+  } catch {
+    // Keep the choice in this window when storage is unavailable.
+  }
+}
 
 function showRootHint(): boolean {
   if (rootHintShown) return false;
@@ -172,10 +193,26 @@ function CoreFirstRun(props: {
     decided === undefined ? props.projects.length === 0 : decided,
   );
   const [hidden, setHidden] = createSignal(false);
+  const [skipped, setSkipped] = createSignal(skippedSetup());
   const titleId = createUniqueId();
+  const desktop = isTauri();
   return (
-    <Show when={startedEmpty() && !hidden()}>
-      <Show when={props.core.projectsRoot()}>
+    <>
+      <Show when={startedEmpty() && !skipped()}>
+        <SetupChecks
+          core={props.core}
+          onSkip={() => {
+            document.getElementById("projects-heading")?.focus();
+            skipSetup();
+            setSkipped(true);
+          }}
+        />
+      </Show>
+      <Show
+        when={
+          startedEmpty() && !hidden() && desktop && props.core.projectsRoot()
+        }
+      >
         {(root) => {
           const explainRoot = showRootHint();
           return (
@@ -210,7 +247,7 @@ function CoreFirstRun(props: {
           );
         }}
       </Show>
-    </Show>
+    </>
   );
 }
 
