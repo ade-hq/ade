@@ -13,7 +13,11 @@ import {
 } from "solid-js";
 import { isRendered } from "../format";
 import { dailyBackupsText as text, dailyCopyDate } from "./daily-backups-copy";
-import type { DailyBackups, DailyCopy } from "./daily-backups";
+import type {
+  DailyBackups,
+  DailyCopy,
+  StartupBackupProblem,
+} from "./daily-backups";
 import "./daily-backups.css";
 
 export const DailyBackupsContext = createContext<DailyBackups>();
@@ -272,7 +276,7 @@ export function DailyBackupSettings() {
 
 export function DailyBackupRecovery(props: {
   backups: DailyBackups;
-  initialFailed: boolean;
+  startupProblem: StartupBackupProblem | undefined;
   navigation: string;
 }) {
   const backups = props.backups;
@@ -292,7 +296,7 @@ export function DailyBackupRecovery(props: {
       when={
         backups.notice() ||
         backups.activity() === "restore" ||
-        props.initialFailed
+        props.startupProblem
       }
     >
       <section class="daily-recovery" aria-labelledby="daily-recovery-title">
@@ -337,8 +341,14 @@ export function DailyBackupRecovery(props: {
                 </>
               )}
             </Match>
-            <Match when={props.initialFailed}>
-              <p>{text().failed}</p>
+            <Match when={props.startupProblem} keyed>
+              {(status) => (
+                <p>
+                  {status === "mismatch"
+                    ? text().startupMismatch
+                    : text()[status]}
+                </p>
+              )}
             </Match>
           </Switch>
         </div>
@@ -359,7 +369,7 @@ export function DailyBackupRecovery(props: {
           </Show>
           <Show
             when={
-              (pending() || problem() || props.initialFailed) &&
+              (pending() || problem() || props.startupProblem) &&
               !backups.unsupported()
             }
           >

@@ -6,6 +6,7 @@ export type DailyCopy = Readonly<{ id: string; date: string; schema: number }>;
 type ReadCommand = "status" | "list";
 type Operation = ReadCommand | "restore";
 type Problem = "unsupported" | "mismatch" | "busy" | "unavailable" | "failed";
+export type StartupBackupProblem = "failed" | "unavailable" | "mismatch";
 
 type Reply =
   | { status: "ready"; choices: readonly DailyCopy[] }
@@ -110,7 +111,8 @@ type Notice =
 export function createDailyBackups(instance: () => string | undefined) {
   const [activity, showActivity] = createSignal<Operation>();
   const [notice, setNotice] = createSignal<Notice>();
-  const [initialFailure, setInitialFailure] = createSignal(false);
+  const [initialFailure, setInitialFailure] =
+    createSignal<StartupBackupProblem>();
   const [revision, invalidateList] = createSignal(0);
   const [unsupported, setUnsupported] = createSignal(false);
   // Solid publishes signal writes in a batch. Claim the operation before a
@@ -127,7 +129,20 @@ export function createDailyBackups(instance: () => string | undefined) {
     setActivity("status");
     const result = await call("status");
     acceptStatus(result, { initial });
-    setInitialFailure(initial && result.status === "failed");
+    if (
+      initial &&
+      (result.status === "failed" ||
+        result.status === "unavailable" ||
+        result.status === "mismatch")
+    ) {
+      setInitialFailure(result.status);
+    } else if (
+      result.status === "ready" ||
+      result.status === "pending" ||
+      result.status === "unsupported"
+    ) {
+      setInitialFailure(undefined);
+    }
     setActivity(undefined);
   }
 
@@ -161,7 +176,6 @@ export function createDailyBackups(instance: () => string | undefined) {
             status: result.status,
             needsStatus:
               options.needsStatus === true ||
-              initialFailure() ||
               before?.kind === "pending" ||
               (before?.kind === "blocked" && before.needsStatus),
           });
@@ -173,13 +187,13 @@ export function createDailyBackups(instance: () => string | undefined) {
     if (!current() || inFlight || notice() || unsupported()) return;
     setActivity("list");
     const result = await call("list");
-    if (result.status === "ready" && current()) setInitialFailure(false);
+    if (result.status === "ready" && current()) setInitialFailure(undefined);
     if (result.status === "unsupported") setUnsupported(true);
     if (result.status === "pending" && current()) {
       // The list indicates a marker. The status command owns the retry choice.
       setActivity("status");
       acceptStatus(await call("status"), { needsStatus: true });
-      setInitialFailure(false);
+      setInitialFailure(undefined);
     }
     setActivity(undefined);
     return current() && result.status !== "pending" ? result : undefined;
@@ -279,6 +293,7 @@ export function createDailyBackups(instance: () => string | undefined) {
       (value?.kind === "uncertain" && value.status === "ready") ||
       (value?.kind === "blocked" &&
         value.status !== "busy" &&
+        !initialFailure() &&
         !value.needsStatus)
     );
   }

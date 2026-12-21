@@ -599,6 +599,81 @@ test("an initial status failure can be rechecked before any core reply", async (
   expect(await restoreCalls(page)).toEqual([]);
 });
 
+for (const [status, message] of [
+  ["unavailable", "The matching desktop backup helper is unavailable."],
+  ["mismatch", "its build does not match the core build"],
+] as const) {
+  test(`an offline startup can recheck an initial ${status} reply`, async ({
+    page,
+  }) => {
+    await install(page, {
+      connection: "offline",
+      replies: { daily_backup_status: [{ status, choices: [] }, pending] },
+    });
+    const panel = recovery(page);
+    await expect(panel).toContainText(message);
+    await expect(panel.getByRole("button", { name: "Dismiss" })).toHaveCount(0);
+    expect(await callNames(page)).toEqual(["daily_backup_status"]);
+
+    await panel.getByRole("button", { name: "Check backup status" }).click();
+    await expect(panel).toContainText("A restore was interrupted");
+    await expect(confirmation(page)).toHaveCount(0);
+    await panel.getByRole("button", { name: "Review pending restore" }).click();
+    await expect(confirmation(page)).toContainText("Dec 17, 2026");
+    await confirmation(page).getByRole("button", { name: "Cancel" }).click();
+    expect(await callNames(page)).toEqual([
+      "daily_backup_status",
+      "daily_backup_status",
+    ]);
+    expect(
+      await page.evaluate(() => window.ADE_TEST_DAILY.coreRequests),
+    ).toEqual([]);
+  });
+}
+
+for (const unresolved of [false, true]) {
+  test(`an unsupported recheck ${unresolved ? "preserves unresolved recovery" : "allows dismissal after a startup failure"}`, async ({
+    page,
+  }) => {
+    await install(page, {
+      mode: "windows",
+      connection: "offline",
+      replies: {
+        daily_backup_status: [
+          unresolved ? pending : { status: "failed", choices: [] },
+          "hold",
+        ],
+      },
+    });
+    const panel = recovery(page);
+    const recheck = panel.getByRole("button", { name: "Check backup status" });
+    const dismiss = panel.getByRole("button", { name: "Dismiss" });
+    await recheck.click();
+    await expect(
+      panel.getByRole("button", { name: "Checking daily backups…" }),
+    ).toBeDisabled();
+    await expect(dismiss).toHaveCount(0);
+    await page.evaluate(() =>
+      window.ADE_TEST_DAILY.finish({ status: "unsupported", choices: [] }),
+    );
+    await expect(panel).toContainText("cannot safely hold the core stopped");
+    await expect(recheck).toHaveCount(0);
+    if (unresolved) {
+      await expect(dismiss).toHaveCount(0);
+      await expect(page.locator("main[data-daily-offline]")).toBeVisible();
+    } else {
+      await dismiss.click();
+      await expect(panel).toHaveCount(0);
+      await expect(page.locator("main[data-daily-offline]")).toHaveCount(0);
+      await expect(page.locator('[data-core="failed"]')).toBeVisible();
+    }
+    expect(await callNames(page)).toEqual([
+      "daily_backup_status",
+      "daily_backup_status",
+    ]);
+  });
+}
+
 test("a healthy startup does not show a recovery banner after a helper status failure", async ({
   page,
 }) => {
@@ -620,6 +695,51 @@ test("a healthy startup does not show a recovery banner after a helper status fa
   );
   await expect(recovery(page)).toHaveCount(0);
 });
+
+for (const failureBeforeSnapshot of [true, false]) {
+  test(`cached project stays mounted on disconnect with helper failure ${failureBeforeSnapshot ? "before" : "after"} the first snapshot`, async ({
+    page,
+  }) => {
+    await install(page, {
+      connection: failureBeforeSnapshot ? "offline" : "online",
+      replies: { daily_backup_status: ["hold"] },
+    });
+    await expect.poll(() => callNames(page)).toEqual(["daily_backup_status"]);
+    const cachedProject = page
+      .locator("main .rail")
+      .getByRole("link", { name: teamProject.name });
+    const finishFailure = () =>
+      page.evaluate(() =>
+        window.ADE_TEST_DAILY.finish({ status: "failed", choices: [] }),
+      );
+    if (failureBeforeSnapshot) {
+      await finishFailure();
+      await expect(recovery(page)).toContainText(
+        "could not read daily backup information",
+      );
+      await page.evaluate(() => window.ADE_TEST_DAILY.connect("online"));
+    }
+    await cachedProject.click();
+    const title = page.locator("#project-title");
+    await expect(title).toHaveText(teamProject.name);
+    if (!failureBeforeSnapshot) await finishFailure();
+    await expect(recovery(page)).toHaveCount(0);
+    await title.focus();
+
+    await page.evaluate(() => window.ADE_TEST_DAILY.connect("offline"));
+    const disconnected = page.locator('[data-core="failed"]');
+    await expect(disconnected).toBeVisible();
+    await expect(page.locator("main[data-daily-offline]")).toHaveCount(0);
+    await expect(recovery(page)).toHaveCount(0);
+    await expect(title).toBeFocused();
+    await expect(cachedProject).toBeVisible();
+
+    await page.evaluate(() => window.ADE_TEST_DAILY.connect("online"));
+    await expect(page.locator("[data-core]")).toHaveCount(0);
+    await expect(title).toHaveText(teamProject.name);
+    expect(await callNames(page)).toEqual(["daily_backup_status"]);
+  });
+}
 
 test("a pending restore is reachable before any core reply and requires its own confirmation", async ({
   page,

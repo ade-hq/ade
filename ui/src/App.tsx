@@ -281,15 +281,23 @@ export function App(props: {
       );
     },
   );
-  const backupStartupFailed = () =>
-    coreUnavailable() &&
-    backups?.initialFailure() === true &&
-    !backups.unsupported();
+  const backupStartupProblem = () => {
+    // A healthy snapshot, including an empty one, retires the startup prompt.
+    if (
+      !backups ||
+      !core ||
+      core.cachedProjects() !== null ||
+      !coreUnavailable() ||
+      backups.unsupported()
+    )
+      return;
+    return backups.initialFailure();
+  };
   const dailyRecoveryShown = () =>
     Boolean(
       backups?.notice() ||
       backups?.activity() === "restore" ||
-      backupStartupFailed(),
+      backupStartupProblem(),
     );
   const dailyOffline = () =>
     !startupStore() &&
@@ -615,7 +623,7 @@ export function App(props: {
           {backups && (
             <DailyBackupRecovery
               backups={backups}
-              initialFailed={backupStartupFailed()}
+              startupProblem={backupStartupProblem()}
               navigation={`${sections.section()}:${navigation.projectId() ?? ""}`}
             />
           )}

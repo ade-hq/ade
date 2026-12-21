@@ -16,6 +16,8 @@ const en = {
     "Daily backup recovery is unavailable on Windows because ADE cannot safely hold the core stopped during a restore.",
   mismatch:
     "The desktop and core builds or the selected backup no longer match. Check the backup status again.",
+  startupMismatch:
+    "The desktop cannot check daily backups because its build does not match the core build.",
   busy: "The backup helper is busy. Check again after it finishes.",
   unavailable: "The matching desktop backup helper is unavailable.",
   failed: "ADE could not read daily backup information.",
@@ -62,6 +64,8 @@ const ru: typeof en = {
     "Восстановление из ежедневной копии недоступно в Windows. ADE не может гарантировать, что ядро останется остановленным во время восстановления.",
   mismatch:
     "Версии приложения и ядра или выбранная копия больше не совпадают. Проверьте состояние восстановления.",
+  startupMismatch:
+    "Не удалось проверить ежедневные копии: версии приложения и ядра не совпадают.",
   busy: "Вспомогательная программа занята. Повторите проверку, когда она закончит работу.",
   unavailable: "Вспомогательная программа для резервных копий недоступна.",
   failed: "ADE не удалось получить сведения о ежедневных копиях.",
