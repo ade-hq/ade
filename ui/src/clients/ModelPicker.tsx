@@ -9,7 +9,7 @@ import type { ClientId } from "../team/team-source";
 import type { Common_account_model_options_result } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
-import { modelName, resolveClaudeAlias } from "./model-name";
+import { modelName } from "./model-name";
 import { createModelOptions } from "./model-options";
 import "./model-picker.css";
 
@@ -76,27 +76,34 @@ export function ModelPicker(props: {
   const customId = createUniqueId();
   const effortId = createUniqueId();
   const [editing, setEditing] = createSignal(false);
+  const [effortFocused, setEffortFocused] = createSignal(false);
+  const [refreshFocused, setRefreshFocused] = createSignal(false);
   let input: HTMLInputElement | undefined;
   const options = () => (props.live ? props.live.options() : props.options);
-  const models = () => options()?.models ?? [];
-  const defaultModel = () => options()?.default_model;
   const catalog = () => options()?.catalog;
+  // Unnegotiated and bundled lists cannot establish live options.
+  const source = () => {
+    const list = catalog();
+    if (list?.source !== "ade_builtin" && list?.status !== "unavailable")
+      return list?.source;
+  };
+  const sourcedOptions = () =>
+    !props.live || source() ? options() : undefined;
+  const models = () => sourcedOptions()?.models ?? [];
+  const defaultModel = () => sourcedOptions()?.default_model;
+  const canRefresh = () =>
+    !!props.live &&
+    !!catalog()?.refreshable &&
+    catalog()?.source !== "ade_builtin";
   const catalogLabel = () => {
     const list = catalog();
     if (!list) return props.live?.unavailable() ? text.unavailable : "";
-    if (list.published_on) {
-      const date = new Date(list.published_on + "T00:00:00Z");
-      return text.builtIn(
-        new Intl.DateTimeFormat(strings.locale, {
-          dateStyle: "short",
-          timeZone: "UTC",
-        }).format(date),
-      );
-    }
+    const from = source();
+    if (!from) return text.unavailable;
+    if (from === "configured") return text.configured;
     if (list.fetched_at) return text.listAsOf(catalogTime(list.fetched_at));
-    if (list.source === "configured") return text.configured;
-    if (list.source === "vendor_cache") return text.cached;
-    return text.unavailable;
+    if (from === "vendor_cache") return text.cached;
+    return from === "vendor_api" ? text.provider : text.client;
   };
   const refreshNotice = () => {
     const notice = props.live?.refreshNotice();
@@ -105,17 +112,24 @@ export function ModelPicker(props: {
   const footer = () => (
     <div class="model-catalog-footer">
       <div class="model-catalog-status">
-        <span role="status">{catalogLabel()}</span>
-        <Show when={catalog()?.refreshable && props.live}>
+        <span role="status">
+          <span>{catalogLabel()}</span>
+          <Show when={!source() && catalogLabel()}> {text.fallback}</Show>
+        </span>
+        <Show when={canRefresh() || refreshFocused()}>
           <span aria-hidden="true">·</span>
           <button
             type="button"
             class="model-catalog-refresh"
             aria-disabled={
-              props.live?.refreshing() || props.disabled ? "true" : undefined
+              !canRefresh() || props.live?.refreshing() || props.disabled
+                ? "true"
+                : undefined
             }
+            onFocus={() => setRefreshFocused(true)}
+            onBlur={() => setRefreshFocused(false)}
             onClick={() => {
-              if (!props.disabled) props.live?.refresh();
+              if (canRefresh() && !props.disabled) props.live?.refresh();
             }}
           >
             {props.live?.refreshing() ? text.refreshing : text.refresh}
@@ -123,7 +137,7 @@ export function ModelPicker(props: {
         </Show>
       </div>
       <div role="status">
-        <Show when={catalog()?.status === "offline"}>
+        <Show when={source() && catalog()?.status === "offline"}>
           <div>{text.offline}</div>
         </Show>
         <Show
@@ -158,22 +172,15 @@ export function ModelPicker(props: {
     const factor = Math.max(price, baseline) / Math.min(price, baseline);
     return text.priceDifference(price > baseline, factor);
   };
-  const alias = createMemo(() =>
-    resolveClaudeAlias(
-      props.model,
-      models().map((item) => item.id),
-    ),
-  );
-  const selectedModel = () => alias()?.id ?? props.model;
-  const current = () => models().find((item) => item.id === selectedModel());
+  const current = () => models().find((item) => item.id === props.model);
   const selection = () =>
-    editing() ? other : props.model ? listed(selectedModel()) : "";
+    editing() ? other : props.model ? listed(props.model) : "";
   const efforts = () => {
-    if (props.live && props.model && !current() && !editing()) return [];
-    const selected = selectedModel() || defaultModel();
+    if (props.live && (props.model || editing()) && !current()) return [];
+    const selected = props.model || defaultModel();
     return (
       models().find((item) => item.id === selected)?.efforts ??
-      options()?.efforts ??
+      sourcedOptions()?.efforts ??
       []
     );
   };
@@ -210,11 +217,7 @@ export function ModelPicker(props: {
   };
   const defaultLabel = () => {
     const model = defaultModel();
-    const resolved = alias();
-    return model &&
-      !(resolved && (model === resolved.id || model === props.model))
-      ? text.namedDefault(modelName(model))
-      : text.default;
+    return model ? text.namedDefault(modelName(model)) : text.default;
   };
   return (
     <>
@@ -228,7 +231,7 @@ export function ModelPicker(props: {
           onClose={() => props.live?.setOpen("model", false)}
           footer={
             props.live
-              ? () => (catalog() || props.live?.unavailable()) && footer()
+              ? () => (catalogLabel() || refreshFocused()) && footer()
               : undefined
           }
           anchored={props.anchored}
@@ -240,23 +243,12 @@ export function ModelPicker(props: {
               hint: priceHint(defaultModel() ?? "", defaultPrice()),
               description: defaultModel() ?? undefined,
             },
-            ...models()
-              .filter((model) => !alias() || model.id !== props.model)
-              .map((model) => {
-                const resolved = alias();
-                const notes = [
-                  resolved?.id === model.id
-                    ? text.latestFamily(resolved.family)
-                    : undefined,
-                  priceHint(model.id, model.output_micros_per_mtok),
-                ];
-                return {
-                  value: listed(model.id),
-                  label: model.display_name ?? modelName(model.id),
-                  hint: notes.filter(Boolean).join(" · "),
-                  description: model.id,
-                };
-              }),
+            ...models().map((model) => ({
+              value: listed(model.id),
+              label: model.display_name ?? modelName(model.id),
+              hint: priceHint(model.id, model.output_micros_per_mtok),
+              description: model.id,
+            })),
             ...(props.model && !editing() && !current()
               ? [
                   {
@@ -293,8 +285,24 @@ export function ModelPicker(props: {
           <input type="hidden" name={props.modelName} value={props.model} />
         </Show>
       </div>
-      <Show when={props.onEffort && (efforts().length > 0 || savedEffort())}>
-        <div class="single-agent-field">
+      <Show
+        when={
+          props.onEffort &&
+          (efforts().length > 0 || savedEffort() || effortFocused())
+        }
+      >
+        <div
+          class="single-agent-field"
+          onFocusIn={() => setEffortFocused(true)}
+          onFocusOut={(event) => {
+            if (
+              !(event.relatedTarget instanceof Node) ||
+              !event.currentTarget.contains(event.relatedTarget)
+            ) {
+              setEffortFocused(false);
+            }
+          }}
+        >
           <label for={effortId}>{text.effort}</label>
           <Dropdown
             id={effortId}
