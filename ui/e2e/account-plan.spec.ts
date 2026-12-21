@@ -608,23 +608,129 @@ test("Keyboard and drag reorder, addition, removal and revision conflict", async
   const row = (id: string) => primary.locator(`[data-account-id="${id}"]`);
   await editor.getByRole("button", { name: text.edit }).click();
   const up = row(active.id).getByRole("button", { name: text.up, exact: true });
-  await up.focus();
-  await page.keyboard.press("Enter");
-  await expect(primary.locator("li").first()).toHaveAttribute(
-    "data-account-id",
-    active.id,
+  const probe = await page.evaluateHandle(
+    ({ label, source, target }) => {
+      const stop = new AbortController();
+      const passive = { signal: stop.signal, passive: true };
+      const selector = `.account-plan-list[aria-label="${CSS.escape(label)}"] > ol`;
+      const list = document.querySelector(selector);
+      let interrupted = !list;
+      function order() {
+        const current = document.querySelector(selector);
+        interrupted ||= current !== list;
+        return Array.from(current?.children ?? [], (el) =>
+          el.getAttribute("data-account-id"),
+        );
+      }
+      function sample(e: DragEvent) {
+        const el = e.target instanceof Element ? e.target : null;
+        const row = el?.closest("li[data-account-id]");
+        const ids = order();
+        return {
+          type: e.type,
+          at: e.timeStamp,
+          xy: [e.clientX, e.clientY],
+          tag: el?.localName,
+          row: row?.getAttribute("data-account-id"),
+          primary: row?.parentElement === list,
+          order: ids,
+          from: ids.indexOf(source),
+          to: ids.indexOf(target),
+          cancelable: e.cancelable,
+          capture: e.defaultPrevented,
+          bubble: null as boolean | null, // null = bubble phase unobserved
+        };
+      }
+      const log = new Map<DragEvent, ReturnType<typeof sample>>();
+      let captured = 0;
+      function capture(e: DragEvent) {
+        captured++;
+        log.set(e, sample(e));
+      }
+      function bubble(e: DragEvent) {
+        const entry = log.get(e);
+        if (entry) entry.bubble = e.defaultPrevented;
+        else interrupted = true;
+      }
+      const types = ["dragstart", "dragover", "drop", "dragend"] as const;
+      for (const type of types) {
+        window.addEventListener(type, capture, { ...passive, capture: true });
+        window.addEventListener(type, bubble, passive);
+      }
+      return () => {
+        stop.abort();
+        const final = order();
+        const events = [...log.values()];
+        const first = events[0];
+        const last = events.at(-1);
+        const missingBubbles = events.filter((e) => e.bubble === null).length;
+        const starts = events.filter((e) => e.type === "dragstart").length;
+        const ends = events.filter((e) => e.type === "dragend").length;
+        const complete =
+          !interrupted &&
+          captured === events.length &&
+          missingBubbles === 0 &&
+          starts === 1 &&
+          ends === 1 &&
+          first?.type === "dragstart" &&
+          first.primary &&
+          first.row === source &&
+          last?.type === "dragend" &&
+          last.primary &&
+          last.row === source;
+        const seen = events.some((e) => e.type === "drop");
+        const drop = seen
+          ? "seen"
+          : complete
+            ? "not-observed-in-window"
+            : "unknown";
+        return {
+          source,
+          target,
+          events,
+          final,
+          captured,
+          missingBubbles,
+          complete,
+          drop,
+        };
+      };
+    },
+    { label: text.primary, source: next.id, target: active.id },
   );
-  const dropTarget = row(active.id);
-  await row(next.id).locator("[draggable]").hover();
-  await page.mouse.down();
-  // The first move can start the drag. Move again to deliver dragover.
-  await dropTarget.hover();
-  await dropTarget.hover();
-  await page.mouse.up();
-  await expect(primary.locator("li").first()).toHaveAttribute(
-    "data-account-id",
-    next.id,
-  );
+  try {
+    await up.focus();
+    await page.keyboard.press("Enter");
+    await expect(primary.locator("li").first()).toHaveAttribute(
+      "data-account-id",
+      active.id,
+    );
+    const dropTarget = row(active.id);
+    await row(next.id).locator("[draggable]").hover();
+    await page.mouse.down();
+    // The first move can start the drag. Move again to deliver dragover.
+    await dropTarget.hover();
+    await dropTarget.hover();
+    await page.mouse.up();
+    await expect(primary.locator("li").first()).toHaveAttribute(
+      "data-account-id",
+      next.id,
+    );
+  } finally {
+    try {
+      const data = await probe
+        .evaluate((finish) => finish())
+        .catch(() => ({ complete: false, drop: "unknown" }));
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(
+        test.info().outputPath("account-plan-drag.json"),
+        JSON.stringify(data),
+      );
+    } catch {
+      console.warn("Drag evidence missing");
+    }
+    await probe.dispose().catch(() => {});
+  }
   await primary.getByRole("combobox", { name: text.account }).click();
   await page.getByRole("option", { name: /Codex 4/ }).click();
   await primary.getByRole("button", { name: text.add, exact: true }).click();
