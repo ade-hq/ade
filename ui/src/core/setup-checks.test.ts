@@ -58,6 +58,10 @@ describe("first-run checks", () => {
     const after = { ...before, read_at: "2026-01-01T00:00:02.000Z" };
     const available = { available: true, version: "git version 2.50.0" };
     expect(refreshedGit(available, before, after, after)).toBe("ready");
+    expect(refreshedGit(available, undefined, after, after)).toBe("unknown");
+    expect(refreshedGit(available, before, undefined, after)).toBe("unknown");
+    expect(refreshedGit(available, before, after, undefined)).toBe("unknown");
+    expect(refreshedGit(undefined, before, after, after)).toBe("unknown");
     expect(refreshedGit(available, before, after, before)).toBe("unknown");
     expect(refreshedGit(available, before, before, before)).toBe("unknown");
     expect(
@@ -66,6 +70,36 @@ describe("first-run checks", () => {
     expect(
       refreshedGit({ available: false, version: null }, before, after, after),
     ).toBe("unavailable");
+  });
+
+  it("accepts only the supervisor's nonfatal profile output on a matching login-shell refresh", () => {
+    const before: Common_EnvInfo = {
+      source: "login_shell",
+      warning: null,
+      read_at: "2026-01-01T00:00:01.000Z",
+    };
+    const after = {
+      ...before,
+      read_at: "2026-01-01T00:00:02.000Z",
+      warning: "The login-shell profile wrote output",
+    };
+    const available = { available: true, version: "git version 2.50.0" };
+    expect(refreshedGit(available, before, after, after)).toBe("ready");
+    expect(
+      refreshedGit(available, before, after, { ...after, warning: null }),
+    ).toBe("unknown");
+    for (const warning of [null, after.warning]) {
+      const inherited = { ...after, source: "inherited" as const, warning };
+      expect(refreshedGit(available, before, inherited, inherited)).toBe(
+        "unknown",
+      );
+      expect(refreshedGit(available, before, after, inherited)).toBe("unknown");
+    }
+    const failed = {
+      ...after,
+      warning: after.warning + ". The login-shell probe timed out",
+    };
+    expect(refreshedGit(available, before, failed, failed)).toBe("unknown");
   });
 
   it("uses host-neutral guidance for handheld user agents", () => {

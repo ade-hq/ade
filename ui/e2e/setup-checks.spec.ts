@@ -84,8 +84,10 @@ type Options = {
   phone?: boolean;
   ops?: Common_Grant["ops"];
   holdFirstDetection?: boolean;
-  refresh?: "stale" | "fail";
+  refresh?: "stale" | "fail" | "profile-output" | "fallback";
 };
+
+const profileOutput = "The login-shell profile wrote output";
 
 function fixture(options: Options = {}) {
   const requests: Request[] = [];
@@ -98,8 +100,16 @@ function fixture(options: Options = {}) {
     started_at: at,
   };
   const environment = (read_at: string) => ({
-    source: "login_shell",
-    warning: null,
+    source:
+      read_at === later && options.refresh === "fallback"
+        ? "inherited"
+        : "login_shell",
+    warning:
+      read_at === later && options.refresh === "fallback"
+        ? profileOutput + ". The login-shell probe timed out"
+        : read_at === later && options.refresh === "profile-output"
+          ? profileOutput
+          : null,
     read_at,
   });
   let installed = Boolean(options.existing);
@@ -384,6 +394,41 @@ for (const [locale, check, missing] of [
 test.describe("setup behavior", () => {
   test.use({ locale: "en-US", viewport: { width: 1440, height: 900 } });
 
+  for (const input of ["double-click", "repeated Enter"] as const) {
+    test(`keeps the first check read-only on ${input}`, async ({ page }) => {
+      const core = await openDesktop(page, { holdFirstDetection: true });
+      const setup = panel(page);
+      const check = setup.getByRole("button", {
+        name: /^Check (setup|again)$/,
+      });
+      await expect(check).toBeVisible();
+      const before = await check.boundingBox();
+      if (input === "double-click") await check.dblclick();
+      else {
+        await check.focus();
+        await page.keyboard.down("Enter");
+        await page.keyboard.down("Enter");
+        await page.keyboard.up("Enter");
+        await expect(check).toBeFocused();
+      }
+      const refresh = setup.getByRole("button", {
+        name: "Refresh environment and check",
+      });
+      await expect(refresh).toBeEnabled();
+      await expect(check).toBeDisabled();
+      expect((await check.boundingBox())?.y).toBe(before?.y);
+      expect((await refresh.boundingBox())?.y).toBeGreaterThan(before?.y ?? 0);
+      core.release();
+      await expect(setup.getByText("Missing", { exact: true })).toHaveCount(2);
+      expect(
+        core.requests.filter(({ op }) => op === "account.detect"),
+      ).toHaveLength(1);
+      expect(
+        core.requests.filter(({ op }) => op === "core.reload_environment"),
+      ).toHaveLength(0);
+    });
+  }
+
   test("explicit refresh verifies Git and rechecks clients without applying an older reply", async ({
     page,
   }) => {
@@ -439,7 +484,31 @@ test.describe("setup behavior", () => {
     ).toHaveLength(1);
   });
 
-  for (const refresh of ["stale", "fail"] as const) {
+  test("confirms Git and rescans clients after nonfatal login-shell profile output", async ({
+    page,
+  }) => {
+    const core = await openDesktop(page, { refresh: "profile-output" });
+    const setup = panel(page);
+    await setup.getByRole("button", { name: "Check setup" }).click();
+    await expect(setup.getByText("Missing", { exact: true })).toHaveCount(2);
+    core.fix();
+    await setup
+      .getByRole("button", { name: "Refresh environment and check" })
+      .click();
+    await expect(setup.getByText("Found", { exact: true })).toHaveCount(3);
+    await expect(setup).not.toContainText(profileOutput);
+    expect(
+      core.requests
+        .filter(({ op }) => op === "account.detect")
+        .map(({ args }) => args),
+    ).toEqual([{ rescan: true }, { rescan: true }]);
+    const ops = core.requests.map(({ op }) => op);
+    const refresh = ops.indexOf("core.reload_environment");
+    expect(refresh).toBeGreaterThan(0);
+    expect(ops.lastIndexOf("account.detect")).toBeGreaterThan(refresh);
+  });
+
+  for (const refresh of ["stale", "fail", "fallback"] as const) {
     test(`reports unknown Git after a ${refresh} refresh outcome`, async ({
       page,
     }) => {
@@ -455,6 +524,7 @@ test.describe("setup behavior", () => {
         setup.getByText("Could not confirm Git after the environment refresh."),
       ).toBeVisible();
       await expect(setup.getByText("Last reported unavailable")).toHaveCount(0);
+      await expect(setup.getByText("Unknown", { exact: true })).toHaveCount(2);
       expect(
         core.requests.filter(({ op }) => op === "account.detect"),
       ).toHaveLength(1);

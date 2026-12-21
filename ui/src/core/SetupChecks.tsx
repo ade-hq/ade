@@ -65,10 +65,10 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
     generation += 1;
   });
 
-  function check() {
+  function check(refresh: boolean) {
     const connected = client();
-    if (!connected || refreshing()) return;
-    const refresh = refreshOffered();
+    if (!connected || (refresh ? !refreshOffered() || refreshing() : pending()))
+      return;
     const mine = ++generation;
     setRun({ client: connected, refresh, results: checking });
     const current = () => mine === generation && client() === connected;
@@ -99,16 +99,21 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
   };
   const refreshOffered = () => {
     const connected = client();
-    return Boolean(
-      liveRun() && connected && canRefreshSetup(connected, desktop),
-    );
-  };
-  const refreshing = () => {
     const checked = liveRun();
-    return (
-      checked?.refresh && Object.values(checked.results).includes("checking")
+    return Boolean(
+      checked &&
+      (checked.refresh || checked.results.git !== "checking") &&
+      connected &&
+      canRefreshSetup(connected, desktop),
     );
   };
+  const pending = () => {
+    const checked = liveRun();
+    return checked
+      ? Object.values(checked.results).includes("checking")
+      : false;
+  };
+  const refreshing = () => liveRun()?.refresh && pending();
   const accountsHref = () => settingsHref("accounts");
 
   return (
@@ -119,6 +124,19 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
           {copy().disconnected}
         </p>
       </Show>
+      <div class="setup-check-actions">
+        <button
+          type="button"
+          disabled={!client()}
+          aria-disabled={pending() ? "true" : undefined}
+          onClick={() => check(false)}
+        >
+          {run() ? copy().recheck : copy().check}
+        </button>
+        <button type="button" class="quiet" onClick={props.onSkip}>
+          {copy().skip}
+        </button>
+      </div>
       <Show when={liveRun()?.results}>
         {(state) => (
           <ul class="setup-check-results" aria-live="polite">
@@ -190,24 +208,17 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
         <p class="muted" id={refreshHelpId}>
           {copy().refreshHelp}
         </p>
+        <div class="setup-check-actions">
+          <button
+            type="button"
+            aria-disabled={refreshing() ? "true" : undefined}
+            aria-describedby={refreshHelpId}
+            onClick={() => check(true)}
+          >
+            {copy().refresh}
+          </button>
+        </div>
       </Show>
-      <div class="setup-check-actions">
-        <button
-          type="button"
-          disabled={!client() || refreshing()}
-          aria-describedby={refreshOffered() ? refreshHelpId : undefined}
-          onClick={check}
-        >
-          {refreshOffered()
-            ? copy().refresh
-            : run()
-              ? copy().recheck
-              : copy().check}
-        </button>
-        <button type="button" class="quiet" onClick={props.onSkip}>
-          {copy().skip}
-        </button>
-      </div>
     </section>
   );
 }

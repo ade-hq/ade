@@ -77,13 +77,24 @@ function readFailure(error: unknown): SetupResult {
 export function refreshedGit(
   git: Common_GitInfo | undefined,
   prior: Common_EnvInfo | undefined,
-  refreshed: Common_EnvInfo,
+  refreshed: Common_EnvInfo | undefined,
   reported: Common_EnvInfo | undefined,
 ): SetupResult {
+  // The supervisor joins typed warnings into a string. On Linux and macOS
+  // only ProbeNoise can accompany a successful LoginShell environment.
+  const profileOutput =
+    refreshed?.source === "login_shell" &&
+    refreshed.warning === "The login-shell profile wrote output";
   if (
-    refreshed.warning !== null ||
+    !refreshed ||
+    !reported ||
+    (refreshed.source !== "login_shell" &&
+      refreshed.source !== "user_profile_block") ||
+    (refreshed.warning !== null && !profileOutput) ||
     !(Date.parse(refreshed.read_at) > Date.parse(prior?.read_at ?? "")) ||
-    reported?.read_at !== refreshed.read_at ||
+    reported.read_at !== refreshed.read_at ||
+    reported.source !== refreshed.source ||
+    reported.warning !== refreshed.warning ||
     typeof git?.available !== "boolean"
   )
     return "unknown";
