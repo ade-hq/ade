@@ -14,7 +14,7 @@ type Setup = FixtureBuild & {
   locale: "en" | "ru";
   project: Common_Project;
   accounts: Common_Account[];
-  managedPreview?: boolean;
+  managedPreview?: "reversed" | "matching";
 };
 
 // The built browser has no desktop file picker. Carry the reviewed IPC values
@@ -119,33 +119,45 @@ function bridge(setup: Setup) {
       case "account.import.preview": {
         const choices = (frame.args as Args<"account.import.preview">).choices;
         const pin = choices?.pins?.[0];
-        const approved = !!(pin?.apply && pin.reduced);
-        const currentAutoMove = setup.managedPreview === true;
+        const matching = setup.managedPreview === "matching";
+        const approved = !!(pin?.apply && (matching || pin.reduced));
+        const currentAutoMove = setup.managedPreview !== undefined;
         const auto_move = pin?.auto_move ?? currentAutoMove;
         const sources = ["codex-work", "Studio"];
-        const quotas = sources.map(
-          (source_id) =>
-            pin?.quotas?.find((q) => q.source_id === source_id) ?? {
-              source_id,
-              limit_share_percent: null,
-              five_hour_share_percent: null,
-            },
+        const currentQuotas = sources.map((source_id, i) => ({
+          source_id,
+          limit_share_percent: matching && i === 0 ? 35 : null,
+          five_hour_share_percent: matching && i === 0 ? 12 : null,
+        }));
+        const quotas = currentQuotas.map(
+          (quota) =>
+            pin?.quotas?.find((q) => q.source_id === quota.source_id) ?? quota,
         );
+        const unchanged =
+          matching &&
+          auto_move === currentAutoMove &&
+          currentQuotas.every(
+            (saved, i) =>
+              quotas[i]?.limit_share_percent === saved.limit_share_percent &&
+              quotas[i]?.five_hour_share_percent ===
+                saved.five_hour_share_percent,
+          );
         const labels = setup.accounts.map((row) => row.label);
-        const ready = approved && !!choices?.holds_reviewed;
-        reviewed = ready
-          ? {
-              auto_move,
-              overflow: [],
-              allowed: setup.accounts.map(({ id, client }, i) => ({
-                account_id: id,
-                client,
-                spend_cap: null,
-                limit_share_percent: quotas[i]!.limit_share_percent,
-                five_hour_share_percent: quotas[i]!.five_hour_share_percent,
-              })),
-            }
-          : undefined;
+        const ready = (matching || approved) && !!choices?.holds_reviewed;
+        reviewed =
+          ready && approved && !unchanged
+            ? {
+                auto_move,
+                overflow: [],
+                allowed: setup.accounts.map(({ id, client }, i) => ({
+                  account_id: id,
+                  client,
+                  spend_cap: null,
+                  limit_share_percent: quotas[i]!.limit_share_percent,
+                  five_hour_share_percent: quotas[i]!.five_hour_share_percent,
+                })),
+              }
+            : undefined;
         return reply({
           preview_id: ready
             ? "01a254bc-f780-7000-8000-5eed00000002"
@@ -180,12 +192,24 @@ function bridge(setup: Setup) {
             {
               name: project.name,
               project_id: project.id,
-              disposition: approved ? "update" : "keep",
-              issue: approved ? null : "confirm_reduced_pin",
-              original: [sources[0]!, "Archive", sources[1]!],
+              disposition: approved
+                ? unchanged
+                  ? "unchanged"
+                  : "update"
+                : "keep",
+              issue: matching || approved ? null : "confirm_reduced_pin",
+              original: matching
+                ? sources
+                : [sources[0]!, "Archive", sources[1]!],
               reduced: sources,
-              omitted: [{ source_id: "Archive", reason: "unmapped" }],
-              current: setup.managedPreview ? labels.slice().reverse() : [],
+              omitted: matching
+                ? []
+                : [{ source_id: "Archive", reason: "unmapped" }],
+              current: matching
+                ? labels
+                : setup.managedPreview
+                  ? labels.slice().reverse()
+                  : [],
               current_share: null,
               share: null,
               plan: {
@@ -212,7 +236,10 @@ function bridge(setup: Setup) {
             ...(setup.managedPreview
               ? [
                   {
-                    name: "Detached pin",
+                    name:
+                      setup.locale === "ru"
+                        ? "Отдельный список"
+                        : "Detached pin",
                     project_id: null,
                     disposition: "skipped" as const,
                     issue: null,
@@ -228,6 +255,8 @@ function bridge(setup: Setup) {
         } satisfies Result<"account.import.preview">);
       }
       case "account.import.confirm":
+        if (setup.managedPreview === "matching")
+          sessionStorage.setItem("import-confirm-requested", "true");
         if (!reviewed) throw new Error("Missing reduced-list approval");
         // The refreshed preview has the same settings but different live candidates.
         if (!expired) {
@@ -586,9 +615,10 @@ for (const locale of ["ru", "en"] as const) {
       page,
     }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+      const projectName = locale === "ru" ? "Мастерская" : "Workshop";
       await addCoreBridge<Setup>(page, bridge, {
         locale,
-        project: teamProject,
+        project: { ...teamProject, name: projectName },
         accounts: accounts.slice(0, 2).map((account, index) => ({
           ...account,
           label: index ? "Studio" : "Work",
@@ -596,7 +626,7 @@ for (const locale of ["ru", "en"] as const) {
           overage: "none",
           home: { ...account.home, path: `/accounts/codex-${index}` },
         })),
-        managedPreview: true,
+        managedPreview: "reversed",
       });
       await page.goto("/?section=settings&settings=accounts");
       await page.getByRole("button", { name: text.title }).click();
@@ -609,10 +639,13 @@ for (const locale of ["ru", "en"] as const) {
         .getByRole("button", { name: text.preview, exact: true })
         .click();
       const managed = dialog.locator(".import-row").filter({
-        has: page.getByRole("heading", { name: teamProject.name, exact: true }),
+        has: page.getByRole("heading", { name: projectName, exact: true }),
       });
       const detached = dialog.locator(".import-row").filter({
-        has: page.getByRole("heading", { name: "Detached pin", exact: true }),
+        has: page.getByRole("heading", {
+          name: locale === "ru" ? "Отдельный список" : "Detached pin",
+          exact: true,
+        }),
       });
       const preview = managed.locator(".import-plan");
       const automatic = managed.getByLabel(plan.automatic);
@@ -643,6 +676,9 @@ for (const locale of ["ru", "en"] as const) {
       await expect(preview).toContainText(text.switchChange(true, false));
       const switchOff = preview.getByText(text.switchChange(true, false));
       await page.evaluate(() => document.fonts.ready);
+      expect(
+        await dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBe(0);
       await switchOff.evaluate((node) =>
         node.scrollIntoView({ block: "center" }),
       );
@@ -677,6 +713,156 @@ for (const locale of ["ru", "en"] as const) {
       await expect(
         dialog.getByRole("button", { name: text.confirm }),
       ).toBeDisabled();
+    });
+
+    test(`Review edits to a matching plan in ${locale} at ${width}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+      const projectName = locale === "ru" ? "Мастерская" : "Workshop";
+      await addCoreBridge<Setup>(page, bridge, {
+        locale,
+        project: { ...teamProject, name: projectName },
+        accounts: accounts.slice(0, 2).map((account, index) => ({
+          ...account,
+          label: index ? "Studio" : "Work",
+          client: "codex",
+          overage: "none",
+          home: { ...account.home, path: `/accounts/codex-${index}` },
+        })),
+        managedPreview: "matching",
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      await page.getByRole("button", { name: text.title }).click();
+      const dialog = page.getByRole("dialog");
+      for (const file of ["accounts.json", "compact.json"])
+        await dialog
+          .getByRole("button", { name: text.selectFile(file) })
+          .click();
+      await dialog
+        .getByRole("button", { name: text.preview, exact: true })
+        .click();
+
+      const row = dialog.locator(".import-row").filter({
+        has: page.getByRole("heading", { name: projectName, exact: true }),
+      });
+      const preview = row.locator(".import-plan");
+      const automatic = row.getByLabel(plan.automatic);
+      const work = preview.locator(".import-quota").first();
+      const weekly = work.getByLabel(plan.weekly);
+      const short = work.getByLabel(plan.short);
+      const apply = row.getByLabel(text.applyPin);
+      const skip = row.getByLabel(text.skipPlan);
+      const confirm = dialog.getByRole("button", { name: text.confirm });
+      const review = dialog.getByRole("button", { name: text.refresh });
+      const pending = row.getByText(text.pinPendingReview(text.refresh), {
+        exact: true,
+      });
+      const expectPending = async () => {
+        await expect(pending).toBeVisible();
+        await expect(row).not.toContainText(text.pinUnchanged);
+        await expect(row).not.toContainText(text.pinUpdate);
+        await expect(preview).not.toContainText(text.keepPlan);
+        await expect(preview).not.toContainText(text.standingFallback(true));
+        await expect(confirm).toBeDisabled();
+        await expect(review).toBeEnabled();
+      };
+      const expectUnchanged = async () => {
+        await expect(row).toContainText(text.pinUnchanged);
+        await expect(pending).toBeHidden();
+        await expect(row).not.toContainText(text.pinUpdate);
+        await expect(automatic).toBeChecked();
+        await expect(weekly).toHaveValue("35");
+        await expect(short).toHaveValue("12");
+        await expect(confirm).toBeEnabled();
+      };
+
+      await expect(row.locator(".import-orders dd")).toHaveText([
+        "Work → Studio",
+        "Work → Studio",
+        "Work → Studio",
+      ]);
+      await apply.check();
+      await dialog.getByLabel(text.holds).check();
+      await expect(confirm).toBeDisabled();
+      await review.click();
+      await expectUnchanged();
+
+      await automatic.uncheck();
+      await expectPending();
+      await expect(preview).toContainText(text.switchPreview(false));
+      await expect(preview).not.toContainText(text.switchChange(true, false));
+      await expect(weekly).toHaveValue("35");
+      await expect(short).toHaveValue("12");
+      await page.evaluate(() => document.fonts.ready);
+      await pending.evaluate((node) =>
+        node.closest("article")!.scrollIntoView({ block: "start" }),
+      );
+      await expect(pending).toBeInViewport({ ratio: 1 });
+      expect(
+        await dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBe(0);
+      await shot(page, {
+        path: info.outputPath(
+          `import-plan-pending-review-${locale}-${width}.png`,
+        ),
+        animations: "disabled",
+      });
+
+      await skip.check();
+      await expect(row).toContainText(text.pinSkip);
+      await expect(pending).toBeHidden();
+      await expect(apply).toBeChecked();
+      await expect(apply).toBeDisabled();
+      await expect(automatic).not.toBeChecked();
+      await expect(automatic).toBeDisabled();
+      await expect(confirm).toBeDisabled();
+      await skip.uncheck();
+      await expectPending();
+      await apply.uncheck();
+      await expect(row).toContainText(text.pinKeep);
+      await expect(pending).toBeHidden();
+      await expect(automatic).not.toBeChecked();
+      await expect(automatic).toBeDisabled();
+      await expect(confirm).toBeDisabled();
+      await apply.check();
+      await expectPending();
+
+      await automatic.check();
+      await expectPending();
+      await review.click();
+      await expectUnchanged();
+
+      await weekly.fill("0");
+      await expectPending();
+      await expect(weekly).toHaveValue("0");
+      await expect(short).toHaveValue("12");
+      await weekly.fill("35");
+      await expectPending();
+      await review.click();
+      await expectUnchanged();
+
+      await short.fill("17");
+      await expectPending();
+      await expect(weekly).toHaveValue("35");
+      await expect(short).toHaveValue("17");
+      await review.click();
+      await expect(row).toContainText(text.pinUpdate);
+      await expect(row).not.toContainText(text.pinUnchanged);
+      await expect(pending).toBeHidden();
+      await expect(preview).toContainText(text.keepPlan);
+      await expect(automatic).toBeChecked();
+      await expect(weekly).toHaveValue("35");
+      await expect(short).toHaveValue("17");
+      await expect(confirm).toBeEnabled();
+      await dialog.getByRole("button", { name: text.cancel }).click();
+      await expect(dialog).toBeHidden();
+      expect(
+        await page.evaluate(() => [
+          sessionStorage.getItem("import-confirm-requested"),
+          sessionStorage.getItem("imported-plan"),
+        ]),
+      ).toEqual([null, null]);
     });
   }
 }

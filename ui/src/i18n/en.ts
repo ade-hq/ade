@@ -4534,6 +4534,8 @@ export const en = {
       pinKeep:
         "The import will leave this project's account settings unchanged.",
       pinUnchanged: "This project's account plan already matches.",
+      pinPendingReview: (review: string) =>
+        `Draft changed. Select “${review}”.`,
       pinSkip: "The import will skip this project's account plan.",
       skipPlan: "Skip this project's account plan",
       sourceOrder: "Source order",

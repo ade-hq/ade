@@ -204,7 +204,11 @@ function omissionReason(code: string, account?: SourceAccount) {
   return account.issue ? reason(account.issue) : text.noCandidate;
 }
 
-function pinStatus(row: Pin, choice?: PinChoice) {
+function pinStatus(
+  row: Pin,
+  choice: PinChoice | undefined,
+  pendingReview: boolean,
+) {
   if (choice?.skip || row.disposition === "skipped") return "pinSkip";
   if (
     !choice?.apply ||
@@ -213,7 +217,8 @@ function pinStatus(row: Pin, choice?: PinChoice) {
     (row.issue && !(row.issue === "confirm_reduced_pin" && choice.reduced))
   )
     return "pinKeep";
-  return row.disposition === "unchanged" ? "pinUnchanged" : "pinUpdate";
+  if (row.disposition !== "unchanged") return "pinUpdate";
+  return pendingReview ? "pinPendingReview" : "pinUnchanged";
 }
 
 function ImportPlan(props: {
@@ -374,6 +379,9 @@ export function AccountImport(props: { actions: AccountActions }) {
   const [failure, setFailure] = createSignal<Problem>();
   const [busy, setBusy] = createSignal(false);
   const [dirty, setDirty] = createSignal(false);
+  const [pendingPinReviews, setPendingPinReviews] = createSignal(
+    new Set<number>(),
+  );
   const [changes, setChanges] =
     createSignal<ReturnType<typeof restoreChoices>["changes"]>();
   let baseline: Preview | undefined;
@@ -414,6 +422,11 @@ export function AccountImport(props: { actions: AccountActions }) {
   }
   function pin(index: number, choice: Partial<PinChoice>) {
     edit({ ...choices(), pins: update(choices().pins, index, choice) });
+  }
+  function editPlan(index: number, choice: Partial<PinChoice>) {
+    if (preview()?.pins[index]?.disposition === "unchanged")
+      setPendingPinReviews((pending) => new Set(pending).add(index));
+    pin(index, choice);
   }
   function role(index: number, choice: Partial<RoleChoice>) {
     edit({ ...choices(), roles: update(choices().roles, index, choice) });
@@ -467,6 +480,7 @@ export function AccountImport(props: { actions: AccountActions }) {
   }
   function showPreview(next: Preview) {
     cancelPreview();
+    setPendingPinReviews(new Set());
     setPreview(next);
     setDirty(false);
   }
@@ -920,7 +934,18 @@ export function AccountImport(props: { actions: AccountActions }) {
                       <For each={result().pins}>
                         {(row, index) => {
                           const picked = () => choices().pins?.[index()];
-                          const status = () => pinStatus(row, picked());
+                          const status = () =>
+                            pinStatus(
+                              row,
+                              picked(),
+                              pendingPinReviews().has(index()),
+                            );
+                          const statusText = () => {
+                            const key = status();
+                            return key === "pinPendingReview"
+                              ? text.pinPendingReview(text.refresh)
+                              : text[key];
+                          };
                           const excluded = row.omitted?.filter(
                             (item) => item.reason !== "duplicate",
                           );
@@ -945,7 +970,7 @@ export function AccountImport(props: { actions: AccountActions }) {
                                 </p>
                               </Show>
                               <p class="muted" aria-live="polite">
-                                {text[status()]}
+                                {statusText()}
                               </p>
                               <dl class="import-orders">
                                 <div>
@@ -1074,7 +1099,9 @@ export function AccountImport(props: { actions: AccountActions }) {
                                       currentShare={row.current_share}
                                       willSave={status() === "pinUpdate"}
                                       choice={picked()}
-                                      update={(choice) => pin(index(), choice)}
+                                      update={(choice) =>
+                                        editPlan(index(), choice)
+                                      }
                                     />
                                   )}
                                 </Show>
