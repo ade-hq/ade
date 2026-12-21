@@ -8,7 +8,7 @@ export function createdStillListed(
   task: string | null,
   worktrees: readonly Pick<Worktree, "task">[] | null,
 ): string | null {
-  return worktrees?.some((each) => each.task === task)
-    ? null
-    : (task ?? "none");
+  return task !== null && worktrees?.some((each) => each.task === task)
+    ? task
+    : null;
 }
