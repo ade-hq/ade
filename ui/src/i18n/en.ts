@@ -4518,7 +4518,7 @@ export const en = {
           : after
             ? "Automatic switching will turn on."
             : "Automatic switching will turn off.",
-      switchPreview: (enabled: boolean) =>
+      switchPreview: (enabled: boolean): string =>
         enabled
           ? "Automatic switching is on in this proposal."
           : "Automatic switching is off in this proposal.",

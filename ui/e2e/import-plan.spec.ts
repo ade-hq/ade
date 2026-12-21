@@ -221,7 +221,6 @@ function bridge(setup: Setup) {
                     current: [],
                     current_share: null,
                     share: null,
-                    plan: null,
                   },
                 ]
               : []),
