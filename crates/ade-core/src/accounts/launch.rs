@@ -479,14 +479,22 @@ impl Service {
         let canonical = paths.canonicalize(home).ok();
         let file_id = paths.file_id(home).ok();
         !accounts.iter().any(|row| {
-            row.account.client == client
-                && (Path::new(&row.account.home.path) == home
-                    || row.canonical.as_path() == home
-                    || canonical.as_ref() == Some(&row.canonical)
-                    || file_id.as_ref() == Some(&row.file_id)
-                    || (canonical.is_some()
-                        && paths.canonicalize(Path::new(&row.account.home.path)).ok() == canonical))
-                && self.check_account_home(row).is_err()
+            let same_identity = file_id.as_ref() == Some(&row.file_id);
+            if row.profile_retired && same_identity {
+                return true;
+            }
+            if row.account.client != client || (row.removed_at.is_some() && !row.profile_retired) {
+                return false;
+            }
+            let registered_path = Path::new(&row.account.home.path);
+            let same_path = registered_path == home
+                || row.canonical.as_path() == home
+                || canonical.as_ref() == Some(&row.canonical)
+                || (canonical.is_some() && paths.canonicalize(registered_path).ok() == canonical);
+            if row.profile_retired {
+                return same_path && file_id.is_none();
+            }
+            (same_path || same_identity) && self.check_account_home(row).is_err()
         })
     }
 }

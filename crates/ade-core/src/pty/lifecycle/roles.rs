@@ -2145,6 +2145,7 @@ fn plan_start(
         let source = resume_source(&store, &row, binding)?;
         resume_registration(service, &store, source.as_deref(), binding.client)?;
         if source.is_none() {
+            check_plain_resume_session(service, &store, binding)?;
             let home = store
                 .claude_generation(&row.id, row.generation)
                 .map_err(store_failure)?
@@ -2241,6 +2242,7 @@ fn plan_start(
         let registration = (!account.account_id.is_empty()).then_some(account.account_id.as_str());
         resume_registration(service, &store, registration, role.client)?;
         if registration.is_none() {
+            check_plain_resume_session(service, &store, session)?;
             check_plain_resume_home(
                 service,
                 &store,
@@ -2573,6 +2575,20 @@ fn check_plain_resume_home(
     }
 }
 
+fn check_plain_resume_session(
+    service: &Service,
+    store: &Store,
+    binding: &AdapterSession,
+) -> Result<()> {
+    if binding.client != AccountClient::OpenCode2
+        && let Some(id) = binding.id.as_deref()
+        && !service.history_session_allowed(store, binding.client, id)?
+    {
+        return Err(not_resumable("missing"));
+    }
+    Ok(())
+}
+
 pub(super) fn check_current_resume(
     service: &Service,
     store: &Store,
@@ -2598,6 +2614,9 @@ pub(super) fn check_current_resume(
         return Ok(());
     }
     resume_registration(service, store, planned_account, binding.client)?;
+    if account.is_none() {
+        check_plain_resume_session(service, store, binding)?;
+    }
     if account.is_none() || binding.client == AccountClient::QwenCode {
         check_plain_resume_home(service, store, binding.client, &plan.generation.home)?;
     }

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::{
     store::account_plan::{DefaultAccountPlan, ProjectAccountPlan},
-    wire::common::PrincipalKind,
+    wire::common::{AuthScheme, PrincipalKind},
 };
 
 const REVIEW_LIFETIME: Duration = Duration::from_secs(5 * 60);
@@ -24,8 +24,20 @@ struct Review {
 #[derive(PartialEq, Eq)]
 struct Choices {
     projects: Vec<(String, String, ProjectAccountPlan)>,
-    roles: Vec<(String, String, String, Option<String>)>,
+    roles: Vec<ProfileRoleChoice>,
     template: Option<DefaultAccountPlan>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct ProfileRoleChoice {
+    pub id: String,
+    pub name: String,
+    pub project_id: String,
+    pub client: AccountClient,
+    pub preference: Option<String>,
+    pub imported: Option<String>,
+    pub imported_session: Option<String>,
+    pub generation_account: Option<String>,
 }
 
 fn mentions(plan: &crate::store::account_plan::AccountPlan, id: &str) -> bool {
@@ -56,19 +68,18 @@ impl Choices {
         }
         let mut roles = Vec::new();
         for role in store.profile_role_choices(client)? {
-            let selected = role.preference.as_deref().map_or_else(
-                || implicit_projects.contains(&role.project_id),
-                |account| account == id,
-            );
-            if selected
+            let implicit = role.client == client
+                && role.preference.is_none()
+                && implicit_projects.contains(&role.project_id);
+            if implicit
+                || role.preference.as_deref() == Some(id)
                 || role.imported.as_deref() == Some(id)
                 || role.generation_account.as_deref() == Some(id)
             {
-                roles.push((role.id, role.name, role.project_id, role.preference));
+                roles.push(role);
             }
         }
         projects.sort_by(|a, b| a.0.cmp(&b.0));
-        roles.sort_by(|a, b| a.0.cmp(&b.0));
         let template = store.default_account_plan()?;
         let template = template
             .plan
@@ -106,7 +117,7 @@ impl Service {
             "expires_at": timestamp(now() + REVIEW_LIFETIME.as_millis() as i64),
             "was_default": before.account.is_default,
             "projects": choices.projects.iter().map(|(id, name, _)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
-            "roles": choices.roles.iter().map(|(id, name, ..)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
+            "roles": choices.roles.iter().map(|role| json!({"id": role.id, "name": role.name})).collect::<Vec<_>>(),
         }));
         *self
             .accounts
@@ -149,7 +160,9 @@ impl Service {
         review_id: &str,
         accept_new_registration: bool,
     ) -> Result<JsonObject> {
-        if receipt.request.principal.kind != PrincipalKind::Owner {
+        if receipt.request.principal.kind != PrincipalKind::Owner
+            || receipt.request.principal.via != AuthScheme::Peer
+        {
             return Err(error(
                 ErrorCode::PermissionDenied,
                 "Only the local owner can confirm a profile",
@@ -206,6 +219,7 @@ impl Service {
             return Err(stale());
         }
         let review = slot.take().expect("matching review");
+        drop(slot);
         if review.started.elapsed() >= REVIEW_LIFETIME {
             return Err(stale());
         }

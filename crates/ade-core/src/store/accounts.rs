@@ -10,6 +10,7 @@ use super::{
     },
 };
 use crate::{
+    accounts::ProfileRoleChoice,
     supervisor::timestamp,
     usage::forecast,
     wire::{
@@ -32,16 +33,6 @@ pub struct AccountRecord {
     pub updated_at: Millis,
     pub removed_at: Option<Millis>,
     pub profile_retired: bool,
-}
-
-#[derive(PartialEq, Eq)]
-pub(crate) struct ProfileRoleChoice {
-    pub id: String,
-    pub name: String,
-    pub project_id: String,
-    pub preference: Option<String>,
-    pub imported: Option<String>,
-    pub generation_account: Option<String>,
 }
 
 impl AccountRecord {
@@ -305,14 +296,15 @@ impl Store {
     ) -> Result<Vec<ProfileRoleChoice>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT r.id, r.title, r.project_id, b.account_id, i.account_id,
-                    json_extract(g.launch, '$.account_id')
+            "SELECT r.id, r.title, r.project_id, r.client, b.account_id, i.account_id,
+                    i.session_id, json_extract(g.launch, '$.account_id')
              FROM roles r JOIN projects p ON p.id = r.project_id
              LEFT JOIN role_accounts b ON b.role_id = r.id AND b.client = ?1
              LEFT JOIN account_import_roles i ON i.role_id = r.id AND i.client = ?1
              LEFT JOIN terminals t ON t.role_id = r.id
              LEFT JOIN generations g ON g.terminal_id = t.id AND g.n = t.generation
-             WHERE r.removed_at IS NULL AND p.removed_at IS NULL AND r.client = ?1
+                AND json_extract(g.launch, '$.client') = ?1
+             WHERE r.removed_at IS NULL AND p.removed_at IS NULL
              ORDER BY r.id",
             [enum_text(client)?],
             |row| {
@@ -320,9 +312,11 @@ impl Store {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     project_id: row.get(2)?,
-                    preference: row.get(3)?,
-                    imported: row.get(4)?,
-                    generation_account: row.get(5)?,
+                    client: from_text(row, "client")?,
+                    preference: row.get(4)?,
+                    imported: row.get(5)?,
+                    imported_session: row.get(6)?,
+                    generation_account: row.get(7)?,
                 })
             },
         )
@@ -402,6 +396,7 @@ impl Store {
                AND length(json_extract(g.launch, '$.account_id')) > 0
                AND (json_extract(g.launch, '$.session_id') = ?2
                  OR json_extract(g.launch, '$.adapter.binding.session.id') = ?2
+                 OR EXISTS (SELECT 1 FROM json_each(g.launch, '$.adapter.leased_sessions') WHERE value = ?2)
                  OR (json_extract(r.session, '$.id') = ?2 AND g.n = t.generation))
              ORDER BY g.started_at DESC, g.n DESC, g.terminal_id LIMIT 1",
             params![enum_text(client)?, session],
