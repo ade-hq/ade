@@ -2,8 +2,9 @@
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Mutex, TryLockError, mpsc};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,77 @@ const MAX_OUTPUT: usize = 4096;
 const MAX_CHOICES: usize = 7;
 // The helper gets 30 seconds for core work. Leave room for it to finish and report.
 const OPERATION_BOUND: Duration = Duration::from_secs(35);
-static OPERATIONS: Mutex<()> = Mutex::new(());
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(750);
+static OPERATIONS: Operations = Operations::new();
+
+struct Operations {
+    slot: Mutex<Slot>,
+    idle: Condvar,
+}
+
+struct Slot {
+    shutting_down: bool,
+    active: bool,
+}
+
+impl Operations {
+    const fn new() -> Self {
+        Self {
+            slot: Mutex::new(Slot {
+                shutting_down: false,
+                active: false,
+            }),
+            idle: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn shutdown(&self, grace: Duration) {
+        let mut slot = self.lock();
+        slot.shutting_down = true;
+        let _drained = self
+            .idle
+            .wait_timeout_while(slot, grace, |slot| slot.active);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Gate<'a> {
+    operations: &'a Operations,
+    closing_core: &'a AtomicBool,
+}
+
+impl<'a> Gate<'a> {
+    fn open(self) -> bool {
+        let slot = self.operations.lock();
+        !slot.shutting_down && !self.closing_core.load(Ordering::Acquire)
+    }
+
+    fn admit(self) -> Result<Active<'a>, Status> {
+        let mut slot = self.operations.lock();
+        if slot.shutting_down || self.closing_core.load(Ordering::Acquire) {
+            return Err(Status::Unavailable);
+        }
+        if slot.active {
+            return Err(Status::Busy);
+        }
+        slot.active = true;
+        Ok(Active(self.operations))
+    }
+}
+
+struct Active<'a>(&'a Operations);
+
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        self.0.lock().active = false;
+        self.0.idle.notify_all();
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -167,7 +238,7 @@ fn decode(operation: &Operation, child: ChildReply) -> Result<Reply, Status> {
 }
 
 fn run_operation<T>(
-    operations: &Mutex<()>,
+    gate: Gate<'_>,
     os: HostOs,
     operation: &Operation,
     prepare: impl FnOnce() -> Result<T, Status>,
@@ -177,21 +248,29 @@ fn run_operation<T>(
     if os == HostOs::Windows {
         return Err(Status::Unsupported);
     }
-    let _operation = operations.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => Status::Busy,
-        TryLockError::Poisoned(_) => Status::Failed,
-    })?;
+    let _operation = gate.admit()?;
     if let Operation::Restore(id) = operation
         && selection(id).is_none()
     {
         return Err(Status::Failed);
     }
     let prepared = prepare()?;
+    if !gate.open() {
+        return Err(Status::Unavailable);
+    }
     let reply = decode(operation, call(&prepared, operation)?)?;
     if reply.status == Status::Restored && !restart(&prepared) {
         return Err(Status::RestartFailed);
     }
     Ok(reply)
+}
+
+fn start_after_restore(
+    gate: Gate<'_>,
+    probe: impl FnOnce() -> Result<(), Status>,
+    start: impl FnOnce() -> bool,
+) -> bool {
+    gate.open() && probe().is_ok() && gate.open() && start()
 }
 
 // Read concurrently with the child so a full pipe cannot block its exit. Retain
@@ -214,6 +293,7 @@ fn read_output(mut reader: impl Read, tx: mpsc::Sender<io::Result<Vec<u8>>>) {
 // A restore may outlive its response deadline. Keep the operation slot until
 // the child exits, and discard any late result. Reads and probes can be stopped.
 fn capture(
+    gate: Gate<'_>,
     mut command: Command,
     bound: Duration,
     late_restore: Option<impl FnOnce()>,
@@ -225,37 +305,80 @@ fn capture(
         .spawn(move || read_output(reader, tx))
         .ok()?;
     drop(output_reader);
-    let mut child = command
+    if !gate.open() {
+        return None;
+    }
+    let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::from(writer))
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
     drop(command);
+    supervise(gate, child, deadline, rx, late_restore)
+}
 
-    while Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let left = deadline.checked_duration_since(Instant::now())?;
-                let stdout = rx.recv_timeout(left).ok()?.ok()?;
-                if Instant::now() >= deadline {
-                    return None;
+trait RecoveryChild {
+    fn poll_exit(&mut self) -> io::Result<Option<bool>>;
+    fn kill(&mut self);
+    fn reap(&mut self);
+}
+
+impl RecoveryChild for Child {
+    fn poll_exit(&mut self) -> io::Result<Option<bool>> {
+        self.try_wait()?
+            .map(|status| {
+                status.code().map(|code| code == 0).ok_or_else(|| {
+                    io::Error::other("backup helper terminated without an exit code")
+                })
+            })
+            .transpose()
+    }
+
+    fn kill(&mut self) {
+        let _ = Child::kill(self);
+    }
+
+    fn reap(&mut self) {
+        let _ = self.wait();
+    }
+}
+
+fn supervise(
+    gate: Gate<'_>,
+    mut child: impl RecoveryChild,
+    deadline: Instant,
+    output: mpsc::Receiver<io::Result<Vec<u8>>>,
+    late_restore: Option<impl FnOnce()>,
+) -> Option<ChildReply> {
+    while gate.open() && Instant::now() < deadline {
+        match child.poll_exit() {
+            Ok(Some(success)) => {
+                while gate.open() && Instant::now() < deadline {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    match output.recv_timeout(left.min(POLL_INTERVAL)) {
+                        Ok(stdout) if gate.open() && Instant::now() < deadline => {
+                            return Some(ChildReply {
+                                success,
+                                stdout: stdout.ok()?,
+                            });
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        _ => return None,
+                    }
                 }
-                return Some(ChildReply {
-                    success: status.code()? == 0,
-                    stdout,
-                });
+                return None;
             }
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Ok(None) => thread::sleep(POLL_INTERVAL),
             Err(_) => break,
         }
     }
     if let Some(report_failure) = late_restore {
         report_failure();
     } else {
-        let _ = child.kill();
+        child.kill();
     }
-    let _ = child.wait();
+    child.reap();
     None
 }
 
@@ -266,10 +389,14 @@ fn sibling(platform: &Platform) -> Result<PathBuf, Status> {
         .map_err(|_| Status::Unavailable)
 }
 
-fn matching_build(core: &Path) -> Result<(), Status> {
+fn matching_build(gate: Gate<'_>, core: &Path) -> Result<(), Status> {
     let mut command = Command::new(core);
     command.arg("--version");
-    let output = capture(command, VERSION_BOUND, None::<fn()>).ok_or(Status::Unavailable)?;
+    let output = capture(gate, command, VERSION_BOUND, None::<fn()>).ok_or(Status::Unavailable)?;
+    validate_build(output, build_id())
+}
+
+fn validate_build(output: ChildReply, own: &str) -> Result<(), Status> {
     if !output.success || output.stdout.len() > MAX_OUTPUT {
         return Err(Status::Unavailable);
     }
@@ -277,7 +404,7 @@ fn matching_build(core: &Path) -> Result<(), Status> {
         .ok()
         .filter(|text| text.lines().count() == 1)
         .and_then(parse_version);
-    compare_build(build.as_deref(), build_id())
+    compare_build(build.as_deref(), own)
 }
 
 fn compare_build(found: Option<&str>, own: &str) -> Result<(), Status> {
@@ -289,6 +416,7 @@ fn compare_build(found: Option<&str>, own: &str) -> Result<(), Status> {
 }
 
 fn call_core(
+    gate: Gate<'_>,
     core: &Path,
     operation: &Operation,
     report_late_restore: impl FnOnce(),
@@ -301,13 +429,17 @@ fn call_core(
     } else {
         None
     };
-    capture(command, OPERATION_BOUND, late_restore).ok_or(Status::Failed)
+    capture(gate, command, OPERATION_BOUND, late_restore).ok_or(Status::Failed)
+}
+
+fn is_main_webview(webview: &str, window: &str) -> bool {
+    webview == "main" && window == "main"
 }
 
 // Tauri checks the invoking frame's origin before dispatch. These commands have
 // no remote capability and accept only the main webview.
 async fn invoke(webview: Webview, operation: Operation) -> Reply {
-    if webview.label() != "main" || webview.window().label() != "main" {
+    if !is_main_webview(webview.label(), webview.window().label()) {
         return Reply::without_choices(Status::Unavailable);
     }
     let app = webview.app_handle().clone();
@@ -316,31 +448,34 @@ async fn invoke(webview: Webview, operation: Operation) -> Reply {
     // invoking webview disappears before it receives a reply.
     let _worker = tauri::async_runtime::spawn_blocking(move || {
         let mut tx = Some(tx);
+        let bridge = app.state::<Bridge>();
+        let gate = Gate {
+            operations: &OPERATIONS,
+            closing_core: &bridge.closing_core,
+        };
         let result = run_operation(
-            &OPERATIONS,
+            gate,
             host_os(),
             &operation,
             || {
-                let platform = app
-                    .state::<Bridge>()
-                    .platform()
-                    .map_err(|_| Status::Unavailable)?;
+                let platform = bridge.platform().map_err(|_| Status::Unavailable)?;
                 let core = sibling(&platform)?;
-                matching_build(&core)?;
+                matching_build(gate, &core)?;
                 Ok((platform, core))
             },
             |(_, core), operation| {
-                call_core(core, operation, || {
+                call_core(gate, core, operation, || {
                     if let Some(tx) = tx.take() {
                         let _ = tx.send(Reply::without_choices(Status::Failed));
                     }
                 })
             },
             |(platform, _)| {
-                sibling(platform)
-                    .and_then(|core| matching_build(&core))
-                    .is_ok()
-                    && start_core(platform).is_ok()
+                start_after_restore(
+                    gate,
+                    || sibling(platform).and_then(|core| matching_build(gate, &core)),
+                    || start_core(platform).is_ok(),
+                )
             },
         );
         if let Some(tx) = tx {
@@ -351,11 +486,10 @@ async fn invoke(webview: Webview, operation: Operation) -> Reply {
         .unwrap_or_else(|_| Reply::without_choices(Status::Failed))
 }
 
-// The last window may have closed while the worker still owns a child. Wait
-// outside the event loop and keep the slot closed to new work until exit.
-pub(crate) fn exit_after_operations(code: i32) -> ! {
-    let _operation = OPERATIONS.lock().unwrap_or_else(|error| error.into_inner());
-    std::process::exit(code)
+// At final Tauri exit, close admission and give cancellable children time to
+// be reaped. An outliving restore keeps its own lifetime guard and journal.
+pub(crate) fn shutdown() {
+    OPERATIONS.shutdown(SHUTDOWN_GRACE);
 }
 
 #[tauri::command]
@@ -377,6 +511,14 @@ pub(crate) async fn daily_backup_restore(webview: Webview, id: String) -> Reply 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn test_gate(operations: &Operations) -> Gate<'_> {
+        static CORE_OPEN: AtomicBool = AtomicBool::new(false);
+        Gate {
+            operations,
+            closing_core: &CORE_OPEN,
+        }
+    }
 
     fn child(success: bool, stdout: impl Into<Vec<u8>>) -> ChildReply {
         ChildReply {
@@ -401,7 +543,7 @@ mod tests {
         });
         for operation in [Operation::Status, Operation::List] {
             let reply = run_operation(
-                &Mutex::new(()),
+                test_gate(&Operations::new()),
                 HostOs::Linux,
                 &operation,
                 || Ok(()),
@@ -414,7 +556,7 @@ mod tests {
         }
         let selected = pending["choices"][0]["id"].as_str().unwrap();
         let reply = run_operation(
-            &Mutex::new(()),
+            test_gate(&Operations::new()),
             HostOs::Macos,
             &Operation::Restore(selected.to_owned()),
             || Ok(()),
@@ -513,7 +655,7 @@ mod tests {
         ] {
             assert_eq!(
                 run_operation(
-                    &Mutex::new(()),
+                    test_gate(&Operations::new()),
                     HostOs::Linux,
                     &Operation::Restore(id("20261220")),
                     || compare_build(build, "matching"),
@@ -537,7 +679,7 @@ mod tests {
         ] {
             assert_eq!(
                 run_operation(
-                    &Mutex::new(()),
+                    test_gate(&Operations::new()),
                     HostOs::Linux,
                     &operation,
                     || Ok(()),
@@ -552,7 +694,7 @@ mod tests {
 
     #[test]
     fn other_requests_are_busy_while_restore_owns_the_slot() {
-        let operations = Mutex::new(());
+        let operations = Operations::new();
         let active = Operation::Restore(id("20261220"));
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -562,7 +704,7 @@ mod tests {
                 let active = &active;
                 move || {
                     run_operation(
-                        operations,
+                        test_gate(operations),
                         HostOs::Linux,
                         active,
                         || Ok(()),
@@ -583,7 +725,7 @@ mod tests {
             ]
             .map(|operation| {
                 run_operation(
-                    &operations,
+                    test_gate(&operations),
                     HostOs::Linux,
                     &operation,
                     || Ok(()),
@@ -603,7 +745,7 @@ mod tests {
     fn startup_failure_after_installation_has_its_own_status() {
         let calls = std::cell::Cell::new(0);
         let result = run_operation(
-            &Mutex::new(()),
+            test_gate(&Operations::new()),
             HostOs::Macos,
             &Operation::Restore(id("20261220")),
             || Ok(()),
@@ -628,7 +770,7 @@ mod tests {
         ] {
             assert_eq!(
                 run_operation(
-                    &Mutex::new(()),
+                    test_gate(&Operations::new()),
                     HostOs::Windows,
                     &operation,
                     || -> Result<(), Status> { panic!("Windows started recovery preparation") },
@@ -639,5 +781,214 @@ mod tests {
                 Status::Unsupported
             );
         }
+    }
+
+    #[test]
+    fn invalid_restore_id_is_refused_before_preparing_the_sibling() {
+        let result = run_operation(
+            test_gate(&Operations::new()),
+            HostOs::Linux,
+            &Operation::Restore("../backup.sqlite3".to_owned()),
+            || -> Result<(), Status> { panic!("prepared an invalid restore") },
+            |(), _| panic!("called an invalid restore"),
+            |()| panic!("started core after an invalid restore"),
+        );
+        assert_eq!(result.unwrap_err(), Status::Failed);
+    }
+
+    #[test]
+    fn matching_version_line_with_extra_output_is_unavailable() {
+        assert_eq!(
+            validate_build(child(true, "ade-core current\n"), "current"),
+            Ok(())
+        );
+        assert_eq!(
+            validate_build(child(true, "ade-core current\nextra\n"), "current"),
+            Err(Status::Unavailable)
+        );
+    }
+
+    #[test]
+    fn daily_commands_require_both_main_labels() {
+        assert!(is_main_webview("main", "main"));
+        assert!(!is_main_webview("qwen-console", "main"));
+        assert!(!is_main_webview("main", "qwen-console"));
+    }
+
+    #[test]
+    fn close_and_stop_refuses_admission_and_a_restore_after_its_initial_probe() {
+        let operations = Operations::new();
+        let closing_core = AtomicBool::new(true);
+        let gate = Gate {
+            operations: &operations,
+            closing_core: &closing_core,
+        };
+        let restore = Operation::Restore(id("20261220"));
+        let refused = run_operation(
+            gate,
+            HostOs::Linux,
+            &restore,
+            || -> Result<(), Status> { panic!("prepared while stopping core") },
+            |(), _| panic!("called restore while stopping core"),
+            |()| panic!("started core while stopping core"),
+        );
+        assert_eq!(refused.unwrap_err(), Status::Unavailable);
+
+        closing_core.store(false, Ordering::Release);
+        let refused = run_operation(
+            gate,
+            HostOs::Linux,
+            &restore,
+            || {
+                closing_core.store(true, Ordering::Release);
+                Ok(())
+            },
+            |(), _| panic!("called restore after close during the build probe"),
+            |()| panic!("started core after close during the build probe"),
+        );
+        assert_eq!(refused.unwrap_err(), Status::Unavailable);
+    }
+
+    #[test]
+    fn close_and_stop_wins_before_and_during_the_restart_probe() {
+        let operations = Operations::new();
+        let closing_core = AtomicBool::new(true);
+        let gate = Gate {
+            operations: &operations,
+            closing_core: &closing_core,
+        };
+        assert!(!start_after_restore(
+            gate,
+            || panic!("probed during core shutdown"),
+            || panic!("started during core shutdown"),
+        ));
+
+        closing_core.store(false, Ordering::Release);
+        let result = run_operation(
+            gate,
+            HostOs::Linux,
+            &Operation::Restore(id("20261220")),
+            || Ok(()),
+            |(), _| Ok(child(true, r#"{"status":"restored","choices":[]}"#)),
+            |()| {
+                start_after_restore(
+                    gate,
+                    || {
+                        closing_core.store(true, Ordering::Release);
+                        Ok(())
+                    },
+                    || panic!("started core after close during the restart probe"),
+                )
+            },
+        );
+        assert_eq!(result.unwrap_err(), Status::RestartFailed);
+    }
+
+    struct StalledChild<F> {
+        first_poll: Option<mpsc::Sender<()>>,
+        killed: bool,
+        on_reap: F,
+    }
+
+    impl<F: FnMut(bool)> RecoveryChild for StalledChild<F> {
+        fn poll_exit(&mut self) -> io::Result<Option<bool>> {
+            if let Some(tx) = self.first_poll.take() {
+                let _ = tx.send(());
+            }
+            Ok(None)
+        }
+
+        fn kill(&mut self) {
+            self.killed = true;
+        }
+
+        fn reap(&mut self) {
+            (self.on_reap)(self.killed);
+        }
+    }
+
+    #[test]
+    fn shutdown_is_bounded_while_a_timed_out_restore_still_owns_the_slot() {
+        let operations = Operations::new();
+        let gate = test_gate(&operations);
+        let (late_tx, late_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (reap_tx, reap_rx) = mpsc::channel();
+        let (shutdown_tx, shutdown_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            let restore = scope.spawn(move || {
+                let _active = gate.admit().unwrap();
+                let (output_tx, output_rx) = mpsc::channel();
+                output_tx
+                    .send(Ok(br#"{"status":"restored","choices":[]}"#.to_vec()))
+                    .unwrap();
+                supervise(
+                    gate,
+                    StalledChild {
+                        first_poll: None,
+                        killed: false,
+                        on_reap: |killed| {
+                            release_rx.recv().unwrap();
+                            reap_tx.send(killed).unwrap();
+                        },
+                    },
+                    Instant::now(),
+                    output_rx,
+                    Some(|| late_tx.send(()).unwrap()),
+                )
+            });
+            let late = late_rx.recv_timeout(Duration::from_secs(2));
+            let busy = gate.admit().err();
+            scope.spawn(|| {
+                operations.shutdown(Duration::from_millis(20));
+                let _ = shutdown_tx.send(());
+            });
+            let drained = shutdown_rx.recv_timeout(Duration::from_secs(2));
+            let during_shutdown = drained.is_ok().then(|| {
+                let active = operations.lock().active;
+                (active, gate.admit().err())
+            });
+            let _ = release_tx.send(());
+            assert!(restore.join().unwrap().is_none());
+            assert!(!reap_rx.recv().unwrap());
+            assert_eq!(late, Ok(()));
+            assert_eq!(busy, Some(Status::Busy));
+            assert_eq!(drained, Ok(()));
+            assert_eq!(during_shutdown, Some((true, Some(Status::Unavailable))));
+        });
+        assert!(!operations.lock().active);
+    }
+
+    #[test]
+    fn shutdown_cancels_and_reaps_a_stalled_read_or_probe() {
+        let operations = Operations::new();
+        let gate = test_gate(&operations);
+        let (poll_tx, poll_rx) = mpsc::channel();
+        let (reap_tx, reap_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            let read = scope.spawn(move || {
+                let _active = gate.admit().unwrap();
+                let (_output_tx, output_rx) = mpsc::channel();
+                supervise(
+                    gate,
+                    StalledChild {
+                        first_poll: Some(poll_tx),
+                        killed: false,
+                        on_reap: |killed| {
+                            reap_tx.send(killed).unwrap();
+                        },
+                    },
+                    Instant::now() + Duration::from_secs(3),
+                    output_rx,
+                    None::<fn()>,
+                )
+            });
+            poll_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            operations.shutdown(SHUTDOWN_GRACE);
+            assert_eq!(reap_rx.try_recv(), Ok(true));
+            assert!(!operations.lock().active);
+            assert!(read.join().unwrap().is_none());
+            assert_eq!(gate.admit().err(), Some(Status::Unavailable));
+        });
     }
 }

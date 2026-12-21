@@ -174,8 +174,12 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("start adehq");
-    #[cfg(not(feature = "e2e"))]
-    daily_backup::exit_after_operations(app.run_return(|_, _| {}));
-    #[cfg(feature = "e2e")]
-    app.run(|_, _| {});
+    app.run(|_, event| {
+        #[cfg(not(feature = "e2e"))]
+        if matches!(event, tauri::RunEvent::Exit) {
+            daily_backup::shutdown();
+        }
+        #[cfg(feature = "e2e")]
+        let _ = event;
+    });
 }
