@@ -18,12 +18,13 @@ import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
 import { terminalOutput, type TerminalOutputAction } from "./output";
-import { screenReaderMode } from "./preferences";
+import { optionAsMeta, screenReaderMode } from "./preferences";
 import { suppressTerminalReplies } from "./queries";
 import { noteSubmitted } from "./submitted";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
 import { MIN_FONT_SIZE, wantedAtBase } from "./size";
 import { terminalTheme } from "./theme";
+import { wordMove } from "./word-keys";
 import "@xterm/xterm/css/xterm.css";
 import "./terminal.css";
 
@@ -232,6 +233,7 @@ export function TerminalView(props: {
       disableStdin: true,
       theme: terminalTheme(),
       screenReaderMode: screenReaderMode(),
+      macOptionIsMeta: optionAsMeta(),
       linkHandler: agentOutput() ? agentLinkHandler : undefined,
     });
     suppressTerminalReplies(terminal.parser);
@@ -240,16 +242,22 @@ export function TerminalView(props: {
     terminal.open(host);
     terminal.textarea?.setAttribute("aria-label", props.label);
     terminal.textarea?.setAttribute("aria-describedby", keyboardHelp);
+    const platform = detectPlatform(navigator);
     terminal.attachCustomKeyEventHandler((event) => {
       if (
         event.type !== "keydown" ||
         event.isComposing ||
-        event.keyCode === 229 ||
-        !event.shiftKey ||
-        event.altKey ||
-        event.metaKey
+        event.keyCode === 229
       )
         return true;
+
+      const word = wordMove(event, platform);
+      if (word) {
+        event.preventDefault();
+        terminal.input(word, true);
+        return false;
+      }
+      if (!event.shiftKey || event.altKey || event.metaKey) return true;
 
       if (event.ctrlKey && event.key === "F6") {
         event.preventDefault();
@@ -611,6 +619,10 @@ export function TerminalView(props: {
   createEffect(screenReaderMode, (enabled) => {
     const emulator = mounted();
     if (emulator) emulator.terminal.options.screenReaderMode = enabled;
+  });
+  createEffect(optionAsMeta, (enabled) => {
+    const emulator = mounted();
+    if (emulator) emulator.terminal.options.macOptionIsMeta = enabled;
   });
   createEffect(
     () => [actionsOpen(), status()] as const,
