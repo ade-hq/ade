@@ -9,7 +9,10 @@ import {
 } from "solid-js";
 import { useCore } from "../core/parts";
 import { isRendered } from "../format";
-import type { Common_TaskSummary } from "../ipc/wire.generated";
+import type {
+  Common_AdapterRole,
+  Common_TaskSummary,
+} from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import {
   access,
@@ -29,11 +32,29 @@ import { ChangesView } from "./task-changes-view";
 
 export { ChangesView } from "./task-changes-view";
 
+function roleTitle(
+  roster: readonly Common_AdapterRole[] | undefined,
+  project: string,
+  id: string,
+) {
+  const roles = roster?.filter(
+    (role) => role.project_id === project && role.removed_at === null,
+  );
+  const matches = roles?.filter((role) => role.id === id);
+  const title = matches?.[0]?.title;
+  if (matches?.length !== 1 || !title?.trim()) return;
+  const name = (value: string) =>
+    value.trim().normalize().replace(/\s+/g, " ").toLowerCase();
+  if (roles?.filter((role) => name(role.title) === name(title)).length === 1)
+    return title;
+}
+
 export function TaskChanges(props: { project: string }) {
   const core = useCore();
   if (!core) return null;
   const project = props.project;
   const title = createUniqueId();
+  const revisionId = createUniqueId();
   const [node, setNode] = createSignal<HTMLElement>();
   const [active, setActive] = createSignal(false);
   const [tasks, setTasks] = createSignal<Common_TaskSummary[]>([]);
@@ -43,6 +64,9 @@ export function TaskChanges(props: { project: string }) {
   const [loading, setLoading] = createSignal(false);
   const [issue, setIssue] = createSignal<Issue>();
   const [anchor, setAnchor] = createSignal<Anchor>();
+  const [draftTitle, setDraftTitle] = createSignal("");
+  const [fallbackRoster, setFallbackRoster] =
+    createSignal<readonly Common_AdapterRole[]>();
   const [body, setBody] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [result, setResult] = createSignal<Issue | "accepted" | "queued">();
@@ -53,11 +77,20 @@ export function TaskChanges(props: { project: string }) {
   });
   const blocked = () => access(client(), project);
   const canSend = () => client()?.allowed(project, "mail.send") ?? false;
+  const liveRoster = () => core.liveRoles?.(project) ?? null;
+  const listRoles = () => core.listRoles(project);
+  const recipientTitle = (roleId: string) =>
+    roleTitle(liveRoster() ?? fallbackRoster(), project, roleId);
   const locked = () => result() === "unknown" || result() === "failed";
   const mismatch = createMemo(() => {
     const draft = anchor();
     const comparison = view();
-    return draft && comparison && !stillAnchored(draft, comparison);
+    return (
+      !!draft &&
+      !!comparison &&
+      (!stillAnchored(draft, comparison) ||
+        recipientTitle(draft.role_id) !== draftTitle())
+    );
   });
   let generation = 0;
   let writing = false;
@@ -75,9 +108,14 @@ export function TaskChanges(props: { project: string }) {
   function invalidate(reason?: Issue) {
     generation++;
     show(undefined);
+    setFallbackRoster(undefined);
     setLoading(false);
     setIssue(reason);
   }
+
+  createEffect(liveRoster, (roles) => {
+    if (roles) setFallbackRoster(undefined);
+  });
 
   createEffect(
     () => (active() ? connection() : undefined),
@@ -104,6 +142,7 @@ export function TaskChanges(props: { project: string }) {
     const valid = () => current(token) && client() === api;
     select(id);
     show(undefined);
+    setFallbackRoster(undefined);
     setIssue(undefined);
     setLoading(true);
     if (!anchor()) setResult(undefined);
@@ -141,6 +180,16 @@ export function TaskChanges(props: { project: string }) {
           : [task, ...rows],
       );
       const comparison = await compare(api, project, task, valid);
+      if (
+        valid() &&
+        comparison.target &&
+        canSend() &&
+        !liveRoster() &&
+        api.allowed(project, "role.list")
+      ) {
+        const roles = await listRoles().catch(() => undefined);
+        if (valid() && !liveRoster()) setFallbackRoster(roles);
+      }
       if (valid()) show(comparison);
     } catch (error) {
       if (valid()) setIssue(issueOf(error));
@@ -150,12 +199,17 @@ export function TaskChanges(props: { project: string }) {
   }
 
   function start(location: Anchor, button: HTMLElement) {
-    if (anchor() || writing) return;
+    const name = recipientTitle(location.role_id);
+    if (anchor() || writing || !canSend() || !name) return;
     opener = button;
+    setDraftTitle(name);
     setAnchor(location);
     setBody("");
     setResult(undefined);
-    onSettled(() => field?.focus());
+    onSettled(() => {
+      field?.focus({ preventScroll: true });
+      field?.form?.scrollIntoView({ block: "center", inline: "nearest" });
+    });
   }
 
   function finish() {
@@ -188,11 +242,25 @@ export function TaskChanges(props: { project: string }) {
     setBusy(true);
     setResult(undefined);
     try {
+      const valid = () => current(token) && client() === api;
+      if (!liveRoster() && api.allowed(project, "role.list")) {
+        // With no live topic, confirm the title from the permitted list
+        // again before revalidating the anchored task and revision.
+        const roles = await listRoles().catch((error: unknown) => {
+          if (valid()) setFallbackRoster(undefined);
+          throw error;
+        });
+        if (valid() && !liveRoster()) setFallbackRoster(roles);
+      }
+      if (!valid() || mismatch()) {
+        if (valid()) setResult("stale");
+        return;
+      }
       const outcome = await sendComment(
         api,
         draft,
         body(),
-        () => current(token) && client() === api,
+        () => valid() && !mismatch(),
       );
       setResult(outcome);
       finish();
@@ -215,8 +283,6 @@ export function TaskChanges(props: { project: string }) {
     })),
   ]);
   const problem = () => blocked() ?? issue();
-  const role = (id: string) =>
-    core.liveRoles?.(project)?.find((item) => item.id === id)?.title ?? id;
 
   return (
     <section class="task-changes" ref={setNode} aria-labelledby={title}>
@@ -268,12 +334,37 @@ export function TaskChanges(props: { project: string }) {
               void send();
             }}
           >
-            <p class="tc-scroll" tabindex="0">
-              {t().to} <bdi>{role(draft.role_id)}</bdi> · {t()[draft.side]}{" "}
-              <code translate="no">
-                {draft.path}:{draft.line} · {draft.base.slice(0, 10)} →{" "}
-                {draft.head.slice(0, 10)}
-              </code>
+            <p class="tc-comment-anchor">
+              <span class="tc-comment-recipient tc-scroll" tabindex="0">
+                {t().to} <bdi translate="no">{draftTitle()}</bdi>
+              </span>
+              <span class="tc-comment-location tc-scroll" tabindex="0">
+                {t()[draft.side]}{" "}
+                <code translate="no">
+                  <bdi>
+                    {draft.path}:{draft.line}
+                  </bdi>
+                </code>
+              </span>
+            </p>
+            <p class="tc-comment-revision tc-scroll">
+              <Show
+                when={view() && !mismatch()}
+                fallback={
+                  <code translate="no" title={`${draft.base} → ${draft.head}`}>
+                    {draft.base.slice(0, 10)} → {draft.head.slice(0, 10)}
+                  </code>
+                }
+              >
+                <a
+                  href={`#${revisionId}`}
+                  title={`${draft.base} → ${draft.head}`}
+                >
+                  <code translate="no">
+                    {draft.base.slice(0, 10)} → {draft.head.slice(0, 10)}
+                  </code>
+                </a>
+              </Show>
             </p>
             <label>
               {t().comment}
@@ -335,18 +426,23 @@ export function TaskChanges(props: { project: string }) {
         {(key) => <p role="status">{t()[key]}</p>}
       </Show>
       <Show when={view()} keyed>
-        {(comparison) => (
-          <>
-            <Show when={!canSend() || !comparison.target}>
-              <p class="muted">{canSend() ? t().noAgent : t().readOnly}</p>
-            </Show>
-            <ChangesView
-              comparison={comparison}
-              onComment={canSend() && comparison.target ? start : undefined}
-              composing={!!anchor()}
-            />
-          </>
-        )}
+        {(comparison) => {
+          const named = () =>
+            comparison.target && recipientTitle(comparison.target.role_id);
+          return (
+            <>
+              <Show when={!canSend() || !named()}>
+                <p class="muted">{canSend() ? t().noAgent : t().readOnly}</p>
+              </Show>
+              <ChangesView
+                comparison={comparison}
+                revisionId={revisionId}
+                onComment={canSend() && named() ? start : undefined}
+                composing={!!anchor()}
+              />
+            </>
+          );
+        }}
       </Show>
     </section>
   );

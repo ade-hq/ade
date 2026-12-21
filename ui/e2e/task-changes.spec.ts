@@ -348,6 +348,39 @@ for (const width of [390, 1024, 1200, 1440]) {
         await expect(panel.locator(".tc-comment")).toContainText(
           "src/items.ts:7",
         );
+        const anchor = panel.locator(".tc-comment-anchor");
+        const recipient = anchor.locator(".tc-comment-recipient bdi");
+        const location = anchor.locator(".tc-comment-location");
+        await expect(recipient).toHaveText("Разработчик 2");
+        await expect(location).toHaveText(
+          ru ? "Вершина src/items.ts:7" : "Head src/items.ts:7",
+        );
+        await expect(recipient).toBeInViewport({ ratio: 1 });
+        await expect(location.locator("code")).toBeInViewport({ ratio: 1 });
+        const uncovered = await anchor.evaluate((node) =>
+          [
+            ...node.querySelectorAll(
+              ".tc-comment-recipient, .tc-comment-location",
+            ),
+          ].every((element) => {
+            const { left, top, width, height } =
+              element.getBoundingClientRect();
+            return element.contains(
+              document.elementFromPoint(left + width / 2, top + height / 2),
+            );
+          }),
+        );
+        expect(uncovered).toBe(true);
+        const revision = panel.locator(".tc-revision");
+        const revisionLink = panel.locator(".tc-comment-revision a");
+        await expect(revisionLink).toHaveAttribute(
+          "href",
+          `#${await revision.getAttribute("id")}`,
+        );
+        await expect(revisionLink).toHaveAttribute(
+          "title",
+          `${diff.base} → ${diff.head}`,
+        );
         const broken = await panel.evaluate((node) => {
           for (const control of node.querySelectorAll("button, p, label, h4")) {
             const walker = document.createTreeWalker(
@@ -378,6 +411,12 @@ for (const width of [390, 1024, 1200, 1440]) {
           );
         });
         expect(fits).toBe(true);
+        if (width === 390)
+          await shot(page, {
+            path: info.outputPath(`task-comment-${language}-390-viewport.png`),
+            animations: "disabled",
+            fullPage: false,
+          });
         await shot(page, {
           path: info.outputPath(`task-comment-${language}-${width}.png`),
           animations: "disabled",

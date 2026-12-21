@@ -51,6 +51,17 @@
   color: var(--text-muted);
 }
 
+.task-changes .tc-comment-anchor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+}
+
+.task-changes .tc-comment-revision {
+  color: var(--text-muted);
+}
+
 .task-changes .tc-file,
 .task-changes .tc-comment {
   min-inline-size: 0;

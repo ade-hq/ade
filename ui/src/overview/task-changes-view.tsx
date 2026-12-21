@@ -28,6 +28,7 @@ const prefix = { add: "+ ", delete: "- ", context: "  ", hunk: "  " };
 // acknowledgement therefore belong to exactly one immutable revision.
 export function ChangesView(props: {
   comparison: Comparison;
+  revisionId?: string;
   onComment?: (anchor: Anchor, opener: HTMLElement) => void;
   composing?: boolean;
   acknowledge?: () => void;
@@ -68,7 +69,12 @@ export function ChangesView(props: {
 
   return (
     <div class="tc-view">
-      <div class="tc-revision tc-scroll" tabindex="0" translate="no">
+      <div
+        id={props.revisionId}
+        class="tc-revision tc-scroll"
+        tabindex="0"
+        translate="no"
+      >
         <bdi>{branch}</bdi>
         <div>
           {t().old} · {diff.base}
