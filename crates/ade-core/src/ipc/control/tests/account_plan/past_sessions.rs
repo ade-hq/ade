@@ -70,8 +70,10 @@ async fn managed_past_session_hint_skips_a_changed_target_and_keeps_source_resum
     let refused = owner
         .mutation("agent.start", args.clone(), Uuid::now_v7())
         .await;
+    assert_eq!(refused["error"]["code"], "no_move_target", "{refused}");
     assert_eq!(
-        refused["error"]["details"]["reason"], "home_missing",
+        refused["error"]["details"]["skipped"],
+        json!({"account_id":pair.second.id, "reason":"home"}),
         "{refused}"
     );
     assert_no_launch(&core);
