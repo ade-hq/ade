@@ -217,6 +217,7 @@ const profileOps = [
 ];
 
 type FixtureOptions = {
+  client?: "codex" | "qwen_code";
   phone?: boolean;
   implicit?: boolean;
   compatible?: boolean;
@@ -230,12 +231,30 @@ type FixtureOptions = {
 type SendFrame = (frame: object) => Promise<void>;
 
 function fixtureCore(options: FixtureOptions) {
-  const accountRows = [{ ...account }];
+  const client = options.client ?? "codex";
+  const original: Common_Account =
+    client === "codex"
+      ? account
+      : {
+          ...account,
+          client,
+          label: "Original Qwen",
+          kind: "api_key",
+          overage: "unknown",
+          limit_ceiling_percent: undefined,
+          sign_in: {
+            ...account.sign_in,
+            state: "configured",
+            source: "credential_present",
+            method: null,
+          },
+        };
+  const accountRows = [{ ...original }];
   if (!options.soleAccount)
     accountRows.push({
-      ...account,
+      ...original,
       id: alternateId,
-      label: alternateLabel,
+      label: client === "codex" ? alternateLabel : "Other Qwen",
       is_default: false,
       home: {
         ...account.home,
@@ -245,7 +264,18 @@ function fixtureCore(options: FixtureOptions) {
     });
   let current: Common_Terminal = {
     ...terminal,
-    accounts: options.implicit ? [] : terminal.accounts,
+    shell:
+      client === "codex"
+        ? terminal.shell
+        : { program: "/usr/bin/qwen", args: [] },
+    accounts: options.implicit
+      ? []
+      : terminal.accounts?.map((binding) => ({ ...binding, client })),
+    agent: terminal.agent && {
+      ...terminal.agent,
+      client,
+      session: terminal.agent.session && { ...terminal.agent.session, client },
+    },
   };
   let ev = 1;
   let reviewNumber = 0;
@@ -295,12 +325,12 @@ function fixtureCore(options: FixtureOptions) {
     project_id: projectId,
     key: "agent",
     title: terminal.title,
-    client: "codex",
-    model: terminal.agent?.model,
-    effort: terminal.agent?.effort,
+    client,
+    model: current.agent?.model,
+    effort: current.agent?.effort,
     worktree_id: null,
     terminal_id: terminalId,
-    session: terminal.agent?.session,
+    session: current.agent?.session,
     history: [],
     state: terminal.agent?.state,
     created_at: at,
@@ -411,12 +441,12 @@ function fixtureCore(options: FixtureOptions) {
         await reply({ accounts: accountRows });
         break;
       case "account.resolve":
-        if (frame.args.client !== "codex" || !selected)
+        if (frame.args.client !== client || !selected)
           await refuse("no_account");
         else
           await reply({
             binding: {
-              client: "codex",
+              client,
               account_id: selected.id,
               resolved_by: "client_default",
             },
@@ -454,7 +484,7 @@ function fixtureCore(options: FixtureOptions) {
                   output_micros_per_mtok: null,
                   efforts: null,
                 },
-                ...(selected.id === accountId
+                ...(client === "codex" && selected.id === accountId
                   ? [
                       {
                         id: cataloguedModel,
@@ -465,11 +495,15 @@ function fixtureCore(options: FixtureOptions) {
                   : []),
               ]
             : [],
-          efforts: available ? ["high"] : [],
+          efforts: available && client === "codex" ? ["high"] : [],
           catalog: {
             account_id: selected?.id ?? null,
-            account_kind: selected ? "subscription" : null,
-            source: available ? "vendor_cache" : null,
+            account_kind: selected?.kind ?? null,
+            source: available
+              ? client === "codex"
+                ? "vendor_cache"
+                : "configured"
+              : null,
             fetched_at: null,
             stale_at: null,
             published_on: null,
@@ -484,6 +518,10 @@ function fixtureCore(options: FixtureOptions) {
         await reply(preview);
         break;
       case "account.profile.review": {
+        if (client !== "codex") {
+          await refuse("unsupported");
+          break;
+        }
         expect(frame.args).toEqual({ account_id: accountId });
         const review: ProfileRecoveryReview = {
           review_id: id(100 + ++reviewNumber),
@@ -564,8 +602,8 @@ function fixtureCore(options: FixtureOptions) {
     replaceProfile: async () => {
       // The same configured path now resolves to a replacement directory.
       const updated = {
-        ...account,
-        home: { ...account.home, canonical_path: replacementHome },
+        ...original,
+        home: { ...original.home, canonical_path: replacementHome },
       };
       accountRows[0] = updated;
       await publish("account.updated", { account: updated });
@@ -706,13 +744,15 @@ function pairedServer(listener: Server) {
 }
 
 const pairedTest = test.extend<{
+  pairedOptions: Pick<FixtureOptions, "client" | "soleAccount" | "fault">;
   paired: {
     origin: string;
     protocols: string[];
     backend: ReturnType<typeof fixtureCore>;
   };
 }>({
-  async paired({ baseURL }, use) {
+  pairedOptions: [{}, { option: true }],
+  async paired({ baseURL, pairedOptions }, use) {
     if (!baseURL)
       throw new Error("The paired fixture needs the preview origin");
     const preview = new URL(baseURL);
@@ -723,7 +763,11 @@ const pairedTest = test.extend<{
     )
       throw new Error("The paired fixture needs a loopback preview");
 
-    const backend = fixtureCore({ phone: true, fault: "profile_changed" });
+    const backend = fixtureCore({
+      phone: true,
+      fault: "profile_changed",
+      ...pairedOptions,
+    });
     const protocols: string[] = [];
     const assets = new AbortController();
     const listener = createServer(async (request, response) => {
@@ -1461,5 +1505,201 @@ for (const [fault, heading] of [
       form.getByRole("button", { name: labels.en.review }),
     ).toHaveCount(0);
     expect(backend.writes()).toEqual([]);
+  });
+}
+
+const qwenGuidance = {
+  en: {
+    alternative: "Select an available account for the replacement.",
+    restore:
+      "Restore the original profile folder on the computer where the account is registered.",
+    savedEffort: "High",
+    defaultEffort: "Default",
+    configured: "From client settings",
+  },
+  ru: {
+    alternative: "Выберите доступный аккаунт для замены.",
+    restore:
+      "Восстановите исходную папку профиля на компьютере, где зарегистрирован аккаунт.",
+    savedEffort: "Высокое",
+    defaultEffort: "По умолчанию",
+    configured: "Из настроек клиента",
+  },
+};
+
+async function expectQwenGuidance(
+  page: Page,
+  backend: ReturnType<typeof fixtureCore>,
+  language: keyof typeof labels,
+  widths: readonly [number, ...number[]],
+  soleAccount: boolean,
+  outputPath: (name: string) => string,
+  origin?: string,
+) {
+  const text = labels[language];
+  const localized = qwenGuidance[language];
+  const scenario = soleAccount ? "restore" : "alternative";
+  const device = origin ? "paired" : "desktop";
+  const { form, header } = await open(page, language, widths[0], origin);
+  const accountField = form.getByRole("combobox", {
+    name: text.account,
+    exact: true,
+  });
+  await expect(accountField).toContainText("Original Qwen");
+  const modelField = form.getByRole("combobox", {
+    name: text.model,
+    exact: true,
+  });
+  const effortField = form.getByRole("combobox", {
+    name: text.effort,
+    exact: true,
+  });
+  const configured = form.getByText(localized.configured, { exact: true });
+  await expect(configured).toBeVisible();
+  await expect(modelField).toContainText(originalModel);
+  await expect(effortField).toHaveText(localized.savedEffort);
+  const session = form.getByRole("radio", { name: text.fresh });
+  await session.check();
+  const noteField = form.getByRole("textbox", { name: text.note });
+  await noteField.fill(note);
+  await expect(form.getByRole("listbox")).toHaveCount(0);
+
+  const reads = backend.catalogueReads();
+  await backend.replaceProfile();
+  const fault = form.getByRole("region", { name: text.changed });
+  const guidance = fault.getByRole("status");
+  await expect(guidance).toHaveText(localized[scenario]);
+  await expect(form.getByRole("listbox")).toHaveCount(0);
+  for (const action of [text.review, text.cancel, text.register, text.select]) {
+    await expect(
+      fault.getByRole("button", { name: action, exact: true }),
+    ).toHaveCount(0);
+  }
+  await expect(accountField).toContainText("Original Qwen");
+  await expect(modelField).toContainText(originalModel);
+  await expect(effortField).toHaveText(localized.savedEffort);
+  await expect(session).toBeChecked();
+  await expect(noteField).toHaveValue(note);
+
+  await effortField.click();
+  const effortMenu = form.getByRole("listbox", { name: text.effort });
+  const savedEffort = effortMenu.getByRole("option", {
+    name: localized.savedEffort,
+    exact: true,
+  });
+  await expect(effortMenu.getByRole("option")).toHaveCount(2);
+  await expect(
+    effortMenu.getByRole("option", {
+      name: localized.defaultEffort,
+      exact: true,
+    }),
+  ).toBeEnabled();
+  await expect(savedEffort).toHaveAttribute("aria-selected", "true");
+  await expect(savedEffort).toHaveAttribute("aria-disabled", "true");
+  await effortField.press("Escape");
+  await expect(effortField).toBeFocused();
+  await expect(form.getByRole("listbox")).toHaveCount(0);
+  expect(backend.catalogueReads()).toBe(reads + 1);
+
+  await choose(form, text.model, text.other);
+  const model = form.getByRole("textbox", { name: text.custom });
+  await expect(model).toBeFocused();
+  await model.fill(unlistedModel);
+  await expect(model).toHaveValue(unlistedModel);
+  await expect(effortField).toHaveCount(0);
+  await expect(session).toBeChecked();
+  await expect(noteField).toHaveValue(note);
+  await expect.poll(backend.catalogueReads).toBe(reads + 2);
+
+  for (const width of widths) {
+    if (width !== widths[0]) await page.setViewportSize({ width, height: 900 });
+    if (width > 390)
+      await expect(page.locator("nav.rail .project-list")).toBeVisible();
+    await guidance.scrollIntoViewIfNeeded();
+    if (device === "paired") await expectClearOfFooter(guidance);
+    await expect(guidance).toBeInViewport({ ratio: 1 });
+    expect(
+      await fault.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(1);
+    await shot(page, {
+      path: outputPath(
+        `profile-qwen-${device}-${scenario}-${language}-${width}.png`,
+      ),
+      animations: "disabled",
+    });
+  }
+  expect(backend.catalogueReads()).toBe(reads + 2);
+
+  if (!soleAccount) {
+    await choose(form, text.account, "Other Qwen");
+    await expect(accountField).toContainText("Other Qwen");
+    await expect(fault).toHaveCount(0);
+    await expect(configured).toBeVisible();
+    expect(backend.catalogueReads()).toBe(reads + 3);
+    await expect(model).toHaveValue(unlistedModel);
+    await expect(effortField).toHaveCount(0);
+    await expect(session).toBeChecked();
+    await expect(noteField).toHaveValue(note);
+  }
+  await expect(header.locator(".role-tab-account dd")).toHaveText(
+    "Original Qwen",
+  );
+  await expect(header.locator(".role-tab-facts")).toContainText(originalModel);
+  await expect(page).toHaveURL(new RegExp(`project=${projectId}`));
+  expect(backend.operations()).toEqual([]);
+  expect(backend.writes()).toEqual([]);
+}
+
+for (const soleAccount of [false, true]) {
+  const scenario = soleAccount
+    ? "restore the original folder"
+    : "choose another account";
+  pairedTest.describe(`Qwen profile guidance to ${scenario}`, () => {
+    pairedTest.use({
+      pairedOptions: { client: "qwen_code", soleAccount, fault: undefined },
+    });
+    for (const language of ["en", "ru"] as const) {
+      pairedTest(
+        `${language} desktop keeps the draft with Qwen profile guidance to ${scenario}`,
+        async ({ page }, info) => {
+          const backend = await fixture(page, {
+            client: "qwen_code",
+            soleAccount,
+          });
+          await expectQwenGuidance(
+            page,
+            backend,
+            language,
+            [1024, 1200, 1440],
+            soleAccount,
+            (name) => info.outputPath(name),
+          );
+        },
+      );
+
+      pairedTest(
+        `${language} paired phone keeps the draft with Qwen profile guidance to ${scenario}`,
+        async ({ page, paired: { origin, protocols, backend } }, info) => {
+          await page.addInitScript(() =>
+            localStorage.setItem(
+              "ade.lan.device.v1",
+              "synthetic-pairing-proof",
+            ),
+          );
+          await expectQwenGuidance(
+            page,
+            backend,
+            language,
+            [390],
+            soleAccount,
+            (name) => info.outputPath(name),
+            origin,
+          );
+          expect(protocols).toEqual(["ade-core.1", "ade-core.1"]);
+        },
+      );
+    }
   });
 }

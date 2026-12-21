@@ -12,6 +12,7 @@ import type {
   ProfileRecoveryReview,
 } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
+import type { Common_AccountClient } from "../ipc/wire.generated";
 import { strings } from "../strings";
 
 const text = strings.handover.profile;
@@ -84,6 +85,8 @@ export function ProfileRecovery(props: {
   headingId: string;
   code: string | null | undefined;
   resolvedId: string | null | undefined;
+  client: Common_AccountClient;
+  hasAlternative: () => boolean;
   target: string | undefined;
   targetLabel: string | undefined;
   desktopOwner: boolean;
@@ -312,9 +315,13 @@ export function ProfileRecovery(props: {
     const attempted = accountId ? props.attempted(accountId) : undefined;
     if (attempted === "registered") return text.chooseRegistration;
     if (attempted === "pending") return text.uncertain;
-    if (changed() && !props.desktopOwner) return text.desktop;
-    if (changed() && !props.actions) return text.upgrade;
-    if (changed() && !props.target) return text.chooseAccount;
+    if (changed()) {
+      if (props.client !== "codex")
+        return props.hasAlternative() ? text.chooseAccount : text.restoreFolder;
+      if (!props.target) return text.chooseAccount;
+      if (!props.desktopOwner) return text.desktop;
+      if (!props.actions) return text.upgrade;
+    }
     return problem()?.next;
   };
 
