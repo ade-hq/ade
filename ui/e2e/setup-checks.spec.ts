@@ -1,4 +1,7 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { once, type EventEmitter } from "node:events";
+import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import type {
   Common_Account,
   Common_Project,
@@ -85,6 +88,7 @@ type Options = {
   ops?: Common_Grant["ops"];
   holdFirstDetection?: boolean;
   refresh?: "stale" | "fail" | "profile-output" | "fallback";
+  windowsStub?: boolean;
 };
 
 const profileOutput = "The login-shell profile wrote output";
@@ -131,6 +135,7 @@ function fixture(options: Options = {}) {
     release = resolve;
   });
   let detections = 0;
+  let heldStatus: Promise<void> | undefined;
 
   async function answer(frame: Request) {
     if (frame.t === "hello")
@@ -168,9 +173,15 @@ function fixture(options: Options = {}) {
       },
     });
     switch (frame.op) {
-      case "core.status":
-        return reply({ ...status(), limits });
+      case "core.status": {
+        const result = { ...status(), limits };
+        const wait = heldStatus;
+        heldStatus = undefined;
+        if (wait) await wait;
+        return reply(result);
+      }
       case "core.reload_environment":
+        if (options.windowsStub) return error("os_error");
         if (options.refresh === "fail") return error("timeout");
         if (options.refresh !== "stale") readAt = later;
         return reply({ environment: environment(later) });
@@ -194,6 +205,7 @@ function fixture(options: Options = {}) {
       case "account.list":
         return reply({ accounts: installed ? [account] : [] });
       case "account.detect": {
+        if (options.windowsStub) return error("unsupported");
         const present = installed;
         if (++detections === 1 && options.holdFirstDetection) await held;
         return reply({
@@ -224,6 +236,13 @@ function fixture(options: Options = {}) {
     requests,
     answer,
     release: () => release(),
+    holdNextStatus() {
+      let respond = () => {};
+      heldStatus = new Promise<void>((resolve) => {
+        respond = resolve;
+      });
+      return respond;
+    },
     fix: () => {
       installed = true;
     },
@@ -236,6 +255,8 @@ function desktopBridge({ desktop, candidate, project }: Bridge) {
     adeSetupFrame: (request: Request) => Promise<object | undefined>;
     adeSetupDisconnect?: () => void;
     adeSetupDetectionsDelivered?: number;
+    adeSetupLastStatusDelivered?: number;
+    adeSetupRefreshRequested?: boolean;
   };
   const callbacks = new Map<number, (message: unknown) => void>();
   let nextCallback = 1;
@@ -286,9 +307,13 @@ function desktopBridge({ desktop, candidate, project }: Bridge) {
             const frame = JSON.parse(
               decoder.decode(body.subarray(1)),
             ) as Request;
+            if (frame.op === "core.reload_environment")
+              receive.adeSetupRefreshRequested = true;
             void receive.adeSetupFrame(frame).then((response) => {
               if (!response || disconnected) return;
               send(0, response);
+              if (frame.op === "core.status")
+                receive.adeSetupLastStatusDelivered = frame.id;
               if (frame.op === "account.detect")
                 receive.adeSetupDetectionsDelivered =
                   (receive.adeSetupDetectionsDelivered ?? 0) + 1;
@@ -335,6 +360,46 @@ async function capture(
 
 function panel(page: Page) {
   return page.locator(".setup-checks");
+}
+
+type PairedSocket = {
+  protocol: string;
+  on(event: "message", receive: (message: Buffer) => Promise<void>): void;
+  send(message: string): void;
+  terminate(): void;
+};
+
+type PairedServer = EventEmitter & {
+  address(): AddressInfo | string | null;
+  clients: ReadonlySet<PairedSocket>;
+  close(done: () => void): void;
+};
+
+function pairedServer() {
+  // A mock-only WebSocketRoute copies the offered protocol into its fake
+  // socket. Use Playwright's pinned WebSocket server for a real HTTP upgrade.
+  const require = createRequire(import.meta.url);
+  const fromTest = createRequire(
+    require.resolve("@playwright/test/package.json"),
+  );
+  const fromPlaywright = createRequire(
+    fromTest.resolve("playwright/package.json"),
+  );
+  const { wsServer } = fromPlaywright("playwright-core/lib/utilsBundle") as {
+    wsServer: new (options: {
+      host: string;
+      port: number;
+      path: string;
+      handleProtocols: (protocols: Set<string>) => string | false;
+    }) => PairedServer;
+  };
+  return new wsServer({
+    host: "127.0.0.1",
+    port: 0,
+    path: "/core",
+    handleProtocols: (protocols) =>
+      protocols.has("ade-core.1") ? "ade-core.1" : false,
+  });
 }
 
 for (const [locale, check, missing] of [
@@ -531,6 +596,80 @@ test.describe("setup behavior", () => {
     });
   }
 
+  test.describe("Windows desktop setup", () => {
+    test.use({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+
+    test("keeps PowerShell guidance when the environment refresh fails", async ({
+      page,
+    }) => {
+      const core = await openDesktop(page, { windowsStub: true });
+      const setup = panel(page);
+      await setup.getByRole("button", { name: "Check setup" }).click();
+      await expect(setup.getByText("Unavailable", { exact: true })).toHaveCount(
+        2,
+      );
+      await setup
+        .getByRole("button", { name: "Refresh environment and check" })
+        .click();
+      await expect(setup.getByText("Unknown", { exact: true })).toHaveCount(2);
+      await expect(
+        setup.getByText("Could not confirm Git after the environment refresh."),
+      ).toBeVisible();
+      await expect(
+        setup.getByText(/git --version in PowerShell/),
+      ).toBeVisible();
+      await expect(
+        setup.getByText(/verify it starts from PowerShell/),
+      ).toBeVisible();
+      await expect(setup.getByText("Found", { exact: true })).toHaveCount(0);
+      await expect(setup).not.toContainText("/synthetic/program");
+      expect(
+        core.requests.filter(({ op }) => op === "core.reload_environment"),
+      ).toHaveLength(1);
+      expect(
+        core.requests.filter(({ op }) => op === "account.detect"),
+      ).toHaveLength(1);
+    });
+  });
+
+  test("skipping during the pre-refresh status prevents the reload after the reply", async ({
+    page,
+  }) => {
+    const core = await openDesktop(page);
+    const setup = panel(page);
+    await setup.getByRole("button", { name: "Check setup" }).click();
+    await expect(setup.getByText("Missing", { exact: true })).toHaveCount(2);
+    const nextRequest = core.requests.length;
+    const respond = core.holdNextStatus();
+    await setup
+      .getByRole("button", { name: "Refresh environment and check" })
+      .click();
+    const baselineId = () =>
+      core.requests.slice(nextRequest).find(({ op }) => op === "core.status")
+        ?.id;
+    await expect.poll(baselineId).toBeDefined();
+    expect(
+      core.requests.some(({ op }) => op === "core.reload_environment"),
+    ).toBe(false);
+
+    await setup.getByRole("button", { name: "Skip" }).click();
+    await expect(setup).toHaveCount(0);
+    respond();
+    await expect
+      .poll(() =>
+        page.evaluate(() => Reflect.get(window, "adeSetupLastStatusDelivered")),
+      )
+      .toBe(baselineId());
+    expect(
+      await page.evaluate(() =>
+        Reflect.get(window, "adeSetupRefreshRequested"),
+      ),
+    ).toBeUndefined();
+    expect(
+      core.requests.some(({ op }) => op === "core.reload_environment"),
+    ).toBe(false);
+  });
+
   test("allows skip before checking with zero candidates and remembers it in this window", async ({
     page,
   }) => {
@@ -614,6 +753,7 @@ test.describe("setup behavior", () => {
 
   test("a paired browser uses only granted reads and never offers refresh", async ({
     page,
+    baseURL,
   }) => {
     const core = fixture({
       phone: true,
@@ -627,43 +767,70 @@ test.describe("setup behavior", () => {
     await page.addInitScript(() =>
       localStorage.setItem("ade.lan.device.v1", "fixture-session"),
     );
-    await page.route(
-      (url) => url.pathname === "/",
-      async (route) => {
-        const response = await route.fetch();
-        const body = (await response.text()).replace(
-          "<head>",
-          '<head><meta name="ade-core" content="lan">',
-        );
-        await route.fulfill({ response, body });
-      },
-    );
-    await page.routeWebSocket("**/core", (socket) => {
-      socket.onMessage(async (message) => {
+    if (!baseURL)
+      throw new Error("The paired setup fixture needs the preview origin");
+    const server = pairedServer();
+    const negotiated: string[] = [];
+    server.on("connection", (socket: PairedSocket) => {
+      negotiated.push(socket.protocol);
+      socket.on("message", async (message) => {
         const response = await core.answer(
           JSON.parse(message.toString()) as Request,
         );
         if (response) socket.send(JSON.stringify(response));
       });
     });
-    await page.goto("/");
-    const setup = panel(page);
-    await setup.getByRole("button", { name: "Check setup" }).click();
-    await expect(setup.getByText("Missing", { exact: true })).toBeVisible();
-    await expect(setup.getByText("Unavailable", { exact: true })).toBeVisible();
-    await expect(page.locator("#projects")).not.toContainText(
-      "/synthetic/projects",
-    );
-    await setup.getByRole("button", { name: "Check again" }).click();
-    await expect
-      .poll(
-        () => core.requests.filter(({ op }) => op === "account.detect").length,
-      )
-      .toBe(2);
-    expect(
-      core.requests.some(
-        ({ op }) => op === "account.list" || op === "core.reload_environment",
-      ),
-    ).toBe(false);
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("The paired setup fixture has no loopback port");
+      const origin = `http://127.0.0.1:${address.port}`;
+      await page.route(`${origin}/**`, async (route) => {
+        const url = new URL(route.request().url());
+        const preview = new URL(baseURL);
+        preview.pathname = url.pathname;
+        preview.search = url.search;
+        const response = await page.request.get(preview.href);
+        if (url.pathname !== "/") {
+          await route.fulfill({ response });
+          return;
+        }
+        const body = (await response.text()).replace(
+          "<head>",
+          '<head><meta name="ade-core" content="lan">',
+        );
+        await route.fulfill({ response, body });
+      });
+      await page.goto(origin);
+      const setup = panel(page);
+      await setup.getByRole("button", { name: "Check setup" }).click();
+      expect(negotiated).toEqual(["ade-core.1", "ade-core.1"]);
+      await expect(setup.getByText("Missing", { exact: true })).toBeVisible();
+      await expect(
+        setup.getByText("Unavailable", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        setup.getByRole("button", { name: "Refresh environment and check" }),
+      ).toHaveCount(0);
+      await expect(page.locator("#projects")).not.toContainText(
+        "/synthetic/projects",
+      );
+      await setup.getByRole("button", { name: "Check again" }).click();
+      await expect
+        .poll(
+          () =>
+            core.requests.filter(({ op }) => op === "account.detect").length,
+        )
+        .toBe(2);
+      expect(
+        core.requests.some(
+          ({ op }) => op === "account.list" || op === "core.reload_environment",
+        ),
+      ).toBe(false);
+    } finally {
+      for (const socket of server.clients) socket.terminate();
+      await new Promise<void>((resolve) => server.close(resolve));
+    }
   });
 });

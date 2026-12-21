@@ -69,5 +69,6 @@
   align-items: center;
   justify-self: start;
   min-block-size: var(--touch-target);
+  color: var(--accent-text);
   text-decoration: underline;
 }

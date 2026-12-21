@@ -114,6 +114,9 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
       : false;
   };
   const refreshing = () => liveRun()?.refresh && pending();
+  const needsWindowsHelp = (result: Result) =>
+    platform() === "windows" &&
+    (result === "unavailable" || (result === "unknown" && liveRun()?.refresh));
   const accountsHref = () => settingsHref("accounts");
 
   return (
@@ -133,7 +136,14 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
         >
           {run() ? copy().recheck : copy().check}
         </button>
-        <button type="button" class="quiet" onClick={props.onSkip}>
+        <button
+          type="button"
+          class="quiet"
+          onClick={() => {
+            generation += 1;
+            props.onSkip();
+          }}
+        >
           {copy().skip}
         </button>
       </div>
@@ -159,9 +169,17 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
               <Show when={state().git === "unknown" && liveRun()?.refresh}>
                 <p class="muted">{copy().refreshUnconfirmed}</p>
               </Show>
-              <Show when={state().git === "unavailable" && localDesktop()}>
+              <Show
+                when={
+                  localDesktop() &&
+                  (state().git === "unavailable" ||
+                    needsWindowsHelp(state().git))
+                }
+              >
                 <p class="muted">
-                  {platform() === "windows" ? copy().windowsHelp + " " : ""}
+                  {platform() === "windows" && state().git === "unavailable"
+                    ? copy().windowsHelp + " "
+                    : ""}
                   {copy().gitHelp[platform()]}
                 </p>
               </Show>
@@ -170,13 +188,12 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
               <Show when={state().clients === "missing"}>
                 <p class="muted">{copy().clientHelp[platform()]}</p>
               </Show>
-              <Show
-                when={
-                  state().clients === "unavailable" && platform() === "windows"
-                }
-              >
+              <Show when={needsWindowsHelp(state().clients)}>
                 <p class="muted">
-                  {copy().windowsHelp} {copy().clientHelp.windows}
+                  {state().clients === "unavailable"
+                    ? copy().windowsHelp + " "
+                    : ""}
+                  {copy().clientHelp.windows}
                 </p>
               </Show>
             </CheckRow>
