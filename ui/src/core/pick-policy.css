@@ -107,6 +107,14 @@
   rotate: 180deg;
 }
 
+.pick-rule-source {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pick-rule-tier-input {
   display: flex;
   grid-column: 1 / -1;
