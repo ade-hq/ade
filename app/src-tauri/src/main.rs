@@ -160,6 +160,7 @@ fn main() {
                     && window.state::<window_close::CloseRequests>().ask_webview(
                         window
                             .state::<Bridge>()
+                            .core_starts
                             .closing_core
                             .load(std::sync::atomic::Ordering::Acquire),
                     ) =>

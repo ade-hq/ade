@@ -451,7 +451,7 @@ async fn invoke(webview: Webview, operation: Operation) -> Reply {
         let bridge = app.state::<Bridge>();
         let gate = Gate {
             operations: &OPERATIONS,
-            closing_core: &bridge.closing_core,
+            closing_core: &bridge.core_starts.closing_core,
         };
         let result = run_operation(
             gate,
@@ -471,10 +471,14 @@ async fn invoke(webview: Webview, operation: Operation) -> Reply {
                 })
             },
             |(platform, _)| {
+                let starts = &bridge.core_starts;
+                let Ok(admission) = starts.admit() else {
+                    return false;
+                };
                 start_after_restore(
                     gate,
                     || sibling(platform).and_then(|core| matching_build(gate, &core)),
-                    || start_core(platform).is_ok(),
+                    || start_core(platform, starts, admission).is_ok(),
                 )
             },
         );
@@ -510,7 +514,10 @@ pub(crate) async fn daily_backup_restore(webview: Webview, id: String) -> Reply 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::CoreStarts;
+    use ade_platform::{PlatformError, Started, Stopped};
     use serde_json::json;
+    use std::sync::Arc;
 
     fn test_gate(operations: &Operations) -> Gate<'_> {
         static CORE_OPEN: AtomicBool = AtomicBool::new(false);
@@ -990,5 +997,108 @@ mod tests {
             assert!(read.join().unwrap().is_none());
             assert_eq!(gate.admit().err(), Some(Status::Unavailable));
         });
+    }
+
+    #[test]
+    fn a_late_install_cannot_submit_after_close_even_if_stop_fails() {
+        for stop_succeeds in [true, false] {
+            let starts = Arc::new(CoreStarts::default());
+            let admission = starts.admit().unwrap();
+            let start = starts.start(
+                admission,
+                || {
+                    // Installation began before close. The stop completes
+                    // before the installation returns to its start caller.
+                    let closing = starts.begin_close().unwrap();
+                    assert!(starts.admit().is_err());
+                    let stopped = closing.stop_after_starts(
+                        Duration::ZERO,
+                        || panic!("there was no submitted start to observe"),
+                        || {
+                            if stop_succeeds {
+                                Ok(Stopped::NotRunning)
+                            } else {
+                                Err(PlatformError::unsupported("test stop"))
+                            }
+                        },
+                    );
+                    assert_eq!(stopped.is_ok(), stop_succeeds);
+                    if stop_succeeds {
+                        closing.keep_closed();
+                    }
+                    Ok(())
+                },
+                || panic!("the late install did not submit a start"),
+                || panic!("submitted a start after close"),
+            );
+            assert!(matches!(start, Err(PlatformError::Closed { .. })));
+            assert_eq!(starts.admit().is_ok(), !stop_succeeds);
+        }
+    }
+
+    #[test]
+    fn submitted_start_requires_a_live_record_and_an_actual_stop() {
+        let starts = Arc::new(CoreStarts::default());
+        let start = starts.start(
+            starts.admit().unwrap(),
+            || Ok(()),
+            || panic!("no prior start to observe"),
+            || {
+                let closing = starts.begin_close().unwrap();
+                let stopped = closing.stop_after_starts(
+                    Duration::ZERO,
+                    || panic!("the submission has not returned"),
+                    || panic!("stop cannot settle an in-flight submission"),
+                );
+                assert!(matches!(stopped, Err(PlatformError::Timeout { .. })));
+                Ok(Started::ServiceManager)
+            },
+        );
+        assert!(matches!(start, Err(PlatformError::Closed { .. })));
+
+        let stale_observation = starts.start(
+            starts.admit().unwrap(),
+            || Ok(()),
+            || {
+                let closing = starts.begin_close().unwrap();
+                let stopped = closing.stop_after_starts(
+                    Duration::ZERO,
+                    || Ok(true),
+                    || Ok(Stopped::NotRunning),
+                );
+                assert!(matches!(stopped, Err(PlatformError::Timeout { .. })));
+                Ok(true)
+            },
+            || panic!("submitted another start while the first was unresolved"),
+        );
+        assert!(matches!(
+            stale_observation,
+            Err(PlatformError::Closed { .. })
+        ));
+
+        let closing = starts.begin_close().unwrap();
+        assert!(matches!(
+            closing.stop_after_starts(
+                Duration::ZERO,
+                || Ok(false),
+                || panic!("stop cannot confirm a launch with no live record"),
+            ),
+            Err(PlatformError::Timeout { .. })
+        ));
+        drop(closing);
+
+        let closing = starts.begin_close().unwrap();
+        assert!(matches!(
+            closing.stop_after_starts(Duration::ZERO, || Ok(true), || Ok(Stopped::NotRunning)),
+            Err(PlatformError::Timeout { .. })
+        ));
+        drop(closing);
+
+        let closing = starts.begin_close().unwrap();
+        closing
+            .stop_after_starts(Duration::ZERO, || Ok(true), || Ok(Stopped::Graceful))
+            .unwrap();
+        closing.keep_closed();
+        assert!(starts.admit().is_err());
     }
 }

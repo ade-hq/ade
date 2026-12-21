@@ -13,6 +13,11 @@ use serde::Serialize;
 use tauri::async_runtime::JoinHandle;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
+#[cfg(not(feature = "e2e"))]
+use {
+    ade_platform::{InstancePhase, START_BOUND, StartWait, Started, Stopped},
+    std::{sync::atomic::AtomicBool, time::Instant},
+};
 
 use crate::frames::{self, EndReason};
 
@@ -90,7 +95,8 @@ pub struct Bridge {
     /// One platform per process (platform.md 1.1), built when a window first opens the core.
     platform: OnceLock<Result<Arc<Platform>, String>>,
     next: AtomicU32,
-    pub(crate) closing_core: std::sync::atomic::AtomicBool,
+    #[cfg(not(feature = "e2e"))]
+    pub(crate) core_starts: Arc<CoreStarts>,
     connections: Connections,
 }
 
@@ -100,7 +106,8 @@ impl Bridge {
             config,
             platform: OnceLock::new(),
             next: AtomicU32::new(1),
-            closing_core: Default::default(),
+            #[cfg(not(feature = "e2e"))]
+            core_starts: Arc::default(),
             connections: Arc::default(),
         }
     }
@@ -146,10 +153,228 @@ impl Bridge {
     }
 }
 
-/// What `core_open` does before it connects: install and start the core beside this executable.
 #[cfg(not(feature = "e2e"))]
-fn prepare(platform: &Platform) -> Result<(), PlatformError> {
-    start_core(platform)
+#[derive(Default)]
+pub(crate) struct CoreStarts {
+    pub(crate) closing_core: AtomicBool,
+    slot: Mutex<StartSlot>,
+}
+
+#[cfg(not(feature = "e2e"))]
+#[derive(Default)]
+struct StartSlot {
+    // A failed close reopens admission with a fresh epoch.
+    close_epoch: u64,
+    launch_id: u64,
+    launch: Launch,
+}
+
+#[cfg(not(feature = "e2e"))]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Launch {
+    #[default]
+    Idle,
+    Submitting,
+    AwaitingInstance,
+}
+
+#[cfg(not(feature = "e2e"))]
+#[derive(Clone, Copy)]
+pub(crate) struct StartAdmission(u64);
+
+#[cfg(not(feature = "e2e"))]
+impl CoreStarts {
+    fn lock(&self) -> MutexGuard<'_, StartSlot> {
+        self.slot.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn check_open(&self) -> Result<(), PlatformError> {
+        if self.closing_core.load(Ordering::Acquire) {
+            return Err(PlatformError::Closed {
+                what: "the core start admission",
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn admit(&self) -> Result<StartAdmission, PlatformError> {
+        let slot = self.lock();
+        self.check_open()?;
+        Ok(StartAdmission(slot.close_epoch))
+    }
+
+    pub(crate) fn check(&self, admission: StartAdmission) -> Result<(), PlatformError> {
+        self.check_admission(&self.lock(), admission)
+    }
+
+    fn check_admission(
+        &self,
+        slot: &StartSlot,
+        admission: StartAdmission,
+    ) -> Result<(), PlatformError> {
+        self.check_open()?;
+        if admission.0 != slot.close_epoch {
+            return Err(PlatformError::Closed {
+                what: "the prior core start admission",
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn start(
+        &self,
+        admission: StartAdmission,
+        prepare: impl FnOnce() -> Result<(), PlatformError>,
+        running: impl FnOnce() -> Result<bool, PlatformError>,
+        submit: impl FnOnce() -> Result<Started, PlatformError>,
+    ) -> Result<(), PlatformError> {
+        self.check(admission)?;
+        prepare()?;
+        let mut slot = self.lock();
+        self.check_admission(&slot, admission)?;
+        match slot.launch {
+            Launch::AwaitingInstance => {
+                let id = slot.launch_id;
+                drop(slot);
+                let observed = self.observe_launch(admission, id, running)?;
+                self.check(admission)?;
+                if observed {
+                    return Ok(());
+                }
+                return Err(PlatformError::Conflict {
+                    what: "core startup",
+                    reason: "a previous start has yet to report a live instance".into(),
+                });
+            }
+            Launch::Submitting => {
+                return Err(PlatformError::Conflict {
+                    what: "core startup",
+                    reason: "another start is being submitted".into(),
+                });
+            }
+            Launch::Idle => {
+                slot.launch_id = slot.launch_id.wrapping_add(1);
+                slot.launch = Launch::Submitting;
+            }
+        }
+        drop(slot);
+
+        // Close can see this submission before the platform call returns. A
+        // manager acknowledgement (or error) need not settle the launch.
+        let result = submit();
+        self.lock().launch = match &result {
+            Ok(Started::AlreadyRunning { .. } | Started::Detached { .. })
+            | Err(PlatformError::Unsupported { .. }) => Launch::Idle,
+            Ok(Started::ServiceManager) | Err(_) => Launch::AwaitingInstance,
+        };
+        result.and_then(|_| self.check(admission))
+    }
+
+    fn observe_launch(
+        &self,
+        admission: StartAdmission,
+        id: u64,
+        running: impl FnOnce() -> Result<bool, PlatformError>,
+    ) -> Result<bool, PlatformError> {
+        self.check(admission)?;
+        if !running()? {
+            return Ok(false);
+        }
+        let mut slot = self.lock();
+        self.check_admission(&slot, admission)?;
+        if slot.launch_id != id {
+            return Ok(false);
+        }
+        if slot.launch == Launch::AwaitingInstance {
+            slot.launch = Launch::Idle;
+        }
+        Ok(true)
+    }
+
+    fn awaiting_instance(&self) -> Option<u64> {
+        let slot = self.lock();
+        (slot.launch == Launch::AwaitingInstance).then_some(slot.launch_id)
+    }
+
+    pub(crate) fn begin_close(self: &Arc<Self>) -> Result<ClosingCore, PlatformError> {
+        let mut slot = self.lock();
+        self.check_open()?;
+        self.closing_core.store(true, Ordering::Release);
+        slot.close_epoch = slot.close_epoch.wrapping_add(1);
+        Ok(ClosingCore {
+            starts: self.clone(),
+            reopen: true,
+        })
+    }
+}
+
+/// Keeps start admission closed through the stop and window destruction.
+#[cfg(not(feature = "e2e"))]
+pub(crate) struct ClosingCore {
+    starts: Arc<CoreStarts>,
+    reopen: bool,
+}
+
+#[cfg(not(feature = "e2e"))]
+impl ClosingCore {
+    pub(crate) fn stop(&self, platform: &Platform) -> Result<(), PlatformError> {
+        self.stop_after_starts(
+            START_BOUND,
+            || core_has_record(platform),
+            || platform.lifetime.stop(ade_platform::DEFAULT_STOP_BUDGET),
+        )
+    }
+
+    pub(crate) fn stop_after_starts(
+        &self,
+        wait: Duration,
+        mut running: impl FnMut() -> Result<bool, PlatformError>,
+        mut stop: impl FnMut() -> Result<Stopped, PlatformError>,
+    ) -> Result<(), PlatformError> {
+        let deadline = Instant::now() + wait;
+        loop {
+            let launch = self.starts.lock().launch;
+            match launch {
+                Launch::Idle => return stop().map(drop),
+                // A rendezvous that disappears before stop leaves the launch
+                // unresolved, just as an empty rendezvous does.
+                Launch::AwaitingInstance if running()? && stop()? != Stopped::NotRunning => {
+                    self.starts.lock().launch = Launch::Idle;
+                    return Ok(());
+                }
+                Launch::Submitting | Launch::AwaitingInstance => {}
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(PlatformError::Timeout {
+                    what: "confirm the outstanding core start before stopping",
+                    after: wait,
+                });
+            }
+            std::thread::sleep(left.min(Duration::from_millis(20)));
+        }
+    }
+
+    pub(crate) fn keep_closed(mut self) {
+        self.reopen = false;
+    }
+}
+
+#[cfg(not(feature = "e2e"))]
+impl Drop for ClosingCore {
+    fn drop(&mut self) {
+        if self.reopen {
+            self.starts.closing_core.store(false, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(not(feature = "e2e"))]
+fn core_has_record(platform: &Platform) -> Result<bool, PlatformError> {
+    Ok(platform
+        .lifetime
+        .running()?
+        .is_some_and(|record| record.phase != InstancePhase::Stopping))
 }
 
 /// An e2e build only connects to the named endpoint of the test core its script started
@@ -162,24 +387,32 @@ fn prepare(_platform: &Platform) -> Result<(), PlatformError> {
 /// Makes the core startable and starts it without waiting for it (platform.md 3, 9.4): the core
 /// is the executable beside this one. A build without it can still reach a core that runs.
 #[cfg(not(feature = "e2e"))]
-pub(crate) fn start_core(platform: &Platform) -> Result<(), PlatformError> {
-    match platform
-        .paths
-        .bundled_exe(ade_platform::portable::names::CORE_EXE)
-    {
-        Ok(core) => {
-            platform.lifetime.install(&core)?;
-        }
-        Err(missing) => {
-            if platform.lifetime.running()?.is_none() {
-                return Err(missing);
+pub(crate) fn start_core(
+    platform: &Platform,
+    starts: &CoreStarts,
+    admission: StartAdmission,
+) -> Result<(), PlatformError> {
+    starts.start(
+        admission,
+        || {
+            match platform
+                .paths
+                .bundled_exe(ade_platform::portable::names::CORE_EXE)
+            {
+                Ok(core) => {
+                    platform.lifetime.install(&core)?;
+                }
+                Err(missing) => {
+                    if platform.lifetime.running()?.is_none() {
+                        return Err(missing);
+                    }
+                }
             }
-        }
-    }
-    platform
-        .lifetime
-        .start(ade_platform::StartWait::No)
-        .map(drop)
+            Ok(())
+        },
+        || core_has_record(platform),
+        || platform.lifetime.start(StartWait::No),
+    )
 }
 
 /// Forwards the core's frames to the channel until the stream ends, then sends the end message.
@@ -213,12 +446,21 @@ pub async fn core_open(
     bridge: tauri::State<'_, Bridge>,
     channel: Channel,
 ) -> Result<Opened, BridgeError> {
-    if bridge.closing_core.load(Ordering::Acquire) {
-        return Err(BridgeError::closed("the window is closing"));
-    }
+    #[cfg(not(feature = "e2e"))]
+    let admission = bridge
+        .core_starts
+        .admit()
+        .map_err(|_| BridgeError::closed("the window is closing"))?;
     let platform = bridge.platform()?;
     let starter = platform.clone();
-    tauri::async_runtime::spawn_blocking(move || prepare(&starter))
+    #[cfg(not(feature = "e2e"))]
+    let prepare_core = {
+        let starts = bridge.core_starts.clone();
+        move || start_core(&starter, &starts, admission)
+    };
+    #[cfg(feature = "e2e")]
+    let prepare_core = move || prepare(&starter);
+    tauri::async_runtime::spawn_blocking(prepare_core)
         .await
         .map_err(BridgeError::unreachable)?
         .map_err(BridgeError::unreachable)?;
@@ -227,6 +469,15 @@ pub async fn core_open(
         .connect(CONNECT_TIMEOUT)
         .await
         .map_err(BridgeError::unreachable)?;
+    #[cfg(not(feature = "e2e"))]
+    {
+        let starts = bridge.core_starts.clone();
+        if let Some(id) = starts.awaiting_instance() {
+            let _observer = tauri::async_runtime::spawn_blocking(move || {
+                starts.observe_launch(admission, id, || core_has_record(&platform))
+            });
+        }
+    }
     let (reader, writer) = tokio::io::split(connection.stream);
     let label = webview.label().to_owned();
     bridge.close_label(&label);
