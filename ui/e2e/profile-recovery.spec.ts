@@ -1172,7 +1172,11 @@ for (const language of ["en", "ru"] as const) {
       const noteField = form.getByRole("textbox", { name: text.note });
       await noteField.fill(note);
       const agentNote = form.getByRole("checkbox", { name: text.agentNote });
+      await expect(agentNote).toBeEnabled();
+      await expect(agentNote).toBeChecked();
       await agentNote.uncheck();
+      await expect(agentNote).toBeEnabled();
+      await expect(agentNote).not.toBeChecked();
 
       const modelFieldButton = form.getByRole("combobox", {
         name: text.model,
@@ -1314,6 +1318,7 @@ for (const language of ["en", "ru"] as const) {
         await effortField.press("Escape");
       }
       await expect(noteField).toHaveValue(note);
+      await expect(agentNote).toBeEnabled();
       await expect(agentNote).not.toBeChecked();
       await expect(freshSession).toBeChecked();
       await expect(
