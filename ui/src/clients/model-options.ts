@@ -163,13 +163,11 @@ export function createModelOptions(
     const state = view();
     return state?.selection === selection() ? state : undefined;
   };
-  const menus = new Set<Menu>();
-  const menuOpen = () => menus.size > 0;
+  let modelOpen = false;
   const retired = new WeakSet<Pending>();
   let picker:
     | {
         open: () => void;
-        watch: () => void;
         close: () => void;
         refresh: () => void;
       }
@@ -200,7 +198,6 @@ export function createModelOptions(
     const foreground = (scope: Scope) => owner.modelOptions(scope);
     const codex = args.client === "codex";
     const pollKey = codex ? JSON.stringify([key, "passive"]) : key;
-    const pollingMenuOpen = () => (codex ? menus.has("model") : menuOpen());
     const pollReader = () => {
       const list = state.options?.catalog;
       if (!list) return null;
@@ -225,13 +222,7 @@ export function createModelOptions(
 
     function schedule() {
       stopTimer();
-      if (
-        !pending &&
-        current() &&
-        pollingMenuOpen() &&
-        visible() &&
-        pollReader()
-      ) {
+      if (!pending && current() && modelOpen && visible() && pollReader()) {
         timer = setTimeout(() => void read(true), pollDelay);
       }
     }
@@ -311,7 +302,7 @@ export function createModelOptions(
     }
 
     async function read(passive: boolean) {
-      if (!current() || (passive && (!pollingMenuOpen() || !visible()))) return;
+      if (!current() || (passive && (!modelOpen || !visible()))) return;
       const reader = passive ? pollReader() : foreground;
       if (!reader) return;
       if (pending) {
@@ -323,10 +314,7 @@ export function createModelOptions(
       const accepted = () =>
         current() &&
         (!passive ||
-          (started === activity &&
-            pollingMenuOpen() &&
-            visible() &&
-            pollReader()));
+          (started === activity && modelOpen && visible() && pollReader()));
       try {
         pending = request(owner, key, passive ? pollKey : key, retired, () =>
           reader(args),
@@ -378,18 +366,15 @@ export function createModelOptions(
     };
     const visibility = () => {
       close();
-      if (menuOpen() && visible() && !pending) void read(true);
+      if (modelOpen && visible() && !pending) void read(true);
     };
     picker = {
       open,
-      watch: schedule,
-      close: () => {
-        if (!pollingMenuOpen()) close();
-      },
+      close,
       refresh: () => void refresh("force"),
     };
     globalThis.document?.addEventListener("visibilitychange", visibility);
-    autoRefresh = menus.has("model") && visible();
+    autoRefresh = modelOpen && visible();
     void read(false);
 
     return () => {
@@ -414,14 +399,10 @@ export function createModelOptions(
     // Pick rules use a one-shot open read with their existing dropdown.
     open: () => picker?.open(),
     setOpen: (menu: Menu, open: boolean) => {
-      if (open) {
-        menus.add(menu);
-        if (menu === "model") picker?.open();
-        else picker?.watch();
-      } else {
-        menus.delete(menu);
-        picker?.close();
-      }
+      if (menu !== "model") return;
+      modelOpen = open;
+      if (open) picker?.open();
+      else picker?.close();
     },
     refresh: () => picker?.refresh(),
   };
