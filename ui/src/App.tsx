@@ -379,7 +379,7 @@ export function App(props: {
   });
   const inProjects = () => sections.section() === "projects";
   const cachedProjects = createMemo(() => {
-    if (!startupStore() || !inProjects()) return null;
+    if (!startupStore()) return null;
     const projects = core?.cachedProjects();
     return projects?.length ? projects : null;
   });

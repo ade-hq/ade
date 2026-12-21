@@ -392,11 +392,45 @@ test("startup recovers after reconnect and drops stale diagnostics on disconnect
   await expect(page.locator(".store-export-dialog")).toHaveCount(0);
   await finishClipboard(page, false);
   await expect(page.getByText(/Could not copy automatically/)).toHaveCount(0);
-  await page.evaluate(() => window.ADE_TEST_STORE.state("ok"));
+  // Keep automatic reconnects offline until the user actually activates Retry.
+  await page.evaluate(() => {
+    window.addEventListener(
+      "click",
+      (event) => {
+        if (
+          event.target instanceof Element &&
+          event.target.closest('[data-core="failed"] button')
+        ) {
+          window.ADE_TEST_STORE.state("ok");
+        }
+      },
+      { capture: true, once: true },
+    );
+  });
   await failed.getByRole("button").click();
   await expect(page.locator("#project-title")).toHaveText(project.name);
   await expect(page).toHaveURL(/tab=worktree/);
   await expect(card).toHaveCount(0);
+});
+
+test("Reconnect from a degraded core opens the original project", async ({
+  page,
+}) => {
+  await openStore(page, { initial: "unavailable", lang: "en" });
+  const card = page.locator(".store-startup");
+  await expect(card.getByRole("heading")).toHaveText(
+    "The core could not open the database",
+  );
+  await page.evaluate(() => window.ADE_TEST_STORE.state("ok"));
+  await card.getByRole("button", { name: "Reconnect", exact: true }).click();
+  await expect(page.locator("#project-title")).toHaveText(project.name);
+  await expect(page).toHaveURL(/tab=worktree/);
+  await expect(card).toHaveCount(0);
+  const requests = await page.evaluate(() => window.ADE_TEST_STORE.requests);
+  expect(
+    requests.filter((op) => op === "core.status").length,
+  ).toBeGreaterThanOrEqual(2);
+  expect(requests).toContain("events.subscribe");
 });
 
 test("copy waits for an explicit gesture and for clipboard completion", async ({

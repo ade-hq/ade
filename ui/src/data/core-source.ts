@@ -229,7 +229,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   // before CT-1, which names nothing.
   const [controlOffer, setControlOffer] =
     createSignal<Common_ControlAvailability | null>(null);
-  // Set while a restart waits for its replacement; the run loop settles it on the next live connection.
+  // A replacement can report a degraded store before it can serve subscriptions.
   let replacement:
     { own: string; settle: (failure: Error | null) => void } | undefined;
 
@@ -329,6 +329,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         // A degraded core serves status until it stops. Its project topics
         // are unavailable, so wait on the connection without subscribing.
         if (status.core.state === "degraded") {
+          replacement?.settle(new CoreNotReady(status.core.state));
           attempt = 0;
           throw await lost;
         }
