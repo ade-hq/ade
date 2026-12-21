@@ -38,7 +38,12 @@ export function CoreStatus() {
               </div>
             )}
           </Match>
-          <Match when={actions().connection().state === "connecting"}>
+          <Match
+            when={
+              actions().connection().state === "connecting" &&
+              !actions().startupStore()
+            }
+          >
             <p class="core-status" role="status" data-core="connecting">
               {text.connecting}
             </p>
@@ -128,6 +133,12 @@ type Tone = "ok" | "warn" | "danger" | "muted";
  */
 export function CoreSystemState(props: { core: CoreActions }) {
   const shown = (): { text: string; tone: Tone } => {
+    const startup = props.core.startupStore();
+    if (startup)
+      return {
+        text: text.system[startup.core],
+        tone: startup.core === "degraded" ? "warn" : "muted",
+      };
     const connection = props.core.connection();
     if (connection.state === "connecting")
       return { text: text.system.connecting, tone: "muted" };

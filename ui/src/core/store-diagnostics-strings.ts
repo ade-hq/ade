@@ -1,0 +1,100 @@
+import { language } from "../strings";
+
+const en = {
+  starting: {
+    opening: "Opening the database",
+    migrating: "Updating the database",
+    unknown: "Starting the core",
+  },
+  startingHint: "Projects will appear when the core is ready.",
+  degraded: {
+    store_too_new: "This database needs a newer version of ADE",
+    migration_failed: "The database update could not finish",
+    foreign: "This file is not an ADE database",
+    unavailable: "The core could not open the database",
+    unknown: "The core cannot use the database",
+  },
+  recovery: {
+    store_too_new:
+      "On the computer running the core, open a version of ADE that supports this database.",
+    migration_failed:
+      "The core could not prepare a migration backup or apply the update. Keep the existing database and backups for recovery.",
+    foreign:
+      "Keep the file intact and check the database on the computer running the core.",
+    unavailable:
+      "Check storage and database access on the computer running the core before restarting it.",
+    unknown: "Check the database on the computer running the core.",
+  },
+  backup: {
+    missing: "The last recorded backup file is missing.",
+    reported:
+      "The core reported a backup. Its availability for recovery is unconfirmed.",
+    unreported: "The core did not report a backup.",
+    unknown: "Backup status is unknown.",
+  },
+  schemaVersion: "Database schema version",
+  projectsUnavailable:
+    "The project list is unavailable while the database starts or needs attention.",
+  reconnect: "Reconnect",
+  export: "Export diagnostics",
+  exportTitle: "Database diagnostics",
+  copy: "Copy diagnostics",
+  copied: "Diagnostics copied.",
+  manualCopy: "Could not copy automatically. Select and copy the JSON manually.",
+  download: "Download JSON",
+  close: "Close",
+  cancel: "Cancel",
+  manualSave:
+    "File download is unavailable in this window. Copy the diagnostics below into a local text file.",
+};
+
+const ru: typeof en = {
+  starting: {
+    opening: "Открываем базу данных",
+    migrating: "Обновляем базу данных",
+    unknown: "Запускаем ядро",
+  },
+  startingHint: "Проекты появятся, когда ядро будет готово.",
+  degraded: {
+    store_too_new: "Для этой базы данных нужна более новая версия ADE",
+    migration_failed: "Не удалось завершить обновление базы данных",
+    foreign: "Этот файл не является базой данных ADE",
+    unavailable: "Ядро не смогло открыть базу данных",
+    unknown: "Ядро не может использовать базу данных",
+  },
+  recovery: {
+    store_too_new:
+      "На компьютере с ядром откройте версию ADE, которая поддерживает эту базу данных.",
+    migration_failed:
+      "Ядро не смогло подготовить резервную копию или применить обновление. Сохраните базу данных и резервные копии для восстановления.",
+    foreign:
+      "Оставьте файл без изменений и проверьте базу данных на компьютере с ядром.",
+    unavailable:
+      "Перед перезапуском ядра проверьте диск и доступ к базе данных на компьютере с ядром.",
+    unknown: "Проверьте базу данных на компьютере с ядром.",
+  },
+  backup: {
+    missing: "Файл последней зарегистрированной резервной копии отсутствует.",
+    reported:
+      "Ядро сообщило о резервной копии. Её доступность для восстановления не подтверждена.",
+    unreported: "Ядро не сообщило о резервной копии.",
+    unknown: "Состояние резервной копии неизвестно.",
+  },
+  schemaVersion: "Версия схемы базы данных",
+  projectsUnavailable:
+    "Список проектов недоступен до запуска базы данных или устранения проблемы.",
+  reconnect: "Подключиться снова",
+  export: "Экспорт диагностики",
+  exportTitle: "Диагностика базы данных",
+  copy: "Скопировать диагностику",
+  copied: "Диагностика скопирована.",
+  manualCopy:
+    "Не удалось скопировать автоматически. Выделите и скопируйте JSON вручную.",
+  download: "Скачать JSON",
+  close: "Закрыть",
+  cancel: "Отмена",
+  manualSave:
+    "В этом окне скачивание недоступно. Скопируйте диагностику ниже в локальный текстовый файл.",
+};
+
+export const storeDiagnosticsText = () => (language() === "ru" ? ru : en);
