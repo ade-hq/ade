@@ -426,7 +426,7 @@ impl Catalogue {
             Some(_) if self.error == Some(Why::Offline) => Status::Offline,
             Some(_) if self.error.is_some() => Status::Stale,
             Some(snapshot) => match snapshot.source {
-                Source::Configured | Source::AdeBuiltin => Status::Ready,
+                Source::Configured => Status::Ready,
                 _ if snapshot
                     .fetched_at
                     .is_some_and(|fetched| at < fetched + STALE_MS) =>
@@ -485,10 +485,7 @@ impl Service {
         }
         if client == AccountClient::ClaudeCode
             && effort.is_some()
-            && builtin_claude()
-                .rows
-                .iter()
-                .any(|row| row.id == tuple.model)
+            && claude_offline_pick_model(&tuple.model)
         {
             return Ok(PickTupleInput::Release);
         }
@@ -533,16 +530,26 @@ impl Service {
             PickTupleInput::Release => return Ok(PickTupleEvidence::Release),
             PickTupleInput::Accounts(accounts) => {
                 for row in accounts {
-                    if self.legacy_pick_catalogue(&row).is_some_and(|snapshot| {
-                        snapshot.rows.iter().any(|model| {
-                            model.id == tuple.model
-                                && model.efforts.as_ref().is_none_or(|efforts| {
-                                    tuple.effective().is_some_and(|level| {
-                                        efforts.iter().any(|entry| entry == level.name())
-                                    })
+                    let supports = match row.account.kind {
+                        AccountKind::Subscription => {
+                            self.catalogue_access(&row).is_ok()
+                                && claude_offline_pick_model(&tuple.model)
+                        }
+                        AccountKind::ApiKey => {
+                            self.pick_api_snapshot(&row).is_some_and(|snapshot| {
+                                snapshot.rows.iter().any(|model| {
+                                    model.id == tuple.model
+                                        && model.efforts.as_ref().is_none_or(|efforts| {
+                                            tuple.effective().is_some_and(|level| {
+                                                efforts.iter().any(|entry| entry == level.name())
+                                            })
+                                        })
                                 })
-                        })
-                    }) {
+                            })
+                        }
+                        _ => false,
+                    };
+                    if supports {
                         return Ok(PickTupleEvidence::Account(Box::new(row)));
                     }
                 }
@@ -620,14 +627,8 @@ impl Service {
         }
     }
 
-    fn legacy_pick_catalogue(&self, row: &AccountRecord) -> Option<Snapshot> {
+    fn pick_api_snapshot(&self, row: &AccountRecord) -> Option<Snapshot> {
         self.catalogue_access(row).ok()?;
-        if row.account.kind == AccountKind::Subscription {
-            return Some(builtin_claude());
-        }
-        if row.account.kind != AccountKind::ApiKey {
-            return None;
-        }
         let key = anthropic::account_key(self, row).ok()?;
         let catalogs = &self.accounts.model_catalogs;
         let scope = catalogs
@@ -655,6 +656,23 @@ impl Service {
 
     pub(crate) fn read_model_catalog(&self, args: &ResolveArgs) -> Result<ModelOptionsResult> {
         self.read_model_catalog_inner(args, true)
+    }
+
+    /// Existing offline model support for managed Claude subscription routing.
+    pub(crate) fn managed_claude_subscription_models(
+        &self,
+        args: &ResolveArgs,
+    ) -> Result<Vec<&'static str>> {
+        let Some(row) = self.model_catalog_account(args)? else {
+            return Ok(Vec::new());
+        };
+        if row.account.client != AccountClient::ClaudeCode
+            || row.account.kind != AccountKind::Subscription
+            || !self.catalogue_still_selected(args, &row)?
+        {
+            return Ok(Vec::new());
+        }
+        Ok(CLAUDE_OFFLINE_PICK_MODELS.lines().collect())
     }
 
     /// Reread local sources without starting or waiting for a Codex version probe.
@@ -878,9 +896,6 @@ impl Service {
             return (None, Catalogue::local(Err(reason), false));
         }
         let catalogue = match (row.account.client, row.account.kind) {
-            (AccountClient::ClaudeCode, AccountKind::Subscription) => {
-                Catalogue::local(Ok(builtin_claude()), false)
-            }
             (AccountClient::ClaudeCode, AccountKind::ApiKey) => {
                 match anthropic::account_key(self, row) {
                     Ok(key) => {
@@ -929,12 +944,16 @@ impl Service {
         let mut models = catalogue.snapshot.map_or_else(Vec::new, |s| s.rows);
         let mut seen = HashSet::new();
         models.retain(|model| seen.insert(model.id.clone()));
-        for model in &mut models {
-            model.output_micros_per_mtok = self
+        if !models.is_empty() {
+            let prices: HashMap<_, _> = self
                 .usage
                 .rates
-                .lookup(client, &model.id, at)
-                .map(|rate| rate.micros_per_mtok.output);
+                .models_for(client, at)
+                .map(|rate| (rate.model.as_str(), rate.micros_per_mtok.output))
+                .collect();
+            for model in &mut models {
+                model.output_micros_per_mtok = prices.get(model.id.as_str()).copied();
+            }
         }
         ModelOptionsResult {
             default_model,
@@ -956,7 +975,7 @@ impl Service {
                 source,
                 fetched_at: fetched_at.map(timestamp),
                 stale_at: fetched_at.map(|at| timestamp(at + STALE_MS)),
-                published_on: (source == Some(Source::AdeBuiltin)).then(|| CLAUDE_PUBLISHED.into()),
+                published_on: None,
                 refreshable: catalogue.refreshable,
                 status,
                 error: catalogue.error,
@@ -1130,19 +1149,10 @@ fn default_model(row: &AccountRecord) -> Option<String> {
     }
 }
 
-const CLAUDE_PUBLISHED: &str = "2026-12-17";
+const CLAUDE_OFFLINE_PICK_MODELS: &str = include_str!("model_catalog/claude-subscription.txt");
 
-fn builtin_claude() -> Snapshot {
-    // The packaged suggestions preserve the previous picker order as of publication.
-    let rows = include_str!("model_catalog/claude-subscription.txt")
-        .lines()
-        .map(|id| model(id.into(), None, None))
-        .collect();
-    Snapshot {
-        rows,
-        source: Source::AdeBuiltin,
-        fetched_at: None,
-    }
+fn claude_offline_pick_model(id: &str) -> bool {
+    CLAUDE_OFFLINE_PICK_MODELS.lines().any(|model| model == id)
 }
 
 fn model(

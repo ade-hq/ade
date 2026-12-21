@@ -10,7 +10,7 @@ use crate::{
         account_plan::{AccountPlanSource, EffectiveAccountPlan},
     },
     wire::{
-        accounts::{AccountClient, AccountModelOption, LimitVerdict, ResolveArgs},
+        accounts::{AccountClient, AccountKind, LimitVerdict, ResolveArgs},
         agents::AdapterRole,
         control::ControlSet,
     },
@@ -96,7 +96,11 @@ pub(super) fn effort(name: &str) -> Option<Effort> {
 
 struct AccountModels {
     id: String,
-    models: Vec<AccountModelOption>,
+    models: Vec<ModelSupport>,
+}
+
+struct ModelSupport {
+    id: String,
     efforts: Vec<Effort>,
 }
 
@@ -129,10 +133,7 @@ impl Criteria {
             return Some("account_model_unavailable");
         };
         if let Some(level) = candidate.launch_effort
-            && !model.efforts.as_ref().map_or_else(
-                || account.efforts.contains(&level),
-                |efforts| efforts.iter().any(|value| value == level.name()),
-            )
+            && !model.efforts.contains(&level)
         {
             return Some("account_effort_unavailable");
         }
@@ -477,6 +478,46 @@ struct Scan {
     refresh: bool,
 }
 
+fn model_support(
+    service: &Service,
+    args: &ResolveArgs,
+    kind: AccountKind,
+) -> Result<Vec<ModelSupport>> {
+    if args.client == AccountClient::ClaudeCode && kind == AccountKind::Subscription {
+        let efforts: Vec<_> = args
+            .client
+            .definition()
+            .capabilities
+            .effort_options
+            .iter()
+            .filter_map(|name| effort(name))
+            .collect();
+        return Ok(service
+            .managed_claude_subscription_models(args)?
+            .into_iter()
+            .map(|id| ModelSupport {
+                id: id.into(),
+                efforts: efforts.clone(),
+            })
+            .collect());
+    }
+    let catalogue = service.read_model_catalog(args)?;
+    Ok(catalogue
+        .models
+        .into_iter()
+        .map(|model| ModelSupport {
+            id: model.id,
+            efforts: model
+                .efforts
+                .as_deref()
+                .unwrap_or(&catalogue.efforts)
+                .iter()
+                .filter_map(|name| effort(name))
+                .collect(),
+        })
+        .collect())
+}
+
 fn prepare(
     service: &Service,
     db: &SharedStore,
@@ -511,26 +552,17 @@ fn prepare(
             role_id: None,
             project_id: Some(request.project_id.clone()),
         };
-        let Ok(catalogue) = service.read_model_catalog(&args) else {
+        let Ok(account_models) = model_support(service, &args, row.account.kind) else {
             continue;
         };
         let installed = service.resolve_account_gated(&args, false, false).is_ok();
-        let efforts: Vec<_> = catalogue
-            .efforts
-            .iter()
-            .filter_map(|name| effort(name))
-            .collect();
-        for model in &catalogue.models {
-            let levels = model.efforts.as_ref().map_or_else(
-                || efforts.clone(),
-                |names| names.iter().filter_map(|name| effort(name)).collect(),
-            );
+        for model in &account_models {
             let profile = profiles
                 .iter_mut()
                 .find(|profile| profile.client == client && profile.model == model.id);
             if let Some(profile) = profile {
                 profile.installed |= installed;
-                profile.efforts.extend(levels);
+                profile.efforts.extend(model.efforts.iter().copied());
                 profile.efforts.sort_unstable();
                 profile.efforts.dedup();
             } else {
@@ -546,7 +578,7 @@ fn prepare(
                         .then_some(pick::Need::Resume)
                         .into_iter()
                         .collect(),
-                    efforts: levels,
+                    efforts: model.efforts.clone(),
                     moves_session: resumable,
                 });
             }
@@ -577,8 +609,7 @@ fn prepare(
         }
         models.push(AccountModels {
             id: row.account.id,
-            models: catalogue.models,
-            efforts,
+            models: account_models,
         });
     }
     let criteria = Criteria {
