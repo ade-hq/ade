@@ -187,6 +187,7 @@ function desktopBridge({ desktop }: FixtureBuild) {
             return null;
           case "desktop_build":
             return desktop;
+          case "editor_options":
           case "list_repositories":
             return [];
           default:
@@ -267,6 +268,7 @@ function fixtureCore(options: FixtureOptions) {
     max_frame_bytes: 4194304,
     max_inflight: 64,
     max_input_bytes: 65536,
+    input_queue_bytes: 1_048_576,
     max_snapshot_bytes: 2097152,
     max_outbound_bytes: 16777216,
     journal_events: 10000,
