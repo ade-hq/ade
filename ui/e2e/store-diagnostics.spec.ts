@@ -215,7 +215,7 @@ function fakeCore(
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
-  const send = (frame: object, type = 1) => {
+  const send = (frame: object, type = 0) => {
     const payload = new TextEncoder().encode(JSON.stringify(frame));
     const message = new Uint8Array(payload.length + 1);
     message[0] = type;
