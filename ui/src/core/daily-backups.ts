@@ -103,28 +103,39 @@ async function call(operation: ReadCommand | { id: string }): Promise<Reply> {
 type Notice =
   | { kind: "pending"; choice: DailyCopy }
   | { kind: "uncertain"; status: Problem | "ready" }
-  | { kind: "blocked"; status: Problem }
+  | { kind: "blocked"; status: Problem; needsStatus: boolean }
   | { kind: "restored"; previousInstance: string | undefined }
   | { kind: "restart_failed" };
 
 export function createDailyBackups(instance: () => string | undefined) {
-  const [activity, setActivity] = createSignal<Operation>();
+  const [activity, showActivity] = createSignal<Operation>();
   const [notice, setNotice] = createSignal<Notice>();
   const [initialFailure, setInitialFailure] = createSignal(false);
   const [revision, invalidateList] = createSignal(0);
   const [unsupported, setUnsupported] = createSignal(false);
+  // Solid publishes signal writes in a batch. Claim the operation before a
+  // same-turn invocation can start another check or dismiss its notice.
+  let inFlight = false;
+
+  function setActivity(next: Operation | undefined) {
+    inFlight = next !== undefined;
+    showActivity(next);
+  }
 
   async function check(initial = false) {
-    if (activity() || unsupported()) return;
-    const before = notice();
+    if (inFlight || unsupported()) return;
     setActivity("status");
     const result = await call("status");
-    acceptStatus(result, before, initial);
+    acceptStatus(result, { initial });
     setInitialFailure(initial && result.status === "failed");
     setActivity(undefined);
   }
 
-  function acceptStatus(result: Reply, before?: Notice, initial = false) {
+  function acceptStatus(
+    result: Reply,
+    options: { initial?: boolean; needsStatus?: boolean } = {},
+  ) {
+    const before = notice();
     if (result.status === "unsupported") setUnsupported(true);
     switch (result.status) {
       case "pending":
@@ -144,14 +155,22 @@ export function createDailyBackups(instance: () => string | undefined) {
       default:
         if (before?.kind === "uncertain") {
           setNotice({ kind: "uncertain", status: result.status });
-        } else if (!initial || result.status === "busy") {
-          setNotice({ kind: "blocked", status: result.status });
+        } else if (!options.initial || result.status === "busy") {
+          setNotice({
+            kind: "blocked",
+            status: result.status,
+            needsStatus:
+              options.needsStatus === true ||
+              initialFailure() ||
+              before?.kind === "pending" ||
+              (before?.kind === "blocked" && before.needsStatus),
+          });
         }
     }
   }
 
   async function list(current: () => boolean) {
-    if (!current() || activity() || notice() || unsupported()) return;
+    if (!current() || inFlight || notice() || unsupported()) return;
     setActivity("list");
     const result = await call("list");
     if (result.status === "ready" && current()) setInitialFailure(false);
@@ -159,7 +178,7 @@ export function createDailyBackups(instance: () => string | undefined) {
     if (result.status === "pending" && current()) {
       // The list indicates a marker. The status command owns the retry choice.
       setActivity("status");
-      acceptStatus(await call("status"));
+      acceptStatus(await call("status"), { needsStatus: true });
       setInitialFailure(false);
     }
     setActivity(undefined);
@@ -174,7 +193,7 @@ export function createDailyBackups(instance: () => string | undefined) {
     const before = notice();
     if (
       !current() ||
-      activity() ||
+      inFlight ||
       unsupported() ||
       (pending
         ? before?.kind !== "pending" || before.choice !== choice
@@ -201,9 +220,11 @@ export function createDailyBackups(instance: () => string | undefined) {
     if (!matches) {
       invalidateList((value) => value + 1);
       if (checked.status === "pending") {
-        acceptStatus(pending ? checked : await call("status"));
+        acceptStatus(pending ? checked : await call("status"), {
+          needsStatus: true,
+        });
       } else if (checked.status === "ready") {
-        setNotice({ kind: "blocked", status: "mismatch" });
+        setNotice({ kind: "blocked", status: "mismatch", needsStatus: false });
       } else {
         acceptStatus(checked);
       }
@@ -230,6 +251,7 @@ export function createDailyBackups(instance: () => string | undefined) {
         if (result.status === "unsupported") setUnsupported(true);
         setNotice({
           kind: "blocked",
+          needsStatus: pending,
           status:
             result.status === "ready" || result.status === "pending"
               ? "failed"
@@ -239,14 +261,39 @@ export function createDailyBackups(instance: () => string | undefined) {
     setActivity(undefined);
   }
 
+  function reconnected() {
+    const value = notice();
+    const connected = instance();
+    return (
+      value?.kind === "restored" &&
+      !!connected &&
+      connected !== value.previousInstance
+    );
+  }
+
+  function canDismiss() {
+    const value = notice();
+    return (
+      reconnected() ||
+      value?.kind === "restart_failed" ||
+      (value?.kind === "uncertain" && value.status === "ready") ||
+      (value?.kind === "blocked" &&
+        value.status !== "busy" &&
+        !value.needsStatus)
+    );
+  }
+
   return {
     activity,
+    canDismiss,
     check,
-    dismiss: () => setNotice(undefined),
+    dismiss() {
+      if (!inFlight && !activity() && canDismiss()) setNotice(undefined);
+    },
     initialFailure,
-    instance,
     list,
     notice,
+    reconnected,
     restore,
     revision,
     unsupported,

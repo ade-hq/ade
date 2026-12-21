@@ -286,15 +286,6 @@ export function DailyBackupRecovery(props: {
       ? value
       : undefined;
   };
-  const reconnected = () => {
-    const value = backups.notice();
-    const instance = backups.instance();
-    return (
-      value?.kind === "restored" &&
-      !!instance &&
-      instance !== value.previousInstance
-    );
-  };
 
   return (
     <Show
@@ -317,7 +308,7 @@ export function DailyBackupRecovery(props: {
               <p>{text().pending}</p>
             </Match>
             <Match when={backups.notice()?.kind === "restored"}>
-              <p>{reconnected() ? text().connected : text().waiting}</p>
+              <p>{backups.reconnected() ? text().connected : text().waiting}</p>
             </Match>
             <Match when={backups.notice()?.kind === "restart_failed"}>
               <p>{text().restart_failed}</p>
@@ -382,15 +373,12 @@ export function DailyBackupRecovery(props: {
                 : text().recheck}
             </button>
           </Show>
-          <Show
-            when={
-              reconnected() ||
-              backups.notice()?.kind === "restart_failed" ||
-              (problem() &&
-                (problem()?.status === "ready" || backups.unsupported()))
-            }
-          >
-            <button type="button" onClick={() => backups.dismiss()}>
+          <Show when={backups.canDismiss()}>
+            <button
+              type="button"
+              disabled={!!backups.activity()}
+              onClick={() => backups.dismiss()}
+            >
               {text().dismiss}
             </button>
           </Show>

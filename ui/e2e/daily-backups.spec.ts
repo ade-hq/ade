@@ -19,10 +19,11 @@ const pending = { status: "pending", choices: [interrupted] };
 
 type FixtureReply = { status: string; choices: DailyCopy[] };
 type BackupCall = { command: string; args: unknown };
+type FixtureConnection = "online" | "degraded" | "offline";
 type Setup = FixtureBuild & {
   lang: "en" | "ru";
   mode: "desktop" | "windows" | "phone" | "browser";
-  connection: "online" | "offline";
+  connection: FixtureConnection;
   replies: Record<string, (FixtureReply | "hold" | "reject")[]>;
   welcome: Wire["welcome"];
   project: typeof teamProject;
@@ -33,7 +34,7 @@ declare global {
     ADE_TEST_DAILY: {
       calls: BackupCall[];
       finish: (reply: FixtureReply) => void;
-      connect: (mode: "online" | "offline" | "replacement") => void;
+      connect: (mode: FixtureConnection | "replacement") => void;
       coreRequests: string[];
     };
   }
@@ -59,7 +60,7 @@ function fakeDesktop(setup: Setup) {
       send(reply);
     },
     connect(next) {
-      connection = next === "offline" ? "offline" : "online";
+      connection = next === "replacement" ? "online" : next;
       if (next === "replacement")
         instance = "01a254bc-f780-7000-8000-5eed00000050";
       disconnect?.();
@@ -68,10 +69,20 @@ function fakeDesktop(setup: Setup) {
 
   function receive(payload: string, send: (frame: object) => void) {
     const frame = JSON.parse(payload) as ClientFrame;
-    const core = { ...welcome.core, instance_id: instance, build: setup.build };
+    const degraded = connection === "degraded";
+    const core = {
+      ...welcome.core,
+      instance_id: instance,
+      build: setup.build,
+      state: degraded ? "degraded" : welcome.core.state,
+    };
     const status = {
       core,
-      store: { state: "ok", schema_version: 27, last_backup: null },
+      store: {
+        state: degraded ? "unavailable" : "ok",
+        schema_version: 27,
+        last_backup: null,
+      },
       projects_root: "/fixture",
       git: { available: true, version: null },
       environment: { source: "inherited", warning: null },
@@ -404,6 +415,52 @@ test("a changed list or a confirmation detached by navigation never starts resto
   expect(await restoreCalls(page)).toEqual([]);
 });
 
+test("a safe preflight refusal can be dismissed before a fresh list", async ({
+  page,
+}) => {
+  const unavailable = { status: "unavailable", choices: [] };
+  await install(page, {
+    replies: {
+      daily_backup_status: [empty, "hold"],
+      daily_backup_list: [ready, unavailable, ready],
+    },
+  });
+  await openGeneral(page);
+  await browse(page);
+  await reviewOlder(page);
+  await confirmation(page)
+    .getByRole("button", { name: "Restore backup" })
+    .click();
+  const section = recovery(page);
+  await expect(section).toContainText(
+    "matching desktop backup helper is unavailable",
+  );
+  const dismiss = section.getByRole("button", { name: "Dismiss" });
+  await expect(dismiss).toBeEnabled();
+  await expect(
+    picker(page).getByRole("button", { name: "List daily backups" }),
+  ).toBeDisabled();
+
+  await section.getByRole("button", { name: "Check backup status" }).click();
+  await expect(dismiss).toBeDisabled();
+  await page.evaluate(
+    (reply) => window.ADE_TEST_DAILY.finish(reply),
+    unavailable,
+  );
+  await dismiss.click();
+  await expect(section).toHaveCount(0);
+  await browse(page);
+  await expect(picker(page).getByRole("listitem")).toHaveCount(2);
+  expect(await restoreCalls(page)).toEqual([]);
+  expect(await callNames(page)).toEqual([
+    "daily_backup_status",
+    "daily_backup_list",
+    "daily_backup_list",
+    "daily_backup_status",
+    "daily_backup_list",
+  ]);
+});
+
 for (const next of ["pending", "ready"] as const) {
   test(`a failed restore stays unconfirmed while busy and can resolve to ${next}`, async ({
     page,
@@ -433,6 +490,9 @@ for (const next of ["pending", "ready"] as const) {
     await expect(section).toContainText(
       "could not confirm the restore outcome",
     );
+    await expect(section.getByRole("button", { name: "Dismiss" })).toHaveCount(
+      0,
+    );
     await expect(page.locator("body")).not.toContainText(
       "/fixture/private-store-path",
     );
@@ -449,6 +509,9 @@ for (const next of ["pending", "ready"] as const) {
     });
     await recheck.click();
     await expect(section).toContainText("helper is busy");
+    await expect(section.getByRole("button", { name: "Dismiss" })).toHaveCount(
+      0,
+    );
     await expect(section).toContainText(
       "could not confirm the restore outcome",
     );
@@ -459,6 +522,9 @@ for (const next of ["pending", "ready"] as const) {
         "cannot identify which copy is installed",
       );
       await expect(section).not.toContainText("was restored");
+      await expect(
+        section.getByRole("button", { name: "Dismiss" }),
+      ).toBeEnabled();
       expect(await restoreCalls(page)).toHaveLength(1);
       return;
     }
@@ -487,7 +553,11 @@ test("an initial status failure can be rechecked before any core reply", async (
   await install(page, {
     connection: "offline",
     replies: {
-      daily_backup_status: [{ status: "failed", choices: [] }, pending],
+      daily_backup_status: [
+        { status: "failed", choices: [] },
+        pending,
+        { status: "unavailable", choices: [] },
+      ],
     },
   });
   const section = recovery(page);
@@ -495,6 +565,7 @@ test("an initial status failure can be rechecked before any core reply", async (
     "could not read daily backup information",
   );
   await expect(confirmation(page)).toHaveCount(0);
+  await expect(section.getByRole("button", { name: "Dismiss" })).toHaveCount(0);
   expect(await callNames(page)).toEqual(["daily_backup_status"]);
 
   await section.getByRole("button", { name: "Check backup status" }).click();
@@ -520,6 +591,12 @@ test("an initial status failure can be rechecked before any core reply", async (
     "daily_backup_status",
     "daily_backup_status",
   ]);
+  await section.getByRole("button", { name: "Check backup status" }).click();
+  await expect(section).toContainText(
+    "matching desktop backup helper is unavailable",
+  );
+  await expect(section.getByRole("button", { name: "Dismiss" })).toHaveCount(0);
+  expect(await restoreCalls(page)).toEqual([]);
 });
 
 test("a healthy startup does not show a recovery banner after a helper status failure", async ({
@@ -660,6 +737,64 @@ async function fit(target: Locator) {
     .toBe(true);
 }
 
+test("degraded recovery preserves cached navigation and the diagnostic reconnect", async ({
+  page,
+}) => {
+  await install(page, {
+    replies: {
+      daily_backup_status: ["hold", pending],
+      daily_backup_restore: [{ status: "restored", choices: [] }],
+    },
+  });
+  const cachedProject = page
+    .locator("main > .rail")
+    .getByRole("link", { name: teamProject.name });
+  await expect(cachedProject).toBeVisible();
+  await page.evaluate(() => window.ADE_TEST_DAILY.connect("degraded"));
+  const diagnostics = page.locator(".store-startup");
+  await expect(diagnostics).toHaveAttribute("data-store-state", "unavailable");
+  await page.evaluate((reply) => window.ADE_TEST_DAILY.finish(reply), pending);
+  const panel = recovery(page);
+  await expect(panel).toContainText("A restore was interrupted");
+
+  const statusReads = () =>
+    page.evaluate(
+      () =>
+        window.ADE_TEST_DAILY.coreRequests.filter((op) => op === "core.status")
+          .length,
+    );
+  const previous = await statusReads();
+  await diagnostics.getByRole("button", { name: "Reconnect" }).click();
+  await expect.poll(statusReads).toBeGreaterThan(previous);
+  await expect(diagnostics).toHaveAttribute("data-store-state", "unavailable");
+  expect(await callNames(page)).toEqual(["daily_backup_status"]);
+
+  await cachedProject.click();
+  await expect(page).toHaveURL(new RegExp(`project=${teamProject.id}`));
+  const review = panel.getByRole("button", { name: "Review pending restore" });
+  await review.click();
+  await expect(confirmation(page)).toBeVisible();
+  await page.goBack();
+  await expect(confirmation(page)).toHaveCount(0);
+  expect(await restoreCalls(page)).toEqual([]);
+
+  await review.click();
+  await confirmation(page)
+    .getByRole("button", { name: "Retry restore" })
+    .click();
+  await expect(panel).toContainText("Waiting for a new connection");
+  await expect(panel).not.toContainText("reconnected");
+  await expect(diagnostics).toHaveAttribute("data-store-state", "unavailable");
+  expect(await callNames(page)).toEqual([
+    "daily_backup_status",
+    "daily_backup_status",
+    "daily_backup_restore",
+  ]);
+  expect(await restoreCalls(page)).toEqual([
+    { command: "daily_backup_restore", args: { id: interrupted.id } },
+  ]);
+});
+
 for (const lang of ["en", "ru"] as const) {
   for (const width of [390, 1024, 1200, 1440]) {
     test(`daily backup picker, warning and offline retry fit at ${width}px in ${lang}`, async ({
@@ -736,6 +871,110 @@ for (const lang of ["en", "ru"] as const) {
       await capture(offline, "offline-confirm");
       expect(await callNames(offline)).toEqual(["daily_backup_status"]);
       await offline.close();
+    });
+
+    test(`daily recovery and diagnostics fit together at ${width}px in ${lang}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await install(page, {
+        lang,
+        connection: "degraded",
+        replies: {
+          daily_backup_status: [{ status: "failed", choices: [] }, pending],
+        },
+      });
+      const capture = (name: string) =>
+        shot(page, {
+          path: info.outputPath(
+            `${info.project.name}-daily-${name}-${lang}-${width}.png`,
+          ),
+          animations: "disabled",
+        });
+      const diagnostics = page.locator(".store-startup");
+      await expect(diagnostics).toHaveAttribute(
+        "data-store-state",
+        "unavailable",
+      );
+      const panel = recovery(page);
+      const recheck = panel.getByRole("button", {
+        name:
+          lang === "en"
+            ? "Check backup status"
+            : "Проверить состояние восстановления",
+      });
+      const rail = page.locator("main > .rail");
+      if (width >= 1024) await expect(rail).toBeVisible();
+      else await expect(rail).toBeHidden();
+      if (width >= 1200) await expect(page.locator(".sections")).toBeVisible();
+
+      const fitsBesideDiagnostics = () =>
+        page.evaluate((wide) => {
+          const left = document
+            .querySelector("main > .rail")
+            ?.getBoundingClientRect();
+          const backup = document
+            .querySelector("main > .daily-recovery")
+            ?.getBoundingClientRect();
+          const store = document
+            .querySelector("main > .store-startup")
+            ?.getBoundingClientRect();
+          if (!backup || !store || backup.bottom > store.top) return false;
+          return (
+            !wide ||
+            (!!left &&
+              left.right <= store.left &&
+              left.right <= backup.left &&
+              left.top <= backup.top)
+          );
+        }, width >= 1024);
+      await expect(recheck).toBeVisible();
+      await expect.poll(fitsBesideDiagnostics).toBe(true);
+      const skip = page.locator(".skip-link");
+      await expect(skip).toHaveAttribute("href", "#daily-recovery-title");
+      await skip.focus();
+      await page.keyboard.press("Enter");
+      await expect(panel.getByRole("heading")).toBeFocused();
+      await capture("degraded-recheck");
+      expect(await callNames(page)).toEqual(["daily_backup_status"]);
+
+      await recheck.click();
+      const review = panel.getByRole("button", {
+        name:
+          lang === "en"
+            ? "Review pending restore"
+            : "Продолжить восстановление",
+      });
+      await expect(review).toBeVisible();
+      await fit(panel);
+      await fit(diagnostics.locator(".store-startup-card"));
+      await expect.poll(fitsBesideDiagnostics).toBe(true);
+      await capture("degraded-pending");
+
+      const exportButton = diagnostics.getByRole("button", {
+        name: lang === "en" ? "Export diagnostics" : "Экспорт диагностики",
+      });
+      await exportButton.click();
+      const exported = page.getByRole("dialog", {
+        name:
+          lang === "en" ? "Database diagnostics" : "Диагностика базы данных",
+      });
+      await expect(exported.getByRole("textbox")).toHaveValue(
+        /"store_state"\s*:\s*"unavailable"/,
+      );
+      await page.keyboard.press("Escape");
+      await expect(exportButton).toBeFocused();
+
+      await review.click();
+      await fit(confirmation(page));
+      await expect(confirmation(page).locator(".daily-warning")).toBeVisible();
+      await capture("degraded-confirm");
+      await page.keyboard.press("Escape");
+      await expect(review).toBeFocused();
+      expect(await callNames(page)).toEqual([
+        "daily_backup_status",
+        "daily_backup_status",
+      ]);
     });
   }
 }

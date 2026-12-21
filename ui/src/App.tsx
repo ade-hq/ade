@@ -19,6 +19,7 @@ import { DesktopWindowClose } from "./core/DesktopWindowClose";
 import { CoreStatus } from "./core/CoreStatus";
 import { DailyBackupRecovery, DailyBackupsContext } from "./core/DailyBackups";
 import { createDailyBackups } from "./core/daily-backups";
+import { dailyBackupsText } from "./core/daily-backups-copy";
 import { StoreDiagnostics } from "./core/StoreDiagnostics";
 import { storeDiagnosticsText } from "./core/store-diagnostics-strings";
 import { syncPreferences } from "./core/settings-preferences";
@@ -282,14 +283,16 @@ export function App(props: {
     coreUnavailable() &&
     backups?.initialFailure() === true &&
     !backups.unsupported();
-  const dailyOffline = () =>
-    !startupStore() &&
-    core?.connection().state !== "live" &&
+  const dailyRecoveryShown = () =>
     Boolean(
       backups?.notice() ||
       backups?.activity() === "restore" ||
       backupStartupFailed(),
     );
+  const dailyOffline = () =>
+    !startupStore() &&
+    core?.connection().state !== "live" &&
+    dailyRecoveryShown();
   syncPreferences(core);
   // The wizard is a concept on demo data. On the real source it creates on a
   // core with `create_project` (projects.md); without it the source adds by path.
@@ -478,7 +481,7 @@ export function App(props: {
     },
   );
   const skipTarget = () =>
-    dailyOffline()
+    dailyRecoveryShown()
       ? "daily-recovery-title"
       : startupStore()
         ? "store-startup-title"
@@ -528,13 +531,15 @@ export function App(props: {
           href={`#${skipTarget()}`}
           onClick={(event) => skipTo(event, skipTarget())}
         >
-          {terminalDemo
-            ? strings.terminal.skip
-            : !inProjects()
-              ? strings.shell.skipToSection
-              : navigation.projectId() || wizardOpen()
-                ? strings.skipToPage
-                : strings.skipToList}
+          {dailyRecoveryShown()
+            ? dailyBackupsText().skip
+            : terminalDemo
+              ? strings.terminal.skip
+              : !inProjects()
+                ? strings.shell.skipToSection
+                : navigation.projectId() || wizardOpen()
+                  ? strings.skipToPage
+                  : strings.skipToList}
         </a>
         <TopBar
           platform={platform}

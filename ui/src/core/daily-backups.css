@@ -14,9 +14,9 @@
   margin: 0;
 }
 
-.daily-backups :is(button, p),
-.daily-recovery :is(button, p),
-.daily-confirm :is(button, p) {
+.daily-backups :is(button, h4, p),
+.daily-recovery :is(button, h2, p),
+.daily-confirm :is(button, h2, p) {
   overflow-wrap: normal;
 }
 
@@ -96,13 +96,27 @@
 }
 
 @media (min-width: 44rem) {
-  .shell[data-daily-offline] > .daily-recovery {
+  .shell[data-store-startup] > .daily-recovery {
     grid-column: 2;
     grid-row: 1;
   }
 
-  .shell[data-daily-offline] > .rail {
+  .shell[data-store-startup]:has(> .daily-recovery) > .rail {
     grid-column: 1;
     grid-row: 1;
+  }
+
+  .shell[data-store-startup]:has(> .daily-recovery):has(> .store-startup) {
+    align-content: start;
+  }
+
+  .shell[data-store-startup]:has(> .daily-recovery):has(> .store-startup)
+    > .rail {
+    grid-row: 1 / span 2;
+  }
+
+  .shell[data-store-startup]:has(> .daily-recovery) > .store-startup {
+    grid-column: 2;
+    grid-row: 2;
   }
 }

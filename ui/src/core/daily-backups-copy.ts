@@ -20,6 +20,7 @@ const en = {
   unavailable: "The matching desktop backup helper is unavailable.",
   failed: "ADE could not read daily backup information.",
   recovery: "Daily backup recovery",
+  skip: "Skip to daily backup recovery",
   pending:
     "A restore was interrupted. You can retry the pending copy before the database opens.",
   restoring: "Restoring the confirmed daily backup…",
@@ -65,6 +66,7 @@ const ru: typeof en = {
   unavailable: "Вспомогательная программа для резервных копий недоступна.",
   failed: "ADE не удалось получить сведения о ежедневных копиях.",
   recovery: "Восстановление из ежедневной копии",
+  skip: "Перейти к восстановлению из копии",
   pending:
     "Восстановление прервалось. Его можно повторить с той же копией до открытия базы данных.",
   restoring: "Восстанавливаем данные из подтверждённой копии…",
