@@ -8,10 +8,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ade_platform::{Environment, has_single_file_link, open_regular_nofollow, same_file_revision};
+use ade_platform::{
+    Environment, Paths, has_single_file_link, open_regular_nofollow, same_file_revision,
+};
 use serde_json::{Map, Value};
 
-use super::{AccountKind, Snapshot, Source, Why, label, model, model_id, parse_rows};
+use super::{
+    AccountKind, CatalogueFiles, Snapshot, Source, Why, label, model, model_id, parse_rows,
+    watch_absence, watch_file,
+};
 use crate::agents::qwen::billing_settings;
 
 const OAUTH: &str = "qwen-oauth";
@@ -28,13 +33,45 @@ const PROTOCOLS: &[&str] = &[
 /// Pass the actual launch directory and environment with the final QWEN_HOME selection,
 /// before ADE adds generated defaults for hooks, effort and memory. The returned
 /// default describes a launch with no explicit model selection.
-pub(super) fn configured(
+#[cfg(test)]
+fn configured(
     kind: AccountKind,
     home: &Path,
     owner_home: &Path,
     cwd: &Path,
     env: &Environment,
     auth_flag: Option<&str>,
+) -> Result<(Option<String>, Snapshot), Why> {
+    configured_for_scope(kind, home, owner_home, cwd, env, auth_flag, None)
+}
+
+pub(super) fn configured_scoped(
+    paths: &dyn Paths,
+    kind: AccountKind,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+    evidence: Option<&mut CatalogueFiles>,
+) -> Result<(Option<String>, Snapshot), Why> {
+    configured_for_scope(
+        kind,
+        home,
+        paths.home(),
+        cwd,
+        env,
+        None,
+        evidence.map(|files| (paths, files)),
+    )
+}
+
+fn configured_for_scope(
+    kind: AccountKind,
+    home: &Path,
+    owner_home: &Path,
+    cwd: &Path,
+    env: &Environment,
+    auth_flag: Option<&str>,
+    mut evidence: Option<(&dyn Paths, &mut CatalogueFiles)>,
 ) -> Result<(Option<String>, Snapshot), Why> {
     if !matches!(kind, AccountKind::ApiKey | AccountKind::Prepaid)
         || ![home, owner_home, cwd]
@@ -65,18 +102,23 @@ pub(super) fn configured(
         .get(OsStr::new("QWEN_HOME"))
         .filter(|value| !value.is_empty())
         .map_or_else(|| owner_home.join(".qwen"), PathBuf::from);
-    if !selected_home.is_absolute()
-        || fs::canonicalize(selected_home).map_err(|_| Why::Unsupported)? != real_home
-    {
+    if !selected_home.is_absolute() {
+        return Err(Why::Unsupported);
+    }
+    if let Some((paths, files)) = &mut evidence {
+        files.watch_directory(*paths, owner_home)?;
+        files.watch_directory(*paths, &selected_home)?;
+    }
+    if fs::canonicalize(&selected_home).map_err(|_| Why::Unsupported)? != real_home {
         return Err(Why::Unsupported);
     }
     let paths = billing_settings(env, &real_cwd, &real_home);
-    let raw = scoped_settings(&paths, &real_cwd, &real_home, &real_owner)?;
+    let raw = scoped_settings(&paths, &real_cwd, &real_home, &real_owner, evidence)?;
     let result = settings(&raw, env, auth_flag)?;
 
     // An atomic replacement, a partial write or an added override can invalidate both
     // the rows and the default while they are being resolved.
-    if scoped_settings(&paths, &real_cwd, &real_home, &real_owner)? != raw {
+    if scoped_settings(&paths, &real_cwd, &real_home, &real_owner, None)? != raw {
         return Err(Why::InvalidCatalog);
     }
     Ok(result)
@@ -87,27 +129,36 @@ fn scoped_settings(
     cwd: &Path,
     home: &Path,
     owner_home: &Path,
+    mut evidence: Option<(&dyn Paths, &mut CatalogueFiles)>,
 ) -> Result<Value, Why> {
     let [system, workspace, user, defaults] = paths;
     // Qwen applies system overrides above workspace and user, with defaults below
     // them. Trust filtering, migration and environment expansion can affect the merge.
     // Qualify the user layer only when it is the sole possible route source. Probe
     // for overrides without opening them, including overrides named in the environment.
-    require_absent(system)?;
-    require_absent(defaults)?;
+    let mut absent = |path: &Path| -> Result<(), Why> {
+        require_absent(path)?;
+        watch_absence(evidence.as_mut().map(|(_, files)| &mut **files), path);
+        Ok(())
+    };
+    absent(system)?;
+    absent(defaults)?;
     if workspace != user {
-        require_absent(workspace)?;
+        absent(workspace)?;
     }
     for path in [
         home.join(".env"),
         owner_home.join(".env"),
         owner_home.join(".qwen/.env"),
     ] {
-        require_absent(&path)?;
+        absent(&path)?;
     }
     for ancestor in cwd.ancestors().take_while(|path| *path != owner_home) {
-        require_absent(&ancestor.join(".env"))?;
-        require_absent(&ancestor.join(".qwen/.env"))?;
+        absent(&ancestor.join(".env"))?;
+        absent(&ancestor.join(".qwen/.env"))?;
+    }
+    if let Some((paths, files)) = evidence {
+        watch_file(Some(files), paths, user, true)?;
     }
     const MAX_BYTES: u64 = 4 * 1024 * 1024;
     let file = open_regular_nofollow(user).map_err(|error| match error.kind() {

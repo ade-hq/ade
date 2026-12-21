@@ -914,13 +914,7 @@ impl Service {
             | Request::PickExceptionRecord(_)
             | Request::PickHistory(_) => {
                 let store = self.store_handle().ok_or_else(internal)?;
-                let result = pick_calls::dispatch(
-                    self,
-                    &mut store.lock().expect("store poisoned"),
-                    caller,
-                    request,
-                    receipt.as_ref(),
-                );
+                let result = pick_calls::dispatch(self, &store, caller, request, receipt.as_ref());
                 self.trace_control_refusal(principal, op, result)?
             }
             Request::SettingsList(_) => object(json!({"settings": &*crate::settings::REGISTRY})),

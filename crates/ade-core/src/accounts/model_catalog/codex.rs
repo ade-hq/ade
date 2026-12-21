@@ -6,7 +6,10 @@ use std::{
     fs,
     io::{ErrorKind, Read},
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -18,9 +21,9 @@ use chrono::{DateTime, Datelike, Utc};
 use serde_json::Value;
 
 use super::{
-    AccountBinding, AccountClient, AccountKind, AccountRecord, Catalogue, HomeLocation,
-    ResolveArgs, Result, Service, SignInState, Snapshot, Source, Why, label, model, model_id, now,
-    parse_rows,
+    AccountBinding, AccountClient, AccountKind, AccountRecord, Catalogue, CatalogueFiles,
+    HomeLocation, LaunchDirectory, ResolveArgs, Result, Service, SignInState, Snapshot, Source,
+    Why, label, model, model_id, now, parse_rows, watch_absence, watch_file,
 };
 use crate::accounts::{billing_route, detection, models::valid_effort, versions};
 
@@ -36,7 +39,7 @@ pub(super) struct State(HashMap<String, Entry>);
 
 #[derive(Default)]
 struct Entry {
-    generation: Arc<()>,
+    generation: Arc<AtomicBool>,
     scope: Option<Scope>,
     published: Option<Cached>,
     configured: Option<Snapshot>,
@@ -67,11 +70,11 @@ impl State {
         }
     }
 
-    fn begin(&mut self, id: &str) -> Arc<()> {
+    fn begin(&mut self, id: &str) -> Arc<AtomicBool> {
         self.0.entry(id.to_owned()).or_default().generation.clone()
     }
 
-    fn current(&self, id: &str, generation: &Arc<()>) -> bool {
+    fn current(&self, id: &str, generation: &Arc<AtomicBool>) -> bool {
         self.0
             .get(id)
             .is_some_and(|entry| Arc::ptr_eq(generation, &entry.generation))
@@ -80,7 +83,7 @@ impl State {
     fn finish(
         &mut self,
         id: &str,
-        generation: &Arc<()>,
+        generation: &Arc<AtomicBool>,
         input: Local<LocalRead>,
     ) -> Local<Publication> {
         let entry = self.0.get_mut(id).ok_or(Why::AuthRequired)?;
@@ -105,14 +108,14 @@ impl State {
         }
         if entry.scope.as_ref() != Some(&reading.scope) {
             entry.scope = Some(reading.scope);
-            entry.generation = Arc::new(());
+            entry.advance();
         }
 
         let catalogue = match reading.source {
             Reading::Configured(result) => {
                 if entry.configured.as_ref() != result.as_ref().ok() {
                     entry.configured = result.as_ref().ok().cloned();
-                    entry.generation = Arc::new(());
+                    entry.advance();
                 }
                 Catalogue::local(result, true)
             }
@@ -126,7 +129,7 @@ impl State {
         });
         if entry.default != default {
             entry.default.clone_from(&default);
-            entry.generation = Arc::new(());
+            entry.advance();
         }
         Ok(Publication {
             default,
@@ -137,6 +140,11 @@ impl State {
 }
 
 impl Entry {
+    fn advance(&mut self) {
+        self.generation.store(true, Ordering::Release);
+        self.generation = Arc::default();
+    }
+
     fn invalidate(&mut self, at: i64) {
         self.discard(at);
         self.ambiguous_identity = false;
@@ -151,7 +159,7 @@ impl Entry {
         .into_iter()
         .flatten()
         .max();
-        self.generation = Arc::new(());
+        self.advance();
         self.scope = None;
         self.published = None;
         self.configured = None;
@@ -190,7 +198,7 @@ impl Entry {
                         || previous.snapshot.fetched_at != candidate.snapshot.fetched_at
                 }) {
                     self.published = Some(candidate);
-                    self.generation = Arc::new(());
+                    self.advance();
                 }
                 result
             }
@@ -225,7 +233,7 @@ enum SelectedSource {
 struct Publication {
     default: Option<String>,
     catalogue: Catalogue,
-    generation: Arc<()>,
+    generation: Arc<AtomicBool>,
 }
 
 struct LocalRead {
@@ -288,13 +296,18 @@ pub(super) fn read(
     args: &ResolveArgs,
     row: &AccountRecord,
     probe: bool,
+    mut evidence: Option<(&LaunchDirectory, &mut CatalogueFiles)>,
 ) -> Result<(Option<String>, Catalogue)> {
     let unavailable = |why| (None, Catalogue::local(Err(why), false));
     if let Err(why) = service.catalogue_access(row) {
         return Ok(unavailable(why));
     }
     let directory = service.catalogue_launch_directory(args)?;
-    if directory.is_none() && (args.project_id.is_some() || args.role_id.is_some()) {
+    if (directory.is_none() && (args.project_id.is_some() || args.role_id.is_some()))
+        || evidence
+            .as_ref()
+            .is_some_and(|(expected, _)| directory.as_ref() != Some(*expected))
+    {
         return Ok(unavailable(Why::Unsupported));
     }
     let cwd = directory.as_ref().map(|directory| directory.cwd.as_path());
@@ -305,7 +318,13 @@ pub(super) fn read(
         .expect("catalogue scopes poisoned")
         .codex
         .begin(id);
-    let input = read_sources(service, row, cwd, probe);
+    let input = read_sources(
+        service,
+        row,
+        cwd,
+        probe,
+        evidence.as_mut().map(|(_, files)| &mut **files),
+    );
     if !service.catalogue_still_selected(args, row)? {
         return Ok(unavailable(Why::AuthRequired));
     }
@@ -331,6 +350,9 @@ pub(super) fn read(
     {
         return Ok(unavailable(Why::AuthRequired));
     }
+    if let Some((_, files)) = evidence {
+        files.codex = Some(publication.generation);
+    }
     let mut catalogue = publication.catalogue;
     catalogue.refreshable &= directory.is_none();
     Ok((publication.default, catalogue))
@@ -341,15 +363,22 @@ fn read_sources(
     row: &AccountRecord,
     cwd: Option<&Path>,
     probe: bool,
+    mut evidence: Option<&mut CatalogueFiles>,
 ) -> Local<LocalRead> {
     service.catalogue_access(row)?;
     let paths = service.platform.paths.as_ref();
     let home = row.canonical.as_path();
+    if row.account.home.location == HomeLocation::ClientDefault
+        && let Some(files) = &mut evidence
+    {
+        files.watch_directory(paths, &paths.home().join(".codex"))?;
+    }
     let env = environment(service, row)?;
-    let config = configuration(paths, home, cwd, &env)?;
+    let config = configuration(paths, home, cwd, &env, evidence.as_deref_mut())?;
     service.catalogue_access(row)?;
 
     let (source, selected) = if let Some(path) = &config.path {
+        watch_file(evidence.as_deref_mut(), paths, path, true)?;
         let result = configured(paths, path, row.account.kind).and_then(|snapshot| {
             (configured(paths, path, row.account.kind)? == snapshot)
                 .then_some(snapshot)
@@ -379,7 +408,17 @@ fn read_sources(
             return Err(Why::AuthRequired);
         }
         let path = home.join(CACHE_FILE);
+        watch_file(evidence.as_deref_mut(), paths, &path, true)?;
+        if evidence.is_some() {
+            watch_file(
+                evidence.as_deref_mut(),
+                paths,
+                &paths.dirs().state.join("ui-settings.json"),
+                false,
+            )?;
+        }
         let binary = Binary::resolve(service, &env)?;
+        watch_file(evidence, paths, &binary.path, true)?;
         let observed = || {
             service
                 .accounts
@@ -419,7 +458,7 @@ fn read_sources(
         )
     };
     service.catalogue_access(row)?;
-    if config != configuration(paths, home, cwd, &environment(service, row)?)? {
+    if config != configuration(paths, home, cwd, &environment(service, row)?, None)? {
         return Err(Why::Unsupported);
     }
     Ok(LocalRead {
@@ -523,12 +562,18 @@ fn configuration(
     home: &Path,
     cwd: Option<&Path>,
     env: &Environment,
+    mut evidence: Option<&mut CatalogueFiles>,
 ) -> Local<Configuration> {
+    let mut absent = |path: PathBuf| -> Local<()> {
+        reject_layer(&path)?;
+        watch_absence(evidence.as_deref_mut(), &path);
+        Ok(())
+    };
     if let Some(cwd) = cwd {
         for ancestor in cwd.ancestors() {
             let layer = ancestor.join(".codex");
             if layer != home {
-                reject_layer(layer.join("config.toml"))?;
+                absent(layer.join("config.toml"))?;
             }
         }
     }
@@ -545,9 +590,11 @@ fn configuration(
             r"OpenAI\Codex\requirements.toml",
         ],
     ) {
-        reject_layer(path)?;
+        absent(path)?;
     }
-    let file = read_file(paths, &home.join("config.toml"))?;
+    let path = home.join("config.toml");
+    watch_file(evidence, paths, &path, false)?;
+    let file = read_file(paths, &path)?;
     let raw = match file {
         None => toml::Table::new(),
         Some(bytes) => std::str::from_utf8(&bytes)
@@ -854,6 +901,37 @@ mod tests {
 
     const FIRST: &str = "2026-12-21T14:00:00Z";
     const SECOND: &str = "2026-12-21T14:01:00Z";
+
+    #[test]
+    fn vendor_pick_evidence_expires_and_never_uses_a_partial_cache() {
+        let at = millis(FIRST);
+        let raw = cache("0.178.0", FIRST, json!([row("vendor/Unannounced+1")]));
+        let (snapshot, _) = codex_snapshot(&raw, "0.178.0", AccountKind::Subscription, at).unwrap();
+        let mut catalogue = Catalogue::local(Ok(snapshot), false);
+        let tuple = crate::pick::Tuple {
+            client: CLIENT,
+            model: "vendor/Unannounced+1".into(),
+            effort: Some(crate::pick::Effort::Xhigh),
+        };
+        assert!(super::super::matching_snapshot(&catalogue, &tuple, at).is_some());
+        assert!(
+            super::super::matching_snapshot(&catalogue, &tuple, at + super::super::STALE_MS)
+                .is_none()
+        );
+        catalogue.error = Some(Why::InvalidCatalog);
+        assert!(super::super::matching_snapshot(&catalogue, &tuple, at).is_none());
+        let mut state = State::default();
+        let mut files = CatalogueFiles {
+            codex: Some(state.begin("fixture")),
+            ..Default::default()
+        };
+        state.invalidate("fixture");
+        let temp = tempfile::tempdir().unwrap();
+        let (platform, _) = platform(FakeConfig::new(temp.path())).unwrap();
+        assert!(!files.is_current(platform.paths.as_ref()));
+        files.codex = Some(state.begin("fixture"));
+        assert!(files.is_current(platform.paths.as_ref()));
+    }
 
     #[test]
     fn ambient_openai_key_is_ignored_only_for_a_verified_native_chatgpt_route() {
