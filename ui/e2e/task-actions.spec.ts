@@ -465,12 +465,14 @@ async function actionRequests(page: Page) {
 
 async function openMerge(page: Page) {
   const merge = page.locator(".task-part.task-merge");
-  const toggle = merge.locator(".task-part-toggle");
-  if (
-    (await toggle.count()) &&
-    (await toggle.getAttribute("aria-expanded")) === "false"
-  )
-    await toggle.click();
+  if (page.viewportSize()?.width === 390) {
+    const toggle = merge.locator(".task-part-toggle");
+    await expect(toggle).toBeVisible();
+    if ((await toggle.getAttribute("aria-expanded")) === "false")
+      await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  }
+  await expect(merge.locator(".task-part-body")).toBeVisible();
   return merge;
 }
 
@@ -533,7 +535,10 @@ for (const width of [390, 1024, 1200, 1440]) {
       await summary.focus();
       await summary.press("Enter");
       await dispatch.getByRole("button", { name: text.choose }).click();
-      const select = dispatch.getByLabel(text.agent, { exact: true });
+      const select = dispatch.getByRole("combobox", {
+        name: text.agent,
+        exact: true,
+      });
       await expect(select.locator("option")).toHaveCount(2);
       await select.selectOption(workerRole);
       const send = dispatch.getByRole("button", {
@@ -593,7 +598,7 @@ for (const denyDispatch of [false, true]) {
       await dispatch.getByText(text.dispatch, { exact: true }).click();
       await dispatch.getByRole("button", { name: text.choose }).click();
       await dispatch
-        .getByLabel(text.agent, { exact: true })
+        .getByRole("combobox", { name: text.agent, exact: true })
         .selectOption(workerRole);
       await dispatch
         .getByRole("button", { name: text.send, exact: true })
