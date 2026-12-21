@@ -7,7 +7,7 @@ import type {
   Common_StoreInfo,
   Wire,
 } from "../src/ipc/wire.generated";
-import { shot } from "./support/core-build";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 type StoreState = Common_StoreInfo["state"];
 type FixtureState = StoreState | "offline";
@@ -51,22 +51,31 @@ const project: Common_Project = {
   added_at: fixtureWelcome.core.started_at,
 };
 
-function fakeCore(options: {
-  initial: FixtureState;
-  desktop?: boolean;
-  restartInto?: StoreState;
-  backupMissing?: boolean;
-  lang: "en" | "ru";
-  welcome: Wire["welcome"];
-  project: Common_Project;
-  pathCanary: string;
-  secretCanary: string;
-}) {
+function fakeCore(
+  options: FixtureBuild & {
+    initial: FixtureState;
+    desktopMode?: boolean;
+    restartInto?: StoreState;
+    backupMissing?: boolean;
+    lang: "en" | "ru";
+    welcome: Wire["welcome"];
+    project: Common_Project;
+    pathCanary: string;
+    secretCanary: string;
+  },
+) {
   const { welcome, project, pathCanary, secretCanary } = options;
   const requests: string[] = [];
   let state = options.initial;
-  const ownBuild = "0.1.0-8+8e1a3c5b7d9f";
-  let build = options.restartInto ? "0.1.0-7+3c5e7a9b1d2f" : welcome.core.build;
+  const targetBuild = "0.1.0-8+8e1a3c5b7d9f";
+  const desktopBuild = options.restartInto
+    ? { ...options.desktop, own: targetBuild, sibling: targetBuild }
+    : options.desktop;
+  let build = options.restartInto
+    ? "0.1.0-7+3c5e7a9b1d2f"
+    : options.desktopMode
+      ? options.build
+      : welcome.core.build;
   let disconnect: (() => void) | undefined;
   const core = () => ({
     ...welcome.core,
@@ -110,10 +119,10 @@ function fakeCore(options: {
       send({
         ...welcome,
         core: core(),
-        principal: options.desktop
+        principal: options.desktopMode
           ? welcome.principal
           : { kind: "phone", via: "phone-session" },
-        grants: options.desktop
+        grants: options.desktopMode
           ? welcome.grants
           : [
               {
@@ -166,7 +175,7 @@ function fakeCore(options: {
     }
   }
 
-  if (!options.desktop) {
+  if (!options.desktopMode) {
     localStorage.setItem("ade.lan.device.v1", "fixture-phone-grant");
     class FixtureSocket {
       static OPEN = 1;
@@ -225,12 +234,10 @@ function fakeCore(options: {
         callbacks.delete(id);
       },
       async invoke(command: string, args: unknown) {
-        if (command === "desktop_build" && options.restartInto) {
-          return { own: ownBuild, development: false, sibling: ownBuild };
-        }
+        if (command === "desktop_build") return desktopBuild;
         if (command === "core_restart" && options.restartInto) {
           state = options.restartInto;
-          build = ownBuild;
+          build = desktopBuild.own;
           send({ reason: "core_stopped" }, 0xff);
           return null;
         }
@@ -255,10 +262,10 @@ async function openStore(
   page: Page,
   options: Pick<
     Parameters<typeof fakeCore>[0],
-    "initial" | "desktop" | "restartInto" | "backupMissing" | "lang"
+    "initial" | "desktopMode" | "restartInto" | "backupMissing" | "lang"
   >,
 ) {
-  if (!options.desktop) {
+  if (!options.desktopMode) {
     await page.route("**/*", async (route) => {
       if (route.request().resourceType() !== "document")
         return route.fallback();
@@ -270,7 +277,7 @@ async function openStore(
       await route.fulfill({ response, body });
     });
   }
-  await page.addInitScript(fakeCore, {
+  await addCoreBridge(page, fakeCore, {
     ...options,
     project,
     welcome: fixtureWelcome,
@@ -463,7 +470,7 @@ for (const chooseProject of [true, false]) {
     await page.setViewportSize({ width: 1440, height: 900 });
     await openStore(page, {
       initial: "ok",
-      desktop: true,
+      desktopMode: true,
       restartInto: "migration_failed",
       lang: "en",
     });
@@ -640,7 +647,7 @@ test("Linux desktop offers selectable diagnostics and reports a missing backup",
 }) => {
   await openStore(page, {
     initial: "migration_failed",
-    desktop: true,
+    desktopMode: true,
     backupMissing: true,
     lang: "en",
   });
@@ -664,7 +671,7 @@ test("Linux desktop offers selectable diagnostics and reports a missing backup",
 test("an absent desktop core shows the existing connection recovery", async ({
   page,
 }) => {
-  await openStore(page, { initial: "offline", desktop: true, lang: "en" });
+  await openStore(page, { initial: "offline", desktopMode: true, lang: "en" });
   await expect(page.locator('[data-core="failed"]')).toBeVisible();
   await expect(page.locator(".store-startup")).toHaveCount(0);
   await expect(
