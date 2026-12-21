@@ -241,7 +241,7 @@ function fixtureCore(options: FixtureOptions) {
           label: "Original Qwen",
           kind: "api_key",
           overage: "unknown",
-          limit_ceiling_percent: null,
+          limit_ceiling_percent: undefined,
           sign_in: {
             ...account.sign_in,
             state: "configured",
