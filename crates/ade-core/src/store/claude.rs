@@ -1617,6 +1617,105 @@ mod tests {
     }
 
     #[test]
+    fn claude_cursor_uses_exact_reader_path_text() {
+        let mut fixture = fixture();
+        let home = fixture.root.path().join("selected-profile");
+        let name = format!("{SESSION}.jsonl");
+        let reported_path = home.join("projects/project").join(&name);
+        let component_project = home.join("projects").join("project");
+        let component_path = component_project.join(&name);
+        fs::create_dir_all(&component_project).expect("create synthetic transcript directory");
+        let line = format!(
+            "{}\n",
+            serde_json::json!({
+                "type": "assistant", "timestamp": "2026-12-11T01:00:00Z",
+                "message": {
+                    "id": "original", "model": "synthetic",
+                    "usage": {"input_tokens": 3, "output_tokens": 4}
+                }
+            })
+        );
+        fs::write(&reported_path, &line).expect("write synthetic transcript");
+
+        let mut state = generation();
+        state.home = home;
+        state.binding.session.verification = AdapterVerification::Verified;
+        state.confirmation = Some(Confirmation::Confirmed(
+            crate::claude::SessionStartEvidence {
+                generation: state.generation,
+                source: crate::claude::StartSource::Startup,
+                session_id: SESSION.into(),
+                transcript_path: Some(reported_path.clone()),
+            },
+        ));
+        let transcript = state
+            .transcript()
+            .expect("validate reported transcript")
+            .expect("find reported transcript");
+        assert_eq!(transcript.session_id, SESSION);
+        assert!(transcript.path == reported_path, "reported path differs");
+        assert!(transcript.path == component_path, "component path differs");
+
+        let reader_text = transcript.path.to_str().unwrap();
+        let reported_text = reported_path.to_str().unwrap();
+        let component_text = component_path.to_str().unwrap();
+        assert!(
+            reader_text == component_text,
+            "reader text differs from component text"
+        );
+        let reported_text_matches = reported_text == reader_text;
+        assert_eq!(
+            reported_text_matches,
+            std::path::MAIN_SEPARATOR == '/',
+            "unexpected spelling relationship in the synthetic fixture"
+        );
+
+        fixture
+            .store
+            .sync_claude_usage(TERMINAL, &mut state, false)
+            .expect("sync synthetic transcript");
+        assert_eq!(count(&fixture.store, "usage_records"), 1);
+        assert_eq!(
+            state.usage_ends.get(&reported_path).copied(),
+            Some(line.len() as u64)
+        );
+        assert_eq!(count(&fixture.store, "adapter_cursors"), 1);
+
+        let connection = &fixture.store.connection;
+        let generation = sqlite_integer(state.generation).unwrap();
+        let stored_text: String = connection
+            .query_row(
+                "SELECT path FROM adapter_cursors WHERE terminal_id = ?1 AND generation = ?2",
+                params![TERMINAL, generation],
+                |row| row.get(0),
+            )
+            .expect("read stored cursor key");
+        assert!(
+            stored_text == reader_text,
+            "stored cursor text differs from reader text"
+        );
+
+        let exact_cursor = |path_text: &str| -> Option<i64> {
+            connection
+                .query_row(
+                    "SELECT read_bytes FROM adapter_cursors
+                     WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3",
+                    params![TERMINAL, generation, path_text],
+                    |row| row.get(0),
+                )
+                .optional()
+                .expect("look up exact cursor key")
+        };
+        let expected_cursor = Some(line.len() as i64);
+        assert_eq!(exact_cursor(reader_text), expected_cursor);
+        assert_eq!(exact_cursor(component_text), expected_cursor);
+        assert_eq!(
+            exact_cursor(reported_text),
+            expected_cursor.filter(|_| reported_text_matches)
+        );
+    }
+
+    #[test]
     fn independent_runtime_history_is_read_with_its_own_healthy_registration() {
         use crate::{pty::synthetic_account, store::Change};
 
