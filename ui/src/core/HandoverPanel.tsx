@@ -1,6 +1,7 @@
 // S3-H5: the «Заменить агента» panel (handover.md 5.1, 5.2). It opens under
 // the role tab's header, as the move form does, and asks the core what a
 // target gets before the owner starts (`agent.handover_pack`, 4.2).
+import { isTauri } from "@tauri-apps/api/core";
 import {
   For,
   Match,
@@ -11,6 +12,7 @@ import {
   createSignal,
   createUniqueId,
   onCleanup,
+  onSettled,
 } from "solid-js";
 import { createStarts, type Start } from "../accounts/StartAccounts";
 import { ClientMark } from "../clients/ClientMark";
@@ -35,6 +37,7 @@ import {
   resumeReasons,
 } from "./handover";
 import { PackView } from "./HandoverPack";
+import { ProfileRecovery, profileProblem } from "./ProfileRecovery";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import "./handover.css";
 
@@ -118,6 +121,7 @@ export function HandoverPanel(props: {
     title: createUniqueId(),
     client: createUniqueId(),
     account: props.accountFieldId ?? createUniqueId(),
+    profile: createUniqueId(),
     resumeWhy: createUniqueId(),
     noteWhy: createUniqueId(),
     owner: createUniqueId(),
@@ -229,11 +233,22 @@ export function HandoverPanel(props: {
     const listed = accounts().map((each) => ({
       value: each.id,
       label: each.label,
-      hint:
-        sameClient() && each.id === props.currentAccount()
+      hint: recovering(each.id)
+        ? text.profile.attention
+        : sameClient() && each.id === props.currentAccount()
           ? [text.now, limitLine(each, now)].filter(Boolean).join(" · ")
           : limitLine(each, now),
+      disabled: Boolean(recovering(each.id)),
     }));
+    const previous = attemptedProfiles().get(account());
+    if (previous && !listed.some((option) => option.value === account())) {
+      listed.unshift({
+        value: account(),
+        label: previous.label,
+        hint: text.profile.attention,
+        disabled: true,
+      });
+    }
     const keepsOwn =
       sameClient() &&
       listed.some((option) => option.value === props.currentAccount());
@@ -255,6 +270,39 @@ export function HandoverPanel(props: {
           role_id: agent().role_id,
         },
   );
+  const recoveryScope = createMemo(() => ({
+    client: client(),
+    account: account(),
+    project: props.controls.projectId(),
+    role: agent().role_id,
+    generation: props.terminal.generation,
+    connection: props.controls.client(),
+    actions: props.controls.accounts(),
+  }));
+  const catalog = () => modelOptions.options()?.catalog;
+  // The negotiated profile reasons join the generated union with the core change.
+  const catalogError = (): string | null | undefined => catalog()?.error;
+  const recoveryAccount = () => {
+    if (client() !== "codex" || catalogError() !== "profile_changed") return;
+    const id = catalog()?.account_id;
+    if (!id || (account() && id !== account())) return;
+    return accounts().find((row) => row.id === id);
+  };
+  const [attemptedProfiles, setAttemptedProfiles] = createSignal(
+    new Map<string, { label: string; status: "pending" | "registered" }>(),
+  );
+  const [attemptedScope, setAttemptedScope] =
+    createSignal<ReturnType<typeof recoveryScope>>();
+  const [freshRegistrations, setFreshRegistrations] = createSignal(
+    new Set<string>(),
+  );
+  const recovering = (id: string) => attemptedProfiles().get(id)?.status;
+  const freshRegistration = () => freshRegistrations().has(account());
+  const selectRegistration = (id: string) => {
+    if (!accounts().some((row) => row.id === id)) return;
+    setAccount(id);
+    onSettled(() => document.getElementById(ids.account)?.focus());
+  };
 
   // The core's estimate for the target, asked when it changes, at most once
   // per 500 ms (handover.md 4.2).
@@ -321,6 +369,7 @@ export function HandoverPanel(props: {
   // «Продолжить эту сессию»: what the core says, or the header's own check
   // while the core has not answered.
   const resumeAvailable = () => {
+    if (freshRegistration()) return false;
     const answer = preview();
     if (answer) return answer.resume.available;
     return (
@@ -330,6 +379,7 @@ export function HandoverPanel(props: {
     );
   };
   const resumeWhy = () => {
+    if (freshRegistration()) return text.profile.freshSession;
     const answer = preview();
     if (answer && answer.resume.reasons.length)
       return resumeReasons(answer.resume.reasons);
@@ -409,6 +459,11 @@ export function HandoverPanel(props: {
   const submitWhy = () => {
     const blocked = props.blocked();
     if (blocked) return blocked;
+    const resolved = account() || catalog()?.account_id;
+    if (resolved ? recovering(resolved) : attemptedScope() === recoveryScope())
+      return text.profile.chooseAccount;
+    const problem = profileProblem(catalogError());
+    if (problem?.binding) return problem.title;
     const state = previewed().state;
     if (state === "loading") return text.estimating;
     if (state === "failed") return text.estimateFailed;
@@ -576,12 +631,76 @@ export function HandoverPanel(props: {
                 model={model()}
                 effort={effort()}
                 anchored
+                describedBy={
+                  profileProblem(catalogError()) ? ids.profile : undefined
+                }
                 onModel={(value) => {
                   setModel(value);
                   setEffort("");
                 }}
                 onEffort={setEffort}
               />
+              <Show when={recoveryScope()} keyed>
+                {(scope) => {
+                  const principal = scope.connection?.welcome.principal;
+                  const desktopOwner = isTauri() && principal?.kind === "owner";
+                  const supported = scope.connection?.welcome.features.some(
+                    (feature: string) => feature === "account_profile_recovery",
+                  );
+                  return (
+                    <ProfileRecovery
+                      headingId={ids.profile}
+                      code={catalogError()}
+                      resolvedId={catalog()?.account_id}
+                      target={recoveryAccount()?.id}
+                      targetLabel={recoveryAccount()?.label}
+                      desktopOwner={desktopOwner}
+                      actions={
+                        desktopOwner && supported
+                          ? (scope.actions?.profileRecovery?.() ?? null)
+                          : null
+                      }
+                      connected={() =>
+                        props.controls.client() === scope.connection
+                      }
+                      accountField={() => document.getElementById(ids.account)}
+                      attempted={recovering}
+                      markAttempt={(id, attempted) => {
+                        if (attempted) setAttemptedScope(scope);
+                        else if (attemptedScope() === scope)
+                          setAttemptedScope(undefined);
+                        const label =
+                          recoveryAccount()?.label ?? text.profile.attention;
+                        setAttemptedProfiles((previous) => {
+                          const next = new Map(previous);
+                          if (attempted)
+                            next.set(id, { label, status: "pending" });
+                          else next.delete(id);
+                          return next;
+                        });
+                      }}
+                      registered={(receipt) => {
+                        setFreshRegistrations(
+                          (ids) => new Set([...ids, receipt.new_account_id]),
+                        );
+                        setAttemptedProfiles((previous) => {
+                          const entry = previous.get(receipt.account_id);
+                          return entry
+                            ? new Map(previous).set(receipt.account_id, {
+                                ...entry,
+                                status: "registered",
+                              })
+                            : previous;
+                        });
+                      }}
+                      selectable={(id) =>
+                        accounts().some((row) => row.id === id)
+                      }
+                      select={selectRegistration}
+                    />
+                  );
+                }}
+              </Show>
             </div>
           </Show>
           <fieldset class="handover-choice">
