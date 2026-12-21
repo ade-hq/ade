@@ -33,19 +33,44 @@ const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const VERSION_BUDGET: Duration = Duration::from_secs(10);
 
 type Local<T> = std::result::Result<T, Why>;
+type SourceRead<T> = std::result::Result<T, ReadFailure>;
+
+enum ReadFailure {
+    Source(Why),
+    Project(Why),
+    Superseded,
+}
+
+impl From<Why> for ReadFailure {
+    fn from(why: Why) -> Self {
+        Self::Source(why)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct State(HashMap<String, Entry>);
 
 #[derive(Default)]
 struct Entry {
-    generation: Arc<AtomicBool>,
+    fence: Arc<()>,
+    evidence: Arc<AtomicBool>,
+    started: u64,
+    settled: u64,
+    binding: Option<AccountBinding>,
     scope: Option<Scope>,
     published: Option<Cached>,
     configured: Option<Snapshot>,
     default: Option<String>,
+    error: Option<Why>,
     after: Option<i64>,
+    last_identity: Option<String>,
+    last_fetched_at: Option<i64>,
     ambiguous_identity: bool,
+}
+
+struct ReadTicket {
+    fence: Arc<()>,
+    order: u64,
 }
 
 impl State {
@@ -62,108 +87,177 @@ impl State {
 
     pub(super) fn invalidate_binding(&mut self, row: &AccountRecord) {
         if let Some(entry) = self.0.get_mut(&row.account.id)
-            && entry.scope.as_ref().is_none_or(|scope| {
-                scope.binding.path == row.canonical && scope.binding.home == row.file_id
-            })
+            && entry
+                .binding
+                .as_ref()
+                .is_none_or(|binding| binding.path == row.canonical && binding.home == row.file_id)
         {
             entry.discard(now());
         }
     }
 
-    fn begin(&mut self, id: &str) -> Arc<AtomicBool> {
-        self.0.entry(id.to_owned()).or_default().generation.clone()
+    fn begin(&mut self, id: &str) -> ReadTicket {
+        let entry = self.0.entry(id.to_owned()).or_default();
+        entry.started += 1;
+        ReadTicket {
+            fence: entry.fence.clone(),
+            order: entry.started,
+        }
     }
 
-    fn current(&self, id: &str, generation: &Arc<AtomicBool>) -> bool {
+    fn current(&self, id: &str, fence: &Arc<()>) -> bool {
         self.0
             .get(id)
-            .is_some_and(|entry| Arc::ptr_eq(generation, &entry.generation))
+            .is_some_and(|entry| Arc::ptr_eq(fence, &entry.fence))
     }
 
     fn finish(
         &mut self,
         id: &str,
-        generation: &Arc<AtomicBool>,
-        input: Local<LocalRead>,
+        ticket: &ReadTicket,
+        input: SourceRead<LocalRead>,
     ) -> Local<Publication> {
         let entry = self.0.get_mut(id).ok_or(Why::AuthRequired)?;
-        if !Arc::ptr_eq(generation, &entry.generation) {
+        if !Arc::ptr_eq(&ticket.fence, &entry.fence) {
             return Err(Why::AuthRequired);
         }
-        let reading = match input {
+        let LocalRead {
+            default,
+            scope,
+            source,
+        } = match input {
             Ok(reading) => reading,
-            Err(why) => {
-                if entry.scope.is_some() {
-                    entry.discard(now());
+            Err(ReadFailure::Project(why)) => return Err(why),
+            Err(ReadFailure::Superseded) => return Err(Why::InvalidCatalog),
+            Err(ReadFailure::Source(why)) => {
+                if ticket.order >= entry.settled {
+                    entry.settled = ticket.order;
+                    entry.evidence.store(true, Ordering::Release);
                 }
                 return Err(why);
             }
         };
+        if ticket.order < entry.settled {
+            return entry.finish_late(default, &scope, source);
+        }
         if entry
-            .scope
+            .binding
             .as_ref()
-            .is_some_and(|scope| scope != &reading.scope)
+            .is_some_and(|binding| binding != &scope.binding)
         {
-            entry.discard(now());
+            entry.invalidate(now());
         }
-        if entry.scope.as_ref() != Some(&reading.scope) {
-            entry.scope = Some(reading.scope);
-            entry.advance();
+        if entry.scope.as_ref() != Some(&scope) {
+            entry.clear_source();
+            entry.binding = Some(scope.binding.clone());
+            entry.scope = Some(scope);
         }
+        entry.settled = ticket.order;
 
-        let catalogue = match reading.source {
+        let catalogue = match source {
             Reading::Configured(result) => {
                 if entry.configured.as_ref() != result.as_ref().ok() {
                     entry.configured = result.as_ref().ok().cloned();
-                    entry.advance();
+                    entry.invalidate_evidence();
                 }
                 Catalogue::local(result, true)
             }
             Reading::Vendor(result) => entry.vendor(result, now()),
         };
-        let default = reading.default.filter(|id| {
-            catalogue
-                .snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.rows.iter().any(|row| row.id == *id))
-        });
-        if entry.default != default {
+        let default = eligible_default(default, catalogue.snapshot.as_ref());
+        if entry.default != default
+            || entry.error != catalogue.error
+            || entry.evidence.load(Ordering::Acquire)
+        {
             entry.default.clone_from(&default);
-            entry.advance();
+            entry.error = catalogue.error;
+            entry.invalidate_evidence();
         }
         Ok(Publication {
             default,
             catalogue,
-            generation: entry.generation.clone(),
+            fence: entry.fence.clone(),
+            evidence: entry.evidence.clone(),
         })
     }
 }
 
 impl Entry {
-    fn advance(&mut self) {
-        self.generation.store(true, Ordering::Release);
-        self.generation = Arc::default();
+    fn invalidate_evidence(&mut self) {
+        self.evidence.store(true, Ordering::Release);
+        self.evidence = Arc::default();
     }
 
     fn invalidate(&mut self, at: i64) {
         self.discard(at);
+        self.binding = None;
         self.ambiguous_identity = false;
     }
 
     fn discard(&mut self, at: i64) {
-        self.after = [
-            Some(at),
-            self.after,
-            self.published.as_ref().and_then(|c| c.snapshot.fetched_at),
-        ]
-        .into_iter()
-        .flatten()
-        .max();
-        self.advance();
+        self.after = [Some(at), self.after, self.last_fetched_at]
+            .into_iter()
+            .flatten()
+            .max();
+        self.fence = Arc::default();
+        self.last_identity = None;
+        self.last_fetched_at = None;
+        self.clear_source();
+    }
+
+    fn clear_source(&mut self) {
+        self.invalidate_evidence();
         self.scope = None;
         self.published = None;
         self.configured = None;
         self.default = None;
+        self.error = None;
+    }
+
+    fn finish_late(
+        &self,
+        default: Option<String>,
+        scope: &Scope,
+        source: Reading,
+    ) -> Local<Publication> {
+        if self.binding.as_ref() != Some(&scope.binding) {
+            return Err(Why::AuthRequired);
+        }
+        if self.scope.as_ref() != Some(scope) {
+            return Err(Why::Unsupported);
+        }
+        let (observed, current, refreshable) = match source {
+            Reading::Configured(result) => (result?, self.configured.as_ref(), true),
+            Reading::Vendor(CacheRead::Complete(candidate)) => {
+                if self.last_identity.as_deref() != Some(candidate.identity.as_str()) {
+                    return Err(Why::AuthRequired);
+                }
+                (
+                    candidate.snapshot,
+                    self.published.as_ref().map(|value| &value.snapshot),
+                    false,
+                )
+            }
+            Reading::Vendor(CacheRead::Rejected(why, _)) => return Err(why),
+            Reading::Vendor(CacheRead::Incomplete) => return Err(Why::InvalidCatalog),
+        };
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        let current = current.ok_or(Why::InvalidCatalog)?;
+        let same = *current == observed && self.default == eligible_default(default, Some(current));
+        // The newer view is safe to display. Only a matching observation can also
+        // carry its evidence, since callers checked the old read's file revisions.
+        Ok(Publication {
+            default: self.default.clone(),
+            catalogue: Catalogue::local(Ok(current.clone()), refreshable),
+            fence: self.fence.clone(),
+            evidence: if same {
+                self.evidence.clone()
+            } else {
+                Arc::new(AtomicBool::new(true))
+            },
+        })
     }
 
     fn vendor(&mut self, result: CacheRead, at: i64) -> Catalogue {
@@ -175,8 +269,8 @@ impl Entry {
             CacheRead::Rejected(_, identity) => identity.as_deref(),
             CacheRead::Incomplete => None,
         };
-        if let Some((identity, previous)) = identity.zip(self.published.as_ref())
-            && identity != previous.identity
+        if let Some((identity, previous)) = identity.zip(self.last_identity.as_deref())
+            && identity != previous
         {
             self.discard(at);
             self.ambiguous_identity = true;
@@ -192,13 +286,27 @@ impl Entry {
                 }) {
                     return Catalogue::local(Err(Why::AuthRequired), false);
                 }
+                if candidate
+                    .snapshot
+                    .fetched_at
+                    .zip(
+                        self.published
+                            .as_ref()
+                            .and_then(|previous| previous.snapshot.fetched_at),
+                    )
+                    .is_some_and(|(candidate, previous)| candidate < previous)
+                {
+                    return Catalogue::local(Err(Why::InvalidCatalog), false);
+                }
                 let result = Catalogue::local(Ok(candidate.snapshot.clone()), false);
+                self.last_identity = Some(candidate.identity.clone());
+                self.last_fetched_at = self.last_fetched_at.max(candidate.snapshot.fetched_at);
                 if self.published.as_ref().is_none_or(|previous| {
                     previous.snapshot.rows != candidate.snapshot.rows
                         || previous.snapshot.fetched_at != candidate.snapshot.fetched_at
                 }) {
                     self.published = Some(candidate);
-                    self.advance();
+                    self.invalidate_evidence();
                 }
                 result
             }
@@ -209,12 +317,18 @@ impl Entry {
             },
             CacheRead::Rejected(why, _) => {
                 if self.published.is_some() && matches!(why, Why::AccessDenied | Why::Unsupported) {
-                    self.discard(at);
+                    self.published = None;
+                    self.invalidate_evidence();
                 }
                 Catalogue::local(Err(why), false)
             }
         }
     }
+}
+
+fn eligible_default(default: Option<String>, snapshot: Option<&Snapshot>) -> Option<String> {
+    default
+        .filter(|id| snapshot.is_some_and(|snapshot| snapshot.rows.iter().any(|row| row.id == *id)))
 }
 
 #[derive(PartialEq, Eq)]
@@ -233,7 +347,8 @@ enum SelectedSource {
 struct Publication {
     default: Option<String>,
     catalogue: Catalogue,
-    generation: Arc<AtomicBool>,
+    fence: Arc<()>,
+    evidence: Arc<AtomicBool>,
 }
 
 struct LocalRead {
@@ -296,7 +411,7 @@ pub(super) fn read(
     args: &ResolveArgs,
     row: &AccountRecord,
     probe: bool,
-    mut evidence: Option<(&LaunchDirectory, &mut CatalogueFiles)>,
+    evidence: Option<(&LaunchDirectory, &mut CatalogueFiles)>,
 ) -> Result<(Option<String>, Catalogue)> {
     let unavailable = |why| (None, Catalogue::local(Err(why), false));
     if let Err(why) = service.catalogue_access(row) {
@@ -313,30 +428,32 @@ pub(super) fn read(
     let cwd = directory.as_ref().map(|directory| directory.cwd.as_path());
     let scopes = &service.accounts.model_catalogs.scopes;
     let id = &row.account.id;
-    let generation = scopes
+    let ticket = scopes
         .lock()
         .expect("catalogue scopes poisoned")
         .codex
         .begin(id);
-    let input = read_sources(
-        service,
-        row,
-        cwd,
-        probe,
-        evidence.as_mut().map(|(_, files)| &mut **files),
-    );
+    let mut observed = CatalogueFiles::default();
+    let input = read_sources(service, row, cwd, probe, &mut observed);
     if !service.catalogue_still_selected(args, row)? {
         return Ok(unavailable(Why::AuthRequired));
     }
     if service.catalogue_launch_directory(args)? != directory {
         return Ok(unavailable(Why::Unsupported));
     }
-    let publication = match scopes
-        .lock()
-        .expect("catalogue scopes poisoned")
-        .codex
-        .finish(id, &generation, input)
-    {
+    let result = {
+        let mut scopes = scopes.lock().expect("catalogue scopes poisoned");
+        // Start order alone cannot distinguish an older observation if two reads
+        // reach the source in a different order. Check their stat witnesses here.
+        let input = input.and_then(|reading| {
+            observed
+                .is_current(service.platform.paths.as_ref())
+                .then_some(reading)
+                .ok_or(ReadFailure::Superseded)
+        });
+        scopes.codex.finish(id, &ticket, input)
+    };
+    let publication = match result {
         Ok(publication) => publication,
         Err(why) => return Ok(unavailable(why)),
     };
@@ -346,12 +463,13 @@ pub(super) fn read(
             .lock()
             .expect("catalogue scopes poisoned")
             .codex
-            .current(id, &publication.generation)
+            .current(id, &publication.fence)
     {
         return Ok(unavailable(Why::AuthRequired));
     }
     if let Some((_, files)) = evidence {
-        files.codex = Some(publication.generation);
+        observed.codex = Some(publication.evidence);
+        *files = observed;
     }
     let mut catalogue = publication.catalogue;
     catalogue.refreshable &= directory.is_none();
@@ -363,22 +481,20 @@ fn read_sources(
     row: &AccountRecord,
     cwd: Option<&Path>,
     probe: bool,
-    mut evidence: Option<&mut CatalogueFiles>,
-) -> Local<LocalRead> {
+    evidence: &mut CatalogueFiles,
+) -> SourceRead<LocalRead> {
     service.catalogue_access(row)?;
     let paths = service.platform.paths.as_ref();
     let home = row.canonical.as_path();
-    if row.account.home.location == HomeLocation::ClientDefault
-        && let Some(files) = &mut evidence
-    {
-        files.watch_directory(paths, &paths.home().join(".codex"))?;
+    if row.account.home.location == HomeLocation::ClientDefault {
+        evidence.watch_directory(paths, &paths.home().join(".codex"))?;
     }
     let env = environment(service, row)?;
-    let config = configuration(paths, home, cwd, &env, evidence.as_deref_mut())?;
+    let config = configuration(paths, home, cwd, &env, Some(evidence))?;
     service.catalogue_access(row)?;
 
     let (source, selected) = if let Some(path) = &config.path {
-        watch_file(evidence.as_deref_mut(), paths, path, true)?;
+        watch_file(Some(evidence), paths, path, true)?;
         let result = configured(paths, path, row.account.kind).and_then(|snapshot| {
             (configured(paths, path, row.account.kind)? == snapshot)
                 .then_some(snapshot)
@@ -405,20 +521,17 @@ fn read_sources(
                 Some("apiKey")
             )
         ) {
-            return Err(Why::AuthRequired);
+            return Err(Why::AuthRequired.into());
         }
         let path = home.join(CACHE_FILE);
-        watch_file(evidence.as_deref_mut(), paths, &path, true)?;
-        if evidence.is_some() {
-            watch_file(
-                evidence.as_deref_mut(),
-                paths,
-                &paths.dirs().state.join("ui-settings.json"),
-                false,
-            )?;
-        }
+        watch_file(
+            Some(evidence),
+            paths,
+            &paths.dirs().state.join("ui-settings.json"),
+            false,
+        )?;
         let binary = Binary::resolve(service, &env)?;
-        watch_file(evidence, paths, &binary.path, true)?;
+        watch_file(Some(evidence), paths, &binary.path, true)?;
         let observed = || {
             service
                 .accounts
@@ -432,14 +545,15 @@ fn read_sources(
                 let candidate = cache_document(paths, &path)?;
                 cache_identity(&candidate)?;
                 if candidate["client_version"].as_str().is_none() {
-                    return Err(Why::Unsupported);
+                    return Err(Why::Unsupported.into());
                 }
                 service.catalogue_access(row)?;
                 versions::verified(service, CLIENT, &env, VERSION_BUDGET).ok_or(Why::Unsupported)?
             }
-            None => return Err(Why::Unsupported),
+            None => return Err(Why::Unsupported.into()),
         };
         service.catalogue_access(row)?;
+        watch_file(Some(evidence), paths, &path, true)?;
         let result = cache_read(
             cache_document(paths, &path),
             &version,
@@ -450,7 +564,7 @@ fn read_sources(
         if Binary::resolve(service, &current_env)? != binary
             || observed().as_deref() != Some(version.as_str())
         {
-            return Err(Why::Unsupported);
+            return Err(Why::Unsupported.into());
         }
         (
             Reading::Vendor(result),
@@ -458,8 +572,12 @@ fn read_sources(
         )
     };
     service.catalogue_access(row)?;
-    if config != configuration(paths, home, cwd, &environment(service, row)?, None)? {
-        return Err(Why::Unsupported);
+    let current_config = configuration(paths, home, cwd, &environment(service, row)?, None)?;
+    if config.project_root != current_config.project_root {
+        return Err(ReadFailure::Project(Why::Unsupported));
+    }
+    if config != current_config {
+        return Err(Why::Unsupported.into());
     }
     Ok(LocalRead {
         default: config.default,
@@ -476,24 +594,12 @@ fn environment(service: &Service, row: &AccountRecord) -> Local<Environment> {
     let mut env = crate::pty::terminal_environment(service).map_err(|_| Why::Unsupported)?;
     let home = row.canonical.as_path();
     if row.account.home.location == HomeLocation::ClientDefault {
-        let owner = service.platform.paths.home();
-        if service
-            .platform
-            .paths
-            .canonicalize(&owner.join(".codex"))
-            .ok()
-            .as_ref()
-            != Some(&row.canonical)
-            || ["HOME", "USERPROFILE"]
-                .iter()
-                .filter_map(|name| env.get(OsStr::new(name)))
-                .filter(|value| !value.is_empty())
-                .any(|value| {
-                    let path = Path::new(value);
-                    !path.is_absolute()
-                        || fs::canonicalize(path).ok() != fs::canonicalize(owner).ok()
-                })
-        {
+        let paths = service.platform.paths.as_ref();
+        check_owner_environment(paths, &env)?;
+        let selected = paths
+            .canonicalize(&paths.home().join(".codex"))
+            .map_err(|_| Why::Unsupported)?;
+        if selected != row.canonical {
             return Err(Why::Unsupported);
         }
         env.remove(OsStr::new("CODEX_HOME"));
@@ -511,6 +617,26 @@ fn environment(service: &Service, row: &AccountRecord) -> Local<Environment> {
         sign_in.method.as_deref(),
     )?;
     Ok(env)
+}
+
+fn check_owner_environment(paths: &dyn Paths, env: &Environment) -> Local<()> {
+    let directory = |path: &Path| {
+        if !path.is_absolute() || !path.is_dir() {
+            return Err(Why::Unsupported);
+        }
+        paths.canonicalize(path).map_err(|_| Why::Unsupported)
+    };
+    let owner = directory(paths.home())?;
+    for hint in ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(|name| env.get(OsStr::new(name)))
+        .filter(|value| !value.is_empty())
+    {
+        if directory(Path::new(hint))? != owner {
+            return Err(Why::Unsupported);
+        }
+    }
+    Ok(())
 }
 
 fn check_environment(
@@ -548,6 +674,7 @@ struct Configuration {
     default: Option<String>,
     path: Option<PathBuf>,
     auth_store: Option<AuthStore>,
+    project_root: Option<PathBuf>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -563,20 +690,16 @@ fn configuration(
     cwd: Option<&Path>,
     env: &Environment,
     mut evidence: Option<&mut CatalogueFiles>,
-) -> Local<Configuration> {
+) -> SourceRead<Configuration> {
+    let root = cwd
+        .map(|cwd| reject_project_layers(paths, home, cwd, evidence.as_deref_mut()))
+        .transpose()
+        .map_err(ReadFailure::Project)?;
     let mut absent = |path: PathBuf| -> Local<()> {
         reject_layer(&path)?;
         watch_absence(evidence.as_deref_mut(), &path);
         Ok(())
     };
-    if let Some(cwd) = cwd {
-        for ancestor in cwd.ancestors() {
-            let layer = ancestor.join(".codex");
-            if layer != home {
-                absent(layer.join("config.toml"))?;
-            }
-        }
-    }
     for path in system_config_paths(
         env,
         &[
@@ -602,7 +725,57 @@ fn configuration(
             .and_then(|text| toml::from_str::<toml::Table>(text).ok())
             .ok_or(Why::InvalidCatalog)?,
     };
-    selected_config(home, &raw)
+    let mut configuration = selected_config(home, &raw)?;
+    configuration.project_root = root.map(Path::to_path_buf);
+    Ok(configuration)
+}
+
+fn reject_project_layers<'a>(
+    paths: &dyn Paths,
+    home: &Path,
+    cwd: &'a Path,
+    mut evidence: Option<&mut CatalogueFiles>,
+) -> Local<&'a Path> {
+    // Match billing_route::project_ancestors: the nearest .git file or .git
+    // directory containing HEAD defines the root. Outside a repo use only cwd.
+    let mut root = cwd;
+    for dir in cwd.ancestors() {
+        let marker = dir.join(".git");
+        match fs::metadata(&marker) {
+            Ok(meta) if meta.is_dir() => {
+                let head = marker.join("HEAD");
+                let has_head = head.exists();
+                if let Some(files) = evidence.as_deref_mut() {
+                    files.watch_directory(paths, &marker)?;
+                    if has_head {
+                        watch_file(Some(files), paths, &head, true)?;
+                    } else {
+                        watch_absence(Some(files), &head);
+                    }
+                }
+                if !has_head {
+                    continue;
+                }
+            }
+            Ok(_) => watch_file(evidence.as_deref_mut(), paths, &marker, true)?,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                watch_absence(evidence.as_deref_mut(), &marker);
+                continue;
+            }
+            Err(_) => return Err(Why::Unsupported),
+        }
+        root = dir;
+        break;
+    }
+    for ancestor in cwd.ancestors().take_while(|dir| dir.starts_with(root)) {
+        let layer = ancestor.join(".codex");
+        if layer != home {
+            let config = layer.join("config.toml");
+            reject_layer(&config)?;
+            watch_absence(evidence.as_deref_mut(), &config);
+        }
+    }
+    Ok(root)
 }
 
 fn reject_layer(path: impl AsRef<Path>) -> Local<()> {
@@ -633,6 +806,11 @@ fn selected_config(home: &Path, raw: &toml::Table) -> Local<Configuration> {
                 .as_table()
                 .is_none_or(|table| table.contains_key("openai"))
         })
+        || raw.get("project_root_markers").is_some_and(|value| {
+            !value.as_array().is_some_and(
+                |markers| matches!(markers.as_slice(), [marker] if marker.as_str() == Some(".git")),
+            )
+        })
     {
         return Err(Why::Unsupported);
     }
@@ -657,6 +835,7 @@ fn selected_config(home: &Path, raw: &toml::Table) -> Local<Configuration> {
         default,
         path,
         auth_store,
+        project_root: None,
     })
 }
 
@@ -902,6 +1081,289 @@ mod tests {
     const FIRST: &str = "2026-12-21T14:00:00Z";
     const SECOND: &str = "2026-12-21T14:01:00Z";
 
+    fn vendor_read(version: &str, time: &str, slug: &str) -> LocalRead {
+        let binding = AccountBinding {
+            path: serde_json::from_value(json!("/fixture/account")).unwrap(),
+            home: serde_json::from_value(json!("fixture-home-id")).unwrap(),
+            kind: AccountKind::Subscription,
+            location: HomeLocation::Ade,
+            sign_in: SignInState::SignedIn,
+            identity: None,
+            method: Some("chatgpt".into()),
+        };
+        let binary = Binary {
+            path: PathBuf::from("fixture-codex"),
+            file: serde_json::from_value(json!("fixture-binary-id")).unwrap(),
+            len: 1,
+            modified: None,
+        };
+        LocalRead {
+            default: Some(slug.into()),
+            scope: Scope {
+                binding,
+                auth_store: None,
+                source: SelectedSource::Vendor(binary, version.into()),
+            },
+            source: Reading::Vendor(cache_read(
+                Ok(cache(version, time, json!([row(slug)]))),
+                version,
+                AccountKind::Subscription,
+                millis(time),
+            )),
+        }
+    }
+
+    #[test]
+    fn project_layers_stop_at_repository_and_linked_worktree_roots() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let owner = paths.home();
+        let home = owner.join("alternate-account");
+        let repo = owner.join("project").join("app");
+        let cwd = repo.join("src");
+        for dir in [&owner.join(".codex"), &home, &repo.join(".git"), &cwd] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(
+            owner.join(".codex").join("config.toml"),
+            "model = 'owner-fixture'",
+        )
+        .unwrap();
+        fs::write(home.join("config.toml"), "model = 'alternate-fixture'").unwrap();
+        let head = repo.join(".git").join("HEAD");
+        fs::write(&head, "ref: refs/heads/main\n").unwrap();
+        let mut files = CatalogueFiles::default();
+        assert_eq!(
+            reject_project_layers(paths, &home, &cwd, Some(&mut files)),
+            Ok(repo.as_path())
+        );
+        assert!(files.is_current(paths));
+
+        let project_layer = repo.join(".codex");
+        fs::create_dir(&project_layer).unwrap();
+        fs::write(
+            project_layer.join("config.toml"),
+            "model = 'project-fixture'",
+        )
+        .unwrap();
+        assert!(!files.is_current(paths));
+        assert_eq!(
+            reject_project_layers(paths, &home, &cwd, None),
+            Err(Why::Unsupported)
+        );
+
+        let marker = cwd.join(".git");
+        fs::create_dir(&marker).unwrap();
+        assert_eq!(
+            reject_project_layers(paths, &home, &cwd, None),
+            Err(Why::Unsupported)
+        );
+        fs::remove_dir(&marker).unwrap();
+        fs::write(&marker, "gitdir: fixture\n").unwrap();
+        let mut files = CatalogueFiles::default();
+        assert_eq!(
+            reject_project_layers(paths, &home, &cwd, Some(&mut files)),
+            Ok(cwd.as_path())
+        );
+        assert!(files.is_current(paths));
+        fs::remove_file(&marker).unwrap();
+        assert!(!files.is_current(paths));
+
+        for markers in [
+            "[]",
+            "['project.marker']",
+            "['.git', 'project.marker']",
+            "'.git'",
+        ] {
+            let raw = toml::from_str(&format!("project_root_markers = {markers}")).unwrap();
+            assert!(matches!(
+                selected_config(&home, &raw),
+                Err(Why::Unsupported)
+            ));
+        }
+        let raw =
+            toml::from_str("project_root_markers = ['.git']\nmodel = 'alternate-fixture'").unwrap();
+        assert_eq!(
+            selected_config(&home, &raw).unwrap().default.as_deref(),
+            Some("alternate-fixture")
+        );
+    }
+
+    #[test]
+    fn default_home_requires_existing_matching_owner_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let owner = paths.home();
+        let mut env = Environment::new();
+        env.set("HOME", owner.as_os_str());
+        assert_eq!(check_owner_environment(paths, &env), Err(Why::Unsupported));
+        fs::create_dir_all(owner).unwrap();
+        assert_eq!(check_owner_environment(paths, &env), Ok(()));
+        let different = owner.join("different");
+        env.set("USERPROFILE", different.as_os_str());
+        assert_eq!(check_owner_environment(paths, &env), Err(Why::Unsupported));
+        fs::create_dir(&different).unwrap();
+        assert_eq!(check_owner_environment(paths, &env), Err(Why::Unsupported));
+        env.set("USERPROFILE", owner.as_os_str());
+        assert_eq!(check_owner_environment(paths, &env), Ok(()));
+    }
+
+    #[test]
+    fn source_changes_and_project_errors_keep_the_account_fence() {
+        let mut state = State::default();
+        let id = "fixture";
+        let initial = state.begin(id);
+        let first = state
+            .finish(id, &initial, Ok(vendor_read("0.178.0", FIRST, "first")))
+            .unwrap();
+        let blocked = state.begin(id);
+        assert!(matches!(
+            state.finish(id, &blocked, Err(ReadFailure::Project(Why::Unsupported))),
+            Err(Why::Unsupported)
+        ));
+        assert!(!first.evidence.load(Ordering::Acquire));
+        let clean = state.begin(id);
+        let same = state
+            .finish(id, &clean, Ok(vendor_read("0.178.0", FIRST, "first")))
+            .unwrap();
+        assert_eq!(same.default.as_deref(), Some("first"));
+        assert!(Arc::ptr_eq(&first.evidence, &same.evidence));
+
+        let malformed = state.begin(id);
+        assert!(matches!(
+            state.finish(id, &malformed, Err(Why::InvalidCatalog.into())),
+            Err(Why::InvalidCatalog)
+        ));
+        assert!(same.evidence.load(Ordering::Acquire));
+        let upgraded = state.begin(id);
+        let new = state
+            .finish(id, &upgraded, Ok(vendor_read("0.179.0", SECOND, "second")))
+            .unwrap();
+        assert_eq!(
+            new.catalogue.snapshot.unwrap().fetched_at,
+            Some(millis(SECOND))
+        );
+        assert!(state.current(id, &first.fence));
+
+        let mut configured = vendor_read("0.179.0", SECOND, "configured");
+        configured.scope.source =
+            SelectedSource::Configured(PathBuf::from("fixture-configured.json"));
+        configured.scope.auth_store = Some(AuthStore::Keyring);
+        configured.source = Reading::Configured(Ok(Snapshot {
+            rows: vec![model("configured".into(), None, None)],
+            source: Source::Configured,
+            fetched_at: None,
+        }));
+        let configured_ticket = state.begin(id);
+        let configured = state
+            .finish(id, &configured_ticket, Ok(configured))
+            .unwrap();
+        assert_eq!(configured.default.as_deref(), Some("configured"));
+        assert!(new.evidence.load(Ordering::Acquire));
+        let back = state.begin(id);
+        let vendor = state
+            .finish(id, &back, Ok(vendor_read("0.179.0", SECOND, "second")))
+            .unwrap();
+        assert_eq!(vendor.default.as_deref(), Some("second"));
+        assert!(configured.evidence.load(Ordering::Acquire));
+        assert!(state.current(id, &first.fence));
+    }
+
+    #[test]
+    fn overlapping_cold_and_updated_reads_keep_newest_evidence() {
+        let mut state = State::default();
+        let id = "fixture";
+        let cold_a = state.begin(id);
+        let cold_b = state.begin(id);
+        let cold = state
+            .finish(id, &cold_b, Ok(vendor_read("0.179.0", FIRST, "first")))
+            .unwrap();
+        let shared = state
+            .finish(id, &cold_a, Ok(vendor_read("0.179.0", FIRST, "first")))
+            .unwrap();
+        assert_eq!(shared.default.as_deref(), Some("first"));
+        assert!(Arc::ptr_eq(&cold.evidence, &shared.evidence));
+
+        let old = state.begin(id);
+        let update_a = state.begin(id);
+        let update_b = state.begin(id);
+        let update = state
+            .finish(id, &update_a, Ok(vendor_read("0.179.0", SECOND, "second")))
+            .unwrap();
+        let coalesced = state
+            .finish(id, &update_b, Ok(vendor_read("0.179.0", SECOND, "second")))
+            .unwrap();
+        assert_eq!(coalesced.default.as_deref(), Some("second"));
+        assert!(cold.evidence.load(Ordering::Acquire));
+        assert!(state.current(id, &cold.fence));
+        assert!(Arc::ptr_eq(&update.evidence, &coalesced.evidence));
+        let late = state
+            .finish(id, &old, Ok(vendor_read("0.179.0", FIRST, "first")))
+            .unwrap();
+        assert_eq!(late.default.as_deref(), Some("second"));
+        assert_eq!(
+            late.catalogue.snapshot.unwrap().fetched_at,
+            Some(millis(SECOND))
+        );
+        assert!(late.evidence.load(Ordering::Acquire));
+        let superseded = state.begin(id);
+        assert!(matches!(
+            state.finish(id, &superseded, Err(ReadFailure::Superseded)),
+            Err(Why::InvalidCatalog)
+        ));
+        assert!(!update.evidence.load(Ordering::Acquire));
+
+        let late = state.begin(id);
+        state.0.get_mut(id).unwrap().invalidate(millis(SECOND));
+        assert!(matches!(
+            state.finish(id, &late, Ok(vendor_read("0.179.0", SECOND, "second"))),
+            Err(Why::AuthRequired)
+        ));
+        assert!(update.evidence.load(Ordering::Acquire));
+        let changed = state.begin(id);
+        let stale = state
+            .finish(id, &changed, Ok(vendor_read("0.179.0", SECOND, "second")))
+            .unwrap();
+        assert_eq!(stale.catalogue.error, Some(Why::AuthRequired));
+        let fresh = state.begin(id);
+        let fresh = state
+            .finish(
+                id,
+                &fresh,
+                Ok(vendor_read(
+                    "0.179.0",
+                    "2026-12-21T14:02:00Z",
+                    "new-binding",
+                )),
+            )
+            .unwrap();
+        assert_eq!(fresh.default.as_deref(), Some("new-binding"));
+        assert!(!fresh.evidence.load(Ordering::Acquire));
+
+        let pending = state.begin(id);
+        let changed = state.begin(id);
+        let mut observed = vendor_read("0.179.0", "2026-12-21T14:02:00Z", "new-binding");
+        observed.scope.binding.identity = Some("changed-account-binding".into());
+        let changed = state.finish(id, &changed, Ok(observed)).unwrap();
+        assert_eq!(changed.catalogue.error, Some(Why::AuthRequired));
+        assert!(fresh.evidence.load(Ordering::Acquire));
+        assert!(!state.current(id, &fresh.fence));
+        assert!(matches!(
+            state.finish(
+                id,
+                &pending,
+                Ok(vendor_read(
+                    "0.179.0",
+                    "2026-12-21T14:02:00Z",
+                    "new-binding"
+                ))
+            ),
+            Err(Why::AuthRequired)
+        ));
+    }
+
     #[test]
     fn vendor_pick_evidence_expires_and_never_uses_a_partial_cache() {
         let at = millis(FIRST);
@@ -921,15 +1383,16 @@ mod tests {
         catalogue.error = Some(Why::InvalidCatalog);
         assert!(super::super::matching_snapshot(&catalogue, &tuple, at).is_none());
         let mut state = State::default();
+        state.begin("fixture");
         let mut files = CatalogueFiles {
-            codex: Some(state.begin("fixture")),
+            codex: Some(state.0["fixture"].evidence.clone()),
             ..Default::default()
         };
         state.invalidate("fixture");
         let temp = tempfile::tempdir().unwrap();
         let (platform, _) = platform(FakeConfig::new(temp.path())).unwrap();
         assert!(!files.is_current(platform.paths.as_ref()));
-        files.codex = Some(state.begin("fixture"));
+        files.codex = Some(state.0["fixture"].evidence.clone());
         assert!(files.is_current(platform.paths.as_ref()));
     }
 
@@ -1103,10 +1566,10 @@ mod tests {
         let previous = state.begin("fixture");
         state.invalidate("fixture");
         assert!(matches!(
-            state.finish("fixture", &previous, Err(Why::SourceFailed)),
+            state.finish("fixture", &previous, Err(Why::SourceFailed.into())),
             Err(Why::AuthRequired)
         ));
-        assert!(!Arc::ptr_eq(&previous, &state.begin("fixture")));
+        assert!(!Arc::ptr_eq(&previous.fence, &state.begin("fixture").fence));
     }
 
     #[test]
