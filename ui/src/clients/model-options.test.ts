@@ -227,53 +227,89 @@ test("coalesces reads and refreshes within one subscription and request scope", 
   }
 });
 
-test("only an open, visible picker rereads passively and never refreshes from a tick", async () => {
-  vi.useFakeTimers();
-  const tab = Object.assign(new EventTarget(), { visibilityState: "visible" });
-  vi.stubGlobal("document", tab);
-  const fake = fixture();
-  const { picker, dispose } = fake.mount();
-  try {
-    flush();
-    fake.reads[0]!.resolve(result("a", "initial"));
-    await settle();
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(fake.reads).toHaveLength(1);
+test.each(["configured", "vendor_api", "vendor_cache"] as const)(
+  "only the visible Model menu polls %s and never refreshes from a tick",
+  async (source) => {
+    vi.useFakeTimers();
+    const tab = Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+    });
+    vi.stubGlobal("document", tab);
+    const visibility = (state: "visible" | "hidden") => {
+      tab.visibilityState = state;
+      tab.dispatchEvent(new Event("visibilitychange"));
+    };
+    const fake = fixture();
+    const { picker, dispose } = fake.mount();
+    try {
+      flush();
+      const initial = result("a", "initial");
+      initial.catalog.source = source;
+      fake.reads[0]!.resolve(initial);
+      await settle();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fake.reads).toHaveLength(1);
 
-    picker.setOpen("model", true);
-    fake.reads[1]!.resolve(result("a", "initial"));
-    await settle();
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(fake.reads).toHaveLength(3);
-    const stale = result("a", "from-cache");
-    stale.catalog.status = "stale";
-    fake.reads[2]!.resolve(stale);
-    await settle();
-    expect(picker.options()?.default_model).toBe("from-cache");
-    expect(fake.refreshModelOptions).not.toHaveBeenCalled();
+      picker.setOpen("effort", true);
+      expect(fake.reads).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+      visibility("hidden");
+      visibility("visible");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fake.reads).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+      picker.setOpen("effort", false);
 
-    tab.visibilityState = "hidden";
-    tab.dispatchEvent(new Event("visibilitychange"));
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(fake.reads).toHaveLength(3);
-    tab.visibilityState = "visible";
-    tab.dispatchEvent(new Event("visibilitychange"));
-    expect(fake.reads).toHaveLength(4);
+      picker.setOpen("model", true);
+      fake.reads[1]!.resolve(initial);
+      await settle();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fake.reads).toHaveLength(3);
+      const stale = result("a", "from-cache");
+      stale.catalog.source = source;
+      stale.catalog.status = "stale";
+      fake.reads[2]!.resolve(stale);
+      await settle();
+      expect(picker.options()?.default_model).toBe("from-cache");
+      expect(fake.refreshModelOptions).not.toHaveBeenCalled();
 
-    picker.setOpen("model", false);
-    fake.reads[3]!.resolve(result("a", "closed"));
-    await settle();
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(fake.reads).toHaveLength(4);
-    expect(picker.options()?.default_model).toBe("from-cache");
-    picker.setOpen("model", true);
-    expect(fake.reads).toHaveLength(5);
-  } finally {
-    dispose();
-    vi.unstubAllGlobals();
-    vi.useRealTimers();
-  }
-});
+      visibility("hidden");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fake.reads).toHaveLength(3);
+      visibility("visible");
+      expect(fake.reads).toHaveLength(4);
+
+      picker.setOpen("effort", true);
+      picker.setOpen("model", false);
+      const closed = result("a", "closed");
+      closed.catalog.source = source;
+      fake.reads[3]!.resolve(closed);
+      await settle();
+      expect(picker.options()?.default_model).toBe("from-cache");
+      visibility("hidden");
+      visibility("visible");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fake.reads).toHaveLength(4);
+      expect(picker.options()?.default_model).toBe("from-cache");
+      expect(vi.getTimerCount()).toBe(0);
+
+      picker.setOpen("model", true);
+      expect(fake.reads).toHaveLength(5);
+      fake.reads[4]!.resolve(initial);
+      await settle();
+      expect(vi.getTimerCount()).toBe(1);
+      picker.setOpen("model", false);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fake.reads).toHaveLength(5);
+      expect(fake.refreshModelOptions).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  },
+);
 
 test("limit readings and labels leave the open catalogue and pending refresh in place", async () => {
   const fake = fixture();
@@ -422,8 +458,6 @@ test("opening Model during refresh cannot retry it and an unchanged poll keeps t
     await settle();
     picker.refresh();
     picker.setOpen("model", true);
-    picker.setOpen("effort", true);
-    picker.setOpen("model", false);
     fake.refreshes[0]!.resolve({ ...stale, refresh_throttled: true });
     await settle();
     expect(fake.modelOptions).toHaveBeenCalledTimes(1);
@@ -437,9 +471,43 @@ test("opening Model during refresh cannot retry it and an unchanged poll keeps t
     expect(picker.refreshNotice()).toBe("tryLater");
     expect(picker.options()?.refresh_throttled).toBe(true);
     expect(fake.refreshModelOptions).toHaveBeenCalledTimes(1);
-    picker.setOpen("effort", false);
+    picker.setOpen("model", false);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fake.modelOptions).toHaveBeenCalledTimes(2);
+  } finally {
+    dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("closing Model during refresh leaves Effort with the throttle notice and no poll", async () => {
+  vi.useFakeTimers();
+  const fake = fixture();
+  const { picker, dispose } = fake.mount();
+  try {
+    flush();
+    const stale = result("a", "old-model");
+    stale.catalog.status = "stale";
+    fake.reads[0]!.resolve(stale);
+    await settle();
+    picker.refresh();
+    picker.setOpen("model", true);
+    picker.setOpen("effort", true);
+    picker.setOpen("model", false);
+    fake.refreshes[0]!.resolve({ ...stale, refresh_throttled: true });
+    await settle();
+    expect(fake.modelOptions).toHaveBeenCalledTimes(1);
+    expect(fake.refreshModelOptions).toHaveBeenCalledTimes(1);
+    expect(picker.refreshNotice()).toBe("tryLater");
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fake.modelOptions).toHaveBeenCalledTimes(1);
+    expect(picker.refreshNotice()).toBe("tryLater");
+    expect(picker.options()?.refresh_throttled).toBe(true);
+    expect(fake.refreshModelOptions).toHaveBeenCalledTimes(1);
+    picker.setOpen("effort", false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fake.modelOptions).toHaveBeenCalledTimes(1);
   } finally {
     dispose();
     vi.useRealTimers();
