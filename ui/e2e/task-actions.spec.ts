@@ -441,16 +441,18 @@ const labels = {
   },
 };
 
-async function open(
+type OpenOptions = {
+  phone?: boolean;
+  denyDispatch?: boolean;
+  supportsDiff?: boolean;
+  ready?: boolean;
+  truncated?: boolean;
+};
+
+async function openBoard(
   page: Page,
   locale: keyof typeof labels,
-  options: {
-    phone?: boolean;
-    denyDispatch?: boolean;
-    supportsDiff?: boolean;
-    ready?: boolean;
-    truncated?: boolean;
-  } = {},
+  options: OpenOptions = {},
 ) {
   await addCoreBridge<Setup>(page, bridge, {
     phone: options.phone ?? false,
@@ -479,9 +481,19 @@ async function open(
   );
   await page.goto(`/?project=${teamId}&tab=tasks`);
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
-  await page
-    .getByRole("button", { name: `${task.key} ${task.title}`, exact: true })
-    .click();
+  return page.getByRole("button", {
+    name: `${task.key} ${task.title}`,
+    exact: true,
+  });
+}
+
+async function open(
+  page: Page,
+  locale: keyof typeof labels,
+  options?: OpenOptions,
+) {
+  const card = await openBoard(page, locale, options);
+  await card.click();
   await expect(
     page.getByRole("heading", { name: task.title, exact: true }),
   ).toBeFocused();
@@ -718,6 +730,57 @@ test("a restricted phone grant surfaces each unsupported action without writes",
     ),
   ).toBeVisible();
   expect(await actionRequests(page)).toEqual([]);
+});
+
+test("publishing task detail does not trigger another detail read", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const card = await openBoard(page, "en", { ready: true });
+  await expect(card).toBeVisible();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 30_000));
+
+  const detailReads = () =>
+    page.evaluate((taskId) => {
+      const requests = (
+        window as typeof window & {
+          taskActionRequests: { op: string; args: { task_id?: string } }[];
+        }
+      ).taskActionRequests;
+      return requests.filter(
+        ({ op, args }) =>
+          op === "task.get" ||
+          op === "task.events" ||
+          op === "merge.check" ||
+          (op === "mail.list" && args.task_id === taskId),
+      );
+    }, task.id);
+
+  expect(await detailReads()).toEqual([]);
+  await card.click();
+  // The team source coalesces detail refreshes for one 250 ms window.
+  const settleMs = 250;
+  await page.clock.runFor(settleMs);
+  const merge = await openMerge(page);
+  await expect(
+    merge.getByRole("list", { name: "Merge conditions", exact: true }),
+  ).toBeVisible();
+  const initialReads = await detailReads();
+  expect(initialReads).toEqual([
+    { op: "task.get", args: { task: { task_id: task.id } } },
+    { op: "task.events", args: { task_id: task.id, limit: 500 } },
+    {
+      op: "mail.list",
+      args: { project_id: task.project_id, task_id: task.id, limit: 200 },
+    },
+    {
+      op: "merge.check",
+      args: { project_id: task.project_id, task_ids: [task.id] },
+    },
+  ]);
+
+  await page.clock.runFor(2 * settleMs);
+  expect(await detailReads()).toEqual(initialReads);
 });
 
 for (const moved of [false, true]) {
