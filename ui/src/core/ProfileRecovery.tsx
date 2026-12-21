@@ -339,7 +339,7 @@ export function ProfileRecovery(props: {
       >
         <h6
           id={props.headingId}
-          tabIndex={-1}
+          tabindex={-1}
           ref={(element: HTMLHeadingElement) => {
             heading = element;
           }}

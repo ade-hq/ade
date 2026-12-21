@@ -119,6 +119,13 @@ const terminal: Common_Terminal = {
     },
     last_error: null,
     limit: null,
+    usage: {
+      input_tokens: 11200,
+      output_tokens: 1300,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      reasoning_tokens: null,
+    },
     notes: [],
   },
 };
