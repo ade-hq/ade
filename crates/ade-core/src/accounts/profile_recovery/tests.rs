@@ -4,10 +4,21 @@ use tempfile::TempDir;
 use super::*;
 use crate::{
     agents::qwen::Effect,
+    homes::{
+        StdFs,
+        hashing::sha256_hex,
+        layer::{
+            LayerPaths,
+            state::{LayerState, LineState, StateStore},
+        },
+    },
     ipc::{default_limits, receipts},
     store::{ProjectRecord, TerminalRecord},
     wire::{
-        accounts::{ProbeHomeArgs, SignInSource},
+        accounts::{
+            GeneratorGetArgs, GeneratorLayerAction, GeneratorLayerArgs, GeneratorPreviewArgs,
+            ProbeHomeArgs, SignInSource,
+        },
         common::{AuthScheme, Size},
         projects::{ProjectOrigin, ProjectState},
         terminals::{PastQuery, Shell, State},
@@ -325,6 +336,147 @@ fn a_second_directory_change_invalidates_the_review_and_the_original_stays_retir
             .check_sign_in(&row.account.id, Some(&owner()))
             .is_err()
     );
+}
+
+#[test]
+fn generator_routes_refuse_a_retired_registration_after_its_original_directory_returns() {
+    let temp = tempfile::tempdir().unwrap();
+    let (service, fake) = open_fixture(temp.path());
+    let paths = service.platform.paths.as_ref();
+    let home = paths.home().join(AccountClient::Codex.plain_home());
+    let mut row = record(&service, AccountClient::Codex, &home);
+    row.account.projection = Projection::External;
+    store_row(&service, &row);
+    let db = service.store_handle().unwrap();
+    let rules = home.join("AGENTS.md");
+    let rules_bytes = b"Original synthetic rules\n";
+    fs::write(&rules, rules_bytes).unwrap();
+
+    let source = temp.path().join("rulesync-source");
+    fs::create_dir_all(source.join(".rulesync")).unwrap();
+    let source = paths.canonicalize(&source).unwrap();
+    let base = source.as_path().join("rulesync.jsonc");
+    let base_bytes = br#"{"targets":["codexcli"],"features":["rules"]}"#;
+    fs::write(&base, base_bytes).unwrap();
+    let get = GeneratorGetArgs {
+        account_id: row.account.id.clone(),
+        source: Some(source.as_str().into()),
+    };
+    let live = service.generator_options(&db, &get).unwrap();
+    assert_eq!(live.sources, [source.as_str()]);
+    let plan = live.layer.unwrap();
+    let local = Path::new(&plan.destination);
+    assert_eq!(local.parent(), Some(source.as_path()));
+    fs::write(local, &plan.content).unwrap();
+
+    let layer_paths = LayerPaths::new(paths);
+    let layer_item = layer_paths.layer.join("synthetic-layer-item");
+    let layer_bytes = b"Synthetic layer contents\n";
+    fs::create_dir_all(&layer_paths.layer).unwrap();
+    fs::write(&layer_item, layer_bytes).unwrap();
+    let layer_fs = StdFs::new(Arc::clone(&service.platform.paths));
+    let state_store = StateStore {
+        paths,
+        fs: &layer_fs,
+    };
+    let active = LayerState {
+        state: LineState::Written,
+        local_file: Some(local.to_owned()),
+        local_hash: Some(sha256_hex(plan.content.as_bytes())),
+        revision: Some("synthetic-revision".into()),
+        layer_hash: Some("synthetic-layer-hash".into()),
+    };
+    state_store.write(&active).unwrap();
+    let state_bytes = fs::read(&layer_paths.state).unwrap();
+    assert!(service.generator_options(&db, &get).unwrap().layer_on);
+
+    let original = temp.path().join("original-generator-home");
+    fs::rename(&home, &original).unwrap();
+    fs::create_dir(&home).unwrap();
+    if paths.file_id(&home).unwrap() == row.file_id {
+        fake.set_faults(|faults| {
+            faults.paths.file_id_override =
+                Some((row.canonical.as_path().to_owned(), different_id()));
+        });
+    }
+    assert_ne!(paths.file_id(&home).unwrap(), row.file_id);
+    let changed = service.generator_options(&db, &get).err().unwrap();
+    assert_eq!(changed.code, ErrorCode::Conflict);
+    assert_eq!(changed.details["state"], "generator_changed");
+    let review_id = review(&service, &row);
+    let confirmed = service
+        .profile_confirm(&confirm(&review_id), &review_id, true)
+        .unwrap();
+    fs::rename(&home, temp.path().join("confirmed-generator-home")).unwrap();
+    fs::rename(&original, &home).unwrap();
+    fake.set_faults(|faults| faults.paths.file_id_override = None);
+    {
+        let store = db.lock().unwrap();
+        let retired = store.account(&row.account.id).unwrap().unwrap();
+        assert!(retired.profile_retired);
+        assert_eq!(retired.canonical, paths.canonicalize(&home).unwrap());
+        assert_eq!(retired.file_id, paths.file_id(&home).unwrap());
+    }
+
+    let preview = GeneratorPreviewArgs {
+        account_id: row.account.id.clone(),
+        source: source.as_str().into(),
+    };
+    let add = GeneratorLayerArgs {
+        account_id: row.account.id.clone(),
+        source: source.as_str().into(),
+        action: GeneratorLayerAction::Add,
+        destination: Some(plan.destination.clone()),
+        content: Some(plan.content.clone()),
+    };
+    let disable = GeneratorLayerArgs {
+        action: GeneratorLayerAction::Disable,
+        destination: None,
+        content: None,
+        ..add.clone()
+    };
+    let principal = owner();
+    for (operation, result) in [
+        ("get", service.generator_options(&db, &get).map(|_| ())),
+        (
+            "preview",
+            service.generator_preview(&db, &preview).map(|_| ()),
+        ),
+        (
+            "layer add",
+            service.generator_layer(&db, &principal, &add).map(|_| ()),
+        ),
+        (
+            "layer disable",
+            service
+                .generator_layer(&db, &principal, &disable)
+                .map(|_| ()),
+        ),
+    ] {
+        let failure = result.expect_err(operation);
+        assert_eq!(failure.code, ErrorCode::AccountUnusable, "{operation}");
+        assert_eq!(failure.details["account_id"], row.account.id, "{operation}");
+        assert_eq!(failure.details["reason"], "home_missing", "{operation}");
+        assert!(!failure.admitted, "{operation}");
+    }
+    assert_eq!(fs::read(&rules).unwrap(), rules_bytes);
+    assert_eq!(fs::read(&base).unwrap(), base_bytes);
+    assert_eq!(fs::read(local).unwrap(), plan.content.as_bytes());
+    assert_eq!(fs::read(&layer_item).unwrap(), layer_bytes);
+    assert_eq!(fs::read(&layer_paths.state).unwrap(), state_bytes);
+    assert_eq!(state_store.read().unwrap(), active);
+    assert!(!layer_paths.next.exists());
+    let store = db.lock().unwrap();
+    assert!(
+        store
+            .account(&row.account.id)
+            .unwrap()
+            .unwrap()
+            .profile_retired
+    );
+    let live = store.accounts().unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(confirmed["new_account_id"], live[0].account.id);
 }
 
 #[test]

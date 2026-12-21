@@ -11,7 +11,7 @@ use ade_platform::{Environment, FileId};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Home, Result, generator, get, invalid, store_error};
+use super::{Home, Result, generator, get, invalid, store_error, unusable};
 use crate::{
     homes::{
         Feature, HomeFs, ProjectionError, Roots, StdFs,
@@ -137,10 +137,11 @@ impl Service {
     ) -> Result<(AccountRecord, Context)> {
         let (row, accounts) = {
             let store = store.lock().expect("store poisoned");
-            (
-                get(&store, account_id)?,
-                store.accounts().map_err(store_error)?,
-            )
+            let row = get(&store, account_id)?;
+            if row.profile_retired {
+                return Err(unusable(account_id, "home_missing"));
+            }
+            (row, store.accounts().map_err(store_error)?)
         };
         if row.account.home.origin != HomeOrigin::Adopted {
             return Err(invalid("/args/account_id", "adopted_home_required"));
