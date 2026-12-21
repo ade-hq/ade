@@ -596,6 +596,50 @@ fn past_sessions_skip_the_changed_default_and_keep_running_bindings() {
 }
 
 #[test]
+fn a_healthy_created_codex_home_keeps_independent_shared_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = open(temp.path());
+    let old = changed(&service);
+    let project = project(&service, &temp);
+    let mut healthy = record(
+        &service,
+        AccountClient::Codex,
+        &temp.path().join("healthy-home"),
+    );
+    healthy.account.home.origin = HomeOrigin::Created;
+    let db = service.store_handle().unwrap();
+    service
+        .link_codex_home(healthy.canonical.as_path(), &healthy.account.id)
+        .unwrap();
+    store_row(&service, &healthy);
+    let shared = service.shared_history(&healthy).unwrap();
+    let meta =
+        json!({"type": "session_meta", "payload": { "id": Uuid::now_v7(), "cwd": project.path }});
+    fs::write(
+        shared.join("sessions/rollout-shared.jsonl"),
+        format!("{meta}\n"),
+    )
+    .unwrap();
+    assert!(service.shared_history(&old).is_none());
+    let past = crate::pty::lifecycle::past_sessions(
+        &service,
+        &db,
+        &owner(),
+        Some(&project.id),
+        &PastQuery {
+            client: AccountClient::Codex,
+            role_key: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(past.sessions.len(), 1);
+    assert_eq!(
+        past.sessions[0].account_id.as_deref(),
+        Some(healthy.account.id.as_str())
+    );
+}
+
+#[test]
 fn a_healthy_created_home_keeps_independent_shared_history() {
     let temp = tempfile::tempdir().unwrap();
     let service = open(temp.path());
