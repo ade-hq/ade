@@ -138,8 +138,10 @@
   min-inline-size: 0;
 }
 
+.pick-rule-model-hint,
 .pick-rule-model-input .pick-rule-issue {
   flex-basis: 100%;
+  margin: 0;
 }
 
 .pick-rule-issue {
@@ -264,6 +266,11 @@
 .pick-policy-advanced summary {
   cursor: pointer;
   font-weight: 600;
+}
+
+.pick-rule-kind summary[aria-disabled="true"],
+.pick-policy-advanced summary[aria-disabled="true"] {
+  cursor: default;
 }
 
 .pick-policy-advanced > div {

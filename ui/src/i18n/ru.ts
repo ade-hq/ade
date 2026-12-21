@@ -266,6 +266,7 @@ export const ru: typeof en = {
       enterModelId: "Ввести ID модели…",
       useModelId: "Использовать ID",
       cancelModelId: "Отмена",
+      finishModelId: "Примените ID модели или отмените ввод.",
       invalidModelId: "Введите корректный ID модели без пробелов.",
       savedModelId: "Сохранённый ID модели",
       clearEffort: "Сбросить усилие",
