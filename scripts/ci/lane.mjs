@@ -27,12 +27,13 @@ export const diagnosticJobs = [
   "cross",
   "desktop-smoke",
   "desktop-core",
+  "desktop-macos",
   "history-and-dependencies",
   "native",
 ];
 
 const browserJobs = ["browser-webkit", "browser-chromium"];
-const desktopJobs = ["desktop-smoke", "desktop-core"];
+const desktopJobs = ["desktop-smoke", "desktop-core", "desktop-macos"];
 const commonJobs = ["unit", "check", "native", "history-and-dependencies"];
 
 // The standalone browser server serves the Vite build without a Rust core.
