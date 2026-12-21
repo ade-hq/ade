@@ -3,7 +3,7 @@
 //! only reads published copies, under the same directory lock as the scheduler.
 
 use std::collections::HashSet;
-use std::ffi::{c_int, c_void};
+use std::ffi::{OsString, c_int, c_void};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -28,6 +28,7 @@ use super::{Store, StoreError};
 
 const DIRECTORY: &str = "daily-backups";
 const DAY_FORMAT: &str = "%Y%m%d";
+const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const KEEP: usize = 7;
 const NAME_ATTEMPTS: u8 = 8;
 const MAX_ENTRIES: usize = 256;
@@ -324,34 +325,101 @@ pub(crate) fn desktop_inventory(
         work.check()?;
         return Ok(Vec::new());
     };
-    let _lock = try_lock(open_regular_nofollow(&directory.join(".lock"))?)?;
-    let names = named_candidates(&directory, &work)?;
-    let mut verified = Vec::new();
-    for candidate in names.iter().take(KEEP) {
+    let lock_path = directory.join(".lock");
+    let directory_id = paths.file_id(&directory)?;
+    let lock_id = paths.file_id(&lock_path)?;
+    let _lock = try_lock(open_regular_nofollow(&lock_path)?)?;
+    let entries = inventory_entries(&directory, &work)?;
+    let mut candidates: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| entry.to_str().and_then(parse))
+        .collect();
+    sort_candidates(&mut candidates);
+    let mut inspected = Vec::with_capacity(candidates.len());
+    for candidate in &candidates {
         let path = directory.join(&candidate.id);
-        let digest = hash_copy(open_regular_nofollow(&path)?, io::sink(), &work)?;
-        if verify(&path, candidate, &work)? != Verdict::Valid {
-            return Err(StoreError::InvalidData("daily backup failed verification"));
-        }
-        verified.push((candidate, digest));
+        let file = open_regular_nofollow(&path)?;
+        let file_id = paths.file_id(&path)?;
+        let digest = hash_copy(file, io::sink(), &work)?;
+        let verified = verify_inventory_candidate(&path, candidate, &work)?;
+        inspected.push((candidate, file_id, digest, verified));
     }
     let changed = || StoreError::InvalidData("daily backup inventory changed");
-    if names != named_candidates(&directory, &work)? {
-        return Err(changed());
-    }
-    let mut choices = Vec::with_capacity(verified.len());
-    for (candidate, digest) in verified {
+    let mut choices = Vec::new();
+    for (candidate, file_id, digest, verified) in inspected {
         let path = directory.join(&candidate.id);
         if hash_copy(open_regular_nofollow(&path)?, io::sink(), &work)? != digest
             || has_sidecars(&path)?
+            || paths.file_id(&path)? != file_id
         {
             return Err(changed());
         }
-        let id = format!("{}@{}", candidate.id, hex::encode(digest));
-        choices.push((candidate.clone(), id));
+        if verified && choices.len() < KEEP {
+            let id = format!("{}@{}", candidate.id, hex::encode(digest));
+            choices.push((candidate.clone(), id));
+        }
+    }
+    require_directory(&directory)?;
+    open_regular_nofollow(&lock_path)?;
+    if entries != inventory_entries(&directory, &work)?
+        || paths.file_id(&directory)? != directory_id
+        || paths.file_id(&lock_path)? != lock_id
+    {
+        return Err(changed());
     }
     work.check()?;
+    if choices.is_empty() && !candidates.is_empty() {
+        return Err(StoreError::InvalidData(
+            "no daily backups passed verification",
+        ));
+    }
     Ok(choices)
+}
+
+fn inventory_entries(directory: &Path, work: &Work<'_>) -> Result<Vec<OsString>, StoreError> {
+    let mut entries = Vec::new();
+    for (index, entry) in fs::read_dir(directory)?.enumerate() {
+        work.check()?;
+        if index >= MAX_ENTRIES {
+            return Err(StoreError::InvalidData(
+                "daily backup directory entry limit exceeded",
+            ));
+        }
+        entries.push(entry?.file_name());
+    }
+    entries.sort_unstable();
+    Ok(entries)
+}
+
+fn verify_inventory_candidate(
+    path: &Path,
+    candidate: &Candidate,
+    work: &Work<'_>,
+) -> Result<bool, StoreError> {
+    work.check()?;
+    if has_sidecars(path)? {
+        return Err(StoreError::InvalidData("daily backup has SQLite sidecars"));
+    }
+    let mut file = open_regular_nofollow(path)?;
+    let mut magic = [0; SQLITE_MAGIC.len()];
+    // A short non-database file can be left under a final name by the scheduler.
+    match file.read_exact(&mut magic) {
+        Ok(()) if magic == *SQLITE_MAGIC => {}
+        Ok(()) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(error) => return Err(error.into()),
+    }
+    let mut format = [0; 4];
+    file.read_exact(&mut format)?;
+    // A recognizable SQLite file must declare the standalone rollback format.
+    if format[2..] != [1, 1] {
+        return Err(StoreError::InvalidData(
+            "daily backup is not standalone SQLite",
+        ));
+    }
+    let verdict = verify_backup(path, Some(candidate.schema_version))?;
+    work.check()?;
+    Ok(verdict == Verdict::Valid)
 }
 
 pub(crate) fn parse_restore_id(id: &str) -> Result<(Candidate, [u8; 32]), StoreError> {
@@ -507,20 +575,6 @@ fn staged_candidate(path: &Path) -> Option<Candidate> {
 }
 
 fn scan(directory: &Path, work: &Work<'_>) -> Result<Vec<Candidate>, StoreError> {
-    scan_where(directory, work, |path, candidate| {
-        Ok(verify(path, candidate, work)? == Verdict::Valid)
-    })
-}
-
-fn named_candidates(directory: &Path, work: &Work<'_>) -> Result<Vec<Candidate>, StoreError> {
-    scan_where(directory, work, |_, _| Ok(true))
-}
-
-fn scan_where(
-    directory: &Path,
-    work: &Work<'_>,
-    mut include: impl FnMut(&Path, &Candidate) -> Result<bool, StoreError>,
-) -> Result<Vec<Candidate>, StoreError> {
     let mut candidates = Vec::new();
     for (index, entry) in fs::read_dir(directory)?.enumerate() {
         work.check()?;
@@ -533,14 +587,18 @@ fn scan_where(
         let Some(candidate) = entry.file_name().to_str().and_then(parse) else {
             continue;
         };
-        if include(&entry.path(), &candidate)? {
+        if verify(&entry.path(), &candidate, work)? == Verdict::Valid {
             candidates.push(candidate);
         }
     }
+    sort_candidates(&mut candidates);
+    Ok(candidates)
+}
+
+fn sort_candidates(candidates: &mut [Candidate]) {
     candidates.sort_unstable_by(|a, b| {
         (b.date, b.schema_version, &b.id).cmp(&(a.date, a.schema_version, &a.id))
     });
-    Ok(candidates)
 }
 
 pub(super) fn verify(
@@ -567,7 +625,7 @@ pub(super) fn verify(
     }
     // File format read/write versions must both use rollback journaling. Opening
     // a WAL-mode file for verification could touch sidecars in the daily directory.
-    if header[..16] != *b"SQLite format 3\0" || header[18..20] != [1, 1] {
+    if header[..16] != *SQLITE_MAGIC || header[18..20] != [1, 1] {
         return Ok(invalid());
     }
     if has_sidecars(path)? {

@@ -229,6 +229,7 @@ mod tests {
     use chrono::{TimeZone, Utc};
     use rusqlite::Connection;
     use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -756,5 +757,127 @@ mod tests {
             }],
         });
         assert_empty(json_reply(result), ExitCode::FAILURE, "failed");
+    }
+
+    #[test]
+    fn lists_seven_verified_choices_with_a_corrupt_same_day_predecessor() {
+        let fixture = Fixture::new();
+        fixture.snapshot(1, "first day");
+        fixture.snapshot(2, "second day");
+        let corrupt = fixture.snapshot(3, "before replacement");
+        let damaged = b"corrupt";
+        fs::write(&corrupt, damaged).unwrap();
+        let replacement = fixture.snapshot(3, "verified replacement");
+        assert_ne!(corrupt, replacement);
+        let replacement_name = replacement.file_name().unwrap().to_str().unwrap();
+        for day in 4..=7 {
+            fs::copy(
+                &replacement,
+                fixture
+                    .directory()
+                    .join(replacement_name.replace("20260103", &format!("202601{day:02}"))),
+            )
+            .unwrap();
+        }
+        let guard = fixture.platform.lifetime.acquire_instance().unwrap();
+        let (exit, list) = fixture.call(&["list"]);
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert_eq!(list["status"], "ready");
+        let choices = list["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 7);
+        for (choice, day) in choices.iter().zip((1..=7).rev()) {
+            assert_eq!(choice["date"], format!("2026-01-{day:02}"));
+        }
+        let good_digest = hex::encode(Sha256::digest(fs::read(&replacement).unwrap()));
+        let correct_id = format!("{replacement_name}@{good_digest}");
+        assert_eq!(id(&choices[4]), correct_id);
+        let corrupt_name = corrupt.file_name().unwrap().to_str().unwrap();
+        let bad_digest = hex::encode(Sha256::digest(damaged));
+        for rejected in [
+            format!("{corrupt_name}@{bad_digest}"),
+            format!("{replacement_name}@{bad_digest}"),
+        ] {
+            assert_empty(
+                fixture.call(&["restore", &rejected]),
+                ExitCode::FAILURE,
+                "failed",
+            );
+        }
+        assert_eq!(fixture.stop_attempts(), 0);
+        assert_eq!(fs::read(&corrupt).unwrap(), damaged);
+        drop(guard);
+
+        let writer = Connection::open(fixture.live()).unwrap();
+        writer
+            .execute("UPDATE demo SET value = 'current data'", [])
+            .unwrap();
+        drop(writer);
+        assert_empty(
+            fixture.call(&["restore", &correct_id]),
+            ExitCode::SUCCESS,
+            "restored",
+        );
+        assert_eq!(fixture.stop_attempts(), 1);
+        assert_eq!(value(&fixture.live()), "verified replacement");
+        assert_eq!(fs::read(corrupt).unwrap(), damaged);
+    }
+
+    #[test]
+    fn damaged_entries_do_not_hide_wal_sidecars_links_or_an_all_invalid_inventory() {
+        let fixture = Fixture::new();
+        let first = fixture.snapshot(1, "damaged later");
+        let second = fixture.snapshot(2, "valid");
+        let (_, list) = fixture.call(&["list"]);
+        let good_id = id(&list["choices"][0]);
+        fs::write(&first, b"corrupt").unwrap();
+        let (exit, list) = fixture.call(&["list"]);
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert_eq!(list["choices"].as_array().unwrap().len(), 1);
+        assert_eq!(id(&list["choices"][0]), good_id);
+
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sidecar = fixture.directory().join(format!(
+                "{}{suffix}",
+                first.file_name().unwrap().to_str().unwrap()
+            ));
+            fs::write(&sidecar, b"unexpected sidecar").unwrap();
+            assert_empty(fixture.call(&["list"]), ExitCode::FAILURE, "failed");
+            assert_empty(
+                fixture.call(&["restore", good_id]),
+                ExitCode::FAILURE,
+                "failed",
+            );
+            fs::remove_file(sidecar).unwrap();
+        }
+
+        let mut wal = fs::read(&second).unwrap();
+        wal[18..20].copy_from_slice(&[2, 2]);
+        fs::write(&first, wal).unwrap();
+        assert_empty(fixture.call(&["list"]), ExitCode::FAILURE, "failed");
+        assert_empty(
+            fixture.call(&["restore", good_id]),
+            ExitCode::FAILURE,
+            "failed",
+        );
+
+        fs::remove_file(&first).unwrap();
+        ade_platform::fixture_fs::link_file(&second, &first).unwrap();
+        assert_empty(fixture.call(&["list"]), ExitCode::FAILURE, "failed");
+        assert_empty(
+            fixture.call(&["restore", good_id]),
+            ExitCode::FAILURE,
+            "failed",
+        );
+        fs::remove_file(&first).unwrap();
+
+        fs::write(&second, b"corrupt").unwrap();
+        assert_empty(fixture.call(&["list"]), ExitCode::FAILURE, "failed");
+        assert_empty(
+            fixture.call(&["restore", good_id]),
+            ExitCode::FAILURE,
+            "failed",
+        );
+        assert_eq!(fixture.stop_attempts(), 0);
+        assert!(!fixture.marker().exists());
     }
 }
