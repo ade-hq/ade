@@ -130,6 +130,22 @@ test("a held Run option activates across an empty search reply (ADE-329)", async
 
   let readEvidence: (() => Promise<object>) | undefined;
   let failed = false;
+  const writeEvidence = async () => {
+    try {
+      const evidence = await readEvidence?.().catch(() => null);
+      await writeFile(
+        testInfo.outputPath("ade-329-palette-press.json"),
+        JSON.stringify(
+          { command: raceBinding.command, evidence: evidence ?? null },
+          null,
+          2,
+        ),
+      );
+    } catch (error) {
+      if (!failed) throw error;
+    }
+  };
+
   try {
     await addCoreBridge(page, runBridge, { ...raceBridge, holdSearch: query });
     await ready(page, `/?project=${raceProject.id}&tab=terminals`);
@@ -288,19 +304,7 @@ test("a held Run option activates across an empty search reply (ADE-329)", async
     failed = true;
     throw error;
   } finally {
-    try {
-      const evidence = await readEvidence?.().catch(() => null);
-      await writeFile(
-        testInfo.outputPath("ade-329-palette-press.json"),
-        JSON.stringify(
-          { command: raceBinding.command, evidence: evidence ?? null },
-          null,
-          2,
-        ),
-      );
-    } catch (error) {
-      if (!failed) throw error;
-    }
+    await writeEvidence();
   }
 });
 
