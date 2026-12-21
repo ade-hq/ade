@@ -9,7 +9,7 @@ on:
         description: Spoil one check of the started app, to show it going red
         type: choice
         default: none
-        options: [none, window, core, welcome, terminal, blank, shot, hang]
+        options: [none, window, core, welcome, terminal, blank, shot, hang, ps]
 
 permissions:
   contents: read

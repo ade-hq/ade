@@ -33,7 +33,8 @@
 //   terminal  the terminal's shell is frozen;
 //   blank     the command prints its result and clears the terminal at once;
 //   shot      window.png is cut in half;
-//   hang      the check stops with everything open until the job interrupts it.
+//   hang      the check stops with everything open until the job interrupts it;
+//   ps        the same, and the list of processes cannot be read any more.
 //
 // The app uses the real folders of the user, so this runs on a GitHub-hosted
 // macOS runner only, and refuses when ADE already has data there.
@@ -76,6 +77,7 @@ const breaks = [
   "blank",
   "shot",
   "hang",
+  "ps",
 ];
 if (!breaks.includes(broken)) {
   console.error(`Unknown ADE_LAUNCH_BREAK: ${broken}`);
@@ -101,6 +103,12 @@ const TERMINAL_BOUND = 20_000;
 const READING_BOUND = 40_000;
 /** The core's ordered stop takes at most 35 s (platform.md 3.2). */
 const STOP_BOUND = 40_000;
+/**
+ * All checks together, out of the 6 minutes of the job's step: the ordered
+ * stop, the logs and the last screenshot need the rest.
+ */
+const CHECKS_BOUND = 260_000;
+const CLOSING_BOUND = 60_000;
 
 const support = join(homedir(), "Library/Application Support/ADE");
 const logs = join(homedir(), "Library/Logs/ADE");
@@ -112,16 +120,26 @@ function say(line) {
   appendFileSync(join(output, "launch.log"), `${line}\n`);
 }
 
+let finishBy = Date.now() + CHECKS_BOUND;
+
+/** A wait's own bound, or the time that is left when that is less. */
+function within(bound) {
+  const rest = finishBy - Date.now();
+  if (rest <= 0) throw new Error("no time is left for the check");
+  return Math.min(bound, rest);
+}
+
 /** The tools that this check itself has running. */
 const tools = new Set();
 
 /** Runs a tool without blocking, so that an interrupt is handled at once. */
-function run(program, args) {
+async function run(program, args) {
+  const timeout = within(30_000);
   return new Promise((resolve, reject) => {
     const tool = execFile(
       program,
       args,
-      { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" },
+      { encoding: "utf8", timeout, killSignal: "SIGKILL" },
       (error, printed) => {
         tools.delete(tool);
         if (error) reject(error);
@@ -132,12 +150,24 @@ function run(program, args) {
   });
 }
 
+let ps = "/bin/ps";
+
+/**
+ * The processes of this run that lived when they were last listed: those of
+ * the bundle and those below them. A shell of a terminal runs outside the
+ * bundle and outlives a killed core, so it is remembered from the time when
+ * its parent still lived. A process id alone can come back for another
+ * process, so the key holds the start time too.
+ */
+let ours = new Map();
+
+/** Lists the processes and remembers those of this run. */
 function listed() {
-  return execFileSync(
-    "/bin/ps",
-    ["-axww", "-o", "pid=,ppid=,lstart=,command="],
-    { encoding: "utf8", timeout: 5_000, env: { LC_ALL: "C" } },
-  )
+  const all = execFileSync(ps, ["-axww", "-o", "pid=,ppid=,lstart=,command="], {
+    encoding: "utf8",
+    timeout: 2_000,
+    env: { LC_ALL: "C" },
+  })
     .split("\n")
     .map((line) =>
       /^\s*(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(.*)$/.exec(line),
@@ -146,10 +176,21 @@ function listed() {
     .map(([, pid, parent, since, command]) => ({
       pid: Number(pid),
       parent: Number(parent),
-      /** A process id alone can come back for another process. */
       key: `${pid} ${since}`,
       command,
     }));
+  const living = new Map();
+  const pids = new Set();
+  for (let size = -1; size !== pids.size;) {
+    size = pids.size;
+    for (const { pid, parent, key, command } of all)
+      if (ours.has(key) || command.startsWith(programs) || pids.has(parent)) {
+        living.set(key, pid);
+        pids.add(pid);
+      }
+  }
+  ours = living;
+  return all;
 }
 
 /** The processes started from this bundle, by the path of their program. */
@@ -159,26 +200,38 @@ function processes(program) {
     .map(({ pid }) => pid);
 }
 
-/**
- * Every process seen from the bundle or below one of its processes. A shell of
- * a terminal runs outside the bundle and outlives a killed core, so it is
- * remembered from the time when its parent still lived.
- */
-const seen = new Set();
-
-/** Every process of this run that still lives. */
-function left() {
-  const all = listed();
-  const ours = new Set();
-  for (let size = -1; size !== ours.size;) {
-    size = ours.size;
-    for (const { pid, parent, key, command } of all)
-      if (seen.has(key) || command.startsWith(programs) || ours.has(parent)) {
-        seen.add(key);
-        ours.add(pid);
-      }
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
   }
-  return [...ours];
+}
+
+/**
+ * Every process of this run that still lives. It never throws: without `ps`
+ * these are the ones remembered from the last listing, and the ones that
+ * `pgrep` finds by the bundle's path, a random folder made for this run.
+ */
+function left() {
+  try {
+    listed();
+    return [...ours.values()];
+  } catch (error) {
+    say(`the processes could not be listed: ${error.message}`);
+  }
+  const pids = new Set([...ours.values()].filter(alive));
+  try {
+    const found = execFileSync("/usr/bin/pgrep", ["-f", programs], {
+      encoding: "utf8",
+      timeout: 1_000,
+    });
+    for (const pid of found.split("\n")) if (pid) pids.add(Number(pid));
+  } catch {
+    // It found none, or it cannot run either.
+  }
+  return [...pids];
 }
 
 function signal(pid, name) {
@@ -191,20 +244,25 @@ function signal(pid, name) {
 
 /**
  * Kills every process of the run, a frozen one too, and waits for the end.
- * Nothing else of the check runs meanwhile, so nothing starts anew.
+ * It starts no tool of its own to wait, and nothing else of the check runs
+ * meanwhile. An interrupted step has 7.5 s, so it gives up after 4 s.
  */
 function killAll() {
   for (const tool of tools) tool.kill("SIGKILL");
-  for (let round = 0; round < 30; round++) {
+  const deadline = Date.now() + 4_000;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let first = true; ; first = false) {
     const pids = left();
-    if (!pids.length) return;
+    if (first) say(`processes to end: ${pids.join(" ")}`);
     for (const pid of pids) signal(pid, "SIGKILL");
-    execFileSync("/bin/sleep", ["0.1"]);
+    if (!pids.length || Date.now() > deadline) return pids.length;
+    Atomics.wait(pause, 0, 0, 100);
   }
 }
 
 async function until(what, bound, probe) {
-  const deadline = Date.now() + bound;
+  const limit = within(bound);
+  const deadline = Date.now() + limit;
   let last;
   while (Date.now() < deadline) {
     try {
@@ -216,7 +274,7 @@ async function until(what, bound, probe) {
     await sleep(250);
   }
   const cause = last instanceof Error ? `: ${last.message}` : "";
-  throw new Error(`${what} within ${bound / 1000} s${cause}`);
+  throw new Error(`${what} within ${Math.round(limit / 1000)} s${cause}`);
 }
 
 /** What a script of the system's JavaScript for Automation answers. */
@@ -334,14 +392,15 @@ class Core {
     }
   }
 
-  request(op, args, operation = false) {
-    if (this.#closed) return Promise.reject(this.#closed);
+  async request(op, args, operation = false) {
+    if (this.#closed) throw this.#closed;
     const id = this.#next++;
+    const bound = within(15_000);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#waiting.delete(id);
         reject(new Error(`${op} did not answer`));
-      }, 15_000);
+      }, bound);
       this.#waiting.set(id, { op, resolve, reject, timer });
       this.#send({
         t: "req",
@@ -451,19 +510,25 @@ const build = `${version}-${release}+${commit.slice(0, 12)}`;
 if (broken === "core") rmSync(join(programs, "ade-core"));
 
 function keepLogs() {
-  if (existsSync(logs)) cpSync(logs, join(output, "logs"), { recursive: true });
+  try {
+    if (existsSync(logs))
+      cpSync(logs, join(output, "logs"), { recursive: true });
+  } catch (error) {
+    say(`the core's logs could not be copied: ${error.message}`);
+  }
 }
 
-// A cancelled or timed-out step gets a few seconds: keep the logs and end the
-// processes at once.
+// A cancelled or timed-out step gets a few seconds: end the processes at once
+// and keep the logs whatever comes of that.
 for (const name of ["SIGINT", "SIGTERM"])
   process.on(name, () => {
-    say(`FAIL interrupted by ${name}`);
-    say(`processes to end: ${left().length}`);
-    killAll();
-    say(`processes left: ${left().length}`);
-    keepLogs();
-    process.exit(1);
+    try {
+      say(`FAIL interrupted by ${name}`);
+      say(`processes left: ${killAll()}`);
+    } finally {
+      keepLogs();
+      process.exit(1);
+    }
   });
 
 const shot = join(output, "window.png");
@@ -572,13 +637,16 @@ try {
       TERMINAL_BOUND,
       opened,
     );
+    // Remembers the shell while the core, its parent, lives.
+    const { pid: shell } = terminal.process;
+    if (!left().includes(shell)) ours.set(`${shell}`, shell);
     await until(
       "the shell printed no prompt",
       TERMINAL_BOUND,
       async () => (await opened())?.seq_head > 0,
     );
     await sleep(1_000);
-    if (broken === "terminal") signal(terminal.process.pid, "SIGSTOP");
+    if (broken === "terminal") signal(shell, "SIGSTOP");
     // The typed line holds no "packaged-42", so only the shell can print it.
     const command = "echo packaged-$((40 + 2))";
     await type(
@@ -610,7 +678,8 @@ try {
     }
   });
 
-  if (broken === "hang") {
+  if (broken === "hang" || broken === "ps") {
+    if (broken === "ps") ps = "/nonexistent/ps";
     say("hanging until the job interrupts the check");
     for (;;) await sleep(1_000);
   }
@@ -628,6 +697,7 @@ try {
 } catch (error) {
   failure = error;
   say(`FAIL ${error.message}`);
+  finishBy = Date.now() + 10_000;
   try {
     await run("/usr/sbin/screencapture", ["-x", join(output, "failure.png")]);
   } catch {
@@ -636,6 +706,8 @@ try {
 }
 
 core?.close();
+finishBy = Date.now() + CLOSING_BOUND;
+let remaining;
 try {
   await step("stop", async () => {
     // A frozen process would hold up the ordered stop.
@@ -645,12 +717,14 @@ try {
     await stop(programs, STOP_BOUND);
     await until("a terminal's shell did not stop", 5_000, () => !left().length);
   });
+  remaining = left().length;
 } catch (error) {
   failure ??= error;
   say(`FAIL ${error.message}`);
-  killAll();
+  remaining = killAll();
+} finally {
+  keepLogs();
 }
-say(`processes left: ${left().length}`);
-if (left().length) failure ??= new Error("processes of the run are left");
-keepLogs();
+say(`processes left: ${remaining}`);
+if (remaining) failure ??= new Error("processes of the run are left");
 if (failure) process.exitCode = 1;
