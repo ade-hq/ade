@@ -2353,3 +2353,124 @@ for (const width of [390, 1024, 1200, 1440]) {
     expect(await requests(page)).toEqual([]);
   });
 }
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`open Codex Model discovers a cache replacement through negotiated passive reads in English at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "en");
+    });
+    if (!idle.agent) throw new Error("Expected the fixture's running agent");
+    const codex: Common_Terminal = {
+      ...idle,
+      title: "Agent",
+      title_user: "Agent",
+      shell: { program: "/usr/bin/codex", args: [] },
+      accounts: [
+        { client: "codex", account_id: codexAccountId, resolved_by: "role" },
+      ],
+      agent: {
+        ...idle.agent,
+        client: "codex",
+        model: "gpt-5.5-codex",
+        session: { ...idle.agent.session, client: "codex" },
+      },
+    };
+    await start(page, width, {
+      passiveCodexCatalog: true,
+      terminals: [codex, sandboxTerminal],
+    });
+    await page.goto(`/?project=${projectId}`);
+    const header = page
+      .getByRole("region", { name: "Project agent", exact: true })
+      .getByRole("region", { name: "Agent", exact: true });
+    await expect(header).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    if (width >= 1024)
+      await expect(page.locator("nav.rail .project-list")).toBeVisible();
+    await header.getByRole("button", { name: "More actions" }).click();
+    await header
+      .getByRole("button", { name: "Replace agent…", exact: true })
+      .click();
+    const form = header.getByRole("form", {
+      name: "Replace agent",
+      exact: true,
+    });
+    await expect(form).toBeVisible();
+    await form
+      .getByRole("radio", { name: "New session with the context handed over" })
+      .check();
+    const note = form.getByRole("textbox", {
+      name: "Anything else to pass on",
+    });
+    await note.fill("Keep the Codex draft");
+
+    const model = form.getByRole("combobox", { name: "Model", exact: true });
+    await model.click();
+    const menu = form.getByRole("listbox", { name: "Model", exact: true });
+    const saved = menu.getByRole("option", {
+      name: "GPT-5.5-Codex",
+      exact: true,
+    });
+    await expect(saved).toHaveAttribute("aria-selected", "true");
+    await expect(saved).not.toHaveAttribute("aria-disabled", "true");
+    await page.evaluate(() => {
+      const replace: unknown = Reflect.get(
+        window,
+        "ADE_HANDOVER_REPLACE_CODEX_CACHE",
+      );
+      if (typeof replace !== "function")
+        throw new Error("Missing Codex cache fixture");
+      replace();
+    });
+
+    const added = menu.getByRole("option", {
+      name: "fixture-codex-new-model",
+      exact: true,
+    });
+    await expect(added).toBeVisible();
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+    await expect(saved).toHaveAttribute("title", "gpt-5.5-codex");
+    await expect(saved).toHaveAttribute("aria-selected", "true");
+    await expect(saved).toHaveAttribute("aria-disabled", "true");
+    await expect(note).toHaveValue("Keep the Codex draft");
+    await fitsWidth(page, width);
+    await expect(menu).toBeInViewport();
+    await expect(added).toBeInViewport();
+    await expect(saved).toBeInViewport();
+    await shot(page, {
+      path: info.outputPath(`ade-357-passive-codex-picker-en-${width}.png`),
+      animations: "disabled",
+    });
+
+    await added.click();
+    await expect(model).toHaveAttribute("title", "fixture-codex-new-model");
+    await choose(form, "Effort", /^fixture-codex-new-effort$/);
+    await expect(form.getByRole("combobox", { name: "Effort" })).toHaveText(
+      "fixture-codex-new-effort",
+    );
+    await expect(note).toHaveValue("Keep the Codex draft");
+    const calls = await page.evaluate(() => {
+      const read: unknown = Reflect.get(
+        window,
+        "ADE_HANDOVER_CODEX_CATALOGUE_CALLS",
+      );
+      if (typeof read !== "function") throw new Error("Missing Codex call log");
+      const calls: unknown = read();
+      return calls;
+    });
+    const selection = {
+      client: "codex",
+      account_id: codexAccountId,
+      project_id: projectId,
+      role_id: roleId,
+    };
+    expect(calls).toEqual({
+      foreground: [selection, selection],
+      passive: expect.arrayContaining([{ ...selection, passive: true }]),
+      refreshes: 0,
+    });
+    expect(await requests(page)).toEqual([]);
+  });
+}
