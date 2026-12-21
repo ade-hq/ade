@@ -102,6 +102,8 @@ fn reads_only_the_current_committed_subject_and_pins_mail_across_replay() {
     let change = move_tip.clone();
     let change_journal = Arc::new(Mutex::new(None::<JournalChange>));
     let during_comparison = change_journal.clone();
+    let comparison_reads = Arc::new(Mutex::new(None::<Vec<_>>));
+    let observed_reads = comparison_reads.clone();
     let checkout = tree.clone();
     let program = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .find(|dir| dir.is_absolute())
@@ -113,6 +115,20 @@ fn reads_only_the_current_committed_subject_and_pins_mail_across_replay() {
         program,
         Arc::new(move |ctx, args| {
             let env = ctx.environment();
+            if let Some(reads) = observed_reads.lock().unwrap().as_mut() {
+                let uses_comparison_environment = env.get(OsStr::new("GIT_NO_LAZY_FETCH"))
+                    == Some(OsStr::new("1"))
+                    && env.get(OsStr::new("GIT_NO_REPLACE_OBJECTS")) == Some(OsStr::new("1"))
+                    && env.get(OsStr::new("GIT_ALLOW_PROTOCOL")) == Some(OsStr::new(""));
+                let observes_branch = args.iter().any(|arg| arg == "symbolic-ref");
+                let checks_unique_base = args.iter().any(|arg| arg == "merge-base")
+                    && args.iter().any(|arg| arg == "--all");
+                reads.push((
+                    uses_comparison_environment,
+                    observes_branch,
+                    checks_unique_base,
+                ));
+            }
             let cwd = env
                 .get(OsStr::new("GIT_DIR"))
                 .map_or(checkout.as_path(), Path::new);
@@ -289,6 +305,39 @@ fn reads_only_the_current_committed_subject_and_pins_mail_across_replay() {
     )
     .unwrap();
     unpinned_mail(&core, &db, &mut *stream, &tree, &args, &change_journal);
+
+    // Start another unpinned assignment from the retained holder and current tip.
+    let role: String = db
+        .query_row("SELECT id FROM roles WHERE key='holder'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let assignment = id();
+    let current_head = git(&tree, &["rev-parse", "HEAD"]);
+    db.execute(
+        "UPDATE tasks SET head=?1 WHERE id=?2",
+        params![current_head, task],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO task_assignments (id,task_id,role_id,purpose,attempt,by_actor,started_at)
+         VALUES (?1,?2,?3,'lead',2,'{\"kind\":\"owner\"}',6)",
+        params![assignment, task, role],
+    )
+    .unwrap();
+    let isolated_mail = json!({
+        "project_id":project,"task_id":task,
+        "to":{"kind":"role","role_id":role},"text":"Check the example label",
+        "expected_task":{"assignment_id":assignment,"base":base,"head":current_head}
+    });
+    *comparison_reads.lock().unwrap() = Some(Vec::new());
+    let sent = write(&core, &mut *stream, &id(), &isolated_mail);
+    let reads = comparison_reads.lock().unwrap().take().unwrap();
+    assert_eq!(sent["result"]["message"]["to"]["role_id"], role);
+    assert_eq!(reads.iter().filter(|read| read.1).count(), 2);
+    assert_eq!(reads.iter().filter(|read| read.2).count(), 1);
+    assert!(reads.iter().all(|read| read.0));
+
     drop(legacy);
     drop(db);
     core.stop(&mut *stream);

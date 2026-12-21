@@ -151,6 +151,8 @@ function bridge(setup: Setup) {
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   let sub = 0;
+  let ev = 1;
+  const projectSubscriptions = new Set<number>();
 
   function send(frame: object) {
     const payload = encoder.encode(JSON.stringify(frame));
@@ -167,12 +169,12 @@ function bridge(setup: Setup) {
   ) {
     requests.push({ op, args, opId });
     const reply = (result: object) =>
-      send({ t: "res", id, ev: 1, ok: true, result });
+      send({ t: "res", id, ev, ok: true, result });
     const refuse = (code: string) =>
       send({
         t: "res",
         id,
-        ev: 1,
+        ev,
         ok: false,
         error: {
           code,
@@ -189,10 +191,13 @@ function bridge(setup: Setup) {
     switch (op) {
       case "core.status":
         return reply({ ...status, limits });
-      case "events.subscribe":
+      case "events.subscribe": {
+        const subscription = ++sub;
+        if (Array.isArray(args.topics) && args.topics.includes("projects"))
+          projectSubscriptions.add(subscription);
         return reply({
-          sub: ++sub,
-          cursor: { epoch: setup.epoch, ev: 1 },
+          sub: subscription,
+          cursor: { epoch: setup.epoch, ev },
           snapshot: {
             core: status,
             projects: setup.projects,
@@ -203,7 +208,9 @@ function bridge(setup: Setup) {
             accounts: [],
           },
         });
+      }
       case "events.unsubscribe":
+        if (typeof args.sub === "number") projectSubscriptions.delete(args.sub);
         return reply({});
       case "project.list":
         return reply({ projects: setup.projects });
@@ -282,6 +289,16 @@ function bridge(setup: Setup) {
 
   Object.assign(window, {
     taskActionRequests: requests,
+    changeTaskProjectMode(mode: "single" | "team") {
+      const project = setup.projects.find(
+        (project) => project.id === setup.task.project_id,
+      );
+      if (!project) throw new Error("Missing task project");
+      project.agent_mode = mode;
+      ev++;
+      for (const sub of projectSubscriptions)
+        send({ t: "evt", sub, ev, name: "project.updated", data: { project } });
+    },
     changeTaskHead(head: string) {
       setup.task.head = head;
       setup.check.integration_head = head;
@@ -456,6 +473,40 @@ async function openMerge(page: Page) {
     await toggle.click();
   return merge;
 }
+
+test("retains task history when the project switches to single-agent mode", async ({
+  page,
+}) => {
+  await open(page, "en");
+  const merge = await openMerge(page);
+  const approval = merge.locator("section.task-journal-action");
+  const dispatch = page.locator("details.task-journal-action");
+  const history = merge.getByRole("list", { name: "Merge conditions" });
+  const changeMode = (mode: "single" | "team") =>
+    page.evaluate((mode) => {
+      const fixture = window as typeof window & {
+        changeTaskProjectMode(mode: "single" | "team"): void;
+      };
+      fixture.changeTaskProjectMode(mode);
+    }, mode);
+
+  await expect(dispatch).toBeVisible();
+  await expect(
+    approval.getByRole("button", { name: labels.en.check }),
+  ).toBeVisible();
+  await expect(history).toBeVisible();
+  await changeMode("single");
+  await expect(dispatch).toHaveCount(0);
+  await expect(approval).toHaveCount(0);
+  await expect(history).toBeVisible();
+  await expect(page.getByText("example-change", { exact: true })).toBeVisible();
+  await changeMode("team");
+  await expect(dispatch).toBeVisible();
+  await expect(
+    approval.getByRole("button", { name: labels.en.check }),
+  ).toBeVisible();
+  expect(await actionRequests(page)).toEqual([]);
+});
 
 for (const width of [390, 1024, 1200, 1440]) {
   for (const locale of ["en", "ru"] as const) {

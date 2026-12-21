@@ -90,6 +90,7 @@ impl Input {
     }
 
     pub(super) fn verify(&self, service: &Service, base: &str) -> Result<(), TaskFault> {
+        let _reads = ComparisonReads::enter();
         let comparison = self.observe(service, base)?;
         if self.checkout.stacked_head.as_deref() != Some(base) {
             // The regular comparison displays one merge base. An anchored

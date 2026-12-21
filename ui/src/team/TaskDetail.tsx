@@ -344,6 +344,7 @@ function TaskParts(props: {
   task: Task;
   message?: MessageAsk;
   active: boolean;
+  single: boolean;
   TaskInspection?: TaskInspectionSlot;
   onOpenAgent: (agentId: string, opener: string) => void;
 }) {
@@ -543,6 +544,7 @@ function TaskParts(props: {
           <Show
             when={
               props.active &&
+              !props.single &&
               props.task.offers === "commit" &&
               !isClosed(props.task) &&
               !props.task.board?.archived_at &&
@@ -713,6 +715,7 @@ function TaskBody(props: {
             task={props.task}
             message={props.message}
             active={props.active}
+            single={props.single}
             TaskInspection={props.TaskInspection}
             onOpenAgent={props.onOpenAgent}
           />
