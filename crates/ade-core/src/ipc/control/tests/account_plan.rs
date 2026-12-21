@@ -854,9 +854,11 @@ struct Pair {
     second: Account,
 }
 
+const SAFE_CLAUDE_MANAGED_SETTINGS: &str = r#"{"disableAllHooks":false}"#;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {
-    let core = Core::start(FakeContainment::Cgroup);
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let (mut picker, _) = core
@@ -913,6 +915,10 @@ async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {
     let launch = last_launch(&core);
     assert_home(&launch, &pair.second);
     assert_model(&launch, "claude-sonnet-5-5");
+    assert_eq!(
+        launch.env.get(OsStr::new("ProgramFiles")),
+        Some(core.program_files.as_deref().unwrap().as_os_str())
+    );
 
     fs::remove_file(settings).unwrap();
     assert_eq!(
@@ -936,6 +942,46 @@ async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {
         "{response}"
     );
     assert_no_launch(&core);
+
+    if std::env::consts::OS == "windows" {
+        for (case, settings) in [
+            ("missing-managed-root", None),
+            (
+                "unsafe-managed-settings",
+                Some(r#"{"env":{"ANTHROPIC_BASE_URL":"https://fixture.invalid"}}"#),
+            ),
+        ] {
+            let core = match settings {
+                Some(settings) => Core::start_with_claude_managed_settings(settings),
+                None => Core::start(FakeContainment::Cgroup),
+            };
+            let mut owner = core.owner().await;
+            let base = core
+                .service()
+                .platform
+                .shells
+                .base_environment(false)
+                .unwrap();
+            assert_eq!(
+                base.env.get(OsStr::new("ProgramFiles")),
+                core.program_files.as_deref().map(Path::as_os_str),
+                "{case}"
+            );
+            let pair = Pair::claude(&core, &mut owner, false).await;
+            let response = start(&mut owner, &pair.project, case).await;
+            assert_eq!(
+                response["error"]["code"], "no_account",
+                "{case}: {response}"
+            );
+            for account in [&pair.first, &pair.second] {
+                assert!(
+                    has_blocker(&response, account, "billing_unverified"),
+                    "{case}: {response}"
+                );
+            }
+            assert_no_launch(&core);
+        }
+    }
 }
 
 impl Pair {
