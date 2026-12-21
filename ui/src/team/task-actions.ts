@@ -121,8 +121,13 @@ export function eligibleDispatchRoles(
       return [];
     const terminal = role.terminal_id ? byId.get(role.terminal_id) : undefined;
     if (!terminal || terminal.project_id !== task.project_id) return [];
-    const returning = purpose !== "lead" && terminal.return_stop_pending === true;
-    if (!returning && terminal.state !== "running" && terminal.state !== "starting")
+    const returning =
+      purpose !== "lead" && terminal.return_stop_pending === true;
+    if (
+      !returning &&
+      terminal.state !== "running" &&
+      terminal.state !== "starting"
+    )
       return [];
     if (
       purpose === "work" &&
@@ -175,9 +180,15 @@ export function displayedComparison(
 ): DisplayedMergeComparison | null {
   return comparison.members.every(({ taskId, base, head }) => {
     const subject = displayed[taskId];
-    return subject?.projectId === comparison.projectId &&
-      subject.taskId === taskId && subject.base === base && subject.head === head;
-  }) ? { kind: "displayed", comparison } : null;
+    return (
+      subject?.projectId === comparison.projectId &&
+      subject.taskId === taskId &&
+      subject.base === base &&
+      subject.head === head
+    );
+  })
+    ? { kind: "displayed", comparison }
+    : null;
 }
 
 export interface MergeInspection {
@@ -221,7 +232,10 @@ export function comparisonFor(
   };
 }
 
-export function sameComparison(a: MergeComparison, b: MergeComparison): boolean {
+export function sameComparison(
+  a: MergeComparison,
+  b: MergeComparison,
+): boolean {
   return (
     a.projectId === b.projectId &&
     a.taskId === b.taskId &&
@@ -271,7 +285,10 @@ export function approvalArgs(
   return {
     project_id: comparison.projectId,
     integration_head: comparison.integrationHead,
-    members: comparison.members.map(({ taskId, head }) => ({ task_id: taskId, head })),
+    members: comparison.members.map(({ taskId, head }) => ({
+      task_id: taskId,
+      head,
+    })),
   };
 }
 
@@ -323,10 +340,16 @@ export function taskActionAttempt<K extends TaskActionOperation>(op: K) {
       looking = true;
       const { opId } = pending;
       try {
-        const { operation } = await client.request("operation.get", { op_id: opId });
+        const { operation } = await client.request("operation.get", {
+          op_id: opId,
+        });
         if (operation.op !== op || operation.op_id !== opId) return;
         if (operation.state === "succeeded" && operation.result)
-          setState({ kind: "accepted", opId, result: operation.result as Result<K> });
+          setState({
+            kind: "accepted",
+            opId,
+            result: operation.result as Result<K>,
+          });
         else if (operation.state === "failed" && operation.error)
           setState({ kind: "refused", opId, error: operation.error });
       } catch (error) {
@@ -341,8 +364,14 @@ export function taskActionAttempt<K extends TaskActionOperation>(op: K) {
 
 export interface TaskJournalActions {
   stamp(taskId: string, op: TaskActionOperation): string | undefined;
-  availability(taskId: string, op: TaskActionOperation): "ready" | "disconnected" | "denied" | "phoneDenied";
-  dispatchOptions(taskId: string, purpose: DispatchPurpose): Promise<DispatchOptions>;
+  availability(
+    taskId: string,
+    op: TaskActionOperation,
+  ): "ready" | "disconnected" | "denied" | "phoneDenied";
+  dispatchOptions(
+    taskId: string,
+    purpose: DispatchPurpose,
+  ): Promise<DispatchOptions>;
   dispatch(
     taskId: string,
     purpose: DispatchPurpose,
@@ -357,7 +386,11 @@ export interface TaskJournalActions {
     displayed: DisplayedMergeComparison,
     visible: () => boolean,
   ): Promise<void>;
-  dispatchOutcome(taskId: string): ActionOutcome<Result<"task.dispatch">> | undefined;
-  mergeOutcome(taskId: string): ActionOutcome<Result<"merge.approve">> | undefined;
+  dispatchOutcome(
+    taskId: string,
+  ): ActionOutcome<Result<"task.dispatch">> | undefined;
+  mergeOutcome(
+    taskId: string,
+  ): ActionOutcome<Result<"merge.approve">> | undefined;
   reconcile(taskId: string, op: TaskActionOperation): Promise<void>;
 }

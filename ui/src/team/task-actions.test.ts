@@ -109,13 +109,17 @@ const check: Common_TaskMergeCheck = {
   at,
   ready: true,
   items: [{ name: "ci_passed", state: "pass", reason: null, evidence: {} }],
-  members: [{
-    task_id: taskId,
-    subject: { kind: "commit", base, head },
-    items: [{ name: "review_approved", state: "pass", reason: null, evidence: {} }],
-    covered_by: [],
-    commits: [],
-  }],
+  members: [
+    {
+      task_id: taskId,
+      subject: { kind: "commit", base, head },
+      items: [
+        { name: "review_approved", state: "pass", reason: null, evidence: {} },
+      ],
+      covered_by: [],
+      commits: [],
+    },
+  ],
 };
 const receipt: Common_TaskMergeReceipt = {
   id: "receipt",
@@ -166,9 +170,10 @@ async function setup(
       case "task.get": {
         const { task: ref } = request.args as Args<"task.get">;
         return core.reply(request, {
-          task: "task_id" in ref && ref.task_id !== taskId
-            ? { ...task, id: "lower", head: base, stacked_on: null }
-            : current,
+          task:
+            "task_id" in ref && ref.task_id !== taskId
+              ? { ...task, id: "lower", head: base, stacked_on: null }
+              : current,
         });
       }
       case "role.list":
@@ -198,15 +203,20 @@ async function setup(
           };
           return core.reply(request, { task: current, queued_dispatch });
         }
-        return core.reply(request, { task: current, assignment_id: "new-assignment" });
+        return core.reply(request, {
+          task: current,
+          assignment_id: "new-assignment",
+        });
       }
       case "operation.get":
-        return core.reply(request, { operation: {
-          op: "task.dispatch",
-          op_id: pendingOp,
-          state: "succeeded",
-          result: { task: current, assignment_id: "reconciled-assignment" },
-        } });
+        return core.reply(request, {
+          operation: {
+            op: "task.dispatch",
+            op_id: pendingOp,
+            state: "succeeded",
+            result: { task: current, assignment_id: "reconciled-assignment" },
+          },
+        });
     }
     throw new Error(`Unexpected request ${request.op}`);
   };
@@ -234,38 +244,89 @@ test("owner and paired phone require their own operation and scope for every mem
   const phone: Wire["welcome"] = {
     ...fixtureWelcome,
     principal: { kind: "phone", via: "phone-session" },
-    grants: [{ ops: ["task.get", "task.dispatch"], scope: { kind: "project", project_id: projectId } }],
+    grants: [
+      {
+        ops: ["task.get", "task.dispatch"],
+        scope: { kind: "project", project_id: projectId },
+      },
+    ],
   };
-  expect(permitsTaskAction(phone, "task.dispatch", projectId, [taskId])).toBe(true);
-  expect(permitsTaskAction(phone, "merge.approve", projectId, [taskId])).toBe(false);
-  expect(permitsTaskAction(phone, "task.dispatch", "elsewhere", [taskId])).toBe(false);
+  expect(permitsTaskAction(phone, "task.dispatch", projectId, [taskId])).toBe(
+    true,
+  );
+  expect(permitsTaskAction(phone, "merge.approve", projectId, [taskId])).toBe(
+    false,
+  );
+  expect(permitsTaskAction(phone, "task.dispatch", "elsewhere", [taskId])).toBe(
+    false,
+  );
   const scoped: Wire["welcome"] = {
     ...fixtureWelcome,
-    grants: [{
-      ops: ["merge.approve"],
-      scope: { kind: "task", project_id: projectId, task: taskId },
-    }],
+    grants: [
+      {
+        ops: ["merge.approve"],
+        scope: { kind: "task", project_id: projectId, task: taskId },
+      },
+    ],
   };
-  expect(permitsTaskAction(scoped, "merge.approve", projectId, [taskId, "other"])).toBe(false);
+  expect(
+    permitsTaskAction(scoped, "merge.approve", projectId, [taskId, "other"]),
+  ).toBe(false);
   const { actions, requests } = await setup("immediate", phone);
   expect(actions.availability(taskId, "merge.approve")).toBe("phoneDenied");
-  await expect(actions.checkMerge(taskId)).rejects.toMatchObject({ reason: "denied" });
+  await expect(actions.checkMerge(taskId)).rejects.toMatchObject({
+    reason: "denied",
+  });
   expect(requests).toEqual([]);
 });
 
 test("eligibility checks project, holder, role, busy assignment, worktree and return-stop", () => {
   const get = (choices: Common_AdapterRole[], terminals = [terminal]) =>
-    eligibleDispatchRoles(task, "work", choices, terminals, []).map(({ id }) => id);
-  expect(get([role, { ...role, id: "other", project_id: "other" }, { ...role, id: "lead" }])).toEqual(["worker"]);
+    eligibleDispatchRoles(task, "work", choices, terminals, []).map(
+      ({ id }) => id,
+    );
+  expect(
+    get([
+      role,
+      { ...role, id: "other", project_id: "other" },
+      { ...role, id: "lead" },
+    ]),
+  ).toEqual(["worker"]);
   expect(get([role], [{ ...terminal, state: "exited" }])).toEqual([]);
-  expect(get([role], [{ ...terminal, state: "exited", return_stop_pending: true }])).toEqual(["worker"]);
-  expect(eligibleDispatchRoles({ ...task, worktree_id: "other" }, "work", [role], [terminal], [])).toEqual([]);
-  expect(eligibleDispatchRoles(task, "lead", [role], [terminal], [])).toEqual([]);
-  expect(eligibleDispatchRoles(task, "work", [role], [terminal], [{
-    ...task,
-    id: "other",
-    holder: { holder: { kind: "role", role_id: role.id }, assignment_id: "busy", purpose: "review" },
-  }])).toEqual([]);
+  expect(
+    get([role], [{ ...terminal, state: "exited", return_stop_pending: true }]),
+  ).toEqual(["worker"]);
+  expect(
+    eligibleDispatchRoles(
+      { ...task, worktree_id: "other" },
+      "work",
+      [role],
+      [terminal],
+      [],
+    ),
+  ).toEqual([]);
+  expect(eligibleDispatchRoles(task, "lead", [role], [terminal], [])).toEqual(
+    [],
+  );
+  expect(
+    eligibleDispatchRoles(
+      task,
+      "work",
+      [role],
+      [terminal],
+      [
+        {
+          ...task,
+          id: "other",
+          holder: {
+            holder: { kind: "role", role_id: role.id },
+            assignment_id: "busy",
+            purpose: "review",
+          },
+        },
+      ],
+    ),
+  ).toEqual([]);
 });
 
 test.each(["immediate", "queued", "denied"] as const)(
@@ -275,20 +336,28 @@ test.each(["immediate", "queued", "denied"] as const)(
     const options = await actions.dispatchOptions(taskId, "work");
     await actions.dispatch(taskId, "work", options, role.id, () => true);
     expect(requests.filter(({ op }) => op === "task.dispatch")).toEqual([
-      expect.objectContaining({ args: {
-        task_id: taskId,
-        purpose: "work",
-        to: { kind: "role", role_id: role.id },
-      }, op_id: expect.any(String) }),
+      expect.objectContaining({
+        args: {
+          task_id: taskId,
+          purpose: "work",
+          to: { kind: "role", role_id: role.id },
+        },
+        op_id: expect.any(String),
+      }),
     ]);
     const outcome = actions.dispatchOutcome(taskId);
-    if (kind === "immediate") expect(outcome).toMatchObject({
-      kind: "accepted", result: { assignment_id: "new-assignment" },
-    });
-    else if (kind === "queued") expect(outcome).toMatchObject({
-      kind: "accepted",
-      result: { queued_dispatch: { state: "queued", reason: "approval_pending" } },
-    });
+    if (kind === "immediate")
+      expect(outcome).toMatchObject({
+        kind: "accepted",
+        result: { assignment_id: "new-assignment" },
+      });
+    else if (kind === "queued")
+      expect(outcome).toMatchObject({
+        kind: "accepted",
+        result: {
+          queued_dispatch: { state: "queued", reason: "approval_pending" },
+        },
+      });
     else expect(outcome).toMatchObject({ kind: "refused", error: denied });
   },
 );
@@ -301,10 +370,15 @@ test("a dropped dispatch response is reconciled by receipt without a second writ
   expect(unknown).toMatchObject({ kind: "unknown" });
   await reconnect();
   const fresh = await actions.dispatchOptions(taskId, "work");
-  await expect(actions.dispatch(taskId, "work", fresh, role.id, () => true)).rejects.toMatchObject({ reason: "changed" });
+  await expect(
+    actions.dispatch(taskId, "work", fresh, role.id, () => true),
+  ).rejects.toMatchObject({ reason: "changed" });
   await actions.reconcile(taskId, "task.dispatch");
   expect(requests.filter(({ op }) => op === "task.dispatch")).toHaveLength(1);
-  expect(requests.at(-1)).toMatchObject({ op: "operation.get", args: { op_id: unknown?.opId } });
+  expect(requests.at(-1)).toMatchObject({
+    op: "operation.get",
+    args: { op_id: unknown?.opId },
+  });
   expect(actions.dispatchOutcome(taskId)).toMatchObject({
     kind: "accepted",
     result: { assignment_id: "reconciled-assignment" },
@@ -315,10 +389,17 @@ test("fresh dispatch admission rejects a different role generation and a changed
   const { actions, requests, changeGeneration, updateTask } = await setup();
   const options = await actions.dispatchOptions(taskId, "work");
   changeGeneration();
-  await expect(actions.dispatch(taskId, "work", options, role.id, () => true)).rejects.toMatchObject({ reason: "changed" });
+  await expect(
+    actions.dispatch(taskId, "work", options, role.id, () => true),
+  ).rejects.toMatchObject({ reason: "changed" });
   const fresh = await actions.dispatchOptions(taskId, "work");
-  updateTask({ ...task, holder: { ...task.holder!, assignment_id: "changed" } }, false);
-  await expect(actions.dispatch(taskId, "work", fresh, role.id, () => true)).rejects.toMatchObject({ reason: "changed" });
+  updateTask(
+    { ...task, holder: { ...task.holder!, assignment_id: "changed" } },
+    false,
+  );
+  await expect(
+    actions.dispatch(taskId, "work", fresh, role.id, () => true),
+  ).rejects.toMatchObject({ reason: "changed" });
   expect(requests.filter(({ op }) => op === "task.dispatch")).toHaveLength(0);
 });
 
@@ -328,7 +409,9 @@ test.each(["head", "members", "checks", "unmounted"] as const)(
     const { actions, requests, updateTask, updateCheck } = await setup();
     const inspection = await actions.checkMerge(taskId);
     const comparison = inspection.comparison!;
-    const proof = displayedComparison(comparison, { [taskId]: { ...comparison.members[0]!, projectId } })!;
+    const proof = displayedComparison(comparison, {
+      [taskId]: { ...comparison.members[0]!, projectId },
+    })!;
     if (change === "head") updateTask({ ...task, head: nextHead }, false);
     if (change === "members") {
       const lower = {
@@ -337,15 +420,28 @@ test.each(["head", "members", "checks", "unmounted"] as const)(
         subject: { kind: "commit", base: nextHead, head: base } as const,
       };
       updateTask({ ...task, stacked_on: lower.task_id }, false);
-      updateCheck({ ...check, target_head: nextHead, members: [lower, ...check.members] });
+      updateCheck({
+        ...check,
+        target_head: nextHead,
+        members: [lower, ...check.members],
+      });
     }
-    if (change === "checks") updateCheck({
-      ...check,
-      ready: false,
-      items: [{ name: "ci_passed", state: "fail", reason: "missing", evidence: {} }],
-    });
-    await expect(actions.approve(taskId, inspection, proof, () => change !== "unmounted")).rejects.toMatchObject({ reason: "changed" });
-    expect(requests.filter(({ op }) => op.startsWith("merge.") && op !== "merge.check")).toEqual([]);
+    if (change === "checks")
+      updateCheck({
+        ...check,
+        ready: false,
+        items: [
+          { name: "ci_passed", state: "fail", reason: "missing", evidence: {} },
+        ],
+      });
+    await expect(
+      actions.approve(taskId, inspection, proof, () => change !== "unmounted"),
+    ).rejects.toMatchObject({ reason: "changed" });
+    expect(
+      requests.filter(
+        ({ op }) => op.startsWith("merge.") && op !== "merge.check",
+      ),
+    ).toEqual([]);
   },
 );
 
@@ -354,17 +450,42 @@ test("all exact members need proof, and approval returns the core receipt withou
   const inspection = await actions.checkMerge(taskId);
   const comparison = inspection.comparison!;
   expect(displayedComparison(comparison, {})).toBeNull();
-  expect(displayedComparison(comparison, { [taskId]: { ...comparison.members[0]!, projectId, head: nextHead } })).toBeNull();
-  expect(displayedComparison({ ...comparison, members: [{ taskId: "lower", base, head }, ...comparison.members] }, {
+  expect(
+    displayedComparison(comparison, {
+      [taskId]: { ...comparison.members[0]!, projectId, head: nextHead },
+    }),
+  ).toBeNull();
+  expect(
+    displayedComparison(
+      {
+        ...comparison,
+        members: [{ taskId: "lower", base, head }, ...comparison.members],
+      },
+      {
+        [taskId]: { ...comparison.members[0]!, projectId },
+      },
+    ),
+  ).toBeNull();
+  const proof = displayedComparison(comparison, {
     [taskId]: { ...comparison.members[0]!, projectId },
-  })).toBeNull();
-  const proof = displayedComparison(comparison, { [taskId]: { ...comparison.members[0]!, projectId } })!;
+  })!;
   await actions.approve(taskId, inspection, proof, () => true);
-  expect(requests.filter(({ op }) => op.startsWith("merge.") && op !== "merge.check")).toEqual([
+  expect(
+    requests.filter(
+      ({ op }) => op.startsWith("merge.") && op !== "merge.check",
+    ),
+  ).toEqual([
     expect.objectContaining({
       op: "merge.approve",
-      args: { project_id: projectId, integration_head: head, members: [{ task_id: taskId, head }] },
+      args: {
+        project_id: projectId,
+        integration_head: head,
+        members: [{ task_id: taskId, head }],
+      },
     }),
   ]);
-  expect(actions.mergeOutcome(taskId)).toMatchObject({ kind: "accepted", result: { receipt } });
+  expect(actions.mergeOutcome(taskId)).toMatchObject({
+    kind: "accepted",
+    result: { receipt },
+  });
 });

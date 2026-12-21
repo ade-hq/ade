@@ -35,11 +35,7 @@ export type TaskDiff = Revision & {
 };
 
 type Operation =
-  | "task.list"
-  | "task.get"
-  | "merge.check"
-  | "task.diff"
-  | "mail.send";
+  "task.list" | "task.get" | "merge.check" | "task.diff" | "mail.send";
 
 type LineMail = Args<"mail.send"> & {
   task_id: string;

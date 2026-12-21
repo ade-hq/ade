@@ -83,7 +83,10 @@ export function createTaskJournalActions(feed: ActionFeed): TaskJournalActions {
   const stamp: TaskJournalActions["stamp"] = (id, op) => {
     const client = feed.client();
     if (!client || availability(id, op) !== "ready") return undefined;
-    return JSON.stringify([identity(client), feed.version(id, op === "merge.approve")]);
+    return JSON.stringify([
+      identity(client),
+      feed.version(id, op === "merge.approve"),
+    ]);
   };
 
   function start(id: string, op: TaskActionOperation) {
@@ -100,8 +103,13 @@ export function createTaskJournalActions(feed: ActionFeed): TaskJournalActions {
     return { client, observed, confirm };
   }
 
-  async function readTask(client: CoreClient, id: string): Promise<Common_TaskDetail> {
-    const { task } = await client.request("task.get", { task: { task_id: id } });
+  async function readTask(
+    client: CoreClient,
+    id: string,
+  ): Promise<Common_TaskDetail> {
+    const { task } = await client.request("task.get", {
+      task: { task_id: id },
+    });
     if (task.project_id !== projectId || task.id !== id)
       throw new TaskActionBlocked("changed");
     return task;
@@ -115,14 +123,23 @@ export function createTaskJournalActions(feed: ActionFeed): TaskJournalActions {
   ): Promise<DispatchOptions> {
     const [task, { roles }, { terminals }] = await Promise.all([
       readTask(client, id),
-      client.request("role.list", { project_id: projectId, include_removed: false }),
+      client.request("role.list", {
+        project_id: projectId,
+        include_removed: false,
+      }),
       client.request("terminal.list", { project_id: projectId }),
     ]);
     return {
       stamp: observed,
       context: dispatchContext(task),
       purpose,
-      choices: eligibleDispatchRoles(task, purpose, roles, terminals, feed.summaries()),
+      choices: eligibleDispatchRoles(
+        task,
+        purpose,
+        roles,
+        terminals,
+        feed.summaries(),
+      ),
     };
   }
 
@@ -162,24 +179,33 @@ export function createTaskJournalActions(feed: ActionFeed): TaskJournalActions {
       check.members.length !== chain.length ||
       check.members.some((member, index) => {
         const row = chain[index];
-        return !row || member.task_id !== row.id ||
+        return (
+          !row ||
+          member.task_id !== row.id ||
           member.subject.kind !== "commit" ||
-          member.subject.head !== row.head;
+          member.subject.head !== row.head
+        );
       })
     )
       throw new TaskActionBlocked("changed");
 
     const comparison = comparisonFor(check, projectId, id, ids);
     const receipt = task.merge;
-    const alreadyApproved = receipt?.state === "approved" && comparison &&
+    const alreadyApproved =
+      receipt?.state === "approved" &&
+      comparison &&
       receipt.project_id === projectId &&
       receipt.target_before === comparison.targetHead &&
       receipt.integration_head === comparison.integrationHead &&
       receipt.members.length === comparison.members.length &&
       receipt.members.every(({ task_id, subject }, index) => {
         const member = comparison.members[index];
-        return member?.taskId === task_id && subject.kind === "commit" &&
-          member.base === subject.base && member.head === subject.head;
+        return (
+          member?.taskId === task_id &&
+          subject.kind === "commit" &&
+          member.base === subject.base &&
+          member.head === subject.head
+        );
       });
 
     return {
@@ -203,7 +229,11 @@ export function createTaskJournalActions(feed: ActionFeed): TaskJournalActions {
     async dispatch(id, purpose, options, roleId, visible) {
       const attempt = dispatchFor(id);
       const { client, observed, confirm } = start(id, "task.dispatch");
-      if (options.stamp !== observed || options.purpose !== purpose || attempt.busy())
+      if (
+        options.stamp !== observed ||
+        options.purpose !== purpose ||
+        attempt.busy()
+      )
         throw new TaskActionBlocked("changed");
       const fresh = await readDispatch(client, id, purpose, observed);
       const selected = options.choices.find(({ id }) => id === roleId);
@@ -243,12 +273,19 @@ export function createTaskJournalActions(feed: ActionFeed): TaskJournalActions {
       const fresh = await readMerge(client, id, observed);
       const args = approvalArgs(fresh, displayed);
       confirm(visible);
-      if (!args || mergeChecksKey(fresh.check) !== mergeChecksKey(inspection.check))
+      if (
+        !args ||
+        mergeChecksKey(fresh.check) !== mergeChecksKey(inspection.check)
+      )
         throw new TaskActionBlocked("changed");
       const members = args.members.map(({ task_id }) => task_id);
-      if ([...pendingMembers].some(([task, pending]) =>
-        approvals.get(task)?.busy() && pending.some((member) => members.includes(member)),
-      ))
+      if (
+        [...pendingMembers].some(
+          ([task, pending]) =>
+            approvals.get(task)?.busy() &&
+            pending.some((member) => members.includes(member)),
+        )
+      )
         throw new TaskActionBlocked("unavailable");
       pendingMembers.set(id, members);
       await attempt.send(client, identity(client), args);
@@ -270,8 +307,10 @@ export function createTaskJournalActions(feed: ActionFeed): TaskJournalActions {
     async reconcile(id, op) {
       const { client } = start(id, op);
       await (op === "task.dispatch" ? dispatches : approvals)
-        .get(id)?.reconcile(client, identity(client));
-      if (op === "merge.approve" && !approvals.get(id)?.busy()) pendingMembers.delete(id);
+        .get(id)
+        ?.reconcile(client, identity(client));
+      if (op === "merge.approve" && !approvals.get(id)?.busy())
+        pendingMembers.delete(id);
       feed.refresh(id);
     },
   };

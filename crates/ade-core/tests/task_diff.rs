@@ -322,7 +322,10 @@ fn guarded_mail(
     );
     let mut wrong = mail.clone();
     wrong["to"]["role_id"] = json!(other);
-    assert_eq!(write(core, stream, &id(), &wrong)["error"]["code"], "conflict");
+    assert_eq!(
+        write(core, stream, &id(), &wrong)["error"]["code"],
+        "conflict"
+    );
     for (key, value) in [
         ("assignment_id", json!(id())),
         ("base", args["head"].clone()),
@@ -330,7 +333,10 @@ fn guarded_mail(
     ] {
         let mut stale = mail.clone();
         stale["expected_task"][key] = value;
-        assert_eq!(write(core, stream, &id(), &stale)["error"]["code"], "conflict");
+        assert_eq!(
+            write(core, stream, &id(), &stale)["error"]["code"],
+            "conflict"
+        );
     }
     let op = id();
     let sent = write(core, stream, &op, &mail);
@@ -340,11 +346,17 @@ fn guarded_mail(
         [args["head"].as_str().unwrap()],
     )
     .unwrap();
-    assert_eq!(write(core, stream, &id(), &mail)["error"]["code"], "conflict");
+    assert_eq!(
+        write(core, stream, &id(), &mail)["error"]["code"],
+        "conflict"
+    );
     db.execute("UPDATE task_assignments SET ended_at=2", [])
         .unwrap();
     assert_eq!(write(core, stream, &op, &mail)["result"], sent["result"]);
-    assert_eq!(write(core, stream, &id(), &mail)["error"]["code"], "conflict");
+    assert_eq!(
+        write(core, stream, &id(), &mail)["error"]["code"],
+        "conflict"
+    );
     assert_eq!(
         db.query_row("SELECT count(*) FROM messages", [], |row| {
             row.get::<_, i64>(0)

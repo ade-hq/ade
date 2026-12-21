@@ -3,28 +3,42 @@ import { language } from "../strings";
 const en = {
   dispatch: "Dispatch an agent",
   purpose: "Assignment",
-  purposes: { lead: "Lead the task", work: "Work on the task", review: "Review the result" },
+  purposes: {
+    lead: "Lead the task",
+    work: "Work on the task",
+    review: "Review the result",
+  },
   loadAgents: "Find eligible agents",
   role: "Agent",
   chooseRole: "Choose an agent",
   returning: "returning from an assignment",
-  noAgents: "No eligible agents. Check the task holder and the project’s Agents tab, then look again.",
+  noAgents:
+    "No eligible agents. Check the task holder and the project’s Agents tab, then look again.",
   send: "Dispatch",
   dispatchDenied: "This connection cannot dispatch agents.",
-  phoneDispatchDenied: "This phone cannot dispatch agents. Open this task on the desktop.",
+  phoneDispatchDenied:
+    "This phone cannot dispatch agents. Open this task on the desktop.",
   mergeDenied: "This connection cannot approve a merge.",
-  phoneMergeDenied: "This phone cannot approve a merge. Open this task on the desktop.",
-  disconnected: "Waiting for the core connection. Refresh the action once it reconnects.",
-  denied: "The current grant does not cover this action for the selected tasks.",
-  changed: "The task or its evidence changed. Refresh and review the current state.",
-  unavailable: "The core could not provide current evidence. Refresh when it is available.",
+  phoneMergeDenied:
+    "This phone cannot approve a merge. Open this task on the desktop.",
+  disconnected:
+    "Waiting for the core connection. Refresh the action once it reconnects.",
+  denied:
+    "The current grant does not cover this action for the selected tasks.",
+  changed:
+    "The task or its evidence changed. Refresh and review the current state.",
+  unavailable:
+    "The core could not provide current evidence. Refresh when it is available.",
   checking: "Reading current state…",
   sending: "Waiting for the core’s response…",
   lookup: "Look up result",
-  unknown: "The outcome is unknown. Look up the existing request before sending another.",
-  notAdmitted: "The core did not admit the request. Refresh the task before trying again.",
+  unknown:
+    "The outcome is unknown. Look up the existing request before sending another.",
+  notAdmitted:
+    "The core did not admit the request. Refresh the task before trying again.",
   refused: "Refused by the core",
-  retryDispatch: "Check the task and refresh eligible agents before trying again.",
+  retryDispatch:
+    "Check the task and refresh eligible agents before trying again.",
   retryMerge: "Refresh the merge check and inspect the changes again.",
   assignment: "Assignment accepted",
   queued: "Dispatch queued",
@@ -52,25 +66,36 @@ const en = {
 const ru: typeof en = {
   dispatch: "Передать задачу агенту",
   purpose: "Назначение",
-  purposes: { lead: "Руководить задачей", work: "Выполнить задачу", review: "Проверить результат" },
+  purposes: {
+    lead: "Руководить задачей",
+    work: "Выполнить задачу",
+    review: "Проверить результат",
+  },
   loadAgents: "Найти подходящих агентов",
   role: "Агент",
   chooseRole: "Выберите агента",
   returning: "возвращается после задания",
-  noAgents: "Нет подходящих агентов. Проверьте, у кого задача, и откройте вкладку «Агенты». Затем повторите поиск.",
+  noAgents:
+    "Нет подходящих агентов. Проверьте, у кого задача, и откройте вкладку «Агенты». Затем повторите поиск.",
   send: "Передать задачу",
   dispatchDenied: "У этого подключения нет права передавать задачи агентам.",
-  phoneDispatchDenied: "С этого телефона нельзя передать задачу агенту. Откройте задачу на компьютере.",
+  phoneDispatchDenied:
+    "С этого телефона нельзя передать задачу агенту. Откройте задачу на компьютере.",
   mergeDenied: "У этого подключения нет права одобрять слияние.",
-  phoneMergeDenied: "С этого телефона нельзя одобрить слияние. Откройте задачу на компьютере.",
-  disconnected: "Нет связи с ядром. Обновите данные после восстановления связи.",
+  phoneMergeDenied:
+    "С этого телефона нельзя одобрить слияние. Откройте задачу на компьютере.",
+  disconnected:
+    "Нет связи с ядром. Обновите данные после восстановления связи.",
   denied: "У этого подключения нет прав на действие для выбранных задач.",
-  changed: "Задача или результаты проверок изменились. Обновите данные и просмотрите их снова.",
-  unavailable: "Ядро не смогло получить актуальные данные. Обновите их, когда они будут доступны.",
+  changed:
+    "Задача или результаты проверок изменились. Обновите данные и просмотрите их снова.",
+  unavailable:
+    "Ядро не смогло получить актуальные данные. Обновите их, когда они будут доступны.",
   checking: "Читаем актуальные данные…",
   sending: "Ждём ответа ядра…",
   lookup: "Узнать результат",
-  unknown: "Результат неизвестен. Узнайте, что произошло с этим запросом, прежде чем отправлять новый.",
+  unknown:
+    "Результат неизвестен. Узнайте, что произошло с этим запросом, прежде чем отправлять новый.",
   notAdmitted: "Ядро не приняло запрос. Перед повтором обновите данные задачи.",
   refused: "Ядро отклонило запрос",
   retryDispatch: "Проверьте задачу и обновите список подходящих агентов.",

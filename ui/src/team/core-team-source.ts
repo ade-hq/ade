@@ -170,7 +170,10 @@ interface Feed {
   synced: number;
   /** The policy's required jobs for «Проверки»; null when every job counts. */
   required: readonly Common_TaskCiRequirement[] | null;
-  actionRevision: [Accessor<number>, (update: (value: number) => number) => void];
+  actionRevision: [
+    Accessor<number>,
+    (update: (value: number) => number) => void,
+  ];
   mergeObservations: Map<string, { key: string | null; revision: number }>;
   taskActions: TaskJournalActions;
 }

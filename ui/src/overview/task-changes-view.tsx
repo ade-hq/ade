@@ -70,8 +70,12 @@ export function ChangesView(props: {
     <div class="tc-view">
       <div class="tc-revision tc-scroll" tabindex="0" translate="no">
         <bdi>{branch}</bdi>
-        <div>{t().old} · {diff.base}</div>
-        <div>{t().new} · {diff.head}</div>
+        <div>
+          {t().old} · {diff.base}
+        </div>
+        <div>
+          {t().new} · {diff.head}
+        </div>
       </div>
       <Show when={diff.truncated}>
         <p role="status">{t().truncated}</p>

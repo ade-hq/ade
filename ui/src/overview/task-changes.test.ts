@@ -183,9 +183,14 @@ describe("task comparison", () => {
     const core = new CoreHarness();
     const client = await core.connect();
     const reasons: string[] = [];
-    const stop = watchChanges(client, project, () => id, (reason) => {
-      reasons.push(reason);
-    });
+    const stop = watchChanges(
+      client,
+      project,
+      () => id,
+      (reason) => {
+        reasons.push(reason);
+      },
+    );
     const update = (row: Common_TaskDetail, ev: number) =>
       core.frame({
         t: "evt",

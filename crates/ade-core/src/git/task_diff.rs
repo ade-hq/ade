@@ -3,7 +3,9 @@
 use std::{ffi::OsString, path::Path};
 
 use super::{
-    ComparisonReads, GitRunner, MergeRead, git, registry::rev_path, review::oid,
+    ComparisonReads, GitRunner, MergeRead, git,
+    registry::rev_path,
+    review::oid,
     runner::{PATCH_BYTES, git_failure},
 };
 use crate::{
@@ -184,7 +186,10 @@ impl Budget {
 }
 
 fn field<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], Error> {
-    let end = bytes.iter().position(|&byte| byte == 0).ok_or_else(invalid)?;
+    let end = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .ok_or_else(invalid)?;
     let (value, rest) = bytes.split_at(end);
     *bytes = &rest[1..];
     Ok(value)
@@ -205,9 +210,9 @@ fn raw_file(bytes: &mut &[u8], budget: &mut Budget) -> Result<(TaskDiffFile, boo
     let after = next()?;
     let code = next()?;
     if fields.next().is_some()
-        || [old, new].iter().any(|mode| {
-            mode.len() != 6 || !mode.iter().all(|byte| matches!(byte, b'0'..=b'7'))
-        })
+        || [old, new]
+            .iter()
+            .any(|mode| mode.len() != 6 || !mode.iter().all(|byte| matches!(byte, b'0'..=b'7')))
         || [before, after]
             .iter()
             .any(|id| id.len() > 64 || !id.iter().all(u8::is_ascii_hexdigit))
@@ -448,8 +453,8 @@ mod tests {
                 .unwrap();
         assert!(!cut);
         assert_eq!(files[0].lines[0].text, "mode 100644 -> 100755");
-        let (files, cut) = parse(b":100644 100644 1234567 7654321 M\0\xff\0\0diff --git a/x b/x\n")
-            .unwrap();
+        let (files, cut) =
+            parse(b":100644 100644 1234567 7654321 M\0\xff\0\0diff --git a/x b/x\n").unwrap();
         assert!(cut && files[0].truncated);
         assert_eq!(files[0].old_path, None);
         assert_eq!(files[0].new_path, None);
