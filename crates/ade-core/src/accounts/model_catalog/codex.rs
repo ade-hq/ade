@@ -35,9 +35,11 @@ const VERSION_BUDGET: Duration = Duration::from_secs(10);
 type Local<T> = std::result::Result<T, Why>;
 type SourceRead<T> = std::result::Result<T, ReadFailure>;
 
+#[derive(Debug)]
 enum ReadFailure {
     Source(Why),
     Project(Why),
+    UnobservedVersion,
     Superseded,
 }
 
@@ -111,6 +113,24 @@ impl State {
             .is_some_and(|entry| Arc::ptr_eq(fence, &entry.fence))
     }
 
+    fn finish_observed(
+        &mut self,
+        id: &str,
+        ticket: &ReadTicket,
+        input: SourceRead<LocalRead>,
+        observed: &CatalogueFiles,
+        paths: &dyn Paths,
+    ) -> Local<Publication> {
+        // Reads can reach the source in a different order than they started.
+        let input = input.and_then(|reading| {
+            observed
+                .is_current(paths)
+                .then_some(reading)
+                .ok_or(ReadFailure::Superseded)
+        });
+        self.finish(id, ticket, input)
+    }
+
     fn finish(
         &mut self,
         id: &str,
@@ -128,6 +148,8 @@ impl State {
         } = match input {
             Ok(reading) => reading,
             Err(ReadFailure::Project(why)) => return Err(why),
+            // A passive miss has no qualified source observation to publish.
+            Err(ReadFailure::UnobservedVersion) => return Err(Why::Unsupported),
             Err(ReadFailure::Superseded) => return Err(Why::InvalidCatalog),
             Err(ReadFailure::Source(why)) => {
                 if ticket.order >= entry.settled {
@@ -443,15 +465,13 @@ pub(super) fn read(
     }
     let result = {
         let mut scopes = scopes.lock().expect("catalogue scopes poisoned");
-        // Start order alone cannot distinguish an older observation if two reads
-        // reach the source in a different order. Check their stat witnesses here.
-        let input = input.and_then(|reading| {
-            observed
-                .is_current(service.platform.paths.as_ref())
-                .then_some(reading)
-                .ok_or(ReadFailure::Superseded)
-        });
-        scopes.codex.finish(id, &ticket, input)
+        scopes.codex.finish_observed(
+            id,
+            &ticket,
+            input,
+            &observed,
+            service.platform.paths.as_ref(),
+        )
     };
     let publication = match result {
         Ok(publication) => publication,
@@ -538,20 +558,16 @@ fn read_sources(
                 .versions
                 .observed(paths, CLIENT, &binary.path)
         };
-        let version = match observed() {
-            Some(version) => version,
-            None if probe => {
-                // A broken or absent cache gives no reason to launch a version probe.
-                let candidate = cache_document(paths, &path)?;
-                cache_identity(&candidate)?;
-                if candidate["client_version"].as_str().is_none() {
-                    return Err(Why::Unsupported.into());
-                }
-                service.catalogue_access(row)?;
-                versions::verified(service, CLIENT, &env, VERSION_BUDGET).ok_or(Why::Unsupported)?
+        let version = catalogue_version(observed(), probe, || {
+            // A broken or absent cache gives no reason to launch a version probe.
+            let candidate = cache_document(paths, &path)?;
+            cache_identity(&candidate)?;
+            if candidate["client_version"].as_str().is_none() {
+                return Err(Why::Unsupported);
             }
-            None => return Err(Why::Unsupported.into()),
-        };
+            service.catalogue_access(row)?;
+            versions::verified(service, CLIENT, &env, VERSION_BUDGET).ok_or(Why::Unsupported)
+        })?;
         service.catalogue_access(row)?;
         watch_file(Some(evidence), paths, &path, true)?;
         let result = cache_read(
@@ -588,6 +604,18 @@ fn read_sources(
         },
         source,
     })
+}
+
+fn catalogue_version(
+    observed: Option<String>,
+    probe: bool,
+    qualify: impl FnOnce() -> Local<String>,
+) -> SourceRead<String> {
+    match observed {
+        Some(version) => Ok(version),
+        None if probe => qualify().map_err(ReadFailure::Source),
+        None => Err(ReadFailure::UnobservedVersion),
+    }
 }
 
 fn environment(service: &Service, row: &AccountRecord) -> Local<Environment> {
@@ -1362,6 +1390,124 @@ mod tests {
             ),
             Err(Why::AuthRequired)
         ));
+    }
+
+    #[test]
+    fn passive_version_miss_leaves_pending_cold_and_upgrade_reads_eligible() {
+        let id = "fixture";
+        for previous_version in [None, Some("0.178.0")] {
+            let mut state = State::default();
+            let previous = previous_version.map(|version| {
+                let ticket = state.begin(id);
+                state
+                    .finish(id, &ticket, Ok(vendor_read(version, FIRST, "old-model")))
+                    .unwrap()
+            });
+            let foreground = state.begin(id);
+            let version = catalogue_version(None, true, || {
+                let settled = state.0[id].settled;
+                let evidence = state.0[id].evidence.clone();
+                let passive = state.begin(id);
+                let miss =
+                    catalogue_version(None, false, || panic!("passive read tried to qualify"))
+                        .expect_err("passive read has no observed version");
+                assert!(matches!(miss, ReadFailure::UnobservedVersion));
+                assert!(matches!(
+                    state.finish(id, &passive, Err(miss)),
+                    Err(Why::Unsupported)
+                ));
+                assert_eq!(state.0[id].settled, settled);
+                assert!(Arc::ptr_eq(&evidence, &state.0[id].evidence));
+                assert!(!evidence.load(Ordering::Acquire));
+                Ok("0.179.0".to_owned())
+            })
+            .unwrap();
+            let published = state
+                .finish(
+                    id,
+                    &foreground,
+                    Ok(vendor_read(&version, SECOND, "new-model")),
+                )
+                .unwrap();
+            assert!(matches!(
+                state.0[id].scope.as_ref().map(|scope| &scope.source),
+                Some(SelectedSource::Vendor(_, version)) if version == "0.179.0"
+            ));
+            assert_eq!(published.default.as_deref(), Some("new-model"));
+            assert_eq!(
+                published.catalogue.snapshot.unwrap().fetched_at,
+                Some(millis(SECOND))
+            );
+            assert!(!published.evidence.load(Ordering::Acquire));
+            if let Some(previous) = previous {
+                assert!(previous.evidence.load(Ordering::Acquire));
+            }
+        }
+        assert!(matches!(
+            catalogue_version(None, true, || Err(Why::Unsupported)),
+            Err(ReadFailure::Source(Why::Unsupported))
+        ));
+    }
+
+    #[test]
+    fn changed_cache_revision_refuses_a_pending_foreground_observation() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let path = root.path().join(CACHE_FILE);
+        fs::write(
+            &path,
+            cache("0.178.0", FIRST, json!([row("old-model")])).to_string(),
+        )
+        .unwrap();
+        let mut observed = CatalogueFiles::default();
+        watch_file(Some(&mut observed), paths, &path, true).unwrap();
+        let mut state = State::default();
+        let id = "fixture";
+        let initial = state.begin(id);
+        let previous = state
+            .finish_observed(
+                id,
+                &initial,
+                Ok(vendor_read("0.178.0", FIRST, "old-model")),
+                &observed,
+                paths,
+            )
+            .unwrap();
+        let foreground = state.begin(id);
+        let stale = vendor_read("0.178.0", FIRST, "old-model");
+        let replacement = root.path().join("cache-replacement.json");
+        fs::write(
+            &replacement,
+            cache("0.179.0", SECOND, json!([row("replacement-model")])).to_string(),
+        )
+        .unwrap();
+        fs::rename(replacement, &path).unwrap();
+
+        observed.codex = Some(previous.evidence.clone());
+        assert!(!observed.is_current(paths));
+        assert!(matches!(
+            state.finish_observed(id, &foreground, Ok(stale), &observed, paths),
+            Err(Why::InvalidCatalog)
+        ));
+        assert_eq!(state.0[id].settled, initial.order);
+        assert_eq!(state.0[id].default.as_deref(), Some("old-model"));
+
+        let mut observed = CatalogueFiles::default();
+        watch_file(Some(&mut observed), paths, &path, true).unwrap();
+        let current = state.begin(id);
+        let published = state
+            .finish_observed(
+                id,
+                &current,
+                Ok(vendor_read("0.179.0", SECOND, "replacement-model")),
+                &observed,
+                paths,
+            )
+            .unwrap();
+        assert_eq!(published.default.as_deref(), Some("replacement-model"));
+        assert!(previous.evidence.load(Ordering::Acquire));
+        assert!(!published.evidence.load(Ordering::Acquire));
     }
 
     #[test]
