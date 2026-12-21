@@ -903,6 +903,27 @@ async function choose(form: Locator, field: string, option: string | RegExp) {
     .click();
 }
 
+async function expectClearOfFooter(target: Locator) {
+  await expect(target).toBeInViewport({ ratio: 1 });
+  await expect
+    .poll(() =>
+      target.evaluate((element) => {
+        const panel = element.closest(".role-options-popover");
+        const footer = panel?.querySelector(".handover-actions");
+        if (!panel || !footer) return null;
+        const footerBox = footer.getBoundingClientRect();
+        const panelBottom =
+          panel.getBoundingClientRect().bottom -
+          Number.parseFloat(getComputedStyle(panel).borderBottomWidth);
+        return {
+          aboveFooter: element.getBoundingClientRect().bottom <= footerBox.top,
+          footerAtPanelEdge: Math.abs(footerBox.bottom - panelBottom) <= 1,
+        };
+      }),
+    )
+    .toEqual({ aboveFooter: true, footerAtPanelEdge: true });
+}
+
 for (const language of ["en", "ru"] as const) {
   const text = labels[language];
   for (const width of [390, 1024, 1200, 1440]) {
@@ -969,6 +990,12 @@ for (const language of ["en", "ru"] as const) {
 
       const review = form.getByRole("button", { name: text.review });
       await review.focus();
+      if (width === 390) {
+        await expect(review).toBeFocused();
+        await expectClearOfFooter(
+          form.getByRole("region", { name: text.changed }),
+        );
+      }
       await review.press("Enter");
       const register = form.getByRole("button", { name: text.register });
       const cancel = form.getByRole("button", { name: text.cancel });
@@ -1012,6 +1039,7 @@ for (const language of ["en", "ru"] as const) {
       await review.press("Enter");
       await register.scrollIntoViewIfNeeded();
       await expect(register).toBeInViewport();
+      if (width === 390) await expectClearOfFooter(register);
       if (width === 390)
         await shot(page, {
           path: info.outputPath(`profile-consent-${language}-${width}.png`),
@@ -1039,6 +1067,7 @@ for (const language of ["en", "ru"] as const) {
       }
       await backend.publishRegistration();
       await expect(select).toBeEnabled();
+      if (width === 390) await expectClearOfFooter(success);
       await expect(accountField).toContainText(account.label);
       if (proveStableScope) {
         await select.focus();
@@ -1105,6 +1134,7 @@ for (const language of ["en", "ru"] as const) {
       ).toHaveCount(0);
       await expect(form.getByRole("listbox")).toHaveCount(0);
       await guidance.scrollIntoViewIfNeeded();
+      await expectClearOfFooter(guidance);
       await shot(page, {
         path: info.outputPath(`profile-phone-${language}-390.png`),
         animations: "disabled",

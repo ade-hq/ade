@@ -333,20 +333,42 @@
   font-size: var(--text-sm);
 }
 
-/* A phone: «Заменить» and «Отмена» in a bar at the panel's bottom, and the
-   pack as its own screen with «Назад» and its buttons in a bar at its foot. */
+/* On a phone, only the replacement fields scroll between the title and actions. */
 @media (max-width: 43.99rem) {
-  .handover-actions {
-    position: sticky;
-    z-index: 5;
-    inset-block-end: 0;
-    margin-inline: calc(-1 * var(--space-2));
-    padding: var(--space-2) var(--space-2)
+  .role-options-popover:has(> .handover-panel) {
+    display: flex;
+    flex-direction: column;
+    overflow: clip;
+    padding: 0;
+  }
+
+  .role-options-popover > .handover-panel {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    min-block-size: 0;
+    gap: 0;
+  }
+
+  .handover-panel > .single-agent-start-head {
+    padding: var(--space-3) var(--space-3) 0;
+  }
+
+  .handover-panel > .handover-columns {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--space-3);
+    scroll-padding-block: var(--space-3);
+  }
+
+  .handover-panel > .handover-actions {
+    align-items: center;
+    margin-block-start: 0;
+    padding: var(--space-2) var(--space-3)
       calc(var(--space-2) + env(safe-area-inset-bottom, 0px));
     border-block-start: 1px solid var(--border);
     background: var(--surface);
   }
 
+  /* The pack has its own screen and action bar. */
   .handover-pack {
     position: fixed;
     z-index: 30;
@@ -419,12 +441,4 @@
   min-block-size: var(--touch-target);
   white-space: normal;
   touch-action: manipulation;
-}
-
-@media (max-width: 43.99rem) {
-  .handover-profile button {
-    scroll-margin-block-end: calc(
-      var(--touch-target) + var(--space-6) + env(safe-area-inset-bottom, 0px)
-    );
-  }
 }
