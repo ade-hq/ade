@@ -624,6 +624,37 @@ for (const width of [390, 1024, 1200, 1440]) {
         path: info.outputPath(`task-approval-${locale}-${width}.png`),
         animations: "disabled",
       });
+      await approve.evaluate((button) =>
+        button.scrollIntoView({ block: "center", behavior: "instant" }),
+      );
+      await expect(approve).toBeInViewport({ ratio: 1 });
+      const coveringChrome = await approve.evaluate((button) => {
+        const control = button.getBoundingClientRect();
+        return Array.from(
+          document.querySelectorAll(".app-header.topbar, .project-head-main"),
+        )
+          .filter((header) => {
+            const style = getComputedStyle(header);
+            const bounds = header.getBoundingClientRect();
+            return (
+              style.position === "sticky" &&
+              style.visibility === "visible" &&
+              bounds.left < control.right &&
+              bounds.right > control.left &&
+              bounds.top < control.bottom &&
+              bounds.bottom > control.top
+            );
+          })
+          .map((header) => header.className);
+      });
+      expect(coveringChrome, "sticky chrome over the approval button").toEqual(
+        [],
+      );
+      await expect(approve).toBeDisabled();
+      await shot(page, {
+        path: info.outputPath(`task-approval-control-${locale}-${width}.png`),
+        animations: "disabled",
+      });
       expect(await actionRequests(page)).toEqual([]);
     });
   }
