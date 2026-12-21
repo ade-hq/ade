@@ -204,17 +204,30 @@ function omissionReason(code: string, account?: SourceAccount) {
   return account.issue ? reason(account.issue) : text.noCandidate;
 }
 
-function pinStatus(row: Pin, choice?: PinChoice) {
-  if (choice?.skip || row.disposition === "skipped") return text.pinSkip;
-  if (!choice?.apply) return text.pinKeep;
-  return row.disposition === "unchanged" ? text.pinUnchanged : text.pinUpdate;
+function pinStatus(
+  row: Pin,
+  choice: PinChoice | undefined,
+  pendingReview: boolean,
+) {
+  if (choice?.skip || row.disposition === "skipped") return "pinSkip";
+  if (
+    !choice?.apply ||
+    !row.project_id ||
+    !row.reduced.length ||
+    (row.issue && !(row.issue === "confirm_reduced_pin" && choice.reduced))
+  )
+    return "pinKeep";
+  if (row.disposition !== "unchanged") return "pinUpdate";
+  return pendingReview ? "pinPendingReview" : "pinUnchanged";
 }
 
 function ImportPlan(props: {
   accountLabel: (source: string) => string;
   plan: NonNullable<Pin["plan"]>;
   currentShare: number | null;
+  willSave: boolean;
   choice?: PinChoice;
+  onQuotaInput: () => void;
   update: (choice: Partial<PinChoice>) => void;
 }) {
   const disabled = () => !props.choice?.apply || props.choice.skip;
@@ -230,7 +243,16 @@ function ImportPlan(props: {
     });
   }
   return (
-    <section class="import-plan">
+    <section
+      class="import-plan"
+      onInput={(event) => {
+        if (
+          event.target instanceof HTMLInputElement &&
+          event.target.type === "number"
+        )
+          props.onQuotaInput();
+      }}
+    >
       <strong>{text.byKind}</strong>
       <dl class="import-candidates">
         <For each={props.plan.candidates}>
@@ -261,8 +283,9 @@ function ImportPlan(props: {
                             (client) => strings.accounts.clients[client],
                           ),
                         ),
+                        props.willSave,
                       )
-                    : text.standingFallback}
+                    : text.standingFallback(props.willSave)}
                 </dd>
               </Show>
             </div>
@@ -270,8 +293,18 @@ function ImportPlan(props: {
         </For>
       </dl>
       <p class="muted">{text.candidateNote}</p>
-      <strong>{props.plan.managed ? text.keepPlan : text.adoptPlan}</strong>
-      <Show when={!props.plan.managed && props.currentShare != null}>
+      <strong>
+        {props.willSave
+          ? props.plan.managed
+            ? text.keepPlan
+            : text.adoptPlan
+          : text.proposedPlan}
+      </strong>
+      <Show
+        when={
+          props.willSave && !props.plan.managed && props.currentShare != null
+        }
+      >
         <p>{text.oldShare(percentage(props.currentShare))}</p>
       </Show>
       <label>
@@ -287,8 +320,12 @@ function ImportPlan(props: {
         />
         {strings.accounts.plan.automatic}
       </label>
-      <p>{text.switchChange(props.plan.current_auto_move, switching())}</p>
-      <Show when={switching()}>
+      <p>
+        {props.willSave
+          ? text.switchChange(props.plan.current_auto_move, switching())
+          : text.switchPreview(switching())}
+      </p>
+      <Show when={props.willSave && switching()}>
         <p>{strings.accounts.plan.handover}</p>
       </Show>
       <For each={props.plan.quotas}>
@@ -352,6 +389,9 @@ export function AccountImport(props: { actions: AccountActions }) {
   const [failure, setFailure] = createSignal<Problem>();
   const [busy, setBusy] = createSignal(false);
   const [dirty, setDirty] = createSignal(false);
+  const [pendingPinReviews, setPendingPinReviews] = createSignal(
+    new Set<number>(),
+  );
   const [changes, setChanges] =
     createSignal<ReturnType<typeof restoreChoices>["changes"]>();
   let baseline: Preview | undefined;
@@ -359,6 +399,12 @@ export function AccountImport(props: { actions: AccountActions }) {
   function edit(next: Choices) {
     setChoices(next);
     setDirty(true);
+  }
+  function markPlanPending(index: number) {
+    if (preview()?.pins[index]?.disposition === "unchanged")
+      setPendingPinReviews((pending) =>
+        pending.has(index) ? pending : new Set(pending).add(index),
+      );
   }
   function account(index: number, choice: Partial<AccountChoice>) {
     // A changed mapping can remove a row or point a quota at a different home.
@@ -377,6 +423,7 @@ export function AccountImport(props: { actions: AccountActions }) {
         !preview()?.pins[i]?.original.includes(source)
       )
         return pin;
+      markPlanPending(i);
       return {
         ...pin,
         apply: false,
@@ -392,6 +439,10 @@ export function AccountImport(props: { actions: AccountActions }) {
   }
   function pin(index: number, choice: Partial<PinChoice>) {
     edit({ ...choices(), pins: update(choices().pins, index, choice) });
+  }
+  function editPlan(index: number, choice: Partial<PinChoice>) {
+    markPlanPending(index);
+    pin(index, choice);
   }
   function role(index: number, choice: Partial<RoleChoice>) {
     edit({ ...choices(), roles: update(choices().roles, index, choice) });
@@ -445,6 +496,7 @@ export function AccountImport(props: { actions: AccountActions }) {
   }
   function showPreview(next: Preview) {
     cancelPreview();
+    setPendingPinReviews(new Set<number>());
     setPreview(next);
     setDirty(false);
   }
@@ -898,6 +950,18 @@ export function AccountImport(props: { actions: AccountActions }) {
                       <For each={result().pins}>
                         {(row, index) => {
                           const picked = () => choices().pins?.[index()];
+                          const status = () =>
+                            pinStatus(
+                              row,
+                              picked(),
+                              pendingPinReviews().has(index()),
+                            );
+                          const statusText = () => {
+                            const key = status();
+                            return key === "pinPendingReview"
+                              ? text.pinPendingReview(text.refresh)
+                              : text[key];
+                          };
                           const excluded = row.omitted?.filter(
                             (item) => item.reason !== "duplicate",
                           );
@@ -921,7 +985,9 @@ export function AccountImport(props: { actions: AccountActions }) {
                                   {text.rowChanged}
                                 </p>
                               </Show>
-                              <p class="muted">{pinStatus(row, picked())}</p>
+                              <p class="muted" aria-live="polite">
+                                {statusText()}
+                              </p>
                               <dl class="import-orders">
                                 <div>
                                   <dt>{text.sourceOrder}</dt>
@@ -969,7 +1035,14 @@ export function AccountImport(props: { actions: AccountActions }) {
                                   </p>
                                 )}
                               </For>
-                              <Show when={row.issue}>
+                              <Show
+                                when={
+                                  picked()?.skip &&
+                                  row.issue === "confirm_reduced_pin"
+                                    ? undefined
+                                    : row.issue
+                                }
+                              >
                                 {(issue) => (
                                   <p class="accounts-warning">
                                     {reason(issue())}
@@ -1040,8 +1113,14 @@ export function AccountImport(props: { actions: AccountActions }) {
                                       accountLabel={accountLabel}
                                       plan={plan()}
                                       currentShare={row.current_share}
+                                      willSave={status() === "pinUpdate"}
                                       choice={picked()}
-                                      update={(choice) => pin(index(), choice)}
+                                      onQuotaInput={() =>
+                                        markPlanPending(index())
+                                      }
+                                      update={(choice) =>
+                                        editPlan(index(), choice)
+                                      }
                                     />
                                   )}
                                 </Show>
