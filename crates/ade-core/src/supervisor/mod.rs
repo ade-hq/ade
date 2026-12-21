@@ -517,6 +517,7 @@ impl Service {
         let opened = Store::open(self.platform.paths.as_ref(), &self.guard);
         let _ = self.reload_environment(false);
         let opened = opened.and_then(|mut store| {
+            store.set_profile_paths(self.platform.paths.clone());
             store.fence_admissions(self.lan.fence.clone());
             store.set_usage_sink(self.usage_sink());
             let status = store.status()?;

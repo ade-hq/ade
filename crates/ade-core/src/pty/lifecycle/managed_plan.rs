@@ -6,13 +6,14 @@ use crate::accounts::moves::BillingCheck;
 use crate::{
     pick::{self, Candidate, Decision, Effort, Inputs, Kind, Profile, Selection, Snapshot},
     store::{
-        AccountRecord,
+        AccountRecord, TerminalRecord,
         account_plan::{AccountPlanSource, EffectiveAccountPlan},
     },
     wire::{
-        accounts::{AccountClient, AccountModelOption, LimitVerdict, ResolveArgs},
+        accounts::{AccountClient, AccountKind, LimitVerdict, ResolveArgs},
         agents::AdapterRole,
         control::ControlSet,
+        terminals::Cwd,
     },
 };
 
@@ -96,7 +97,11 @@ pub(super) fn effort(name: &str) -> Option<Effort> {
 
 struct AccountModels {
     id: String,
-    models: Vec<AccountModelOption>,
+    models: Vec<ModelSupport>,
+}
+
+struct ModelSupport {
+    id: String,
     efforts: Vec<Effort>,
 }
 
@@ -129,10 +134,7 @@ impl Criteria {
             return Some("account_model_unavailable");
         };
         if let Some(level) = candidate.launch_effort
-            && !model.efforts.as_ref().map_or_else(
-                || account.efforts.contains(&level),
-                |efforts| efforts.iter().any(|value| value == level.name()),
-            )
+            && !model.efforts.contains(&level)
         {
             return Some("account_effort_unavailable");
         }
@@ -477,6 +479,47 @@ struct Scan {
     refresh: bool,
 }
 
+fn model_support(
+    service: &Service,
+    args: &ResolveArgs,
+    kind: AccountKind,
+    cwd: &Path,
+) -> Result<Vec<ModelSupport>> {
+    if args.client == AccountClient::ClaudeCode && kind == AccountKind::Subscription {
+        let efforts: Vec<_> = args
+            .client
+            .definition()
+            .capabilities
+            .effort_options
+            .iter()
+            .filter_map(|name| effort(name))
+            .collect();
+        return Ok(service
+            .managed_claude_subscription_models(args)?
+            .into_iter()
+            .map(|id| ModelSupport {
+                id: id.into(),
+                efforts: efforts.clone(),
+            })
+            .collect());
+    }
+    let catalogue = service.read_model_catalog_at_cwd(args, cwd)?;
+    Ok(catalogue
+        .models
+        .into_iter()
+        .map(|model| ModelSupport {
+            id: model.id,
+            efforts: model
+                .efforts
+                .as_deref()
+                .unwrap_or(&catalogue.efforts)
+                .iter()
+                .filter_map(|name| effort(name))
+                .collect(),
+        })
+        .collect())
+}
+
 fn prepare(
     service: &Service,
     db: &SharedStore,
@@ -486,8 +529,11 @@ fn prepare(
     cwd: &Path,
     scan: Scan,
 ) -> Result<(pick::ActivePolicy, Criteria)> {
-    let (policy, accounts) = {
+    let (policy, accounts, directory) = {
         let store = db.lock().expect("store poisoned");
+        let directory = service
+            .managed_catalogue_directory(&store, &request.project_id, cwd)?
+            .ok_or_else(changed)?;
         let policy = load(service, &store)?;
         let mut accounts = Vec::new();
         for (id, _) in crate::accounts::gate::managed::entries(&plan.plan) {
@@ -497,7 +543,7 @@ fn prepare(
                 accounts.push(account);
             }
         }
-        (policy, accounts)
+        (policy, accounts, directory)
     };
     let mut profiles = Vec::<Profile>::new();
     let mut models = Vec::new();
@@ -511,26 +557,17 @@ fn prepare(
             role_id: None,
             project_id: Some(request.project_id.clone()),
         };
-        let Ok(catalogue) = service.read_model_catalog(&args) else {
+        let Ok(account_models) = model_support(service, &args, row.account.kind, cwd) else {
             continue;
         };
         let installed = service.resolve_account_gated(&args, false, false).is_ok();
-        let efforts: Vec<_> = catalogue
-            .efforts
-            .iter()
-            .filter_map(|name| effort(name))
-            .collect();
-        for model in &catalogue.models {
-            let levels = model.efforts.as_ref().map_or_else(
-                || efforts.clone(),
-                |names| names.iter().filter_map(|name| effort(name)).collect(),
-            );
+        for model in &account_models {
             let profile = profiles
                 .iter_mut()
                 .find(|profile| profile.client == client && profile.model == model.id);
             if let Some(profile) = profile {
                 profile.installed |= installed;
-                profile.efforts.extend(levels);
+                profile.efforts.extend(model.efforts.iter().copied());
                 profile.efforts.sort_unstable();
                 profile.efforts.dedup();
             } else {
@@ -546,7 +583,7 @@ fn prepare(
                         .then_some(pick::Need::Resume)
                         .into_iter()
                         .collect(),
-                    efforts: levels,
+                    efforts: model.efforts.clone(),
                     moves_session: resumable,
                 });
             }
@@ -577,9 +614,16 @@ fn prepare(
         }
         models.push(AccountModels {
             id: row.account.id,
-            models: catalogue.models,
-            efforts,
+            models: account_models,
         });
+    }
+    if service.managed_catalogue_directory(
+        &db.lock().expect("store poisoned"),
+        &request.project_id,
+        cwd,
+    )? != Some(directory)
+    {
+        return Err(changed());
     }
     let criteria = Criteria {
         plan,
@@ -683,7 +727,7 @@ pub(crate) fn preview(
         {
             return Err(super::not_found("role", &role.id));
         }
-        let project = super::roles::role_project_record(&store, project_id)?;
+        super::roles::role_project_record(&store, project_id)?;
         let saved = store
             .project_account_plan(project_id)
             .map_err(store_failure)?;
@@ -692,13 +736,7 @@ pub(crate) fn preview(
             revision: saved.revision,
             plan: draft.cloned().unwrap_or_else(|| saved.adoption_draft()),
         };
-        let terminal = role
-            .as_ref()
-            .and_then(|role| role.terminal_id.as_deref())
-            .map(|id| store.terminal(id))
-            .transpose()
-            .map_err(store_failure)?
-            .flatten();
+        let terminal = stored_role_terminal(&store, role.as_ref())?;
         let active = if let Some(row) = &terminal
             && row.state == State::Running
             && let Some(adapter) = store
@@ -720,19 +758,13 @@ pub(crate) fn preview(
         } else {
             None
         };
-        let cwd = terminal
-            .as_ref()
-            .map(|row| row.cwd_canonical.clone())
-            .or(
-                match role.as_ref().and_then(|role| role.worktree_id.as_deref()) {
-                    Some(id) => store
-                        .worktree(id)
-                        .map_err(store_failure)?
-                        .and_then(|row| row.canonical_path),
-                    None => None,
-                },
-            )
-            .unwrap_or(project.canonical_path);
+        let cwd = stored_launch_cwd(
+            service,
+            &store,
+            project_id,
+            role.as_ref(),
+            terminal.as_ref(),
+        )?;
         (role, plan, active, cwd, terminal.map(|row| row.id))
     };
     let active_id = active.as_ref().map(|row| row.account_id.as_str());
@@ -810,6 +842,45 @@ pub(crate) fn preview(
         "next": next, "reason": reason, "retry_at": retry_at, "limits": limits,
         "auto_move": criteria.plan.plan.auto_move, "skipped": skipped
     })))
+}
+
+fn stored_role_terminal(
+    store: &Store,
+    role: Option<&AdapterRole>,
+) -> Result<Option<TerminalRecord>> {
+    role.filter(|role| role.terminal_id.is_some())
+        .map(|role| super::roles::role_terminal(store, role))
+        .transpose()
+}
+
+fn stored_launch_cwd(
+    service: &Service,
+    store: &Store,
+    project: &str,
+    role: Option<&AdapterRole>,
+    terminal: Option<&TerminalRecord>,
+) -> Result<ade_platform::CanonicalPath> {
+    let cwd = if let Some(row) = terminal {
+        if row.project_id.as_deref() != Some(project)
+            || role
+                .and_then(|role| role.worktree_id.as_ref())
+                .is_some_and(|id| row.worktree_id.as_ref() != Some(id))
+        {
+            return Err(changed());
+        }
+        super::roles::role_cwd(row)
+    } else if let Some(id) = role.and_then(|role| role.worktree_id.as_ref()) {
+        Cwd::Worktree {
+            worktree_id: id.clone(),
+        }
+    } else {
+        super::roles::project_cwd(project)
+    };
+    let location = super::roles::role_location(service, store, project, &cwd)?;
+    if terminal.is_some_and(|row| row.cwd_canonical != location.cwd) {
+        return Err(changed());
+    }
+    Ok(location.cwd)
 }
 
 fn switch_outcome(
@@ -903,11 +974,9 @@ pub(super) fn start_hint(
             )?;
             return Ok(Some(id));
         };
-        (
-            plan,
-            role,
-            super::roles::role_project_record(&store, project)?.canonical_path,
-        )
+        let terminal = stored_role_terminal(&store, role.as_ref())?;
+        let cwd = stored_launch_cwd(service, &store, project, role.as_ref(), terminal.as_ref())?;
+        (plan, role, cwd)
     };
     let kind = role.as_ref().map_or_else(
         || match ControlSet::for_owner_key(key) {

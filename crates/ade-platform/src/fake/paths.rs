@@ -286,6 +286,13 @@ impl Paths for FakePaths {
             },
             _ => PlatformError::io("read a file id", e),
         })?;
+        if meta.is_dir()
+            && let Source::Fake(inst) = &self.source
+            && let Some((target, id)) = inst.faults().paths.file_id_override
+            && canonical_path(path)?.as_path() == target.as_path()
+        {
+            return Ok(id);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;

@@ -479,6 +479,8 @@ pub struct Store {
     fence: Option<Arc<Fence>>,
     /// Cursors that moved over bytes without usage records, not yet stored.
     pending_cursors: std::collections::HashMap<claude::CursorKey, (u64, std::time::Instant)>,
+    /// The service's directory identity provider for saved generation reads.
+    profile_paths: Option<Arc<dyn ade_platform::Paths>>,
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
 }

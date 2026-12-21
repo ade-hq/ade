@@ -14,7 +14,10 @@ use super::{
     entities::{sqlite_integer, unsigned},
 };
 use crate::{
-    claude::{Confirmation, Generation, LaunchPlan, Transcript, UsageRecord},
+    claude::{
+        Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope, Transcript,
+        UsageRecord,
+    },
     supervisor::now,
     wire::{
         accounts::AccountBinding,
@@ -75,18 +78,62 @@ impl PreparedLaunch {
 }
 
 impl Store {
+    pub(crate) fn set_profile_paths(&mut self, paths: std::sync::Arc<dyn ade_platform::Paths>) {
+        self.profile_paths = Some(paths);
+    }
+
     pub fn claude_generation(
         &self,
         terminal: &str,
         generation: u64,
     ) -> Result<Option<Generation>, StoreError> {
         let data = self.connection.query_row(
-            "SELECT json_extract(launch, '$.adapter') FROM generations WHERE terminal_id = ?1 AND n = ?2",
+            "SELECT json_extract(launch, '$.adapter'), json_extract(launch, '$.account_id'), started_at
+             FROM generations WHERE terminal_id = ?1 AND n = ?2",
             params![terminal, sqlite_integer(generation)?],
-            |row| row.get::<_, Option<String>>(0),
-        ).optional()?.flatten();
-        data.map(|text| serde_json::from_str(&text).map_err(StoreError::from))
-            .transpose()
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?, row.get(2)?)),
+        ).optional()?;
+        let Some((Some(text), account, started_at)) = data else {
+            return Ok(None);
+        };
+        let mut state: Generation = serde_json::from_str(&text)?;
+        state.profile =
+            self.generation_profile(state.binding.client, account.as_deref(), started_at)?;
+        Ok(Some(state))
+    }
+
+    fn generation_profile(
+        &self,
+        client: AccountClient,
+        account: Option<&str>,
+        started_at: i64,
+    ) -> Result<ProfileScope, StoreError> {
+        let Some(paths) = &self.profile_paths else {
+            return Ok(ProfileScope::Unscoped);
+        };
+        let Some(id) = account.filter(|id| !id.is_empty()) else {
+            // A plain or sandbox generation has no account attribution.
+            return Ok(ProfileScope::Unscoped);
+        };
+        if let Some(row) = self
+            .account(id)?
+            .filter(|row| !row.profile_retired && row.account.client == client)
+            .filter(|row| row.created_at <= started_at)
+        {
+            return Ok(ProfileScope::Bound(
+                paths.clone(),
+                ProfileDirectory::registered(&row),
+            ));
+        }
+        Ok(ProfileScope::Unavailable)
+    }
+
+    pub(crate) fn launch_profile(&self, plan: &LaunchPlan) -> Result<ProfileScope, StoreError> {
+        self.generation_profile(
+            plan.generation.binding.client,
+            plan.recorded["account_id"].as_str(),
+            now(),
+        )
     }
 
     /// Attach a plan to an existing generation.
@@ -102,6 +149,8 @@ impl Store {
         plan: &LaunchPlan,
     ) -> Result<PreparedLaunch, StoreError> {
         let mut state = plan.generation.clone();
+        state.profile = self.launch_profile(plan)?;
+        state.profile.require_current()?;
         if state.previous.is_none() {
             state.previous = self
                 .role_session(terminal)?
@@ -139,6 +188,7 @@ impl Store {
         } else {
             Vec::new()
         };
+        state.profile.require_current()?;
         let mut recorded = plan.recorded.clone();
         recorded["adapter"] = serde_json::to_value(&state)?;
         Ok(PreparedLaunch {
@@ -265,6 +315,9 @@ impl Store {
         state: &Generation,
         with_cursors: bool,
     ) -> Result<(), StoreError> {
+        if with_cursors {
+            state.profile.require_current()?;
+        }
         let moved = if with_cursors {
             self.pending_for(terminal, state.generation)
         } else {
@@ -299,6 +352,9 @@ impl Store {
         if let Some(role) = role {
             role.write(&tx)?;
         }
+        if with_cursors {
+            state.profile.require_current()?;
+        }
         tx.commit()?;
         for (key, _) in moved {
             self.pending_cursors.remove(&key);
@@ -317,7 +373,17 @@ impl Store {
 
     /// Store those cursors in one transaction, on a tick where the transcript
     /// did not grow.
+    #[cfg(test)]
     fn flush_pending(&mut self, terminal: &str, generation: u64) -> Result<(), StoreError> {
+        self.flush_pending_for(terminal, generation, &ProfileScope::Unscoped)
+    }
+
+    fn flush_pending_for(
+        &mut self,
+        terminal: &str,
+        generation: u64,
+        profile: &ProfileScope,
+    ) -> Result<(), StoreError> {
         let moved = self.pending_for(terminal, generation);
         if moved.is_empty() {
             return Ok(());
@@ -326,6 +392,7 @@ impl Store {
         for (key, read) in &moved {
             store_cursor(&tx, key, *read)?;
         }
+        profile.require_current()?;
         tx.commit()?;
         for (key, _) in moved {
             self.pending_cursors.remove(&key);
@@ -340,6 +407,12 @@ impl Store {
         drain: bool,
     ) -> Result<(), StoreError> {
         let client = state.binding.client;
+        if !state.profile.current() {
+            self.discard_pending(terminal, state.generation);
+            state.binding.session.resumable = false;
+            set_unreadable(state, true);
+            return Ok(());
+        }
         if client == AccountClient::OpenCode2 {
             set_unreadable(state, false);
             return Ok(());
@@ -383,32 +456,54 @@ impl Store {
                 (Vec::new(), true)
             }
         };
-        let before = state.usage_ends.clone();
+        let mut observed = Vec::new();
         for transcript in discovered {
+            if !state.profile.current() {
+                break;
+            }
             if let Ok(metadata) = fs::metadata(&transcript.path) {
-                add_cursor(
-                    &self.connection,
-                    terminal,
-                    state.generation,
-                    &transcript.path,
-                    0,
-                )?;
-                state.usage_ends.insert(transcript.path, metadata.len());
+                observed.push((transcript.path, metadata.len()));
             } else {
                 unreadable = true;
             }
         }
-        if state.usage_ends != before {
+        if !state.profile.current() {
+            self.discard_pending(terminal, state.generation);
+            state.binding.session.resumable = false;
+            set_unreadable(state, true);
+            return Ok(());
+        }
+        let before = state.usage_ends.clone();
+        for (path, end) in observed {
+            add_cursor(&self.connection, terminal, state.generation, &path, 0)?;
+            state.usage_ends.insert(path, end);
+        }
+        let saved = if state.usage_ends != before {
             // A retry may only use a byte range observed while the generation owned the session.
             // A cursor left by an earlier tick rides in this transaction.
-            self.save_claude_with_cursors(terminal, state, true)?;
+            self.save_claude_with_cursors(terminal, state, true)
         } else {
             // The transcript stopped growing: store what the last tick read.
-            self.flush_pending(terminal, state.generation)?;
+            self.flush_pending_for(terminal, state.generation, &state.profile)
+        };
+        if matches!(&saved, Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::PermissionDenied)
+            && !state.profile.current()
+        {
+            state.usage_ends = before;
+            self.discard_pending(terminal, state.generation);
+            state.binding.session.resumable = false;
+            set_unreadable(state, true);
+            return Ok(());
         }
+        saved?;
         unreadable |= self.drain_observed_usage(terminal, state, drain)?;
         set_unreadable(state, unreadable);
         Ok(())
+    }
+
+    fn discard_pending(&mut self, terminal: &str, generation: u64) {
+        self.pending_cursors
+            .retain(|key, _| key.0 != terminal || key.1 != generation);
     }
 
     fn role_session(&self, terminal: &str) -> Result<Option<AdapterSession>, StoreError> {
@@ -473,6 +568,10 @@ impl Store {
         state: &Generation,
         drain: bool,
     ) -> Result<bool, StoreError> {
+        if !state.profile.current() {
+            self.discard_pending(terminal, state.generation);
+            return Ok(true);
+        }
         let mut unreadable = false;
         let client = state.binding.client;
         for (path, end) in &state.usage_ends {
@@ -553,7 +652,9 @@ impl Store {
                 // recovery.md: a generation settled after a power loss or a core
                 // crash keeps the limit it held, as an orderly end records it,
                 // before the adapter's end clears it.
-                if let Some(resets_at) = super::recovery::held_limit(&state) {
+                if state.profile.current()
+                    && let Some(resets_at) = super::recovery::held_limit(&state)
+                {
                     super::recovery::put_limit_mark(
                         &self.connection,
                         &terminal,
@@ -591,6 +692,10 @@ impl Store {
             path_text(&transcript.path)?.to_owned(),
         );
         let result = self.read_claude_batches(&key, state, transcript, drain, observed_end);
+        if !state.profile.current() {
+            self.pending_cursors.remove(&key);
+            return result.map(|_| true);
+        }
         let flushed = self.flush_cursor(&key, drain, Instant::now());
         let unreadable = result?;
         flushed?;
@@ -622,6 +727,9 @@ impl Store {
             .transpose()?
             .map_or(observed_end, |b| b.min(observed_end));
         while cursor < end {
+            if !state.profile.current() {
+                return Ok(true);
+            }
             let at = now();
             let batch = match transcript.batch_for(
                 state.binding.client,
@@ -633,6 +741,9 @@ impl Store {
                 Ok(batch) => batch,
                 Err(_) => return Ok(true),
             };
+            if !state.profile.current() {
+                return Ok(true);
+            }
             let mut changed_hours = Vec::new();
             if batch.read_bytes != cursor && !batch.records.is_empty() {
                 let tx = self.connection.transaction()?;
@@ -663,8 +774,11 @@ impl Store {
                         changed_hours.push(record.hour);
                     }
                 }
-                if changed_hours.is_empty() {
+                if changed_hours.is_empty() || !state.profile.current() {
                     tx.rollback()?;
+                    if !changed_hours.is_empty() {
+                        return Ok(true);
+                    }
                 } else {
                     tx.execute("UPDATE adapter_cursors SET read_bytes = ?4 WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3",
                         params![terminal, sqlite_integer(generation)?, path, sqlite_integer(batch.read_bytes)?])?;
@@ -706,6 +820,13 @@ impl Store {
         else {
             return Ok(());
         };
+        let adapter = self.claude_generation(terminal, generation)?;
+        if adapter
+            .as_ref()
+            .is_some_and(|state| !state.profile.current())
+        {
+            return Ok(());
+        }
         // Vendor ids can recur in imported account databases. Keep the ledger
         // deduplication scope per account even when two accounts use the same id.
         let ledger_session = format!("{}:{session}", account.account_id);
@@ -726,6 +847,12 @@ impl Store {
             )? {
                 changed_hours.push(record.hour);
             }
+        }
+        if adapter
+            .as_ref()
+            .is_some_and(|state| !state.profile.current())
+        {
+            return Ok(());
         }
         tx.commit()?;
         self.notify_usage_commit(terminal, generation, &changed_hours);
@@ -853,6 +980,9 @@ fn count_response(
 }
 
 fn has_unobserved_usage(state: &Generation) -> bool {
+    if !state.profile.current() {
+        return true;
+    }
     let grew = |path: &Path| {
         let end = state.usage_ends.get(path).copied().unwrap_or_default();
         fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > end)
@@ -1269,6 +1399,291 @@ mod tests {
         add_cursor(connection, TERMINAL, 1, &path, 5).unwrap();
         assert_eq!(fixture.store.changes() - before, 1);
         assert_eq!(cursor(&fixture.store, &path), 0);
+    }
+
+    #[test]
+    fn a_saved_codex_default_generation_stops_following_a_replaced_home() {
+        use crate::{
+            agents::codex_binding,
+            pty::{SyntheticPaths, synthetic_account},
+            store::Change,
+            wire::accounts::HomeLocation,
+        };
+
+        let mut fixture = fixture();
+        let client = AccountClient::Codex;
+        let home = fixture._platform.paths.home().join(client.plain_home());
+        let day = home.join("sessions/2026/12/11");
+        fs::create_dir_all(&day).unwrap();
+        let paths = std::sync::Arc::new(SyntheticPaths {
+            paths: fixture._platform.paths.clone(),
+            profile: home.clone(),
+        });
+        let mut account = synthetic_account(paths.as_ref(), "codex-default", &home, client, 0);
+        account.account.home.location = HomeLocation::ClientDefault;
+        fixture.store.set_profile_paths(paths);
+        fixture
+            .store
+            .apply(&[Change::PutAccount(&account)])
+            .unwrap();
+
+        let mut state = generation();
+        state.home = home.clone();
+        state.binding.client = client;
+        state.binding.session.client = client;
+        state.binding.session.verification = AdapterVerification::Verified;
+        fixture.store.connection.execute(
+            "UPDATE generations SET launch = json_object('account_id', ?1, 'client', 'codex', 'adapter', json(?2))",
+            params![account.account.id, serde_json::to_string(&state).unwrap()],
+        ).unwrap();
+        let mut state = fixture
+            .store
+            .claude_generation(TERMINAL, 1)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&state.profile, ProfileScope::Bound(..)));
+        assert!(state.profile.current());
+
+        let rollout = day.join(format!("rollout-2026-12-11T00-00-00-{SESSION}.jsonl"));
+        let meta = serde_json::json!({"type": "session_meta", "payload": {"id": SESSION}});
+        let started = serde_json::json!({
+            "timestamp": "2026-12-11T00:00:01.000Z",
+            "type": "event_msg", "payload": {"type": "task_started"},
+        });
+        fs::write(&rollout, format!("{meta}\n{started}\n")).unwrap();
+        codex_binding::follow_rollout(&mut state, 2_000);
+        assert_eq!(state.binding.state, AdapterState::Running);
+        let mut watch = crate::dialogue::Watch::default();
+        assert_eq!(
+            watch.grown(&state, 2_000),
+            Some(fs::metadata(&rollout).unwrap().len())
+        );
+
+        fs::rename(&home, fixture.root.path().join("parked-codex-home")).unwrap();
+        fs::create_dir_all(&day).unwrap();
+        fs::write(home.join("directory-v2"), b"").unwrap();
+        let completed = serde_json::json!({
+            "timestamp": "2026-12-11T00:00:02.000Z",
+            "type": "event_msg", "payload": {"type": "task_complete"},
+        });
+        fs::write(&rollout, format!("{meta}\n{started}\n{completed}\n")).unwrap();
+        codex_binding::follow_rollout(&mut state, 3_000);
+        assert_eq!(state.binding.state, AdapterState::Running);
+        assert_eq!(watch.grown(&state, 3_000), Some(0));
+        assert_eq!(watch.grown(&state, 4_000), None);
+    }
+
+    #[test]
+    fn a_saved_generation_cannot_count_replacement_transcript_bytes() {
+        use crate::{
+            pty::{SyntheticPaths, synthetic_account},
+            store::Change,
+        };
+
+        let mut fixture = fixture();
+        let home = fixture.root.path().join("selected-profile");
+        let project = home.join("projects/project");
+        fs::create_dir_all(&project).unwrap();
+        let paths = std::sync::Arc::new(SyntheticPaths {
+            paths: fixture._platform.paths.clone(),
+            profile: home.clone(),
+        });
+        fixture.store.set_profile_paths(paths.clone());
+        let mut old = synthetic_account(paths.as_ref(), "old", &home, AccountClient::ClaudeCode, 0);
+        fixture.store.apply(&[Change::PutAccount(&old)]).unwrap();
+
+        let mut state = generation();
+        state.home = home.clone();
+        state.binding.session.verification = AdapterVerification::Verified;
+        let path = project.join(format!("{SESSION}.jsonl"));
+        state.confirmation = Some(Confirmation::Confirmed(
+            crate::claude::SessionStartEvidence {
+                generation: state.generation,
+                source: crate::claude::StartSource::Startup,
+                session_id: SESSION.into(),
+                transcript_path: Some(path.clone()),
+            },
+        ));
+        fixture.store.connection.execute(
+            "UPDATE generations SET launch = json_object('account_id', 'old', 'client', 'claude_code', 'adapter', json(?1))",
+            [serde_json::to_string(&state).unwrap()],
+        ).unwrap();
+        let mut state = fixture
+            .store
+            .claude_generation(TERMINAL, 1)
+            .unwrap()
+            .unwrap();
+        let dialogue = crate::wire::agents::DialogueReadArgs {
+            terminal_id: TERMINAL.into(),
+            before: None,
+            after: None,
+            limit: None,
+        };
+        let usage_line = |id: &str| {
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "type":"assistant", "timestamp":"2026-12-11T01:00:00Z",
+                    "message":{"id":id,"model":"synthetic","usage":{"input_tokens":3,"output_tokens":4}}
+                })
+            )
+        };
+        fs::write(&path, usage_line("original")).unwrap();
+        fixture
+            .store
+            .sync_claude_usage(TERMINAL, &mut state, false)
+            .unwrap();
+        assert_eq!(count(&fixture.store, "usage_records"), 1);
+        assert!(
+            crate::dialogue::read(&state, &dialogue)
+                .unwrap_or_else(|_| panic!("expected a dialogue response for the intact profile"))
+                .size
+                .is_some()
+        );
+        let original_end = state.usage_ends[&path];
+        let original_cursor = cursor(&fixture.store, &path);
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"type\":\"user\",\"message\":{}}\n")
+            .unwrap();
+        fixture
+            .store
+            .sync_claude_usage(TERMINAL, &mut state, false)
+            .unwrap();
+        assert!(!fixture.store.pending_cursors.is_empty());
+        fs::rename(&home, fixture.root.path().join("parked-profile")).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::write(home.join("directory-v2"), b"").unwrap();
+        fs::write(&path, usage_line("replacement").repeat(4)).unwrap();
+        assert!(
+            state.transcript().is_err(),
+            "a detached reader also revalidates"
+        );
+        assert_eq!(
+            crate::dialogue::read(&state, &dialogue)
+                .unwrap_or_else(|_| panic!("expected a dialogue response for the replaced profile"))
+                .reason,
+            Some(crate::wire::agents::DialogueUnavailable::FileUnreadable)
+        );
+        assert!(
+            fixture
+                .store
+                .save_claude_with_cursors(TERMINAL, &state, true)
+                .is_err()
+        );
+        fixture
+            .store
+            .sync_claude_usage(TERMINAL, &mut state, true)
+            .unwrap();
+        assert!(state.binding.notes.contains(&AdapterNote::UsageUnreadable));
+        assert!(!state.binding.session.resumable);
+        assert_eq!(
+            state.usage_ends[&path],
+            original_end + b"{\"type\":\"user\",\"message\":{}}\n".len() as u64
+        );
+        assert_eq!(cursor(&fixture.store, &path), original_cursor);
+        assert!(fixture.store.pending_cursors.is_empty());
+        assert_eq!(count(&fixture.store, "usage_records"), 1);
+        let counted_account: String = fixture
+            .store
+            .connection
+            .query_row("SELECT account_id FROM usage_buckets", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(counted_account, "old");
+
+        old.profile_retired = true;
+        let fresh = synthetic_account(paths.as_ref(), "fresh", &home, AccountClient::ClaudeCode, 2);
+        fixture
+            .store
+            .apply(&[Change::PutAccount(&old), Change::PutAccount(&fresh)])
+            .unwrap();
+        fixture
+            .store
+            .connection
+            .execute("UPDATE generations SET ended_at = 5", [])
+            .unwrap();
+        fixture.store.recover_claude().unwrap();
+        let retired = fixture
+            .store
+            .claude_generation(TERMINAL, 1)
+            .unwrap()
+            .unwrap();
+        assert!(retired.transcript().is_err());
+        assert_eq!(retired.binding.session.id.as_deref(), Some(SESSION));
+        assert_eq!(cursor(&fixture.store, &path), original_cursor);
+        assert_eq!(count(&fixture.store, "usage_records"), 1);
+    }
+
+    #[test]
+    fn independent_runtime_history_is_read_with_its_own_healthy_registration() {
+        use crate::{pty::synthetic_account, store::Change};
+
+        let mut fixture = fixture();
+        let paths = fixture._platform.paths.clone();
+        fixture.store.set_profile_paths(paths.clone());
+        let home = fixture.root.path().join("qwen-profile");
+        let other = fixture.root.path().join("other-qwen-profile");
+        let shared = fixture.root.path().join("shared-runtime");
+        let project = shared.join("projects/project/chats");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        let row = synthetic_account(paths.as_ref(), "qwen", &home, AccountClient::QwenCode, 0);
+        let other = synthetic_account(
+            paths.as_ref(),
+            "other-qwen",
+            &other,
+            AccountClient::QwenCode,
+            0,
+        );
+        fixture
+            .store
+            .apply(&[Change::PutAccount(&row), Change::PutAccount(&other)])
+            .unwrap();
+
+        let path = project.join(format!("{SESSION}.jsonl"));
+        fs::write(&path, b"{}\n").unwrap();
+        let mut state = generation();
+        state.home = shared;
+        state.binding.client = AccountClient::QwenCode;
+        state.binding.session.client = AccountClient::QwenCode;
+        state.binding.session.verification = AdapterVerification::Verified;
+        state.confirmation = Some(Confirmation::Confirmed(
+            crate::claude::SessionStartEvidence {
+                generation: state.generation,
+                source: crate::claude::StartSource::Startup,
+                session_id: SESSION.into(),
+                transcript_path: Some(path.clone()),
+            },
+        ));
+        fixture.store.connection.execute(
+            "UPDATE generations SET launch = json_object('account_id', 'qwen', 'client', 'qwen_code', 'adapter', json(?1))",
+            [serde_json::to_string(&state).unwrap()],
+        ).unwrap();
+        let state = fixture
+            .store
+            .claude_generation(TERMINAL, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.transcript().unwrap().unwrap().path, path);
+        fs::rename(&home, fixture.root.path().join("parked-qwen")).unwrap();
+        assert!(state.transcript().is_err());
+        let mut independent = state.clone();
+        independent.generation = 2;
+        fixture.store.connection.execute(
+            "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical, core_instance, started_at, launch)
+             VALUES (?1, 2, 'running', 'boot', 'session', '/', 'core', 1,
+               json_object('account_id', 'other-qwen', 'client', 'qwen_code', 'adapter', json(?2)))",
+            params![TERMINAL, serde_json::to_string(&independent).unwrap()],
+        ).unwrap();
+        let independent = fixture
+            .store
+            .claude_generation(TERMINAL, 2)
+            .unwrap()
+            .unwrap();
+        assert_eq!(independent.transcript().unwrap().unwrap().path, path);
     }
 
     #[test]

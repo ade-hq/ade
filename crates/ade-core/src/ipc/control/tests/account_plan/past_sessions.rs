@@ -34,6 +34,64 @@ async fn list(owner: &mut Client, project: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_past_session_hint_skips_a_changed_target_and_keeps_source_resume() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, true).await;
+    let (source, file) = past(&core, &pair.first.home, Some(&pair.first.id));
+    let target_file = pair
+        .second
+        .home
+        .join(file.strip_prefix(&pair.first.home).unwrap());
+    let original = fs::read(&file).unwrap();
+    assert_eq!(
+        list(&mut owner, &pair.project).await["plan_account_id"],
+        pair.second.id
+    );
+
+    assert_eq!(
+        core.db()
+            .execute(
+                "UPDATE accounts SET home_file_id = ?1 WHERE id = ?2",
+                params!["fixture-prior-home-id", pair.second.id],
+            )
+            .unwrap(),
+        1
+    );
+    let sessions = list(&mut owner, &pair.project).await;
+    assert_eq!(sessions["plan_account_id"], pair.first.id);
+    assert_eq!(sessions["sessions"][0]["account_id"], pair.first.id);
+
+    let mut args = json!({
+        "project_id":pair.project, "role":{"key":"worker","title":"Worker"},
+        "client":"claude_code", "resume_past":source
+    });
+    args["account_id"] = json!(pair.second.id);
+    let refused = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "no_move_target", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["skipped"],
+        json!({"account_id":pair.second.id, "reason":"home"}),
+        "{refused}"
+    );
+    assert_no_launch(&core);
+    assert!(!target_file.exists());
+
+    args.as_object_mut().unwrap().remove("account_id");
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let result = ok(&response);
+    assert_account(result, &pair.first);
+    assert_eq!(result["terminal"]["agent"]["session_mode"], "resume");
+    let launch = last_launch(&core);
+    assert_home(&launch, &pair.first);
+    assert_eq!(source["session_id"], launch.session);
+    assert_eq!(fs::read(file).unwrap(), original);
+    assert!(!target_file.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn single_terminal_continues_on_the_source_even_when_the_plan_prefers_another_account() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;

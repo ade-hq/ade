@@ -357,7 +357,7 @@ fn validate_account<'a>(
     }
     let (client, removed) = read_one(
         connection,
-        "SELECT client, removed_at IS NOT NULL FROM accounts WHERE id = ?1",
+        "SELECT client, removed_at IS NOT NULL OR profile_retired = 1 FROM accounts WHERE id = ?1",
         [id],
         |row| Ok((from_text(row, "client")?, row.get::<_, bool>(1)?)),
     )?

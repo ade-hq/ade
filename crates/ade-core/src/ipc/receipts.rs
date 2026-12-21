@@ -196,6 +196,7 @@ pub(super) fn get_visible(
     agents: bool,
     accounts: bool,
     create_project: bool,
+    profile_recovery: bool,
 ) -> Result<Operation, Error<ErrorCode>> {
     match store.lookup(id).map_err(|_| internal())? {
         OperationLookup::Missing => Err(super::not_found("operation", id)),
@@ -204,6 +205,7 @@ pub(super) fn get_visible(
             authorize(principal, "operation.get", &row)?;
             let op = row.request.op.as_str();
             if (!accounts && crate::wire::accounts::OPS.contains(&op))
+                || (!profile_recovery && crate::wire::accounts::PROFILE_RECOVERY_OPS.contains(&op))
                 || (!agents && crate::wire::agents::OPS.contains(&op))
                 || (!create_project && crate::wire::projects::CREATE_OPS.contains(&op))
             {
