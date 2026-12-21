@@ -58,6 +58,12 @@
   gap: var(--space-1) var(--space-2);
 }
 
+.task-changes :is(.tc-comment-recipient, .tc-comment-location) {
+  /* Inset the text from the scroll clip while retaining the row's spacing. */
+  padding: 2px;
+  margin: -2px;
+}
+
 .task-changes .tc-comment-revision {
   color: var(--text-muted);
 }
