@@ -342,6 +342,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           everLive = true;
           setSnapshotKnown(true);
           setConnection({ state: "live" });
+          // A later healthy connection can supersede a completed restart's failure.
+          if (
+            !replacement &&
+            restart().step === "failed" &&
+            build === desktop()?.own
+          )
+            setRestart({ step: "idle" });
           firstLive.resolve();
           void readDesktop();
           void readClientIcons(connected);

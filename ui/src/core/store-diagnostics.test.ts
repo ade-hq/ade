@@ -144,26 +144,32 @@ it("discards a reply from a closed client and keeps diagnostics unavailable afte
   }
 });
 
-it.each(["matching", "different"] as const)(
-  "settles a degraded replacement of the %s build",
-  async (replacement) => {
+it.each([
+  ["matching", "retry"],
+  ["different", "retry"],
+  ["different", "automatic reconnect"],
+] as const)(
+  "settles a degraded replacement of the %s build and recovers through %s",
+  async (replacement, recovery) => {
     const own = "0.1.0-8+8e1a3c5b7d9f";
     const old = "0.1.0-7+3c5e7a9b1d2f";
     const harness = new CoreHarness();
     let build = old;
     let degraded = false;
+    let holdSubscription = false;
+    const subscription = {
+      sub: 1,
+      cursor: { epoch: fixtureWelcome.core.instance_id, ev: 1 },
+      snapshot: { projects: [] },
+    };
     harness.onRequest = (request) => {
       if (request.op === "core.status")
         harness.reply(
           request,
           degraded ? status("degraded") : status("ready", { state: "ok" }),
         );
-      else if (request.op === "events.subscribe")
-        harness.reply(request, {
-          sub: 1,
-          cursor: { epoch: fixtureWelcome.core.instance_id, ev: 1 },
-          snapshot: { projects: [] },
-        });
+      else if (request.op === "events.subscribe" && !holdSubscription)
+        harness.reply(request, subscription);
       else if (request.op === "terminal.list")
         harness.reply(request, { terminals: [] });
     };
@@ -178,7 +184,8 @@ it.each(["matching", "different"] as const)(
           },
         }),
       listRepositories: async () => [],
-      wait: (_ms, cancel) => cancel,
+      wait: (_ms, cancel) =>
+        recovery === "retry" ? cancel : Promise.resolve(),
       desktopBuild: async () => ({ own, sibling: own, development: false }),
       restartCore: async () => {
         build = replacement === "matching" ? own : old;
@@ -186,6 +193,10 @@ it.each(["matching", "different"] as const)(
         harness.disconnect();
       },
     });
+    const reconnect = () => {
+      if (recovery === "retry") source.core.retry();
+      else harness.disconnect();
+    };
 
     source.start();
     try {
@@ -211,11 +222,49 @@ it.each(["matching", "different"] as const)(
           step: "failed",
           error: { reason: "other_build", build: old },
         });
-        return;
+        if (recovery === "retry") build = own;
+        else degraded = false;
+        reconnect();
+        flush();
+        expect(source.core.restart()).toEqual(restart);
+        await vi.waitFor(() => {
+          flush();
+          expect(
+            harness.requests.filter(({ op }) => op === "core.status"),
+          ).toHaveLength(3);
+          if (recovery === "retry") {
+            expect(source.core.startupStore()).toMatchObject({
+              core: "degraded",
+              store: "migration_failed",
+            });
+          } else {
+            expect(source.core.connection().state).toBe("live");
+            expect(source.core.buildCheck()).toMatchObject({ core: old });
+          }
+          expect(source.core.restart()).toEqual(restart);
+        });
+        holdSubscription = true;
+      } else {
+        expect(restart).toEqual({ step: "idle" });
       }
-      expect(restart).toEqual({ step: "idle" });
+      build = own;
       degraded = false;
-      source.core.retry();
+      reconnect();
+      if (holdSubscription) {
+        await vi.waitFor(() => {
+          flush();
+          expect(
+            harness.requests.filter(({ op }) => op === "events.subscribe"),
+          ).toHaveLength(recovery === "retry" ? 2 : 3);
+          expect(source.core.connection().state).toBe("connecting");
+          expect(source.core.startupStore()).toBeNull();
+          expect(source.core.restart()).toEqual(restart);
+        });
+        const pending = harness.requests.at(-1);
+        if (pending?.op !== "events.subscribe")
+          throw new Error("Missing recovery subscription");
+        harness.reply(pending, subscription);
+      }
       await vi.waitFor(() => {
         flush();
         expect(source.core.connection().state).toBe("live");
