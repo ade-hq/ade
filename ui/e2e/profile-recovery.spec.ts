@@ -239,6 +239,9 @@ function fixtureCore(options: FixtureOptions) {
           ...account,
           client,
           label: "Original Qwen",
+          kind: "api_key",
+          overage: "unknown",
+          limit_ceiling_percent: null,
           sign_in: {
             ...account.sign_in,
             state: "configured",
@@ -481,7 +484,7 @@ function fixtureCore(options: FixtureOptions) {
                   output_micros_per_mtok: null,
                   efforts: null,
                 },
-                ...(selected.id === accountId
+                ...(client === "codex" && selected.id === accountId
                   ? [
                       {
                         id: cataloguedModel,
@@ -492,10 +495,10 @@ function fixtureCore(options: FixtureOptions) {
                   : []),
               ]
             : [],
-          efforts: available ? ["high"] : [],
+          efforts: available && client === "codex" ? ["high"] : [],
           catalog: {
             account_id: selected?.id ?? null,
-            account_kind: selected ? "subscription" : null,
+            account_kind: selected?.kind ?? null,
             source: available
               ? client === "codex"
                 ? "vendor_cache"
@@ -1510,11 +1513,17 @@ const qwenGuidance = {
     alternative: "Select an available account for the replacement.",
     restore:
       "Restore the original profile folder on the computer where the account is registered.",
+    savedEffort: "High",
+    defaultEffort: "Default",
+    configured: "From client settings",
   },
   ru: {
     alternative: "Выберите доступный аккаунт для замены.",
     restore:
       "Восстановите исходную папку профиля на компьютере, где зарегистрирован аккаунт.",
+    savedEffort: "Высокое",
+    defaultEffort: "По умолчанию",
+    configured: "Из настроек клиента",
   },
 };
 
@@ -1528,6 +1537,7 @@ async function expectQwenGuidance(
   origin?: string,
 ) {
   const text = labels[language];
+  const localized = qwenGuidance[language];
   const scenario = soleAccount ? "restore" : "alternative";
   const device = origin ? "paired" : "desktop";
   const { form, header } = await open(page, language, widths[0], origin);
@@ -1536,14 +1546,18 @@ async function expectQwenGuidance(
     exact: true,
   });
   await expect(accountField).toContainText("Original Qwen");
-  await choose(form, text.model, text.other);
-  const model = form.getByRole("textbox", { name: text.custom });
-  await model.fill(cataloguedModel);
-  await choose(form, text.effort, text.savedEffort);
-  const savedEffort = form.getByRole("combobox", {
+  const modelField = form.getByRole("combobox", {
+    name: text.model,
+    exact: true,
+  });
+  const effortField = form.getByRole("combobox", {
     name: text.effort,
     exact: true,
   });
+  const configured = form.getByText(localized.configured, { exact: true });
+  await expect(configured).toBeVisible();
+  await expect(modelField).toContainText(originalModel);
+  await expect(effortField).toHaveText(localized.savedEffort);
   const session = form.getByRole("radio", { name: text.fresh });
   await session.check();
   const noteField = form.getByRole("textbox", { name: text.note });
@@ -1554,7 +1568,7 @@ async function expectQwenGuidance(
   await backend.replaceProfile();
   const fault = form.getByRole("region", { name: text.changed });
   const guidance = fault.getByRole("status");
-  await expect(guidance).toHaveText(qwenGuidance[language][scenario]);
+  await expect(guidance).toHaveText(localized[scenario]);
   await expect(form.getByRole("listbox")).toHaveCount(0);
   for (const action of [text.review, text.cancel, text.register, text.select]) {
     await expect(
@@ -1562,10 +1576,40 @@ async function expectQwenGuidance(
     ).toHaveCount(0);
   }
   await expect(accountField).toContainText("Original Qwen");
-  await expect(model).toHaveValue(cataloguedModel);
-  await expect(savedEffort).toContainText(text.savedEffort);
+  await expect(modelField).toContainText(originalModel);
+  await expect(effortField).toHaveText(localized.savedEffort);
   await expect(session).toBeChecked();
   await expect(noteField).toHaveValue(note);
+
+  await effortField.click();
+  const effortMenu = form.getByRole("listbox", { name: text.effort });
+  const savedEffort = effortMenu.getByRole("option", {
+    name: localized.savedEffort,
+    exact: true,
+  });
+  await expect(effortMenu.getByRole("option")).toHaveCount(2);
+  await expect(
+    effortMenu.getByRole("option", {
+      name: localized.defaultEffort,
+      exact: true,
+    }),
+  ).toBeEnabled();
+  await expect(savedEffort).toHaveAttribute("aria-selected", "true");
+  await expect(savedEffort).toHaveAttribute("aria-disabled", "true");
+  await effortField.press("Escape");
+  await expect(effortField).toBeFocused();
+  await expect(form.getByRole("listbox")).toHaveCount(0);
+  expect(backend.catalogueReads()).toBe(reads + 1);
+
+  await choose(form, text.model, text.other);
+  const model = form.getByRole("textbox", { name: text.custom });
+  await expect(model).toBeFocused();
+  await model.fill(unlistedModel);
+  await expect(model).toHaveValue(unlistedModel);
+  await expect(effortField).toHaveCount(0);
+  await expect(session).toBeChecked();
+  await expect(noteField).toHaveValue(note);
+  await expect.poll(backend.catalogueReads).toBe(reads + 2);
 
   for (const width of widths) {
     if (width !== widths[0]) await page.setViewportSize({ width, height: 900 });
@@ -1586,15 +1630,16 @@ async function expectQwenGuidance(
       animations: "disabled",
     });
   }
-  expect(backend.catalogueReads()).toBe(reads + 1);
+  expect(backend.catalogueReads()).toBe(reads + 2);
 
   if (!soleAccount) {
     await choose(form, text.account, "Other Qwen");
     await expect(accountField).toContainText("Other Qwen");
     await expect(fault).toHaveCount(0);
-    await expect.poll(backend.catalogueReads).toBe(reads + 2);
-    await expect(model).toHaveValue(cataloguedModel);
-    await expect(savedEffort).toContainText(text.savedEffort);
+    await expect(configured).toBeVisible();
+    expect(backend.catalogueReads()).toBe(reads + 3);
+    await expect(model).toHaveValue(unlistedModel);
+    await expect(effortField).toHaveCount(0);
     await expect(session).toBeChecked();
     await expect(noteField).toHaveValue(note);
   }
