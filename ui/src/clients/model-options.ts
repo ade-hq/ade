@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
@@ -20,6 +20,12 @@ type Pending = {
   waiters: number;
 };
 type Lease = { answer: Promise<Options>; release: () => void };
+type PickerView = {
+  options?: Options;
+  failed?: boolean;
+  refreshing?: boolean;
+  notice?: "tryLater" | "refreshed" | "refreshFailed";
+};
 
 // Share only live work for identical requests on the same actions object
 // and account subscription snapshot.
@@ -35,7 +41,7 @@ function request(
   const known = requests.get(actions);
   const pool = known ?? new Map<string, Pending>();
   if (!known) requests.set(actions, pool);
-  const snapshot = actions.list();
+  const snapshot = untrack(() => actions.list());
   const existing = pool.get(key);
   const share =
     existing && existing.snapshot === snapshot && !retired.has(existing);
@@ -146,13 +152,9 @@ export function createModelOptions(
     },
     { equals: (a, b) => a?.owner === b?.owner && a?.key === b?.key },
   );
-  const [view, setView] = createSignal<{
-    selection: NonNullable<ReturnType<typeof selection>>;
-    options?: Options;
-    failed?: boolean;
-    refreshing?: boolean;
-    notice?: "tryLater" | "refreshed" | "refreshFailed";
-  }>();
+  const [view, setView] = createSignal<
+    PickerView & { selection: NonNullable<ReturnType<typeof selection>> }
+  >();
   const currentView = () => {
     const state = view();
     return state?.selection === selection() ? state : undefined;
@@ -181,14 +183,20 @@ export function createModelOptions(
     let readQueued = false;
     let forceQueued = false;
     let autoRefresh = false;
+    let state: PickerView = {};
 
-    const current = () => mounted && selection() === selected;
+    // Request decisions must see transitions before Solid commits the view.
+    const publish = (next: PickerView) => {
+      state = next;
+      setView({ ...state, selection: selected });
+    };
+    const current = () => mounted && untrack(selection) === selected;
     const visible = () => globalThis.document?.visibilityState !== "hidden";
     const stopTimer = () => clearTimeout(timer);
     // On the original wire a Codex read can probe a new executable. Enable
     // this route once the core guarantees that catalogue reads are passive.
     const canPoll = () => {
-      const list = currentView()?.options?.catalog;
+      const list = state.options?.catalog;
       if (args.client === "codex" || !list) return false;
       return (
         list.source === "vendor_cache" ||
@@ -218,7 +226,7 @@ export function createModelOptions(
       if (!current()) return;
       if (forceQueued) {
         forceQueued = false;
-        const list = currentView()?.options?.catalog;
+        const list = state.options?.catalog;
         if (list?.refreshable && list.account_id) {
           void refresh("force");
           return;
@@ -233,18 +241,18 @@ export function createModelOptions(
     }
 
     async function refresh(mode: "if_stale" | "force") {
-      const list = currentView()?.options?.catalog;
+      const list = state.options?.catalog;
       const accountId = list?.account_id;
       if (!current() || !list?.refreshable || !accountId) return;
       if (pending) {
-        if (mode === "force" && !currentView()?.refreshing) forceQueued = true;
+        if (mode === "force" && !state.refreshing) forceQueued = true;
         return;
       }
       stopTimer();
       autoRefresh = false;
       readQueued = false;
-      const previous = currentView()?.options;
-      setView({ selection: selected, options: previous, refreshing: true });
+      const previous = state.options;
+      publish({ options: previous, refreshing: true });
       try {
         pending = request(
           owner,
@@ -268,12 +276,11 @@ export function createModelOptions(
               : result.catalog?.status === "offline"
                 ? undefined
                 : "refreshFailed";
-        setView({ selection: selected, options: result, notice });
+        publish({ options: result, notice });
       } catch (error) {
         if (!current()) return;
         const options = transientRefreshFailure(error) ? previous : undefined;
-        setView({
-          selection: selected,
+        publish({
           options,
           failed: !options,
           notice: "refreshFailed",
@@ -284,7 +291,8 @@ export function createModelOptions(
     }
 
     async function read(passive: boolean) {
-      if (!current() || (passive && (!menuOpen() || !visible()))) return;
+      if (!current() || (passive && (!menuOpen() || !visible() || !canPoll())))
+        return;
       if (pending) {
         if (!passive) readQueued = true;
         return;
@@ -300,17 +308,16 @@ export function createModelOptions(
         );
         const result = verified(await pending.answer, args.account_id);
         if (!accepted()) return;
-        setView((state) =>
-          state?.selection === selected &&
-          state.options &&
-          catalogueSnapshot(state.options) === catalogueSnapshot(result)
-            ? state
-            : { selection: selected, options: result },
-        );
+        if (
+          !state.options ||
+          catalogueSnapshot(state.options) !== catalogueSnapshot(result)
+        )
+          publish({ options: result });
       } catch {
-        if (accepted()) setView({ selection: selected, failed: true });
+        if (accepted()) publish({ failed: true });
       } finally {
-        const status = currentView()?.options?.catalog?.status;
+        const list = state.options?.catalog;
+        const status = list?.status;
         const refreshOnOpen =
           !passive &&
           accepted() &&
@@ -321,8 +328,8 @@ export function createModelOptions(
           (status === "stale" ||
             status === "offline" ||
             status === "unavailable") &&
-          currentView()?.options?.catalog?.refreshable &&
-          currentView()?.options?.catalog?.account_id;
+          list?.refreshable &&
+          list.account_id;
         if (!passive && !readQueued) autoRefresh = false;
         if (refreshOnOpen) {
           release();
@@ -340,7 +347,7 @@ export function createModelOptions(
       stopTimer();
     };
     const open = () => {
-      if (!visible() || currentView()?.refreshing) return;
+      if (!visible() || state.refreshing) return;
       autoRefresh = true;
       void read(false);
     };
