@@ -308,4 +308,116 @@ pub(super) fn recent(client: AccountClient, homes: &[Home], checkouts: &[PathBuf
 }
 
 #[cfg(test)]
+pub(super) fn report_history_stages(
+    client: AccountClient,
+    homes: &[Home],
+    checkouts: &[PathBuf],
+    fixture_root: &Path,
+    transcript: &Path,
+    raw_cwd: &Path,
+) {
+    let root = fixture_root
+        .canonicalize()
+        .ok()
+        .expect("fixture history root exists");
+    let admitted = homes.iter().any(|home| home.root == root);
+    let relative = transcript
+        .strip_prefix(fixture_root)
+        .expect("fixture transcript belongs to the root");
+    let file = root.join(relative);
+    let folder = file.parent().expect("fixture transcript has a parent");
+    let enumerated = |child: &Path| {
+        child.parent().is_some_and(|parent| {
+            directory(parent)
+                && fs::read_dir(parent).is_ok_and(|mut entries| {
+                    entries.any(|entry| {
+                        entry.is_ok_and(|entry| {
+                            Some(entry.file_name().as_os_str()) == child.file_name()
+                        })
+                    })
+                })
+        })
+    };
+    let layout_enumerated =
+        client != AccountClient::QwenCode || folder.parent().is_some_and(enumerated);
+    let file_enumerated = enumerated(&file);
+    let mut files = Newest::new();
+    collect(folder, 0, client, &mut files);
+    let collected = files.iter().any(|Reverse((_, path))| path == &file);
+    let regular_open = open_regular_nofollow(&file).is_ok();
+    let paths: HashMap<_, _> = checkouts
+        .iter()
+        .filter_map(|path| spelling(path).map(|key| (key, path)))
+        .collect();
+    let raw_text_equal = raw_cwd.as_os_str() == checkouts[0].as_os_str();
+    let raw_key_matches = spelling(raw_cwd).is_some_and(|key| paths.contains_key(&key));
+    let header_accepted = header(&file, client, &paths).is_some();
+    let candidates = recent(client, homes, checkouts);
+    let candidate_found = candidates.iter().any(|entry| entry.path == file);
+    eprintln!(
+        "history scan: admitted_roots={} admitted={admitted} layout_enumerated={layout_enumerated} file_enumerated={file_enumerated} collected={collected} regular_open={regular_open} raw_text_equal={raw_text_equal} raw_key_matches={raw_key_matches} header_accepted={header_accepted} candidates={} candidate_found={candidate_found}",
+        homes.len(),
+        candidates.len(),
+    );
+}
+
+#[cfg(test)]
+pub(super) fn assert_checkout_controls(client: AccountClient, checkout: &Path) {
+    let parent = checkout.parent().expect("fixture checkout has a parent");
+    let control = tempfile::tempdir_in(parent)
+        .ok()
+        .expect("checkout control directory is available");
+    let unrelated = control.path().join("unrelated");
+    assert!(fs::create_dir(&unrelated).is_ok());
+    let folder = match client {
+        AccountClient::Codex => control.path().join("sessions"),
+        AccountClient::QwenCode => control
+            .path()
+            .join("projects")
+            .join("control")
+            .join("chats"),
+        _ => unreachable!("fixture client has a checkout control layout"),
+    };
+    assert!(fs::create_dir_all(&folder).is_ok());
+    let canonical_id = Uuid::now_v7();
+    let unrelated_id = Uuid::now_v7();
+    for (id, cwd) in [
+        (canonical_id, checkout),
+        (unrelated_id, unrelated.as_path()),
+    ] {
+        let (name, record) = if client == AccountClient::Codex {
+            (
+                format!("rollout-{id}.jsonl"),
+                serde_json::json!({"type": "session_meta", "payload": {"id": id, "cwd": cwd}}),
+            )
+        } else {
+            (
+                format!("{id}.jsonl"),
+                serde_json::json!({"type": "user", "sessionId": id, "cwd": cwd,
+                    "message": {"parts": [{"text": "Checkout control"}]}}),
+            )
+        };
+        assert!(fs::write(folder.join(name), format!("{record}\n")).is_ok());
+    }
+    let home = Home {
+        root: control.path().to_owned(),
+        accounts: Vec::new(),
+        shared: false,
+    };
+    let candidates = recent(client, &[home], &[checkout.to_owned()]);
+    let canonical_id = canonical_id.to_string();
+    let unrelated_id = unrelated_id.to_string();
+    let canonical_found = candidates.iter().any(|entry| entry.id == canonical_id);
+    let unrelated_found = candidates.iter().any(|entry| entry.id == unrelated_id);
+    eprintln!(
+        "history controls: candidates={} canonical_found={canonical_found} unrelated_found={unrelated_found}",
+        candidates.len(),
+    );
+    assert_eq!(
+        (candidates.len(), canonical_found, unrelated_found),
+        (1, true, false)
+    );
+}
+
+#[cfg(test)]
 mod tests;

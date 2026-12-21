@@ -459,7 +459,7 @@ fn removal_and_registration_preserve_the_retirement_tombstone() {
         .unwrap();
     }
     let list = || {
-        crate::pty::lifecycle::past_sessions(
+        let past = crate::pty::lifecycle::past_sessions(
             &service,
             &service.store_handle().unwrap(),
             &owner(),
@@ -469,7 +469,18 @@ fn removal_and_registration_preserve_the_retirement_tombstone() {
                 role_key: None,
             },
         )
-        .unwrap()
+        .unwrap();
+        for session in [old_session.to_string(), plain_session.clone()] {
+            service.report_past_history_stages(
+                &project,
+                AccountClient::Codex,
+                Path::new(&probe.path),
+                &sessions.join(format!("rollout-{session}.jsonl")),
+                &session,
+                &past,
+            );
+        }
+        past
     };
     let args = json!({"client": "codex", "path": old.account.home.path, "kind": "subscription"});
     fake.set_faults(|faults| {
@@ -493,6 +504,7 @@ fn removal_and_registration_preserve_the_retirement_tombstone() {
     fake.set_faults(|faults| faults.paths.file_id_override = None);
     service.probe_home(&probe).unwrap();
     let plain = list();
+    Service::assert_past_checkout_controls(AccountClient::Codex, &project);
     assert_eq!(plain.sessions.len(), 1);
     assert_eq!(plain.sessions[0].session_id, plain_session);
     assert_eq!(plain.sessions[0].account_id, None);
@@ -727,8 +739,9 @@ fn past_sessions_skip_the_changed_default_and_keep_running_bindings() {
     let meta =
         json!({"type": "session_meta", "payload": { "id": Uuid::now_v7(), "cwd": project.path }});
     fs::write(dir.join("rollout-synthetic.jsonl"), format!("{meta}\n")).unwrap();
+    let home = dir.parent().expect("fixture sessions directory has a home");
     let list = || {
-        crate::pty::lifecycle::past_sessions(
+        let past = crate::pty::lifecycle::past_sessions(
             &service,
             &db,
             &owner(),
@@ -738,7 +751,16 @@ fn past_sessions_skip_the_changed_default_and_keep_running_bindings() {
                 role_key: None,
             },
         )
-        .unwrap()
+        .unwrap();
+        service.report_past_history_stages(
+            &project,
+            AccountClient::Codex,
+            home,
+            &dir.join("rollout-synthetic.jsonl"),
+            meta["payload"]["id"].as_str().unwrap(),
+            &past,
+        );
+        past
     };
     let original_file_id = service
         .platform
@@ -747,8 +769,10 @@ fn past_sessions_skip_the_changed_default_and_keep_running_bindings() {
         .unwrap();
     let saved_file_id = std::mem::replace(&mut old.file_id, original_file_id);
     store_row(&service, &old);
+    let restored = list();
+    Service::assert_past_checkout_controls(AccountClient::Codex, &project);
     assert_eq!(
-        list().sessions[0].account_id.as_deref(),
+        restored.sessions[0].account_id.as_deref(),
         Some(old.account.id.as_str())
     );
     old.file_id = saved_file_id;
@@ -831,6 +855,15 @@ fn a_healthy_created_codex_home_keeps_independent_shared_history() {
         .unwrap()
     };
     let past = list();
+    service.report_past_history_stages(
+        &project,
+        AccountClient::Codex,
+        &shared,
+        &shared.join("sessions/rollout-shared.jsonl"),
+        meta["payload"]["id"].as_str().unwrap(),
+        &past,
+    );
+    Service::assert_past_checkout_controls(AccountClient::Codex, &project);
     assert_eq!(past.sessions.len(), 1);
     assert_eq!(
         past.sessions[0].account_id.as_deref(),
@@ -856,7 +889,16 @@ fn a_healthy_created_codex_home_keeps_independent_shared_history() {
         format!("{meta}\n"),
     )
     .unwrap();
-    assert_eq!(list().sessions, past.sessions);
+    let after_launch = list();
+    service.report_past_history_stages(
+        &project,
+        AccountClient::Codex,
+        &shared,
+        &shared.join("sessions/rollout-intermediate.jsonl"),
+        meta["payload"]["id"].as_str().unwrap(),
+        &after_launch,
+    );
+    assert_eq!(after_launch.sessions, past.sessions);
 
     let review_id = review(&service, &old);
     service
@@ -905,6 +947,15 @@ fn a_healthy_created_home_keeps_independent_shared_history() {
         },
     )
     .unwrap();
+    service.report_past_history_stages(
+        &project,
+        client,
+        &shared,
+        &chats.join(format!("{id}.jsonl")),
+        message["sessionId"].as_str().unwrap(),
+        &past,
+    );
+    Service::assert_past_checkout_controls(client, &project);
     assert_eq!(past.sessions.len(), 1);
     assert_eq!(
         past.sessions[0].account_id.as_deref(),
