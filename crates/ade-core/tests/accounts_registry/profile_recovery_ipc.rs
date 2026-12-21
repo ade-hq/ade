@@ -94,12 +94,62 @@ fn recovery_requires_status_and_separate_confirmation() {
     );
     let args = json!({"review_id":review["review_id"],"accept_new_registration":true});
     let op = Uuid::now_v7();
+    let mut ordinary = Fixture::connect_accounts(&fx.core);
+    let subscription = ok(fx.core.request(
+        &mut *ordinary,
+        1,
+        "events.subscribe",
+        json!({"topics":["operations"], "snapshot":true}),
+    ));
+    assert_eq!(subscription["snapshot"]["operations"], json!([]));
+    let mut observer = fx.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(RECOVERY);
+    fx.core.write(&mut *observer, &greeting);
+    assert_eq!(fx.core.read(&mut *observer)["features"], json!(RECOVERY));
+    let cursor = ok(fx.core.request(
+        &mut *observer,
+        1,
+        "events.subscribe",
+        json!({"topics":["operations"],"snapshot":true}),
+    ))["cursor"]
+        .clone();
     let registration = ok(fx.write_id(CONFIRM, args.clone(), op));
     assert_eq!(registration["account_id"], id);
     assert_ne!(registration["new_account_id"], id);
     assert!(registration["new_account_id"].is_string());
     assert!(registration["label"].is_string());
     assert_eq!(registration.as_object().unwrap().len(), 3);
+
+    let event = fx.core.read(&mut *observer);
+    assert_eq!(event["name"], "operation.updated");
+    assert_eq!(event["data"]["operation"]["op_id"], json!(op));
+    assert_eq!(event["data"]["operation"]["result"], registration);
+    let lookup = json!({"op_id":op});
+    assert_eq!(
+        ok(fx.read("operation.get", lookup.clone()))["operation"]["result"],
+        registration
+    );
+
+    // An unsolicited live or replayed receipt would arrive before the response
+    // and fail the request ID check in Core::request.
+    refusal(
+        fx.core
+            .request(&mut *ordinary, 2, "operation.get", lookup.clone()),
+        "not_found",
+    );
+    let mut replay = Fixture::connect_accounts(&fx.core);
+    ok(fx.core.request(
+        &mut *replay,
+        1,
+        "events.subscribe",
+        json!({"topics":["operations"],"cursor":cursor}),
+    ));
+    refusal(
+        fx.core.request(&mut *replay, 2, "operation.get", lookup),
+        "not_found",
+    );
+    drop((ordinary, observer, replay));
 
     fx.restart();
     negotiate(&mut fx, RECOVERY, RECOVERY);
@@ -151,6 +201,11 @@ fn only_negotiated_passive_reads_observe_cache_changes_without_starting_codex() 
     negotiate(&mut fx, &catalogue[..2], &catalogue[..2]);
     refusal(fx.read(op, passive.clone()), "invalid_argument");
     negotiate(&mut fx, &catalogue, &catalogue);
+    let invalid = refusal(
+        fx.read(op, json!({"client":"qwen_code","passive":true})),
+        "invalid_argument",
+    );
+    assert_eq!(invalid["pointer"], "/args/passive");
     let cold = ok(fx.read(op, passive.clone()));
     assert_eq!(cold["models"], json!([]));
     assert_eq!(cold["catalog"]["status"], "unavailable");

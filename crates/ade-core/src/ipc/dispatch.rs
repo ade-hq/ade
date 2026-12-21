@@ -2,6 +2,8 @@
 
 pub(crate) mod owner_pages;
 mod pick_calls;
+#[cfg(test)]
+mod profile_visibility_tests;
 pub(crate) use pick_calls::recover_policy;
 
 mod codex_setup;
@@ -673,6 +675,7 @@ impl Service {
     ) -> Result<Execution, Error<ErrorCode>> {
         let (id, op) = (call.id, call.trace.op.as_str());
         let accounts = call.accounts;
+        let profile_recovery = call.features.account_profile_recovery;
         let call_control = call.control;
         if !accounts
             && (matches!(request, Request::TerminalCreate(call) if call.args.accounts.is_some())
@@ -991,7 +994,13 @@ impl Service {
                             self,
                             &call.args,
                             store.as_deref(),
-                            (agents, accounts, create_project, window_close),
+                            (
+                                agents,
+                                accounts,
+                                create_project,
+                                window_close,
+                                profile_recovery,
+                            ),
                         )
                         .map_err(|_| internal())?,
                     )
@@ -1066,6 +1075,7 @@ impl Service {
                     agents,
                     accounts,
                     create_project,
+                    profile_recovery,
                 );
                 drop(store);
                 drop(slot);

@@ -823,6 +823,9 @@ pub(crate) async fn connection(
     let (id, wake) = service
         .hub
         .attach_with_features(features.agents, features.accounts);
+    if features.account_profile_recovery {
+        service.hub.enable_profile_recovery(id);
+    }
     if features.window_close {
         service.hub.enable_window_close(id);
     }
