@@ -129,7 +129,7 @@ export interface CoreSourceOptions {
   desktopBuild?: () => Promise<DesktopBuild>;
   /** Stops the core and starts its sibling (the desktop bridge's `core_restart`). */
   restartCore?: () => Promise<void>;
-  /** How long a restart waits for the replacement's `welcome`. */
+  /** How long a restart waits for the replacement to be live or degraded. */
   restartBoundMs?: number;
 }
 
@@ -153,7 +153,7 @@ const CREATE_FEATURE = "create_project";
 
 /** How long a starting core may take to become ready before the attempt fails. */
 const READY_BOUND_MS = 60_000;
-/** How long a restart waits for the replacement to become live. */
+/** How long a restart waits for the replacement to be live or degraded. */
 const RESTART_BOUND_MS = 60_000;
 
 /** A restart whose replacement did not come up as this window's build. */
@@ -326,29 +326,28 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         setCoreBuild(build);
         const status = await readStartup(connected);
         requireCurrent(connected);
-        // A degraded core serves status until it stops. Its project topics
-        // are unavailable, so wait on the connection without subscribing.
-        if (status.core.state === "degraded") {
-          replacement?.settle(new CoreNotReady(status.core.state));
-          attempt = 0;
-          throw await lost;
+        // A degraded replacement can serve its startup status. Project topics
+        // and live actions have to wait for a ready core.
+        if (status.core.state !== "degraded") {
+          setRoot(status.projects_root);
+          setControlOffer(status.control ?? null);
+          updateCloseStatus(status);
+          // The snapshot can defer the UI's signal updates while views reload.
+          const subscription = await store.connect(connected);
+          requireCurrent(connected);
+          if (!subscription.ok)
+            throw (
+              subscription.error ?? new Error("The core subscription failed")
+            );
+          everLive = true;
+          setSnapshotKnown(true);
+          setConnection({ state: "live" });
+          firstLive.resolve();
+          void readDesktop();
+          void readClientIcons(connected);
+          void readCreations(connected);
         }
-        setRoot(status.projects_root);
-        setControlOffer(status.control ?? null);
-        updateCloseStatus(status);
-        // The snapshot can defer the UI's signal updates while views reload.
-        const subscription = await store.connect(connected);
-        requireCurrent(connected);
-        if (!subscription.ok)
-          throw subscription.error ?? new Error("The core subscription failed");
         attempt = 0;
-        everLive = true;
-        setSnapshotKnown(true);
-        setConnection({ state: "live" });
-        firstLive.resolve();
-        void readDesktop();
-        void readClientIcons(connected);
-        void readCreations(connected);
         const waiting = replacement;
         if (waiting)
           waiting.settle(

@@ -29,12 +29,14 @@ export function CoreStatus() {
               <div class="core-status" data-core="restart-failed">
                 <p>{text.build.failed}</p>
                 <ErrorMessage error={failed().error} />
-                <button
-                  type="button"
-                  onClick={() => actions().dismissRestart()}
-                >
-                  {text.build.reconnect}
-                </button>
+                <Show when={actions().startupStore()?.core !== "degraded"}>
+                  <button
+                    type="button"
+                    onClick={() => actions().dismissRestart()}
+                  >
+                    {text.build.reconnect}
+                  </button>
+                </Show>
               </div>
             )}
           </Match>

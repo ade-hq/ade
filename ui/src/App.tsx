@@ -643,7 +643,10 @@ export function App(props: {
                       projects={projects()}
                       selectedId={navigation.projectId()}
                       href={navigation.href}
-                      onOpen={(id) => navigation.open(id)}
+                      onOpen={(id) => {
+                        if (!inProjects()) sections.open("projects");
+                        navigation.open(id);
+                      }}
                     />
                   )}
                 </Show>

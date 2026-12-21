@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { createCoreSource } from "../data/core-source";
 import { fixtureWelcome } from "../ipc/fake/core";
@@ -142,3 +143,88 @@ it("discards a reply from a closed client and keeps diagnostics unavailable afte
     source.stop();
   }
 });
+
+it.each(["matching", "different"] as const)(
+  "settles a degraded replacement of the %s build",
+  async (replacement) => {
+    const own = "0.1.0-8+8e1a3c5b7d9f";
+    const old = "0.1.0-7+3c5e7a9b1d2f";
+    const harness = new CoreHarness();
+    let build = old;
+    let degraded = false;
+    harness.onRequest = (request) => {
+      if (request.op === "core.status")
+        harness.reply(
+          request,
+          degraded ? status("degraded") : status("ready", { state: "ok" }),
+        );
+      else if (request.op === "events.subscribe")
+        harness.reply(request, {
+          sub: 1,
+          cursor: { epoch: fixtureWelcome.core.instance_id, ev: 1 },
+          snapshot: { projects: [] },
+        });
+      else if (request.op === "terminal.list")
+        harness.reply(request, { terminals: [] });
+    };
+    const source = createCoreSource({
+      connect: () =>
+        harness.connect({
+          ...fixtureWelcome,
+          core: {
+            ...fixtureWelcome.core,
+            build,
+            state: degraded ? "degraded" : "ready",
+          },
+        }),
+      listRepositories: async () => [],
+      wait: (_ms, cancel) => cancel,
+      desktopBuild: async () => ({ own, sibling: own, development: false }),
+      restartCore: async () => {
+        build = replacement === "matching" ? own : old;
+        degraded = true;
+        harness.disconnect();
+      },
+    });
+
+    source.start();
+    try {
+      await vi.waitFor(() => {
+        flush();
+        expect(source.core.buildCheck()).toMatchObject({ remedy: "restart" });
+      });
+      await source.core.requestRestart();
+      flush();
+      expect(source.core.restart()).toEqual({ step: "confirm", running: 0 });
+      await source.core.confirmRestart();
+      flush();
+      const restart = source.core.restart();
+      expect(source.core.startupStore()).toMatchObject({
+        core: "degraded",
+        store: "migration_failed",
+      });
+      expect(
+        harness.requests.filter(({ op }) => op === "events.subscribe"),
+      ).toHaveLength(1);
+      if (replacement === "different") {
+        expect(restart).toMatchObject({
+          step: "failed",
+          error: { reason: "other_build", build: old },
+        });
+        return;
+      }
+      expect(restart).toEqual({ step: "idle" });
+      degraded = false;
+      source.core.retry();
+      await vi.waitFor(() => {
+        flush();
+        expect(source.core.connection().state).toBe("live");
+        expect(source.core.startupStore()).toBeNull();
+        expect(source.core.restart()).toEqual({ step: "idle" });
+        expect(source.core.buildCheck()).toBeNull();
+      });
+    } finally {
+      source.stop();
+    }
+  },
+);

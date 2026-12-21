@@ -54,6 +54,7 @@ const project: Common_Project = {
 function fakeCore(options: {
   initial: FixtureState;
   desktop?: boolean;
+  restartInto?: StoreState;
   backupMissing?: boolean;
   lang: "en" | "ru";
   welcome: Wire["welcome"];
@@ -64,9 +65,12 @@ function fakeCore(options: {
   const { welcome, project, pathCanary, secretCanary } = options;
   const requests: string[] = [];
   let state = options.initial;
+  const ownBuild = "0.1.0-8+8e1a3c5b7d9f";
+  let build = options.restartInto ? "0.1.0-7+3c5e7a9b1d2f" : welcome.core.build;
   let disconnect: (() => void) | undefined;
   const core = () => ({
     ...welcome.core,
+    build,
     state:
       state === "ok"
         ? "ready"
@@ -125,6 +129,12 @@ function fakeCore(options: {
     const response = { t: "res", id: frame.id, ev: 1 };
     if (frame.op === "core.status") {
       send({ ...response, ok: true, result: status() });
+    } else if (
+      options.restartInto &&
+      state === "ok" &&
+      frame.op === "terminal.list"
+    ) {
+      send({ ...response, ok: true, result: { terminals: [] } });
     } else if (state === "ok" && frame.op === "events.subscribe") {
       send({
         ...response,
@@ -196,6 +206,13 @@ function fakeCore(options: {
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
+  const send = (frame: object, type = 1) => {
+    const payload = new TextEncoder().encode(JSON.stringify(frame));
+    const message = new Uint8Array(payload.length + 1);
+    message[0] = type;
+    message.set(payload, 1);
+    channel?.({ message, index: index++ });
+  };
   Object.assign(window, {
     isTauri: true,
     __TAURI_INTERNALS__: {
@@ -208,6 +225,15 @@ function fakeCore(options: {
         callbacks.delete(id);
       },
       async invoke(command: string, args: unknown) {
+        if (command === "desktop_build" && options.restartInto) {
+          return { own: ownBuild, development: false, sibling: ownBuild };
+        }
+        if (command === "core_restart" && options.restartInto) {
+          state = options.restartInto;
+          build = ownBuild;
+          send({ reason: "core_stopped" }, 0xff);
+          return null;
+        }
         if (command === "core_open") {
           const { channel: opened } = args as { channel: { id: number } };
           channel = callbacks.get(opened.id);
@@ -217,12 +243,7 @@ function fakeCore(options: {
         }
         if (command === "core_send") {
           const body = args as Uint8Array;
-          receive(new TextDecoder().decode(body.subarray(1)), (frame) => {
-            const payload = new TextEncoder().encode(JSON.stringify(frame));
-            const message = new Uint8Array(payload.length + 1);
-            message.set(payload, 1);
-            channel?.({ message, index: index++ });
-          });
+          receive(new TextDecoder().decode(body.subarray(1)), send);
         }
         return null;
       },
@@ -234,7 +255,7 @@ async function openStore(
   page: Page,
   options: Pick<
     Parameters<typeof fakeCore>[0],
-    "initial" | "desktop" | "backupMissing" | "lang"
+    "initial" | "desktop" | "restartInto" | "backupMissing" | "lang"
   >,
 ) {
   if (!options.desktop) {
@@ -256,7 +277,9 @@ async function openStore(
     pathCanary,
     secretCanary,
   });
-  await page.goto(`/?project=${project.id}&tab=worktree`);
+  await page.goto(
+    options.restartInto ? "/" : `/?project=${project.id}&tab=worktree`,
+  );
 }
 
 async function stubClipboard(page: Page, legacy?: "accept" | "refuse") {
@@ -433,6 +456,64 @@ test("Reconnect from a degraded core opens the original project", async ({
   expect(requests).toContain("events.subscribe");
 });
 
+for (const chooseProject of [true, false]) {
+  test(`a degraded desktop upgrade has one recovery and returns to ${chooseProject ? "the selected project" : "Settings"}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openStore(page, {
+      initial: "ok",
+      desktop: true,
+      restartInto: "migration_failed",
+      lang: "en",
+    });
+    const settings = page
+      .locator(".sections")
+      .getByRole("link", { name: "Settings", exact: true });
+    await page
+      .getByRole("button", { name: "Restart core", exact: true })
+      .click();
+    await settings.click();
+    await expect(page.locator("#section-title")).toHaveText("Settings");
+    await page.getByRole("button", { name: "Yes, restart" }).click();
+
+    const card = page.locator(".store-startup");
+    await expect(card).toBeVisible();
+    await expect(page.locator('[data-core="restarting"]')).toHaveCount(0);
+    const reconnect = page.getByRole("button", {
+      name: "Reconnect",
+      exact: true,
+    });
+    await expect(reconnect).toHaveCount(1);
+    await expect(
+      card.getByRole("button", { name: "Reconnect", exact: true }),
+    ).toBeVisible();
+    const restartFailed = page.locator('[data-core="restart-failed"]');
+    await expect(restartFailed).toHaveCount(0);
+    if (chooseProject) {
+      const cached = page
+        .locator("#projects")
+        .getByRole("link", { name: project.name, exact: true });
+      await cached.press("Enter");
+      await expect(page).toHaveURL(new RegExp(`project=${project.id}`));
+    }
+
+    await page.evaluate(() => window.ADE_TEST_STORE.state("ok"));
+    await reconnect.click();
+    await expect(page.locator(".sections .system-state")).toHaveText(
+      "Core online",
+    );
+    await expect(card).toHaveCount(0);
+    if (chooseProject) {
+      await expect(page.locator("#project-title")).toHaveText(project.name);
+    } else {
+      await expect(page.locator("#section-title")).toHaveText("Settings");
+      await expect(settings).toHaveAttribute("aria-current", "page");
+    }
+    await expect(restartFailed).toHaveCount(0);
+  });
+}
+
 test("copy waits for an explicit gesture and for clipboard completion", async ({
   page,
 }) => {
@@ -462,10 +543,16 @@ test("copy waits for an explicit gesture and for clipboard completion", async ({
   expect(json).not.toContain(pathCanary);
   expect(json).not.toContain(secretCanary);
   await expect(copy).toBeDisabled();
+  await expect(copy).toHaveCSS("cursor", "wait");
+  await expect(copy).toHaveCSS("opacity", "0.65");
+  await copy.dispatchEvent("click");
+  expect(await clipboardWrites(page)).toEqual([json]);
   await expect(dialog.getByRole("status")).toBeEmpty();
   await finishClipboard(page, true);
   await expect(dialog.getByRole("status")).toHaveText("Diagnostics copied.");
   await expect(copy).toBeEnabled();
+  await expect(copy).not.toHaveCSS("cursor", "wait");
+  await expect(copy).toHaveCSS("opacity", "1");
   await expect(
     dialog.getByRole("link", { name: "Download JSON" }),
   ).toBeVisible();
