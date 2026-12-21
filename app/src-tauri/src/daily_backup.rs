@@ -1018,7 +1018,7 @@ mod tests {
                             if stop_succeeds {
                                 Ok(Stopped::NotRunning)
                             } else {
-                                Err(PlatformError::unsupported("test stop"))
+                                Err(PlatformError::Unsupported { what: "test stop" })
                             }
                         },
                     );
@@ -1151,7 +1151,9 @@ mod tests {
 
         clock.set(now() + START_BOUND);
         assert!(matches!(
-            attempt(|| Err(PlatformError::unsupported("test start after timeout"))),
+            attempt(|| Err(PlatformError::Unsupported {
+                what: "test start after timeout",
+            })),
             Err(PlatformError::Unsupported { .. })
         ));
         unobserved_close();
@@ -1176,7 +1178,7 @@ mod tests {
                 starts.admit().unwrap(),
                 || Ok(()),
                 || panic!("first submission has no prior launch"),
-                || Err(PlatformError::unsupported("test start")),
+                || Err(PlatformError::Unsupported { what: "test start" }),
                 Instant::now,
             ),
             Err(PlatformError::Unsupported { .. })
