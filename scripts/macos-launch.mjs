@@ -17,6 +17,14 @@
 //   terminal  ⌘K opens a project and ⌘T a terminal in it, and the result of a
 //             command typed into the window can be read in the window;
 //   shot      window.png, the picture it was read from, is whole;
+//   keep      the red button closes the window while the app, the core and the
+//             terminal go on, a click on the Dock icon opens the window again,
+//             and ⌘Q ends the app but neither the core nor the terminal;
+//   stopped   with «stop» chosen, the red button also stops the core and leaves
+//             the app in the Dock, a click there starts the core again, and ⌘Q
+//             ends both;
+//   ask       with «ask» chosen, the red button and ⌘Q ask in the window first,
+//             Escape keeps the app, and each answer does what it says;
 //   stop      the app and its core end, and no process of the run is left.
 //
 // The output directory gets launch.log, the app's own output, the core's logs
@@ -108,6 +116,10 @@ const WELCOME_BOUND = 5_000;
 const TERMINAL_BOUND = 20_000;
 /** The first reading of a picture loads the system's text recognition. */
 const READING_BOUND = 40_000;
+/** A window closes, a question appears or the app quits. */
+const CLOSE_BOUND = 15_000;
+/** The page of a new window connects to the core and watches for its close. */
+const PAGE_READY = 5_000;
 /** The core's ordered stop takes at most 35 s (platform.md 3.2). */
 const STOP_BOUND = 40_000;
 /**
@@ -601,6 +613,8 @@ async function windowsOf(pid) {
       .filter((each) => each.kCGWindowOwnerPID === ${pid} && each.kCGWindowLayer === 0)
       .map((each) => ({
         id: each.kCGWindowNumber,
+        x: each.kCGWindowBounds.X,
+        y: each.kCGWindowBounds.Y,
         width: each.kCGWindowBounds.Width,
         height: each.kCGWindowBounds.Height,
       })));`;
@@ -610,7 +624,12 @@ async function windowsOf(pid) {
 }
 
 /** The lines of text that the system recognizes in a picture. */
-function textIn(picture) {
+async function textIn(picture) {
+  return (await linesIn(picture)).map(({ text }) => text);
+}
+
+/** The same lines with their places, as shares of the picture. */
+function linesIn(picture) {
   return automation(`
     ObjC.import("Vision");
     const handler = $.VNImageRequestHandler.alloc.initWithURLOptions(
@@ -622,8 +641,17 @@ function textIn(picture) {
       throw new Error("the picture could not be read");
     const lines = [];
     for (let i = 0; i < request.results.count; i++)
-      lines.push(ObjC.unwrap(request.results.objectAtIndex(i)
-        .topCandidates(1).objectAtIndex(0).string));
+    {
+      const found = request.results.objectAtIndex(i);
+      const { origin, size } = found.boundingBox;
+      lines.push({
+        text: ObjC.unwrap(found.topCandidates(1).objectAtIndex(0).string),
+        x: origin.x,
+        y: origin.y,
+        width: size.width,
+        height: size.height,
+      });
+    }
     JSON.stringify(lines);`);
 }
 
@@ -643,6 +671,58 @@ async function type(pid, ...lines) {
     'if not (frontmost of adehq) then error "the app is not in front"',
     ...lines,
   );
+}
+
+/** Presses the window's red button. */
+function pressClose(pid) {
+  return type(
+    pid,
+    'perform action "AXPress" of (first button of window 1 of adehq whose subrole is "AXCloseButton")',
+  );
+}
+
+function pressQuit(pid) {
+  return type(pid, 'keystroke "q" using command down');
+}
+
+/** Clicks the app's icon in the Dock. */
+function clickDock() {
+  return systemEvents(
+    'tell process "Dock" to perform action "AXPress" of (first UI element of list 1 whose name is "ADE")',
+  );
+}
+
+/** Where a line of text is in the window of the app, on the screen. */
+async function findText(pid, text) {
+  const [window] = await windowsOf(pid);
+  if (!window) throw new Error("the app has no window");
+  const picture = join(work, "question.png");
+  await run("/usr/sbin/screencapture", ["-x", "-o", `-l${window.id}`, picture]);
+  const box = (await linesIn(picture)).find((line) => line.text.includes(text));
+  // The box is a share of the picture, counted from the bottom left.
+  return (
+    box && {
+      x: window.x + (box.x + box.width / 2) * window.width,
+      y: window.y + (1 - box.y - box.height / 2) * window.height,
+    }
+  );
+}
+
+/** Clicks the button with this text in the window, as the mouse does. */
+async function clickText(pid, text) {
+  const { x, y } = await until(
+    `the window does not show "${text}"`,
+    READING_BOUND,
+    () => findText(pid, text),
+  );
+  await automation(`
+    ObjC.import("CoreGraphics");
+    for (const type of [$.kCGEventMouseMoved, $.kCGEventLeftMouseDown, $.kCGEventLeftMouseUp]) {
+      $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(
+        $(), type, { x: ${x}, y: ${y} }, $.kCGMouseButtonLeft));
+      delay(0.1);
+    }
+    "true";`);
 }
 
 /** An operation id: a UUIDv7 (core-ipc 2.8). */
@@ -690,7 +770,7 @@ class Core {
       t: "hello",
       protocol: { versions: [1] },
       client: { name: "ade-packaged-check", version: "0.1.0" },
-      features: [],
+      features: ["window_close"],
       auth: { scheme: "peer" },
     });
     try {
@@ -849,6 +929,89 @@ async function unlessInterrupted() {
   if (interrupted) await new Promise(() => undefined);
 }
 
+/** Starts the app, or brings the one that runs to the front. */
+async function open(...options) {
+  const appLog = join(output, "app.log");
+  await run("/usr/bin/open", [
+    "--stdout",
+    appLog,
+    "--stderr",
+    appLog,
+    ...options,
+    app,
+  ]);
+}
+
+/** Waits for a window of the app that stays. */
+async function openWindow() {
+  const shown = async () => {
+    const [pid] = await processes(windowProgram);
+    const [found] = pid ? await windowsOf(pid) : [];
+    return found && { pid, windowId: found.id };
+  };
+  const first = await until(
+    "no window of the app is on the screen",
+    WINDOW_BOUND,
+    shown,
+  );
+  await sleep(WINDOW_STAYS);
+  const still = await shown();
+  if (still?.pid !== first.pid) throw new Error("the window did not stay");
+  return still;
+}
+
+const coreProgram = join(programs, "ade-core");
+
+/** Connects to a core that is ready, and lets the window's page do the same. */
+async function readyCore() {
+  const { core } = await until("the core does not answer", CORE_BOUND, () =>
+    Core.connect(),
+  );
+  await until("the core is not ready", CORE_BOUND, async () => {
+    const status = await core.request("core.status", {});
+    return status.core.state === "ready";
+  });
+  await sleep(PAGE_READY);
+  return core;
+}
+
+/** The window is gone, and the app is still there a while later. */
+async function closedIntoDock(pid) {
+  await until(
+    "the window did not close",
+    STOP_BOUND,
+    async () => !(await windowsOf(pid)).length,
+  );
+  await sleep(WINDOW_STAYS);
+  if (!(await processes(windowProgram)).includes(pid))
+    throw new Error("the app ended with its window");
+}
+
+/** A click on the Dock icon opens a window of the same app. */
+async function reopen(pid) {
+  await clickDock();
+  const opened = await openWindow();
+  if (opened.pid !== pid) throw new Error("the Dock started another app");
+}
+
+async function ended(program, bound) {
+  await until(
+    `${basename(program)} did not end`,
+    bound,
+    async () => !(await processes(program)).length,
+  );
+}
+
+/** The core and its terminal are the ones from before. */
+async function stillRuns(core, terminal) {
+  const { terminals } = await core.request("terminal.list", {
+    project_id: terminal.project_id,
+  });
+  const now = terminals.find(({ id }) => id === terminal.id);
+  if (now?.state !== "running" || now.generation !== terminal.generation)
+    throw new Error("the terminal did not go on");
+}
+
 const shot = join(output, "window.png");
 let core;
 let failure;
@@ -864,29 +1027,8 @@ try {
   });
 
   const { pid, windowId } = await step("window", async () => {
-    const appLog = join(output, "app.log");
-    await run("/usr/bin/open", [
-      "--stdout",
-      appLog,
-      "--stderr",
-      appLog,
-      ...(broken === "window" ? ["--env", "ADE_SMOKE_TEST=1"] : []),
-      app,
-    ]);
-    const shown = async () => {
-      const [pid] = await processes(windowProgram);
-      const [found] = pid ? await windowsOf(pid) : [];
-      return found && { pid, windowId: found.id };
-    };
-    const first = await until(
-      "no window of the app is on the screen",
-      WINDOW_BOUND,
-      shown,
-    );
-    await sleep(WINDOW_STAYS);
-    const still = await shown();
-    if (still?.pid !== first.pid) throw new Error("the window did not stay");
-    return still;
+    await open(...(broken === "window" ? ["--env", "ADE_SMOKE_TEST=1"] : []));
+    return openWindow();
   });
 
   core = await step("core", async () => {
@@ -911,7 +1053,7 @@ try {
     return opened.core;
   });
 
-  await step("terminal", async () => {
+  const terminal = await step("terminal", async () => {
     mkdirSync(repository, { recursive: true });
     const git = ["-C", repository, "-c", "user.name=ade"];
     await run("git", [...git, "init", "--quiet", "--initial-branch=main"]);
@@ -999,6 +1141,7 @@ try {
     } finally {
       say(`text in the window: ${JSON.stringify(read)}`);
     }
+    return { ...terminal, project_id: project.id };
   });
 
   if (["hang", "ps", "slow"].includes(broken)) {
@@ -1026,6 +1169,68 @@ try {
     if (width < 360 || height < 320)
       throw new Error(`window.png is only ${width} by ${height} pixels`);
     say(`window.png is ${width} by ${height} pixels`);
+  });
+
+  // The rest closes, reopens and quits the app under each choice of «When
+  // closing the window» (core-ipc 4.10, platform.md 8).
+  await step("keep", async () => {
+    await core.request("core.set_close_behavior", { behavior: "keep" });
+    await pressClose(pid);
+    await closedIntoDock(pid);
+    await stillRuns(core, terminal);
+    await reopen(pid);
+    await sleep(PAGE_READY);
+    await pressQuit(pid);
+    await ended(windowProgram, CLOSE_BOUND);
+    await sleep(WINDOW_STAYS);
+    await stillRuns(core, terminal);
+  });
+
+  await step("stopped", async () => {
+    await core.request("core.set_close_behavior", { behavior: "stop" });
+    await open();
+    const { pid } = await openWindow();
+    await sleep(PAGE_READY);
+    await pressClose(pid);
+    await closedIntoDock(pid);
+    await ended(coreProgram, STOP_BOUND);
+    core.close();
+    await reopen(pid);
+    core = await readyCore();
+    await pressQuit(pid);
+    await ended(windowProgram, STOP_BOUND);
+    await ended(coreProgram, STOP_BOUND);
+    core.close();
+  });
+
+  await step("ask", async () => {
+    const [keep, stop] = ["Keep agents running", "Stop all agents"];
+    await open();
+    const { pid } = await openWindow();
+    core = await readyCore();
+    await core.request("core.set_close_behavior", { behavior: "ask" });
+    await pressClose(pid);
+    await clickText(pid, keep);
+    await closedIntoDock(pid);
+    if (!(await processes(coreProgram)).length)
+      throw new Error("the core stopped although the agents were kept");
+    await reopen(pid);
+    await sleep(PAGE_READY);
+    await pressQuit(pid);
+    await until("⌘Q did not ask", READING_BOUND, () => findText(pid, keep));
+    await type(pid, "key code 53");
+    await until(
+      "Escape did not take the question away",
+      CLOSE_BOUND,
+      async () => !(await findText(pid, keep)),
+    );
+    await sleep(WINDOW_STAYS);
+    if (!(await windowsOf(pid)).length)
+      throw new Error("Escape did not keep the window");
+    await pressQuit(pid);
+    await clickText(pid, stop);
+    await ended(windowProgram, STOP_BOUND);
+    await ended(coreProgram, STOP_BOUND);
   });
 } catch (error) {
   await unlessInterrupted();
