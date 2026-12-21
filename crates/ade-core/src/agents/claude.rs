@@ -15,10 +15,13 @@ pub use usage::{Transcript, UsageRecord};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    fmt, fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
+use ade_platform::{CanonicalPath, FileId, Paths};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -34,6 +37,125 @@ use crate::{
 
 pub const MOVE_CONFIRM_MS: u64 = 120_000;
 const IDLE_INPUT_GUARD: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProfileDirectory {
+    path: PathBuf,
+    canonical: CanonicalPath,
+    file_id: FileId,
+    codex_default: bool,
+}
+
+impl ProfileDirectory {
+    pub(crate) fn registered(row: &crate::store::AccountRecord) -> Self {
+        Self {
+            path: PathBuf::from(&row.account.home.path),
+            canonical: row.canonical.clone(),
+            file_id: row.file_id.clone(),
+            codex_default: row.account.client == AccountClient::Codex
+                && row.account.home.location == crate::wire::accounts::HomeLocation::ClientDefault,
+        }
+    }
+
+    pub(crate) fn capture(paths: &dyn Paths, path: &Path) -> Option<Self> {
+        let directory = Self {
+            path: path.into(),
+            canonical: paths.canonicalize(path).ok()?,
+            file_id: paths.file_id(path).ok()?,
+            codex_default: false,
+        };
+        directory.current(paths).then_some(directory)
+    }
+
+    pub(crate) fn canonical(&self) -> &Path {
+        self.canonical.as_path()
+    }
+
+    pub(crate) fn same_directory(&self, other: &Self) -> bool {
+        self.canonical == other.canonical && self.file_id == other.file_id
+    }
+
+    pub(crate) fn matches(&self, path: &Path, directory: Option<&Self>) -> bool {
+        self.path == path
+            || self.canonical.as_path() == path
+            || directory.is_some_and(|other| {
+                self.canonical == other.canonical || self.file_id == other.file_id
+            })
+    }
+
+    pub(crate) fn current(&self, paths: &dyn Paths) -> bool {
+        self.matches_on_disk(paths, &self.path)
+            && (!self.codex_default
+                || self
+                    .matches_on_disk(paths, &paths.home().join(AccountClient::Codex.plain_home())))
+    }
+
+    fn matches_on_disk(&self, paths: &dyn Paths, path: &Path) -> bool {
+        fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
+            && paths
+                .canonicalize(path)
+                .is_ok_and(|path| path == self.canonical)
+            && paths.file_id(path).is_ok_and(|id| id == self.file_id)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) enum ProfileScope {
+    #[default]
+    Unscoped,
+    Bound(Arc<dyn Paths>, ProfileDirectory),
+    Unavailable,
+}
+
+impl ProfileScope {
+    pub(crate) fn current(&self) -> bool {
+        match self {
+            Self::Unscoped => true,
+            Self::Bound(paths, directory) => directory.current(paths.as_ref()),
+            Self::Unavailable => false,
+        }
+    }
+
+    pub(crate) fn current_with(&self, registration: Option<&ProfileDirectory>) -> bool {
+        self.current()
+            && match (self, registration) {
+                (Self::Bound(paths, directory), Some(registration))
+                    if directory != registration =>
+                {
+                    registration.current(paths.as_ref())
+                }
+                _ => true,
+            }
+    }
+
+    pub(crate) fn require_current(&self) -> io::Result<()> {
+        self.current()
+            .then_some(())
+            .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+impl fmt::Debug for ProfileScope {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Unscoped => "Unscoped",
+            Self::Bound(..) => "Bound",
+            Self::Unavailable => "Unavailable",
+        })
+    }
+}
+
+impl PartialEq for ProfileScope {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Bound(_, left), Self::Bound(_, right)) => left == right,
+            (Self::Unscoped, Self::Unscoped) | (Self::Unavailable, Self::Unavailable) => true,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ProfileScope {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,6 +233,9 @@ pub struct Generation {
     #[serde(skip)]
     pub(crate) effects: Vec<QwenEffect>,
     pub(crate) home: PathBuf,
+    /// The launch's saved registration, resolved by ID when the generation is loaded.
+    #[serde(skip)]
+    pub(crate) profile: ProfileScope,
     /// Codex took ADE's hooks from its session flags at launch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) codex_scoped_hooks: bool,
@@ -189,6 +314,7 @@ impl Generation {
             success_prompt: None,
             effects: Vec::new(),
             home,
+            profile: ProfileScope::default(),
             codex_scoped_hooks: false,
             codex_prompt_context_hook: false,
             client_version: None,
@@ -281,6 +407,7 @@ impl Generation {
             || report.generation != self.generation
             || report.source.client() != self.binding.client
             || self.binding.state == AdapterState::Ended
+            || !self.profile.current()
         {
             return false;
         }
