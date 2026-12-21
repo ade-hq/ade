@@ -5,6 +5,7 @@
       "conclusion": "success",
       "created_at": "2026-12-20T21:09:04Z",
       "name": "Plan and quick checks",
+      "run_attempt": 1,
       "runner_id": 1000024448,
       "started_at": "2026-12-20T21:09:07Z",
       "status": "completed"
@@ -14,6 +15,7 @@
       "conclusion": "success",
       "created_at": "2026-12-20T21:12:02Z",
       "name": "macOS check and unit tests",
+      "run_attempt": 1,
       "runner_id": 1000024474,
       "started_at": "2026-12-20T21:12:06Z",
       "status": "completed"
@@ -23,6 +25,7 @@
       "conclusion": "skipped",
       "created_at": "2026-12-20T21:12:03Z",
       "name": "matrix.name",
+      "run_attempt": 1,
       "runner_id": null,
       "started_at": "2026-12-20T21:12:03Z",
       "status": "completed"
@@ -32,8 +35,51 @@
       "conclusion": "success",
       "created_at": "2026-12-20T21:47:24Z",
       "name": "gate",
+      "run_attempt": 1,
       "runner_id": 1000024477,
       "started_at": "2026-12-20T21:47:27Z",
+      "status": "completed"
+    }
+  ],
+  "partialRerun": [
+    {
+      "completed_at": "2026-12-20T18:37:58Z",
+      "conclusion": "success",
+      "created_at": "2026-12-20T18:33:46Z",
+      "name": "Plan and quick checks",
+      "run_attempt": 1,
+      "runner_id": 1000024379,
+      "started_at": "2026-12-20T18:33:49Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-20T18:45:56Z",
+      "conclusion": "failure",
+      "created_at": "2026-12-20T18:37:58Z",
+      "name": "Browser e2e (WebKit) shard 3/3",
+      "run_attempt": 1,
+      "runner_id": 1000024388,
+      "started_at": "2026-12-20T18:38:00Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-20T19:25:19Z",
+      "conclusion": "success",
+      "created_at": "2026-12-20T19:18:47Z",
+      "name": "Browser e2e (WebKit) shard 3/3",
+      "run_attempt": 2,
+      "runner_id": 1000024404,
+      "started_at": "2026-12-20T19:18:50Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-20T18:37:58Z",
+      "conclusion": "success",
+      "created_at": "2026-12-20T19:18:47Z",
+      "name": "Plan and quick checks",
+      "run_attempt": 2,
+      "runner_id": 1000024379,
+      "started_at": "2026-12-20T18:33:49Z",
       "status": "completed"
     }
   ]

@@ -37,10 +37,20 @@ export function report(records) {
   const groups = new Map();
   const totals = [];
   const waits = [];
+  let count = 0;
+  let runtimes = 0;
   for (const { run, jobs } of records) {
     let first = null;
     for (const job of jobs) {
       if (job.conclusion === "skipped") continue;
+      const executed = job.runner_id && job.started_at;
+      if (executed) {
+        const delay = seconds(run.created_at, job.started_at);
+        if (delay !== null && (first === null || delay < first)) first = delay;
+      }
+      // Partial reruns carry unchanged jobs into the new attempt.
+      if (job.run_attempt !== run.run_attempt) continue;
+      count++;
       const name = job.name.replaceAll("|", "\\|").replaceAll(/[\r\n]/g, " ");
       if (!groups.has(name))
         groups.set(name, { count: 0, queue: [], runtime: [], done: 0, bad: 0 });
@@ -51,32 +61,36 @@ export function report(records) {
         if (["failure", "cancelled"].includes(job.conclusion)) group.bad++;
       }
       // A cancellation before allocation can have synthetic timestamps.
-      if (!job.runner_id || !job.started_at) continue;
-      if (!first || job.started_at < first) first = job.started_at;
+      if (!executed) continue;
       const queue = seconds(job.created_at, job.started_at);
       const runtime = seconds(job.started_at, job.completed_at);
       if (queue !== null) {
         group.queue.push(queue);
         waits.push({ queue, name, id: run.id, runtime });
       }
-      if (runtime !== null) group.runtime.push(runtime);
+      if (runtime !== null && job.status === "completed") {
+        group.runtime.push(runtime);
+        runtimes++;
+      }
     }
     const result =
       run.status === "completed"
         ? seconds(run.created_at, run.updated_at)
         : null;
     totals.push(
-      `| ${run.id} | ${run.event} | ${run.conclusion ?? run.status} | ${seconds(run.created_at, first) ?? "—"} | ${result ?? "—"} |`,
+      `| ${run.id} | ${run.event} | ${run.conclusion ?? run.status} | ${first ?? "—"} | ${result ?? "—"} |`,
     );
   }
   return [
     "Times in seconds. Skipped jobs excluded. Means use available runner timestamps. Failure or cancellation share uses completed jobs.",
     "",
-    "| Job | Count | Mean wait | Mean runtime | Failed or cancelled |",
-    "| --- | ---: | ---: | ---: | ---: |",
+    `Latest attempt per run (final for completed runs). Jobs: ${count}. Valid waits: ${waits.length}. Valid runtimes: ${runtimes}. First start spans all attempts.`,
+    "",
+    "| Job | Count | Mean wait | Mean runtime | Failed or cancelled | Wait samples | Runtime samples |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ...Array.from(groups, ([name, g]) => {
       const share = g.done ? ((100 * g.bad) / g.done).toFixed(1) + "%" : "—";
-      return `| ${name} | ${g.count} | ${mean(g.queue)} | ${mean(g.runtime)} | ${share} (${g.bad}/${g.done}) |`;
+      return `| ${name} | ${g.count} | ${mean(g.queue)} | ${mean(g.runtime)} | ${share} (${g.bad}/${g.done}) | ${g.queue.length} | ${g.runtime.length} |`;
     }),
     "",
     "| Run | Event | Result | Creation to first start | Creation to result |",
@@ -121,7 +135,7 @@ function main() {
   }
   const records = Array.from(runs.values(), (run) => ({
     run,
-    jobs: [...pages(`runs/${run.id}/jobs?filter=latest`, "jobs")],
+    jobs: [...pages(`runs/${run.id}/jobs?filter=all`, "jobs")],
   }));
   console.log(
     `# gate.yml ${values.full ? "full pushes" : "all events"} ${window}\n\n${report(records)}`,

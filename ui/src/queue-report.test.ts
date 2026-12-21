@@ -11,9 +11,10 @@ const fixture = new URL(
   "../../scripts/ci/fixtures/queue-report/jobs.json",
   import.meta.url,
 );
-const { jobs } = JSON.parse(readFileSync(fixture, "utf8"));
+const { jobs, partialRerun } = JSON.parse(readFileSync(fixture, "utf8"));
 const run = {
   id: 50680234930,
+  run_attempt: 1,
   created_at: "2026-12-20T21:09:03Z",
   updated_at: "2026-12-20T21:47:37Z",
   event: "push",
@@ -50,7 +51,49 @@ test("keeps running jobs out of final results and unallocated cancellations out 
     },
   ]);
   expect(table).toContain(
-    "| Plan and quick checks | 4 | 4.0 | 175.0 | 66.7% (2/3) |",
+    "| Plan and quick checks | 4 | 4.0 | 175.0 | 66.7% (2/3) | 3 | 2 |",
   );
   expect(table).toContain("| 50680234930 | push | in_progress | 4 | — |");
+});
+
+test("uses the first runner across full retries but samples only the final attempt", () => {
+  const plan = jobs[0];
+  const table = report([
+    {
+      run: { ...run, run_attempt: 2 },
+      jobs: [
+        { ...plan, run_attempt: 2, started_at: "2026-12-20T21:10:04Z" },
+        { ...plan, conclusion: "failure" },
+        { ...plan, runner_id: null, started_at: run.created_at },
+      ],
+    },
+  ]);
+  expect(table).toContain("| 50680234930 | push | success | 4 | 2314 |");
+  expect(table).toContain(
+    "| Plan and quick checks | 1 | 60.0 | 118.0 | 0.0% (0/1) | 1 | 1 |",
+  );
+});
+
+test("counts carried jobs once and excludes their negative waits", () => {
+  const table = report([
+    {
+      run: {
+        ...run,
+        id: 50663841990,
+        run_attempt: 2,
+        conclusion: "failure",
+        created_at: "2026-12-20T18:33:46Z",
+        updated_at: "2026-12-20T19:27:47Z",
+      },
+      jobs: partialRerun,
+    },
+  ]);
+  expect(table).toContain("| 50663841990 | push | failure | 3 | 3241 |");
+  expect(table).toContain("Jobs: 2. Valid waits: 1. Valid runtimes: 2.");
+  expect(table).toContain(
+    "| Plan and quick checks | 1 | — | 249.0 | 0.0% (0/1) | 0 | 1 |",
+  );
+  expect(table).toContain(
+    "| Browser e2e (WebKit) shard 3/3 | 1 | 3.0 | 389.0 | 0.0% (0/1) | 1 | 1 |",
+  );
 });
