@@ -10,7 +10,7 @@ use crate::{
         accounts::{ProbeHomeArgs, SignInSource},
         common::{AuthScheme, Size},
         projects::{ProjectOrigin, ProjectState},
-        terminals::{PastQuery, Shell, State},
+        terminals::{PastQuery, PastSessions, Shell, State},
     },
 };
 
@@ -451,7 +451,9 @@ fn removal_and_registration_preserve_the_retirement_tombstone() {
     let sessions = Path::new(&probe.path).join("sessions");
     fs::create_dir(&sessions).unwrap();
     for session in [old_session.to_string(), plain_session.clone()] {
-        let meta = json!({"type": "session_meta", "payload": {"id": session, "cwd": project.path}});
+        let meta = json!({"type": "session_meta", "payload": {
+            "id": session, "cwd": project.canonical_path.as_str()
+        }});
         fs::write(
             sessions.join(format!("rollout-{session}.jsonl")),
             format!("{meta}\n"),
@@ -471,6 +473,7 @@ fn removal_and_registration_preserve_the_retirement_tombstone() {
         )
         .unwrap();
         for session in [old_session.to_string(), plain_session.clone()] {
+            eprintln!("history stages for a canonical launch transcript");
             service.report_past_history_stages(
                 &project,
                 AccountClient::Codex,
@@ -504,7 +507,7 @@ fn removal_and_registration_preserve_the_retirement_tombstone() {
     fake.set_faults(|faults| faults.paths.file_id_override = None);
     service.probe_home(&probe).unwrap();
     let plain = list();
-    Service::assert_past_checkout_controls(AccountClient::Codex, &project);
+    assert_history_checkout_controls(&service, &project, AccountClient::Codex, &plain);
     assert_eq!(plain.sessions.len(), 1);
     assert_eq!(plain.sessions[0].session_id, plain_session);
     assert_eq!(plain.sessions[0].account_id, None);
@@ -555,6 +558,52 @@ fn project(service: &Service, temp: &TempDir) -> ProjectRecord {
         .apply(&[Change::PutProject(&row)])
         .unwrap();
     row
+}
+
+fn assert_history_checkout_controls(
+    service: &Service,
+    project: &ProjectRecord,
+    client: AccountClient,
+    listed: &PastSessions,
+) {
+    Service::assert_past_checkout_controls(client, project);
+
+    let parent = project
+        .canonical_path
+        .as_path()
+        .parent()
+        .expect("fixture checkout has a parent");
+    let control = tempfile::tempdir_in(parent)
+        .unwrap_or_else(|_| panic!("raw checkout control directory is available"));
+    let id = Uuid::now_v7().to_string();
+    let (transcript, record) = match client {
+        AccountClient::Codex => (
+            control
+                .path()
+                .join("sessions")
+                .join(format!("rollout-{id}.jsonl")),
+            json!({"type": "session_meta", "payload": {"id": id, "cwd": project.path}}),
+        ),
+        AccountClient::QwenCode => (
+            control
+                .path()
+                .join("projects")
+                .join("control")
+                .join("chats")
+                .join(format!("{id}.jsonl")),
+            json!({"type": "user", "sessionId": id, "cwd": project.path,
+                "message": {"parts": [{"text": "Raw checkout control"}]}}),
+        ),
+        _ => unreachable!("fixture client has a raw checkout control layout"),
+    };
+    let folder = transcript
+        .parent()
+        .expect("raw control transcript has a parent");
+    assert!(fs::create_dir_all(folder).is_ok());
+    assert!(fs::write(&transcript, format!("{record}\n")).is_ok());
+    // The control stays outside the history roots used by the saved list.
+    eprintln!("history stages for an isolated raw checkout control");
+    service.report_past_history_stages(project, client, control.path(), &transcript, &id, listed);
 }
 
 fn ended_codex_launch(service: &Service, project: &ProjectRecord, launch: &serde_json::Value) {
@@ -736,8 +785,9 @@ fn past_sessions_skip_the_changed_default_and_keep_running_bindings() {
     }
     let dir = Path::new(&old.account.home.path).join("sessions");
     fs::create_dir(&dir).unwrap();
-    let meta =
-        json!({"type": "session_meta", "payload": { "id": Uuid::now_v7(), "cwd": project.path }});
+    let meta = json!({"type": "session_meta", "payload": {
+        "id": Uuid::now_v7(), "cwd": project.canonical_path.as_str()
+    }});
     fs::write(dir.join("rollout-synthetic.jsonl"), format!("{meta}\n")).unwrap();
     let home = dir.parent().expect("fixture sessions directory has a home");
     let list = || {
@@ -752,6 +802,7 @@ fn past_sessions_skip_the_changed_default_and_keep_running_bindings() {
             },
         )
         .unwrap();
+        eprintln!("history stages for a canonical launch transcript");
         service.report_past_history_stages(
             &project,
             AccountClient::Codex,
@@ -770,7 +821,7 @@ fn past_sessions_skip_the_changed_default_and_keep_running_bindings() {
     let saved_file_id = std::mem::replace(&mut old.file_id, original_file_id);
     store_row(&service, &old);
     let restored = list();
-    Service::assert_past_checkout_controls(AccountClient::Codex, &project);
+    assert_history_checkout_controls(&service, &project, AccountClient::Codex, &restored);
     assert_eq!(
         restored.sessions[0].account_id.as_deref(),
         Some(old.account.id.as_str())
@@ -833,8 +884,9 @@ fn a_healthy_created_codex_home_keeps_independent_shared_history() {
         .unwrap();
     store_row(&service, &healthy);
     let shared = service.shared_history(&healthy).unwrap();
-    let meta =
-        json!({"type": "session_meta", "payload": { "id": Uuid::now_v7(), "cwd": project.path }});
+    let meta = json!({"type": "session_meta", "payload": {
+        "id": Uuid::now_v7(), "cwd": project.canonical_path.as_str()
+    }});
     fs::write(
         shared.join("sessions/rollout-shared.jsonl"),
         format!("{meta}\n"),
@@ -855,6 +907,7 @@ fn a_healthy_created_codex_home_keeps_independent_shared_history() {
         .unwrap()
     };
     let past = list();
+    eprintln!("history stages for a canonical launch transcript");
     service.report_past_history_stages(
         &project,
         AccountClient::Codex,
@@ -863,7 +916,7 @@ fn a_healthy_created_codex_home_keeps_independent_shared_history() {
         meta["payload"]["id"].as_str().unwrap(),
         &past,
     );
-    Service::assert_past_checkout_controls(AccountClient::Codex, &project);
+    assert_history_checkout_controls(&service, &project, AccountClient::Codex, &past);
     assert_eq!(past.sessions.len(), 1);
     assert_eq!(
         past.sessions[0].account_id.as_deref(),
@@ -882,14 +935,16 @@ fn a_healthy_created_codex_home_keeps_independent_shared_history() {
     });
     ended_codex_launch(&service, &project, &launch);
 
-    let meta =
-        json!({"type": "session_meta", "payload": {"id": intermediate, "cwd": project.path}});
+    let meta = json!({"type": "session_meta", "payload": {
+        "id": intermediate, "cwd": project.canonical_path.as_str()
+    }});
     fs::write(
         shared.join("sessions/rollout-intermediate.jsonl"),
         format!("{meta}\n"),
     )
     .unwrap();
     let after_launch = list();
+    eprintln!("history stages for the canonical leased intermediate transcript");
     service.report_past_history_stages(
         &project,
         AccountClient::Codex,
@@ -932,7 +987,7 @@ fn a_healthy_created_home_keeps_independent_shared_history() {
     let chats = shared.join("projects/synthetic-project/chats");
     fs::create_dir_all(&chats).unwrap();
     let id = Uuid::now_v7();
-    let message = json!({"type": "user", "sessionId": id, "cwd": project.path,
+    let message = json!({"type": "user", "sessionId": id, "cwd": project.canonical_path.as_str(),
         "message": {"parts": [{"text": "Shared fixture conversation"}]}});
     fs::write(chats.join(format!("{id}.jsonl")), format!("{message}\n")).unwrap();
     assert!(service.shared_history(&old).is_none());
@@ -947,6 +1002,7 @@ fn a_healthy_created_home_keeps_independent_shared_history() {
         },
     )
     .unwrap();
+    eprintln!("history stages for a canonical launch transcript");
     service.report_past_history_stages(
         &project,
         client,
@@ -955,7 +1011,7 @@ fn a_healthy_created_home_keeps_independent_shared_history() {
         message["sessionId"].as_str().unwrap(),
         &past,
     );
-    Service::assert_past_checkout_controls(client, &project);
+    assert_history_checkout_controls(&service, &project, client, &past);
     assert_eq!(past.sessions.len(), 1);
     assert_eq!(
         past.sessions[0].account_id.as_deref(),
