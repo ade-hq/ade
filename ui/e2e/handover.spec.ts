@@ -344,6 +344,7 @@ type Setup = FixtureBuild & {
   excerptOnly: boolean;
   liveCatalog?: boolean;
   passiveCodexCatalog?: boolean;
+  legacyClaudeCatalog?: boolean;
 };
 
 function handoverBridge({
@@ -359,6 +360,7 @@ function handoverBridge({
   excerptOnly,
   liveCatalog,
   passiveCodexCatalog,
+  legacyClaudeCatalog,
   build,
   desktop,
 }: Setup) {
@@ -826,6 +828,46 @@ function handoverBridge({
                   break;
                 }
                 const codex = frame.args.client === "codex";
+                let catalogueAccountId = frame.args.account_id ?? null;
+                let catalogueAccountKind: Common_Account["kind"] =
+                  "subscription";
+                if (!codex) {
+                  const role = frame.args.role_id;
+                  const terminal = state.terminals.find(
+                    (each) =>
+                      role !== undefined &&
+                      each.agent?.role_id === role &&
+                      each.project_id === project,
+                  );
+                  if (
+                    frame.args.client !== "claude_code" ||
+                    (project &&
+                      !projects.some((each) => each.id === project)) ||
+                    (role !== undefined && !terminal)
+                  ) {
+                    refuse(frame.id, "no_account");
+                    break;
+                  }
+                  const selected =
+                    frame.args.account_id ??
+                    terminal?.accounts?.find(
+                      (binding) => binding.client === "claude_code",
+                    )?.account_id;
+                  const own = accounts.find(
+                    (each) =>
+                      each.client === "claude_code" &&
+                      (selected === undefined
+                        ? each.is_default
+                        : each.id === selected),
+                  );
+                  if (!own) {
+                    refuse(frame.id, "no_account");
+                    break;
+                  }
+                  catalogueAccountId = own.id;
+                  catalogueAccountKind = own.kind;
+                }
+                const legacy = !codex && legacyClaudeCatalog;
                 reply(frame.id, {
                   default_model: codex ? "gpt-5.5-codex" : "claude-opus-5-5",
                   models: codex
@@ -850,12 +892,16 @@ function handoverBridge({
                       ],
                   efforts: ["low", "medium", "high", "xhigh", "max"],
                   catalog: {
-                    account_id: frame.args.account_id ?? null,
-                    account_kind: "subscription",
-                    source: codex ? "vendor_cache" : "ade_builtin",
+                    account_id: catalogueAccountId,
+                    account_kind: catalogueAccountKind,
+                    source: codex
+                      ? "vendor_cache"
+                      : legacy
+                        ? "ade_builtin"
+                        : "configured",
                     fetched_at: null,
                     stale_at: null,
-                    published_on: codex ? null : "2026-12-17",
+                    published_on: legacy ? "2026-12-17" : null,
                     refreshable: false,
                     status: codex ? "stale" : "ready",
                     error: null,
@@ -1096,6 +1142,7 @@ async function start(
     excerptOnly?: boolean;
     liveCatalog?: boolean;
     passiveCodexCatalog?: boolean;
+    legacyClaudeCatalog?: boolean;
   } = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -1113,6 +1160,7 @@ async function start(
     excerptOnly: options.excerptOnly ?? false,
     liveCatalog: options.liveCatalog,
     passiveCodexCatalog: options.passiveCodexCatalog,
+    legacyClaudeCatalog: options.legacyClaudeCatalog,
   });
 }
 
@@ -1246,9 +1294,11 @@ for (const width of [390, 1440]) {
     // Each shot waits for the core's estimate of its choice.
     const submit = form.getByRole("button", { name: "Заменить", exact: true });
 
+    const model = form.getByRole("combobox", { name: "Модель" });
     // Case A: the session continues on another model.
     await expect(resume).toBeChecked();
     await choose(form, "Модель", /^Claude Sonnet 5\.5/);
+    await expect(model).toHaveAttribute("title", "claude-sonnet-5-5");
     await expect(
       form.getByText(
         "Первый ответ на новой модели перечитает весь разговор без кэша",
@@ -1261,6 +1311,7 @@ for (const width of [390, 1440]) {
 
     // Case B: the session moves to another account of the same client.
     await choose(form, "Модель", /^Claude Opus 5\.5/);
+    await expect(model).toHaveAttribute("title", "claude-opus-5-5");
     await choose(form, "Аккаунт", /^Вторая подписка/);
     await expect(resume).toBeChecked();
     await expect(
@@ -2105,6 +2156,110 @@ for (const width of [390, 1024, 1200, 1440]) {
     expect(await requests(page)).toEqual([]);
   });
 }
+
+test("legacy bundled Claude models leave the handover draft and explicit fallbacks available", async ({
+  page,
+}) => {
+  await start(page, 1440, {
+    legacyClaudeCatalog: true,
+    terminals: [idle, sandboxTerminal],
+  });
+  const header = await singleAgent(page);
+  const form = await openPanel(header);
+  const fresh = form.getByRole("radio", {
+    name: "Новая сессия с передачей контекста",
+  });
+  await fresh.check();
+  const note = form.getByRole("textbox", {
+    name: "Что передать дополнительно",
+  });
+  await note.fill("Keep this handover draft");
+  const lastEstimate = () =>
+    page.evaluate(() => {
+      const read: unknown = Reflect.get(window, "ADE_HANDOVER_PACK_ASKS");
+      if (typeof read !== "function") throw new Error("Missing estimate log");
+      const asks: unknown = read();
+      if (!Array.isArray(asks)) throw new Error("Invalid estimate log");
+      const last: unknown = asks.at(-1);
+      return last;
+    });
+  const scope = {
+    session: "new",
+    client: "claude_code",
+    account_id: accountId,
+  };
+
+  const model = form.getByRole("combobox", { name: "Модель" });
+  await model.click();
+  const list = form.getByRole("listbox", { name: "Модель" });
+  await expect(
+    form.getByText("Список моделей недоступен", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    form.getByText(
+      /Используйте модель по умолчанию или введите её идентификатор/,
+    ),
+  ).toBeVisible();
+  const saved = list.getByRole("option", {
+    name: "Claude Opus 5.5",
+    exact: true,
+  });
+  await expect(saved).toHaveAttribute("title", "claude-opus-5-5");
+  await expect(saved).toHaveAttribute("aria-selected", "true");
+  await expect(saved).toHaveAttribute("aria-disabled", "true");
+  await expect(list.getByRole("option")).toHaveCount(3);
+  await expect(list.getByRole("option", { name: /Claude Sonnet/ })).toHaveCount(
+    0,
+  );
+  const plainDefault = list.getByRole("option", {
+    name: "По умолчанию",
+    exact: true,
+  });
+  await expect(plainDefault).toBeVisible();
+  await expect(
+    list.getByRole("option", { name: "Другая модель…" }),
+  ).toBeVisible();
+  await expect(
+    form.getByText(
+      /Список adehq от|Список на |Из кеша клиента|От поставщика моделей|Из настроек клиента|От клиента/,
+    ),
+  ).toHaveCount(0);
+  await expect(
+    form.getByRole("button", { name: "Обновить", exact: true }),
+  ).toHaveCount(0);
+  await model.press("Escape");
+  await expect(model).toHaveAttribute("title", "claude-opus-5-5");
+
+  const effort = form.getByRole("combobox", { name: "Усилие" });
+  await effort.click();
+  const savedEffort = form
+    .getByRole("listbox", { name: "Усилие" })
+    .getByRole("option", { name: "Высокое", exact: true });
+  await expect(savedEffort).toHaveAttribute("aria-selected", "true");
+  await expect(savedEffort).toHaveAttribute("aria-disabled", "true");
+  await effort.press("Escape");
+  await expect(fresh).toBeChecked();
+  await expect(note).toHaveValue("Keep this handover draft");
+  await expect.poll(lastEstimate).toEqual({
+    role_id: roleId,
+    target: { ...scope, model: "claude-opus-5-5", effort: "high" },
+  });
+
+  await choose(form, "Модель", /^Другая модель…$/);
+  const manual = form.getByRole("textbox", { name: "Идентификатор модели" });
+  await manual.fill("fixture-manual-model");
+  await expect(manual).toHaveValue("fixture-manual-model");
+  await expect.poll(lastEstimate).toEqual({
+    role_id: roleId,
+    target: { ...scope, model: "fixture-manual-model" },
+  });
+  await choose(form, "Модель", /^По умолчанию$/);
+  await expect(model).toHaveText("По умолчанию");
+  await expect(manual).toHaveCount(0);
+  await expect.poll(lastEstimate).toEqual({ role_id: roleId, target: scope });
+  await expect(note).toHaveValue("Keep this handover draft");
+  expect(await requests(page)).toEqual([]);
+});
 
 for (const width of [390, 1024, 1200, 1440]) {
   test(`open Codex Model discovers a cache replacement through negotiated passive reads at ${width}px`, async ({
