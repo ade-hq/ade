@@ -48,14 +48,17 @@ pub(super) fn configured(
 
     let real_cwd = fs::canonicalize(cwd).map_err(|_| Why::Unsupported)?;
     let real_owner = fs::canonicalize(owner_home).map_err(|_| Why::Unsupported)?;
-    let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    if let Some(path) = env
-        .get(OsStr::new(home_var))
+    // Either launch environment hint can affect which user settings Qwen sees.
+    for path in ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(|name| env.get(OsStr::new(name)))
         .filter(|path| !path.is_empty())
-        && (!Path::new(path).is_absolute()
-            || fs::canonicalize(path).map_err(|_| Why::Unsupported)? != real_owner)
     {
-        return Err(Why::Unsupported);
+        if !Path::new(path).is_absolute()
+            || fs::canonicalize(path).map_err(|_| Why::Unsupported)? != real_owner
+        {
+            return Err(Why::Unsupported);
+        }
     }
     let selected_home = env
         .get(OsStr::new("QWEN_HOME"))
@@ -502,6 +505,51 @@ mod tests {
         let (default, catalogue) = settings(&raw, &env, None).unwrap();
         assert!(catalogue.rows.is_empty());
         assert_eq!(default, None);
+    }
+
+    #[test]
+    fn supplied_owner_home_hints_must_match_the_launch_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = root.path();
+        let home = owner.join(".qwen");
+        let cwd = owner.join("Work tree");
+        let other = owner.join("Other home");
+        for dir in [&home, &cwd, &other] {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::write(home.join("settings.json"), settings_fixture().to_string()).unwrap();
+        let mut env = Environment::new();
+        env.set("QWEN_CODE_SYSTEM_SETTINGS_PATH", "system/settings.json");
+        env.set("QWEN_CODE_SYSTEM_DEFAULTS_PATH", "system/defaults.json");
+        let read =
+            |env: &Environment| configured(AccountKind::ApiKey, &home, owner, &cwd, env, None);
+
+        for (home_hint, profile_hint) in [
+            (None, None),
+            (Some(owner), None),
+            (None, Some(owner)),
+            (Some(owner), Some(owner)),
+        ] {
+            let mut env = env.clone();
+            if let Some(path) = home_hint {
+                env.set("HOME", path.as_os_str());
+            }
+            if let Some(path) = profile_hint {
+                env.set("USERPROFILE", path.as_os_str());
+            }
+            let (default, catalogue) = read(&env).unwrap();
+            assert_eq!(default.as_deref(), Some("fixture-new/model-27"));
+            assert_eq!(catalogue.rows[0].id, "fixture-new/model-27");
+        }
+
+        // An explicit QWEN_HOME can select the registered profile, while the owner
+        // hints still determine which other user files Qwen might load.
+        env.set("QWEN_HOME", home.as_os_str());
+        for (home_hint, profile_hint) in [(owner, other.as_path()), (other.as_path(), owner)] {
+            env.set("HOME", home_hint.as_os_str());
+            env.set("USERPROFILE", profile_hint.as_os_str());
+            assert!(matches!(read(&env), Err(Why::Unsupported)));
+        }
     }
 
     #[test]
