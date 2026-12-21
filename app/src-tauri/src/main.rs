@@ -127,6 +127,14 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 }
 
 fn main() {
+    // Names the build and opens no window, like `ade-core --version`.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == "--version")
+    {
+        println!("ade-desktop {}", ade_platform::build_id());
+        return;
+    }
     let builder = tauri::Builder::default();
     #[cfg(not(feature = "e2e"))]
     let builder = builder.manage(window_close::CloseRequests::default());
