@@ -467,6 +467,326 @@ async fn managed_start_applies_tuple_order_account_order_and_pool_order() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_codex_checks_the_launch_checkout_on_start_and_preview() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (tree, linked) = linked_checkout(&core, &project);
+    let main = core.root.path().join("team");
+    let account = directory_test_account(&core, &mut owner, &project).await;
+    let mut picker = directory_test_picker(&core).await;
+    let main_layer = main.join(".codex/config.toml");
+    let linked_layer = linked.join(".codex/config.toml");
+    fs::create_dir_all(main_layer.parent().unwrap()).unwrap();
+    fs::create_dir_all(linked_layer.parent().unwrap()).unwrap();
+    fs::write(&main_layer, "model = 'workspace-model'\n").unwrap();
+
+    let main_preview = json!({"project_id":project,"target":"new_agent"});
+    let preview = picker
+        .req("account.plan.preview", main_preview.clone())
+        .await;
+    assert!(ok(&preview)["next"].is_null(), "{preview}");
+
+    let mut args = json!({
+        "project_id":project, "role":{"key":"worker","title":"Worker"},
+        "client":"codex", "cwd":{"kind":"worktree","worktree_id":tree}
+    });
+    let response = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    let started = ok(&response);
+    assert_account(started, &account);
+    assert_eq!(started["terminal"]["worktree_id"], tree);
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    assert_model(&launch, "gpt-6.2-sol");
+    let role_preview = json!({"project_id":project,"role_id":started["role"]["id"]});
+    let preview = picker
+        .req("account.plan.preview", role_preview.clone())
+        .await;
+    assert_eq!(ok(&preview)["next"]["account_id"], account.id, "{preview}");
+
+    let stopped = owner
+        .mutation("agent.stop", stop(started), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    wait("the linked generation stops", || {
+        let state: String = core
+            .db()
+            .query_row(
+                "SELECT state FROM terminals WHERE id=?1",
+                [started["terminal"]["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (state == "exited").then_some(())
+    })
+    .await;
+    args.as_object_mut().unwrap().remove("cwd");
+    let response = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_account(ok(&response), &account);
+    assert_eq!(ok(&response)["terminal"]["worktree_id"], tree);
+    assert_model(&launches.recv_timeout(BOUND).unwrap(), "gpt-6.2-sol");
+
+    fs::remove_file(main_layer).unwrap();
+    fs::write(linked_layer, "model = 'workspace-model'\n").unwrap();
+    let preview = picker.req("account.plan.preview", role_preview).await;
+    assert!(ok(&preview)["next"].is_null(), "{preview}");
+    let preview = picker.req("account.plan.preview", main_preview).await;
+    assert_eq!(ok(&preview)["next"]["account_id"], account.id, "{preview}");
+    assert_eq!(ok(&preview)["next"]["model"], "gpt-6.2-sol");
+
+    args["role"]["key"] = json!("another-worker");
+    args["cwd"] = json!({"kind":"worktree","worktree_id":tree});
+    let refused = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    assert!(
+        refused["error"]["details"]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|candidate| {
+                candidate["account_id"] == account.id
+                    && candidate["reasons"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("account_model_unavailable"))
+            }),
+        "{refused}"
+    );
+    assert!(launches.try_recv().is_err());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_managed_worktree_loses_its_hint_and_preview_but_keeps_history() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (tree, _) = linked_checkout(&core, &project);
+    let account = directory_test_account(&core, &mut owner, &project).await;
+    let mut picker = directory_test_picker(&core).await;
+    let role = Uuid::now_v7().to_string();
+    core.db().execute(
+        "INSERT INTO roles (id, project_id, key, title, client, worktree_id, state, created_at, updated_at)
+         VALUES (?1, ?2, 'worker', 'Worker', 'codex', ?3, 'never_started', ?4, ?4)",
+        params![role, project, tree, now()],
+    ).unwrap();
+
+    let history_id = Uuid::now_v7().to_string();
+    let sessions = account.home.join("sessions/2026/12/22");
+    fs::create_dir_all(&sessions).unwrap();
+    let entry = json!({"type":"session_meta","payload":{
+        "id":history_id, "cwd":core.root.path().join("team"), "model_provider":"openai"
+    }});
+    fs::write(
+        sessions.join(format!("rollout-fixture-{history_id}.jsonl")),
+        format!("{entry}\n"),
+    )
+    .unwrap();
+    let role_preview = json!({"project_id":project,"role_id":role});
+    let list = json!({"project_id":project,"past_sessions":{"client":"codex","role_key":"worker"}});
+    let preview = picker
+        .req("account.plan.preview", role_preview.clone())
+        .await;
+    assert_eq!(ok(&preview)["next"]["account_id"], account.id);
+    let history = owner.req("terminal.list", list.clone()).await;
+    assert_eq!(ok(&history)["past_sessions"]["plan_account_id"], account.id);
+    assert_eq!(
+        ok(&history)["past_sessions"]["sessions"][0]["session_id"],
+        history_id
+    );
+
+    for (update, error) in [
+        ("file_id='fixture-prior-worktree-id'", "conflict"),
+        ("canonical_path=NULL, state='missing'", "cwd_invalid"),
+    ] {
+        assert_eq!(
+            core.db()
+                .execute(
+                    &format!("UPDATE worktrees SET {update} WHERE id=?1"),
+                    [&tree]
+                )
+                .unwrap(),
+            1
+        );
+        let preview = picker
+            .req("account.plan.preview", role_preview.clone())
+            .await;
+        assert_eq!(preview["error"]["code"], error, "{preview}");
+        let history = owner.req("terminal.list", list.clone()).await;
+        let past = &ok(&history)["past_sessions"];
+        assert!(past["plan_account_id"].is_null(), "{history}");
+        assert_eq!(past["sessions"][0]["session_id"], history_id);
+    }
+    assert!(launches.try_recv().is_err());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_codex_recovery_resumes_on_a_successor_in_the_linked_checkout() {
+    let mut core = Core::start_with_config(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+    );
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (tree, _) = linked_checkout(&core, &project);
+    let source_account = Account::create_codex(&mut owner, "codex-source").await;
+    let successor = Account::create_codex(&mut owner, "codex-successor").await;
+    for account in [&source_account, &successor] {
+        account.catalogue(&["gpt-6.2-sol"]);
+        account.reading(&core, 20, now() + 3_600_000);
+    }
+    plan(
+        &core,
+        &project,
+        &[(&source_account, None), (&successor, None)],
+        &[],
+        true,
+    );
+    let response = owner
+        .mutation(
+            "agent.start",
+            json!({"project_id":project,"role":{"key":"worker","title":"Worker"},"client":"codex",
+               "cwd":{"kind":"worktree","worktree_id":tree}}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let started = ok(&response);
+    assert_account(started, &source_account);
+    let source = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&source_account, &source);
+    prove_codex(&core, &started["terminal"], &source, false).await;
+    reboot_policy(&mut owner, started).await;
+    source_account.reading(&core, 100, now() + 3_600_000);
+    let main_layer = core.root.path().join("team/.codex");
+    fs::create_dir_all(&main_layer).unwrap();
+    fs::write(
+        main_layer.join("config.toml"),
+        "model = 'workspace-model'\n",
+    )
+    .unwrap();
+    tokio::time::timeout(BOUND, async {
+        owner.stream.shutdown().await?;
+        tokio::io::copy(&mut owner.stream, &mut tokio::io::sink()).await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    drop(owner);
+    core.restart();
+    let resumed = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(
+        resumed.env.get(OsStr::new("CODEX_HOME")),
+        Some(successor.home.as_os_str())
+    );
+    assert_eq!(
+        resumed.env.get(OsStr::new("ADE_WORKTREE_ID")),
+        Some(OsStr::new(&tree))
+    );
+    assert!(
+        resumed
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "resume" && pair[1] == source.session)
+    );
+    assert_model(&resumed, "gpt-6.2-sol");
+    let terminal = json!({"id":started["terminal"]["id"], "generation":2});
+    prove_codex(&core, &terminal, &resumed, true).await;
+    let mut owner = core.owner().await;
+    wait_recovery(&mut owner, &project, started, "recovered").await;
+    assert!(launches.try_recv().is_err());
+    assert_no_launch(&core);
+}
+
+async fn directory_test_account(core: &Core, owner: &mut Client, project: &str) -> Account {
+    let account =
+        Account::register(core, owner, "fixture-codex", AccountClient::Codex, false).await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    account.reading(core, 20, now() + 3_600_000);
+    plan(core, project, &[(&account, None)], &[], false);
+    account
+}
+
+async fn directory_test_picker(core: &Core) -> Client {
+    let features = FEATURES
+        .iter()
+        .copied()
+        .chain(["account_plan"])
+        .collect::<Vec<_>>();
+    let (picker, welcome) = core.hello(core.owner_pid, None, &features).await;
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("account_plan"))
+    );
+    picker
+}
+
+fn linked_checkout(core: &Core, project: &str) -> (String, PathBuf) {
+    let root = core.root.path().canonicalize().unwrap();
+    let main = root.join("team");
+    let linked = root.join("linked");
+    let config = root.join("fixture-gitconfig");
+    fs::write(&config, "").unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(&main)
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "--quiet", "--template="]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "Fixture",
+    ]);
+    git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "--detach",
+        "../linked",
+        "HEAD",
+    ]);
+    assert!(linked.join(".git").is_file());
+
+    let service = core.service();
+    let paths = service.platform.paths.as_ref();
+    let id = Uuid::now_v7().to_string();
+    let canonical = paths.canonicalize(&linked).unwrap();
+    let file = paths.file_id(&linked).unwrap();
+    core.db().execute(
+        "INSERT INTO worktrees (id, project_id, path, canonical_path, file_id, location, origin,
+         state, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'sibling', 'discovered', 'ready', ?6, ?6)",
+        params![id, project, canonical.as_str(), canonical.as_str(), file.as_str(), now()],
+    ).unwrap();
+    (id, linked)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exhausted_plan_refuses_without_starting_a_metered_process() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;
