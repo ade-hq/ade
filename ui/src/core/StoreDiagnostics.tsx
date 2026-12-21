@@ -195,7 +195,9 @@ export function StoreDiagnostics(props: {
                       <div class="store-startup-actions">
                         <button
                           type="button"
-                          aria-disabled={copyState() === "pending"}
+                          aria-disabled={
+                            copyState() === "pending" ? "true" : undefined
+                          }
                           onClick={(event) =>
                             void copyDiagnostics(event.currentTarget)
                           }
