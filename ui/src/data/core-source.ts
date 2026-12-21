@@ -384,6 +384,30 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         },
       };
     },
+    profileRecovery() {
+      if (
+        connection().state !== "live" ||
+        client?.welcome.principal.kind !== "owner" ||
+        !client.welcome.features.includes("account_profile_recovery")
+      )
+        return null;
+      const connected = client;
+      const current = () => {
+        if (connected !== live()) throw new CoreNotReady("disconnected");
+        return connected;
+      };
+      return {
+        review: async (account_id) =>
+          current().request("account.profile.review", { account_id }),
+        cancel: async (review_id) =>
+          current().request("account.profile.cancel", { review_id }),
+        confirm: async (review_id) =>
+          prepareOperation("account.profile.confirm", {
+            review_id,
+            accept_new_registration: true,
+          }).attempt(current()),
+      };
+    },
     importPreview: (args) => live().request("account.import.preview", args),
     importConfirm: (args) => live().request("account.import.confirm", args),
     importCancel: (args) => live().request("account.import.cancel", args),
@@ -441,6 +465,21 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       await perform("account.remove", { account_id: accountId }, track);
     },
     resolve: (args) => live().request("account.resolve", args),
+    passiveModelOptions() {
+      if (
+        connection().state !== "live" ||
+        !client?.welcome.features.includes("account_model_catalog_passive")
+      )
+        return null;
+      const connected = client;
+      return async (args) => {
+        if (connected !== live()) throw new CoreNotReady("disconnected");
+        return connected.request("account.model_options", {
+          ...args,
+          passive: true,
+        });
+      };
+    },
     async modelOptions(args) {
       const core = live();
       if (!core.welcome.features.includes("account_model_catalog")) {

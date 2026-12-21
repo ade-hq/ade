@@ -142,6 +142,8 @@ export class CoreClient {
         "agents",
         "accounts",
         "account_model_catalog",
+        "account_model_catalog_passive",
+        "account_profile_recovery",
         "account_profile_status",
         "account_plan",
         "sandbox",

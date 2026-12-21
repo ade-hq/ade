@@ -350,6 +350,8 @@ struct Features {
     agents: bool,
     accounts: bool,
     account_model_catalog: bool,
+    account_model_catalog_passive: bool,
+    account_profile_recovery: bool,
     account_profile_status: bool,
     account_plan: bool,
     create_project: bool,
@@ -369,6 +371,8 @@ impl Features {
             accounts: has(crate::wire::accounts::FEATURE),
             account_model_catalog: has(crate::wire::accounts::FEATURE)
                 && has(crate::wire::accounts::MODEL_CATALOG_FEATURE),
+            account_model_catalog_passive: has(crate::wire::accounts::PASSIVE_CATALOG_FEATURE),
+            account_profile_recovery: has(crate::wire::accounts::PROFILE_RECOVERY_FEATURE),
             account_profile_status: has(crate::wire::accounts::FEATURE)
                 && has(crate::wire::accounts::MODEL_CATALOG_FEATURE)
                 && has(crate::wire::accounts::PROFILE_STATUS_FEATURE),
@@ -390,6 +394,8 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         agents,
         accounts,
         account_model_catalog,
+        account_model_catalog_passive: _,
+        account_profile_recovery: _,
         account_profile_status: _,
         account_plan: _,
         create_project,
@@ -500,7 +506,13 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let agents = requested.agents && extension_caller;
     let accounts = requested.accounts && extension_caller;
     let account_model_catalog = requested.account_model_catalog && accounts && owner;
+    let account_model_catalog_passive =
+        requested.account_model_catalog_passive && account_model_catalog;
     let account_profile_status = requested.account_profile_status && account_model_catalog;
+    let account_profile_recovery = requested.account_profile_recovery
+        && account_profile_status
+        && principal.kind == PrincipalKind::Owner
+        && principal.via == AuthScheme::Peer;
     let account_plan = requested.account_plan && accounts && owner;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
@@ -532,8 +544,16 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                     .then(|| crate::wire::accounts::MODEL_CATALOG_FEATURE.to_owned()),
             )
             .chain(
+                account_model_catalog_passive
+                    .then(|| crate::wire::accounts::PASSIVE_CATALOG_FEATURE.to_owned()),
+            )
+            .chain(
                 account_profile_status
                     .then(|| crate::wire::accounts::PROFILE_STATUS_FEATURE.to_owned()),
+            )
+            .chain(
+                account_profile_recovery
+                    .then(|| crate::wire::accounts::PROFILE_RECOVERY_FEATURE.to_owned()),
             )
             .chain(account_plan.then(|| crate::wire::accounts::PLAN_FEATURE.to_owned()))
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
@@ -552,6 +572,8 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 agents,
                 accounts,
                 account_model_catalog,
+                account_model_catalog_passive,
+                account_profile_recovery,
                 account_profile_status,
                 account_plan,
                 create_project,
@@ -751,7 +773,8 @@ pub(crate) async fn connection(
     let authenticating = service.clone();
     let negotiated = tokio::task::spawn_blocking(move || {
         hello.and_then(|hello| {
-            let requested = Features::requested(&hello.features);
+            let mut requested = Features::requested(&hello.features);
+            requested.account_profile_recovery &= local;
             let sandbox = local
                 && requested.agents
                 && hello.features.iter().any(|feature| feature == "sandbox")

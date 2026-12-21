@@ -302,6 +302,15 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/list_response" => {
             round_trip::<Success<accounts::ListResult>>(example)
         }
+        "accounts.schema.json#/$defs/profile_review_response" => {
+            round_trip::<Success<accounts::ProfileReview>>(example)
+        }
+        "accounts.schema.json#/$defs/profile_confirm_response" => {
+            round_trip::<Success<accounts::ProfileRegistration>>(example)
+        }
+        "accounts.schema.json#/$defs/profile_cancel_response" => {
+            round_trip::<Success<accounts::ProfileCancellation>>(example)
+        }
         "accounts.schema.json#/$defs/import_preview_response" => {
             round_trip::<Success<accounts::ImportPreview>>(example)
         }

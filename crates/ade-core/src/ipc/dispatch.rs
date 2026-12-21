@@ -146,6 +146,9 @@ impl Call {
                 | Request::AccountPlanPreview(_)
                 | Request::AccountModelOptionsRefresh(_)
                 | Request::AccountCreate(_)
+                | Request::AccountProfileReview(_)
+                | Request::AccountProfileConfirm(_)
+                | Request::AccountProfileCancel(_)
                 | Request::AccountRegister(_)
                 | Request::AccountImportPreview(_)
                 | Request::AccountImportConfirm(_)
@@ -276,6 +279,8 @@ impl Service {
             .unwrap_or_default();
         let decoded = if (op == crate::wire::accounts::MODEL_CATALOG_REFRESH
             && !features.account_model_catalog)
+            || (crate::wire::accounts::PROFILE_RECOVERY_OPS.contains(&op.as_str())
+                && !features.account_profile_recovery)
             || (crate::wire::accounts::PLAN_OPS.contains(&op.as_str()) && !features.account_plan)
         {
             Err(DecodeError::UnknownOp { id, op: op.clone() })
@@ -298,6 +303,16 @@ impl Service {
                         )
                     {
                         return Err(DecodeError::UnknownOp { id, op: op.clone() });
+                    }
+                    if let Request::AccountModelOptions(call) = &request
+                        && call.args.passive.is_some()
+                        && (!features.account_model_catalog_passive
+                            || call.args.client != AccountClient::Codex)
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: "/args/passive".into(),
+                        });
                     }
                     if let Request::EventsSubscribe(call) = &request
                         && let Some(index) = call.args.topics.iter().position(|topic| {
@@ -765,6 +780,9 @@ impl Service {
                 | Request::MeetingDelete(_)
                 | Request::AccountImportPreview(_)
                 | Request::AccountImportConfirm(_)
+                | Request::AccountProfileReview(_)
+                | Request::AccountProfileConfirm(_)
+                | Request::AccountProfileCancel(_)
                 | Request::AccountImportCancel(_)
                 | Request::MeetingEdit(_)
         ) && (principal.kind != PrincipalKind::Owner
@@ -1122,15 +1140,27 @@ impl Service {
                 icons: self.client_icons.clone(),
             }),
             Request::AccountModelOptions(request) => {
+                let args = &request.args;
+                let selection = ResolveArgs {
+                    client: args.client,
+                    account_id: args.account_id.clone(),
+                    role_id: args.role_id.clone(),
+                    project_id: args.project_id.clone(),
+                };
                 if call.features.account_model_catalog {
-                    let args = &request.args;
                     object(self.model_catalog_with_profile_status(
                         call.features.account_profile_status,
-                        args,
-                        || self.read_model_catalog(args),
+                        &selection,
+                        || {
+                            if args.passive == Some(true) {
+                                self.read_model_catalog_passive(&selection)
+                            } else {
+                                self.read_model_catalog(&selection)
+                            }
+                        },
                     )?)
                 } else {
-                    object(self.account_model_options(&request.args)?)
+                    object(self.account_model_options(&selection)?)
                 }
             }
             Request::AccountModelOptionsRefresh(request) => {
@@ -1657,6 +1687,13 @@ fn dispatch_module(
                 );
                 object(result)
             }),
+        Request::AccountProfileReview(call) => service.profile_review(&call.args.account_id),
+        Request::AccountProfileConfirm(call) => service.profile_confirm(
+            receipt.ok_or_else(internal)?,
+            &call.args.review_id,
+            call.args.accept_new_registration,
+        ),
+        Request::AccountProfileCancel(call) => service.profile_cancel(&call.args.review_id),
         Request::AccountImportPreview(call) => service.import_preview(&call.args).map(object),
         Request::AccountImportConfirm(call) => {
             service.import_confirm(&call.args.preview_id).map(object)

@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::service_helpers::{Core, hello};
 
 mod profile_binding;
+mod profile_recovery_ipc;
 mod profile_status;
 mod usage;
 

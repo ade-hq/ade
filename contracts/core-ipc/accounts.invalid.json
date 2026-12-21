@@ -1711,6 +1711,123 @@
           }
         }
       }
+    },
+    {
+      "name": "reject invalid profile review arguments",
+      "ref": "accounts.schema.json#/$defs/profile_review_request",
+      "message": {
+        "t": "req",
+        "id": 921,
+        "op": "account.profile.review",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000502",
+          "path": "/fixture/untrusted"
+        }
+      }
+    },
+    {
+      "name": "reject profile review without was_default",
+      "ref": "accounts.schema.json#/$defs/profile_review_response",
+      "message": {
+        "t": "res",
+        "id": 921,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "review_id": "019c0000-0000-7000-8000-000000000501",
+          "account_id": "019c0000-0000-7000-8000-000000000502",
+          "expires_at": "2026-12-21T17:00:00.000Z",
+          "projects": [
+            {
+              "id": "019c0000-0000-7000-8000-000000000503",
+              "name": "Example"
+            }
+          ],
+          "roles": [
+            {
+              "id": "019c0000-0000-7000-8000-000000000504",
+              "name": "Developer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "reject invalid profile confirm arguments",
+      "ref": "accounts.schema.json#/$defs/profile_confirm_request",
+      "message": {
+        "t": "req",
+        "id": 922,
+        "op": "account.profile.confirm",
+        "op_id": "019c0000-0000-7000-8000-000000000506",
+        "args": {
+          "review_id": "019c0000-0000-7000-8000-000000000501",
+          "accept_new_registration": false
+        }
+      }
+    },
+    {
+      "name": "reject profile confirm without new_account_id",
+      "ref": "accounts.schema.json#/$defs/profile_confirm_response",
+      "message": {
+        "t": "res",
+        "id": 922,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account_id": "019c0000-0000-7000-8000-000000000502",
+          "label": "New registration"
+        }
+      }
+    },
+    {
+      "name": "reject confirmation without operation ID",
+      "ref": "accounts.schema.json#/$defs/profile_confirm_request",
+      "message": {
+        "t": "req",
+        "id": 922,
+        "op": "account.profile.confirm",
+        "args": {
+          "review_id": "019c0000-0000-7000-8000-000000000501",
+          "accept_new_registration": true
+        }
+      }
+    },
+    {
+      "name": "reject invalid profile cancel arguments",
+      "ref": "accounts.schema.json#/$defs/profile_cancel_request",
+      "message": {
+        "t": "req",
+        "id": 923,
+        "op": "account.profile.cancel",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000502"
+        }
+      }
+    },
+    {
+      "name": "reject profile cancel without cancelled",
+      "ref": "accounts.schema.json#/$defs/profile_cancel_response",
+      "message": {
+        "t": "res",
+        "id": 923,
+        "ev": 1,
+        "ok": true,
+        "result": {}
+      }
+    },
+    {
+      "name": "reject a passive flag that permits probing",
+      "ref": "accounts.schema.json#/$defs/model_options_request",
+      "message": {
+        "t": "req",
+        "id": 924,
+        "op": "account.model_options",
+        "args": {
+          "client": "codex",
+          "passive": false
+        }
+      }
     }
   ]
 }

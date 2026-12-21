@@ -99,6 +99,9 @@ requests! {
     AccountProbeHome(Call<accounts::ProbeHomeArgs>) => "account.probe_home", "accounts", "probe_home_request";
     AccountList(Call<accounts::ListArgs>) => "account.list", "accounts", "list_request";
     AccountRegister(IdempotentCall<accounts::RegisterArgs>) => "account.register", "accounts", "register_request";
+    AccountProfileReview(Call<accounts::AccountIdArgs>) => "account.profile.review", "accounts", "profile_review_request";
+    AccountProfileConfirm(IdempotentCall<accounts::ProfileConfirmArgs>) => "account.profile.confirm", "accounts", "profile_confirm_request";
+    AccountProfileCancel(Call<accounts::ProfileCancelArgs>) => "account.profile.cancel", "accounts", "profile_cancel_request";
     AccountImportPreview(Call<accounts::ImportPreviewArgs>) => "account.import.preview", "accounts", "import_preview_request";
     AccountImportConfirm(Call<accounts::ImportTokenArgs>) => "account.import.confirm", "accounts", "import_confirm_request";
     AccountImportCancel(Call<accounts::ImportTokenArgs>) => "account.import.cancel", "accounts", "import_cancel_request";
@@ -113,7 +116,7 @@ requests! {
     AccountReadLimits(Call<accounts::AccountIdArgs>) => "account.read_limits", "accounts", "read_limits_request";
     AccountQwenConsoleReport(Call<accounts::QwenConsoleArgs>) => "account.qwen_console_report", "accounts", "qwen_console_report_request";
     AccountSignIn(IdempotentCall<accounts::AccountIdArgs>) => "account.sign_in", "accounts", "sign_in_request";
-    AccountModelOptions(Call<accounts::ResolveArgs>) => "account.model_options", "accounts", "model_options_request";
+    AccountModelOptions(Call<accounts::ModelOptionsArgs>) => "account.model_options", "accounts", "model_options_request";
     AccountModelOptionsRefresh(Call<accounts::ModelOptionsRefreshArgs>) => "account.model_options_refresh", "accounts", "model_options_refresh_request";
     AccountResolve(Call<accounts::ResolveArgs>) => "account.resolve", "accounts", "resolve_request";
     AccountProjectGet(Call<accounts::AccountProjectGetArgs>) => "account.project.get", "accounts", "project_get_request";

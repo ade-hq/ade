@@ -1588,6 +1588,37 @@ semantics. Clients that omit `account_profile_status` still receive
 `auth_required` for these binding failures. An older core can omit the feature
 in its welcome and continue to serve its existing catalogue response.
 
+**Passive catalogue reads.** The optional `account_model_catalog_passive`
+feature requires `account_model_catalog` and grants no additional operations.
+For a visible model menu, a negotiated caller may add `passive: true` to
+`account.model_options`. A Codex read then uses an already qualified executable
+and rechecks the matching home and native cache without starting or waiting
+for a client process. Missing qualification returns an unavailable catalogue.
+The vendor timestamp stays tied to the data. Without negotiation this argument
+is refused. Opening the effort menu never starts a polling loop.
+
+**Local profile recovery.** Only a local owner using peer authentication may
+negotiate `account_profile_recovery`. It requires `accounts`,
+`account_model_catalog` and `account_profile_status`. Without negotiation
+the three operations below return `unknown_op`. Paired devices keep the
+status explanation without gaining a recovery grant.
+
+- `account.profile.review {account_id}` inspects the recorded Codex directory
+  metadata and affected choices. It returns `{review_id, account_id, expires_at,
+  was_default, projects, roles}`. Each project or role carries only its ID
+  and name. A new review replaces the prior one and expires after five minutes.
+  The caller cannot supply a path.
+- `account.profile.cancel {review_id}` returns `{cancelled}` and invalidates a
+  matching outstanding review. Neither operation changes any registration.
+- `account.profile.confirm {review_id, accept_new_registration: true}` requires
+  a separate explicit decision and an operation ID. The core rechecks the
+  folder identity and affected choices, retires the old ID and records a new
+  registration in one transaction. It returns `{account_id, new_account_id,
+  label}`. A matching receipt replays the original result, including after a
+  restart. A new attempt with a cancelled, expired or superseded review fails
+  with `conflict`. A changed selection requires a fresh review. The UI never
+  retries a write automatically. See accounts 2.3 for the retained bindings.
+
 **Freshness and fallback.** For remote catalogues, `stale_at = fetched_at + 5 minutes` initially. This matches Codex’s 300-second TTL. Qwen’s native picker revalidates on open. A qualified subprocess route can start a process on each open after the TTL, subject to the refresh throttle. A validated remote snapshot is `ready` until that instant and `stale` from that instant. A qualified cache with unknown freshness is immediately `stale`. Future or invalid timestamps are unknown. A successful local read of a configured list is `ready` with no remote timestamp. A network failure explicitly identified as offline returns last good rows with `offline`. For the Anthropic Models API, connection failures caused by DNS lookup failure or an unreachable network or host qualify as offline. Other transient failures return last good rows with `stale` and their error. When no snapshot exists, return `unavailable` with no rows and the typed reason when known. A complete successful response may be empty. A partial, malformed or oversized result is a failed refresh. Sign-out, changes of account identity or provider, account removal, and confirmed credential rejection or access denial invalidate the affected snapshot. A snapshot may be reused only while the source can bind it to the same account and provider. Sources without reliable cross-session identity use session-scoped snapshots, dropping access on an unknown or changed binding. A late response may update only the scope and binding under which it started.
 
 **Codex vendor cache.** On a read, use the recorded `fetched_at` from the selected account home's `models_cache.json` when its `client_version` matches the value the installed Codex binary uses for its cache and its opaque `identity` is non-null. If ADE has no verified version for the resolved binary, the read can run or await the shared local `codex --version` probe with a 10-second budget. Bind the entry to the account through its home and ADE's existing sign-in checks (accounts.md 1.5). Compare the identity only in memory against the last accepted value for that account, when one exists. A difference counts as a changed binding and invalidates the previous snapshot. ADE never recomputes the identity, opens authentication files to check it, or persists it (accounts.md 1.3 and 1.5). Apply the same eligibility checks after a verified native update and take the timestamp from the updated entry. A missing or mismatched version, a missing or null identity, or Codex's invalidation marker makes the entry ineligible. A missing, invalid or future timestamp supplies no fetch time. Compute `stale_at` from the accepted timestamp with the usual five-minute window. A matching entry recorded at 15:37 local time therefore shows «Список на 15:37» on either path. A route without qualified refresh still shows the eligible cache with that timestamp and `refreshable: false`.
