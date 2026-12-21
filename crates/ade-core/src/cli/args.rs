@@ -35,6 +35,14 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   worktree list
   worktree create TASK [--branch NAME | --existing-branch NAME] [--base REF]
   worktree remove WORKTREE [--delete-branch] [--accept-ignored DIGEST] [--external]
+  task brief render --file FILE | task brief lint --file FILE
+    Offline, without global options. Use - for stdin. Lint is silent on success.
+    Supply one UTF-8 JSON object (up to 2 MiB). The rendered brief must fit in 64 KiB.
+    Strings: task, kind (implementation|critical|design|research|routine), purpose
+      (work|review), branch, base, destination, base_rules, area_rules, request, scope, acceptance.
+    Booleans: read_only, commit. Research and review require read_only=true.
+    Set commit=false for read-only work. For review only, include report_id and
+    report_sha256 (64 hex digits). The destination is printed, never written.
   task list [--mine] [--closed] | show [KEY] | events [KEY] | report ID
     Board filters: [--board-status STATUS] [--assignee person:UUID|role:UUID]
       [--label LABEL] [--sprint UUID] [--active|--archived]
@@ -78,6 +86,36 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   operation OP_ID
   session open NAME --project KEY --set pm|lead|duty [--timeout SECONDS]
   --help | --version";
+
+pub(super) struct OfflineBrief<'a> {
+    pub file: &'a str,
+    pub render: bool,
+}
+
+// Parse this local command before global options can consume the file name.
+pub(super) fn offline_brief(raw: &[OsString]) -> Result<Option<OfflineBrief<'_>>, Failure> {
+    let [group, command, rest @ ..] = raw else {
+        return Ok(None);
+    };
+    if group != "task" || command != "brief" {
+        return Ok(None);
+    }
+    let [action, flag, file] = rest else {
+        return Err(Failure::usage(
+            "Expected task brief render|lint --file FILE",
+        ));
+    };
+    let render = match action.to_str() {
+        Some("render") => true,
+        Some("lint") => false,
+        _ => return Err(Failure::usage("Expected task brief render or lint")),
+    };
+    let file = file
+        .to_str()
+        .filter(|path| flag == "--file" && !path.is_empty())
+        .ok_or_else(|| Failure::usage("Expected --file followed by a UTF-8 path or -"))?;
+    Ok(Some(OfflineBrief { file, render }))
+}
 
 pub(super) struct Args {
     pub json: bool,

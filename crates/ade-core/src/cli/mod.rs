@@ -22,7 +22,7 @@ use std::{
     env,
     ffi::OsString,
     fs::File,
-    io::Read,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -70,6 +70,25 @@ pub fn main(raw: impl Iterator<Item = OsString>) -> ExitCode {
 }
 
 fn run(raw: Vec<OsString>, json: bool) -> Result<ExitCode, Failure> {
+    if let Some(brief) = args::offline_brief(&raw)? {
+        // Allow for JSON escapes and indentation independently of the output limit.
+        let input = tasks::read_file(brief.file, "brief input", 2 * 1024 * 1024)?;
+        let text = tasks::render_brief(input.as_bytes())?;
+        if brief.render {
+            let mut out = io::stdout().lock();
+            out.write_all(text.as_bytes())
+                .and_then(|()| out.flush())
+                .map_err(|_| {
+                    Failure::new(
+                        1,
+                        "output",
+                        "Could not write the brief",
+                        "Check standard output.",
+                    )
+                })?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let args = Args::parse(raw, json)?;
     match args.command {
         Command::Help => {
