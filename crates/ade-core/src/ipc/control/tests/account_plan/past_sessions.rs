@@ -35,7 +35,7 @@ async fn list(owner: &mut Client, project: &str) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_past_session_hint_skips_a_changed_target_and_keeps_source_resume() {
-    let core = Core::start(FakeContainment::Cgroup);
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, true).await;
     let (source, file) = past(&core, &pair.first.home, Some(&pair.first.id));
@@ -86,6 +86,10 @@ async fn managed_past_session_hint_skips_a_changed_target_and_keeps_source_resum
     assert_eq!(result["terminal"]["agent"]["session_mode"], "resume");
     let launch = last_launch(&core);
     assert_home(&launch, &pair.first);
+    assert_eq!(
+        launch.env.get(OsStr::new("ProgramFiles")),
+        Some(core.program_files.as_deref().unwrap().as_os_str())
+    );
     assert_eq!(source["session_id"], launch.session);
     assert_eq!(fs::read(file).unwrap(), original);
     assert!(!target_file.exists());
