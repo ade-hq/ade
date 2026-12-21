@@ -350,6 +350,7 @@ struct Features {
     agents: bool,
     accounts: bool,
     account_model_catalog: bool,
+    account_profile_status: bool,
     account_plan: bool,
     create_project: bool,
     usage: bool,
@@ -368,6 +369,9 @@ impl Features {
             accounts: has(crate::wire::accounts::FEATURE),
             account_model_catalog: has(crate::wire::accounts::FEATURE)
                 && has(crate::wire::accounts::MODEL_CATALOG_FEATURE),
+            account_profile_status: has(crate::wire::accounts::FEATURE)
+                && has(crate::wire::accounts::MODEL_CATALOG_FEATURE)
+                && has(crate::wire::accounts::PROFILE_STATUS_FEATURE),
             account_plan: has(crate::wire::accounts::PLAN_FEATURE),
             create_project: has(crate::wire::projects::CREATE_FEATURE),
             usage: has(crate::wire::usage::FEATURE),
@@ -386,6 +390,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         agents,
         accounts,
         account_model_catalog,
+        account_profile_status: _,
         account_plan: _,
         create_project,
         usage,
@@ -495,6 +500,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let agents = requested.agents && extension_caller;
     let accounts = requested.accounts && extension_caller;
     let account_model_catalog = requested.account_model_catalog && accounts && owner;
+    let account_profile_status = requested.account_profile_status && account_model_catalog;
     let account_plan = requested.account_plan && accounts && owner;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
@@ -525,6 +531,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 account_model_catalog
                     .then(|| crate::wire::accounts::MODEL_CATALOG_FEATURE.to_owned()),
             )
+            .chain(
+                account_profile_status
+                    .then(|| crate::wire::accounts::PROFILE_STATUS_FEATURE.to_owned()),
+            )
             .chain(account_plan.then(|| crate::wire::accounts::PLAN_FEATURE.to_owned()))
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
@@ -542,6 +552,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 agents,
                 accounts,
                 account_model_catalog,
+                account_profile_status,
                 account_plan,
                 create_project,
                 usage,

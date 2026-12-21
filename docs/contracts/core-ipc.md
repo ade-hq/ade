@@ -1566,6 +1566,28 @@ With the feature enabled, `catalog` is required. Its fields are all required. It
 | `status` | `ready`, `stale`, `offline`, or `unavailable` |
 | `error` | null, or the last attempt's typed reason: `offline`, `timeout`, `rate_limited`, `auth_required`, `access_denied`, `unsupported`, `invalid_catalog`, or `source_failed` |
 
+**Profile status.** The optional `account_profile_status` feature requires both
+`accounts` and `account_model_catalog` and uses their existing owner and paired
+phone grants. With this feature, an otherwise generic authentication failure on
+either catalogue operation can identify a verified issue with the still-selected
+registration.
+
+| Error | Meaning |
+| --- | --- |
+| `profile_changed` | The directory's canonical path or file identity differs from the saved binding. |
+| `profile_missing` | The registered directory is absent. |
+| `profile_not_directory` | The registered path cannot resolve to a directory because a component or the target is not a directory. |
+| `profile_unreadable` | The core could not read the directory or verify its binding. |
+
+A profile error returns `unavailable` with an empty list, no default, no
+snapshot metadata and `refreshable: false`. The response carries no paths or
+file identities. If selection or registration changes before a negotiated reply,
+the core discards the old account's catalogue data. Sign-out, authorization
+refusals, unsupported sources and unresolved accounts keep their existing
+semantics. Clients that omit `account_profile_status` still receive
+`auth_required` for these binding failures. An older core can omit the feature
+in its welcome and continue to serve its existing catalogue response.
+
 **Freshness and fallback.** For remote catalogues, `stale_at = fetched_at + 5 minutes` initially. This matches Codex’s 300-second TTL. Qwen’s native picker revalidates on open. A qualified subprocess route can start a process on each open after the TTL, subject to the refresh throttle. A validated remote snapshot is `ready` until that instant and `stale` from that instant. A qualified cache with unknown freshness is immediately `stale`. Future or invalid timestamps are unknown. A successful local read of a configured list is `ready` with no remote timestamp. A network failure explicitly identified as offline returns last good rows with `offline`. For the Anthropic Models API, connection failures caused by DNS lookup failure or an unreachable network or host qualify as offline. Other transient failures return last good rows with `stale` and their error. When no snapshot exists, return `unavailable` with no rows and the typed reason when known. A complete successful response may be empty. A partial, malformed or oversized result is a failed refresh. Sign-out, changes of account identity or provider, account removal, and confirmed credential rejection or access denial invalidate the affected snapshot. A snapshot may be reused only while the source can bind it to the same account and provider. Sources without reliable cross-session identity use session-scoped snapshots, dropping access on an unknown or changed binding. A late response may update only the scope and binding under which it started.
 
 **Codex vendor cache.** On a read, use the recorded `fetched_at` from the selected account home's `models_cache.json` when its `client_version` matches the value the installed Codex binary uses for its cache and its opaque `identity` is non-null. If ADE has no verified version for the resolved binary, the read can run or await the shared local `codex --version` probe with a 10-second budget. Bind the entry to the account through its home and ADE's existing sign-in checks (accounts.md 1.5). Compare the identity only in memory against the last accepted value for that account, when one exists. A difference counts as a changed binding and invalidates the previous snapshot. ADE never recomputes the identity, opens authentication files to check it, or persists it (accounts.md 1.3 and 1.5). Apply the same eligibility checks after a verified native update and take the timestamp from the updated entry. A missing or mismatched version, a missing or null identity, or Codex's invalidation marker makes the entry ineligible. A missing, invalid or future timestamp supplies no fetch time. Compute `stale_at` from the accepted timestamp with the usual five-minute window. A matching entry recorded at 15:37 local time therefore shows «Список на 15:37» on either path. A route without qualified refresh still shows the eligible cache with that timestamp and `refreshable: false`.

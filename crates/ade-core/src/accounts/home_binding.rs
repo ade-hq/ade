@@ -5,7 +5,14 @@ use std::{fs, io::ErrorKind};
 use ade_platform::{Paths, PlatformError};
 
 use super::{Result, unusable};
-use crate::{store::AccountRecord, supervisor::Service};
+use crate::{
+    store::AccountRecord,
+    supervisor::Service,
+    wire::accounts::{
+        ModelCatalog, ModelCatalogError, ModelCatalogStatus, ModelOptionsResult, ResolveArgs,
+        SignInState,
+    },
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum HomeBindingError {
@@ -31,6 +38,17 @@ impl From<PlatformError> for HomeBindingError {
             PlatformError::NotFound { .. } => Self::Missing,
             PlatformError::Io { source, .. } => source.kind().into(),
             _ => Self::Unreadable,
+        }
+    }
+}
+
+impl From<HomeBindingError> for ModelCatalogError {
+    fn from(cause: HomeBindingError) -> Self {
+        match cause {
+            HomeBindingError::Replaced => Self::ProfileChanged,
+            HomeBindingError::Missing => Self::ProfileMissing,
+            HomeBindingError::NotDirectory => Self::ProfileNotDirectory,
+            HomeBindingError::Unreadable => Self::ProfileUnreadable,
         }
     }
 }
@@ -66,6 +84,85 @@ impl Service {
         self.check_account_home(row)
             .map_err(|_| unusable(&row.account.id, "home_missing"))
     }
+
+    pub(crate) fn model_catalog_with_profile_status(
+        &self,
+        negotiated: bool,
+        selection: &ResolveArgs,
+        catalogue: impl FnOnce() -> Result<ModelOptionsResult>,
+    ) -> Result<ModelOptionsResult> {
+        if !negotiated {
+            return catalogue();
+        }
+
+        let selected = self.model_catalog_account(selection)?;
+        let mut result = catalogue()?;
+        let Some(catalog) = &mut result.catalog else {
+            return Ok(result);
+        };
+        let Some(reply_id) = &catalog.account_id else {
+            return Ok(result);
+        };
+
+        let selected = selected.filter(|row| row.account.id == *reply_id);
+        let binding_issue = selected.as_ref().and_then(|row| {
+            if matches!(
+                row.account.sign_in.state,
+                SignInState::SignedOut | SignInState::Expired
+            ) {
+                return None;
+            }
+            self.check_account_home(row).err()
+        });
+        // Re-resolve after the read or refresh and the filesystem check. The store guard
+        // from either selection must be released before querying the catalogue.
+        let current = self.model_catalog_account(selection)?;
+        let same_scope = selected
+            .as_ref()
+            .zip(current.as_ref())
+            .is_some_and(|(before, after)| same_catalogue_binding(before, after));
+        if same_scope && binding_issue.is_none() {
+            return Ok(result);
+        }
+
+        let error = ModelCatalogError::AuthRequired;
+        let (account_id, account_kind, error) = if same_scope {
+            let error = match catalog.error.unwrap_or(error) {
+                ModelCatalogError::AuthRequired => binding_issue.map_or(error, Into::into),
+                other => other,
+            };
+            (catalog.account_id.take(), catalog.account_kind, error)
+        } else {
+            (None, None, error)
+        };
+        *catalog = ModelCatalog {
+            account_id,
+            account_kind,
+            source: None,
+            fetched_at: None,
+            stale_at: None,
+            published_on: None,
+            refreshable: false,
+            status: ModelCatalogStatus::Unavailable,
+            error: Some(error),
+        };
+        result.default_model = None;
+        result.models.clear();
+        result.refresh_throttled = None;
+        Ok(result)
+    }
+}
+
+fn same_catalogue_binding(before: &AccountRecord, after: &AccountRecord) -> bool {
+    let before_sign_in = &before.account.sign_in;
+    let after_sign_in = &after.account.sign_in;
+    before.account.id == after.account.id
+        && before.account.kind == after.account.kind
+        && before.canonical == after.canonical
+        && before.file_id == after.file_id
+        && before_sign_in.state == after_sign_in.state
+        && before_sign_in.method == after_sign_in.method
+        && before_sign_in.identity == after_sign_in.identity
 }
 
 #[cfg(test)]

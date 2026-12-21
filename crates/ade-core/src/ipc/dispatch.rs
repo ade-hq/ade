@@ -32,7 +32,7 @@ use crate::{
     supervisor::{Service, snapshot},
     wire::{
         DecodeError, JsonObject,
-        accounts::ClientIconsResult,
+        accounts::{ClientIconsResult, ResolveArgs},
         agents::{
             AccountClient, AdapterVerification, DialogueUnavailable, REPORT_OP, RoleListResult,
         },
@@ -1123,13 +1123,29 @@ impl Service {
             }),
             Request::AccountModelOptions(request) => {
                 if call.features.account_model_catalog {
-                    object(self.read_model_catalog(&request.args)?)
+                    let args = &request.args;
+                    object(self.model_catalog_with_profile_status(
+                        call.features.account_profile_status,
+                        args,
+                        || self.read_model_catalog(args),
+                    )?)
                 } else {
                     object(self.account_model_options(&request.args)?)
                 }
             }
-            Request::AccountModelOptionsRefresh(call) => {
-                object(self.refresh_model_catalog(principal, &call.args)?)
+            Request::AccountModelOptionsRefresh(request) => {
+                let args = &request.args;
+                let selection = ResolveArgs {
+                    client: args.client,
+                    account_id: Some(args.account_id.clone()),
+                    role_id: None,
+                    project_id: None,
+                };
+                object(self.model_catalog_with_profile_status(
+                    call.features.account_profile_status,
+                    &selection,
+                    || self.refresh_model_catalog(principal, args),
+                )?)
             }
             Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
             Request::AccountCheckSignIn(call) => {

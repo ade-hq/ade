@@ -31,6 +31,7 @@ const PLAN_SET: &str = "account.plan.set";
 const PLAN_PREVIEW: &str = "account.plan.preview";
 pub(crate) const PLAN_OPS: &[&str] = &[PLAN_GET, PLAN_SET, PLAN_PREVIEW];
 pub(crate) const MODEL_CATALOG_FEATURE: &str = "account_model_catalog";
+pub(crate) const PROFILE_STATUS_FEATURE: &str = "account_profile_status";
 pub(crate) const MODEL_CATALOG_REFRESH: &str = "account.model_options_refresh";
 pub(crate) const OPS: &[&str] = &[
     "account.detect",
@@ -837,7 +838,11 @@ wire_enum!(ModelCatalogError {
     AccessDenied,
     Unsupported,
     InvalidCatalog,
-    SourceFailed
+    SourceFailed,
+    ProfileChanged,
+    ProfileMissing,
+    ProfileNotDirectory,
+    ProfileUnreadable
 });
 wire_enum!(ModelRefreshMode { IfStale, Force });
 

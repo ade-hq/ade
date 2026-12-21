@@ -340,6 +340,20 @@
         "result": { "default_model": null, "models": [], "efforts": [] } }
     },
     {
+      "name": "unavailable catalogue with profile_unknown",
+      "ref": "accounts.schema.json#/$defs/model_options_response",
+      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
+        "result": {
+          "default_model": null, "efforts": ["low", "high"], "models": [],
+          "catalog": {
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006", "account_kind": "subscription",
+            "source": null, "fetched_at": null, "stale_at": null, "published_on": null,
+            "refreshable": false, "status": "unavailable", "error": "profile_unknown"
+          }
+        }
+      }
+    },
+    {
       "name": "invalid account detect request",
       "ref": "accounts.schema.json#/$defs/detect_request",
       "message": {

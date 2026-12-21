@@ -4519,6 +4519,10 @@ export type Common_AccountModelCatalog = {
     | "unsupported"
     | "invalid_catalog"
     | "source_failed"
+    | "profile_changed"
+    | "profile_missing"
+    | "profile_not_directory"
+    | "profile_unreadable"
     | null;
 };
 
