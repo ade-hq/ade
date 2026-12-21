@@ -16,6 +16,7 @@ use crate::{
 
 mod merge_calls;
 mod sprint_calls;
+mod task_diff;
 impl Service {
     #[cfg(test)]
     pub(crate) fn dispatch_task_as(
@@ -98,6 +99,7 @@ impl Service {
                 request,
                 Request::TaskList(_)
                     | Request::TaskGet(_)
+                    | Request::TaskDiff(_)
                     | Request::SprintList(_)
                     | Request::SprintGet(_)
                     | Request::TaskEvents(_)
@@ -108,6 +110,9 @@ impl Service {
             )
         {
             return Err(tasks::denied(caller, op, "owner_only"));
+        }
+        if let Request::TaskDiff(call) = request {
+            return task_diff::read(self, &store, caller, &call.args).map(object);
         }
         if matches!(
             request,

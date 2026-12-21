@@ -19,7 +19,7 @@ use crate::{
 pub(crate) struct Checkout {
     pub(crate) tree: WorktreeRecord,
     pub(crate) policy: TaskPolicy,
-    stacked_head: Option<String>,
+    pub(crate) stacked_head: Option<String>,
 }
 
 pub(crate) struct ReadyCheckout {

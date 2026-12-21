@@ -5481,6 +5481,29 @@
     "task_list_result": { "type": "object", "required": ["tasks", "next"], "properties": { "tasks": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/TaskSummary" } }, "next": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] } } },
     "task_get_args": { "type": "object", "required": ["task"], "properties": { "task": { "$ref": "#/$defs/TaskRef" } }, "additionalProperties": false },
     "task_get_result": { "type": "object", "required": ["task"], "properties": { "task": { "$ref": "#/$defs/TaskDetail" } } },
+    "task_diff_args": { "type": "object", "required": ["task_id", "project_id", "base", "head"], "properties": {
+      "task_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
+      "base": { "$ref": "#/$defs/CommitId" }, "head": { "$ref": "#/$defs/CommitId" }
+    }, "additionalProperties": false },
+    "TaskDiffLine": { "type": "object", "required": ["kind", "old_line", "new_line", "text"], "properties": {
+      "kind": { "enum": ["context", "add", "delete", "hunk"] },
+      "old_line": { "type": ["integer", "null"], "minimum": 1, "maximum": 4294967295 },
+      "new_line": { "type": ["integer", "null"], "minimum": 1, "maximum": 4294967295 },
+      "text": { "type": "string", "maxLength": 8192 }
+    } },
+    "TaskDiffFile": { "type": "object", "required": ["status", "old_path", "new_path", "binary", "truncated", "lines"], "properties": {
+      "status": { "enum": ["added", "deleted", "modified", "renamed"] },
+      "old_path": { "type": ["string", "null"], "minLength": 1, "maxLength": 4096 },
+      "new_path": { "type": ["string", "null"], "minLength": 1, "maxLength": 4096 },
+      "binary": { "type": "boolean" }, "truncated": { "type": "boolean" },
+      "lines": { "type": "array", "maxItems": 8192, "items": { "$ref": "#/$defs/TaskDiffLine" } }
+    } },
+    "task_diff_result": { "type": "object", "required": ["task_id", "project_id", "base", "head", "files", "truncated"], "properties": {
+      "task_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
+      "base": { "$ref": "#/$defs/CommitId" }, "head": { "$ref": "#/$defs/CommitId" },
+      "files": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/TaskDiffFile" } },
+      "truncated": { "type": "boolean" }
+    } },
     "task_events_args": { "type": "object", "required": ["task_id"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "before_n": { "type": "integer", "minimum": 1 }, "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }, "additionalProperties": false },
     "task_events_result": { "type": "object", "required": ["events", "next"], "properties": { "events": { "description": "Newest first.", "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/TaskEvent" } }, "next": { "type": ["integer", "null"], "minimum": 1 } } },
     "task_report_args": { "type": "object", "required": ["report_id"], "properties": { "report_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
@@ -5498,7 +5521,8 @@
     "task_policy_get_args": { "type": "object", "required": ["project_id"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
     "task_policy_set_args": { "type": "object", "required": ["project_id", "policy"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "policy": { "$ref": "#/$defs/TaskPolicy" } }, "additionalProperties": false },
     "task_policy_result": { "type": "object", "required": ["policy"], "properties": { "policy": { "$ref": "#/$defs/TaskPolicy" } } },
-    "mail_send_args": { "type": "object", "required": ["project_id", "to", "text"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "to": { "$ref": "#/$defs/TaskMailTo" }, "kind": { "enum": ["note", "question", "answer"] }, "text": { "$ref": "#/$defs/TaskMailText" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "reply_to": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+    "ExpectedTask": { "type": "object", "required": ["assignment_id", "base", "head"], "properties": { "assignment_id": { "$ref": "#/$defs/Uuid7" }, "base": { "$ref": "#/$defs/CommitId" }, "head": { "$ref": "#/$defs/CommitId" } }, "additionalProperties": false },
+    "mail_send_args": { "type": "object", "required": ["project_id", "to", "text"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "to": { "$ref": "#/$defs/TaskMailTo" }, "kind": { "enum": ["note", "question", "answer"] }, "text": { "$ref": "#/$defs/TaskMailText" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "expected_task": { "$ref": "#/$defs/ExpectedTask" }, "reply_to": { "$ref": "#/$defs/Uuid7" } }, "dependentRequired": { "expected_task": ["task_id"] }, "additionalProperties": false },
     "mail_result": { "type": "object", "required": ["message"], "properties": { "message": { "$ref": "#/$defs/TaskMail" } } },
     "mail_inbox_args": { "type": "object", "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 100 }, "task_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
     "mail_inbox_result": { "type": "object", "required": ["messages", "more"], "properties": { "messages": { "description": "Oldest first, not acknowledged; now marked delivered to the caller.", "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/TaskMail" } }, "more": { "type": "integer", "minimum": 0 } } },

@@ -81,6 +81,16 @@ A task offers one subject for review and merge:
 
 A `ready` return without a commit makes its report the subject and replaces the one before. A review of the earlier report does not count for the new one, unless the text is the same byte for byte (5.2).
 
+#### Reading a commit comparison
+
+With `task_diff`, a client calls `task.diff {task_id, project_id, base, head}` for the commit subject on display. Both commits are full lowercase object IDs. The core authorizes the journal task and its project, verifies the registered checkout and branch tip, and computes the base by 1.3. For a remote target it uses the local tracking ref when present, otherwise the local target branch. It never fetches. The task, checkout and refs are checked again before replying. A head mismatch gives `stale_head`, a changed base gives `conflict` with reason `changed`, and a task without a commit gives `conflict` with reason `other_report`. An unreadable checkout or object gives `unavailable`.
+
+The response repeats the four verified fields and adds `files` and `truncated`. Only committed trees contribute. Each file has `status` (`added`, `deleted`, `modified`, `renamed`), nullable `old_path` and `new_path`, `binary`, `truncated` and `lines`. Paths are repository-relative. The absent side of an addition or deletion is null. A path that cannot be represented exactly is null and marks the file incomplete. A pure rename may have no lines. Git binary patches have no source lines. The Git large-file threshold is 4 MiB and inexact rename detection is limited to 64 candidates per side.
+
+Each line carries inert UTF-8 `text`, `kind` and nullable one-based `old_line` and `new_line`. Context has both coordinates, `delete` only the old one and `add` only the new one. A `hunk` marks a range, a mode change or a missing final newline and has neither coordinate. Render text literally. Anchor comments only to numbered lines on the indicated side.
+
+The core admits up to four comparisons at once and returns `too_many_requests` above that limit. It takes a repository turn and gives the Git reads one 30-second deadline. It parses at most 4 MiB of patch input and returns at most 128 files, 8192 lines and 384 KiB of paths and text before JSON escaping. A path may occupy 4096 bytes and a line 8192 bytes. Omitted content sets `truncated` on the affected file and the result. Omitted files also set the result flag. An empty, complete list means the trees agree. A truncated result cannot establish complete inspection.
+
 ### 1.4 The journal
 
 Every change of a task adds one row to `task_events` in the transaction that makes the change. `n` is one counter for the whole store, strictly increasing, and is never reused. Rows are never edited. The kinds:
@@ -427,6 +437,8 @@ Keep the existing nullable `nudge` field for wire and store compatibility. A new
 - `mail.list` is the read for the UI and for a lead who looks at a task: the messages of a task, a role, a session or the owner, newest first. It changes no state.
 
 `RoleMessages` (handover 6) returns a role's messages that are not confirmed, oldest first, without marking them. They stay in the mailbox, and the new agent confirms them itself.
+
+For a line comment the client must negotiate `task_diff`, refresh the comparison, and send `task_id` and `expected_task {assignment_id, base, head}` with `mail.send`. Include the file, side, line and revision in the message. Never retry a refusal as unguarded mail. After checking for a replay, the core compares the open task, current assignment, resolved recipient and stored commit subject under the journal lock. The subject comes from the current assignment when pinned, otherwise the current merge member or latest review with its latest verification. A missing or stale match gives `conflict` with reason `changed`. The guard reads no Git state. Ordinary sends and replay of an accepted operation keep their usual semantics.
 
 ### 3.5 No future times
 
@@ -997,6 +1009,8 @@ The operations, the events and the topic below form the protocol-1 feature `task
 
 The types, args and results go into `common.schema.json`, in one block at the end of `$defs`. The request and response wrappers go into a new family file `tasks.schema.json`, with `tasks.valid.json` and `tasks.invalid.json`; the events into `events.schema.json`.
 
+The optional `task_diff` feature requires `tasks` and `agents`. Without negotiation, `task.diff` gives `unknown_op` and `mail.send` rejects `expected_task` as `invalid_argument`. Clients must also check their grants.
+
 ### 7.2 Operations
 
 Columns as in core-ipc 4.1. The wrapper names follow the operation, such as `task_create_request`. The [built-in board contract](task-board.md) defines sprint operations in the same `tasks` family.
@@ -1005,6 +1019,7 @@ Columns as in core-ipc 4.1. The wrapper names follow the operation, such as `tas
 | --- | --- | --- | --- | --- |
 | `task.list` | read | project | none needed | `task_list_args` / `task_list_result` |
 | `task.get` | read | task | none needed | `task_get_args` / `task_get_result` |
+| `task.diff` | read | task | none needed | `task_diff_args` / `task_diff_result` |
 | `task.events` | read | task | none needed | `task_events_args` / `task_events_result` |
 | `task.report` | read | task | none needed | `task_report_args` / `task_report_result` |
 | `task.create` | write | project | `op_id` | `task_create_args` / `task_result` |
@@ -1042,7 +1057,7 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 
 | Operation | `pm` | `lead` | `duty` | `worker` | `reviewer` | `agent` | outside |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `task.list`, `task.get`, `task.events`, `task.report`, `task.policy.get`, `mail.list`, `merge.check` | P | P | P | P | P | P | all |
+| `task.list`, `task.get`, `task.diff`, `task.events`, `task.report`, `task.policy.get`, `mail.list`, `merge.check` | P | P | P | P | P | P | all |
 | `task.create`, `task.comment`, `task.archive` | P | P | no | no | no | no | no |
 | `sprint.list`, `sprint.get` | P | P | P | P | P | P | all |
 | `sprint.create`, `sprint.update`, `sprint.start`, `sprint.preview`, `sprint.complete` | P | P | no | no | no | no | no |
@@ -1312,6 +1327,29 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
   "task_list_result": { "type": "object", "required": ["tasks", "next"], "properties": { "tasks": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/TaskSummary" } }, "next": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] } } },
   "task_get_args": { "type": "object", "required": ["task"], "properties": { "task": { "$ref": "#/$defs/TaskRef" } }, "additionalProperties": false },
   "task_get_result": { "type": "object", "required": ["task"], "properties": { "task": { "$ref": "#/$defs/TaskDetail" } } },
+  "task_diff_args": { "type": "object", "required": ["task_id", "project_id", "base", "head"], "properties": {
+    "task_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
+    "base": { "$ref": "#/$defs/CommitId" }, "head": { "$ref": "#/$defs/CommitId" }
+  }, "additionalProperties": false },
+  "TaskDiffLine": { "type": "object", "required": ["kind", "old_line", "new_line", "text"], "properties": {
+    "kind": { "enum": ["context", "add", "delete", "hunk"] },
+    "old_line": { "type": ["integer", "null"], "minimum": 1, "maximum": 4294967295 },
+    "new_line": { "type": ["integer", "null"], "minimum": 1, "maximum": 4294967295 },
+    "text": { "type": "string", "maxLength": 8192 }
+  } },
+  "TaskDiffFile": { "type": "object", "required": ["status", "old_path", "new_path", "binary", "truncated", "lines"], "properties": {
+    "status": { "enum": ["added", "deleted", "modified", "renamed"] },
+    "old_path": { "type": ["string", "null"], "minLength": 1, "maxLength": 4096 },
+    "new_path": { "type": ["string", "null"], "minLength": 1, "maxLength": 4096 },
+    "binary": { "type": "boolean" }, "truncated": { "type": "boolean" },
+    "lines": { "type": "array", "maxItems": 8192, "items": { "$ref": "#/$defs/TaskDiffLine" } }
+  } },
+  "task_diff_result": { "type": "object", "required": ["task_id", "project_id", "base", "head", "files", "truncated"], "properties": {
+    "task_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
+    "base": { "$ref": "#/$defs/CommitId" }, "head": { "$ref": "#/$defs/CommitId" },
+    "files": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/TaskDiffFile" } },
+    "truncated": { "type": "boolean" }
+  } },
   "task_events_args": { "type": "object", "required": ["task_id"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "before_n": { "type": "integer", "minimum": 1 }, "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }, "additionalProperties": false },
   "task_events_result": { "type": "object", "required": ["events", "next"], "properties": { "events": { "description": "Newest first.", "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/TaskEvent" } }, "next": { "type": ["integer", "null"], "minimum": 1 } } },
   "task_report_args": { "type": "object", "required": ["report_id"], "properties": { "report_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
@@ -1329,7 +1367,8 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
   "task_policy_get_args": { "type": "object", "required": ["project_id"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
   "task_policy_set_args": { "type": "object", "required": ["project_id", "policy"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "policy": { "$ref": "#/$defs/TaskPolicy" } }, "additionalProperties": false },
   "task_policy_result": { "type": "object", "required": ["policy"], "properties": { "policy": { "$ref": "#/$defs/TaskPolicy" } } },
-  "mail_send_args": { "type": "object", "required": ["project_id", "to", "text"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "to": { "$ref": "#/$defs/TaskMailTo" }, "kind": { "enum": ["note", "question", "answer"] }, "text": { "$ref": "#/$defs/TaskMailText" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "reply_to": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+  "ExpectedTask": { "type": "object", "required": ["assignment_id", "base", "head"], "properties": { "assignment_id": { "$ref": "#/$defs/Uuid7" }, "base": { "$ref": "#/$defs/CommitId" }, "head": { "$ref": "#/$defs/CommitId" } }, "additionalProperties": false },
+  "mail_send_args": { "type": "object", "required": ["project_id", "to", "text"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "to": { "$ref": "#/$defs/TaskMailTo" }, "kind": { "enum": ["note", "question", "answer"] }, "text": { "$ref": "#/$defs/TaskMailText" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "expected_task": { "$ref": "#/$defs/ExpectedTask" }, "reply_to": { "$ref": "#/$defs/Uuid7" } }, "dependentRequired": { "expected_task": ["task_id"] }, "additionalProperties": false },
   "mail_result": { "type": "object", "required": ["message"], "properties": { "message": { "$ref": "#/$defs/TaskMail" } } },
   "mail_inbox_args": { "type": "object", "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 100 }, "task_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
   "mail_inbox_result": { "type": "object", "required": ["messages", "more"], "properties": { "messages": { "description": "Oldest first, not acknowledged; now marked delivered to the caller.", "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/TaskMail" } }, "more": { "type": "integer", "minimum": 0 } } },
