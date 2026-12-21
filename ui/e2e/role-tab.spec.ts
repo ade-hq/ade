@@ -2626,7 +2626,10 @@ test.describe("account move", () => {
       await restart.getByRole("combobox", { name: "Модель" }).click();
       await restart
         .getByRole("listbox", { name: "Модель" })
-        .getByRole("option", { name: "По умолчанию", exact: true })
+        .getByRole("option", {
+          name: "По умолчанию · Claude Opus 5.5",
+          exact: true,
+        })
         .click();
       await restart.getByRole("combobox", { name: "Усилие" }).click();
       await restart.getByRole("option", { name: "По умолчанию" }).click();
