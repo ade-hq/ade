@@ -280,7 +280,7 @@ function bridge(setup: Setup) {
   });
 }
 
-async function open(page: Page, language: string) {
+async function open(page: Page, language: string, fromProjects = false) {
   await addCoreBridge<Setup>(page, bridge, {
     language,
     welcome: fixtureWelcome,
@@ -291,7 +291,16 @@ async function open(page: Page, language: string) {
     role: workerRole,
     epoch,
   });
-  await page.goto(`/?project=${teamId}&tab=code`);
+  if (fromProjects) {
+    await page.goto("/");
+    await page
+      .locator("nav.rail .project-list")
+      .getByRole("link", { name: teamProject.name, exact: true })
+      .click();
+    await page.getByRole("tab", { name: "Code", exact: true }).click();
+  } else {
+    await page.goto(`/?project=${teamId}&tab=code`);
+  }
   const panel = page.locator(".project-panel-code .task-changes");
   const picker = panel.getByRole("combobox");
   await expect(picker).toBeVisible();
@@ -422,6 +431,33 @@ for (const width of [390, 1024, 1200, 1440]) {
           animations: "disabled",
           fullPage: width === 390,
         });
+      });
+    }
+
+    if (width === 390 || width === 1200) {
+      test("activates the revision link in place without changing history", async ({
+        page,
+      }) => {
+        const panel = await open(page, "en", true);
+        await panel.getByRole("button", { name: /Head 7/ }).press("Enter");
+        const revisionLink = panel.locator(".tc-comment-revision a");
+        const revision = panel.locator(".tc-revision");
+        const historyEntry = () =>
+          page.evaluate(() => {
+            const state: unknown = history.state;
+            return { url: location.href, length: history.length, state };
+          });
+        const before = await historyEntry();
+        expect(before.state).toEqual({ adeOpenedProject: true });
+        for (const activate of [
+          () => (width === 390 ? revisionLink.tap() : revisionLink.click()),
+          () => revisionLink.press("Enter"),
+        ]) {
+          await activate();
+          await expect(revision).toBeFocused();
+          await expect(revision).toBeInViewport({ ratio: 1 });
+          expect(await historyEntry()).toEqual(before);
+        }
       });
     }
   });

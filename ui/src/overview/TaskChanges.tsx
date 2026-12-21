@@ -14,6 +14,7 @@ import type {
   Common_TaskSummary,
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
+import { opensInPlace } from "../shell/Sections";
 import {
   access,
   compare,
@@ -359,6 +360,17 @@ export function TaskChanges(props: { project: string }) {
                 <a
                   href={`#${revisionId}`}
                   title={`${draft.base} → ${draft.head}`}
+                  onClick={(event) => {
+                    if (!opensInPlace(event)) return;
+                    event.preventDefault();
+                    const target = document.getElementById(revisionId);
+                    if (!target || !isRendered(target)) return;
+                    target.scrollIntoView({
+                      block: "center",
+                      inline: "nearest",
+                    });
+                    target.focus({ preventScroll: true });
+                  }}
                 >
                   <code translate="no">
                     {draft.base.slice(0, 10)} → {draft.head.slice(0, 10)}
