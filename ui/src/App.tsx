@@ -272,13 +272,15 @@ export function App(props: {
     void untrack(() => backups?.check(true));
   });
   // Keep the recheck available during the core's connection backoff.
-  const coreUnavailable = createMemo((previous = false) => {
-    const state = core?.connection().state;
-    return (
-      state !== "live" &&
-      (previous || state === "failed" || startupStore()?.core === "degraded")
-    );
-  });
+  const coreUnavailable = createMemo<boolean>(
+    (previous: boolean = false): boolean => {
+      const state = core?.connection().state;
+      return (
+        state !== "live" &&
+        (previous || state === "failed" || startupStore()?.core === "degraded")
+      );
+    },
+  );
   const backupStartupFailed = () =>
     coreUnavailable() &&
     backups?.initialFailure() === true &&
