@@ -346,3 +346,58 @@ fn requests_after_the_handshake_run_together() {
     assert_eq!(session.read()["id"], 2);
     session.finish();
 }
+
+#[test]
+fn orchard_entry_selected_with_a_missing_variable_reports_that_reason() {
+    let data = data_with(
+        r#"{"mcpServers": {"orchard-tools": {"url": "http://${ORCHARD_MCP_ADDRESS}/mcp"}}}"#,
+    );
+    let launcher = install_launcher(&data.path().canonicalize().unwrap(), Path::new(CORE)).unwrap();
+    let mut child = Command::new(launcher)
+        .arg("orchard-tools")
+        .env_clear()
+        // Entry-only control. The joined test passes the value from attach_for_project.
+        .env("ADE_MCP_ON", format!("{REVISION}:orchard-tools"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18"}})
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    )
+    .unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let replies: Vec<Value> = BufReader::new(&output.stdout[..])
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["id"], 1);
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "orchard-tools");
+    assert_eq!(replies[1]["id"], 2);
+    assert_eq!(replies[1]["result"]["tools"], json!([]));
+    let reason = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        reason.trim(),
+        "ade-mcp: orchard-tools: no tools: the launch environment has no variable ORCHARD_MCP_ADDRESS"
+    );
+}

@@ -5,6 +5,9 @@
 
 use std::{collections::BTreeMap, path::Path};
 
+#[path = "fixtures/orchard_mcp.rs"]
+mod orchard_mcp;
+
 use ade_core::{
     claude::{LaunchAccount, LaunchPlan, LaunchRequest},
     homes::{
@@ -922,4 +925,314 @@ fn an_entry_ade_generated_into_a_populated_created_home_is_not_the_owners_and_ke
     let servers = servers_of(&plan.files[0].1);
     assert_eq!(servers, ["search"]);
     assert!(plan.spec.env.get("DOCS_TOKEN".as_ref()).is_none());
+}
+
+#[test]
+#[ignore = "launched with a disposable home by the ORCH-7 test"]
+fn orchard_fake_client() {
+    orchard_mcp::fake_client();
+}
+
+#[test]
+fn orchard_project_selection_reaches_the_generated_entry_and_off_runs_stay_empty() {
+    use std::{collections::BTreeSet, ffi::OsStr, fs, io::Write};
+
+    use ade_core::homes::{
+        Approval, Client, Owner, Scope, TargetId,
+        catalogue::{self, CatalogueRecord, Fixed, SourceCatalogue},
+        manifest::{Manifest, ManifestStore},
+        project::{Approvals, Handover, Payload, Projection},
+        rows::{HomeClass, HomeSpec},
+    };
+    use orchard_mcp::{ADDRESS_VAR, CASE, MARKER, OrchardServer, SERVER, TOOL, call};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let paths = ade_platform::fake::test_paths(&root, "orchard").unwrap();
+    let data = paths.dirs().data.clone();
+    let owner = paths.home().to_owned();
+    fs::create_dir_all(&owner).unwrap();
+    let launcher = ade_core::ade_mcp::install_launcher(&data, Path::new(CORE)).unwrap();
+    let source = SourceRepo::open(&*paths, &StdGit).unwrap();
+    let committed = source
+        .revise(&Change {
+            put: vec![(
+                "catalogue/mcp.jsonc".into(),
+                json!({"mcpServers": {SERVER: {"url": format!("http://${{{ADDRESS_VAR}}}/mcp")}}})
+                    .to_string()
+                    .into_bytes(),
+            )],
+            remove: vec![],
+            message: "ORCH-7 catalogue".into(),
+        })
+        .unwrap();
+    let (revision, catalogue) = catalogue_at_head(&*paths, &StdGit).unwrap().unwrap();
+    assert_eq!(revision, committed);
+    assert_eq!(catalogue.servers.len(), 1);
+    assert_eq!(catalogue.servers[0].name, SERVER);
+    assert!(
+        catalogue.servers[0].on,
+        "grove explicitly overrides an on default"
+    );
+    let record = Fixed(
+        SourceCatalogue {
+            paths: &*paths,
+            git: &StdGit,
+        }
+        .servers(&revision)
+        .unwrap(),
+    );
+    let manifests = ManifestStore::new(data.join("projection"), paths.clone());
+
+    let generate =
+        |root: &Path, account_id: &str, class: HomeClass, approvals: Approvals, scope| {
+            let mut projection = Projection {
+                client: Client::Codex,
+                revision: revision.clone(),
+                targets: vec![],
+                deletions: vec![],
+                left_to_writer: vec![],
+            };
+            fs::create_dir_all(root).unwrap();
+            catalogue::extend(
+                &mut projection,
+                &HomeSpec {
+                    client: Client::Codex,
+                    class,
+                    root: root.to_owned(),
+                    user_home: owner.clone(),
+                },
+                &data,
+                &approvals,
+                root,
+                &record,
+                &BTreeSet::new(),
+            )
+            .unwrap();
+            let [target] = projection.targets.as_slice() else {
+                panic!("one generated catalogue target");
+            };
+            let Payload::Key(value) = &target.payload else {
+                panic!("the generated entry is a config key");
+            };
+            assert_eq!(
+                target.id,
+                TargetId::key(
+                    root.join("config.toml").to_string_lossy().into_owned(),
+                    &["mcp_servers", SERVER]
+                )
+            );
+            write(
+                &root.join("config.toml"),
+                &toml::to_string(&json!({"mcp_servers": {SERVER: value}})).unwrap(),
+            );
+            manifests
+                .write(&Manifest::from_projection(
+                    account_id,
+                    1,
+                    "orch-7",
+                    &projection,
+                ))
+                .unwrap();
+            let manifest = manifests.active(account_id).unwrap().unwrap();
+            assert_eq!(manifest.revision, revision);
+            let [entry] = manifest.entries.as_slice() else {
+                panic!("one active manifest entry");
+            };
+            assert_eq!(entry.id(), target.id);
+            assert_eq!(entry.scope, scope);
+            assert_eq!(entry.owner, Owner::Ade);
+            assert_eq!(
+                entry.approval,
+                if scope == Scope::CreatedHome {
+                    Approval::CreatedHomeConsent
+                } else {
+                    Approval::Handover
+                }
+            );
+            let entry = orchard_mcp::configured_entry(root).unwrap();
+            // The generated command is extensionless. On Windows the executable installer and process
+            // resolver use the native suffix. Pass the generated command verbatim to Command.
+            let configured = Path::new(entry["command"].as_str().unwrap());
+            assert_eq!(
+                configured.with_extension(std::env::consts::EXE_EXTENSION),
+                launcher
+            );
+        };
+
+    let created_id = "0193f0e8-1111-7222-8333-444455556666";
+    let adopted_id = "0193f0e8-1111-7222-8333-444455556667";
+    let kept_id = "0193f0e8-1111-7222-8333-444455556668";
+    let created = data.join("accounts/codex").join(created_id);
+    let adopted = owner.join(".codex");
+    let kept = owner.join("kept");
+    generate(
+        &created,
+        created_id,
+        HomeClass::Created,
+        Approvals {
+            created_home_consent: true,
+            ..Approvals::default()
+        },
+        Scope::CreatedHome,
+    );
+    generate(
+        &adopted,
+        adopted_id,
+        HomeClass::AdoptedPlain,
+        Approvals {
+            handovers: vec![Handover {
+                target: TargetId::key(
+                    adopted.join("config.toml").to_string_lossy().into_owned(),
+                    &["mcp_servers", SERVER],
+                ),
+                scope: Scope::AdoptedHome,
+            }],
+            ..Approvals::default()
+        },
+        Scope::AdoptedHome,
+    );
+    write(&kept.join("config.toml"), "");
+    assert_eq!(HomeKind::of(&data, Some(&created)), HomeKind::WrittenByAde);
+    assert_eq!(HomeKind::of(&data, Some(&adopted)), HomeKind::Kept);
+    assert_eq!(HomeKind::of(&data, Some(&kept)), HomeKind::Kept);
+
+    let server = OrchardServer::bind();
+    let address = server.address().to_string();
+    let vars = Values(BTreeMap::from([(ADDRESS_VAR.to_owned(), address.clone())]));
+    let attach = |project: &str, generation, home: &Path, account_id: &str, has_projection| {
+        let mut account = account(&root, "orchard-fake-client", "sample-model");
+        account.account_id = account_id.into();
+        account.program = std::env::current_exe().unwrap();
+        account.home = Some(home.to_owned());
+        let dir = root.join(format!("{project}-{generation}"));
+        let mut request = request(&root, &account, None, &dir);
+        request.generation = generation;
+        request.model = Some("sample-model");
+        request.effort = Some("high");
+        let mut plan = LaunchPlan::build_codex(request, Environment::new(), NOW).unwrap();
+        let projected = ade_core::mcp::projected_names(paths.clone(), account_id);
+        assert_eq!(
+            projected,
+            if has_projection { vec![SERVER] } else { vec![] }
+        );
+        assert_eq!(
+            plan.spec.env.get(OsStr::new("CODEX_HOME")),
+            Some(home.as_os_str())
+        );
+        let result = attach_for_project(
+            &mut plan,
+            &data,
+            project,
+            &catalogue,
+            Some(&revision),
+            None,
+            &facts(&root, &owner, Some(home)),
+            &projected,
+            &dir,
+            &vars,
+        );
+        (plan, result)
+    };
+    let enabled = McpAttach::Attached {
+        names: vec![SERVER.to_owned()],
+        missing: vec![],
+    };
+    let run = |project, mode, generation, home: &Path, account_id, on| {
+        let (plan, attached) = attach(project, generation, home, account_id, true);
+        if on {
+            assert_eq!(attached, enabled);
+            assert_eq!(plan.recorded[HASH_KEY], hash_of(&catalogue.servers, None));
+            assert_eq!(
+                plan.spec.env.get(OsStr::new(ON_VARIABLE)),
+                Some(OsStr::new(&on_value(&revision, &[SERVER]))),
+            );
+            assert_eq!(
+                plan.spec.env.get(OsStr::new(ADDRESS_VAR)),
+                Some(OsStr::new(&address))
+            );
+        } else {
+            assert_eq!(attached, McpAttach::Nothing);
+            assert_eq!(plan.spec.env.get(OsStr::new(ON_VARIABLE)), None);
+            assert_eq!(plan.spec.env.get(OsStr::new(ADDRESS_VAR)), None);
+            assert_eq!(plan.recorded[HASH_KEY], hash_of([], None));
+        }
+        let (observed, requests) = server.observe(|| orchard_mcp::run_client(&plan.spec));
+        let count = requests
+            .iter()
+            .filter(|req| req["method"] == "tools/call")
+            .count();
+        if on {
+            assert_eq!(observed.tools[0]["name"], TOOL);
+            assert_eq!(observed.tools.as_array().unwrap().len(), 1);
+            assert_eq!(
+                observed.result.unwrap(),
+                json!({
+                    "content": [{"type": "text", "text": MARKER}],
+                    "structuredContent": {"marker": MARKER, "case": CASE},
+                })
+            );
+            assert!(observed.stderr.is_empty(), "{}", observed.stderr);
+            let methods: Vec<_> = requests
+                .iter()
+                .map(|req| req["method"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                methods,
+                [
+                    "initialize",
+                    "notifications/initialized",
+                    "tools/list",
+                    "tools/call"
+                ]
+            );
+            assert_eq!(count, 1);
+            assert_eq!(requests.last(), Some(&call()));
+        } else {
+            assert_eq!(observed.tools, json!([]));
+            assert!(observed.result.is_none());
+            assert_eq!(
+                observed.stderr.trim(),
+                format!("ade-mcp: {SERVER}: no tools: the server is not on for this launch")
+            );
+            assert!(
+                requests.is_empty(),
+                "unselected relay contacted the server: {requests:?}"
+            );
+        }
+        writeln!(
+            std::io::stdout().lock(),
+            "ORCH-7 os={} client=orchard-fake-client/1 entry=ade-mcp mode={mode} project={project} role=reader generation={generation} case={CASE} home_revision={revision} catalogue_revision={revision} launch_set_hash={} calls={count} selected={on} shutdown=complete",
+            std::env::consts::OS,
+            plan.recorded[HASH_KEY],
+        ).unwrap();
+    };
+
+    save_switch(&data, "orchard", SERVER, Switch::On).unwrap();
+    save_switch(&data, "grove", SERVER, Switch::Off).unwrap();
+    run("orchard", "created", 7, &created, created_id, true);
+    // Orchard is still on here, so grove cannot pass by sharing orchard's latest setting.
+    run("grove", "created", 7, &created, created_id, false);
+    run("orchard", "adopted", 7, &adopted, adopted_id, true);
+    save_switch(&data, "orchard", SERVER, Switch::Off).unwrap();
+    run("orchard", "created", 8, &created, created_id, false);
+
+    save_switch(&data, "orchard", SERVER, Switch::On).unwrap();
+    assert!(manifests.active(kept_id).unwrap().is_none());
+    assert!(orchard_mcp::configured_entry(&kept).is_none());
+    let (missing, selected) = attach("orchard", 7, &kept, kept_id, false);
+    assert_eq!(selected, enabled);
+    assert!(missing.spec.env.get(OsStr::new(ON_VARIABLE)).is_some());
+
+    let owner_config = r#"[mcp_servers.orchard-tools]
+command = "owner-orchard-tools"
+"#;
+    write(&kept.join("config.toml"), owner_config);
+    let (collision, selected) = attach("orchard", 7, &kept, kept_id, false);
+    assert_eq!(selected, McpAttach::Nothing);
+    assert!(collision.spec.env.get(OsStr::new(ON_VARIABLE)).is_none());
+    assert_eq!(
+        fs::read_to_string(kept.join("config.toml")).unwrap(),
+        owner_config
+    );
 }
