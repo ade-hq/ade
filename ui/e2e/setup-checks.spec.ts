@@ -1,7 +1,7 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { once, type EventEmitter } from "node:events";
+import { createServer, type IncomingMessage, type Server } from "node:http";
 import { createRequire } from "node:module";
-import type { AddressInfo } from "node:net";
 import type {
   Common_Account,
   Common_Project,
@@ -395,17 +395,17 @@ function panel(page: Page) {
 type PairedSocket = {
   protocol: string;
   on(event: "message", receive: (message: Buffer) => Promise<void>): void;
-  send(message: string): void;
+  on(event: "error", receive: () => void): void;
+  send(message: string, done: (error?: Error) => void): void;
   terminate(): void;
 };
 
 type PairedServer = EventEmitter & {
-  address(): AddressInfo | string | null;
   clients: ReadonlySet<PairedSocket>;
   close(done: () => void): void;
 };
 
-function pairedServer() {
+function pairedServer(listener: Server) {
   // A mock-only WebSocketRoute copies the offered protocol into its fake
   // socket. Use Playwright's pinned WebSocket server for a real HTTP upgrade.
   const require = createRequire(import.meta.url);
@@ -417,20 +417,194 @@ function pairedServer() {
   );
   const { wsServer } = fromPlaywright("playwright-core/lib/utilsBundle") as {
     wsServer: new (options: {
-      host: string;
-      port: number;
+      server: Server;
       path: string;
       handleProtocols: (protocols: Set<string>) => string | false;
+      verifyClient: (
+        info: { req: IncomingMessage },
+        done: (accepted: boolean, status: number) => void,
+      ) => void;
     }) => PairedServer;
   };
   return new wsServer({
-    host: "127.0.0.1",
-    port: 0,
+    server: listener,
     path: "/core",
     handleProtocols: (protocols) =>
       protocols.has("ade-core.1") ? "ade-core.1" : false,
+    verifyClient: ({ req }, done) => {
+      const address = listener.address();
+      const host =
+        address && typeof address !== "string"
+          ? `${address.address}:${address.port}`
+          : null;
+      done(
+        host !== null &&
+          req.headers.host === host &&
+          req.headers.origin === `http://${host}`,
+        403,
+      );
+    },
   });
 }
+
+const pairedTest = test.extend<{
+  paired: {
+    origin: string;
+    negotiated: string[];
+    core: ReturnType<typeof fixture>;
+  };
+}>({
+  async paired({ baseURL }, use, info) {
+    if (!baseURL)
+      throw new Error("The paired setup fixture needs the preview origin");
+    const preview = new URL(baseURL);
+    if (
+      preview.protocol !== "http:" ||
+      preview.hostname !== "127.0.0.1" ||
+      preview.username ||
+      preview.password
+    )
+      throw new Error("The paired setup fixture needs a loopback preview");
+
+    const core = fixture({
+      phone: true,
+      ops: [
+        "core.status",
+        "events.subscribe",
+        "account.detect",
+        "core.reload_environment",
+      ],
+    });
+    const negotiated: string[] = [];
+    let hellos = 0;
+    let welcomes = 0;
+    let stage = "listener startup";
+    let fixtureFailed = false;
+    const assets = new AbortController();
+    const listener = createServer(async (request, response) => {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        response.writeHead(405, { Allow: "GET, HEAD" }).end();
+        return;
+      }
+      try {
+        const target = request.url;
+        if (!target?.startsWith("/") || target.startsWith("//")) {
+          response.writeHead(400).end();
+          return;
+        }
+        const upstream = new URL(target, preview);
+        if (upstream.origin !== preview.origin) {
+          response.writeHead(400).end();
+          return;
+        }
+        if (upstream.pathname === "/core") {
+          response
+            .writeHead(426, { Connection: "Upgrade", Upgrade: "websocket" })
+            .end();
+          return;
+        }
+        const asset = await fetch(upstream, {
+          headers: { Connection: "close" },
+          redirect: "error",
+          signal: assets.signal,
+        });
+        let body = Buffer.from(await asset.arrayBuffer());
+        if (upstream.pathname === "/" && asset.ok) {
+          const html = body.toString("utf8");
+          if (!html.includes("<head>")) throw new Error("Missing preview head");
+          body = Buffer.from(
+            html.replace(
+              "<head>",
+              '<head><meta name="ade-core" content="lan">',
+            ),
+          );
+          stage = "index served";
+        }
+        response.writeHead(asset.status, {
+          "Content-Type":
+            asset.headers.get("content-type") ?? "application/octet-stream",
+          "Content-Length": body.length,
+          "Cache-Control": "no-store",
+        });
+        response.end(request.method === "HEAD" ? undefined : body);
+      } catch {
+        if (assets.signal.aborted) return;
+        stage = "preview response failed";
+        response.writeHead(502).end();
+      }
+    });
+    const server = pairedServer(listener);
+    server.on("error", () => {
+      stage = "listener error";
+    });
+    server.on("connection", (socket: PairedSocket) => {
+      negotiated.push(socket.protocol);
+      stage = "upgraded";
+      socket.on("error", () => {
+        stage = "socket error";
+      });
+      socket.on("message", async (message) => {
+        try {
+          const frame = JSON.parse(message.toString()) as Request;
+          const hello = frame.t === "hello";
+          if (hello) {
+            hellos += 1;
+            stage = "hello received";
+          }
+          const response = await core.answer(frame);
+          if (response) {
+            socket.send(JSON.stringify(response), (error) => {
+              if (hello) {
+                if (!error) welcomes += 1;
+                stage = error ? "welcome send failed" : "welcome sent";
+              }
+            });
+          }
+        } catch {
+          stage = "frame handling failed";
+          socket.terminate();
+        }
+      });
+    });
+
+    try {
+      listener.listen(0, "127.0.0.1");
+      await once(listener, "listening");
+      const address = listener.address();
+      if (!address || typeof address === "string")
+        throw new Error("The paired setup fixture has no loopback port");
+      stage = "listener ready";
+      await use({
+        origin: `http://127.0.0.1:${address.port}`,
+        negotiated,
+        core,
+      });
+    } catch (error) {
+      fixtureFailed = true;
+      throw error;
+    } finally {
+      assets.abort();
+      for (const socket of server.clients) socket.terminate();
+      const closed = Promise.all([
+        new Promise<void>((resolve) => server.close(resolve)),
+        new Promise<void>((resolve) => listener.close(() => resolve())),
+      ]);
+      listener.closeAllConnections();
+      await closed;
+      if (fixtureFailed || info.status !== info.expectedStatus) {
+        await info.attach("paired-fixture-stage", {
+          body: JSON.stringify({
+            stage,
+            connections: negotiated.length,
+            hellos,
+            welcomes,
+          }),
+          contentType: "application/json",
+        });
+      }
+    }
+  },
+});
 
 for (const [locale, check, missing] of [
   ["en-US", "Check setup", "Missing"],
@@ -848,57 +1022,12 @@ test.describe("setup behavior", () => {
     ).toBe(false);
   });
 
-  test("a paired browser uses only granted reads and never offers refresh", async ({
-    page,
-    baseURL,
-  }) => {
-    const core = fixture({
-      phone: true,
-      ops: [
-        "core.status",
-        "events.subscribe",
-        "account.detect",
-        "core.reload_environment",
-      ],
-    });
-    await page.addInitScript(() =>
-      localStorage.setItem("ade.lan.device.v1", "fixture-session"),
-    );
-    if (!baseURL)
-      throw new Error("The paired setup fixture needs the preview origin");
-    const server = pairedServer();
-    const negotiated: string[] = [];
-    server.on("connection", (socket: PairedSocket) => {
-      negotiated.push(socket.protocol);
-      socket.on("message", async (message) => {
-        const response = await core.answer(
-          JSON.parse(message.toString()) as Request,
-        );
-        if (response) socket.send(JSON.stringify(response));
-      });
-    });
-    await once(server, "listening");
-    try {
-      const address = server.address();
-      if (!address || typeof address === "string")
-        throw new Error("The paired setup fixture has no loopback port");
-      const origin = `http://127.0.0.1:${address.port}`;
-      await page.route(`${origin}/**`, async (route) => {
-        const url = new URL(route.request().url());
-        const preview = new URL(baseURL);
-        preview.pathname = url.pathname;
-        preview.search = url.search;
-        const response = await page.request.get(preview.href);
-        if (url.pathname !== "/") {
-          await route.fulfill({ response });
-          return;
-        }
-        const body = (await response.text()).replace(
-          "<head>",
-          '<head><meta name="ade-core" content="lan">',
-        );
-        await route.fulfill({ response, body });
-      });
+  pairedTest(
+    "a paired browser uses only granted reads and never offers refresh",
+    async ({ page, paired: { origin, negotiated, core } }) => {
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.lan.device.v1", "fixture-session"),
+      );
       await page.goto(origin);
       const setup = panel(page);
       await setup.getByRole("button", { name: "Check setup" }).click();
@@ -937,9 +1066,6 @@ test.describe("setup behavior", () => {
       expect(core.requests.some(({ op }) => op === "project.register")).toBe(
         false,
       );
-    } finally {
-      for (const socket of server.clients) socket.terminate();
-      await new Promise<void>((resolve) => server.close(resolve));
-    }
-  });
+    },
+  );
 });
