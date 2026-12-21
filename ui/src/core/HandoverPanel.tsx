@@ -270,15 +270,30 @@ export function HandoverPanel(props: {
           role_id: agent().role_id,
         },
   );
-  const recoveryScope = createMemo(() => ({
-    client: client(),
-    account: account(),
-    project: props.controls.projectId(),
-    role: agent().role_id,
-    generation: props.terminal.generation,
-    connection: props.controls.client(),
-    actions: props.controls.accounts(),
-  }));
+  const recoveryScope = createMemo(
+    () => ({
+      client: client(),
+      account: account(),
+      project: props.controls.projectId(),
+      role: agent().role_id,
+      terminal: props.terminal.id,
+      generation: props.terminal.generation,
+      connection: props.controls.client(),
+      actions: props.controls.accounts(),
+    }),
+    {
+      // A status update replaces the terminal snapshot, not the review target.
+      equals: (a, b) =>
+        a.client === b.client &&
+        a.account === b.account &&
+        a.project === b.project &&
+        a.role === b.role &&
+        a.terminal === b.terminal &&
+        a.generation === b.generation &&
+        a.connection === b.connection &&
+        a.actions === b.actions,
+    },
+  );
   const catalog = () => modelOptions.options()?.catalog;
   // The negotiated profile reasons join the generated union with the core change.
   const catalogError = (): string | null | undefined => catalog()?.error;
