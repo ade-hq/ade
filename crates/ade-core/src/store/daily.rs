@@ -1,5 +1,6 @@
 //! Daily snapshots of a ready store for Settings and guarded offline restore.
-//! The caller holds the instance guard throughout each operation.
+//! The scheduler and offline restore hold an instance guard. Desktop inventory
+//! only reads published copies, under the same directory lock as the scheduler.
 
 use std::collections::HashSet;
 use std::ffi::{c_int, c_void};
@@ -310,7 +311,50 @@ pub fn restore_id(
     Ok(Some(format!("{basename}@{}", hex::encode(digest))))
 }
 
-pub(super) fn parse_restore_id(id: &str) -> Result<(Candidate, [u8; 32]), StoreError> {
+/// Inventory holds one directory lock across enumeration and verification. An
+/// existing directory without its scheduler lock is not a settled inventory.
+pub(crate) fn desktop_inventory(
+    paths: &dyn Paths,
+    budget: Duration,
+) -> Result<Vec<(Candidate, String)>, StoreError> {
+    let stopping = AtomicBool::new(false);
+    let work = Work::new(budget, &stopping)?;
+    work.check()?;
+    let Some(directory) = existing_directory(paths)? else {
+        work.check()?;
+        return Ok(Vec::new());
+    };
+    let _lock = try_lock(open_regular_nofollow(&directory.join(".lock"))?)?;
+    let names = named_candidates(&directory, &work)?;
+    let mut verified = Vec::new();
+    for candidate in names.iter().take(KEEP) {
+        let path = directory.join(&candidate.id);
+        let digest = hash_copy(open_regular_nofollow(&path)?, io::sink(), &work)?;
+        if verify(&path, candidate, &work)? != Verdict::Valid {
+            return Err(StoreError::InvalidData("daily backup failed verification"));
+        }
+        verified.push((candidate, digest));
+    }
+    let changed = || StoreError::InvalidData("daily backup inventory changed");
+    if names != named_candidates(&directory, &work)? {
+        return Err(changed());
+    }
+    let mut choices = Vec::with_capacity(verified.len());
+    for (candidate, digest) in verified {
+        let path = directory.join(&candidate.id);
+        if hash_copy(open_regular_nofollow(&path)?, io::sink(), &work)? != digest
+            || has_sidecars(&path)?
+        {
+            return Err(changed());
+        }
+        let id = format!("{}@{}", candidate.id, hex::encode(digest));
+        choices.push((candidate.clone(), id));
+    }
+    work.check()?;
+    Ok(choices)
+}
+
+pub(crate) fn parse_restore_id(id: &str) -> Result<(Candidate, [u8; 32]), StoreError> {
     let invalid = || StoreError::InvalidData("invalid daily restore ID");
     let (basename, digest) = id.split_once('@').ok_or_else(invalid)?;
     let candidate = parse(basename).ok_or_else(invalid)?;
@@ -400,6 +444,10 @@ fn lock(paths: &dyn Paths, directory: &Path) -> Result<File, StoreError> {
         }
         Err(error) => return Err(error.into()),
     };
+    try_lock(file)
+}
+
+fn try_lock(file: File) -> Result<File, StoreError> {
     file.try_lock().map_err(|error| match error {
         TryLockError::WouldBlock => StoreError::Platform(PlatformError::Conflict {
             what: "daily backup",
@@ -420,6 +468,9 @@ fn name(version: u64, date: NaiveDate, attempt: u8) -> String {
 fn parse(id: &str) -> Option<Candidate> {
     let (version, rest) = id.strip_prefix("ade-v")?.split_once("-daily-")?;
     let (date, attempt) = rest.strip_suffix(".sqlite3")?.split_once('-')?;
+    if date.len() != 8 || !date.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
     let schema_version = version.parse::<u64>().ok()?;
     let date = NaiveDate::parse_from_str(date, DAY_FORMAT).ok()?;
     let attempt = attempt.parse::<u8>().ok()?;
@@ -456,6 +507,20 @@ fn staged_candidate(path: &Path) -> Option<Candidate> {
 }
 
 fn scan(directory: &Path, work: &Work<'_>) -> Result<Vec<Candidate>, StoreError> {
+    scan_where(directory, work, |path, candidate| {
+        Ok(verify(path, candidate, work)? == Verdict::Valid)
+    })
+}
+
+fn named_candidates(directory: &Path, work: &Work<'_>) -> Result<Vec<Candidate>, StoreError> {
+    scan_where(directory, work, |_, _| Ok(true))
+}
+
+fn scan_where(
+    directory: &Path,
+    work: &Work<'_>,
+    mut include: impl FnMut(&Path, &Candidate) -> Result<bool, StoreError>,
+) -> Result<Vec<Candidate>, StoreError> {
     let mut candidates = Vec::new();
     for (index, entry) in fs::read_dir(directory)?.enumerate() {
         work.check()?;
@@ -468,7 +533,7 @@ fn scan(directory: &Path, work: &Work<'_>) -> Result<Vec<Candidate>, StoreError>
         let Some(candidate) = entry.file_name().to_str().and_then(parse) else {
             continue;
         };
-        if verify(&entry.path(), &candidate, work)? == Verdict::Valid {
+        if include(&entry.path(), &candidate)? {
             candidates.push(candidate);
         }
     }

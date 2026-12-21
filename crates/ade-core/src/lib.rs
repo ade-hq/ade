@@ -5,6 +5,7 @@ mod ci;
 pub mod cli;
 pub mod clients;
 mod control;
+pub mod desktop_daily;
 pub mod dialogue;
 pub mod events;
 pub mod git;

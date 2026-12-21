@@ -1,7 +1,7 @@
 //! Offline restoration keeps the old SQLite files together (core IPC §6.5).
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -20,6 +20,7 @@ use super::database::{
 const PENDING: &str = ".restore-pending";
 const REPLACEMENT: &str = "replacement.sqlite3";
 const ARCHIVE_TIME: &str = "%Y%m%dT%H%M%S%.9fZ";
+const MAX_DESKTOP_JOURNAL_BYTES: u64 = 4096;
 
 #[derive(Serialize, Deserialize)]
 struct PendingRestore {
@@ -179,6 +180,38 @@ pub fn restore_daily(
 /// Reads the pending daily ID without opening SQLite or stopping the core.
 /// A legacy path-based journal yields None. A malformed journal is an error.
 pub fn pending_daily_restore(paths: &dyn Paths) -> Result<Option<String>, StoreError> {
+    Ok(pending_journal(paths, read_journal)?
+        .map(daily_selection)
+        .transpose()?
+        .flatten()
+        .map(|(_, id)| id))
+}
+
+pub(crate) fn desktop_pending_daily(
+    paths: &dyn Paths,
+) -> Result<Option<(daily::Candidate, String)>, StoreError> {
+    let Some(journal) = pending_journal(paths, |marker| {
+        let mut bytes = Vec::new();
+        open_regular_nofollow(marker)?
+            .take(MAX_DESKTOP_JOURNAL_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_DESKTOP_JOURNAL_BYTES {
+            return Err(StoreError::InvalidData("restore journal limit exceeded"));
+        }
+        validate_journal(serde_json::from_slice(&bytes)?)
+    })?
+    else {
+        return Ok(None);
+    };
+    daily_selection(journal)?
+        .map(Some)
+        .ok_or(StoreError::InvalidData("a path-based restore is pending"))
+}
+
+fn pending_journal(
+    paths: &dyn Paths,
+    read: impl FnOnce(&Path) -> Result<PendingRestore, StoreError>,
+) -> Result<Option<PendingRestore>, StoreError> {
     let state = &paths.dirs().state;
     if !file_exists(state)? {
         return Ok(None);
@@ -188,7 +221,12 @@ pub fn pending_daily_restore(paths: &dyn Paths) -> Result<Option<String>, StoreE
     if !file_exists(&marker)? {
         return Ok(None);
     }
-    let journal = read_journal(&marker)?;
+    read(&marker).map(Some)
+}
+
+fn daily_selection(
+    journal: PendingRestore,
+) -> Result<Option<(daily::Candidate, String)>, StoreError> {
     let RestoreSource::Daily { id, .. } = journal.source else {
         return Ok(None);
     };
@@ -198,7 +236,7 @@ pub fn pending_daily_restore(paths: &dyn Paths) -> Result<Option<String>, StoreE
             "invalid pending daily restore version",
         ));
     }
-    Ok(Some(id))
+    Ok(Some((candidate, id)))
 }
 
 fn verify_daily_replacement(
@@ -394,7 +432,10 @@ fn publish_marker(
 }
 
 fn read_journal(marker: &Path) -> Result<PendingRestore, StoreError> {
-    let journal: PendingRestore = serde_json::from_reader(open_regular_nofollow(marker)?)?;
+    validate_journal(serde_json::from_reader(open_regular_nofollow(marker)?)?)
+}
+
+fn validate_journal(journal: PendingRestore) -> Result<PendingRestore, StoreError> {
     let path = Path::new(&journal.archive);
     if !journal.archive.starts_with("restore-") || path.file_name() != Some(path.as_os_str()) {
         return Err(StoreError::InvalidData("invalid restore archive name"));
