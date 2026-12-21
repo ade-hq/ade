@@ -14,10 +14,10 @@ use serde::Serialize;
 
 use crate::bridge::Bridge;
 #[cfg(not(feature = "e2e"))]
-use crate::bridge::BridgeError;
+use crate::bridge::{BridgeError, CoreStarts};
 
 /// How long `ade-core --version` may take before the window counts the sibling as unusable.
-const VERSION_BOUND: Duration = Duration::from_secs(5);
+pub(crate) const VERSION_BOUND: Duration = Duration::from_secs(5);
 
 /// What `desktop_build` reports.
 #[derive(Debug, Serialize)]
@@ -31,7 +31,7 @@ pub struct DesktopBuild {
 }
 
 /// The id after `ade-core ` on the first line of `ade-core --version`.
-fn parse_version(output: &str) -> Option<String> {
+pub(crate) fn parse_version(output: &str) -> Option<String> {
     let id = output
         .lines()
         .next()?
@@ -96,7 +96,8 @@ pub async fn desktop_build(bridge: tauri::State<'_, Bridge>) -> Result<DesktopBu
 /// window's build first: otherwise nothing is stopped. The window asks the owner before it calls
 /// this, and finishes the restart only on the new core's `welcome`.
 #[cfg(not(feature = "e2e"))]
-fn restart(platform: &Platform) -> Result<(), ade_platform::PlatformError> {
+fn restart(platform: &Platform, starts: &CoreStarts) -> Result<(), ade_platform::PlatformError> {
+    let admission = starts.admit()?;
     let own = ade_platform::build_id();
     match sibling_build(platform) {
         Some(sibling) if sibling == own => {}
@@ -110,8 +111,9 @@ fn restart(platform: &Platform) -> Result<(), ade_platform::PlatformError> {
             });
         }
     }
-    platform.lifetime.stop(ade_platform::DEFAULT_STOP_BUDGET)?;
-    crate::bridge::start_core(platform)
+    let replacement = starts.begin_replacement(admission)?;
+    replacement.stop(platform)?;
+    replacement.start(platform)
 }
 
 /// Not in an e2e build: its test core belongs to the script, and the window has no way to stop it.
@@ -119,7 +121,8 @@ fn restart(platform: &Platform) -> Result<(), ade_platform::PlatformError> {
 #[tauri::command]
 pub async fn core_restart(bridge: tauri::State<'_, Bridge>) -> Result<(), BridgeError> {
     let platform = bridge.platform()?;
-    tauri::async_runtime::spawn_blocking(move || restart(&platform))
+    let starts = bridge.core_starts.clone();
+    tauri::async_runtime::spawn_blocking(move || restart(&platform, &starts))
         .await
         .map_err(BridgeError::unreachable)?
         .map_err(BridgeError::unreachable)
@@ -155,7 +158,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ade-desktop-restart-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let (platform, _handle) = fake::platform(FakeConfig::new(&root)).unwrap();
-        let refused = restart(&platform).unwrap_err();
+        let refused = restart(&platform, &CoreStarts::default()).unwrap_err();
         assert!(
             matches!(refused, ade_platform::PlatformError::Conflict { .. }),
             "{refused:?}"
