@@ -747,6 +747,288 @@ test("Keyboard and drag reorder, addition, removal and revision conflict", async
   await expect(row(extra.id)).toHaveCount(0);
 });
 
+for (const name of [
+  "ADE-319 primary account drag observation 01",
+  "ADE-319 primary account drag observation 02",
+  "ADE-319 primary account drag observation 03",
+  "ADE-319 primary account drag observation 04",
+  "ADE-319 primary account drag observation 05",
+  "ADE-319 primary account drag observation 06",
+  "ADE-319 primary account drag observation 07",
+  "ADE-319 primary account drag observation 08",
+]) {
+  test(name, async ({ page }, info) => {
+    const text = en.accounts.plan;
+    const editor = page.locator(".account-plan");
+    const primary = editor.getByRole("region", { name: text.primary });
+    const row = (id: string) => primary.locator(`[data-account-id="${id}"]`);
+    let probe: Awaited<ReturnType<typeof observePrimaryDrag>> | undefined;
+    let unavailable = "not-started";
+    try {
+      await page.setViewportSize({ width: 1440, height: 960 });
+      await open(page, "en", projectSettings, { collide: true });
+      await editor.getByRole("button", { name: text.edit }).click();
+      const up = row(active.id).getByRole("button", {
+        name: text.up,
+        exact: true,
+      });
+      unavailable = "installation-failed";
+      probe = await observePrimaryDrag(page).catch(() => undefined);
+      await up.focus();
+      await page.keyboard.press("Enter");
+      await expect(primary.locator("li").first()).toHaveAttribute(
+        "data-account-id",
+        active.id,
+      );
+      const dropTarget = row(active.id);
+      await row(next.id).locator("[draggable]").hover();
+      await page.mouse.down();
+      // The first move can start the drag. Move again to deliver dragover.
+      await dropTarget.hover();
+      await dropTarget.hover();
+      await page.mouse.up();
+      await expect(primary.locator("li").first()).toHaveAttribute(
+        "data-account-id",
+        next.id,
+      );
+    } finally {
+      try {
+        if (probe) unavailable = "drain-failed";
+        const data = await probe
+          ?.evaluate((finish) => finish())
+          .catch(() => undefined);
+        const { writeFile } = await import("node:fs/promises");
+        await writeFile(
+          info.outputPath("account-plan-drag-observation.json"),
+          JSON.stringify({
+            case: name,
+            ...(data ?? { collection: unavailable, drop: "unknown" }),
+          }),
+        );
+      } catch {
+        console.warn("Drag observation evidence missing");
+      } finally {
+        await probe?.dispose().catch(() => {});
+      }
+    }
+    await primary.getByRole("combobox", { name: text.account }).click();
+    await page.getByRole("option", { name: /Codex 4/ }).click();
+    await primary.getByRole("button", { name: text.add, exact: true }).click();
+    await expect(row(extra.id)).toBeVisible();
+    await row(claude.id)
+      .getByRole("button", { name: text.remove, exact: true })
+      .click();
+    await expect(row(claude.id)).toHaveCount(0);
+    await editor.getByRole("button", { name: text.save }).click();
+    await expect(editor.getByRole("alert")).toContainText(text.conflict);
+    await expect(row(extra.id)).toBeVisible();
+    await editor.getByRole("button", { name: text.reload }).click();
+    await expect(row(claude.id)).toBeVisible();
+    await expect(row(extra.id)).toHaveCount(0);
+  });
+}
+
+function observePrimaryDrag(page: Page) {
+  const text = en.accounts.plan;
+  return page.evaluateHandle(
+    ({ label, currentBadge, nextBadge, source, target, fixtureIds }) => {
+      const stop = new AbortController();
+      const passive = { signal: stop.signal, passive: true };
+      const selector = `#project-account-plan .account-plan-list[aria-label="${CSS.escape(label)}"] > ol`;
+      const identities = new WeakMap<Element, number>();
+      let nextIdentity = 0;
+      function identity(element: Element | null) {
+        if (!element) return null;
+        const previous = identities.get(element);
+        if (previous !== undefined) return previous;
+        const id = ++nextIdentity;
+        identities.set(element, id);
+        return id;
+      }
+      function accountId(row: Element | null) {
+        const id = row?.getAttribute("data-account-id");
+        return id && fixtureIds.includes(id) ? id : null;
+      }
+      function rendered() {
+        const list = document.querySelector(selector);
+        return {
+          list: identity(list),
+          rows: Array.from(list?.children ?? [], (row) => {
+            const badges = Array.from(
+              row.querySelectorAll(
+                ":scope > .account-plan-row-head > .ov-badge",
+              ),
+              (badge) => badge.textContent,
+            );
+            return {
+              account: accountId(row),
+              row: identity(row),
+              handle: identity(row.querySelector(".account-plan-grip")),
+              current: badges.includes(currentBadge),
+              next: badges.includes(nextBadge),
+              rowStatus:
+                row
+                  .querySelector(":scope > p.muted")
+                  ?.textContent?.slice(0, 160) ?? null,
+            };
+          }),
+        };
+      }
+
+      let sequence = 0;
+      function stamp() {
+        return { sequence: ++sequence, at: performance.now() };
+      }
+      function retain<T>(entries: T[], value: T, limit: number) {
+        // Keep the beginning and always reserve the last slot for the latest sample.
+        if (entries.length < limit) entries.push(value);
+        else entries[limit - 1] = value;
+      }
+      function sample(event: MouseEvent, eventId: number) {
+        const time = stamp();
+        const list = document.querySelector(selector);
+        const order = Array.from(list?.children ?? [], accountId);
+        const element = event.target instanceof Element ? event.target : null;
+        const row =
+          element?.closest("#project-account-plan li[data-account-id]") ?? null;
+        const rowList = row?.parentElement ?? null;
+        const handle = row?.querySelector(".account-plan-grip") ?? null;
+        return {
+          ...time,
+          eventId,
+          xy: [event.clientX, event.clientY],
+          account: accountId(row),
+          row: identity(row),
+          rowList: identity(rowList),
+          handle: identity(handle),
+          onHandle: handle?.contains(element) ?? false,
+          list: identity(list),
+          order,
+          sourceIndex: order.indexOf(source),
+          targetIndex: order.indexOf(target),
+          rowIndex:
+            rowList && row ? Array.from(rowList.children).indexOf(row) : -1,
+          defaultPrevented: event.defaultPrevented,
+          cancelable: event.cancelable,
+        };
+      }
+      function phase() {
+        return { seen: 0, lost: 0, records: [] as ReturnType<typeof sample>[] };
+      }
+      const types = [
+        "pointerdown",
+        "dragstart",
+        "dragenter",
+        "dragover",
+        "dragleave",
+        "drop",
+        "dragend",
+      ] as const;
+      let nextEvent = 0;
+      const events = types.map((type) => {
+        const eventIds = new WeakMap<Event, number>();
+        const capture = phase();
+        const bubble = phase();
+        let paired = 0;
+        function record(
+          side: ReturnType<typeof phase>,
+          event: MouseEvent,
+          id: number,
+        ) {
+          side.seen++;
+          retain(side.records, sample(event, id), 16);
+          side.lost = side.seen - side.records.length;
+        }
+        window.addEventListener(
+          type,
+          (event) => {
+            const id = ++nextEvent;
+            eventIds.set(event, id);
+            record(capture, event, id);
+          },
+          { ...passive, capture: true },
+        );
+        window.addEventListener(
+          type,
+          (event) => {
+            const id = eventIds.get(event);
+            if (id !== undefined) paired++;
+            record(bubble, event, id ?? ++nextEvent);
+          },
+          passive,
+        );
+        return () => ({
+          type,
+          capture,
+          bubble,
+          captureOnly: capture.seen - paired,
+          bubbleOnly: bubble.seen - paired,
+        });
+      });
+
+      const initial = { ...stamp(), ...rendered() };
+      let previous = JSON.stringify({ list: initial.list, rows: initial.rows });
+      const changes: Array<
+        ReturnType<typeof stamp> & ReturnType<typeof rendered>
+      > = [];
+      let changesSeen = 0;
+      function observeChanges(records: MutationRecord[]) {
+        if (!records.length) return;
+        const state = rendered();
+        const current = JSON.stringify(state);
+        if (current === previous) return;
+        previous = current;
+        changesSeen++;
+        retain(changes, { ...stamp(), ...state }, 32);
+      }
+      const observer = new MutationObserver(observeChanges);
+      observer.observe(document.body, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ["aria-label", "data-account-id", "draggable"],
+      });
+      return () => {
+        stop.abort();
+        try {
+          observeChanges(observer.takeRecords());
+          const phases = events.map((read) => read());
+          const drop = phases.find((entry) => entry.type === "drop");
+          return {
+            collection: "drained",
+            source,
+            target,
+            initial,
+            phases,
+            missingPhases: phases.flatMap(({ type, capture, bubble }) => [
+              ...(capture.seen === 0 ? [{ type, phase: "capture" }] : []),
+              ...(bubble.seen === 0 ? [{ type, phase: "bubble" }] : []),
+            ]),
+            drop:
+              drop && (drop.capture.seen || drop.bubble.seen)
+                ? "seen"
+                : "unknown",
+            changes,
+            changesLost: changesSeen - changes.length,
+            final: { ...stamp(), ...rendered() },
+          };
+        } finally {
+          observer.disconnect();
+        }
+      };
+    },
+    {
+      label: text.primary,
+      currentBadge: text.current,
+      nextBadge: text.next,
+      source: next.id,
+      target: active.id,
+      fixtureIds: [claude.id, active.id, next.id, overflow.id, extra.id],
+    },
+  );
+}
+
 test("Phone row menu and named blocked role", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, "ru", projectSettings);
