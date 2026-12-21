@@ -5,33 +5,39 @@
 //
 // The app is the release build from the archive that CI uploads, so it has no
 // test hooks. The check opens it with `open`, uses it through the keyboard and
-// reads the result from the core's own endpoint, where every process of the
-// same user is the owner (core-ipc 3.1). In order:
+// reads the result off the window's own picture. It asks the core's endpoint,
+// where every process of the same user is the owner (core-ipc 3.1), only
+// whether the core runs and which terminal the window opened. In order:
 //
+//   build     the app names the whole build id of this run: the version, the
+//             release number and the commit;
 //   window    a window of the app is on the screen and stays there;
-//   core      the core that the window started answers and is ready, and its
-//             build id is the one this run packaged;
-//   terminal  ⌘K opens a project and ⌘T a terminal in it, and a command typed
-//             into the window prints its result;
-//   shot      window.png is a whole picture of that window;
+//   core      the core that the window started welcomes a client within a
+//             bound, names the same build id and is ready;
+//   terminal  ⌘K opens a project and ⌘T a terminal in it, and the result of a
+//             command typed into the window can be read in the window;
+//   shot      window.png, the picture it was read from, is whole;
 //   stop      the app and its core end, and no process of the run is left.
 //
 // The output directory gets launch.log, the app's own output, the core's logs
 // and, after a failure, a screenshot of the display. Logs never stand in for
-// window.png. The run ends its processes whatever happened before.
+// window.png. The run ends its processes whatever happened before, also when
+// it is interrupted.
 //
-// ADE_LAUNCH_BREAK=window|core|terminal|shot spoils one thing outside the
-// product, on the unpacked copy or the running processes, to show that check
-// going red on the same commit:
+// ADE_LAUNCH_BREAK spoils one thing outside the product, on the unpacked copy
+// or the running processes, to show that check going red on the same commit:
 //
 //   window    the app quits as soon as its interface is ready;
 //   core      the unpacked app has no core executable;
+//   welcome   the core is frozen: it takes a connection and never answers;
 //   terminal  the terminal's shell is frozen;
-//   shot      window.png is cut in half.
+//   blank     the command prints its result and clears the terminal at once;
+//   shot      window.png is cut in half;
+//   hang      the check stops with everything open until the job interrupts it.
 //
 // The app uses the real folders of the user, so this runs on a GitHub-hosted
 // macOS runner only, and refuses when ADE already has data there.
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   appendFileSync,
   cpSync,
@@ -61,8 +67,23 @@ if (!archive || !output) {
 }
 
 const broken = process.env.ADE_LAUNCH_BREAK || "none";
-if (!["none", "window", "core", "terminal", "shot"].includes(broken)) {
+const breaks = [
+  "none",
+  "window",
+  "core",
+  "welcome",
+  "terminal",
+  "blank",
+  "shot",
+  "hang",
+];
+if (!breaks.includes(broken)) {
   console.error(`Unknown ADE_LAUNCH_BREAK: ${broken}`);
+  process.exit(2);
+}
+const { ADE_BUILD_RELEASE: release, ADE_BUILD_COMMIT: commit } = process.env;
+if (!release || !commit) {
+  console.error("Set ADE_BUILD_RELEASE and ADE_BUILD_COMMIT as for the build");
   process.exit(2);
 }
 
@@ -73,7 +94,11 @@ const WINDOW_BOUND = 30_000;
 const WINDOW_STAYS = 3_000;
 /** `START_BOUND` and the login shell's environment (platform.md 3.2, 5.3). */
 const CORE_BOUND = 45_000;
+/** One connection's wait for the core's welcome; then the next one tries. */
+const WELCOME_BOUND = 5_000;
 const TERMINAL_BOUND = 20_000;
+/** The first reading of a picture loads the system's text recognition. */
+const READING_BOUND = 40_000;
 /** The core's ordered stop takes at most 35 s (platform.md 3.2). */
 const STOP_BOUND = 40_000;
 
@@ -87,29 +112,73 @@ function say(line) {
   appendFileSync(join(output, "launch.log"), `${line}\n`);
 }
 
+/** The tools that this check itself has running. */
+const tools = new Set();
+
+/** Runs a tool without blocking, so that an interrupt is handled at once. */
 function run(program, args) {
-  return execFileSync(program, args, { encoding: "utf8", timeout: 30_000 });
+  return new Promise((resolve, reject) => {
+    const tool = execFile(
+      program,
+      args,
+      { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" },
+      (error, printed) => {
+        tools.delete(tool);
+        if (error) reject(error);
+        else resolve(printed);
+      },
+    );
+    tools.add(tool);
+  });
+}
+
+function listed() {
+  return execFileSync(
+    "/bin/ps",
+    ["-axww", "-o", "pid=,ppid=,lstart=,command="],
+    { encoding: "utf8", timeout: 5_000, env: { LC_ALL: "C" } },
+  )
+    .split("\n")
+    .map((line) =>
+      /^\s*(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(.*)$/.exec(line),
+    )
+    .filter((match) => match !== null)
+    .map(([, pid, parent, since, command]) => ({
+      pid: Number(pid),
+      parent: Number(parent),
+      /** A process id alone can come back for another process. */
+      key: `${pid} ${since}`,
+      command,
+    }));
 }
 
 /** The processes started from this bundle, by the path of their program. */
 function processes(program) {
-  return run("/bin/ps", ["-axww", "-o", "pid=,command="])
-    .split("\n")
-    .map((line) => /^\s*(\d+)\s+(.*)$/.exec(line))
-    .filter((match) => match?.[2].startsWith(program))
-    .map((match) => Number(match[1]));
+  return listed()
+    .filter(({ command }) => command.startsWith(program))
+    .map(({ pid }) => pid);
 }
 
-/** The terminals' shells, which run outside the bundle. */
-const shells = new Set();
+/**
+ * Every process seen from the bundle or below one of its processes. A shell of
+ * a terminal runs outside the bundle and outlives a killed core, so it is
+ * remembered from the time when its parent still lived.
+ */
+const seen = new Set();
 
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+/** Every process of this run that still lives. */
+function left() {
+  const all = listed();
+  const ours = new Set();
+  for (let size = -1; size !== ours.size;) {
+    size = ours.size;
+    for (const { pid, parent, key, command } of all)
+      if (seen.has(key) || command.startsWith(programs) || ours.has(parent)) {
+        seen.add(key);
+        ours.add(pid);
+      }
   }
+  return [...ours];
 }
 
 function signal(pid, name) {
@@ -120,9 +189,18 @@ function signal(pid, name) {
   }
 }
 
-/** Every process of this run that still lives. */
-function left() {
-  return [...processes(programs), ...[...shells].filter(alive)];
+/**
+ * Kills every process of the run, a frozen one too, and waits for the end.
+ * Nothing else of the check runs meanwhile, so nothing starts anew.
+ */
+function killAll() {
+  for (const tool of tools) tool.kill("SIGKILL");
+  for (let round = 0; round < 30; round++) {
+    const pids = left();
+    if (!pids.length) return;
+    for (const pid of pids) signal(pid, "SIGKILL");
+    execFileSync("/bin/sleep", ["0.1"]);
+  }
 }
 
 async function until(what, bound, probe) {
@@ -141,8 +219,15 @@ async function until(what, bound, probe) {
   throw new Error(`${what} within ${bound / 1000} s${cause}`);
 }
 
+/** What a script of the system's JavaScript for Automation answers. */
+async function automation(script) {
+  return JSON.parse(
+    await run("/usr/bin/osascript", ["-l", "JavaScript", "-e", script]),
+  );
+}
+
 /** The app's normal windows on the screen, the largest first. */
-function windowsOf(pid) {
+async function windowsOf(pid) {
   const script = `
     ObjC.import("CoreGraphics");
     const list = ObjC.deepUnwrap(ObjC.castRefToObject(
@@ -154,23 +239,39 @@ function windowsOf(pid) {
         width: each.kCGWindowBounds.Width,
         height: each.kCGWindowBounds.Height,
       })));`;
-  return JSON.parse(
-    run("/usr/bin/osascript", ["-l", "JavaScript", "-e", script]),
-  )
+  return (await automation(script))
     .filter(({ width, height }) => width >= 360 && height >= 320)
     .sort((a, b) => b.width * b.height - a.width * a.height);
 }
 
-function systemEvents(...lines) {
-  run("/usr/bin/osascript", [
+/** The lines of text that the system recognizes in a picture. */
+function textIn(picture) {
+  return automation(`
+    ObjC.import("Vision");
+    const handler = $.VNImageRequestHandler.alloc.initWithURLOptions(
+      $.NSURL.fileURLWithPath(${JSON.stringify(picture)}), $());
+    const request = $.VNRecognizeTextRequest.alloc.init;
+    request.recognitionLevel = 0;
+    request.usesLanguageCorrection = false;
+    if (!handler.performRequestsError($([request]), Ref()))
+      throw new Error("the picture could not be read");
+    const lines = [];
+    for (let i = 0; i < request.results.count; i++)
+      lines.push(ObjC.unwrap(request.results.objectAtIndex(i)
+        .topCandidates(1).objectAtIndex(0).string));
+    JSON.stringify(lines);`);
+}
+
+async function systemEvents(...lines) {
+  await run("/usr/bin/osascript", [
     "-e",
     ['tell application "System Events"', ...lines, "end tell"].join("\n"),
   ]);
 }
 
 /** Types into the app only: the keys go to whichever window is in front. */
-function type(pid, ...lines) {
-  systemEvents(
+async function type(pid, ...lines) {
+  await systemEvents(
     `set adehq to first process whose unix id is ${pid}`,
     "set frontmost of adehq to true",
     "delay 0.3",
@@ -197,8 +298,6 @@ class Core {
   #next = 1;
   #closed;
   #welcomed;
-  /** What the attached terminals printed, as text. */
-  printed = "";
 
   constructor(socket) {
     this.#socket = socket;
@@ -213,6 +312,14 @@ class Core {
   static async connect() {
     const socket = createConnection(socketPath);
     const core = new Core(socket);
+    // A core that takes the connection and stays silent counts as no answer.
+    const timer = setTimeout(
+      () =>
+        socket.destroy(
+          new Error(`no welcome within ${WELCOME_BOUND / 1000} s`),
+        ),
+      WELCOME_BOUND,
+    );
     core.#send({
       t: "hello",
       protocol: { versions: [1] },
@@ -220,7 +327,11 @@ class Core {
       features: [],
       auth: { scheme: "peer" },
     });
-    return { core, welcome: await core.welcome };
+    try {
+      return { core, welcome: await core.welcome };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   request(op, args, operation = false) {
@@ -260,7 +371,6 @@ class Core {
       if (this.#buffer.length < 4 + length) return;
       const payload = this.#buffer.subarray(5, 4 + length);
       if (this.#buffer[4] === 0) this.#message(JSON.parse(payload.toString()));
-      else this.printed += payload.subarray(16).toString();
       this.#buffer = this.#buffer.subarray(4 + length);
     }
   }
@@ -320,17 +430,23 @@ for (const path of [support, logs, repository])
 mkdirSync(output, { recursive: true });
 say(`check ${archive}, deliberate break: ${broken}`);
 const work = realpathSync(mkdtempSync(join(tmpdir(), "ade-packaged-")));
-run("/usr/bin/ditto", ["-x", "-k", archive, work]);
+await run("/usr/bin/ditto", ["-x", "-k", archive, work]);
 const app = join(work, "ADE.app");
 const programs = join(app, "Contents/MacOS/");
-const windowProgram = join(
-  programs,
-  run("/usr/libexec/PlistBuddy", [
+function plist(key) {
+  return run("/usr/libexec/PlistBuddy", [
     "-c",
-    "Print :CFBundleExecutable",
+    `Print :${key}`,
     join(app, "Contents/Info.plist"),
-  ]).trim(),
+  ]).then((value) => value.trim());
+}
+const windowProgram = join(programs, await plist("CFBundleExecutable"));
+
+/** `<version>-<release>+<commit>` (`crates/ade-platform/src/build_id.rs`). */
+const { version } = JSON.parse(
+  readFileSync(new URL("../app/src-tauri/tauri.conf.json", import.meta.url)),
 );
+const build = `${version}-${release}+${commit.slice(0, 12)}`;
 
 if (broken === "core") rmSync(join(programs, "ade-core"));
 
@@ -343,17 +459,30 @@ function keepLogs() {
 for (const name of ["SIGINT", "SIGTERM"])
   process.on(name, () => {
     say(`FAIL interrupted by ${name}`);
-    for (const pid of left()) signal(pid, "SIGKILL");
+    say(`processes to end: ${left().length}`);
+    killAll();
+    say(`processes left: ${left().length}`);
     keepLogs();
     process.exit(1);
   });
 
+const shot = join(output, "window.png");
 let core;
 let failure;
 try {
+  await step("build", async () => {
+    const packaged = await plist("CFBundleShortVersionString");
+    if (packaged !== version)
+      throw new Error(`the app's version is ${packaged}, not ${version}`);
+    const own = (await run(windowProgram, ["--version"])).trim();
+    if (own !== `ade-desktop ${build}`)
+      throw new Error(`the app is "${own}", not of build ${build}`);
+    say(`the app is of build ${build}`);
+  });
+
   const { pid, windowId } = await step("window", async () => {
     const appLog = join(output, "app.log");
-    run("/usr/bin/open", [
+    await run("/usr/bin/open", [
       "--stdout",
       appLog,
       "--stderr",
@@ -361,9 +490,9 @@ try {
       ...(broken === "window" ? ["--env", "ADE_SMOKE_TEST=1"] : []),
       app,
     ]);
-    const shown = () => {
+    const shown = async () => {
       const [pid] = processes(windowProgram);
-      const [found] = pid ? windowsOf(pid) : [];
+      const [found] = pid ? await windowsOf(pid) : [];
       return found && { pid, windowId: found.id };
     };
     const first = await until(
@@ -372,19 +501,26 @@ try {
       shown,
     );
     await sleep(WINDOW_STAYS);
-    const still = shown();
+    const still = await shown();
     if (still?.pid !== first.pid) throw new Error("the window did not stay");
     return still;
   });
 
   core = await step("core", async () => {
+    if (broken === "welcome") {
+      const program = join(programs, "ade-core");
+      await until("the core did not start", CORE_BOUND, () =>
+        existsSync(socketPath),
+      );
+      for (const pid of processes(program)) signal(pid, "SIGSTOP");
+    }
     const opened = await until("the core does not answer", CORE_BOUND, () =>
       Core.connect(),
     );
-    const { build } = opened.welcome.core;
-    const commit = process.env.ADE_BUILD_COMMIT?.slice(0, 12);
-    if (commit && !build?.endsWith(`+${commit}`))
-      throw new Error(`the core's build is ${build}, not of commit ${commit}`);
+    const running = opened.welcome.core.build;
+    if (running !== build)
+      throw new Error(`the core is of build ${running}, not ${build}`);
+    say(`the core is of build ${running}`);
     await until("the core is not ready", CORE_BOUND, async () => {
       const status = await opened.core.request("core.status", {});
       return status.core.state === "ready";
@@ -395,8 +531,8 @@ try {
   await step("terminal", async () => {
     mkdirSync(repository, { recursive: true });
     const git = ["-C", repository, "-c", "user.name=ade"];
-    run("git", [...git, "init", "--quiet", "--initial-branch=main"]);
-    run("git", [
+    await run("git", [...git, "init", "--quiet", "--initial-branch=main"]);
+    await run("git", [
       ...git,
       "-c",
       "user.email=ade@example.com",
@@ -412,7 +548,7 @@ try {
     );
     // The window learns of the project from an event and then lists it.
     await sleep(2_000);
-    type(
+    await type(
       pid,
       'keystroke "k" using command down',
       "delay 1",
@@ -422,39 +558,64 @@ try {
       "delay 2",
       'keystroke "t" using command down',
     );
+    const opened = () =>
+      core
+        .request("terminal.list", { project_id: project.id })
+        .then(({ terminals }) =>
+          // `attached` counts the views, so the window shows this terminal.
+          terminals.find(
+            (each) => each.state === "running" && each.attached > 0,
+          ),
+        );
     const terminal = await until(
       "the window opened no terminal",
       TERMINAL_BOUND,
-      async () => {
-        const { terminals } = await core.request("terminal.list", {
-          project_id: project.id,
-        });
-        // `attached` counts the views, so the window shows this terminal.
-        return terminals.find(
-          (each) => each.state === "running" && each.attached > 0,
-        );
-      },
+      opened,
     );
-    shells.add(terminal.process.pid);
-    await core.request("terminal.attach", {
-      terminal_id: terminal.id,
-      mode: "view",
-    });
-    await until("the shell printed no prompt", TERMINAL_BOUND, () =>
-      core.printed.trim(),
+    await until(
+      "the shell printed no prompt",
+      TERMINAL_BOUND,
+      async () => (await opened())?.seq_head > 0,
     );
+    await sleep(1_000);
     if (broken === "terminal") signal(terminal.process.pid, "SIGSTOP");
     // The typed line holds no "packaged-42", so only the shell can print it.
-    type(pid, 'keystroke "echo packaged-$((40 + 2))"', "key code 36");
-    await until("the typed command printed nothing", TERMINAL_BOUND, () =>
-      core.printed.includes("packaged-42"),
+    const command = "echo packaged-$((40 + 2))";
+    await type(
+      pid,
+      `keystroke "${command}${broken === "blank" ? "; clear" : ""}"`,
+      "key code 36",
     );
+    // What the core sent proves nothing about the window, so the result is
+    // read from the picture of the window, on a line of its own.
+    let read = [];
+    try {
+      await until(
+        "the window does not show the command's result",
+        READING_BOUND,
+        async () => {
+          await sleep(500);
+          await run("/usr/sbin/screencapture", [
+            "-x",
+            "-o",
+            `-l${windowId}`,
+            shot,
+          ]);
+          read = await textIn(shot);
+          return read.some((line) => line.trim() === "packaged-42");
+        },
+      );
+    } finally {
+      say(`text in the window: ${JSON.stringify(read)}`);
+    }
   });
 
-  await step("shot", async () => {
-    await sleep(500);
-    const shot = join(output, "window.png");
-    run("/usr/sbin/screencapture", ["-x", "-o", `-l${windowId}`, shot]);
+  if (broken === "hang") {
+    say("hanging until the job interrupts the check");
+    for (;;) await sleep(1_000);
+  }
+
+  await step("shot", () => {
     if (broken === "shot") {
       const whole = readFileSync(shot);
       writeFileSync(shot, whole.subarray(0, whole.length / 2));
@@ -468,7 +629,7 @@ try {
   failure = error;
   say(`FAIL ${error.message}`);
   try {
-    run("/usr/sbin/screencapture", ["-x", join(output, "failure.png")]);
+    await run("/usr/sbin/screencapture", ["-x", join(output, "failure.png")]);
   } catch {
     console.error("Could not take a screenshot of the failure");
   }
@@ -477,8 +638,8 @@ try {
 core?.close();
 try {
   await step("stop", async () => {
-    // A frozen shell would hold up the core's ordered stop.
-    for (const pid of shells) signal(pid, "SIGCONT");
+    // A frozen process would hold up the ordered stop.
+    for (const pid of left()) signal(pid, "SIGCONT");
     // The window first, so that it does not start its core again.
     await stop(windowProgram, 10_000);
     await stop(programs, STOP_BOUND);
@@ -487,8 +648,7 @@ try {
 } catch (error) {
   failure ??= error;
   say(`FAIL ${error.message}`);
-  for (const pid of left()) signal(pid, "SIGKILL");
-  await sleep(1_000);
+  killAll();
 }
 say(`processes left: ${left().length}`);
 if (left().length) failure ??= new Error("processes of the run are left");

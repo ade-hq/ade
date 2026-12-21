@@ -9,7 +9,7 @@ on:
         description: Spoil one check of the started app, to show it going red
         type: choice
         default: none
-        options: [none, window, core, terminal, shot]
+        options: [none, window, core, welcome, terminal, blank, shot, hang]
 
 permissions:
   contents: read
@@ -70,8 +70,19 @@ jobs:
         timeout-minutes: 6
         env:
           ADE_BUILD_COMMIT: ${{ github.sha }}
+          ADE_BUILD_RELEASE: ${{ github.run_number }}
           ADE_LAUNCH_BREAK: ${{ inputs.break }}
-        run: node scripts/macos-launch.mjs artifacts/desktop/ADE-macos-arm64.zip artifacts/macos-launch
+        # `exec`: a cancelled or timed-out step signals this process, and a
+        # shell in between would keep the signal from the check.
+        run: exec node scripts/macos-launch.mjs artifacts/desktop/ADE-macos-arm64.zip artifacts/macos-launch
+
+      - name: No process of the started app is left
+        if: always() && matrix.arch == 'arm64'
+        run: |
+          if pgrep -fl 'ADE\.app/Contents/MacOS/'; then
+            echo 'The check left processes of the app running' >&2
+            exit 1
+          fi
 
       - name: Upload the screenshot and logs of the started app
         if: always() && matrix.arch == 'arm64'
