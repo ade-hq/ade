@@ -1,5 +1,7 @@
 use std::sync::mpsc;
 
+use ade_platform::FileId;
+
 use super::*;
 
 fn connect_catalogue(fx: &Fixture) -> Box<dyn IpcStream> {
@@ -40,12 +42,17 @@ fn replace_home(fx: &Fixture, home: &Path, id: &str) {
     let paths = &fx.core.client.paths;
     let canonical = paths.canonicalize(home).unwrap();
     let old = paths.file_id(home).unwrap();
+    let path_id: FileId = serde_json::from_value(Value::String(format!(
+        "path:{}",
+        fs::canonicalize(home).unwrap().display()
+    )))
+    .unwrap();
     // Keep the original directory alive so the file system cannot recycle its ID.
     fs::rename(home, home.with_extension("original")).unwrap();
     fs::create_dir(home).unwrap();
     assert_eq!(paths.canonicalize(home).unwrap(), canonical);
     let replacement = paths.file_id(home).unwrap();
-    if cfg!(windows) {
+    if old == path_id {
         assert_eq!(old, replacement);
         // The Windows fake represents the ID by path. Keep the two identities distinct
         // in this synthetic registry without changing the canonical path.
