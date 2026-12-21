@@ -947,7 +947,12 @@ fn orchard_project_selection_reaches_the_generated_entry_and_off_runs_stay_empty
     use orchard_mcp::{ADDRESS_VAR, CASE, MARKER, OrchardServer, SERVER, TOOL, call};
 
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let paths = ade_platform::fake::test_paths(temp.path(), "orchard").unwrap();
+    let root = paths
+        .canonicalize(temp.path())
+        .unwrap()
+        .as_path()
+        .to_owned();
     let paths = ade_platform::fake::test_paths(&root, "orchard").unwrap();
     let data = paths.dirs().data.clone();
     let owner = paths.home().to_owned();

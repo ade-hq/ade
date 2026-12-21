@@ -349,21 +349,41 @@ fn requests_after_the_handshake_run_together() {
 
 #[test]
 fn orchard_entry_selected_with_a_missing_variable_reports_that_reason() {
+    use std::{io::Seek, time::Instant};
+
+    struct ReapChild(Child);
+
+    impl Drop for ReapChild {
+        fn drop(&mut self) {
+            if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
     let data = data_with(
         r#"{"mcpServers": {"orchard-tools": {"url": "http://${ORCHARD_MCP_ADDRESS}/mcp"}}}"#,
     );
-    let launcher = install_launcher(&data.path().canonicalize().unwrap(), Path::new(CORE)).unwrap();
-    let mut child = Command::new(launcher)
+    let paths = ade_platform::fake::test_paths(data.path(), "orchard").unwrap();
+    let root = paths.canonicalize(data.path()).unwrap();
+    let launcher = install_launcher(root.as_path(), Path::new(CORE)).unwrap();
+    let mut stdout = tempfile::tempfile_in(root.as_path()).unwrap();
+    let mut stderr = tempfile::tempfile_in(root.as_path()).unwrap();
+    let mut command = Command::new(launcher);
+    command
         .arg("orchard-tools")
         .env_clear()
         // Entry-only control. The joined test passes the value from attach_for_project.
         .env("ADE_MCP_ON", format!("{REVISION}:orchard-tools"))
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
+        .stdout(stdout.try_clone().unwrap())
+        .stderr(stderr.try_clone().unwrap());
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    let mut child = ReapChild(command.spawn().unwrap());
+    let mut input = child.0.stdin.take().unwrap();
     writeln!(
         input,
         "{}",
@@ -384,9 +404,20 @@ fn orchard_entry_selected_with_a_missing_variable_reports_that_reason() {
     )
     .unwrap();
     drop(input);
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let replies: Vec<Value> = BufReader::new(&output.stdout[..])
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "missing-variable entry shutdown timed out"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(status.success());
+    stdout.rewind().unwrap();
+    let replies: Vec<Value> = BufReader::new(stdout)
         .lines()
         .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
         .collect();
@@ -395,7 +426,9 @@ fn orchard_entry_selected_with_a_missing_variable_reports_that_reason() {
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "orchard-tools");
     assert_eq!(replies[1]["id"], 2);
     assert_eq!(replies[1]["result"]["tools"], json!([]));
-    let reason = String::from_utf8(output.stderr).unwrap();
+    stderr.rewind().unwrap();
+    let mut reason = String::new();
+    stderr.read_to_string(&mut reason).unwrap();
     assert_eq!(
         reason.trim(),
         "ade-mcp: orchard-tools: no tools: the launch environment has no variable ORCHARD_MCP_ADDRESS"

@@ -41,18 +41,23 @@ pub struct Observation {
 }
 
 pub fn run_client(spec: &LaunchSpec) -> Observation {
-    let stdout = tempfile::tempfile().unwrap();
+    let stdout = tempfile::tempfile_in(&spec.cwd).unwrap();
     let mut read_stdout = stdout.try_clone().unwrap();
+    let mut command = Command::new(&spec.program);
+    command
+        .current_dir(&spec.cwd)
+        // These arguments select the synthetic client in the Rust test harness.
+        .args(["--ignored", "--exact", "orchard_fake_client", "--nocapture"])
+        .env_clear()
+        .envs(spec.env.iter())
+        .env(CLIENT_MODE, "1")
+        .stdin(Stdio::null())
+        .stdout(stdout);
+    if let Some(root) = env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
     let mut child = Process(
-        Command::new(&spec.program)
-            .current_dir(&spec.cwd)
-            // These arguments select the synthetic client in the Rust test harness.
-            .args(["--ignored", "--exact", "orchard_fake_client", "--nocapture"])
-            .env_clear()
-            .envs(spec.env.iter())
-            .env(CLIENT_MODE, "1")
-            .stdin(Stdio::null())
-            .stdout(stdout)
+        command
             .spawn()
             .expect("spawn mcp_catalogue as the ORCH-7 fake client"),
     );
@@ -77,7 +82,8 @@ pub fn fake_client() {
     }
     let home = env::var_os("CODEX_HOME").expect("launch supplies CODEX_HOME");
     let entry = configured_entry(Path::new(&home)).expect("a generated MCP entry in CODEX_HOME");
-    let mut stderr = tempfile::tempfile().unwrap();
+    // The launch cwd is the disposable root established by run_client.
+    let mut stderr = tempfile::tempfile_in(env::current_dir().unwrap()).unwrap();
     let mut command = Command::new(entry["command"].as_str().unwrap());
     command
         .args(
@@ -91,6 +97,9 @@ pub fn fake_client() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(stderr.try_clone().unwrap());
+    if let Some(root) = env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
     for name in entry["env_vars"].as_array().unwrap() {
         let name = name.as_str().unwrap();
         if let Some(value) = env::var_os(name) {
