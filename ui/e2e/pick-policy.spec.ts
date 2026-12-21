@@ -1438,6 +1438,8 @@ test("keeps a conflicted draft and its pending manual model ID until Cancel", as
   page,
 }) => {
   const text = labels.en;
+  const conflictMessage =
+    "The saved policy changed while you were editing. Your draft is still here.";
   const editor = await open(page, "en", "valid", {
     policy: shortPolicy(),
     collide: true,
@@ -1457,7 +1459,9 @@ test("keeps a conflicted draft and its pending manual model ID until Cancel", as
     page,
   );
   await editor.getByRole("button", { name: text.save }).click();
-  await expect(editor.getByText(text.conflict, { exact: true })).toBeVisible();
+  await expect(
+    editor.getByText(conflictMessage, { exact: true }),
+  ).toBeVisible();
   await expect(rebase).toBeEnabled();
   await expect(json).toBeVisible();
   const conflictedDraft = await json.inputValue();
@@ -1481,7 +1485,9 @@ test("keeps a conflicted draft and its pending manual model ID until Cancel", as
   await expect(reload).toBeEnabled();
   await openAdvanced(editor, text);
   await expect(json).toHaveValue(conflictedDraft);
-  await expect(editor.getByText(text.conflict, { exact: true })).toBeVisible();
+  await expect(
+    editor.getByText(conflictMessage, { exact: true }),
+  ).toBeVisible();
   await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
   await expect(html).toHaveAttribute("data-pick-policy-reads", "2");
 });
