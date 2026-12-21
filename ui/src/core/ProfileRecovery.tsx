@@ -321,7 +321,9 @@ export function ProfileRecovery(props: {
   return (
     <Show when={problem() || status()}>
       <section
-        ref={card}
+        ref={(element: HTMLElement) => {
+          card = element;
+        }}
         class="handover-profile handover-line"
         data-tone={result() ? undefined : "warn"}
         aria-labelledby={props.headingId}
@@ -335,7 +337,13 @@ export function ProfileRecovery(props: {
           }
         }}
       >
-        <h6 id={props.headingId} tabIndex={-1} ref={heading}>
+        <h6
+          id={props.headingId}
+          tabIndex={-1}
+          ref={(element: HTMLHeadingElement) => {
+            heading = element;
+          }}
+        >
           {result() ? text.success : (problem()?.title ?? text.title)}
         </h6>
         <p role="status">{message()}</p>
@@ -396,7 +404,9 @@ export function ProfileRecovery(props: {
           <button
             type="button"
             class="quiet"
-            ref={cancelPendingButton}
+            ref={(element: HTMLButtonElement) => {
+              cancelPendingButton = element;
+            }}
             onClick={cancel}
           >
             {text.cancel}
@@ -415,7 +425,9 @@ export function ProfileRecovery(props: {
           <button
             type="button"
             class="quiet"
-            ref={reviewButton}
+            ref={(element: HTMLButtonElement) => {
+              reviewButton = element;
+            }}
             onClick={() => void reviewProfile()}
           >
             {text.review}
