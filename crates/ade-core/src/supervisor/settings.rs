@@ -280,6 +280,8 @@ mod tests {
             ("terminal_screen_reader", json!(false)),
             ("developer_mode", json!(false)),
             ("show_deploy", json!(true)),
+            // The web bundle's own default (ui/src/terminal/preferences.ts).
+            ("terminal_option_as_meta", json!(false)),
             ("skip_folder_trust", json!(config.skip_folder_trust)),
             (
                 "start_at_login",

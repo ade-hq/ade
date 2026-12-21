@@ -82,6 +82,31 @@
     }
   },
   {
+    "id": "terminal_option_as_meta",
+    "section": "general",
+    "scope": "app",
+    "kind": "boolean",
+    "default": false,
+    "allowed": [
+      false,
+      true
+    ],
+    "label": {
+      "en": "Option as Meta in terminals",
+      "ru": "Option как Meta в терминале"
+    },
+    "description": {
+      "en": "On a Mac, Option with a key sends Meta to the terminal instead of typing a special character.",
+      "ru": "На Mac сочетание Option с клавишей отправляет в терминал Meta, а не печатает особый символ."
+    },
+    "effect": {
+      "en": "Changes the Option key in open terminals.",
+      "ru": "Меняет действие Option в открытых терминалах."
+    },
+    "restart_required": false,
+    "guard": "none"
+  },
+  {
     "id": "skip_folder_trust",
     "section": "general",
     "scope": "app",
