@@ -580,6 +580,7 @@ fn recovery_retries_only_unfinished_bytes_observed_before_end() {
 #[test]
 fn recovery_marks_the_unobserved_tail_of_a_lost_generation() {
     let fixture = Fixture::new();
+    fixture.register_launch_home();
     {
         let (mut store, _guard) = fixture.store();
         let mut state = fixture.launch(&mut store, 1, None);
