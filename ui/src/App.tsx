@@ -15,6 +15,8 @@ import {
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
 import { DesktopWindowClose } from "./core/DesktopWindowClose";
 import { CoreStatus } from "./core/CoreStatus";
+import { StoreDiagnostics } from "./core/StoreDiagnostics";
+import { storeDiagnosticsText } from "./core/store-diagnostics-strings";
 import { syncPreferences } from "./core/settings-preferences";
 import { CreateSandbox } from "./core/SettingsPanel";
 import { BackButton, ProjectPage } from "./components/ProjectPage";
@@ -252,6 +254,7 @@ export function App(props: {
   const source = useContext(ProjectsSourceContext);
   const team = useContext(TeamSourceContext);
   const core = source.core;
+  const startupStore = () => core?.startupStore();
   syncPreferences(core);
   // The wizard is a concept on demo data. On the real source it creates on a
   // core with `create_project` (projects.md); without it the source adds by path.
@@ -375,6 +378,11 @@ export function App(props: {
       window.removeEventListener("keydown", onKey, { capture: true });
   });
   const inProjects = () => sections.section() === "projects";
+  const cachedProjects = createMemo(() => {
+    if (!startupStore()) return null;
+    const projects = core?.cachedProjects();
+    return projects?.length ? projects : null;
+  });
   const sectionEntry = () =>
     sections.entries.find((entry) => entry.id === sections.section());
 
@@ -435,15 +443,17 @@ export function App(props: {
     },
   );
   const skipTarget = () =>
-    terminalDemo
-      ? "terminal-title"
-      : !inProjects()
-        ? "section-title"
-        : wizardOpen()
-          ? "wizard-title"
-          : navigation.projectId()
-            ? "project-title"
-            : "projects-heading";
+    startupStore()
+      ? "store-startup-title"
+      : terminalDemo
+        ? "terminal-title"
+        : !inProjects()
+          ? "section-title"
+          : wizardOpen()
+            ? "wizard-title"
+            : navigation.projectId()
+              ? "project-title"
+              : "projects-heading";
   /** Section links keep the open project, so they change with it. */
   const sectionHref = (section: Section) => {
     navigation.projectId();
@@ -551,56 +561,102 @@ export function App(props: {
         />
         {/* One main landmark in every view: on the phone it holds whichever of
             the list and the page is shown, side by side it holds both. */}
-        <main id="main" class="shell" tabindex="-1">
-          <Errored
-            fallback={(_error, reset) => (
-              <div class="load-error" role="alert">
-                <p>{strings.projects.loadFailed}</p>
-                <button type="button" onClick={() => reset()}>
-                  {strings.projects.retry}
-                </button>
-              </div>
-            )}
-          >
-            <Loading
-              fallback={
-                <p class="loading muted" role="status">
-                  {strings.projects.loading}
-                </p>
-              }
-            >
-              <Show
-                when={terminalDemo}
-                fallback={
+        <main
+          id="main"
+          class="shell"
+          tabindex="-1"
+          data-store-startup={startupStore() ? "" : undefined}
+        >
+          <Show
+            when={startupStore()}
+            fallback={
+              <Errored
+                fallback={(_error, reset) => (
+                  <div class="load-error" role="alert">
+                    <p>{strings.projects.loadFailed}</p>
+                    <button type="button" onClick={() => reset()}>
+                      {strings.projects.retry}
+                    </button>
+                  </div>
+                )}
+              >
+                <Loading
+                  fallback={
+                    <p class="loading muted" role="status">
+                      {strings.projects.loading}
+                    </p>
+                  }
+                >
                   <Show
-                    when={inProjects()}
+                    when={terminalDemo}
                     fallback={
-                      <Show when={sectionEntry()}>
-                        {(entry) => (
-                          <SectionPage
-                            entry={entry()}
-                            developer={developerTools()}
-                            developerShown={Boolean(
-                              props.demo && props.demo !== "core",
+                      <Show
+                        when={inProjects()}
+                        fallback={
+                          <Show when={sectionEntry()}>
+                            {(entry) => (
+                              <SectionPage
+                                entry={entry()}
+                                developer={developerTools()}
+                                developerShown={Boolean(
+                                  props.demo && props.demo !== "core",
+                                )}
+                              />
                             )}
-                          />
-                        )}
+                          </Show>
+                        }
+                      >
+                        <Shell
+                          navigation={navigation}
+                          wizard={wizard()}
+                          onNewProject={wizard() ? startWizard : undefined}
+                          onOpenCreation={openCreation}
+                        />
                       </Show>
                     }
                   >
-                    <Shell
-                      navigation={navigation}
-                      wizard={wizard()}
-                      onNewProject={wizard() ? startWizard : undefined}
-                      onOpenCreation={openCreation}
-                    />
+                    <TerminalDemo />
                   </Show>
-                }
-              >
-                <TerminalDemo />
-              </Show>
-            </Loading>
-          </Errored>
+                </Loading>
+              </Errored>
+            }
+          >
+            {(status) => (
+              <>
+                <Show
+                  when={cachedProjects()}
+                  fallback={
+                    <aside class="rail" aria-labelledby="projects-heading">
+                      <div class="rail-heading">
+                        <h2 id="projects-heading" tabindex="-1">
+                          {strings.projects.heading}
+                        </h2>
+                      </div>
+                      <p class="muted">
+                        {storeDiagnosticsText().projectsUnavailable}
+                      </p>
+                    </aside>
+                  }
+                >
+                  {(projects) => (
+                    <ProjectsRail
+                      projects={projects()}
+                      selectedId={navigation.projectId()}
+                      href={navigation.href}
+                      onOpen={(id) => {
+                        if (!inProjects()) sections.open("projects");
+                        navigation.open(id);
+                      }}
+                    />
+                  )}
+                </Show>
+                <StoreDiagnostics
+                  status={status()}
+                  retry={() => core?.retry()}
+                />
+              </>
+            )}
+          </Show>
         </main>
       </div>
       <DesktopWindowClose />
