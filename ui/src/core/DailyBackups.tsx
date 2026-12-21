@@ -227,7 +227,6 @@ function DailyPicker(props: { backups: DailyBackups }) {
           <Match when={listing()} keyed>
             {(value) =>
               value.status !== "ready" &&
-              value.status !== "pending" &&
               value.status !== "restored" &&
               value.status !== "restart_failed" &&
               text()[value.status]

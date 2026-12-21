@@ -692,7 +692,9 @@ export function App(props: {
       <DesktopWindowClose />
     </NoticeProvider>
   );
-  return (
+  return backups ? (
     <DailyBackupsContext value={backups}>{renderShell()}</DailyBackupsContext>
+  ) : (
+    renderShell()
   );
 }
