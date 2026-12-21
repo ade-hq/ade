@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 
 // Use the existing hosted Vitest suite. The CLI is plain Node ESM.
-const script = "../../scripts/ci/queue-report.mjs";
+const script = new URL("../../scripts/ci/queue-report.mjs", import.meta.url)
+  .href;
 const { report }: { report: (records: unknown[]) => string } = await import(
   script
 );
