@@ -2,16 +2,18 @@
 
 use std::{
     collections::HashMap,
-    env::consts::OS,
     ffi::OsStr,
-    fs::{self, File, Metadata},
+    fs,
     io::{ErrorKind, Read},
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
-use ade_platform::{Environment, FileId, Paths, is_link, open_regular_canonical};
+use ade_platform::{
+    Environment, FileId, Paths, has_single_file_link, is_link, open_regular_canonical,
+    same_file_revision, system_config_paths,
+};
 use chrono::{DateTime, Datelike, Utc};
 use serde_json::Value;
 
@@ -389,25 +391,20 @@ enum AuthStore {
 }
 
 fn configuration(paths: &dyn Paths, home: &Path, env: &Environment) -> Local<Configuration> {
-    if OS == "linux" || OS == "macos" {
-        reject_layer(Path::new("/etc/codex/config.toml"))?;
-        reject_layer(Path::new("/etc/codex/requirements.toml"))?;
-        reject_layer(Path::new("/etc/codex/managed_config.toml"))?;
-    }
-    if OS == "macos" {
-        reject_layer(Path::new(
-            "/Library/Managed Preferences/com.openai.codex.plist",
-        ))?;
-    }
-    if OS == "windows" {
-        let root = env
-            .get(OsStr::new("ProgramData"))
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-        let system = root.join("OpenAI").join("Codex");
-        reject_layer(system.join("config.toml"))?;
-        reject_layer(system.join("requirements.toml"))?;
+    for path in system_config_paths(
+        env,
+        &[
+            "/etc/codex/config.toml",
+            "/etc/codex/requirements.toml",
+            "/etc/codex/managed_config.toml",
+        ],
+        &["/Library/Managed Preferences/com.openai.codex.plist"],
+        &[
+            r"OpenAI\Codex\config.toml",
+            r"OpenAI\Codex\requirements.toml",
+        ],
+    ) {
+        reject_layer(path)?;
     }
     let file = read_file(paths, &home.join("config.toml"))?;
     let raw = match file {
@@ -520,7 +517,7 @@ fn read_file(paths: &dyn Paths, path: &Path) -> Local<Option<Vec<u8>>> {
     }
     let file = open_regular_canonical(&canonical).map_err(|error| read_error(error.kind()))?;
     let before = file.metadata().map_err(|_| Why::SourceFailed)?;
-    if !single_link(&file, &before) {
+    if !has_single_file_link(&file, &before) {
         return Err(Why::AccessDenied);
     }
     if before.len() > MAX_BYTES {
@@ -534,72 +531,11 @@ fn read_file(paths: &dyn Paths, path: &Path) -> Local<Option<Vec<u8>>> {
     let after = file.metadata().map_err(|_| Why::SourceFailed)?;
     if bytes.len() as u64 != after.len()
         || bytes.len() as u64 > MAX_BYTES
-        || !same_revision(&before, &after)
+        || !same_file_revision(&before, &after)
     {
         return Err(Why::InvalidCatalog);
     }
     Ok(Some(bytes))
-}
-
-#[cfg(unix)]
-fn single_link(_file: &File, metadata: &Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    metadata.nlink() == 1
-}
-
-#[cfg(windows)]
-fn single_link(file: &File, _metadata: &Metadata) -> bool {
-    use std::{ffi::c_void, mem::MaybeUninit, os::windows::io::AsRawHandle};
-
-    #[repr(C)]
-    struct FileStandardInfo {
-        allocation_size: i64,
-        end_of_file: i64,
-        number_of_links: u32,
-        delete_pending: u8,
-        directory: u8,
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        #[link_name = "GetFileInformationByHandleEx"]
-        fn get_file_information_by_handle_ex(
-            handle: *mut c_void,
-            class: i32,
-            buffer: *mut c_void,
-            size: u32,
-        ) -> i32;
-    }
-
-    const FILE_STANDARD_INFO_CLASS: i32 = 1;
-    let mut info = MaybeUninit::<FileStandardInfo>::uninit();
-    // SAFETY: The live file and writable FILE_STANDARD_INFO buffer remain valid for the call.
-    let read = unsafe {
-        get_file_information_by_handle_ex(
-            file.as_raw_handle(),
-            FILE_STANDARD_INFO_CLASS,
-            info.as_mut_ptr().cast(),
-            std::mem::size_of::<FileStandardInfo>() as u32,
-        )
-    };
-    // SAFETY: A successful call initialized the output buffer.
-    read != 0 && unsafe { info.assume_init().number_of_links == 1 }
-}
-
-fn same_revision(before: &Metadata, after: &Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (before.ctime(), before.ctime_nsec()) != (after.ctime(), after.ctime_nsec()) {
-            return false;
-        }
-    }
-    before.len() == after.len()
-        && before
-            .modified()
-            .ok()
-            .zip(after.modified().ok())
-            .is_some_and(|(a, b)| a == b)
 }
 
 fn read_error(kind: ErrorKind) -> Why {
@@ -734,7 +670,7 @@ fn codex_rows(raw: &Value, kind: AccountKind) -> Local<Vec<super::AccountModelOp
 
 #[cfg(test)]
 mod tests {
-    use ade_platform::fake::{FakeConfig, platform};
+    use ade_platform::fake::{FakeConfig, fixture_file_symlink, platform};
     use serde_json::json;
 
     use super::*;
@@ -968,9 +904,7 @@ mod tests {
         let real = root.as_path().join("underlying.json");
         let alias = root.as_path().join("alias.json");
         fs::write(&real, "{}").unwrap();
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&real, &alias).unwrap();
+        if fixture_file_symlink(&real, &alias).unwrap() {
             assert!(matches!(read_file(paths, &alias), Err(Why::AccessDenied)));
             fs::remove_file(&alias).unwrap();
         }
