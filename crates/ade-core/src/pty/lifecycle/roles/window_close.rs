@@ -33,16 +33,18 @@ struct CloseInterrupt {
 }
 
 impl CloseInterrupt {
-    fn recorded_by_claude(&self) -> bool {
+    fn recorded_by_claude(&self, adapter: &crate::claude::Generation) -> bool {
         let Some((path, before)) = &self.transcript else {
             return false;
         };
         let read = || -> std::io::Result<Vec<u8>> {
-            let mut file = std::fs::File::open(path)?;
+            adapter.profile.require_current()?;
+            let mut file = ade_platform::open_regular_nofollow(path)?;
             let start = file.metadata()?.len().saturating_sub(INTERRUPT_TAIL_BYTES);
             file.seek(SeekFrom::Start(start.max(*before)))?;
             let mut bytes = Vec::new();
             file.take(INTERRUPT_TAIL_BYTES).read_to_end(&mut bytes)?;
+            adapter.profile.require_current()?;
             Ok(bytes)
         };
         read().is_ok_and(|bytes| {
@@ -183,12 +185,11 @@ impl Manager {
                         .expect("store poisoned")
                         .claude_generation(&entry.terminal_id, entry.generation)
                         .map_err(store_failure)?;
-                    adapter
-                        .and_then(|adapter| adapter.transcript().ok().flatten())
-                        .and_then(|transcript| {
-                            let len = std::fs::metadata(&transcript.path).ok()?.len();
-                            Some((transcript.path, len))
-                        })
+                    adapter.and_then(|adapter| {
+                        let transcript = adapter.transcript().ok().flatten()?;
+                        let len = std::fs::metadata(&transcript.path).ok()?.len();
+                        adapter.profile.current().then_some((transcript.path, len))
+                    })
                 } else {
                     None
                 };
@@ -282,7 +283,7 @@ impl Manager {
                         Some(interrupt) if adapter.binding.client == AccountClient::ClaudeCode => {
                             last_write.is_some_and(|write| {
                                 write >= interrupt.sent_at
-                                    && (interrupt.recorded_by_claude()
+                                    && (interrupt.recorded_by_claude(&adapter)
                                         || now().saturating_sub(
                                             write.max(session.ring.last_output().unwrap_or(write)),
                                         ) >= CLAUDE_QUIET_MS)

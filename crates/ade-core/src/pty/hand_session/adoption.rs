@@ -1,6 +1,6 @@
 //! On-demand transcript selection for adopting a live plain terminal.
 
-use std::{collections::BTreeSet, io, time::SystemTime};
+use std::{collections::BTreeSet, io, ops::Deref, time::SystemTime};
 
 use chrono::Datelike;
 
@@ -15,34 +15,25 @@ pub(in crate::pty) struct PlainAgent {
 }
 
 impl PlainAgent {
-    pub(in crate::pty) fn read(process: &Running, default_home: &Path) -> Option<Self> {
-        process.hand_session.as_ref()?;
+    pub(in crate::pty) fn read(process: &Running) -> Option<ObservedAgent> {
+        let monitor = process.hand_session.as_ref()?;
         let foreground = process.control.foreground_session()?;
-        let client = match foreground.client {
-            ForegroundClient::ClaudeCode => AccountClient::ClaudeCode,
-            ForegroundClient::Codex => AccountClient::Codex,
-        };
-        let home = foreground.home.as_ref().map_or_else(
-            || default_home.join(client.plain_home()),
-            |path| foreground.cwd.join(path),
-        );
-        let home = fs::canonicalize(&home).unwrap_or(home);
-        Some(Self {
-            client,
-            home,
-            foreground,
+        // The watch owns the association with this exact foreground process.
+        // Read the two fields together and release the watch before scanning.
+        let watch = monitor.watch.lock().expect("hand session watch poisoned");
+        let observed = watch
+            .current
+            .as_ref()
+            .filter(|_| watch.process.as_ref() == Some(&foreground))?;
+        Some(ObservedAgent {
+            agent: Self {
+                client: observed.client,
+                home: observed.home.clone(),
+                foreground,
+            },
+            directory: observed.directory.clone(),
+            registration: observed.registration.clone(),
         })
-    }
-
-    pub(in crate::pty) fn account(
-        &self,
-        store: &Store,
-    ) -> Result<Option<String>, crate::store::StoreError> {
-        Ok(account_for_home(
-            self.client,
-            &self.home,
-            &store.accounts()?,
-        ))
     }
 
     pub(in crate::pty) fn transcripts(&self) -> io::Result<Vec<RecentTranscript>> {
@@ -179,6 +170,61 @@ impl PlainAgent {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub(in crate::pty) struct ObservedAgent {
+    agent: PlainAgent,
+    directory: ProfileScope,
+    registration: Option<(String, ProfileDirectory)>,
+}
+
+impl Deref for ObservedAgent {
+    type Target = PlainAgent;
+
+    fn deref(&self) -> &Self::Target {
+        &self.agent
+    }
+}
+
+impl ObservedAgent {
+    pub(in crate::pty) fn account(&self, store: &Store) -> Result<Option<String>, StoreError> {
+        registered_account(
+            store,
+            self.client,
+            &self.directory,
+            self.registration.as_ref(),
+        )
+    }
+
+    pub(in crate::pty) fn transcripts(&self) -> io::Result<Vec<RecentTranscript>> {
+        self.require_current()?;
+        let transcripts = self.agent.transcripts();
+        self.require_current()?;
+        transcripts
+    }
+
+    pub(in crate::pty) fn preferences(
+        &self,
+        transcript: &RecentTranscript,
+    ) -> (Option<String>, Option<String>) {
+        if self.require_current().is_err() {
+            return (None, None);
+        }
+        let preferences = transcript.preferences(self.client);
+        if self.require_current().is_ok() {
+            preferences
+        } else {
+            (None, None)
+        }
+    }
+
+    fn require_current(&self) -> io::Result<()> {
+        self.directory
+            .current_with(self.registration.as_ref().map(|(_, directory)| directory))
+            .then_some(())
+            .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+    }
+}
+
 fn present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -230,8 +276,8 @@ impl Manager {
     pub(in crate::pty) fn other_plain_session(
         &self,
         terminal: &str,
-        home: &Path,
-        source: &PlainAgent,
+        default_home: &Path,
+        source: &ObservedAgent,
         transcript: &RecentTranscript,
     ) -> bool {
         let sessions: Vec<_> = self
@@ -245,7 +291,24 @@ impl Manager {
         sessions.into_iter().any(|session| {
             session
                 .running()
-                .and_then(|process| PlainAgent::read(&process, home))
+                .and_then(|process| {
+                    process.hand_session.as_ref()?;
+                    let foreground = process.control.foreground_session()?;
+                    let client = match foreground.client {
+                        ForegroundClient::ClaudeCode => AccountClient::ClaudeCode,
+                        ForegroundClient::Codex => AccountClient::Codex,
+                    };
+                    let home = foreground.home.as_ref().map_or_else(
+                        || default_home.join(client.plain_home()),
+                        |path| foreground.cwd.join(path),
+                    );
+                    let home = fs::canonicalize(&home).unwrap_or(home);
+                    Some(PlainAgent {
+                        client,
+                        home,
+                        foreground,
+                    })
+                })
                 .is_some_and(|agent| agent.could_own(source, transcript))
         })
     }
