@@ -312,6 +312,17 @@ export function HandoverPanel(props: {
     new Set<string>(),
   );
   const recovering = (id: string) => attemptedProfiles().get(id)?.status;
+  const hasProfileAlternative = () => {
+    const affected = catalog()?.account_id ?? account();
+    return accounts().some(
+      (row) =>
+        row.id !== affected &&
+        row.home.state === "ok" &&
+        row.sign_in.state !== "signed_out" &&
+        row.sign_in.state !== "expired" &&
+        !recovering(row.id),
+    );
+  };
   const freshRegistration = () => freshRegistrations().has(account());
   const selectRegistration = (id: string) => {
     if (!accounts().some((row) => row.id === id)) return;
@@ -667,11 +678,13 @@ export function HandoverPanel(props: {
                       headingId={ids.profile}
                       code={catalogError()}
                       resolvedId={catalog()?.account_id}
+                      client={scope.client}
+                      hasAlternative={hasProfileAlternative}
                       target={recoveryAccount()?.id}
                       targetLabel={recoveryAccount()?.label}
                       desktopOwner={desktopOwner}
                       actions={
-                        desktopOwner && supported
+                        scope.client === "codex" && desktopOwner && supported
                           ? (scope.actions?.profileRecovery?.() ?? null)
                           : null
                       }
