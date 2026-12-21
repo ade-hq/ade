@@ -402,6 +402,7 @@ impl Store {
                AND length(json_extract(g.launch, '$.account_id')) > 0
                AND (json_extract(g.launch, '$.session_id') = ?2
                  OR json_extract(g.launch, '$.adapter.binding.session.id') = ?2
+                 OR EXISTS (SELECT 1 FROM json_each(g.launch, '$.adapter.leased_sessions') WHERE value = ?2)
                  OR (json_extract(r.session, '$.id') = ?2 AND g.n = t.generation))
              ORDER BY g.started_at DESC, g.n DESC, g.terminal_id LIMIT 1",
             params![enum_text(client)?, session],

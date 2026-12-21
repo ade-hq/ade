@@ -621,22 +621,73 @@ fn a_healthy_created_codex_home_keeps_independent_shared_history() {
     )
     .unwrap();
     assert!(service.shared_history(&old).is_none());
-    let past = crate::pty::lifecycle::past_sessions(
-        &service,
-        &db,
-        &owner(),
-        Some(&project.id),
-        &PastQuery {
-            client: AccountClient::Codex,
-            role_key: None,
-        },
-    )
-    .unwrap();
+    let list = || {
+        crate::pty::lifecycle::past_sessions(
+            &service,
+            &db,
+            &owner(),
+            Some(&project.id),
+            &PastQuery {
+                client: AccountClient::Codex,
+                role_key: None,
+            },
+        )
+        .unwrap()
+    };
+    let past = list();
     assert_eq!(past.sessions.len(), 1);
     assert_eq!(
         past.sessions[0].account_id.as_deref(),
         Some(healthy.account.id.as_str())
     );
+
+    let initial = Uuid::now_v7();
+    let intermediate = Uuid::now_v7();
+    let latest = Uuid::now_v7();
+    let launch = json!({
+        "client": AccountClient::Codex, "account_id": old.account.id, "session_id": initial,
+        "adapter": {
+            "binding": {"session": {"id": latest}},
+            "leased_sessions": [initial, intermediate, latest],
+        },
+    });
+    let terminal = Uuid::now_v7().to_string();
+    let cwd = project.canonical_path.as_str();
+    let connection =
+        rusqlite::Connection::open(service.platform.paths.dirs().state.join("ade.sqlite3"))
+            .unwrap();
+    connection
+        .execute(
+            "INSERT INTO terminals (id, cwd, cwd_canonical, shell_program, shell_args,
+                env_names, cols, rows, state, generation, position, created_at, updated_at)
+             VALUES (?1, ?2, ?2, 'synthetic-shell', '[]', '[]', 80, 24, 'exited', 1, 0, ?3, ?3)",
+            rusqlite::params![terminal, cwd, now()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                core_instance, started_at, ended_at, launch)
+             VALUES (?1, 1, 'ended', 'synthetic-boot', 'unknown', ?2, 'synthetic-core', ?3, ?3, ?4)",
+            rusqlite::params![terminal, cwd, now(), launch.to_string()],
+        )
+        .unwrap();
+    drop(connection);
+
+    let meta =
+        json!({"type": "session_meta", "payload": {"id": intermediate, "cwd": project.path}});
+    fs::write(
+        shared.join("sessions/rollout-intermediate.jsonl"),
+        format!("{meta}\n"),
+    )
+    .unwrap();
+    assert_eq!(list().sessions, past.sessions);
+
+    let review_id = review(&service, &old);
+    service
+        .profile_confirm(&confirm(&review_id), &review_id, true)
+        .unwrap();
+    assert_eq!(list().sessions, past.sessions);
 }
 
 #[test]
