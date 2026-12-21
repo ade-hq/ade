@@ -222,7 +222,7 @@ function fixture(options: Options = {}) {
 
 type Bridge = FixtureBuild & { candidate: boolean; project: Common_Project };
 function desktopBridge({ desktop, candidate, project }: Bridge) {
-  const receive = window as Window & {
+  const receive = window as typeof window & {
     adeSetupFrame: (request: Request) => Promise<object | undefined>;
     adeSetupDisconnect?: () => void;
     adeSetupDetectionsDelivered?: number;
