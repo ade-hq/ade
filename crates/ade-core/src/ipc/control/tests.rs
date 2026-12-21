@@ -18,6 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use uuid::Uuid;
 
 use crate::{
+    homes::codex_process::Procs,
     ipc::{self, Authentication, Local},
     store::{Change, ProjectRecord},
     supervisor::{Options, Service, StartError, dispatch_tests::FixtureShells, now, run_service},
@@ -70,7 +71,7 @@ struct Core {
     trace: Arc<Trace>,
     root: tempfile::TempDir,
     program_files: Option<PathBuf>,
-    machine: FakeHandle,
+    machine: Arc<FakeHandle>,
     owner_pid: u32,
 }
 
@@ -180,7 +181,7 @@ impl Core {
         let client = machine.another_instance();
         let owner_pid = client.processes.current().unwrap().pid;
         let lifetime = client.lifetime;
-        let (service, thread) = Self::serve(platform, &bin, program_files.as_deref());
+        let (service, thread) = Self::serve(platform, &bin, program_files.as_deref(), None);
         Self {
             service,
             lifetime,
@@ -189,7 +190,7 @@ impl Core {
             trace,
             root,
             program_files,
-            machine,
+            machine: Arc::new(machine),
             owner_pid,
         }
     }
@@ -198,6 +199,7 @@ impl Core {
         mut platform: Platform,
         bin: &Path,
         program_files: Option<&Path>,
+        codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
     ) -> (Weak<Service>, thread::JoinHandle<Result<(), StartError>>) {
         let mut env = platform.shells.base_environment(false).unwrap().env;
         env.set("PATH", bin);
@@ -216,7 +218,10 @@ impl Core {
                 Options::default(),
                 ipc::default_limits(),
                 Some(vec![Ipv4Addr::LOCALHOST]),
-                |service| {
+                move |service| {
+                    if let Some(processes) = codex_processes {
+                        service.set_test_codex_processes(processes);
+                    }
                     // The fixture must not retain the service's instance guard during stop.
                     send.send(Arc::downgrade(service)).unwrap();
                 },
@@ -231,6 +236,13 @@ impl Core {
     }
 
     fn restart(&mut self) {
+        self.restart_with_codex_processes(None);
+    }
+
+    fn restart_with_codex_processes(
+        &mut self,
+        codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
+    ) {
         assert_eq!(self.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
         self.thread.take().unwrap().join().unwrap().unwrap();
         let bin = self.root.path().canonicalize().unwrap().join("bin");
@@ -238,6 +250,7 @@ impl Core {
             self.machine.another_instance(),
             &bin,
             self.program_files.as_deref(),
+            codex_processes,
         );
         self.service = service;
         self.thread = Some(thread);

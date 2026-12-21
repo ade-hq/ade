@@ -172,7 +172,7 @@ pub(crate) struct Service {
     pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
     #[cfg(feature = "test-loopback")]
     pub(crate) claude_test_registry: std::sync::OnceLock<url::Url>,
-    #[cfg(feature = "test-loopback")]
+    #[cfg(any(test, feature = "test-loopback"))]
     codex_processes: std::sync::OnceLock<Arc<dyn crate::homes::codex_process::Procs + Send + Sync>>,
     pub(crate) approvals: crate::control::approvals::Approvals,
     pub(crate) approval_pending_ms: i64,
@@ -193,11 +193,19 @@ impl Service {
     pub(crate) fn codex_processes(
         &self,
     ) -> Arc<dyn crate::homes::codex_process::Procs + Send + Sync> {
-        #[cfg(feature = "test-loopback")]
+        #[cfg(any(test, feature = "test-loopback"))]
         if let Some(processes) = self.codex_processes.get() {
             return processes.clone();
         }
         Arc::new(crate::homes::codex_process::ProcProcs)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_codex_processes(
+        &self,
+        processes: Arc<dyn crate::homes::codex_process::Procs + Send + Sync>,
+    ) {
+        assert!(self.codex_processes.set(processes).is_ok(), "new service");
     }
 
     /// The core's Git runner, for the source repository's reads (homes.md 1.6).
@@ -328,7 +336,7 @@ impl Service {
             hook_test_instance: std::sync::OnceLock::new(),
             #[cfg(feature = "test-loopback")]
             claude_test_registry: std::sync::OnceLock::new(),
-            #[cfg(feature = "test-loopback")]
+            #[cfg(any(test, feature = "test-loopback"))]
             codex_processes: std::sync::OnceLock::new(),
             unit_kind,
             recovery: duty::Duty::default(),

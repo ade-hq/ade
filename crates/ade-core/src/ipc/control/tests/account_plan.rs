@@ -3,6 +3,7 @@
 mod past_sessions;
 
 use std::{
+    collections::HashMap,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Instant,
 };
@@ -203,6 +204,14 @@ fn fake_codex_with_probe(
     core: &Core,
     on_sign_in: impl Fn(&ProcCtx) + Send + Sync + 'static,
 ) -> mpsc::Receiver<Launch> {
+    fake_codex_with_hooks(core, on_sign_in, |_, _| {})
+}
+
+fn fake_codex_with_hooks(
+    core: &Core,
+    on_sign_in: impl Fn(&ProcCtx) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
     let program = core.root.path().join("bin/codex");
     // The fake process table runs this program. Give the launcher a native shape
     // so the test can supply its observation of the spawned Codex process.
@@ -230,8 +239,10 @@ fn fake_codex_with_probe(
                 }
             }
         } else {
-            let session = args.windows(2).find(|pair| pair[0] == "resume")
-                .map_or_else(|| Uuid::now_v7().to_string(), |pair| pair[1].clone());
+            let resume = args.windows(2).find(|pair| pair[0] == "resume");
+            let session =
+                resume.map_or_else(|| Uuid::now_v7().to_string(), |pair| pair[1].clone());
+            on_launch(ctx.pid(), resume.is_some());
             send.send(Launch {pid:ctx.pid(), env:ctx.environment().clone(), args, session, input_bytes:Default::default()}).unwrap();
             loop {
                 match ctx.next_event(true, BOUND) {
@@ -1104,7 +1115,7 @@ async fn reboot_policy(owner: &mut Client, started: &Value) {
     ok(&response);
 }
 
-async fn wait_recovery(owner: &mut Client, project: &str, started: &Value, outcome: &str) {
+async fn wait_recovery(owner: &mut Client, project: &str, started: &Value, outcome: &str) -> Value {
     let until = Instant::now() + BOUND;
     loop {
         let response = owner.req("role.list", json!({"project_id":project})).await;
@@ -1113,8 +1124,9 @@ async fn wait_recovery(owner: &mut Client, project: &str, started: &Value, outco
             .iter()
             .find(|role| role["id"] == started["role"]["id"])
             .unwrap();
-        if role["recovery"]["last"]["outcome"] == outcome {
-            return;
+        let last = &role["recovery"]["last"];
+        if last["outcome"] == outcome {
+            return last.clone();
         }
         assert!(
             Instant::now() < until,
@@ -1124,13 +1136,97 @@ async fn wait_recovery(owner: &mut Client, project: &str, started: &Value, outco
     }
 }
 
+struct RebootCodexProcesses {
+    machine: Arc<FakeHandle>,
+    program: PathBuf,
+    interactive: Mutex<HashMap<u32, u64>>,
+}
+
+impl RebootCodexProcesses {
+    fn live_stamp(&self, pid: u32) -> Option<ProcessStamp> {
+        let identity = self.machine.identity_of(pid)?;
+        Some(ProcessStamp {
+            pid,
+            start: identity.started.parse().ok()?,
+        })
+    }
+}
+
+impl Procs for RebootCodexProcesses {
+    fn exe(&self, pid: u32) -> Option<PathBuf> {
+        let interactive = self.interactive.lock().unwrap();
+        let start = *interactive.get(&pid)?;
+        (self.live_stamp(pid)?.start == start).then(|| self.program.clone())
+    }
+
+    fn children(&self, _: u32) -> Vec<u32> {
+        Vec::new()
+    }
+
+    fn start_time(&self, pid: u32) -> Option<u64> {
+        let interactive = self.interactive.lock().unwrap();
+        interactive.get(&pid)?;
+        Some(self.live_stamp(pid)?.start)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RebootCodexProof {
+    Hook,
+    Idle,
+    WrongPid,
+    StaleStart,
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room() {
+    codex_overflow_reboot(RebootCodexProof::Hook).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reboot_proves_codex_overflow_recovery_before_the_session_hook() {
+    codex_overflow_reboot(RebootCodexProof::Idle).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reboot_rejects_the_prior_codex_pid_as_the_resumed_process() {
+    codex_overflow_reboot(RebootCodexProof::WrongPid).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reboot_rejects_a_stale_codex_start_time_for_the_resumed_pid() {
+    codex_overflow_reboot(RebootCodexProof::StaleStart).await;
+}
+
+async fn codex_overflow_reboot(proof: RebootCodexProof) {
     let mut core = Core::start_with_config(
         FakeContainment::Cgroup,
         "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
     );
-    let launches = fake_codex(&core);
+    let processes = Arc::new(RebootCodexProcesses {
+        machine: core.machine.clone(),
+        program: core.root.path().canonicalize().unwrap().join("bin/codex"),
+        interactive: Mutex::default(),
+    });
+    core.service().set_test_codex_processes(processes.clone());
+    let mismatched = matches!(
+        proof,
+        RebootCodexProof::WrongPid | RebootCodexProof::StaleStart
+    );
+    let launches = fake_codex_with_hooks(&core, |_| {}, {
+        let processes = Arc::downgrade(&processes);
+        move |pid, resume| {
+            if !resume || !mismatched {
+                let processes = processes.upgrade().unwrap();
+                let stamp = processes.live_stamp(pid).unwrap();
+                processes
+                    .interactive
+                    .lock()
+                    .unwrap()
+                    .insert(pid, stamp.start);
+            }
+        }
+    });
     let mut owner = core.owner().await;
     let project = core.project("team");
     let first = Account::create_codex(&mut owner, "codex-one").await;
@@ -1146,7 +1242,8 @@ async fn reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room(
     assert_account(started, &second);
     let source = launches.recv_timeout(BOUND).unwrap();
     write_codex_rollout(&second, &source);
-    prove_codex(&core, &started["terminal"], &source, false).await;
+    let source_host = processes.live_stamp(source.pid).unwrap();
+    report_codex(&core, &started["terminal"], &source, source_host, false).await;
     wait("the exact Codex binding", || {
         let adapter = adapter(&core, &started["terminal"])?;
         (adapter["binding"]["session"]["verification"] == "verified"
@@ -1165,7 +1262,7 @@ async fn reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room(
     .expect("the old owner disconnects")
     .unwrap();
     drop(owner);
-    core.restart();
+    core.restart_with_codex_processes(Some(processes.clone()));
     let resumed = launches.recv_timeout(BOUND).unwrap();
     assert_eq!(
         resumed.env.get(OsStr::new("CODEX_HOME")),
@@ -1179,9 +1276,60 @@ async fn reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room(
     );
     assert_model(&resumed, "gpt-6.2-sol");
     let terminal = json!({"id":started["terminal"]["id"], "generation":2});
-    prove_codex(&core, &terminal, &resumed, true).await;
+    let resumed_host = processes.live_stamp(resumed.pid).unwrap();
+    match proof {
+        RebootCodexProof::Hook => {
+            report_codex(&core, &terminal, &resumed, resumed_host, true).await;
+        }
+        RebootCodexProof::Idle => {}
+        RebootCodexProof::WrongPid | RebootCodexProof::StaleStart => {
+            assert_ne!(source_host.pid, resumed_host.pid);
+            assert_ne!(source_host.start, resumed_host.start);
+            assert!(processes.live_stamp(source_host.pid).is_none());
+            let incorrect = match proof {
+                RebootCodexProof::WrongPid => source_host,
+                _ => ProcessStamp {
+                    start: source_host.start,
+                    ..resumed_host
+                },
+            };
+            // Publish the live resumed process and the bad recorded stamp together.
+            // Until then the launch observer sees no native process for this control.
+            wait(
+                "the running Codex generation with a mismatched native stamp",
+                || {
+                    terminal_generation(&core, &terminal, 2)?;
+                    let binding = &adapter(&core, &terminal)?["binding"]["session"];
+                    assert_eq!(binding["verification"], "pending");
+                    assert_eq!(binding["id"], resumed.session);
+                    let mut interactive = processes.interactive.lock().unwrap();
+                    core.service()
+                        .pty
+                        .test_set_prompt_codex_host(
+                            terminal["id"].as_str().unwrap(),
+                            Recorded::Native(incorrect),
+                        )
+                        .then(|| {
+                            interactive.insert(resumed_host.pid, resumed_host.start);
+                        })
+                },
+            )
+            .await;
+        }
+    }
     let mut owner = core.owner().await;
-    wait_recovery(&mut owner, &project, started, "recovered").await;
+    if mismatched {
+        let last = wait_recovery(&mut owner, &project, started, "failed").await;
+        assert_eq!(last["cause"], "reboot");
+        assert_eq!(last["reason"], "identity_mismatch");
+    } else {
+        wait_recovery(&mut owner, &project, started, "recovered").await;
+        if matches!(proof, RebootCodexProof::Idle) {
+            let adapter = adapter(&core, &terminal).unwrap();
+            assert_eq!(adapter["binding"]["session"]["verification"], "pending");
+            assert_eq!(adapter["binding"]["session"]["id"], resumed.session);
+        }
+    }
     assert!(launches.try_recv().is_err());
     assert_no_launch(&core);
 }
@@ -1415,6 +1563,16 @@ async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: boo
             .then_some(())
     })
     .await;
+    report_codex(core, terminal, launch, host, resume).await;
+}
+
+async fn report_codex(
+    core: &Core,
+    terminal: &Value,
+    launch: &Launch,
+    host: ProcessStamp,
+    resume: bool,
+) {
     let (client, server) = tokio::io::duplex(65_536);
     let mut peer = Client {
         stream: client,
