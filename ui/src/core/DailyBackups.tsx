@@ -16,7 +16,7 @@ import { dailyBackupsText as text, dailyCopyDate } from "./daily-backups-copy";
 import type { BackupProblem, DailyBackups, DailyCopy } from "./daily-backups";
 import "./daily-backups.css";
 
-export const DailyBackupsContext = createContext<DailyBackups>();
+export const DailyBackupsContext = createContext<DailyBackups | null>(null);
 
 function CopyDetails(props: { copy: DailyCopy; number?: number }) {
   return (
