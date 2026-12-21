@@ -644,7 +644,24 @@ async fn managed_codex_recovery_resumes_on_a_successor_in_the_linked_checkout() 
         FakeContainment::Cgroup,
         "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
     );
-    let launches = fake_codex(&core);
+    let processes = Arc::new(RebootCodexProcesses {
+        machine: core.machine.clone(),
+        program: core.root.path().canonicalize().unwrap().join("bin/codex"),
+        interactive: Mutex::default(),
+    });
+    core.service().set_test_codex_processes(processes.clone());
+    let launches = fake_codex_with_hooks(&core, |_| {}, {
+        let processes = Arc::downgrade(&processes);
+        move |pid, _| {
+            let processes = processes.upgrade().unwrap();
+            let stamp = processes.live_stamp(pid).unwrap();
+            processes
+                .interactive
+                .lock()
+                .unwrap()
+                .insert(pid, stamp.start);
+        }
+    });
     let mut owner = core.owner().await;
     let project = core.project("team");
     let (tree, _) = linked_checkout(&core, &project);
@@ -673,7 +690,14 @@ async fn managed_codex_recovery_resumes_on_a_successor_in_the_linked_checkout() 
     assert_account(started, &source_account);
     let source = launches.recv_timeout(BOUND).unwrap();
     write_codex_rollout(&source_account, &source);
-    prove_codex(&core, &started["terminal"], &source, false).await;
+    let source_terminal = &started["terminal"];
+    let source_generation = source_terminal["generation"].as_u64().unwrap();
+    wait("the running Codex generation", || {
+        terminal_generation(&core, source_terminal, source_generation)
+    })
+    .await;
+    let source_host = processes.live_stamp(source.pid).unwrap();
+    report_codex(&core, source_terminal, &source, source_host, false).await;
     reboot_policy(&mut owner, started).await;
     source_account.reading(&core, 100, now() + 3_600_000);
     let main_layer = core.root.path().join("team/.codex");
@@ -691,7 +715,7 @@ async fn managed_codex_recovery_resumes_on_a_successor_in_the_linked_checkout() 
     .unwrap()
     .unwrap();
     drop(owner);
-    core.restart();
+    core.restart_with_codex_processes(Some(processes.clone()));
     let resumed = launches.recv_timeout(BOUND).unwrap();
     assert_eq!(
         resumed.env.get(OsStr::new("CODEX_HOME")),
@@ -709,7 +733,12 @@ async fn managed_codex_recovery_resumes_on_a_successor_in_the_linked_checkout() 
     );
     assert_model(&resumed, "gpt-6.2-sol");
     let terminal = json!({"id":started["terminal"]["id"], "generation":2});
-    prove_codex(&core, &terminal, &resumed, true).await;
+    wait("the running resumed Codex generation", || {
+        terminal_generation(&core, &terminal, 2)
+    })
+    .await;
+    let resumed_host = processes.live_stamp(resumed.pid).unwrap();
+    report_codex(&core, &terminal, &resumed, resumed_host, true).await;
     let mut owner = core.owner().await;
     wait_recovery(&mut owner, &project, started, "recovered").await;
     assert!(launches.try_recv().is_err());
