@@ -1,6 +1,7 @@
 use std::{
     ffi::OsString,
     future::Future,
+    path::Path,
     sync::Arc,
     thread,
     time::{Duration, Instant},
@@ -118,10 +119,27 @@ impl Supervisor {
         Check: FnOnce(Package) -> F,
         F: Future<Output = Result<(), Failure>>,
     {
+        self.start_in(None, which, args, env, ready).await
+    }
+
+    /// `start` with a working directory inside the package, for a runtime that resolves its
+    /// modules from there.
+    pub(super) async fn start_in<F, Check>(
+        &mut self,
+        directory: Option<&Path>,
+        which: StartPackage,
+        args: Vec<OsString>,
+        env: Environment,
+        ready: Check,
+    ) -> Result<(), Failure>
+    where
+        Check: FnOnce(Package) -> F,
+        F: Future<Output = Result<(), Failure>>,
+    {
         if self.running.is_some() {
             return Err(Failure::Busy);
         }
-        let result = self.launch(which, args, env, ready).await;
+        let result = self.launch(directory, which, args, env, ready).await;
         match result {
             Ok(running) => {
                 self.state = ProcessState::Running {
@@ -191,6 +209,7 @@ impl Supervisor {
 
     async fn launch<F, Check>(
         &self,
+        directory: Option<&Path>,
         which: StartPackage,
         args: Vec<OsString>,
         env: Environment,
@@ -219,7 +238,10 @@ impl Supervisor {
         let spec = LaunchSpec {
             program: executable(&folder, &package.executable)?,
             args,
-            cwd: folder,
+            cwd: match directory {
+                Some(directory) => folder.join(directory),
+                None => folder,
+            },
             env,
             tag: format!("runtime-{}", Uuid::now_v7()),
             sandbox: None,

@@ -1,4 +1,7 @@
-//! Reviewed Strata packaging profiles. Serving and model installation are separate operations.
+//! Reviewed Strata packaging profiles. Model installation is a separate operation.
+
+mod bridge;
+pub mod serving;
 
 use std::{
     ffi::OsString,
@@ -299,7 +302,8 @@ pub struct ManagementEntrypoint {
     pub env: Environment,
     pub engine: PathBuf,
     pub state: PathBuf,
-    _slot: Slot,
+    config: RunConfig,
+    slot: Slot,
 }
 
 impl StrataPackages {
@@ -324,7 +328,15 @@ impl StrataPackages {
         profile: &Profile,
         archives: Vec<ArchivePin>,
     ) -> Result<InstallJob, Failure> {
-        let config = profile.config();
+        self.stage_config(handle, profile.config(), archives)
+    }
+
+    fn stage_config(
+        &self,
+        handle: &Handle,
+        config: RunConfig,
+        archives: Vec<ArchivePin>,
+    ) -> Result<InstallJob, Failure> {
         let bytes = serde_json::to_vec(&config).map_err(|_| Failure::InvalidPin)?;
         let package = Package {
             version: config.release.clone(),
@@ -422,11 +434,12 @@ impl StrataPackages {
         Ok(ManagementEntrypoint {
             program: executable(&root, &config.python)?,
             cwd: root.join(CONTROL),
-            args: ["-BEs", "-m", CONTROL_MODULE].map(OsString::from).into(),
+            args: bridge::module_args(CONTROL_MODULE),
             env,
             engine: executable(&root, &config.engine)?,
             state,
-            _slot: slot,
+            config,
+            slot,
         })
     }
 }
