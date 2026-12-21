@@ -336,10 +336,9 @@
 /* Keep the replacement fields in their own scroll region on phones. */
 @media (max-width: 43.99rem) {
   .role-options-popover[data-wide]:has(> .handover-panel) {
-    /* An updated anchor cap can be larger than the space below its top. */
-    inset-block-end: 0;
     display: flex;
     flex-direction: column;
+    overflow: clip;
     padding: 0 0 env(safe-area-inset-bottom, 0px);
     background: var(--surface);
   }
@@ -347,8 +346,7 @@
   .role-options-popover > .handover-panel {
     flex: 1 1 auto;
     grid-template-rows: auto minmax(0, 1fr) fit-content(45%);
-    /* If an anchored cap is temporarily smaller, the popover can scroll. */
-    min-block-size: 16rem;
+    min-block-size: 0;
     gap: 0;
     background: var(--surface-raised);
   }
@@ -429,10 +427,6 @@
     max-block-size: none !important;
     inline-size: auto;
     block-size: calc(100dvh - var(--handover-sheet-top));
-  }
-
-  .role-options-popover > .handover-panel {
-    min-block-size: 0;
   }
 }
 

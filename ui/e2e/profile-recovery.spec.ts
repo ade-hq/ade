@@ -827,6 +827,9 @@ const labels = {
     form: "Replace agent",
     replace: "Replace",
     cancelReplace: "Cancel",
+    stopNow: "Stop and apply now",
+    interrupt: "Interrupt the working agent?",
+    confirmReplace: "Yes, replace",
     account: "Account",
     model: "Model",
     other: "Other model…",
@@ -852,6 +855,9 @@ const labels = {
     form: "Заменить агента",
     replace: "Заменить",
     cancelReplace: "Отмена",
+    stopNow: "Остановить и применить сейчас",
+    interrupt: "Прервать работу агента?",
+    confirmReplace: "Да, заменить",
     account: "Аккаунт",
     model: "Модель",
     other: "Другая модель…",
@@ -944,8 +950,132 @@ async function expectClearOfFooter(target: Locator) {
     });
 }
 
+async function anchorSide(sheet: Locator, more: Locator) {
+  const [panel, anchor] = await Promise.all([
+    sheet.boundingBox(),
+    more.boundingBox(),
+  ]);
+  if (!panel || !anchor) return null;
+  if (panel.y + panel.height <= anchor.y) return "above";
+  if (panel.y >= anchor.y + anchor.height) return "below";
+  return null;
+}
+
 for (const language of ["en", "ru"] as const) {
   const text = labels[language];
+
+  test(`${language} phone replacement restores its anchor after a short viewport`, async ({
+    page,
+  }) => {
+    const backend = await fixture(page);
+    const width = 390;
+    const { form, header } = await open(page, language, width);
+    const sheet = header.getByRole("dialog", { name: text.form });
+    const more = header.getByRole("button", { name: text.more, exact: true });
+    const actions = form.locator(".handover-actions");
+    const freshSession = form.getByRole("radio", { name: text.fresh });
+    await freshSession.check();
+    const noteField = form.getByRole("textbox", { name: text.note });
+    await noteField.fill(note);
+    const originalSide = await anchorSide(sheet, more);
+    expect(originalSide).not.toBeNull();
+
+    for (const height of [360, 844]) {
+      await page.setViewportSize({ width, height });
+      if (height === 360) await noteField.scrollIntoViewIfNeeded();
+      await expect(sheet).toBeInViewport({ ratio: 1 });
+      await expectClearOfFooter(noteField);
+      await expect(
+        actions.getByRole("button", { name: text.replace, exact: true }),
+      ).toBeInViewport({ ratio: 1 });
+      await expect(
+        actions.getByRole("button", { name: text.cancelReplace, exact: true }),
+      ).toBeInViewport({ ratio: 1 });
+    }
+
+    await expect.poll(() => anchorSide(sheet, more)).toBe(originalSide);
+    await more.click({ trial: true });
+    const scrollBefore = await page.evaluate(() => window.scrollY);
+    await page.evaluate(() => window.scrollBy(0, 128));
+    await expect
+      .poll(() => page.evaluate(() => window.scrollY))
+      .toBeGreaterThan(scrollBefore);
+    await expect
+      .poll(async () => {
+        const side = await anchorSide(sheet, more);
+        const anchor = await more.boundingBox();
+        if (!anchor) return false;
+        const height = page.viewportSize()?.height ?? 844;
+        const largerSide =
+          anchor.y < height - anchor.y - anchor.height ? "below" : "above";
+        return side === largerSide;
+      })
+      .toBe(true);
+    await expect(sheet).toBeInViewport({ ratio: 1 });
+    await expect(noteField).toHaveValue(note);
+    await more.click();
+    await expect(form).toHaveCount(0);
+    await expect(more).toBeFocused();
+    expect(backend.writes()).toEqual([]);
+  });
+
+  test(`${language} phone running replacement keeps confirmation actions reachable`, async ({
+    page,
+  }) => {
+    const backend = await fixture(page);
+    const { form, header } = await open(page, language, 390);
+    await page.setViewportSize({ width: 390, height: 667 });
+    const sheet = header.getByRole("dialog", { name: text.form });
+    const more = header.getByRole("button", { name: text.more, exact: true });
+    await more.evaluate((element) => {
+      const anchor = element.getBoundingClientRect();
+      window.scrollBy(
+        0,
+        anchor.top + anchor.height / 2 - window.innerHeight / 2,
+      );
+    });
+    await backend.publishTerminal("running");
+    await expect(header.locator(".role-tab-state")).toHaveAttribute(
+      "data-state",
+      "running",
+    );
+    const freshSession = form.getByRole("radio", { name: text.fresh });
+    await freshSession.check();
+    const noteField = form.getByRole("textbox", { name: text.note });
+    await noteField.fill(note);
+    const stopNow = form.getByRole("radio", { name: text.stopNow });
+    await stopNow.check();
+    const replace = form.getByRole("button", {
+      name: text.replace,
+      exact: true,
+    });
+    await replace.click();
+
+    const confirmation = sheet.getByRole("group", { name: text.interrupt });
+    const yes = confirmation.getByRole("button", { name: text.confirmReplace });
+    const cancel = confirmation.getByRole("button", {
+      name: text.cancelReplace,
+      exact: true,
+    });
+    await expect(yes).toBeFocused();
+    await expect(yes).toBeInViewport({ ratio: 1 });
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    await expect(sheet).toBeInViewport({ ratio: 1 });
+    expect(
+      await sheet.evaluate(
+        (element) => element.scrollHeight - element.clientHeight,
+      ),
+    ).toBe(0);
+    await yes.click({ trial: true });
+    await cancel.click();
+    await expect(confirmation).toHaveCount(0);
+    await expect(replace).toBeEnabled();
+    await expect(freshSession).toBeChecked();
+    await expect(stopNow).toBeChecked();
+    await expect(noteField).toHaveValue(note);
+    expect(backend.writes()).toEqual([]);
+  });
+
   for (const width of [390, 1024, 1200, 1440]) {
     test(`${language} profile review preserves the open draft at ${width}px`, async ({
       page,
@@ -987,26 +1117,6 @@ for (const language of ["en", "ru"] as const) {
       await noteField.fill(note);
       const agentNote = form.getByRole("checkbox", { name: text.agentNote });
       await agentNote.uncheck();
-
-      if (width === 390) {
-        const sheet = header.getByRole("dialog", { name: text.form });
-        const actions = form.locator(".handover-actions");
-        for (const height of [360, 844]) {
-          await page.setViewportSize({ width, height });
-          if (height === 360) await noteField.scrollIntoViewIfNeeded();
-          await expect(sheet).toBeInViewport({ ratio: 1 });
-          await expectClearOfFooter(noteField);
-          await expect(
-            actions.getByRole("button", { name: text.replace, exact: true }),
-          ).toBeInViewport({ ratio: 1 });
-          await expect(
-            actions.getByRole("button", {
-              name: text.cancelReplace,
-              exact: true,
-            }),
-          ).toBeInViewport({ ratio: 1 });
-        }
-      }
 
       const modelFieldButton = form.getByRole("combobox", {
         name: text.model,
