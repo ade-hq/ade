@@ -319,7 +319,8 @@ function RuleRow(props: {
               disabled={props.disabled || source === "no-client"}
               describedBy={describe() ?? describeSuggestions()}
               onOpen={() => {
-                if (source !== "no-client") releaseModelMenu = source.watch();
+                if (typeof source !== "string")
+                  releaseModelMenu = source.watch();
               }}
               onClose={closeModelMenu}
               onChange={(value) => {
@@ -411,7 +412,7 @@ function RuleRow(props: {
             spellcheck={false}
             translate="no"
             disabled={props.disabled}
-            aria-invalid={invalidModel() || undefined}
+            aria-invalid={invalidModel() ? "true" : undefined}
             aria-describedby={
               invalidModel() ? id + "-invalid-model" : undefined
             }
