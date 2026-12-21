@@ -1,21 +1,22 @@
 //! Verify the registered directory before using account-scoped state.
 
-use std::{fs, io::ErrorKind};
+use std::{fs, io::ErrorKind, path::Path};
 
-use ade_platform::{Paths, PlatformError};
+use ade_platform::{CanonicalPath, FileId, Paths, PlatformError};
 
 use super::{Result, unusable};
 use crate::{
     store::AccountRecord,
     supervisor::Service,
     wire::accounts::{
-        ModelCatalog, ModelCatalogError, ModelCatalogStatus, ModelOptionsResult, ResolveArgs,
-        SignInState,
+        AccountClient, HomeLocation, ModelCatalog, ModelCatalogError, ModelCatalogStatus,
+        ModelOptionsResult, ResolveArgs, SignInState,
     },
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum HomeBindingError {
+    Retired,
     Replaced,
     Missing,
     NotDirectory,
@@ -45,6 +46,7 @@ impl From<PlatformError> for HomeBindingError {
 impl From<HomeBindingError> for ModelCatalogError {
     fn from(cause: HomeBindingError) -> Self {
         match cause {
+            HomeBindingError::Retired => Self::AuthRequired,
             HomeBindingError::Replaced => Self::ProfileChanged,
             HomeBindingError::Missing => Self::ProfileMissing,
             HomeBindingError::NotDirectory => Self::ProfileNotDirectory,
@@ -53,20 +55,42 @@ impl From<HomeBindingError> for ModelCatalogError {
     }
 }
 
-pub(super) fn check(
+pub(super) fn inspect(
     paths: &dyn Paths,
-    row: &AccountRecord,
-) -> std::result::Result<(), HomeBindingError> {
-    let path = row.canonical.as_path();
+    path: &Path,
+) -> std::result::Result<(CanonicalPath, FileId), HomeBindingError> {
     let metadata = fs::metadata(path).map_err(|cause| HomeBindingError::from(cause.kind()))?;
     if !metadata.is_dir() {
         return Err(HomeBindingError::NotDirectory);
     }
-    if paths.canonicalize(path)? != row.canonical || paths.file_id(path)? != row.file_id {
+    let canonical = paths.canonicalize(path)?;
+    let file_id = paths.file_id(canonical.as_path())?;
+    // A stat can succeed on a directory whose contents cannot be read.
+    drop(fs::read_dir(canonical.as_path()).map_err(|cause| HomeBindingError::from(cause.kind()))?);
+    if paths.canonicalize(path)? != canonical || paths.file_id(path)? != file_id {
+        return Err(HomeBindingError::Unreadable);
+    }
+    Ok((canonical, file_id))
+}
+
+pub(super) fn check(
+    paths: &dyn Paths,
+    row: &AccountRecord,
+) -> std::result::Result<(), HomeBindingError> {
+    if row.profile_retired {
+        return Err(HomeBindingError::Retired);
+    }
+    let (canonical, file_id) = inspect(paths, Path::new(&row.account.home.path))?;
+    if canonical != row.canonical || file_id != row.file_id {
         return Err(HomeBindingError::Replaced);
     }
-    // A stat can succeed on a directory whose contents cannot be read.
-    drop(fs::read_dir(path).map_err(|cause| HomeBindingError::from(cause.kind()))?);
+    if row.account.client == AccountClient::Codex
+        && row.account.home.location == HomeLocation::ClientDefault
+        && inspect(paths, &paths.home().join(row.account.client.plain_home()))?
+            != (canonical, file_id)
+    {
+        return Err(HomeBindingError::Replaced);
+    }
     Ok(())
 }
 
@@ -80,7 +104,7 @@ impl Service {
         })
     }
 
-    pub(super) fn require_account_home(&self, row: &AccountRecord) -> Result<()> {
+    pub(crate) fn require_account_home(&self, row: &AccountRecord) -> Result<()> {
         self.check_account_home(row)
             .map_err(|_| unusable(&row.account.id, "home_missing"))
     }
@@ -157,6 +181,7 @@ fn same_catalogue_binding(before: &AccountRecord, after: &AccountRecord) -> bool
     let before_sign_in = &before.account.sign_in;
     let after_sign_in = &after.account.sign_in;
     before.account.id == after.account.id
+        && before.profile_retired == after.profile_retired
         && before.account.kind == after.account.kind
         && before.canonical == after.canonical
         && before.file_id == after.file_id

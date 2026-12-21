@@ -175,6 +175,7 @@ impl Service {
             .transpose()
             .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
         let mut row = get(&store, &snapshot.account.id)?;
+        self.require_account_home(&snapshot)?;
         self.require_account_home(&row)?;
         let at = now();
         // Keep observations from the current home and auth kind, in probe-start order.
@@ -276,16 +277,27 @@ impl Service {
             return Err(invalid("/args/path", "not_a_candidate"));
         }
         let store = self.store_handle().ok_or_else(internal)?;
-        let registered = store
-            .lock()
-            .expect("store poisoned")
-            .accounts()
-            .map_err(store_error)?
-            .into_iter()
-            .find(|row| {
-                row.account.client == args.client
-                    && (row.canonical == home.canonical || row.account.home.path == args.path)
-            });
+        let registered = {
+            let store = store.lock().expect("store poisoned");
+            let registered = store
+                .accounts()
+                .map_err(store_error)?
+                .into_iter()
+                .find(|row| {
+                    row.account.client == args.client
+                        && (row.canonical == home.canonical || row.account.home.path == args.path)
+                });
+            if registered.is_none()
+                && !self.plain_history_allowed(
+                    &store.history_accounts().map_err(store_error)?,
+                    args.client,
+                    home.canonical.as_path(),
+                )
+            {
+                return Err(invalid("/args/path", "home_changed"));
+            }
+            registered
+        };
         if let Some(registered) = &registered {
             self.require_account_home(registered)?;
             if registered.canonical != home.canonical || registered.file_id != home.file_id {
@@ -381,6 +393,7 @@ impl Service {
 
     pub(crate) fn sign_in_account(&self, store: &Store, id: &str) -> Result<AccountRecord> {
         let row = get(store, id)?;
+        self.require_account_home(&row)?;
         super::require_launch_available(row.account.client, "account.sign_in")?;
         if row.account.kind != AccountKind::Subscription
             || matches!(
@@ -398,7 +411,6 @@ impl Service {
                 serde_json::json!({"what": "account.sign_in"}),
             ));
         }
-        self.require_account_home(&row)?;
         Ok(row)
     }
 
@@ -595,6 +607,7 @@ mod tests {
             created_at: MARKED,
             updated_at: MARKED,
             removed_at: None,
+            profile_retired: false,
         }
     }
 

@@ -54,6 +54,7 @@ fn roots(
         let root = root.canonicalize().unwrap_or(root);
         let id = account.map(|a| a.account.id.clone());
         if let Some(existing) = homes.iter_mut().find(|home| home.root == root) {
+            existing.shared |= shared;
             if let Some(id) = id
                 && !existing.accounts.contains(&id)
             {
@@ -69,10 +70,17 @@ fn roots(
     };
     for account in accounts
         .iter()
-        .filter(|a| a.account.client == client)
+        .filter(|a| a.account.client == client && a.removed_at.is_none())
         .map(Some)
         .chain([None])
     {
+        if let Some(row) = account {
+            if service.require_account_home(row).is_err() {
+                continue;
+            }
+        } else if !service.plain_history_allowed(accounts, client, &default) {
+            continue;
+        }
         if let Some(row) = account
             && let Some(root) = service.shared_history(row)
         {
@@ -82,13 +90,12 @@ fn roots(
         let home = account.map_or(default.as_path(), |a| a.canonical.as_path());
         if client == AccountClient::QwenCode {
             for cwd in paths {
-                add(
-                    client
-                        .definition()
-                        .resume_home(&env, cwd, owner, Some(home)),
-                    account,
-                    false,
-                );
+                let root = client
+                    .definition()
+                    .resume_home(&env, cwd, owner, Some(home));
+                if service.plain_history_allowed(accounts, client, &root) {
+                    add(root, account, false);
+                }
             }
         } else {
             add(home.to_owned(), account, false);
@@ -121,16 +128,30 @@ fn discover(
                 worktrees.insert(path.as_path().to_owned(), tree.id);
             }
         }
-        (store.accounts().map_err(store_failure)?, paths, worktrees)
+        (
+            store.history_accounts().map_err(store_failure)?,
+            paths,
+            worktrees,
+        )
     };
     let homes = roots(service, client, &accounts, &paths)?;
     let entries = scan::recent(client, &homes, &paths);
     let store = db.lock().expect("store poisoned");
+    let accounts = store.history_accounts().map_err(store_failure)?;
+    let current_homes = roots(service, client, &accounts, &paths)?;
     let terminals = store.terminals(None, false).map_err(store_failure)?;
     let roles = store.roles(Some(project), false).map_err(store_failure)?;
     let mut result = Vec::new();
     for entry in entries {
         let home = &homes[entry.home];
+        if !current_homes.iter().any(|current| {
+            current.root == home.root
+                && current.accounts == home.accounts
+                && current.shared == home.shared
+        }) || !service.history_session_allowed(&store, client, &entry.id)?
+        {
+            continue;
+        }
         let mut account_id = home.accounts.first().cloned();
         if home.accounts.len() > 1
             && let Some(terminal) = roles
@@ -312,6 +333,7 @@ impl Selection {
 
     pub(super) fn check(&self, service: &Service, store: &Store) -> Result<()> {
         let row = &self.origin.row;
+        self.check_home(service, store)?;
         if store
             .outside_recovery(row.client, &row.session_id)
             .map_err(store_failure)?
@@ -330,6 +352,30 @@ impl Selection {
             )
         {
             return Err(not_resumable("lease_held"));
+        }
+        Ok(())
+    }
+
+    fn check_home(&self, service: &Service, store: &Store) -> Result<()> {
+        let source = &self.origin.row;
+        let accounts = store.history_accounts().map_err(store_failure)?;
+        if !roots(
+            service,
+            source.client,
+            &accounts,
+            std::slice::from_ref(&self.origin.cwd),
+        )?
+        .iter()
+        .any(|home| {
+            home.root == self.origin.root
+                && home.shared == self.origin.shared
+                && source
+                    .account_id
+                    .as_ref()
+                    .map_or_else(|| home.accounts.is_empty(), |id| home.accounts.contains(id))
+        }) || !service.history_session_allowed(store, source.client, &source.session_id)?
+        {
+            return Err(not_resumable("missing"));
         }
         Ok(())
     }
@@ -366,6 +412,10 @@ impl Selection {
     ) -> Result<()> {
         if cwd != self.origin.cwd {
             return Err(not_resumable("missing"));
+        }
+        {
+            let store = service.store_handle().ok_or_else(internal)?;
+            self.check_home(service, &store.lock().expect("store poisoned"))?;
         }
         let source = &self.origin.row;
         if !self.moving() {
@@ -556,6 +606,7 @@ impl Selection {
                 .account(id)
                 .map_err(store_failure)?
                 .ok_or_else(|| not_found("account", id))?;
+            service.require_account_home(&account)?;
             if self.moving()
                 && let Some(refusal) = crate::accounts::moves::metered_refusal(&account)
             {

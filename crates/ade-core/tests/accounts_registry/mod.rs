@@ -2011,6 +2011,7 @@ fn codex_limits_read_uses_a_fresh_exchange_and_maps_buckets() {
         created_at: 0,
         updated_at: 0,
         removed_at: None,
+        profile_retired: false,
     };
     let selected = row.canonical.as_path().to_owned();
     fx.fake_codex(move |ctx, args| {
