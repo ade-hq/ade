@@ -12,6 +12,7 @@ import {
   type Accessor,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { detectPlatform } from "../actions/keys";
 import { AccountsSettings } from "../accounts/AccountsSettings";
 import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
@@ -40,7 +41,7 @@ import {
 import { isRendered } from "../format";
 import { LanSettings } from "../lan/LanSettings";
 import { language, strings } from "../strings";
-import { screenReaderMode } from "../terminal/preferences";
+import { optionAsMeta, screenReaderMode } from "../terminal/preferences";
 import { developerMode } from "./developer";
 import { Dropdown } from "./Dropdown";
 import {
@@ -248,6 +249,22 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
         }
       />
     ),
+    // Only a Mac's keyboard has the key; elsewhere Alt always sends ESC.
+    terminal_option_as_meta: () =>
+      detectPlatform(navigator) === "mac" && (
+        <SettingsSwitch
+          class="terminal-option-as-meta"
+          label={settingText("terminal_option_as_meta", "label")}
+          hint={settingText("terminal_option_as_meta", "description")}
+          checked={optionAsMeta()}
+          disabled={action.running()}
+          onChange={(checked) =>
+            void action.run(() =>
+              savePreference(core, "terminal_option_as_meta", checked),
+            )
+          }
+        />
+      ),
     skip_folder_trust: () => core && <FolderTrust core={core} />,
     new_roles_permission: () => core && <NewRolesPermission core={core} />,
     start_at_login: () => <StartAtLoginSettings />,

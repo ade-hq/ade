@@ -3,7 +3,7 @@ import type { CoreActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import { setDeveloperMode } from "../shell/developer";
 import { setLanguage } from "../strings";
-import { setScreenReaderMode } from "../terminal/preferences";
+import { setOptionAsMeta, setScreenReaderMode } from "../terminal/preferences";
 
 const apply = {
   language(value: unknown) {
@@ -11,6 +11,9 @@ const apply = {
   },
   terminal_screen_reader(value: unknown) {
     if (typeof value === "boolean") setScreenReaderMode(value);
+  },
+  terminal_option_as_meta(value: unknown) {
+    if (typeof value === "boolean") setOptionAsMeta(value);
   },
   developer_mode(value: unknown) {
     if (typeof value === "boolean") setDeveloperMode(value);

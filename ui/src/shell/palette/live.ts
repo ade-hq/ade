@@ -537,6 +537,8 @@ export function createPaletteContext(deps: {
           (!deps.developer.tools || deps.developer.shown)
         )
           return [];
+        if (setting.id === "terminal_option_as_meta" && deps.platform !== "mac")
+          return [];
         return [
           {
             id: setting.id,
