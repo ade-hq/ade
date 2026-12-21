@@ -18,6 +18,7 @@ import { integer } from "../ipc/wire";
 import { strings } from "../strings";
 import { TabPanel } from "../overview/TabPanel";
 import { BranchIcon, FolderIcon, PlusIcon } from "../shell/icons";
+import { createdStillListed } from "./created-worktree";
 import { ErrorMessage, Progress, createAction } from "./parts";
 
 const text = strings.core.worktrees;
@@ -296,6 +297,8 @@ function CreateWorktree(props: {
   const [branch, setBranch] = createSignal("");
   const [base, setBase] = createSignal("");
   const [created, setCreated] = createSignal<string | null>(null);
+  const listed = () =>
+    createdStillListed(created(), props.core.worktrees(props.project.id));
   const titleId = createUniqueId();
   const ids = {
     task: createUniqueId(),
@@ -391,7 +394,7 @@ function CreateWorktree(props: {
         onInput={(event) => setBase(event.currentTarget.value)}
       />
       <Progress action={action} what={text.creating} />
-      <Show when={created()}>
+      <Show when={listed()}>
         {(name) => (
           <p class="muted" role="status">
             {text.created(name())}
