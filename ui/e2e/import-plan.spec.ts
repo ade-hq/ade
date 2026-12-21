@@ -323,9 +323,8 @@ for (const locale of ["ru", "en"] as const) {
       const confirm = dialog.getByRole("button", { name: text.confirm });
       await dialog.getByLabel(text.holds).check();
       await dialog.getByRole("button", { name: text.refresh }).click();
-      await expect(
-        dialog.getByText(text.reasons.confirm_reduced_pin),
-      ).toBeVisible();
+      const reducedPrompt = dialog.getByText(text.reasons.confirm_reduced_pin);
+      await expect(reducedPrompt).toBeVisible();
       await expect(confirm).toBeDisabled();
       const saveReduced = dialog.getByLabel(text.applyWithout("Archive"));
       await expect(dialog.getByText(text.pinKeep)).toBeVisible();
@@ -337,15 +336,35 @@ for (const locale of ["ru", "en"] as const) {
         );
         await expect(dialog.getByText(text.pinKeep)).toBeInViewport();
         await capture("preview-keep");
-        const skip = dialog.getByLabel(text.skipPlan);
-        await skip.check();
-        const skipped = dialog.getByText(text.pinSkip, { exact: true });
+      }
+      const skip = dialog.getByLabel(text.skipPlan);
+      await skip.check();
+      const skipped = dialog.getByText(text.pinSkip, { exact: true });
+      await expect(skipped).toBeVisible();
+      await expect(reducedPrompt).toBeHidden();
+      await expect(dialog.locator(".import-omission")).toContainText(
+        text.missingAccount,
+      );
+      await expect(confirm).toBeDisabled();
+      const captureSkipStates = width === 390 || width === 1440;
+      if (captureSkipStates) {
+        await page.evaluate(() => document.fonts.ready);
         await skipped.evaluate((node) =>
           node.closest("article")!.scrollIntoView({ block: "start" }),
         );
         await expect(skipped).toBeInViewport();
         await capture("preview-skip");
-        await skip.uncheck();
+      }
+      await skip.uncheck();
+      await expect(dialog.getByText(text.pinKeep)).toBeVisible();
+      await expect(reducedPrompt).toBeVisible();
+      await expect(confirm).toBeDisabled();
+      if (captureSkipStates) {
+        await reducedPrompt.evaluate((node) =>
+          node.scrollIntoView({ block: "center" }),
+        );
+        await expect(reducedPrompt).toBeInViewport();
+        await capture("preview-restored");
       }
       await saveReduced.check();
       await dialog.getByLabel(plan.automatic).check();
