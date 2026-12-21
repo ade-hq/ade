@@ -2,6 +2,7 @@
 // without `create_project`; with it «Уже есть репозиторий» in the wizard does.
 import { Show, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isTauri } from "@tauri-apps/api/core";
 import type { CoreActions } from "../data/projects-source";
 import { PlusIcon } from "../shell/icons";
 import { strings } from "../strings";
@@ -12,26 +13,41 @@ const text = strings.core.newProject;
 function NewProjectDialog(props: { core: CoreActions }) {
   const action = createAction(props.core);
   const [path, setPath] = createSignal("");
+  const [hintRoot, setHintRoot] = createSignal<string | null>(null);
   const titleId = createUniqueId();
   const pathId = createUniqueId();
   const hintId = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
+  let opening = 0;
 
   const show = () => {
-    const root = props.core.projectsRoot();
+    if (!dialog || dialog.open) return;
+    const localOwner =
+      isTauri() &&
+      props.core.terminalClient()?.welcome.principal.kind === "owner";
+    const root = localOwner ? props.core.projectsRoot() : null;
+    opening += 1;
+    setHintRoot(root);
     setPath(root ? `${root}/` : "");
     action.clear();
-    dialog?.showModal();
+    dialog.showModal();
+  };
+
+  const close = () => {
+    setHintRoot(null);
+    setPath("");
+    dialog?.close();
   };
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
     const value = path().trim();
     if (!value) return;
+    const submittedFrom = opening;
     const done = await action.run((track) =>
       props.core.registerProject(value, track),
     );
-    if (done) dialog?.close();
+    if (done && dialog?.open && opening === submittedFrom) close();
   };
 
   return (
@@ -50,6 +66,10 @@ function NewProjectDialog(props: { core: CoreActions }) {
         class="core-dialog"
         aria-labelledby={titleId}
         ref={(element) => (dialog = element)}
+        onCancel={(event) => {
+          event.preventDefault();
+          close();
+        }}
       >
         <form class="core-form" onSubmit={(event) => void submit(event)}>
           <h2 id={titleId}>{text.title}</h2>
@@ -61,11 +81,11 @@ function NewProjectDialog(props: { core: CoreActions }) {
             autocomplete="off"
             spellcheck={false}
             translate="no"
-            aria-describedby={hintId}
+            aria-describedby={hintRoot() ? hintId : undefined}
             value={path()}
             onInput={(event) => setPath(event.currentTarget.value)}
           />
-          <Show when={props.core.projectsRoot()}>
+          <Show when={hintRoot()}>
             {(root) => (
               <p id={hintId} class="muted">
                 {text.hint(root())}
@@ -80,7 +100,7 @@ function NewProjectDialog(props: { core: CoreActions }) {
             <button type="submit" class="primary" disabled={action.running()}>
               {text.submit}
             </button>
-            <button type="button" class="quiet" onClick={() => dialog?.close()}>
+            <button type="button" class="quiet" onClick={close}>
               {text.cancel}
             </button>
           </div>

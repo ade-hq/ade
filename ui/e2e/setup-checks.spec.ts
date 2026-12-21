@@ -89,6 +89,7 @@ type Options = {
   holdFirstDetection?: boolean;
   refresh?: "stale" | "fail" | "profile-output" | "fallback";
   windowsStub?: boolean;
+  registrationPath?: string;
 };
 
 const profileOutput = "The login-shell profile wrote output";
@@ -118,6 +119,8 @@ function fixture(options: Options = {}) {
   });
   let installed = Boolean(options.existing);
   let readAt = at;
+  let projectsRoot = root;
+  let ev = 1;
   const status = () => ({
     core,
     store: {
@@ -128,7 +131,7 @@ function fixture(options: Options = {}) {
     },
     environment: environment(readAt),
     git: { available: installed, version: null },
-    projects_root: root,
+    projects_root: projectsRoot,
   });
   let release = () => {};
   const held = new Promise<void>((resolve) => {
@@ -156,14 +159,14 @@ function fixture(options: Options = {}) {
       t: "res",
       id: frame.id,
       ok: true,
-      ev: 1,
+      ev,
       result,
     });
     const error = (code: string) => ({
       t: "res",
       id: frame.id,
       ok: false,
-      ev: 1,
+      ev,
       error: {
         code,
         message: "Synthetic failure at /synthetic/program",
@@ -188,7 +191,7 @@ function fixture(options: Options = {}) {
       case "events.subscribe":
         return reply({
           sub: 1,
-          cursor: { epoch, ev: 1 },
+          cursor: { epoch, ev },
           snapshot: {
             core: status(),
             projects: options.existing ? [project] : [],
@@ -228,6 +231,21 @@ function fixture(options: Options = {}) {
       }
       case "terminal.list":
         return reply({ terminals: [] });
+      case "project.register": {
+        const { registrationPath } = options;
+        const args = frame.args as { path?: string } | undefined;
+        if (!registrationPath || args?.path !== registrationPath)
+          return error("unsupported");
+        return reply({
+          outcome: "registered",
+          project: {
+            ...project,
+            path: registrationPath,
+            canonical_path: registrationPath,
+            common_dir: `${registrationPath}/.git`,
+          },
+        });
+      }
       default:
         return error("unsupported");
     }
@@ -235,6 +253,16 @@ function fixture(options: Options = {}) {
   return {
     requests,
     answer,
+    changeProjectsRoot(path: string) {
+      projectsRoot = path;
+      return {
+        t: "evt",
+        sub: 1,
+        ev: ++ev,
+        name: "core.updated",
+        data: status(),
+      };
+    },
     release: () => release(),
     holdNextStatus() {
       let respond = () => {};
@@ -257,6 +285,7 @@ function desktopBridge({ desktop, candidate, project }: Bridge) {
     adeSetupDetectionsDelivered?: number;
     adeSetupLastStatusDelivered?: number;
     adeSetupRefreshRequested?: boolean;
+    adeSetupEvent?: (frame: object) => void;
   };
   const callbacks = new Map<number, (message: unknown) => void>();
   let nextCallback = 1;
@@ -276,6 +305,7 @@ function desktopBridge({ desktop, candidate, project }: Bridge) {
     disconnected = true;
     send(255, { reason: "fixture" });
   };
+  receive.adeSetupEvent = (frame) => send(0, frame);
   Object.assign(window, {
     isTauri: true,
     __TAURI_INTERNALS__: {
@@ -458,6 +488,73 @@ for (const [locale, check, missing] of [
 
 test.describe("setup behavior", () => {
   test.use({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+
+  test("Add existing clears its hint and path on Cancel, Escape, and success", async ({
+    page,
+  }) => {
+    const currentRoot = "/synthetic/current-root";
+    const registrationPath = `${currentRoot}/sample`;
+    const core = await openDesktop(page, { registrationPath });
+    const open = page.getByRole("button", {
+      name: "Add existing",
+      exact: true,
+    });
+    const dialog = page.locator("#projects .rail-heading dialog.core-dialog");
+    const path = dialog.locator('input[name="path"]');
+    const hint = dialog.getByText(/^Choose a Git repository under /);
+    const registrations = () =>
+      core.requests.filter(({ op }) => op === "project.register");
+
+    async function expectClosed() {
+      await expect(dialog).toBeHidden();
+      await expect(hint).toHaveCount(0);
+      await expect(path).toHaveValue("");
+    }
+
+    async function openAt(projectsRoot: string) {
+      await open.click();
+      await expect(
+        page.getByRole("dialog", { name: "Add existing" }),
+      ).toBeVisible();
+      await expect(hint).toHaveText(
+        `Choose a Git repository under ${projectsRoot}, outside .worktrees.`,
+      );
+      await expect(path).toHaveValue(`${projectsRoot}/`);
+    }
+
+    await expectClosed();
+    await openAt(root);
+    await path.fill(`${root}/cancelled`);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expectClosed();
+    expect(registrations()).toHaveLength(0);
+
+    await page.evaluate((event) => {
+      const receive = window as typeof window & {
+        adeSetupEvent: (frame: object) => void;
+      };
+      receive.adeSetupEvent(event);
+    }, core.changeProjectsRoot(currentRoot));
+    await expect(page.locator(".first-run")).toContainText(currentRoot);
+    await expectClosed();
+    await openAt(currentRoot);
+    await path.fill(`${currentRoot}/escaped`);
+    await path.press("Escape");
+    await expectClosed();
+    expect(registrations()).toHaveLength(0);
+
+    await openAt(currentRoot);
+    await path.fill(`  ${registrationPath}  `);
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    await expectClosed();
+    expect(registrations().map(({ args }) => args)).toEqual([
+      { path: registrationPath },
+    ]);
+    await openAt(currentRoot);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expectClosed();
+    expect(registrations()).toHaveLength(1);
+  });
 
   for (const input of ["double-click", "repeated Enter"] as const) {
     test(`keeps the first check read-only on ${input}`, async ({ page }) => {
@@ -828,6 +925,18 @@ test.describe("setup behavior", () => {
           ({ op }) => op === "account.list" || op === "core.reload_environment",
         ),
       ).toBe(false);
+      await page
+        .getByRole("button", { name: "Add existing", exact: true })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Add existing" });
+      await expect(dialog).toBeVisible();
+      await expect(dialog).not.toContainText(root);
+      await expect(dialog.getByRole("textbox")).toHaveValue("");
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(dialog).toBeHidden();
+      expect(core.requests.some(({ op }) => op === "project.register")).toBe(
+        false,
+      );
     } finally {
       for (const socket of server.clients) socket.terminate();
       await new Promise<void>((resolve) => server.close(resolve));
