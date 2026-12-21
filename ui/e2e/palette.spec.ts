@@ -2,6 +2,7 @@
 // its reason, a project's actions, the phone's sheet, and its four states at
 // four widths in both languages for the PM's read.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { Result } from "../src/ipc/wire";
 import type {
@@ -98,6 +99,210 @@ async function wholeWords(page: Page) {
   );
   expect(split, "words broken across lines").toEqual([]);
 }
+
+test("a held Run option activates across an empty search reply (ADE-329)", async ({
+  page,
+}, testInfo) => {
+  const query = "Dev server";
+  const label = `Запустить: ${query}`;
+  const palette = racePalette(page);
+  const field = palette.getByRole("combobox");
+  const option = palette.getByRole("option", { name: label, exact: true });
+  const command = page.locator(
+    `[data-project-page="${raceProject.id}"] .run-tooltip [role="tooltip"]`,
+  );
+  const selectedTerminal = (id: string) =>
+    page.locator(`.project-terminals [role="tab"][data-terminal="${id}"]`);
+  const starts = () => page.evaluate(() => window.adePaletteRun.starts);
+  const intendedStart = [
+    { project_id: raceProject.id, revision: raceBinding.revision },
+  ];
+  const expectActiveOption = async () => {
+    await expect(option).toHaveAttribute("aria-selected", "true");
+    await expect(option).not.toHaveAttribute("aria-disabled", "true");
+    await expect(option.locator(".palette-chip")).toHaveText(raceProject.name);
+    await expect(field).toHaveAttribute(
+      "aria-activedescendant",
+      await option.evaluate((element) => element.id),
+    );
+    await expect(command).toHaveText(raceBinding.command);
+  };
+
+  let readEvidence: (() => Promise<object>) | undefined;
+  let failed = false;
+  try {
+    await addCoreBridge(page, runBridge, { ...raceBridge, holdSearch: query });
+    await ready(page, `/?project=${raceProject.id}&tab=terminals`);
+    const probe = await page.evaluateHandle(() => {
+      const identify = (row: Element | null) =>
+        row && {
+          id: row.id,
+          label: row.getAttribute("aria-label"),
+          project: row.querySelector(".palette-chip")?.textContent,
+        };
+      const asOption = (target: EventTarget | null) =>
+        target instanceof Element
+          ? target.closest('.command-palette [role="option"]')
+          : null;
+      let pressed: Element | null = null;
+      let releaseOption: Element | null = null;
+      let pressPoint: { x: number; y: number } | undefined;
+      let beforeUp: {
+        option: ReturnType<typeof identify>;
+        hit: ReturnType<typeof identify>;
+        pressedConnected: boolean;
+        sameAsPressed: boolean;
+        startCount: number;
+      } | null = null;
+      const events: {
+        type: string;
+        at: number;
+        trusted: boolean;
+        option: ReturnType<typeof identify>;
+        sameAsPressed: boolean;
+        sameAsReleaseOption: boolean;
+      }[] = [];
+      for (const type of [
+        "pointerdown",
+        "mousedown",
+        "pointerup",
+        "mouseup",
+        "click",
+      ] as const) {
+        document.addEventListener(
+          type,
+          (event) => {
+            const option = asOption(event.target);
+            if (type === "pointerdown") {
+              pressed = option;
+              pressPoint = { x: event.clientX, y: event.clientY };
+            }
+            events.push({
+              type,
+              at: performance.now(),
+              trusted: event.isTrusted,
+              option: identify(option),
+              sameAsPressed: option !== null && option === pressed,
+              sameAsReleaseOption: option !== null && option === releaseOption,
+            });
+          },
+          true,
+        );
+      }
+      return {
+        beforeUp(option: Element) {
+          releaseOption = option;
+          const hit =
+            pressPoint && document.elementFromPoint(pressPoint.x, pressPoint.y);
+          beforeUp = {
+            option: identify(option),
+            hit: identify(asOption(hit ?? null)),
+            pressedConnected: pressed?.isConnected ?? false,
+            sameAsPressed: option === pressed,
+            startCount: window.adePaletteRun.starts.length,
+          };
+        },
+        read() {
+          const { search, starts } = window.adePaletteRun;
+          return {
+            search: search && {
+              heldAt: search.heldAt,
+              releasedAt: search.releasedAt,
+            },
+            events,
+            beforeUp,
+            paletteOpen:
+              document.querySelector(".command-palette[open]") !== null,
+            startCount: starts.length,
+            starts,
+          };
+        },
+      };
+    });
+    const read = () => probe.evaluate((state) => state.read());
+    readEvidence = read;
+
+    await expect(selectedTerminal(raceShell.id)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await page.keyboard.press("Control+K");
+    await field.fill(query);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.adePaletteRun.search?.heldAt ?? null),
+      )
+      .not.toBeNull();
+    await option.hover();
+    await expectActiveOption();
+    await page.mouse.down();
+    expect((await read()).events).toContainEqual(
+      expect.objectContaining({
+        type: "pointerdown",
+        trusted: true,
+        option: expect.objectContaining({ label, project: raceProject.name }),
+      }),
+    );
+
+    await page.evaluate(async () => {
+      window.adePaletteRun.search?.release();
+      // The reply resolves the real search promise. Observe the following render.
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+    });
+    await expectActiveOption();
+    await option.evaluate((element, state) => state.beforeUp(element), probe);
+    const held = await read();
+    expect(held.search?.releasedAt).toEqual(expect.any(Number));
+    expect(held.beforeUp?.startCount).toBe(0);
+    await page.mouse.up();
+
+    await expect(palette).toBeHidden();
+    expect((await read()).events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "pointerup",
+          trusted: true,
+          sameAsReleaseOption: true,
+        }),
+        expect.objectContaining({
+          type: "click",
+          trusted: true,
+          sameAsReleaseOption: true,
+        }),
+      ]),
+    );
+    await expect.poll(starts).toEqual(intendedStart);
+    await expect(selectedTerminal(raceShell.id)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await answerStart(page);
+    await expect(selectedTerminal(runTerminal.id)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(await starts()).toEqual(intendedStart);
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      const evidence = await readEvidence?.().catch(() => null);
+      await writeFile(
+        testInfo.outputPath("ade-329-palette-press.json"),
+        JSON.stringify(
+          { command: raceBinding.command, evidence: evidence ?? null },
+          null,
+          2,
+        ),
+      );
+    } catch (error) {
+      if (!failed) throw error;
+    }
+  }
+});
 
 test.describe("the palette's keys", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
@@ -462,6 +667,8 @@ type RunSetup = FixtureBuild & {
   live?: string[];
   /** The core holds its answers to `project.run.show` until `release()`. */
   held?: boolean;
+  /** Hold one search answer for this exact query. */
+  holdSearch?: string;
   terminals?: Common_Terminal[];
   /** A start waits for `answerStart()`, which opens the first terminal. */
   holdStarts?: boolean;
@@ -502,6 +709,11 @@ declare global {
       finish(projectId: string): void;
       /** The held answers go out, and the next ones at once. */
       release(): void;
+      search?: {
+        heldAt: number | null;
+        releasedAt: number | null;
+        release(): void;
+      };
       /** The held start succeeds: the core opened its terminal. */
       answerStart(): void;
       threadReads: number;
@@ -575,6 +787,7 @@ function runBridge(setup: RunSetup) {
   for (const projectId of setup.live ?? []) runs.set(projectId, going());
   let held = setup.held === true;
   const holding: (() => void)[] = [];
+  let answerSearch: (() => void) | undefined;
   const starting: (() => void)[] = [];
   const readingThread: ((refused: boolean) => void)[] = [];
   let threadAvailable = false;
@@ -625,6 +838,21 @@ function runBridge(setup: RunSetup) {
       held = false;
       for (const answer of holding.splice(0)) answer();
     },
+    ...(setup.holdSearch === undefined
+      ? {}
+      : {
+          search: {
+            heldAt: null,
+            releasedAt: null,
+            release() {
+              const search = window.adePaletteRun.search;
+              if (!search || !answerSearch) return;
+              search.releasedAt = performance.now();
+              answerSearch();
+              answerSearch = undefined;
+            },
+          },
+        }),
     answerStart() {
       for (const answer of starting.splice(0)) answer();
     },
@@ -830,13 +1058,24 @@ function runBridge(setup: RunSetup) {
             }
             break;
           }
-          case "search.query":
-            reply({
-              hits: setup.thread ? [setup.thread.hit] : [],
-              skipped: [],
-              truncated: [],
-            });
+          case "search.query": {
+            const answer = () =>
+              reply({
+                hits: setup.thread ? [setup.thread.hit] : [],
+                skipped: [],
+                truncated: [],
+              });
+            const search = window.adePaletteRun.search;
+            if (
+              search &&
+              search.heldAt === null &&
+              data.args.text === setup.holdSearch
+            ) {
+              search.heldAt = performance.now();
+              answerSearch = answer;
+            } else answer();
             break;
+          }
           case "project.run.show": {
             const answer = () =>
               reply({
@@ -2607,12 +2846,13 @@ const runTerminal = {
   state: "exited" as const,
   exit: raceShell.exit,
 };
+const raceBinding = runBinding(raceProject, "Dev server", raceAt, true);
 const raceBridge = {
   locale: "ru" as const,
   at: raceAt,
   projects: [raceProject],
   bindings: {
-    [raceProject.id]: runBinding(raceProject, "Dev server", raceAt, true),
+    [raceProject.id]: raceBinding,
   },
   terminals: [raceShell],
   holdStarts: true,
