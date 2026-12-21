@@ -27,19 +27,56 @@ pub(crate) fn paths(ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, Platform
     };
     let dirs = match &ctx.root_override {
         Some(root) => portable::override_dirs(root),
-        None => {
-            let support = home.join("Library/Application Support").join(PRODUCT_NAME);
-            AdeDirs {
-                config: support.join("config"),
-                state: support.join("state"),
-                data: support.join("data"),
-                cache: home.join("Library/Caches").join(PRODUCT_NAME),
-                logs: home.join("Library/Logs").join(PRODUCT_NAME),
-                runtime: support.join("run"),
-            }
-        }
+        None => user_dirs(&home),
     };
     Ok(Arc::new(MacPaths { home, dirs }))
+}
+
+/// The longest socket path `sun_path` takes: 104 bytes with the terminating NUL (contract 2.1).
+const SOCKET_PATH_MAX: usize = 103;
+
+fn user_dirs(home: &Path) -> AdeDirs {
+    let support = home.join("Library/Application Support").join(PRODUCT_NAME);
+    AdeDirs {
+        config: support.join("config"),
+        state: support.join("state"),
+        data: support.join("data"),
+        cache: home.join("Library/Caches").join(PRODUCT_NAME),
+        logs: home.join("Library/Logs").join(PRODUCT_NAME),
+        runtime: runtime_dir(&support),
+    }
+}
+
+/// `run` in Application Support, or in the user's cache directory when the socket would not fit
+/// there (contract 2.1). It depends on the user record alone, so every party picks the same one.
+/// Without a cache directory the long path stays, and `rendezvous` refuses it.
+fn runtime_dir(support: &Path) -> PathBuf {
+    let runtime = support.join("run");
+    if runtime.join(SOCKET_FILE).as_os_str().len() <= SOCKET_PATH_MAX {
+        return runtime;
+    }
+    user_cache_dir().map_or(runtime, |cache| cache.join(PRODUCT_NAME).join("run"))
+}
+
+/// `/var/folders/<…>/C/`: macOS makes it for this user with mode 0700, takes no part of it from
+/// the environment and does not clean it, unlike the temporary items directory beside it.
+fn user_cache_dir() -> Option<PathBuf> {
+    let mut buffer = [0_u8; libc::MAXPATHLEN as usize];
+    // SAFETY: confstr writes at most the given length, with the terminating NUL, to the buffer.
+    let needed = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_CACHE_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    // Zero is a failure, and more than the buffer is a truncated path.
+    if needed == 0 || needed > buffer.len() {
+        return None;
+    }
+    let path = CStr::from_bytes_until_nul(&buffer).ok()?;
+    let path = PathBuf::from(OsStr::from_bytes(path.to_bytes()));
+    path.is_absolute().then_some(path)
 }
 
 struct MacPaths {
@@ -164,10 +201,12 @@ impl Paths for MacPaths {
     fn rendezvous(&self) -> Result<Rendezvous, PlatformError> {
         let runtime_dir = self.dirs.runtime.clone();
         let socket = runtime_dir.join(SOCKET_FILE);
-        const LIMIT: usize = 103;
         let len = utf8(&socket)?.len();
-        if len > LIMIT {
-            return Err(PlatformError::PathTooLong { len, max: LIMIT });
+        if len > SOCKET_PATH_MAX {
+            return Err(PlatformError::PathTooLong {
+                len,
+                max: SOCKET_PATH_MAX,
+            });
         }
         Ok(Rendezvous {
             lock: runtime_dir.join(LOCK_FILE),
@@ -426,5 +465,44 @@ mod tests {
             paths_for_socket_len(104).rendezvous(),
             Err(PlatformError::PathTooLong { len: 104, max: 103 })
         ));
+    }
+
+    /// The paths of a user whose socket in Application Support takes `len` bytes.
+    fn paths_for_home(len: usize) -> MacPaths {
+        let tail = "/Library/Application Support/ADE/run/core.sock".len();
+        let home = Path::new("/").join("x".repeat(len - tail - 1));
+        MacPaths {
+            dirs: user_dirs(&home),
+            home,
+        }
+    }
+
+    #[test]
+    fn a_long_home_puts_the_socket_in_the_private_cache_directory_of_the_user() {
+        let cache = user_cache_dir().expect("the user's cache directory");
+        let meta = fs::metadata(&cache).expect("inspect the cache directory");
+        assert_eq!(meta.uid(), uid());
+        assert_eq!(meta.mode() & 0o077, 0, "closed to other users");
+
+        for len in [104, 400] {
+            let paths = paths_for_home(len);
+            let rendezvous = paths.rendezvous().expect("a socket that fits");
+            assert_eq!(rendezvous.runtime_dir, cache.join("ADE/run"));
+            assert_eq!(rendezvous.runtime_dir, paths.dirs().runtime);
+            assert_eq!(rendezvous.lock, rendezvous.runtime_dir.join(LOCK_FILE));
+            assert!(rendezvous.endpoint.raw().len() <= SOCKET_PATH_MAX);
+            assert!(paths.dirs().state.starts_with(paths.home()));
+        }
+    }
+
+    #[test]
+    fn a_home_whose_socket_fits_keeps_it_in_application_support() {
+        let paths = paths_for_home(103);
+        let rendezvous = paths.rendezvous().expect("a socket that fits");
+        assert_eq!(rendezvous.endpoint.raw().len(), 103);
+        assert_eq!(
+            rendezvous.runtime_dir,
+            paths.home().join("Library/Application Support/ADE/run")
+        );
     }
 }
