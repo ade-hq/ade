@@ -1242,8 +1242,14 @@ async fn codex_overflow_reboot(proof: RebootCodexProof) {
     assert_account(started, &second);
     let source = launches.recv_timeout(BOUND).unwrap();
     write_codex_rollout(&second, &source);
+    let source_terminal = &started["terminal"];
+    let source_generation = source_terminal["generation"].as_u64().unwrap();
+    wait("the running Codex generation", || {
+        terminal_generation(&core, source_terminal, source_generation)
+    })
+    .await;
     let source_host = processes.live_stamp(source.pid).unwrap();
-    report_codex(&core, &started["terminal"], &source, source_host, false).await;
+    report_codex(&core, source_terminal, &source, source_host, false).await;
     wait("the exact Codex binding", || {
         let adapter = adapter(&core, &started["terminal"])?;
         (adapter["binding"]["session"]["verification"] == "verified"
@@ -1279,6 +1285,10 @@ async fn codex_overflow_reboot(proof: RebootCodexProof) {
     let resumed_host = processes.live_stamp(resumed.pid).unwrap();
     match proof {
         RebootCodexProof::Hook => {
+            wait("the running resumed Codex generation", || {
+                terminal_generation(&core, &terminal, 2)
+            })
+            .await;
             report_codex(&core, &terminal, &resumed, resumed_host, true).await;
         }
         RebootCodexProof::Idle => {}
