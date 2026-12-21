@@ -579,8 +579,9 @@ async fn invalid_managed_worktree_loses_its_hint_and_preview_but_keeps_history()
     let history_id = Uuid::now_v7().to_string();
     let sessions = account.home.join("sessions/2026/12/22");
     fs::create_dir_all(&sessions).unwrap();
+    let cwd = core.root.path().join("team").canonicalize().unwrap();
     let entry = json!({"type":"session_meta","payload":{
-        "id":history_id, "cwd":core.root.path().join("team"), "model_provider":"openai"
+        "id":history_id, "cwd":cwd, "model_provider":"openai"
     }});
     fs::write(
         sessions.join(format!("rollout-fixture-{history_id}.jsonl")),
