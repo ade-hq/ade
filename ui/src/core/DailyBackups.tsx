@@ -13,11 +13,7 @@ import {
 } from "solid-js";
 import { isRendered } from "../format";
 import { dailyBackupsText as text, dailyCopyDate } from "./daily-backups-copy";
-import type {
-  DailyBackups,
-  DailyCopy,
-  StartupBackupProblem,
-} from "./daily-backups";
+import type { BackupProblem, DailyBackups, DailyCopy } from "./daily-backups";
 import "./daily-backups.css";
 
 export const DailyBackupsContext = createContext<DailyBackups>();
@@ -276,7 +272,7 @@ export function DailyBackupSettings() {
 
 export function DailyBackupRecovery(props: {
   backups: DailyBackups;
-  startupProblem: StartupBackupProblem | undefined;
+  startupProblem: BackupProblem | undefined;
   navigation: string;
 }) {
   const backups = props.backups;

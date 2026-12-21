@@ -287,11 +287,10 @@ export function App(props: {
       !backups ||
       !core ||
       core.cachedProjects() !== null ||
-      !coreUnavailable() ||
-      backups.unsupported()
+      !coreUnavailable()
     )
       return;
-    return backups.initialFailure();
+    return backups.startupProblem();
   };
   const dailyRecoveryShown = () =>
     Boolean(
