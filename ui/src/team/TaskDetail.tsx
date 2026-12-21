@@ -681,7 +681,7 @@ function TaskBody(props: {
         when={
           props.active &&
           !props.single &&
-          props.task.recordId &&
+          Boolean(props.task.recordId) &&
           !isClosed(props.task) &&
           !props.task.board?.archived_at &&
           props.session.team.taskActions

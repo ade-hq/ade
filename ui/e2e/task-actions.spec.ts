@@ -430,7 +430,7 @@ async function open(
 async function actionRequests(page: Page) {
   return page.evaluate(() => {
     const requests = (
-      window as Window & {
+      window as typeof window & {
         taskActionRequests: { op: string; args: unknown; opId?: string }[];
       }
     ).taskActionRequests;
@@ -609,7 +609,7 @@ for (const moved of [false, true]) {
         // fresh read even if the journal subscription has not reported it.
         await page.evaluate((head) => {
           (
-            window as Window & { changeTaskHead: (head: string) => void }
+            window as typeof window & { changeTaskHead: (head: string) => void }
           ).changeTaskHead(head);
         }, nextHead);
         await approve.click();
