@@ -6,7 +6,7 @@
 // set and the project's mode; where role control is not offered none of it
 // shows and Settings says why in one sentence (3.3). Everything is reachable
 // by keyboard with a visible ring.
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Session_setting_definition } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
@@ -1294,63 +1294,385 @@ test("a single agent has no alternative role permissions", async ({ page }) => {
   ).toHaveCount(0);
 });
 
+type PermissionState = {
+  frame: number | null;
+  screen: number | null;
+  toolbar: number | null;
+  attachment: string | null;
+  toolbarState: string | null;
+  terminalShown: boolean;
+  attachControl: boolean;
+  outputControl: boolean;
+  menuExpanded: boolean;
+  formExpanded: boolean;
+};
+
+type PermissionFence = "start" | "more-click" | "radio-focus" | "end";
+type PermissionEvent =
+  | { kind: PermissionFence; state: PermissionState }
+  | {
+      kind: "mutation";
+      count: number;
+      drained: boolean;
+      state: PermissionState;
+    }
+  | { kind: "resize"; toolbar: number | null; blockSize: number | null };
+type PermissionRecording = {
+  records: (PermissionEvent & { seq: number; pageMs: number })[];
+  dropped: number;
+};
+
+type PermissionRecorderWindow = Window & {
+  ade328?: {
+    mark: (kind: "start" | "end") => void;
+    read: () => PermissionRecording;
+  };
+};
+
+function installPermissionRecorder() {
+  if (window !== window.top) return;
+  const records: PermissionRecording["records"] = [];
+  let sequence = 0;
+  let dropped = 0;
+  let finished = false;
+  let seenMore = false;
+  let seenFocus = false;
+  const identities = new WeakMap<Element, number>();
+  let nextIdentity = 0;
+  let watchedToolbar: Element | null = null;
+  const frameSelector = ".project-terminals .role-view";
+  const headerSelector = ".project-terminals .role-tab-header";
+  const watchedNodes = [
+    ".project-terminals",
+    ".role-view",
+    ".role-view-terminal",
+    ".terminal-screen",
+    ".terminal-toolbar",
+    ".terminal-attach",
+    ".terminal-output-toggle",
+    ".role-tab-header",
+    ".role-tab-more",
+    ".role-tab-menu",
+    ".role-set-form",
+  ].join(", ");
+
+  function identity(node: Element | null) {
+    if (!node) return null;
+    const existing = identities.get(node);
+    if (existing !== undefined) return existing;
+    identities.set(node, ++nextIdentity);
+    return nextIdentity;
+  }
+
+  function append(event: PermissionEvent) {
+    if (records.length === 64) {
+      records.shift();
+      dropped++;
+    }
+    records.push({ ...event, seq: ++sequence, pageMs: performance.now() });
+  }
+
+  function status(value: string | null | undefined) {
+    switch (value) {
+      case "detached":
+      case "attaching":
+      case "attached":
+      case "ended":
+      case "error":
+        return value;
+      default:
+        return null;
+    }
+  }
+
+  const sizes = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      append({
+        kind: "resize",
+        toolbar: identity(entry.target),
+        blockSize: entry.borderBoxSize?.[0]?.blockSize ?? null,
+      });
+    }
+  });
+
+  function sample(): PermissionState {
+    const frame = document.querySelector(frameSelector);
+    const header = document.querySelector(headerSelector);
+    const screen = frame?.querySelector(".terminal-screen") ?? null;
+    const toolbar = frame?.querySelector(".terminal-toolbar") ?? null;
+    if (toolbar !== watchedToolbar) {
+      sizes.disconnect();
+      watchedToolbar = toolbar;
+      if (toolbar) sizes.observe(toolbar, { box: "border-box" });
+    }
+    return {
+      frame: identity(frame),
+      screen: identity(screen),
+      toolbar: identity(toolbar),
+      attachment: status(screen?.getAttribute("data-attachment")),
+      toolbarState: status(toolbar?.getAttribute("data-state")),
+      terminalShown:
+        frame?.querySelector(".role-view-terminal")?.hasAttribute("hidden") ===
+        false,
+      attachControl: Boolean(toolbar?.querySelector(".terminal-attach")),
+      outputControl: Boolean(toolbar?.querySelector(".terminal-output-toggle")),
+      menuExpanded:
+        header
+          ?.querySelector(".role-tab-more")
+          ?.getAttribute("aria-expanded") === "true",
+      formExpanded: Boolean(
+        header?.querySelector(".role-tab-menu .role-set-form"),
+      ),
+    };
+  }
+
+  function recordMutations(batch: MutationRecord[], drained: boolean) {
+    let count = 0;
+    for (const mutation of batch) {
+      if (mutation.type === "attributes") {
+        if (
+          mutation.target instanceof Element &&
+          mutation.target.matches(watchedNodes)
+        )
+          count++;
+      } else if (
+        [...mutation.addedNodes, ...mutation.removedNodes].some(
+          (node) =>
+            node instanceof Element &&
+            (node.matches(watchedNodes) || node.querySelector(watchedNodes)),
+        )
+      ) {
+        count++;
+      }
+    }
+    if (count > 0)
+      append({ kind: "mutation", count, drained, state: sample() });
+  }
+
+  const mutations = new MutationObserver((batch) =>
+    recordMutations(batch, false),
+  );
+  mutations.observe(document, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: [
+      "data-attachment",
+      "data-state",
+      "aria-expanded",
+      "hidden",
+    ],
+  });
+
+  function mark(kind: PermissionFence) {
+    if (finished) return;
+    recordMutations(mutations.takeRecords(), true);
+    append({ kind, state: sample() });
+    if (kind === "end") {
+      finished = true;
+      mutations.disconnect();
+      sizes.disconnect();
+      document.removeEventListener("click", onClick, true);
+      document.removeEventListener("focusin", onFocus, true);
+    }
+  }
+
+  function onClick(event: Event) {
+    if (
+      !seenMore &&
+      event.isTrusted &&
+      event.target instanceof Element &&
+      event.target.closest(`${headerSelector} .role-tab-more`)
+    ) {
+      seenMore = true;
+      mark("more-click");
+    }
+  }
+
+  function onFocus(event: Event) {
+    if (
+      seenMore &&
+      !seenFocus &&
+      event.isTrusted &&
+      event.target instanceof Element &&
+      event.target.matches(
+        `${headerSelector} .role-set-form input[type=radio]:checked`,
+      )
+    ) {
+      seenFocus = true;
+      mark("radio-focus");
+    }
+  }
+
+  document.addEventListener("click", onClick, { capture: true, passive: true });
+  document.addEventListener("focusin", onFocus, {
+    capture: true,
+    passive: true,
+  });
+  (window as PermissionRecorderWindow).ade328 = {
+    mark,
+    read: () => ({ records, dropped }),
+  };
+}
+
+function permissionStateAtRead(
+  recording: PermissionRecording | undefined,
+  start: PermissionFence,
+  end: PermissionFence,
+) {
+  // A batch may collapse transitions. Even matching fence states are
+  // inconclusive if any relevant mutation was observed between the fences.
+  if (!recording || recording.dropped > 0) return "unknown";
+  const first = recording.records.find((record) => record.kind === start);
+  const last = recording.records.find((record) => record.kind === end);
+  if (
+    !first ||
+    !last ||
+    !("state" in first) ||
+    !("state" in last) ||
+    first.seq >= last.seq ||
+    JSON.stringify(first.state) !== JSON.stringify(last.state) ||
+    recording.records.some(
+      (record) =>
+        record.kind === "mutation" &&
+        first.seq < record.seq &&
+        record.seq < last.seq,
+    )
+  )
+    return "unknown";
+  return first.state;
+}
+
+type PermissionBoundsRead = {
+  startedMs?: number;
+  finishedMs?: number;
+  box?: Awaited<ReturnType<Locator["boundingBox"]>>;
+};
+
+function permissionFontsReady(
+  page: Page,
+  width: number,
+  boundary: "start" | "end",
+) {
+  if (width !== 390) return page.evaluate(() => document.fonts.ready);
+  return page.evaluate(async (kind) => {
+    await document.fonts.ready;
+    (window as PermissionRecorderWindow).ade328?.mark(kind);
+  }, boundary);
+}
+
 for (const language of ["ru", "en"] as const) {
   test(`role permissions stay in the menu in ${language}`, async ({
     page,
   }, info) => {
-    const ru = language === "ru";
-    await page.addInitScript((locale) => {
-      localStorage.setItem("ade.ui.language.v1", locale);
-    }, language);
-    await open(
-      page,
-      390,
-      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
-    );
-    const header = page.locator(".project-terminals .role-tab-header");
-    const menuName = ru ? "Ещё действия" : "More actions";
-    const more = header.getByRole("button", { name: menuName });
-    const menu = header.getByRole("group", { name: menuName });
-    const change = menu.getByRole("button", {
-      name: ru ? "Изменить права роли" : "Change role permissions",
-    });
-    for (const width of [390, 1024, 1200, 1440]) {
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      const tabletRails =
-        width === 1024 ? await showTabletRails(page) : undefined;
-      if (width > 390) {
-        await expect(page.locator(".workspace > .sections")).toBeVisible();
-        await expect(page.locator(".shell > .rail")).toBeVisible();
-      }
-      await page.evaluate(() => document.fonts.ready);
-      const frame = page.locator(".role-view");
-      const before = await frame.boundingBox();
-      await more.click();
-      const icon = await change.locator("svg").boundingBox();
-      const label = await change.locator(".role-action-label").boundingBox();
-      if (!icon || !label)
-        throw new Error("The permissions row is missing its icon or label");
-      expect(label.x - (icon.x + icon.width)).toBeGreaterThan(0);
-      expect(label.y + label.height / 2).toBeCloseTo(
-        icon.y + icon.height / 2,
-        0,
+    const beforeRead: PermissionBoundsRead = {};
+    const afterRead: PermissionBoundsRead = {};
+    try {
+      const ru = language === "ru";
+      await page.addInitScript((locale) => {
+        localStorage.setItem("ade.ui.language.v1", locale);
+      }, language);
+      await page.addInitScript(installPermissionRecorder);
+      await open(
+        page,
+        390,
+        `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
       );
-      await change.click();
-      await expect(menu.getByRole("radio", { checked: true })).toBeFocused();
-      expect(await frame.boundingBox()).toEqual(before);
-      await noSideScroll(page, width);
-      await page.evaluate(() => document.fonts.ready);
-      await shot(page, {
-        path: info.outputPath(`ade-289-${language}-${width}-permissions.png`),
-        animations: "disabled",
+      const header = page.locator(".project-terminals .role-tab-header");
+      const menuName = ru ? "Ещё действия" : "More actions";
+      const more = header.getByRole("button", { name: menuName });
+      const menu = header.getByRole("group", { name: menuName });
+      const change = menu.getByRole("button", {
+        name: ru ? "Изменить права роли" : "Change role permissions",
       });
-      await page.keyboard.press("Escape");
-      await expect(change).toBeFocused();
-      await page.keyboard.press("Escape");
-      await expect(more).toBeFocused();
-      await tabletRails?.evaluate((style) =>
-        style.parentNode?.removeChild(style),
-      );
+      for (const width of [390, 1024, 1200, 1440]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        const tabletRails =
+          width === 1024 ? await showTabletRails(page) : undefined;
+        if (width > 390) {
+          await expect(page.locator(".workspace > .sections")).toBeVisible();
+          await expect(page.locator(".shell > .rail")).toBeVisible();
+        }
+        await permissionFontsReady(page, width, "start");
+        const frame = page.locator(".role-view");
+        if (width === 390) beforeRead.startedMs = performance.now();
+        const before = await frame.boundingBox();
+        if (width === 390) {
+          beforeRead.finishedMs = performance.now();
+          beforeRead.box = before;
+        }
+        await more.click();
+        const icon = await change.locator("svg").boundingBox();
+        const label = await change.locator(".role-action-label").boundingBox();
+        if (!icon || !label)
+          throw new Error("The permissions row is missing its icon or label");
+        expect(label.x - (icon.x + icon.width)).toBeGreaterThan(0);
+        expect(label.y + label.height / 2).toBeCloseTo(
+          icon.y + icon.height / 2,
+          0,
+        );
+        await change.click();
+        await expect(menu.getByRole("radio", { checked: true })).toBeFocused();
+        if (width === 390) afterRead.startedMs = performance.now();
+        const after = await frame.boundingBox();
+        if (width === 390) {
+          afterRead.finishedMs = performance.now();
+          afterRead.box = after;
+        }
+        expect(after).toEqual(before);
+        await noSideScroll(page, width);
+        await permissionFontsReady(page, width, "end");
+        await shot(page, {
+          path: info.outputPath(`ade-289-${language}-${width}-permissions.png`),
+          animations: "disabled",
+        });
+        await page.keyboard.press("Escape");
+        await expect(change).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(more).toBeFocused();
+        await tabletRails?.evaluate((style) =>
+          style.parentNode?.removeChild(style),
+        );
+      }
+    } catch (error) {
+      try {
+        const recording = await page
+          .evaluate(() => {
+            const recorder = (window as PermissionRecorderWindow).ade328;
+            recorder?.mark("end");
+            return recorder?.read();
+          })
+          .catch(() => undefined);
+        // Browser fences bracket completed reads through the existing action
+        // order. Browser callback times and runner times have separate origins.
+        const evidence = {
+          width: 390,
+          language,
+          runnerMonotonicMs: { before: beforeRead, after: afterRead },
+          pageMonotonic: recording ?? "unknown",
+          stateAtRead: {
+            before: !beforeRead.box
+              ? "unknown"
+              : permissionStateAtRead(recording, "start", "more-click"),
+            after: !afterRead.box
+              ? "unknown"
+              : permissionStateAtRead(recording, "radio-focus", "end"),
+            // Resize entries describe delivered observations. The bounds
+            // calls do not sample toolbar size.
+            toolbarBlockSize: "unknown",
+          },
+        };
+        writeFileSync(
+          info.outputPath(`ade-328-${language}-390-permissions.json`),
+          JSON.stringify(evidence),
+        );
+      } catch {
+        // The diagnostic must never replace the original failure.
+      }
+      throw error;
     }
   });
 }
