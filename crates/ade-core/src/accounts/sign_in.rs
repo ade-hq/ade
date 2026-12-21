@@ -20,8 +20,7 @@ use crate::{
     wire::{
         accounts::{
             Account, AccountClient, AccountKind, AccountLimitWindow, AccountOverage, AccountResult,
-            AccountSignIn, HomeState, LimitSource, ProbeHomeArgs, ProbeHomeResult, SignInSource,
-            SignInState,
+            AccountSignIn, LimitSource, ProbeHomeArgs, ProbeHomeResult, SignInSource, SignInState,
         },
         common::{ErrorCode, Principal},
     },
@@ -552,7 +551,7 @@ mod tests {
 
     use super::*;
     use crate::wire::accounts::{
-        AccountHome, AccountOverage, HomeLocation, HomeOrigin, Projection,
+        AccountHome, AccountOverage, HomeLocation, HomeOrigin, HomeState, Projection,
     };
 
     /// 2026-12-09, in milliseconds.
