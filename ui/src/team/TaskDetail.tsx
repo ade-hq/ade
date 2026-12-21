@@ -6,6 +6,7 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   untrack,
@@ -579,21 +580,29 @@ function TaskBody(props: {
 }) {
   const titleId = createUniqueId();
   const problem = () => holderProblem(props.session, props.task);
-  // A search result can name a message older than the newest thread page.
-  createEffect(
-    () => [props.task.id, props.message] as const,
-    ([id, ask]) => {
-      const finish = ask?.arrival?.finish;
-      props.session.openTask(
-        id,
-        ask?.id,
-        finish &&
-          ((found) => {
-            if (!found) finish();
-          }),
-      );
+  // Publishing task detail can replace the task object without reopening it.
+  // A search can also open the same message again with a fresh request.
+  const opening = createMemo(
+    () => ({ session: props.session, key: props.task.id, ask: props.message }),
+    {
+      equals: (previous, next) =>
+        previous.session === next.session &&
+        previous.key === next.key &&
+        previous.ask === next.ask,
     },
   );
+  // A search result can name a message older than the newest thread page.
+  createEffect(opening, ({ session, key, ask }) => {
+    const finish = ask?.arrival?.finish;
+    session.openTask(
+      key,
+      ask?.id,
+      finish &&
+        ((found) => {
+          if (!found) finish();
+        }),
+    );
+  });
   const solo = () =>
     Boolean(
       props.task.recordId &&
