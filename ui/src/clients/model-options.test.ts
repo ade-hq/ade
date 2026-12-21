@@ -1,8 +1,8 @@
 import { createRoot, createSignal, flush } from "solid-js";
 import { expect, test, vi } from "vitest";
 import type { AccountActions } from "../data/projects-source";
-import { deferred } from "../ipc/client";
-import type { Common_Account } from "../ipc/wire.generated";
+import { CoreError, deferred } from "../ipc/client";
+import type { Common_Account, Common_ErrorCode } from "../ipc/wire.generated";
 import type { Args, Result } from "../ipc/wire";
 import { createModelOptions } from "./model-options";
 
@@ -109,6 +109,12 @@ function fixture() {
     reads,
     refreshModelOptions,
     refreshes,
+    patchAccount: (id: string, patch: Partial<Common_Account>) => {
+      setList((rows) =>
+        rows.map((row) => (row.id === id ? { ...row, ...patch } : row)),
+      );
+      flush();
+    },
     changeDefault: (id: string) => {
       setList([account("a", id === "a"), account("b", id === "b")]);
       flush();
@@ -234,7 +240,7 @@ test("only an open, visible picker rereads passively and never refreshes from a 
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fake.reads).toHaveLength(1);
 
-    picker.setOpen(true);
+    picker.setOpen("model", true);
     fake.reads[1]!.resolve(result("a", "initial"));
     await settle();
     await vi.advanceTimersByTimeAsync(10_000);
@@ -254,17 +260,331 @@ test("only an open, visible picker rereads passively and never refreshes from a 
     tab.dispatchEvent(new Event("visibilitychange"));
     expect(fake.reads).toHaveLength(4);
 
-    picker.setOpen(false);
+    picker.setOpen("model", false);
     fake.reads[3]!.resolve(result("a", "closed"));
     await settle();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fake.reads).toHaveLength(4);
     expect(picker.options()?.default_model).toBe("from-cache");
-    picker.setOpen(true);
+    picker.setOpen("model", true);
     expect(fake.reads).toHaveLength(5);
   } finally {
     dispose();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+test("limit readings and labels leave the open catalogue and pending refresh in place", async () => {
+  const fake = fixture();
+  const { picker, dispose } = fake.mount();
+  try {
+    flush();
+    const known = result("a", "same-model");
+    fake.reads[0]!.resolve(known);
+    await settle();
+    picker.setOpen("effort", true);
+    picker.refresh();
+
+    fake.patchAccount("a", {
+      label: "Renamed",
+      limits: {
+        source: "claude_statusline",
+        read_at: "2026-12-21T01:00:00Z",
+        verdict: "room",
+        windows: [],
+      },
+      updated_at: "2026-12-21T01:00:00Z",
+    });
+    expect(picker.options()).toBe(known);
+    expect(picker.refreshing()).toBe(true);
+    expect(fake.modelOptions).toHaveBeenCalledTimes(1);
+
+    const refreshed = result("a", "refreshed");
+    fake.refreshes[0]!.resolve(refreshed);
+    await settle();
+    expect(picker.options()).toBe(refreshed);
+    expect(picker.refreshing()).toBe(false);
+
+    fake.patchAccount("a", {
+      home: { ...account("a", true).home, canonical_path: "/fixture/rebound" },
+    });
+    expect(picker.options()).toBeUndefined();
+    expect(fake.modelOptions).toHaveBeenCalledTimes(2);
+  } finally {
+    dispose();
+  }
+});
+
+test("a sibling can leave a shared read without preventing a third picker joining it", async () => {
+  const fake = fixture();
+  const a = fake.mount();
+  const b = fake.mount();
+  try {
+    flush();
+    expect(fake.modelOptions).toHaveBeenCalledTimes(1);
+    a.dispose();
+    const c = fake.mount();
+    try {
+      flush();
+      expect(fake.modelOptions).toHaveBeenCalledTimes(1);
+      fake.reads[0]!.resolve(result("a", "shared"));
+      await settle();
+      expect(b.picker.options()?.default_model).toBe("shared");
+      expect(c.picker.options()?.default_model).toBe("shared");
+    } finally {
+      c.dispose();
+    }
+  } finally {
+    b.dispose();
+  }
+});
+
+test("returning to an explicit account cannot rejoin a pre-switch read still held by a sibling", async () => {
+  const fake = fixture();
+  const [id, setId] = createSignal("a");
+  const changing = createRoot((dispose) => ({
+    picker: createModelOptions(
+      () => fake.owner,
+      () => ({ ...scope, account_id: id() }),
+    ),
+    dispose,
+  }));
+  const sibling = fake.mount({ ...scope, account_id: "a" });
+  try {
+    flush();
+    expect(fake.modelOptions).toHaveBeenCalledTimes(1);
+    setId("b");
+    flush();
+    setId("a");
+    flush();
+    expect(fake.modelOptions).toHaveBeenCalledTimes(3);
+
+    fake.reads[0]!.resolve(result("a", "before-switch"));
+    fake.reads[1]!.resolve(result("b", "other-account"));
+    await settle();
+    expect(sibling.picker.options()?.default_model).toBe("before-switch");
+    expect(changing.picker.options()).toBeUndefined();
+    fake.reads[2]!.resolve(result("a", "after-switch"));
+    await settle();
+    expect(changing.picker.options()?.default_model).toBe("after-switch");
+  } finally {
+    changing.dispose();
+    sibling.dispose();
+  }
+});
+
+function refusal(code: Common_ErrorCode, retryable: boolean) {
+  return new CoreError({
+    code,
+    message: code,
+    retryable,
+    admitted: false,
+    details: {},
+  });
+}
+
+test("a transient refresh refusal leaves a retryable snapshot but revocation drops it", async () => {
+  const fake = fixture();
+  const { picker, dispose } = fake.mount();
+  try {
+    flush();
+    const known = result("a", "same-model");
+    fake.reads[0]!.resolve(known);
+    await settle();
+
+    picker.refresh();
+    fake.refreshes[0]!.reject(refusal("too_many_requests", true));
+    await settle();
+    expect(picker.options()).toBe(known);
+    expect(picker.options()?.catalog?.refreshable).toBe(true);
+    expect(picker.refreshNotice()).toBe("refreshFailed");
+
+    picker.refresh();
+    fake.refreshes[1]!.reject(refusal("capability_revoked", false));
+    await settle();
+    expect(picker.options()).toBeUndefined();
+    expect(picker.unavailable()).toBe(true);
+  } finally {
+    dispose();
+  }
+});
+
+test("opening Model during refresh cannot retry it and an unchanged poll keeps the throttle notice", async () => {
+  vi.useFakeTimers();
+  const fake = fixture();
+  const { picker, dispose } = fake.mount();
+  try {
+    flush();
+    const stale = result("a", "old-model");
+    stale.catalog.status = "stale";
+    fake.reads[0]!.resolve(stale);
+    await settle();
+    picker.refresh();
+    picker.setOpen("model", true);
+    picker.setOpen("effort", true);
+    picker.setOpen("model", false);
+    fake.refreshes[0]!.resolve({ ...stale, refresh_throttled: true });
+    await settle();
+    expect(fake.modelOptions).toHaveBeenCalledTimes(1);
+    expect(fake.refreshModelOptions).toHaveBeenCalledTimes(1);
+    expect(picker.refreshNotice()).toBe("tryLater");
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fake.modelOptions).toHaveBeenCalledTimes(2);
+    fake.reads[1]!.resolve(stale);
+    await settle();
+    expect(picker.refreshNotice()).toBe("tryLater");
+    expect(picker.options()?.refresh_throttled).toBe(true);
+    expect(fake.refreshModelOptions).toHaveBeenCalledTimes(1);
+    picker.setOpen("effort", false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fake.modelOptions).toHaveBeenCalledTimes(2);
+  } finally {
+    dispose();
+    vi.useRealTimers();
+  }
+});
+
+test.each(["ade_builtin", "codex", "old wire"] as const)(
+  "opening Effort neither reads immediately nor polls on %s",
+  async (route) => {
+    vi.useFakeTimers();
+    const fake = fixture();
+    const args =
+      route === "codex" ? { ...scope, client: "codex" as const } : scope;
+    const { picker, dispose } = fake.mount(args);
+    try {
+      flush();
+      const known = result("a", "model");
+      if (route === "ade_builtin") known.catalog.source = route;
+      const { default_model, models, efforts } = known;
+      fake.reads[0]!.resolve(
+        route === "old wire" ? { default_model, models, efforts } : known,
+      );
+      await settle();
+      picker.setOpen("effort", true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fake.modelOptions).toHaveBeenCalledTimes(1);
+      expect(fake.refreshModelOptions).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(["auth_required", "wrong account"] as const)(
+  "a catalogue response with %s publishes no models, default, or efforts",
+  async (reason) => {
+    const fake = fixture();
+    const { picker, dispose } = fake.mount({ ...scope, account_id: "a" });
+    try {
+      flush();
+      const denied = result(
+        reason === "wrong account" ? "b" : "a",
+        "unverified",
+      );
+      if (reason === "auth_required") denied.catalog.error = reason;
+      fake.reads[0]!.resolve(denied);
+      await settle();
+      expect(picker.options()).toMatchObject({
+        default_model: null,
+        models: [],
+        efforts: [],
+        catalog: {
+          source: null,
+          fetched_at: null,
+          stale_at: null,
+          refreshable: false,
+          status: "unavailable",
+        },
+      });
+    } finally {
+      dispose();
+    }
+  },
+);
+
+test("negotiated Codex polling stays passive, coalesces and stops when capability disappears", async () => {
+  vi.useFakeTimers();
+  const fake = fixture();
+  fake.patchAccount("a", { client: "codex" });
+  const args: Args<"account.model_options"> = { ...scope, client: "codex" };
+  const passiveReads: ReturnType<typeof deferred<Options>>[] = [];
+  const readPassive = vi.fn<AccountActions["modelOptions"]>(() => {
+    const read = deferred<Options>();
+    passiveReads.push(read);
+    return read.promise;
+  });
+  const resolve = (
+    read: (typeof passiveReads)[number] | undefined,
+    options: Options,
+  ) => {
+    if (!read) throw new Error("Expected a pending catalogue read");
+    read.resolve(options);
+  };
+  let negotiated = true;
+  const owner = {
+    ...fake.owner,
+    passiveModelOptions: () => (negotiated ? readPassive : null),
+  };
+  const a = fake.mount(args, () => owner);
+  const b = fake.mount(args, () => owner);
+  try {
+    flush();
+    const initial = result("a", "codex-fixture-before");
+    initial.catalog.source = "vendor_cache";
+    resolve(fake.reads[0], initial);
+    await settle();
+
+    a.picker.setOpen("effort", true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fake.modelOptions).toHaveBeenCalledTimes(1);
+    expect(readPassive).not.toHaveBeenCalled();
+    a.picker.setOpen("effort", false);
+
+    a.picker.setOpen("model", true);
+    resolve(fake.reads[1], initial);
+    await settle();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(readPassive.mock.calls).toEqual([[args]]);
+    expect(fake.modelOptions).toHaveBeenCalledTimes(2);
+
+    b.picker.setOpen("model", true);
+    expect(fake.modelOptions).toHaveBeenCalledTimes(3);
+    const replacement = result("a", "codex-fixture-after");
+    replacement.models = [
+      {
+        id: "codex-fixture-after",
+        output_micros_per_mtok: null,
+        efforts: ["after-upgrade"],
+      },
+    ];
+    replacement.catalog.source = "vendor_cache";
+    replacement.catalog.status = "stale";
+    resolve(fake.reads[2], initial);
+    resolve(passiveReads[0], replacement);
+    await settle();
+    expect(a.picker.options()?.models).toEqual(replacement.models);
+    expect(b.picker.options()?.default_model).toBe(initial.default_model);
+    expect(fake.refreshModelOptions).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(readPassive).toHaveBeenCalledTimes(2);
+    b.picker.setOpen("model", false);
+    negotiated = false;
+    resolve(passiveReads[1], initial);
+    await settle();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a.picker.options()?.default_model).toBe(replacement.default_model);
+    expect(b.picker.options()?.default_model).toBe(initial.default_model);
+    expect(readPassive).toHaveBeenCalledTimes(2);
+    expect(fake.modelOptions).toHaveBeenCalledTimes(3);
+    expect(fake.refreshModelOptions).not.toHaveBeenCalled();
+  } finally {
+    a.dispose();
+    b.dispose();
     vi.useRealTimers();
   }
 });
