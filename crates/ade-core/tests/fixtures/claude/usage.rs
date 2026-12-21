@@ -72,6 +72,16 @@ impl Fixture {
         )
     }
 
+    fn register_launch_home(&self) {
+        super::seed_external_registration(
+            &self.db,
+            self.platform.paths.as_ref(),
+            "01a254bc-f780-7003-8003-5eed00000003",
+            ade_core::wire::agents::AccountClient::ClaudeCode,
+            &self.root.join(".claude"),
+        );
+    }
+
     fn with_symlinked_projects() -> Option<Self> {
         if std::env::consts::OS != "linux" {
             return None;
@@ -302,6 +312,7 @@ pub(super) fn append(path: &Path, record: Value) {
 #[test]
 fn a_failed_batch_rolls_back_and_startup_drains_it_before_resume() {
     let fixture = Fixture::new();
+    fixture.register_launch_home();
     let transcript;
     {
         let (mut store, _guard) = fixture.store();
@@ -518,6 +529,7 @@ fn usage_drains_old_generations_and_deduplicates_responses_across_resumes() {
 #[test]
 fn recovery_retries_only_unfinished_bytes_observed_before_end() {
     let fixture = Fixture::new();
+    fixture.register_launch_home();
     {
         let (mut store, _guard) = fixture.store();
         let mut interrupted = fixture.launch(&mut store, 1, None);
@@ -749,6 +761,7 @@ fn clear_reads_usage_from_the_reported_transition_transcript() {
 #[test]
 fn a_lost_transcript_tail_does_not_leave_usage_unreadable_after_a_crash() {
     let fixture = Fixture::new();
+    fixture.register_launch_home();
     let cursor = || -> i64 {
         fixture
             .db
