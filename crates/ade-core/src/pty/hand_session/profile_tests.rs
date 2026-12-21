@@ -196,3 +196,139 @@ fn a_delayed_foreground_observation_does_not_follow_a_same_path_registration() {
     assert!(plain.current());
     assert_eq!(plain.wire(&store).unwrap().account_id, None);
 }
+
+#[test]
+fn an_intact_removed_home_stays_plain_without_acquiring_an_account_later() {
+    const SESSION: &str = "7f3c1f6e-8c1d-4f0e-9a52-2f2f4f0b8f11";
+    const START: &str = "2026-01-01T00:00:00.000Z";
+    let started_ms = parse_limit_timestamp(START).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (platform, _) = fake::platform(fake::FakeConfig::new(root.path())).unwrap();
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+    let home = root.path().join("profile");
+    let cwd = root.path().join("project");
+    let encoded: String = cwd
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect();
+    let project = home.join("projects").join(encoded);
+    fs::create_dir_all(&project).unwrap();
+    let transcript = project.join(format!("{SESSION}.jsonl"));
+    let row = json!({
+        "type": "assistant", "sessionId": SESSION, "cwd": cwd,
+        "timestamp": START, "message": {"model": "synthetic"},
+    });
+    fs::write(&transcript, format!("{row}\n")).unwrap();
+    File::options()
+        .write(true)
+        .open(&transcript)
+        .unwrap()
+        .set_modified(
+            DateTime::<Utc>::from_timestamp_millis(started_ms)
+                .unwrap()
+                .into(),
+        )
+        .unwrap();
+    let paths: Arc<dyn Paths> = Arc::new(SyntheticPaths {
+        paths: platform.paths.clone(),
+        profile: home.clone(),
+    });
+    let mut account = synthetic_account(
+        paths.as_ref(),
+        "removed",
+        &home,
+        AccountClient::ClaudeCode,
+        1,
+    );
+    account.removed_at = Some(2);
+    store.apply(&[Change::PutAccount(&account)]).unwrap();
+    let foreground = || ForegroundSession {
+        client: ForegroundClient::ClaudeCode,
+        pid: 12,
+        started_ms,
+        cwd: cwd.clone(),
+        home: Some(home.clone()),
+    };
+    let capture = |accounts: &[AccountRecord]| {
+        Observation::capture(&foreground(), paths.clone(), accounts, &[])
+    };
+    let removed = store.history_accounts().unwrap();
+    let observation = capture(&removed);
+    assert!(observation.current());
+    let mut watch = Watch::default();
+    watch.refresh(Some(foreground()), Some(observation), started_ms);
+    let plain = watch.current.as_ref().unwrap();
+    let facts = plain.wire(&store).unwrap();
+    assert_eq!(facts.session_id.as_deref(), Some(SESSION));
+    assert_eq!(facts.model.as_deref(), Some("synthetic"));
+    assert_eq!(facts.account_id, None);
+
+    let mut ambiguous = removed.clone();
+    let mut overlap = account.clone();
+    overlap.account.id = "also-removed".into();
+    ambiguous.push(overlap);
+    assert!(!capture(&ambiguous).current());
+    let mut retired = account.clone();
+    retired.profile_retired = true;
+    assert!(!capture(std::slice::from_ref(&retired)).current());
+
+    account.removed_at = None;
+    store.apply(&[Change::PutAccount(&account)]).unwrap();
+    assert_eq!(plain.wire(&store).unwrap().account_id, None);
+    assert_eq!(
+        capture(&store.history_accounts().unwrap())
+            .account(&store)
+            .unwrap()
+            .as_deref(),
+        Some("removed")
+    );
+
+    fs::rename(&home, root.path().join("parked")).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    fs::write(home.join("directory-v2"), b"").unwrap();
+    assert!(!plain.current());
+    assert!(!capture(&removed).current());
+}
+
+#[test]
+fn early_process_times_require_the_applied_account_binding() {
+    let root = tempfile::tempdir().unwrap();
+    let (platform, _) = fake::platform(fake::FakeConfig::new(root.path())).unwrap();
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+    let home = root.path().join("profile");
+    fs::create_dir(&home).unwrap();
+    let client = AccountClient::Codex;
+    let row = synthetic_account(platform.paths.as_ref(), "selected", &home, client, 20);
+    store.apply(&[Change::PutAccount(&row)]).unwrap();
+    let accounts = store.history_accounts().unwrap();
+    let selected = AccountBinding {
+        client,
+        account_id: row.account.id,
+        resolved_by: ResolvedBy::Explicit,
+    };
+
+    for started_ms in [19, 20] {
+        let foreground = ForegroundSession {
+            client: ForegroundClient::Codex,
+            pid: 12,
+            started_ms,
+            cwd: root.path().into(),
+            home: Some(home.clone()),
+        };
+        let capture = |selected: &[AccountBinding]| {
+            Observation::capture(&foreground, platform.paths.clone(), &accounts, selected)
+        };
+        assert!(!capture(&[]).current());
+        assert_eq!(
+            capture(std::slice::from_ref(&selected))
+                .account(&store)
+                .unwrap()
+                .as_deref(),
+            Some("selected")
+        );
+    }
+}

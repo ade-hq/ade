@@ -677,23 +677,32 @@ impl Manager {
                     pick.check_billing(service, &account, &spec)?;
                 }
                 let profile = if let Some(plan) = &role {
-                    let profile = store
+                    store
                         .lock()
                         .expect("store poisoned")
                         .launch_profile(plan)
-                        .map_err(store_failure)?;
+                        .map_err(store_failure)?
+                } else {
+                    crate::claude::ProfileScope::Unscoped
+                };
+                let check_profile = || {
                     profile.require_current().map_err(|_| {
+                        let Some(id) = role
+                            .as_ref()
+                            .and_then(|plan| plan.recorded["account_id"].as_str())
+                            .filter(|id| !id.is_empty())
+                        else {
+                            return internal();
+                        };
                         error(
                             ErrorCode::AccountUnusable,
                             "The selected account profile changed before launch",
                             false,
-                            json!({"state": "home_missing"}),
+                            json!({"account_id": id, "reason": "home_missing"}),
                         )
-                    })?;
-                    profile
-                } else {
-                    crate::claude::ProfileScope::Unscoped
+                    })
                 };
+                check_profile()?;
                 if let Some(plan) = role.as_ref().filter(|plan| {
                     plan.generation.binding.client == crate::wire::agents::AccountClient::OpenCode2
                 }) {
@@ -729,14 +738,14 @@ impl Manager {
                         let paths = service.platform.paths.as_ref();
                         let path = queue_path(paths, &row.id, session_id);
                         let mut queue = Queue::load(&path).map_err(|_| internal())?;
-                        profile.require_current().map_err(|_| internal())?;
+                        check_profile()?;
                         let transcript = crate::agents::claude::Transcript::find_for(
                             plan.generation.binding.client,
                             &plan.generation.home,
                             session,
-                        )
-                        .map_err(|_| internal())?;
-                        profile.require_current().map_err(|_| internal())?;
+                        );
+                        check_profile()?;
+                        let transcript = transcript.map_err(|_| internal())?;
                         queue.recover(transcript.as_ref().map(|record| record.path.as_path()));
                         let (child, runtime) = Runtime::spawn(
                             &service.platform,
