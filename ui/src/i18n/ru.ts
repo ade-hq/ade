@@ -263,6 +263,12 @@ export const ru: typeof en = {
       lastKnownSuggestions: (account: string) =>
         `Последние известные варианты из аккаунта клиента по умолчанию (${account}).`,
       suggestionsUnavailable: "Нет вариантов из аккаунта по умолчанию.",
+      enterModelId: "Ввести ID модели…",
+      useModelId: "Использовать ID",
+      cancelModelId: "Отмена",
+      invalidModelId: "Введите корректный ID модели без пробелов.",
+      savedModelId: "Сохранённый ID модели",
+      clearEffort: "Сбросить усилие",
       fixedEffort: "Задано моделью",
       chosenEffort: "Выбирает adehq",
       noEffortOptions: "Нет вариантов усилия",

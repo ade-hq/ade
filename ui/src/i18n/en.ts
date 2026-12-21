@@ -258,6 +258,12 @@ export const en = {
       lastKnownSuggestions: (account: string) =>
         `Last known suggestions from the client’s default account (${account}).`,
       suggestionsUnavailable: "Default account suggestions are unavailable.",
+      enterModelId: "Enter model ID…",
+      useModelId: "Use model ID",
+      cancelModelId: "Cancel",
+      invalidModelId: "Enter a valid model ID without spaces.",
+      savedModelId: "Saved model ID",
+      clearEffort: "Clear effort",
       fixedEffort: "Fixed by model",
       chosenEffort: "Chosen by adehq",
       noEffortOptions: "No effort options",
