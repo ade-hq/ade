@@ -698,10 +698,62 @@ fn model_options_follows_account_selection_without_starting_an_agent() {
 
 #[test]
 fn codex_model_options_exclude_hidden_and_pricing_only_models() {
-    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    struct CatalogueShells(Arc<dyn Shells>);
+
+    impl Shells for CatalogueShells {
+        fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
+            let mut base = self.0.base_environment(refresh)?;
+            for key in ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY"] {
+                base.env.remove(OsStr::new(key));
+            }
+            Ok(base)
+        }
+
+        fn resolve_program(
+            &self,
+            name: &OsStr,
+            env: &Environment,
+        ) -> Result<PathBuf, PlatformError> {
+            self.0.resolve_program(name, env)
+        }
+
+        fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
+            self.0.default_shell()
+        }
+
+        fn available(&self) -> Result<Vec<ShellInfo>, PlatformError> {
+            self.0.available()
+        }
+    }
+
+    let mut fixture = Fixture::with_core(
+        FakeContainment::Cgroup,
+        None,
+        |_| {},
+        None,
+        |mut platform, machine, bin| {
+            platform.shells = Arc::new(CatalogueShells(platform.shells));
+            fs::create_dir_all(bin).unwrap();
+            let program = bin.join("codex");
+            fs::write(&program, b"fixture executable").unwrap();
+            machine.register_program(
+                program,
+                Arc::new(|ctx, args| {
+                    if args == ["--version"] {
+                        ctx.write_out(b"codex-cli 0.178.0\n").unwrap();
+                    }
+                }),
+            );
+            Core::start(platform, machine.another_instance())
+        },
+    );
     let home = fixture.account_home.with_file_name(".codex");
     fs::create_dir(&home).unwrap();
-    let catalogue = json!({"models": [
+    let catalogue = json!({
+        "client_version": "0.178.0",
+        "identity": "synthetic-api-scope",
+        "fetched_at": "2026-12-10T15:37:00Z",
+        "models": [
         {"slug":"gpt-6.2-sol","visibility":"list","supported_in_api":true,
          "supported_reasoning_levels":[{"effort":"xhigh"},{"effort":"persistent"}]},
         {"slug":"hidden-fixture","visibility":"hide","supported_in_api":true},
@@ -709,10 +761,14 @@ fn codex_model_options_exclude_hidden_and_pricing_only_models() {
         {"slug":"subscription-only-fixture","visibility":"list","supported_in_api":false},
     ]});
     fs::write(home.join("models_cache.json"), catalogue.to_string()).unwrap();
-    ok(fixture.write(
+    let registered = ok(fixture.write(
         "account.register",
         json!({"client":"codex","path":home,"kind":"api_key"}),
     ));
+    fixture.db().execute(
+        "UPDATE accounts SET sign_in=json_set(sign_in, '$.state', 'signed_in', '$.method', 'apiKey') WHERE id=?1",
+        [registered["account"]["id"].as_str().unwrap()],
+    ).unwrap();
     let options = ok(fixture.read("account.model_options", json!({"client":"codex"})));
     let models = options["models"].as_array().unwrap();
     assert_eq!(models.len(), 2);

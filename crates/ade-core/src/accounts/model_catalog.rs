@@ -1,21 +1,21 @@
 //! Account-scoped catalogue discovery and response-time rate annotations.
 
 mod anthropic;
+mod codex;
+mod qwen;
 
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 
 use ade_platform::{CanonicalPath, FileId};
-use chrono::{DateTime, Datelike, Utc};
 use serde_json::Value;
 
 use super::{
     Result, get, internal, invalid,
-    models::{json, model_id, read, valid_effort},
+    models::{json, model_id},
     select,
 };
 use crate::{
@@ -24,20 +24,22 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountModelOption, ModelCatalog, ModelCatalogError as Why,
-            ModelCatalogSource as Source, ModelCatalogStatus as Status, ModelOptionsRefreshArgs,
-            ModelOptionsResult, ModelRefreshMode, ResolveArgs, SignInState,
+            AccountClient, AccountKind, AccountModelOption, HomeLocation, ModelCatalog,
+            ModelCatalogError as Why, ModelCatalogSource as Source, ModelCatalogStatus as Status,
+            ModelOptionsRefreshArgs, ModelOptionsResult, ModelRefreshMode, ResolveArgs,
+            SignInState,
         },
         common::{ErrorCode, Principal},
+        projects::ProjectOrigin,
+        worktrees,
     },
 };
 
 const MAX_MODELS: usize = 512;
 const STALE_MS: i64 = 300_000;
 const MIN_ATTEMPT: Duration = Duration::from_secs(30);
-const CODEX_VERSION_BUDGET: Duration = Duration::from_secs(10);
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Snapshot {
     rows: Vec<AccountModelOption>,
     source: Source,
@@ -49,6 +51,7 @@ struct AccountBinding {
     path: CanonicalPath,
     home: FileId,
     kind: AccountKind,
+    location: HomeLocation,
     sign_in: SignInState,
     identity: Option<String>,
     method: Option<String>,
@@ -60,6 +63,7 @@ impl From<&AccountRecord> for AccountBinding {
             path: row.canonical.clone(),
             home: row.file_id.clone(),
             kind: row.account.kind,
+            location: row.account.home.location,
             sign_in: row.account.sign_in.state,
             identity: row.account.sign_in.identity.clone(),
             method: row.account.sign_in.method.clone(),
@@ -69,56 +73,67 @@ impl From<&AccountRecord> for AccountBinding {
 
 #[derive(Default)]
 pub(super) struct Catalogs {
-    api: Mutex<HashMap<String, Arc<Refresh>>>,
-    codex: Mutex<HashMap<String, (AccountBinding, Value)>>,
+    scopes: Mutex<Scopes>,
+}
+
+#[derive(Default)]
+struct Scopes {
+    api: HashMap<String, Arc<Refresh>>,
+    codex: codex::State,
 }
 
 impl Catalogs {
     pub(super) fn remove(&self, id: &str) {
-        self.unbind_api(id);
-        self.codex
-            .lock()
-            .expect("Codex catalogue poisoned")
-            .remove(id);
+        let mut scopes = self.scopes.lock().expect("catalogue scopes poisoned");
+        scopes.api.remove(id);
+        scopes.codex.invalidate(id);
     }
 
+    // The sign-in writer calls this after a change in state, method or identity.
     pub(super) fn unbind_api(&self, id: &str) {
-        self.api.lock().expect("API catalogues poisoned").remove(id);
+        let mut scopes = self.scopes.lock().expect("catalogue scopes poisoned");
+        scopes.api.remove(id);
+        scopes.codex.invalidate_observed(id);
     }
 
     pub(super) fn unbind_home(&self, row: &AccountRecord) {
         let id = &row.account.id;
-        let mut map = self.api.lock().expect("API catalogues poisoned");
-        if map.get(id).is_some_and(|scope| {
+        let mut scopes = self.scopes.lock().expect("catalogue scopes poisoned");
+        if scopes.api.get(id).is_some_and(|scope| {
             scope.account.path == row.canonical && scope.account.home == row.file_id
         }) {
-            map.remove(id);
+            scopes.api.remove(id);
+        }
+        if row.account.client == AccountClient::Codex {
+            scopes.codex.invalidate_binding(row);
         }
     }
 
     fn is_api_scope(&self, id: &str, scope: &Arc<Refresh>) -> bool {
-        self.api
+        self.scopes
             .lock()
-            .expect("API catalogues poisoned")
+            .expect("catalogue scopes poisoned")
+            .api
             .get(id)
             .is_some_and(|current| Arc::ptr_eq(current, scope))
     }
 
     fn discard_api_scope(&self, id: &str, scope: &Arc<Refresh>) {
-        let mut map = self.api.lock().expect("API catalogues poisoned");
-        if map
+        let mut scopes = self.scopes.lock().expect("catalogue scopes poisoned");
+        if scopes
+            .api
             .get(id)
             .is_some_and(|current| Arc::ptr_eq(current, scope))
         {
-            map.remove(id);
+            scopes.api.remove(id);
         }
     }
 
     fn api_scope(&self, row: &AccountRecord, key: &anthropic::Key) -> Arc<Refresh> {
-        let mut map = self.api.lock().expect("API catalogues poisoned");
+        let mut scopes = self.scopes.lock().expect("catalogue scopes poisoned");
         let account = AccountBinding::from(row);
         let fingerprint = key.fingerprint();
-        if let Some(scope) = map.get(&row.account.id)
+        if let Some(scope) = scopes.api.get(&row.account.id)
             && scope.account == account
             && scope.fingerprint == fingerprint
         {
@@ -130,9 +145,18 @@ impl Catalogs {
             state: Mutex::default(),
             complete: Condvar::new(),
         });
-        map.insert(row.account.id.clone(), scope.clone());
+        scopes.api.insert(row.account.id.clone(), scope.clone());
         scope
     }
+}
+
+#[derive(PartialEq, Eq)]
+struct LaunchDirectory {
+    cwd: CanonicalPath,
+    file: FileId,
+    project: String,
+    worktree: Option<String>,
+    generation: Option<u64>,
 }
 
 struct Refresh {
@@ -265,6 +289,11 @@ impl Service {
         {
             return Ok(true);
         }
+        // This caller holds the store. The account catalogue adapters need a
+        // separate read phase to qualify the executable or effective launch context.
+        if matches!(client, AccountClient::Codex | AccountClient::QwenCode) {
+            return Ok(false);
+        }
         for row in store
             .accounts()?
             .into_iter()
@@ -289,10 +318,30 @@ impl Service {
     }
 
     pub(crate) fn read_model_catalog(&self, args: &ResolveArgs) -> Result<ModelOptionsResult> {
+        self.read_model_catalog_inner(args, true)
+    }
+
+    /// Reread local sources without starting or waiting for a Codex version probe.
+    pub(crate) fn read_model_catalog_passive(
+        &self,
+        args: &ResolveArgs,
+    ) -> Result<ModelOptionsResult> {
+        self.read_model_catalog_inner(args, false)
+    }
+
+    fn read_model_catalog_inner(
+        &self,
+        args: &ResolveArgs,
+        probe: bool,
+    ) -> Result<ModelOptionsResult> {
         let Some(row) = self.model_catalog_account(args)? else {
             return Ok(self.model_catalog_result(args.client, None, None, Catalogue::default()));
         };
-        let (mut default, mut catalogue) = self.model_catalog_local(&row, None);
+        let (mut default, mut catalogue) = match args.client {
+            AccountClient::Codex => codex::read(self, args, &row, probe)?,
+            AccountClient::QwenCode => self.qwen_model_catalog(args, &row)?,
+            _ => self.model_catalog_local(&row, None),
+        };
         if !self.catalogue_still_selected(args, &row)? {
             default = None;
             catalogue = Catalogue::local(Err(Why::AuthRequired), false);
@@ -318,7 +367,7 @@ impl Service {
             || row.account.kind != AccountKind::ApiKey
             || self.catalogue_access(&row).is_err()
         {
-            return self.read_model_catalog(&selection);
+            return self.read_model_catalog_passive(&selection);
         }
         let key = match anthropic::account_key(self, &row) {
             Ok(key) => key,
@@ -525,10 +574,6 @@ impl Service {
                     }
                 }
             }
-            (AccountClient::Codex, _) => self.codex_catalogue(row, store),
-            (AccountClient::QwenCode, AccountKind::ApiKey | AccountKind::Prepaid) => {
-                Catalogue::local(qwen_configured(self, row), true)
-            }
             _ => Catalogue::local(Err(Why::Unsupported), false),
         };
         if let Err(reason) = self.catalogue_access(row) {
@@ -561,13 +606,17 @@ impl Service {
         ModelOptionsResult {
             default_model,
             models,
-            efforts: client
-                .definition()
-                .capabilities
-                .effort_options
-                .iter()
-                .map(|level| (*level).into())
-                .collect(),
+            efforts: if matches!(client, AccountClient::Codex | AccountClient::QwenCode) {
+                Vec::new()
+            } else {
+                client
+                    .definition()
+                    .capabilities
+                    .effort_options
+                    .iter()
+                    .map(|level| (*level).into())
+                    .collect()
+            },
             catalog: Some(ModelCatalog {
                 account_id: row.map(|row| row.account.id.clone()),
                 account_kind: row.map(|row| row.account.kind),
@@ -595,147 +644,130 @@ impl Service {
             .then(|| self.accounts.model_catalogs.api_scope(row, key))
     }
 
-    fn codex_catalogue(&self, row: &AccountRecord, store: Option<&Store>) -> Catalogue {
-        let home = row.canonical.as_path();
-        let config = match codex_config(home) {
-            Ok(config) => config,
-            Err(error) => return Catalogue::local(Err(error), false),
+    fn catalogue_launch_directory(&self, args: &ResolveArgs) -> Result<Option<LaunchDirectory>> {
+        if args.role_id.is_none() && args.project_id.is_none() {
+            return Ok(None);
+        }
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let store = handle.lock().expect("store poisoned");
+        let role = args
+            .role_id
+            .as_ref()
+            .map(|id| store.role(id))
+            .transpose()
+            .map_err(super::store_error)?
+            .flatten();
+        if args.role_id.is_some() && role.is_none() {
+            return Ok(None);
+        }
+        let Some(project_id) = role
+            .as_ref()
+            .map(|role| &role.project_id)
+            .or(args.project_id.as_ref())
+        else {
+            return Ok(None);
         };
-        if let Some(path) = config.get("model_catalog_json") {
-            let result = path.as_str().ok_or(Why::InvalidCatalog).and_then(|path| {
-                // model_catalog_json names a separate local file. Do not follow it into auth storage.
-                let path = home.join(path);
-                let path = std::fs::canonicalize(path).map_err(|_| Why::SourceFailed)?;
-                if [
-                    "auth.json",
-                    "credentials.json",
-                    ".credentials.json",
-                    "subscription_credentials.json",
-                    "oauth_creds.json",
-                ]
-                .iter()
-                .any(|name| {
-                    path.file_name()
-                        .is_some_and(|file| file.eq_ignore_ascii_case(std::ffi::OsStr::new(name)))
-                }) {
-                    return Err(Why::Unsupported);
-                }
-                let raw = json(&path, false).ok_or(Why::InvalidCatalog)?;
-                Ok(Snapshot {
-                    rows: codex_rows(&raw, row.account.kind)?,
-                    source: Source::Configured,
-                    fetched_at: None,
+        let Some(project) = store
+            .project(project_id)
+            .map_err(super::store_error)?
+            .filter(|project| {
+                project.removed_at.is_none() && project.origin != ProjectOrigin::Sandbox
+            })
+        else {
+            return Ok(None);
+        };
+        let terminal_id = role.as_ref().and_then(|role| role.terminal_id.as_deref());
+        let terminal = terminal_id
+            .map(|id| store.terminal(id))
+            .transpose()
+            .map_err(super::store_error)?
+            .flatten();
+        if terminal_id.is_some()
+            && !terminal.as_ref().is_some_and(|tab| {
+                tab.closed_at.is_none() && tab.project_id.as_deref() == Some(project_id.as_str())
+            })
+        {
+            return Ok(None);
+        }
+        let generation = terminal.as_ref().map(|tab| tab.generation);
+        let worktree = terminal.and_then(|tab| tab.worktree_id);
+        let (cwd, file) = if let Some(id) = &worktree {
+            let Some(tree) = store
+                .worktree(id)
+                .map_err(super::store_error)?
+                .filter(|tree| {
+                    tree.project_id == *project_id && tree.state == worktrees::State::Ready
                 })
-            });
-            return Catalogue::local(result, true);
+            else {
+                return Ok(None);
+            };
+            let (Some(path), Some(file)) = (tree.canonical_path, tree.file_id) else {
+                return Ok(None);
+            };
+            (path, file)
+        } else {
+            (project.canonical_path, project.file_id)
+        };
+        drop(store);
+        let paths = self.platform.paths.as_ref();
+        let path = cwd.as_path();
+        if !path.is_dir()
+            || paths.canonicalize(path).as_ref().ok() != Some(&cwd)
+            || paths.file_id(path).as_ref().ok() != Some(&file)
+        {
+            return Ok(None);
         }
-        Catalogue::local(self.codex_cache(row, &config, store), false)
+        Ok(Some(LaunchDirectory {
+            cwd,
+            file,
+            project: project_id.clone(),
+            worktree,
+            generation,
+        }))
     }
 
-    fn codex_cache(
+    fn qwen_model_catalog(
         &self,
+        args: &ResolveArgs,
         row: &AccountRecord,
-        config: &toml::Table,
-        store: Option<&Store>,
-    ) -> std::result::Result<Snapshot, Why> {
-        let mut env = self
-            .platform
-            .shells
-            .base_environment(false)
-            .map_err(|_| Why::Unsupported)?
-            .env;
-        if row.account.kind == AccountKind::Subscription {
-            super::billing_route::subscription_environment(AccountClient::Codex, &mut env);
+    ) -> Result<(Option<String>, Catalogue)> {
+        let unavailable = |why| (None, Catalogue::local(Err(why), false));
+        if let Err(why) = self.catalogue_access(row) {
+            return Ok(unavailable(why));
         }
-        if [
-            "OPENAI_BASE_URL",
-            "CODEX_API_KEY",
-            "CODEX_ACCESS_TOKEN",
-            "CODEX_PROFILE",
-            "CODEX_CONFIG",
-        ]
-        .iter()
-        .any(|name| env.get(std::ffi::OsStr::new(name)).is_some())
-            || ["profile", "openai_base_url", "chatgpt_base_url"]
-                .iter()
-                .any(|name| config.contains_key(*name))
-            || config
-                .get("model_provider")
-                .is_some_and(|provider| provider.as_str() != Some("openai"))
-            || config
-                .get("model_providers")
-                .and_then(|providers| providers.get("openai"))
-                .is_some()
-        {
-            return Err(Why::Unsupported);
+        let Some(directory) = self.catalogue_launch_directory(args)? else {
+            return Ok(unavailable(Why::Unsupported));
+        };
+        let Ok(mut env) = crate::pty::terminal_environment(self) else {
+            return Ok(unavailable(Why::Unsupported));
+        };
+        env.set("ADE_PROJECT_ID", &directory.project);
+        if let Some(id) = &directory.worktree {
+            env.set("ADE_WORKTREE_ID", id);
         }
-        if !matches!(
-            row.account.sign_in.state,
-            SignInState::SignedIn | SignInState::Configured
-        ) {
-            return Err(Why::AuthRequired);
-        }
-        self.catalogue_access(row)?;
-        let path = row.canonical.as_path().join("models_cache.json");
-        if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
-            return Err(Why::SourceFailed);
-        }
-        let raw = json(&path, false).ok_or(Why::InvalidCatalog)?;
-        if raw["client_version"].as_str().is_none() || raw["identity"].is_null() {
-            return Err(Why::Unsupported);
-        }
-        self.catalogue_access(row)?;
-        let version = if store.is_some() {
-            // Pick exceptions run under the store lock and use offline evidence.
-            let program = super::detection::program(&self.platform, AccountClient::Codex, &env)
-                .ok_or(Why::Unsupported)?;
-            self.accounts.versions.observed(
-                self.platform.paths.as_ref(),
-                AccountClient::Codex,
-                &program,
-            )
+        let home = row.canonical.as_path();
+        if row.account.home.location == HomeLocation::ClientDefault {
+            env.remove(std::ffi::OsStr::new("QWEN_HOME"));
         } else {
-            super::versions::verified(self, AccountClient::Codex, &env, CODEX_VERSION_BUDGET)
+            env.set("QWEN_HOME", home.as_os_str());
         }
-        .ok_or(Why::Unsupported)?;
-        let (snapshot, identity) = codex_snapshot(&raw, &version, row.account.kind, now())?;
-        if let Some(store) = store {
-            self.accept_codex_identity(store, row, identity)?;
-        } else {
-            let store = self.store_handle().ok_or(Why::SourceFailed)?;
-            let store = store.lock().expect("store poisoned");
-            self.accept_codex_identity(&store, row, identity)?;
+        // Only the configured API-key and prepaid launch paths omit --auth-type.
+        let result = qwen::configured(
+            row.account.kind,
+            home,
+            self.platform.paths.home(),
+            directory.cwd.as_path(),
+            &env,
+            None,
+        );
+        if self.catalogue_launch_directory(args)?.as_ref() != Some(&directory) {
+            return Ok(unavailable(Why::Unsupported));
         }
-        Ok(snapshot)
-    }
-
-    fn accept_codex_identity(
-        &self,
-        store: &Store,
-        row: &AccountRecord,
-        identity: &Value,
-    ) -> std::result::Result<(), Why> {
-        let binding = AccountBinding::from(row);
-        self.catalogue_access(row)?;
-        if !get(store, &row.account.id)
-            .is_ok_and(|current| AccountBinding::from(&current) == binding)
-        {
-            return Err(Why::AuthRequired);
-        }
-        let mut accepted = self
-            .accounts
-            .model_catalogs
-            .codex
-            .lock()
-            .expect("Codex catalogue poisoned");
-        if accepted
-            .get(&row.account.id)
-            .is_some_and(|(previous, opaque)| previous != &binding && opaque == identity)
-        {
-            return Err(Why::AuthRequired);
-        }
-        accepted.insert(row.account.id.clone(), (binding, identity.clone()));
-        Ok(())
+        // The account-only refresh request cannot recover this launch directory.
+        Ok(match result {
+            Ok((default, snapshot)) => (default, Catalogue::local(Ok(snapshot), false)),
+            Err(why) => unavailable(why),
+        })
     }
 }
 
@@ -749,19 +781,12 @@ fn signed_out(row: &AccountRecord) -> bool {
 fn default_model(row: &AccountRecord) -> Option<String> {
     let home = row.canonical.as_path();
     match row.account.client {
-        AccountClient::Codex => codex_config(home)
-            .ok()?
-            .get("model")?
-            .as_str()
-            .and_then(model_id),
         AccountClient::ClaudeCode | AccountClient::Antigravity => {
             json(&home.join("settings.json"), false)?["model"]
                 .as_str()
                 .and_then(model_id)
         }
-        AccountClient::QwenCode => json(&home.join("settings.json"), true)?["model"]["name"]
-            .as_str()
-            .and_then(model_id),
+        AccountClient::Codex | AccountClient::QwenCode => None,
         AccountClient::OpenCode2 => {
             json(&home.join("config/opencode/opencode.json"), true)?["model"]
                 .as_str()
@@ -819,137 +844,12 @@ fn label(raw: &Value) -> Option<String> {
         .then(|| label.into())
 }
 
-fn codex_config(home: &Path) -> std::result::Result<toml::Table, Why> {
-    let path = home.join("config.toml");
-    if matches!(path.try_exists(), Ok(false)) {
-        return Ok(toml::Table::new());
-    }
-    read(&path)
-        .and_then(|text| toml::from_str(&text).ok())
-        .ok_or(Why::InvalidCatalog)
-}
-
-fn codex_rows(raw: &Value, kind: AccountKind) -> std::result::Result<Vec<AccountModelOption>, Why> {
-    parse_rows(&raw["models"], |entry| {
-        match entry["visibility"].as_str() {
-            Some("list") => {}
-            Some("hide" | "hidden") => return Ok(None),
-            _ => return Err(Why::InvalidCatalog),
-        }
-        if kind == AccountKind::ApiKey
-            && !entry["supported_in_api"]
-                .as_bool()
-                .ok_or(Why::InvalidCatalog)?
-        {
-            return Ok(None);
-        }
-        let id = entry["slug"]
-            .as_str()
-            .and_then(model_id)
-            .ok_or(Why::InvalidCatalog)?;
-        let efforts = entry
-            .get("supported_reasoning_levels")
-            .filter(|value| !value.is_null())
-            .map(|levels| {
-                levels
-                    .as_array()
-                    .ok_or(Why::InvalidCatalog)?
-                    .iter()
-                    .map(|level| {
-                        level["effort"]
-                            .as_str()
-                            .filter(|value| valid_effort(value))
-                            .map(str::to_owned)
-                            .ok_or(Why::InvalidCatalog)
-                    })
-                    .collect::<std::result::Result<Vec<_>, _>>()
-            })
-            .transpose()?;
-        Ok(Some(model(id, label(&entry["display_name"]), efforts)))
-    })
-}
-
-fn codex_snapshot<'a>(
-    raw: &'a Value,
-    version: &str,
-    kind: AccountKind,
-    at: i64,
-) -> std::result::Result<(Snapshot, &'a Value), Why> {
-    if raw["client_version"].as_str() != Some(version) || raw["identity"].is_null() {
-        return Err(Why::Unsupported);
-    }
-    let recorded = raw["fetched_at"].as_str();
-    // Chrono's RFC3339 parser rejects the extended year its minimum date serializes with.
-    if recorded.is_some_and(|time| {
-        time.strip_prefix("-262143-01-01T00:00:00")
-            .is_some_and(|suffix| matches!(suffix, "Z" | "+00:00"))
-    }) {
-        return Err(Why::Unsupported);
-    }
-    let fetched_at = recorded
-        .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
-        .map(|time| time.with_timezone(&Utc))
-        .filter(|time| time.year() >= 1)
-        .map(|time| time.timestamp_millis())
-        .filter(|time| *time <= at);
-    Ok((
-        Snapshot {
-            rows: codex_rows(raw, kind)?,
-            source: Source::VendorCache,
-            fetched_at,
-        },
-        &raw["identity"],
-    ))
-}
-
-fn qwen_configured(service: &Service, row: &AccountRecord) -> std::result::Result<Snapshot, Why> {
-    let home = row.canonical.as_path();
-    let env = service
-        .platform
-        .shells
-        .base_environment(false)
-        .map_err(|_| Why::Unsupported)?;
-    service.catalogue_access(row)?;
-    let paths = crate::agents::qwen::billing_settings(&env.env, home, home);
-    // A managed override or defaults layer can change both the auth selection and provider registry.
-    if paths
-        .iter()
-        .enumerate()
-        .any(|(index, path)| index != 2 && !matches!(path.try_exists(), Ok(false)))
-    {
-        return Err(Why::Unsupported);
-    }
-    let raw = json(&paths[2], true).ok_or(Why::Unsupported)?;
-    qwen_settings(&raw)
-}
-
-fn qwen_settings(raw: &Value) -> std::result::Result<Snapshot, Why> {
-    let provider = raw["security"]["auth"]["selectedType"]
-        .as_str()
-        .ok_or(Why::Unsupported)?;
-    if matches!(provider, "qwen-subscription" | "qwen-oauth") {
-        return Err(Why::Unsupported);
-    }
-    let entries = raw["modelProviders"]
-        .get(provider)
-        .ok_or(Why::Unsupported)?;
-    let rows = parse_rows(entries, |entry| {
-        let id = entry["id"]
-            .as_str()
-            .and_then(model_id)
-            .ok_or(Why::InvalidCatalog)?;
-        Ok(Some(model(id, label(&entry["name"]), None)))
-    })?;
-    Ok(Snapshot {
-        rows,
-        source: Source::Configured,
-        fetched_at: None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use chrono::{DateTime, Utc};
     use serde_json::json;
+
+    use super::codex::codex_snapshot;
 
     use super::*;
 
@@ -1000,7 +900,9 @@ mod tests {
             "../../tests/fixtures/model_catalog/qwen-model-providers.json"
         ))
         .unwrap();
-        let list = qwen_settings(&raw).unwrap();
+        let list = qwen::settings(&raw, &ade_platform::Environment::new(), None)
+            .map(|(_, snapshot)| snapshot)
+            .unwrap();
         assert_eq!(list.source, Source::Configured);
         assert_eq!(list.fetched_at, None);
         assert_eq!(
@@ -1011,7 +913,96 @@ mod tests {
             ["qwen3-coder-plus", "qwen3-coder-flash"]
         );
         raw["modelProviders"]["openai"][1] = json!({});
-        assert!(matches!(qwen_settings(&raw), Err(Why::InvalidCatalog)));
+        assert!(matches!(
+            qwen::settings(&raw, &ade_platform::Environment::new(), None)
+                .map(|(_, snapshot)| snapshot),
+            Err(Why::InvalidCatalog)
+        ));
+    }
+
+    #[test]
+    fn qwen_project_reads_share_the_verified_choices_and_require_a_launch_scope() {
+        use crate::usage::fixture::{AccountSpec, Fixture};
+
+        let fixture = Fixture::new();
+        let mut account = AccountSpec::new("qwen-model-fixture", AccountClient::QwenCode, 0);
+        account.kind = AccountKind::ApiKey;
+        fixture.account(account);
+        fixture.project("model-project", 0, false);
+        let (home, project) = fixture.with(|store| {
+            let home = get(store, "qwen-model-fixture").unwrap().canonical;
+            let project = store
+                .project("model-project")
+                .unwrap()
+                .unwrap()
+                .canonical_path;
+            (home, project)
+        });
+        let settings = json!({
+            "security": {"auth": {"selectedType": "openai"}},
+            "model": {"name": "fixture-new/second"},
+            "modelProviders": {"openai": [
+                {"id": "fixture-new/second", "name": "Second"},
+                {"id": "fixture-new/first", "name": "First"}
+            ]}
+        });
+        std::fs::write(home.as_path().join("settings.json"), settings.to_string()).unwrap();
+
+        let mut args = ResolveArgs {
+            client: AccountClient::QwenCode,
+            account_id: Some("qwen-model-fixture".into()),
+            role_id: None,
+            project_id: Some("model-project".into()),
+        };
+        let negotiated = fixture.service.read_model_catalog(&args).unwrap();
+        assert_eq!(
+            negotiated.default_model.as_deref(),
+            Some("fixture-new/second")
+        );
+        assert_eq!(
+            negotiated
+                .models
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["fixture-new/second", "fixture-new/first"]
+        );
+        assert_eq!(negotiated.models[0].display_name.as_deref(), Some("Second"));
+        assert!(
+            negotiated
+                .models
+                .iter()
+                .all(|row| row.efforts.is_none() && row.output_micros_per_mtok.is_none())
+        );
+        assert!(negotiated.efforts.is_empty());
+        let catalog = negotiated.catalog.unwrap();
+        assert_eq!(catalog.source, Some(Source::Configured));
+        assert_eq!(catalog.fetched_at, None);
+        assert!(!catalog.refreshable);
+
+        let legacy = fixture.service.account_model_options(&args).unwrap();
+        assert_eq!(legacy.default_model, negotiated.default_model);
+        let mut rows = negotiated.models;
+        for row in &mut rows {
+            row.display_name = None;
+        }
+        assert_eq!(legacy.models, rows);
+        assert!(legacy.efforts.is_empty());
+        assert!(legacy.catalog.is_none());
+        assert!(legacy.refresh_throttled.is_none());
+
+        let workspace = project.as_path().join(".qwen");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(workspace.join("settings.json"), "{}").unwrap();
+        let conflict = fixture.service.read_model_catalog(&args).unwrap();
+        assert_eq!(conflict.catalog.unwrap().error, Some(Why::Unsupported));
+        assert!(conflict.default_model.is_none() && conflict.models.is_empty());
+        args.project_id = None;
+        let unscoped = fixture.service.read_model_catalog(&args).unwrap();
+        let catalog = unscoped.catalog.unwrap();
+        assert_eq!(catalog.error, Some(Why::Unsupported));
+        assert!(!catalog.refreshable);
+        assert!(unscoped.default_model.is_none() && unscoped.models.is_empty());
     }
 
     #[test]

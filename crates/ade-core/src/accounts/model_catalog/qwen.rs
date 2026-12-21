@@ -4,14 +4,14 @@ use std::{
     collections::HashMap,
     ffi::OsStr,
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
-use ade_platform::Environment;
+use ade_platform::{Environment, has_single_file_link, open_regular_nofollow, same_file_revision};
 use serde_json::{Map, Value};
 
-use super::{AccountKind, Snapshot, Source, Why, json, label, model, model_id, parse_rows};
+use super::{AccountKind, Snapshot, Source, Why, label, model, model_id, parse_rows};
 use crate::agents::qwen::billing_settings;
 
 const OAUTH: &str = "qwen-oauth";
@@ -48,6 +48,7 @@ pub(super) fn configured(
 
     let real_cwd = fs::canonicalize(cwd).map_err(|_| Why::Unsupported)?;
     let real_owner = fs::canonicalize(owner_home).map_err(|_| Why::Unsupported)?;
+    let real_home = fs::canonicalize(home).map_err(|_| Why::Unsupported)?;
     // Either launch environment hint can affect which user settings Qwen sees.
     for path in ["HOME", "USERPROFILE"]
         .iter()
@@ -65,18 +66,17 @@ pub(super) fn configured(
         .filter(|value| !value.is_empty())
         .map_or_else(|| owner_home.join(".qwen"), PathBuf::from);
     if !selected_home.is_absolute()
-        || fs::canonicalize(selected_home).map_err(|_| Why::Unsupported)?
-            != fs::canonicalize(home).map_err(|_| Why::Unsupported)?
+        || fs::canonicalize(selected_home).map_err(|_| Why::Unsupported)? != real_home
     {
         return Err(Why::Unsupported);
     }
-    let paths = billing_settings(env, cwd, home);
-    let raw = scoped_settings(&paths, &real_cwd, home, &real_owner)?;
+    let paths = billing_settings(env, &real_cwd, &real_home);
+    let raw = scoped_settings(&paths, &real_cwd, &real_home, &real_owner)?;
     let result = settings(&raw, env, auth_flag)?;
 
     // An atomic replacement, a partial write or an added override can invalidate both
     // the rows and the default while they are being resolved.
-    if scoped_settings(&paths, &real_cwd, home, &real_owner)? != raw {
+    if scoped_settings(&paths, &real_cwd, &real_home, &real_owner)? != raw {
         return Err(Why::InvalidCatalog);
     }
     Ok(result)
@@ -109,15 +109,34 @@ fn scoped_settings(
         require_absent(&ancestor.join(".env"))?;
         require_absent(&ancestor.join(".qwen/.env"))?;
     }
-    match fs::symlink_metadata(user) {
-        Ok(meta) if meta.is_file() => json(user, true)
-            .filter(Value::is_object)
-            .ok_or(Why::InvalidCatalog),
-        Ok(_) => Err(Why::InvalidCatalog),
-        Err(error) if error.kind() == ErrorKind::NotFound => Err(Why::Unsupported),
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => Err(Why::AccessDenied),
-        Err(_) => Err(Why::InvalidCatalog),
+    const MAX_BYTES: u64 = 4 * 1024 * 1024;
+    let file = open_regular_nofollow(user).map_err(|error| match error.kind() {
+        ErrorKind::NotFound => Why::Unsupported,
+        ErrorKind::PermissionDenied => Why::AccessDenied,
+        _ => Why::InvalidCatalog,
+    })?;
+    let before = file.metadata().map_err(|_| Why::InvalidCatalog)?;
+    if !has_single_file_link(&file, &before)
+        || fs::canonicalize(user).as_deref().ok() != Some(user.as_path())
+    {
+        return Err(Why::AccessDenied);
     }
+    if before.len() > MAX_BYTES {
+        return Err(Why::InvalidCatalog);
+    }
+    let mut text = String::new();
+    let count = (&file)
+        .take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| Why::InvalidCatalog)? as u64;
+    let after = file.metadata().map_err(|_| Why::InvalidCatalog)?;
+    if count != after.len() || count > MAX_BYTES || !same_file_revision(&before, &after) {
+        return Err(Why::InvalidCatalog);
+    }
+    serde_json::from_str::<Value>(&crate::agents::qwen::strip_comments(&text))
+        .ok()
+        .filter(Value::is_object)
+        .ok_or(Why::InvalidCatalog)
 }
 
 fn require_absent(path: &Path) -> Result<(), Why> {

@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{ErrorKind, Read},
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -18,11 +18,11 @@ use chrono::{DateTime, Datelike, Utc};
 use serde_json::Value;
 
 use super::{
-    AccountBinding, AccountClient, AccountKind, AccountRecord, Catalogue, Service, SignInState,
-    Snapshot, Source, Why, get, label, model, model_id, now, parse_rows, valid_effort,
+    AccountBinding, AccountClient, AccountKind, AccountRecord, Catalogue, HomeLocation,
+    ResolveArgs, Result, Service, SignInState, Snapshot, Source, Why, label, model, model_id, now,
+    parse_rows,
 };
-use crate::accounts::{billing_route, detection, versions};
-use crate::store::Store;
+use crate::accounts::{billing_route, detection, models::valid_effort, versions};
 
 const CLIENT: AccountClient = AccountClient::Codex;
 const CACHE_FILE: &str = "models_cache.json";
@@ -32,46 +32,58 @@ const VERSION_BUDGET: Duration = Duration::from_secs(10);
 type Local<T> = std::result::Result<T, Why>;
 
 #[derive(Default)]
-pub(super) struct State(Mutex<HashMap<String, Entry>>);
+pub(super) struct State(HashMap<String, Entry>);
 
 #[derive(Default)]
 struct Entry {
     generation: Arc<()>,
     scope: Option<Scope>,
     published: Option<Cached>,
+    configured: Option<Snapshot>,
+    default: Option<String>,
     after: Option<i64>,
     ambiguous_identity: bool,
 }
 
 impl State {
     /// Fence an account mutation even when its final binding equals an earlier one.
-    pub(super) fn invalidate(&self, id: &str) {
-        self.0
-            .lock()
-            .expect("Codex catalogue poisoned")
-            .entry(id.to_owned())
-            .or_default()
-            .invalidate(now());
+    pub(super) fn invalidate(&mut self, id: &str) {
+        self.0.entry(id.to_owned()).or_default().invalidate(now());
     }
 
-    fn begin(&self, id: &str) -> Arc<()> {
+    pub(super) fn invalidate_observed(&mut self, id: &str) {
+        if let Some(entry) = self.0.get_mut(id) {
+            entry.invalidate(now());
+        }
+    }
+
+    pub(super) fn invalidate_binding(&mut self, row: &AccountRecord) {
+        if let Some(entry) = self.0.get_mut(&row.account.id)
+            && entry.scope.as_ref().is_none_or(|scope| {
+                scope.binding.path == row.canonical && scope.binding.home == row.file_id
+            })
+        {
+            entry.discard(now());
+        }
+    }
+
+    fn begin(&mut self, id: &str) -> Arc<()> {
+        self.0.entry(id.to_owned()).or_default().generation.clone()
+    }
+
+    fn current(&self, id: &str, generation: &Arc<()>) -> bool {
         self.0
-            .lock()
-            .expect("Codex catalogue poisoned")
-            .entry(id.to_owned())
-            .or_default()
-            .generation
-            .clone()
+            .get(id)
+            .is_some_and(|entry| Arc::ptr_eq(generation, &entry.generation))
     }
 
     fn finish(
-        &self,
+        &mut self,
         id: &str,
         generation: &Arc<()>,
         input: Local<LocalRead>,
-    ) -> Local<(Option<String>, Catalogue)> {
-        let mut entries = self.0.lock().expect("Codex catalogue poisoned");
-        let entry = entries.get_mut(id).ok_or(Why::AuthRequired)?;
+    ) -> Local<Publication> {
+        let entry = self.0.get_mut(id).ok_or(Why::AuthRequired)?;
         if !Arc::ptr_eq(generation, &entry.generation) {
             return Err(Why::AuthRequired);
         }
@@ -79,7 +91,7 @@ impl State {
             Ok(reading) => reading,
             Err(why) => {
                 if entry.scope.is_some() {
-                    entry.invalidate(now());
+                    entry.discard(now());
                 }
                 return Err(why);
             }
@@ -89,7 +101,7 @@ impl State {
             .as_ref()
             .is_some_and(|scope| scope != &reading.scope)
         {
-            entry.invalidate(now());
+            entry.discard(now());
         }
         if entry.scope.as_ref() != Some(&reading.scope) {
             entry.scope = Some(reading.scope);
@@ -97,16 +109,40 @@ impl State {
         }
 
         let catalogue = match reading.source {
-            Reading::Configured(result) => Catalogue::local(result, true),
+            Reading::Configured(result) => {
+                if entry.configured.as_ref() != result.as_ref().ok() {
+                    entry.configured = result.as_ref().ok().cloned();
+                    entry.generation = Arc::new(());
+                }
+                Catalogue::local(result, true)
+            }
             Reading::Vendor(result) => entry.vendor(result, now()),
         };
-        let default = catalogue.snapshot.as_ref().and(reading.default);
-        Ok((default, catalogue))
+        let default = reading.default.filter(|id| {
+            catalogue
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.rows.iter().any(|row| row.id == *id))
+        });
+        if entry.default != default {
+            entry.default.clone_from(&default);
+            entry.generation = Arc::new(());
+        }
+        Ok(Publication {
+            default,
+            catalogue,
+            generation: entry.generation.clone(),
+        })
     }
 }
 
 impl Entry {
     fn invalidate(&mut self, at: i64) {
+        self.discard(at);
+        self.ambiguous_identity = false;
+    }
+
+    fn discard(&mut self, at: i64) {
         self.after = [
             Some(at),
             self.after,
@@ -118,7 +154,8 @@ impl Entry {
         self.generation = Arc::new(());
         self.scope = None;
         self.published = None;
-        self.ambiguous_identity = false;
+        self.configured = None;
+        self.default = None;
     }
 
     fn vendor(&mut self, result: CacheRead, at: i64) -> Catalogue {
@@ -133,7 +170,7 @@ impl Entry {
         if let Some((identity, previous)) = identity.zip(self.published.as_ref())
             && identity != previous.identity
         {
-            self.invalidate(at);
+            self.discard(at);
             self.ambiguous_identity = true;
             return Catalogue::local(Err(Why::AuthRequired), false);
         }
@@ -164,7 +201,7 @@ impl Entry {
             },
             CacheRead::Rejected(why, _) => {
                 if self.published.is_some() && matches!(why, Why::AccessDenied | Why::Unsupported) {
-                    self.invalidate(at);
+                    self.discard(at);
                 }
                 Catalogue::local(Err(why), false)
             }
@@ -183,6 +220,12 @@ struct Scope {
 enum SelectedSource {
     Configured(PathBuf),
     Vendor(Binary, String),
+}
+
+struct Publication {
+    default: Option<String>,
+    catalogue: Catalogue,
+    generation: Arc<()>,
 }
 
 struct LocalRead {
@@ -218,6 +261,12 @@ struct Binary {
 impl Binary {
     fn resolve(service: &Service, env: &Environment) -> Local<Self> {
         let path = detection::program(&service.platform, CLIENT, env).ok_or(Why::Unsupported)?;
+        if service
+            .preferred_codex_launcher()
+            .is_some_and(|preferred| preferred != path)
+        {
+            return Err(Why::Unsupported);
+        }
         let meta = fs::metadata(&path).map_err(|_| Why::Unsupported)?;
         Ok(Self {
             file: service
@@ -232,46 +281,80 @@ impl Binary {
     }
 }
 
-/// Call from both wire shapes, after the common selection and binding guard.
-/// A supplied store is already locked and permits only observed executable versions.
+/// Read the selected local source, then check the account and launch scope again
+/// before returning a result. The store and catalogue locks are acquired separately.
 pub(super) fn read(
     service: &Service,
+    args: &ResolveArgs,
     row: &AccountRecord,
-    store: Option<&Store>,
-) -> (Option<String>, Catalogue) {
-    let state = &service.accounts.model_catalogs.codex;
+    probe: bool,
+) -> Result<(Option<String>, Catalogue)> {
+    let unavailable = |why| (None, Catalogue::local(Err(why), false));
+    if let Err(why) = service.catalogue_access(row) {
+        return Ok(unavailable(why));
+    }
+    let directory = service.catalogue_launch_directory(args)?;
+    if directory.is_none() && (args.project_id.is_some() || args.role_id.is_some()) {
+        return Ok(unavailable(Why::Unsupported));
+    }
+    let cwd = directory.as_ref().map(|directory| directory.cwd.as_path());
+    let scopes = &service.accounts.model_catalogs.scopes;
     let id = &row.account.id;
-    let generation = state.begin(id);
-    let input = read_sources(service, row, store.is_none());
-    let finish = |store: &Store| {
-        service.catalogue_access(row)?;
-        if !get(store, id)
-            .is_ok_and(|current| AccountBinding::from(&current) == AccountBinding::from(row))
-        {
-            return Err(Why::AuthRequired);
-        }
-        state.finish(id, &generation, input)
+    let generation = scopes
+        .lock()
+        .expect("catalogue scopes poisoned")
+        .codex
+        .begin(id);
+    let input = read_sources(service, row, cwd, probe);
+    if !service.catalogue_still_selected(args, row)? {
+        return Ok(unavailable(Why::AuthRequired));
+    }
+    if service.catalogue_launch_directory(args)? != directory {
+        return Ok(unavailable(Why::Unsupported));
+    }
+    let publication = match scopes
+        .lock()
+        .expect("catalogue scopes poisoned")
+        .codex
+        .finish(id, &generation, input)
+    {
+        Ok(publication) => publication,
+        Err(why) => return Ok(unavailable(why)),
     };
-    let result = if let Some(store) = store {
-        finish(store)
-    } else if let Some(store) = service.store_handle() {
-        finish(&store.lock().expect("store poisoned"))
-    } else {
-        Err(Why::SourceFailed)
-    };
-    result.unwrap_or_else(|why| (None, Catalogue::local(Err(why), false)))
+    if !service.catalogue_still_selected(args, row)?
+        || service.catalogue_launch_directory(args)? != directory
+        || !scopes
+            .lock()
+            .expect("catalogue scopes poisoned")
+            .codex
+            .current(id, &publication.generation)
+    {
+        return Ok(unavailable(Why::AuthRequired));
+    }
+    let mut catalogue = publication.catalogue;
+    catalogue.refreshable &= directory.is_none();
+    Ok((publication.default, catalogue))
 }
 
-fn read_sources(service: &Service, row: &AccountRecord, probe: bool) -> Local<LocalRead> {
+fn read_sources(
+    service: &Service,
+    row: &AccountRecord,
+    cwd: Option<&Path>,
+    probe: bool,
+) -> Local<LocalRead> {
     service.catalogue_access(row)?;
     let paths = service.platform.paths.as_ref();
     let home = row.canonical.as_path();
-    let env = environment(service, row.account.kind)?;
-    let config = configuration(paths, home, &env)?;
+    let env = environment(service, row)?;
+    let config = configuration(paths, home, cwd, &env)?;
     service.catalogue_access(row)?;
 
     let (source, selected) = if let Some(path) = &config.path {
-        let result = configured(paths, path, row.account.kind);
+        let result = configured(paths, path, row.account.kind).and_then(|snapshot| {
+            (configured(paths, path, row.account.kind)? == snapshot)
+                .then_some(snapshot)
+                .ok_or(Why::InvalidCatalog)
+        });
         (
             Reading::Configured(result),
             SelectedSource::Configured(path.clone()),
@@ -324,7 +407,7 @@ fn read_sources(service: &Service, row: &AccountRecord, probe: bool) -> Local<Lo
             row.account.kind,
             now(),
         );
-        let current_env = environment(service, row.account.kind)?;
+        let current_env = environment(service, row)?;
         if Binary::resolve(service, &current_env)? != binary
             || observed().as_deref() != Some(version.as_str())
         {
@@ -336,7 +419,7 @@ fn read_sources(service: &Service, row: &AccountRecord, probe: bool) -> Local<Lo
         )
     };
     service.catalogue_access(row)?;
-    if config != configuration(paths, home, &environment(service, row.account.kind)?)? {
+    if config != configuration(paths, home, cwd, &environment(service, row)?)? {
         return Err(Why::Unsupported);
     }
     Ok(LocalRead {
@@ -350,30 +433,75 @@ fn read_sources(service: &Service, row: &AccountRecord, probe: bool) -> Local<Lo
     })
 }
 
-fn environment(service: &Service, kind: AccountKind) -> Local<Environment> {
-    let mut env = service
-        .platform
-        .shells
-        .base_environment(false)
-        .map_err(|_| Why::Unsupported)?
-        .env;
-    if kind == AccountKind::Subscription {
+fn environment(service: &Service, row: &AccountRecord) -> Local<Environment> {
+    let mut env = crate::pty::terminal_environment(service).map_err(|_| Why::Unsupported)?;
+    let home = row.canonical.as_path();
+    if row.account.home.location == HomeLocation::ClientDefault {
+        let owner = service.platform.paths.home();
+        if service
+            .platform
+            .paths
+            .canonicalize(&owner.join(".codex"))
+            .ok()
+            .as_ref()
+            != Some(&row.canonical)
+            || ["HOME", "USERPROFILE"]
+                .iter()
+                .filter_map(|name| env.get(OsStr::new(name)))
+                .filter(|value| !value.is_empty())
+                .any(|value| {
+                    let path = Path::new(value);
+                    !path.is_absolute()
+                        || fs::canonicalize(path).ok() != fs::canonicalize(owner).ok()
+                })
+        {
+            return Err(Why::Unsupported);
+        }
+        env.remove(OsStr::new("CODEX_HOME"));
+    } else {
+        env.set("CODEX_HOME", home.as_os_str());
+    }
+    if row.account.kind == AccountKind::Subscription {
         billing_route::subscription_environment(CLIENT, &mut env);
     }
-    if [
-        "OPENAI_BASE_URL",
-        "OPENAI_API_KEY",
-        "CODEX_API_KEY",
-        "CODEX_ACCESS_TOKEN",
-        "CODEX_PROFILE",
-        "CODEX_CONFIG",
-    ]
-    .iter()
-    .any(|key| env.get(OsStr::new(key)).is_some())
+    let sign_in = &row.account.sign_in;
+    check_environment(
+        &env,
+        row.account.kind,
+        sign_in.state,
+        sign_in.method.as_deref(),
+    )?;
+    Ok(env)
+}
+
+fn check_environment(
+    env: &Environment,
+    kind: AccountKind,
+    state: SignInState,
+    method: Option<&str>,
+) -> Local<()> {
+    let native_chatgpt = (kind, state, method)
+        == (
+            AccountKind::Subscription,
+            SignInState::SignedIn,
+            Some("chatgpt"),
+        );
+    // The built-in OpenAI provider does not use OPENAI_API_KEY for this login.
+    // The independent file and provider guards still have to qualify the route.
+    if (!native_chatgpt && env.get(OsStr::new("OPENAI_API_KEY")).is_some())
+        || [
+            "OPENAI_BASE_URL",
+            "CODEX_API_KEY",
+            "CODEX_ACCESS_TOKEN",
+            "CODEX_PROFILE",
+            "CODEX_CONFIG",
+        ]
+        .iter()
+        .any(|key| env.get(OsStr::new(key)).is_some())
     {
         return Err(Why::Unsupported);
     }
-    Ok(env)
+    Ok(())
 }
 
 #[derive(PartialEq, Eq)]
@@ -390,7 +518,20 @@ enum AuthStore {
     Auto,
 }
 
-fn configuration(paths: &dyn Paths, home: &Path, env: &Environment) -> Local<Configuration> {
+fn configuration(
+    paths: &dyn Paths,
+    home: &Path,
+    cwd: Option<&Path>,
+    env: &Environment,
+) -> Local<Configuration> {
+    if let Some(cwd) = cwd {
+        for ancestor in cwd.ancestors() {
+            let layer = ancestor.join(".codex");
+            if layer != home {
+                reject_layer(layer.join("config.toml"))?;
+            }
+        }
+    }
     for path in system_config_paths(
         env,
         &[
@@ -517,6 +658,9 @@ fn read_file(paths: &dyn Paths, path: &Path) -> Local<Option<Vec<u8>>> {
     }
     let file = open_regular_canonical(&canonical).map_err(|error| read_error(error.kind()))?;
     let before = file.metadata().map_err(|_| Why::SourceFailed)?;
+    if !same_file_revision(&expected, &before) {
+        return Err(Why::InvalidCatalog);
+    }
     if !has_single_file_link(&file, &before) {
         return Err(Why::AccessDenied);
     }
@@ -529,9 +673,14 @@ fn read_file(paths: &dyn Paths, path: &Path) -> Local<Option<Vec<u8>>> {
         .read_to_end(&mut bytes)
         .map_err(|error| read_error(error.kind()))?;
     let after = file.metadata().map_err(|_| Why::SourceFailed)?;
+    let current = fs::symlink_metadata(path).map_err(|error| read_error(error.kind()))?;
+    if is_link(&current) || !current.is_file() {
+        return Err(Why::AccessDenied);
+    }
     if bytes.len() as u64 != after.len()
         || bytes.len() as u64 > MAX_BYTES
         || !same_file_revision(&before, &after)
+        || !same_file_revision(&after, &current)
     {
         return Err(Why::InvalidCatalog);
     }
@@ -571,7 +720,10 @@ fn cache_read(raw: Local<Value>, version: &str, kind: AccountKind, at: i64) -> C
     match raw {
         Ok(raw) => match codex_snapshot(&raw, whole_version(version), kind, at) {
             Ok((snapshot, identity)) => CacheRead::Complete(Cached {
-                identity: identity.to_owned(),
+                identity: identity
+                    .as_str()
+                    .expect("validated cache identity")
+                    .to_owned(),
                 snapshot,
             }),
             Err(why) => CacheRead::Rejected(why, cache_identity(&raw).ok().map(str::to_owned)),
@@ -599,8 +751,8 @@ pub(super) fn codex_snapshot<'a>(
     version: &str,
     kind: AccountKind,
     at: i64,
-) -> Local<(Snapshot, &'a str)> {
-    let identity = cache_identity(raw)?;
+) -> Local<(Snapshot, &'a Value)> {
+    cache_identity(raw)?;
     if raw["client_version"].as_str() != Some(version) {
         return Err(Why::Unsupported);
     }
@@ -624,7 +776,7 @@ pub(super) fn codex_snapshot<'a>(
             source: Source::VendorCache,
             fetched_at,
         },
-        identity,
+        &raw["identity"],
     ))
 }
 
@@ -702,6 +854,52 @@ mod tests {
 
     const FIRST: &str = "2026-12-21T14:00:00Z";
     const SECOND: &str = "2026-12-21T14:01:00Z";
+
+    #[test]
+    fn ambient_openai_key_is_ignored_only_for_a_verified_native_chatgpt_route() {
+        let mut env = Environment::new();
+        env.set("OPENAI_API_KEY", "synthetic");
+        let chatgpt = |env: &Environment| {
+            check_environment(
+                env,
+                AccountKind::Subscription,
+                SignInState::SignedIn,
+                Some("chatgpt"),
+            )
+        };
+        assert_eq!(chatgpt(&env), Ok(()));
+        for (kind, state, method) in [
+            (AccountKind::ApiKey, SignInState::SignedIn, Some("apiKey")),
+            (
+                AccountKind::Prepaid,
+                SignInState::Configured,
+                Some("apiKey"),
+            ),
+            (
+                AccountKind::Subscription,
+                SignInState::Unknown,
+                Some("chatgpt"),
+            ),
+            (AccountKind::Subscription, SignInState::SignedIn, None),
+            (
+                AccountKind::Subscription,
+                SignInState::SignedIn,
+                Some("apiKey"),
+            ),
+        ] {
+            assert_eq!(
+                check_environment(&env, kind, state, method),
+                Err(Why::Unsupported)
+            );
+        }
+        env.set("OPENAI_BASE_URL", "https://fixture.invalid");
+        assert_eq!(chatgpt(&env), Err(Why::Unsupported));
+        let custom = "model_provider = 'fixture'".parse::<toml::Table>().unwrap();
+        assert!(matches!(
+            selected_config(Path::new("fixture"), &custom),
+            Err(Why::Unsupported)
+        ));
+    }
 
     #[test]
     fn selects_ordered_exact_ids_and_efforts_for_both_releases() {
@@ -823,7 +1021,7 @@ mod tests {
         );
         assert_eq!(refreshed.snapshot.unwrap().rows[0].id, "current");
 
-        let state = State::default();
+        let mut state = State::default();
         let previous = state.begin("fixture");
         state.invalidate("fixture");
         assert!(matches!(
