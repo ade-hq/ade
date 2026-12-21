@@ -197,6 +197,38 @@ mod tests {
         serde_json::from_str(WORK).expect("synthetic work brief")
     }
 
+    #[test]
+    fn offline_lint_validates_the_named_file_without_a_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample brief.json");
+        let lint = || {
+            crate::cli::run(
+                vec![
+                    "task".into(),
+                    "brief".into(),
+                    "lint".into(),
+                    "--file".into(),
+                    file.as_os_str().to_owned(),
+                ],
+                false,
+            )
+        };
+        std::fs::write(&file, WORK).unwrap();
+        assert_eq!(
+            lint().unwrap_or_else(|failure| panic!("{}", failure.error.message)),
+            std::process::ExitCode::SUCCESS
+        );
+        let mut invalid = work();
+        invalid["read_only"] = json!(true);
+        std::fs::write(&file, invalid.to_string()).unwrap();
+        let failure = lint().expect_err("a read-only brief cannot request a commit");
+        assert_eq!(failure.exit, 2);
+        assert_eq!(
+            failure.error.message,
+            "commit: must be false when read_only is true"
+        );
+    }
+
     fn render(input: &[u8]) -> String {
         render_brief(input).unwrap_or_else(|failure| panic!("{}", failure.error.message))
     }
