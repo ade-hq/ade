@@ -5,6 +5,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
 } from "solid-js";
 import schema from "../../../contracts/core-ipc/pick-policy.schema.json";
@@ -22,6 +23,9 @@ const kinds = schema.$defs.kind.enum as (keyof typeof text.kinds)[];
 const clients = schema.$defs.client.enum as Common_AccountClient[];
 const efforts = schema.$defs.effort.enum;
 const maxTier = schema.$defs.option.properties.tier.maximum;
+const modelPattern = new RegExp(schema.$defs.model.pattern);
+const manualOption = "manual";
+const listedModel = (model: string) => `model:${model}`;
 const modelKey = (client: string, model: string) =>
   JSON.stringify([client, model]);
 const shippedTiers = modelTiers(defaultPolicy.kinds);
@@ -78,7 +82,16 @@ function createRuleSuggestions(
         : text.lastKnownSuggestions(account.label);
     return { options, label };
   });
-  return { suggestions, open: live.open };
+  let openMenus = 0;
+  return {
+    suggestions,
+    watch() {
+      if (++openMenus === 1) live.setOpen("model", true);
+      return () => {
+        if (--openMenus === 0) live.setOpen("model", false);
+      };
+    },
+  };
 }
 
 function field(row: Policy, key: string) {
@@ -133,13 +146,16 @@ function RuleRow(props: {
   const catalog = () => props.catalogs.get(client() as Common_AccountClient);
   const suggestions = () => catalog()?.suggestions();
   const models = () => suggestions()?.options.models ?? [];
+  const modelEntry = (modelId: string) =>
+    models().find((entry) => entry.id === modelId);
+  const listed = () => modelEntry(model());
   // The pick evaluator reads effort suffixes on Antigravity models.
   const encodedEffort = (modelId: string) =>
     client() === "antigravity" &&
     efforts.some((level) => modelId.endsWith("-" + level));
   const availableEfforts = (modelId: string) => {
     if (encodedEffort(modelId)) return [];
-    const entry = models().find((entry) => entry.id === modelId);
+    const entry = modelEntry(modelId);
     if (!entry) return [];
     const levels = entry.efforts ?? suggestions()?.options.efforts ?? [];
     return efforts.filter((level) => levels.includes(level));
@@ -147,6 +163,44 @@ function RuleRow(props: {
   const allowedEfforts = () => availableEfforts(model());
   const savedEffort = () =>
     allowedEfforts().includes(effort()) ? "" : effort();
+  const canClearEffort = () => !!listed() && !!savedEffort();
+  const [manualModel, setManualModel] = createSignal<string>();
+  const [invalidModel, setInvalidModel] = createSignal(false);
+  let modelInput: HTMLInputElement | undefined;
+  let releaseModelMenu: (() => void) | undefined;
+  const closeModelMenu = () => {
+    releaseModelMenu?.();
+    releaseModelMenu = undefined;
+  };
+  onCleanup(closeModelMenu);
+  createEffect(
+    () => [client(), model()],
+    () => setManualModel(undefined),
+  );
+  const endManualEdit = () => {
+    setManualModel(undefined);
+    onSettled(() => document.getElementById(id + "-model")?.focus());
+  };
+  const changeModel = (value: string) => {
+    if (value === model()) return;
+    props.onChange({
+      ...props.row,
+      model: value,
+      effort: availableEfforts(value).includes(effort()) ? effort() : null,
+      tier: props.tierFor(client(), value),
+    });
+  };
+  const applyManualModel = () => {
+    const value = manualModel();
+    if (value === undefined || props.disabled) return;
+    if (!modelPattern.test(value)) {
+      setInvalidModel(true);
+      modelInput?.focus();
+      return;
+    }
+    changeModel(value);
+    endManualEdit();
+  };
   const [editingTier, setEditingTier] = createSignal(false);
   const needsTier = () =>
     model() && (editingTier() || !validTier(props.row.tier));
@@ -182,22 +236,32 @@ function RuleRow(props: {
       disabled: true,
     },
     ...models().map((entry) => ({
-      value: entry.id,
+      value: listedModel(entry.id),
       label: entry.display_name ?? modelName(entry.id),
       description: entry.id,
     })),
-    ...(model() && !models().some((entry) => entry.id === model())
-      ? [{ value: model(), label: modelName(model()), disabled: true }]
+    ...(model() && !listed()
+      ? [
+          {
+            value: listedModel(model()),
+            label: modelName(model()),
+            description: model(),
+            disabled: true,
+          },
+        ]
       : []),
+    { value: manualOption, label: text.enterModelId },
   ];
   const effortOptions = () => [
     {
       value: "",
       label: allowedEfforts().length
         ? text.chosenEffort
-        : encodedEffort(model())
-          ? text.fixedEffort
-          : text.noEffortOptions,
+        : canClearEffort()
+          ? text.clearEffort
+          : encodedEffort(model())
+            ? text.fixedEffort
+            : text.noEffortOptions,
     },
     ...allowedEfforts().map((value) => ({ value, label: effortLabel(value) })),
     ...(savedEffort()
@@ -244,27 +308,32 @@ function RuleRow(props: {
       </div>
       <div class="pick-rule-field">
         <label for={id + "-model"}>{strings.modelPicker.model}</label>
-        <Dropdown
-          id={id + "-model"}
-          label={strings.modelPicker.model}
-          class={model() ? undefined : "pick-rule-placeholder"}
-          value={model()}
-          options={modelOptions()}
-          disabled={props.disabled || !catalog()}
-          describedBy={describe() ?? describeSuggestions()}
-          onOpen={() => catalog()?.open()}
-          onChange={(value) => {
-            if (value === model()) return;
-            props.onChange({
-              ...props.row,
-              model: value,
-              effort: availableEfforts(value).includes(effort())
-                ? effort()
-                : null,
-              tier: props.tierFor(client(), value),
-            });
-          }}
-        />
+        <Show when={catalog() ?? "no-client"} keyed>
+          {(source) => (
+            <Dropdown
+              id={id + "-model"}
+              label={strings.modelPicker.model}
+              class={model() ? undefined : "pick-rule-placeholder"}
+              value={model() ? listedModel(model()) : ""}
+              options={modelOptions()}
+              disabled={props.disabled || source === "no-client"}
+              describedBy={describe() ?? describeSuggestions()}
+              onOpen={() => {
+                if (source !== "no-client") releaseModelMenu = source.watch();
+              }}
+              onClose={closeModelMenu}
+              onChange={(value) => {
+                if (value === manualOption) {
+                  setInvalidModel(false);
+                  setManualModel(model());
+                  onSettled(() => modelInput?.focus());
+                } else {
+                  changeModel(value.slice("model:".length));
+                }
+              }}
+            />
+          )}
+        </Show>
       </div>
       <div class="pick-rule-field">
         <label for={id + "-effort"}>{strings.modelPicker.effort}</label>
@@ -274,7 +343,9 @@ function RuleRow(props: {
           class={effort() ? undefined : "pick-rule-placeholder"}
           value={effort()}
           options={effortOptions()}
-          disabled={props.disabled || !allowedEfforts().length}
+          disabled={
+            props.disabled || (!allowedEfforts().length && !canClearEffort())
+          }
           describedBy={
             missingModel() ? undefined : (describe() ?? describeSuggestions())
           }
@@ -321,6 +392,61 @@ function RuleRow(props: {
         <p id={sourceId} class="muted pick-rule-source">
           {suggestions()?.label ?? text.suggestionsUnavailable}
         </p>
+      </Show>
+      <Show when={model() && !listed() && modelName(model()) !== model()}>
+        <p class="muted pick-rule-source">
+          {text.savedModelId} <bdi title={model()}>{model()}</bdi>
+        </p>
+      </Show>
+      <Show when={manualModel() !== undefined}>
+        <div class="pick-rule-model-input">
+          <label for={id + "-manual-model"}>{strings.modelPicker.custom}</label>
+          <input
+            ref={(element) => (modelInput = element)}
+            id={id + "-manual-model"}
+            type="text"
+            value={manualModel()}
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck={false}
+            translate="no"
+            disabled={props.disabled}
+            aria-invalid={invalidModel() || undefined}
+            aria-describedby={
+              invalidModel() ? id + "-invalid-model" : undefined
+            }
+            onInput={(event) => {
+              setManualModel(event.currentTarget.value);
+              setInvalidModel(false);
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" && event.key !== "Escape") return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (event.key === "Escape") endManualEdit();
+              else applyManualModel();
+            }}
+          />
+          <button
+            type="button"
+            disabled={props.disabled}
+            onClick={applyManualModel}
+          >
+            {text.useModelId}
+          </button>
+          <button type="button" onClick={endManualEdit}>
+            {text.cancelModelId}
+          </button>
+          <Show when={invalidModel()}>
+            <p
+              id={id + "-invalid-model"}
+              class="core-error pick-rule-issue"
+              role="alert"
+            >
+              {text.invalidModelId}
+            </p>
+          </Show>
+        </div>
       </Show>
       <Show when={needsTier()}>
         <div class="pick-rule-tier-input">
