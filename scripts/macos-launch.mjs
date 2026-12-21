@@ -32,13 +32,15 @@
 //   welcome   the core is frozen: it takes a connection and never answers;
 //   terminal  the terminal's shell is frozen;
 //   blank     the command prints its result and clears the terminal at once;
+//   late      the result is read from the window after the bound for it;
 //   shot      window.png is cut in half;
 //   hang      the check stops with everything open until the job interrupts it;
-//   ps        the same, and the list of processes cannot be read any more.
+//   ps        the same, and there is no `ps` any more;
+//   slow      the same, and `ps` and `pgrep` take 2 s for each answer.
 //
 // The app uses the real folders of the user, so this runs on a GitHub-hosted
 // macOS runner only, and refuses when ADE already has data there.
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import {
   appendFileSync,
   cpSync,
@@ -52,7 +54,7 @@ import {
 } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readPng } from "./ci/png.mjs";
@@ -75,9 +77,11 @@ const breaks = [
   "welcome",
   "terminal",
   "blank",
+  "late",
   "shot",
   "hang",
   "ps",
+  "slow",
 ];
 if (!breaks.includes(broken)) {
   console.error(`Unknown ADE_LAUNCH_BREAK: ${broken}`);
@@ -109,6 +113,13 @@ const STOP_BOUND = 40_000;
  */
 const CHECKS_BOUND = 260_000;
 const CLOSING_BOUND = 60_000;
+/**
+ * GitHub interrupts a step with SIGINT, SIGTERM 7.5 s later and SIGKILL after
+ * 2.5 s more. The processes get this much of it and the logs the rest.
+ */
+const KILL_BOUND = 5_000;
+/** One listing of the processes, so that a slow one leaves time for another. */
+const LISTING_BOUND = 3_000;
 
 const support = join(homedir(), "Library/Application Support/ADE");
 const logs = join(homedir(), "Library/Logs/ADE");
@@ -120,11 +131,16 @@ function say(line) {
   appendFileSync(join(output, "launch.log"), `${line}\n`);
 }
 
+/** When the checks, or the shutdown after them, must be over. */
 let finishBy = Date.now() + CHECKS_BOUND;
+/** When the wait that now runs must be over. */
+let waitBy = Infinity;
+let interrupted = false;
 
-/** A wait's own bound, or the time that is left when that is less. */
+/** A step's own bound, or the time that is left when that is less. */
 function within(bound) {
-  const rest = finishBy - Date.now();
+  if (interrupted) throw new Error("the check was interrupted");
+  const rest = Math.min(finishBy, waitBy) - Date.now();
   if (rest <= 0) throw new Error("no time is left for the check");
   return Math.min(bound, rest);
 }
@@ -133,24 +149,34 @@ function within(bound) {
 const tools = new Set();
 
 /** Runs a tool without blocking, so that an interrupt is handled at once. */
-async function run(program, args) {
-  const timeout = within(30_000);
+function tool(program, args, bound, env = process.env) {
   return new Promise((resolve, reject) => {
-    const tool = execFile(
+    const child = execFile(
       program,
       args,
-      { encoding: "utf8", timeout, killSignal: "SIGKILL" },
+      { encoding: "utf8", env },
       (error, printed) => {
-        tools.delete(tool);
+        clearTimeout(timer);
+        tools.delete(child);
         if (error) reject(error);
         else resolve(printed);
       },
     );
-    tools.add(tool);
+    tools.add(child);
+    // Rejects by itself: a killed tool's own child can hold the output open.
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`${program} took longer than ${Math.round(bound)} ms`));
+    }, bound);
   });
 }
 
+async function run(program, args) {
+  return tool(program, args, within(30_000));
+}
+
 let ps = "/bin/ps";
+let pgrep = "/usr/bin/pgrep";
 
 /**
  * The processes of this run that lived when they were last listed: those of
@@ -161,19 +187,26 @@ let ps = "/bin/ps";
  */
 let ours = new Map();
 
-/** Lists the processes and remembers those of this run. */
-function listed() {
-  const all = execFileSync(ps, ["-axww", "-o", "pid=,ppid=,lstart=,command="], {
-    encoding: "utf8",
-    timeout: 2_000,
-    env: { LC_ALL: "C" },
-  })
+/**
+ * Lists the processes and remembers those of this run. One that ended and only
+ * waits for its parent (state Z) is not listed.
+ */
+async function listed(bound) {
+  const printed = await tool(
+    ps,
+    ["-axww", "-o", "pid=,ppid=,stat=,lstart=,command="],
+    bound,
+    { LC_ALL: "C" },
+  );
+  const all = printed
     .split("\n")
     .map((line) =>
-      /^\s*(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(.*)$/.exec(line),
+      /^\s*(\d+)\s+(\d+)\s+([^Z\s]\S*)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(.*)$/.exec(
+        line,
+      ),
     )
     .filter((match) => match !== null)
-    .map(([, pid, parent, since, command]) => ({
+    .map(([, pid, parent, , since, command]) => ({
       pid: Number(pid),
       parent: Number(parent),
       key: `${pid} ${since}`,
@@ -194,10 +227,55 @@ function listed() {
 }
 
 /** The processes started from this bundle, by the path of their program. */
-function processes(program) {
-  return listed()
+async function processes(program) {
+  return (await listed(within(LISTING_BOUND)))
     .filter(({ command }) => command.startsWith(program))
     .map(({ pid }) => pid);
+}
+
+/** The process ids that `pgrep` finds; it answers 1 when there are none. */
+async function found(args, bound) {
+  try {
+    return (await tool(pgrep, args, bound))
+      .split("\n")
+      .filter(Boolean)
+      .map(Number);
+  } catch (error) {
+    if (error.code === 1) return [];
+    throw error;
+  }
+}
+
+/**
+ * The processes of this run without `ps`: those with the bundle's path, a
+ * random folder made for this run, and the children of these. A process id
+ * that is only remembered is not enough.
+ */
+async function foundByPath(bound) {
+  const parents = [...ours.values()];
+  const [bundle, ...children] = await Promise.all([
+    found(["-f", `^${programs}`], bound),
+    ...parents.map((pid) => found(["-P", `${pid}`], bound)),
+  ]);
+  const pids = new Set(bundle);
+  for (const [index, parent] of parents.entries())
+    if (pids.has(parent)) for (const pid of children[index]) pids.add(pid);
+  return [...pids];
+}
+
+/**
+ * Every process that is now known to be of this run. Both ways start at once,
+ * so a slow or failed `ps` costs no second wait.
+ */
+async function left(bound) {
+  const byPath = foundByPath(bound);
+  byPath.catch(() => undefined);
+  try {
+    await listed(bound);
+    return [...ours.values()];
+  } catch {
+    return byPath;
+  }
 }
 
 function alive(pid) {
@@ -209,31 +287,6 @@ function alive(pid) {
   }
 }
 
-/**
- * Every process of this run that still lives. It never throws: without `ps`
- * these are the ones remembered from the last listing, and the ones that
- * `pgrep` finds by the bundle's path, a random folder made for this run.
- */
-function left() {
-  try {
-    listed();
-    return [...ours.values()];
-  } catch (error) {
-    say(`the processes could not be listed: ${error.message}`);
-  }
-  const pids = new Set([...ours.values()].filter(alive));
-  try {
-    const found = execFileSync("/usr/bin/pgrep", ["-f", programs], {
-      encoding: "utf8",
-      timeout: 1_000,
-    });
-    for (const pid of found.split("\n")) if (pid) pids.add(Number(pid));
-  } catch {
-    // It found none, or it cannot run either.
-  }
-  return [...pids];
-}
-
 function signal(pid, name) {
   try {
     process.kill(pid, name);
@@ -243,35 +296,74 @@ function signal(pid, name) {
 }
 
 /**
- * Kills every process of the run, a frozen one too, and waits for the end.
- * It starts no tool of its own to wait, and nothing else of the check runs
- * meanwhile. An interrupted step has 7.5 s, so it gives up after 4 s.
+ * Kills every process of the run, a frozen one too, and returns how many are
+ * left when none is found any more or `KILL_BOUND` is over.
  */
-function killAll() {
-  for (const tool of tools) tool.kill("SIGKILL");
-  const deadline = Date.now() + 4_000;
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  for (let first = true; ; first = false) {
-    const pids = left();
-    if (first) say(`processes to end: ${pids.join(" ")}`);
-    for (const pid of pids) signal(pid, "SIGKILL");
-    if (!pids.length || Date.now() > deadline) return pids.length;
-    Atomics.wait(pause, 0, 0, 100);
+async function killAll() {
+  const deadline = Date.now() + KILL_BOUND;
+  const killed = new Set();
+  let problem;
+  for (;;) {
+    const rest = deadline - Date.now();
+    if (rest <= 0) break;
+    try {
+      const pids = await left(Math.min(LISTING_BOUND, rest));
+      if (!pids.length) return 0;
+      if (!killed.size) say(`processes to end: ${pids.join(" ")}`);
+      for (const pid of pids) {
+        killed.add(pid);
+        signal(pid, "SIGKILL");
+      }
+    } catch (error) {
+      if (!problem) say(`the processes could not be listed: ${error.message}`);
+      problem = error;
+    }
+    await sleep(100);
+  }
+  return new Set([...killed, ...ours.values()].filter(alive)).size;
+}
+
+const late = new Error("no answer came in time");
+
+/** What `probe` answers before `deadline`; a later answer does not count. */
+async function inTime(probe, deadline) {
+  let timer;
+  try {
+    const value = await Promise.race([
+      probe(),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(late),
+          Math.max(0, deadline - Date.now()),
+        );
+      }),
+    ]);
+    if (Date.now() >= deadline) throw late;
+    return value;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 async function until(what, bound, probe) {
   const limit = within(bound);
   const deadline = Date.now() + limit;
+  const outer = waitBy;
+  // The tools and requests of the probe get no more than this wait has left.
+  waitBy = Math.min(outer, deadline);
   let last;
-  while (Date.now() < deadline) {
-    try {
-      const value = await probe();
-      if (value) return value;
-    } catch (error) {
-      last = error;
+  try {
+    while (Date.now() < deadline) {
+      try {
+        const value = await inTime(probe, deadline);
+        if (value) return value;
+      } catch (error) {
+        if (error !== late || !last) last = error;
+      }
+      await sleep(250);
     }
-    await sleep(250);
+  } finally {
+    waitBy = outer;
   }
   const cause = last instanceof Error ? `: ${last.message}` : "";
   throw new Error(`${what} within ${Math.round(limit / 1000)} s${cause}`);
@@ -368,15 +460,16 @@ class Core {
   }
 
   static async connect() {
+    const bound = within(WELCOME_BOUND);
     const socket = createConnection(socketPath);
     const core = new Core(socket);
     // A core that takes the connection and stays silent counts as no answer.
     const timer = setTimeout(
       () =>
         socket.destroy(
-          new Error(`no welcome within ${WELCOME_BOUND / 1000} s`),
+          new Error(`no welcome within ${Math.round(bound / 1000)} s`),
         ),
-      WELCOME_BOUND,
+      bound,
     );
     core.#send({
       t: "hello",
@@ -472,11 +565,11 @@ async function step(name, action) {
 }
 
 async function stop(program, bound) {
-  for (const pid of processes(program)) signal(pid, "SIGTERM");
+  for (const pid of await processes(program)) signal(pid, "SIGTERM");
   await until(
     `${program} did not stop`,
     bound,
-    () => !processes(program).length,
+    async () => !(await processes(program)).length,
   );
 }
 
@@ -521,15 +614,25 @@ function keepLogs() {
 // A cancelled or timed-out step gets a few seconds: end the processes at once
 // and keep the logs whatever comes of that.
 for (const name of ["SIGINT", "SIGTERM"])
-  process.on(name, () => {
+  process.on(name, async () => {
+    if (interrupted) return;
+    interrupted = true;
+    const started = Date.now();
     try {
       say(`FAIL interrupted by ${name}`);
-      say(`processes left: ${killAll()}`);
+      for (const child of tools) child.kill("SIGKILL");
+      say(`processes left: ${await killAll()}`);
     } finally {
       keepLogs();
+      say(`ended ${Date.now() - started} ms after ${name}`);
       process.exit(1);
     }
   });
+
+/** The interrupt's handler ends the run, so nothing else may go on. */
+async function unlessInterrupted() {
+  if (interrupted) await new Promise(() => undefined);
+}
 
 const shot = join(output, "window.png");
 let core;
@@ -556,7 +659,7 @@ try {
       app,
     ]);
     const shown = async () => {
-      const [pid] = processes(windowProgram);
+      const [pid] = await processes(windowProgram);
       const [found] = pid ? await windowsOf(pid) : [];
       return found && { pid, windowId: found.id };
     };
@@ -577,7 +680,7 @@ try {
       await until("the core did not start", CORE_BOUND, () =>
         existsSync(socketPath),
       );
-      for (const pid of processes(program)) signal(pid, "SIGSTOP");
+      for (const pid of await processes(program)) signal(pid, "SIGSTOP");
     }
     const opened = await until("the core does not answer", CORE_BOUND, () =>
       Core.connect(),
@@ -639,7 +742,7 @@ try {
     );
     // Remembers the shell while the core, its parent, lives.
     const { pid: shell } = terminal.process;
-    if (!left().includes(shell)) ours.set(`${shell}`, shell);
+    await listed(within(LISTING_BOUND));
     await until(
       "the shell printed no prompt",
       TERMINAL_BOUND,
@@ -670,6 +773,7 @@ try {
             shot,
           ]);
           read = await textIn(shot);
+          if (broken === "late") await sleep(READING_BOUND);
           return read.some((line) => line.trim() === "packaged-42");
         },
       );
@@ -678,8 +782,18 @@ try {
     }
   });
 
-  if (broken === "hang" || broken === "ps") {
+  if (["hang", "ps", "slow"].includes(broken)) {
     if (broken === "ps") ps = "/nonexistent/ps";
+    if (broken === "slow") {
+      const slowly = (program) => {
+        const path = join(work, `slow-${basename(program)}`);
+        const script = `#!/bin/sh\nsleep 2\nexec ${program} "$@"\n`;
+        writeFileSync(path, script, { mode: 0o755 });
+        return path;
+      };
+      ps = slowly(ps);
+      pgrep = slowly(pgrep);
+    }
     say("hanging until the job interrupts the check");
     for (;;) await sleep(1_000);
   }
@@ -695,6 +809,7 @@ try {
     say(`window.png is ${width} by ${height} pixels`);
   });
 } catch (error) {
+  await unlessInterrupted();
   failure = error;
   say(`FAIL ${error.message}`);
   finishBy = Date.now() + 10_000;
@@ -707,21 +822,25 @@ try {
 
 core?.close();
 finishBy = Date.now() + CLOSING_BOUND;
-let remaining;
+let remaining = 0;
 try {
   await step("stop", async () => {
     // A frozen process would hold up the ordered stop.
-    for (const pid of left()) signal(pid, "SIGCONT");
+    for (const pid of await left(within(LISTING_BOUND))) signal(pid, "SIGCONT");
     // The window first, so that it does not start its core again.
     await stop(windowProgram, 10_000);
     await stop(programs, STOP_BOUND);
-    await until("a terminal's shell did not stop", 5_000, () => !left().length);
+    await until(
+      "a terminal's shell did not stop",
+      5_000,
+      async () => !(await left(within(LISTING_BOUND))).length,
+    );
   });
-  remaining = left().length;
 } catch (error) {
+  await unlessInterrupted();
   failure ??= error;
   say(`FAIL ${error.message}`);
-  remaining = killAll();
+  remaining = await killAll();
 } finally {
   keepLogs();
 }
