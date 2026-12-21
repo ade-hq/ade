@@ -317,7 +317,9 @@ export function ProfileRecovery(props: {
     if (attempted === "pending") return text.uncertain;
     if (changed()) {
       if (props.client !== "codex")
-        return props.hasAlternative() ? text.chooseAccount : text.restoreFolder;
+        return props.hasAlternative()
+          ? text.tryAccountOrRestoreFolder
+          : text.restoreFolder;
       if (!props.target) return text.chooseAccount;
       if (!props.desktopOwner) return text.desktop;
       if (!props.actions) return text.upgrade;

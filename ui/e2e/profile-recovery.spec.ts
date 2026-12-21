@@ -223,6 +223,7 @@ type FixtureOptions = {
   compatible?: boolean;
   fault?: string;
   soleAccount?: boolean;
+  bothQwenProfilesChanged?: boolean;
   holdReview?: boolean;
   holdConfirm?: boolean;
   confirmError?: "conflict" | "timeout";
@@ -466,12 +467,19 @@ function fixtureCore(options: FixtureOptions) {
             selected.home.canonical_path === replacementHome
               ? "profile_changed"
               : options.fault;
-          if (
-            error?.startsWith("profile_") &&
-            !negotiated.includes("account_profile_status")
-          )
-            error = "auth_required";
         }
+        // Both directories are present in account.list, but their bindings changed in place.
+        if (
+          options.bothQwenProfilesChanged &&
+          client === "qwen_code" &&
+          selected
+        )
+          error = "profile_changed";
+        if (
+          error?.startsWith("profile_") &&
+          !negotiated.includes("account_profile_status")
+        )
+          error = "auth_required";
         const available = selected && !error;
         const availableModel =
           selected?.id === alternateId ? alternateModel : originalModel;
@@ -585,6 +593,10 @@ function fixtureCore(options: FixtureOptions) {
     receive,
     catalogueReads: () =>
       requests.filter((frame) => frame.op === "account.model_options").length,
+    catalogueTargets: () =>
+      requests
+        .filter((frame) => frame.op === "account.model_options")
+        .map((frame) => frame.args.account_id),
     operations: () =>
       requests
         .filter((frame) => profileOps.includes(frame.op))
@@ -1510,7 +1522,8 @@ for (const [fault, heading] of [
 
 const qwenGuidance = {
   en: {
-    alternative: "Select an available account for the replacement.",
+    alternative:
+      "Try another account or restore the original profile folder on the computer.",
     restore:
       "Restore the original profile folder on the computer where the account is registered.",
     savedEffort: "High",
@@ -1518,7 +1531,8 @@ const qwenGuidance = {
     configured: "From client settings",
   },
   ru: {
-    alternative: "Выберите доступный аккаунт для замены.",
+    alternative:
+      "Попробуйте другой аккаунт или восстановите исходную папку профиля на компьютере.",
     restore:
       "Восстановите исходную папку профиля на компьютере, где зарегистрирован аккаунт.",
     savedEffort: "Высокое",
@@ -1651,6 +1665,65 @@ async function expectQwenGuidance(
   expect(backend.operations()).toEqual([]);
   expect(backend.writes()).toEqual([]);
 }
+
+test("two changed Qwen folders offer restoration after switching accounts in the draft", async ({
+  page,
+}) => {
+  const backend = await fixture(page, {
+    client: "qwen_code",
+    bothQwenProfilesChanged: true,
+  });
+  const text = labels.en;
+  const { form, header } = await open(page, "en", 1024);
+  const accountField = form.getByRole("combobox", {
+    name: text.account,
+    exact: true,
+  });
+  const fault = form.getByRole("region", { name: text.changed });
+  const guidance = fault.getByRole("status");
+  const submit = form.getByRole("button", { name: text.replace, exact: true });
+  await expect(accountField).toContainText("Original Qwen");
+  await expect(guidance).toHaveText(qwenGuidance.en.alternative);
+  await expect(submit).toBeDisabled();
+  await expect(submit).toHaveAccessibleDescription(text.changed);
+  await expect(fault.getByRole("button")).toHaveCount(0);
+  expect(backend.catalogueTargets()).toEqual([accountId]);
+
+  await choose(form, text.model, text.other);
+  const model = form.getByRole("textbox", { name: text.custom });
+  await model.fill(unlistedModel);
+  const session = form.getByRole("radio", { name: text.fresh });
+  await session.check();
+  const noteField = form.getByRole("textbox", { name: text.note });
+  await noteField.fill(note);
+  await expect.poll(backend.catalogueTargets).toEqual([accountId, accountId]);
+
+  await choose(form, text.account, "Other Qwen");
+  await expect(accountField).toContainText("Other Qwen");
+  await expect(guidance).toHaveText(qwenGuidance.en.alternative);
+  await expect(submit).toBeDisabled();
+  await expect(submit).toHaveAccessibleDescription(text.changed);
+  await expect(fault.getByRole("button")).toHaveCount(0);
+  await expect(form.getByRole("listbox")).toHaveCount(0);
+  await expect(model).toHaveValue(unlistedModel);
+  await expect(form.getByRole("combobox", { name: text.effort })).toHaveCount(
+    0,
+  );
+  await expect(session).toBeChecked();
+  await expect(noteField).toHaveValue(note);
+  await expect(header.locator(".role-tab-account dd")).toHaveText(
+    "Original Qwen",
+  );
+  await expect(header.locator(".role-tab-facts")).toContainText(originalModel);
+  await expect(page).toHaveURL(new RegExp(`project=${projectId}`));
+  expect(backend.catalogueTargets()).toEqual([
+    accountId,
+    accountId,
+    alternateId,
+  ]);
+  expect(backend.operations()).toEqual([]);
+  expect(backend.writes()).toEqual([]);
+});
 
 for (const soleAccount of [false, true]) {
   const scenario = soleAccount

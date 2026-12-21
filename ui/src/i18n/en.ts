@@ -669,6 +669,8 @@ export const en = {
       freshSession:
         "This registration is for future use. Start a new session to use it.",
       chooseAccount: "Select an available account for the replacement.",
+      tryAccountOrRestoreFolder:
+        "Try another account or restore the original profile folder on the computer.",
       restoreFolder:
         "Restore the original profile folder on the computer where the account is registered.",
       attention: "Needs attention",
