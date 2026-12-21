@@ -20,6 +20,7 @@ mod build_id;
 mod desktop;
 pub mod error;
 pub mod fake;
+mod file_revision;
 pub mod fixture_fs;
 mod host;
 pub mod portable;
@@ -53,6 +54,7 @@ pub use desktop::{
     editor_options, interface_locale, open_editor, place_qwen_window, webview_profile,
 };
 pub use error::{OsCode, PathRefusal, PlatformError};
+pub use file_revision::{has_single_file_link, same_file_revision};
 pub use host::{
     GpuMemory, HostOs, InferenceMemory, covering_mount, host_os, inference_memory,
     is_runnable_file, link_executable, replace_process, restrict_to_owner,
@@ -150,6 +152,28 @@ pub fn permission_bits(metadata: &std::fs::Metadata) -> u32 {
     {
         let _ = metadata;
         0
+    }
+}
+
+/// Resolve the machine-wide settings paths declared by a caller. Windows names are relative
+/// to ProgramData. macOS can also have system preferences outside the Unix settings paths.
+pub fn system_config_paths(
+    env: &Environment,
+    unix: &[&str],
+    macos: &[&str],
+    windows: &[&str],
+) -> Vec<PathBuf> {
+    match host_os() {
+        HostOs::Linux => unix.iter().map(PathBuf::from).collect(),
+        HostOs::Macos => unix.iter().chain(macos).map(PathBuf::from).collect(),
+        HostOs::Windows => {
+            let root = env
+                .get(std::ffi::OsStr::new("ProgramData"))
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+            windows.iter().map(|path| root.join(path)).collect()
+        }
     }
 }
 
