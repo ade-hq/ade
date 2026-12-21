@@ -58,6 +58,7 @@ export function Dropdown<T extends string>(props: {
   describedBy?: string;
   class?: string;
   onOpen?: () => void;
+  onClose?: () => void;
   footer?: () => JSX.Element;
   /** Open below the field at its exact width, including on phones. */
   anchored?: boolean;
@@ -208,8 +209,12 @@ export function Dropdown<T extends string>(props: {
   const close = (focus = true) => {
     if (!open()) return;
     setOpen(false);
+    props.onClose?.();
     if (focus) button?.focus();
   };
+  onCleanup(() => {
+    if (open()) props.onClose?.();
+  });
   const choose = (index: number) => {
     const option = props.options[index];
     if (!option || option.disabled) return;
@@ -352,6 +357,10 @@ export function Dropdown<T extends string>(props: {
         event.stopPropagation();
         close();
       }}
+      onFocusOut={(event) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Node) || !root?.contains(next)) close(false);
+      }}
       data-anchored={props.anchored ? "" : undefined}
     >
       <button
@@ -371,10 +380,6 @@ export function Dropdown<T extends string>(props: {
         disabled={props.disabled}
         onClick={() => (open() ? close() : show())}
         onKeyDown={onKeyDown}
-        onBlur={(event) => {
-          const next = event.relatedTarget;
-          if (!(next instanceof Node) || !root?.contains(next)) close(false);
-        }}
       >
         <Show when={selected()?.icon}>
           {(icon) => <span class="dropdown-icon">{icon()()}</span>}
