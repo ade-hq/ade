@@ -205,15 +205,22 @@ function omissionReason(code: string, account?: SourceAccount) {
 }
 
 function pinStatus(row: Pin, choice?: PinChoice) {
-  if (choice?.skip || row.disposition === "skipped") return text.pinSkip;
-  if (!choice?.apply) return text.pinKeep;
-  return row.disposition === "unchanged" ? text.pinUnchanged : text.pinUpdate;
+  if (choice?.skip || row.disposition === "skipped") return "pinSkip";
+  if (
+    !choice?.apply ||
+    !row.project_id ||
+    !row.reduced.length ||
+    (row.issue && !(row.issue === "confirm_reduced_pin" && choice.reduced))
+  )
+    return "pinKeep";
+  return row.disposition === "unchanged" ? "pinUnchanged" : "pinUpdate";
 }
 
 function ImportPlan(props: {
   accountLabel: (source: string) => string;
   plan: NonNullable<Pin["plan"]>;
   currentShare: number | null;
+  willSave: boolean;
   choice?: PinChoice;
   update: (choice: Partial<PinChoice>) => void;
 }) {
@@ -261,8 +268,9 @@ function ImportPlan(props: {
                             (client) => strings.accounts.clients[client],
                           ),
                         ),
+                        props.willSave,
                       )
-                    : text.standingFallback}
+                    : text.standingFallback(props.willSave)}
                 </dd>
               </Show>
             </div>
@@ -270,8 +278,18 @@ function ImportPlan(props: {
         </For>
       </dl>
       <p class="muted">{text.candidateNote}</p>
-      <strong>{props.plan.managed ? text.keepPlan : text.adoptPlan}</strong>
-      <Show when={!props.plan.managed && props.currentShare != null}>
+      <strong>
+        {props.willSave
+          ? props.plan.managed
+            ? text.keepPlan
+            : text.adoptPlan
+          : text.proposedPlan}
+      </strong>
+      <Show
+        when={
+          props.willSave && !props.plan.managed && props.currentShare != null
+        }
+      >
         <p>{text.oldShare(percentage(props.currentShare))}</p>
       </Show>
       <label>
@@ -287,8 +305,12 @@ function ImportPlan(props: {
         />
         {strings.accounts.plan.automatic}
       </label>
-      <p>{text.switchChange(props.plan.current_auto_move, switching())}</p>
-      <Show when={switching()}>
+      <p>
+        {props.willSave
+          ? text.switchChange(props.plan.current_auto_move, switching())
+          : text.switchPreview(switching())}
+      </p>
+      <Show when={props.willSave && switching()}>
         <p>{strings.accounts.plan.handover}</p>
       </Show>
       <For each={props.plan.quotas}>
@@ -898,6 +920,7 @@ export function AccountImport(props: { actions: AccountActions }) {
                       <For each={result().pins}>
                         {(row, index) => {
                           const picked = () => choices().pins?.[index()];
+                          const status = () => pinStatus(row, picked());
                           const excluded = row.omitted?.filter(
                             (item) => item.reason !== "duplicate",
                           );
@@ -921,7 +944,9 @@ export function AccountImport(props: { actions: AccountActions }) {
                                   {text.rowChanged}
                                 </p>
                               </Show>
-                              <p class="muted">{pinStatus(row, picked())}</p>
+                              <p class="muted" aria-live="polite">
+                                {text[status()]}
+                              </p>
                               <dl class="import-orders">
                                 <div>
                                   <dt>{text.sourceOrder}</dt>
@@ -1047,6 +1072,7 @@ export function AccountImport(props: { actions: AccountActions }) {
                                       accountLabel={accountLabel}
                                       plan={plan()}
                                       currentShare={row.current_share}
+                                      willSave={status() === "pinUpdate"}
                                       choice={picked()}
                                       update={(choice) => pin(index(), choice)}
                                     />

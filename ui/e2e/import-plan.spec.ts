@@ -14,6 +14,7 @@ type Setup = FixtureBuild & {
   locale: "en" | "ru";
   project: Common_Project;
   accounts: Common_Account[];
+  managedPreview?: boolean;
 };
 
 // The built browser has no desktop file picker. Carry the reviewed IPC values
@@ -119,7 +120,8 @@ function bridge(setup: Setup) {
         const choices = (frame.args as Args<"account.import.preview">).choices;
         const pin = choices?.pins?.[0];
         const approved = !!(pin?.apply && pin.reduced);
-        const auto_move = pin?.auto_move ?? false;
+        const currentAutoMove = setup.managedPreview === true;
+        const auto_move = pin?.auto_move ?? currentAutoMove;
         const sources = ["codex-work", "Studio"];
         const quotas = sources.map(
           (source_id) =>
@@ -183,12 +185,12 @@ function bridge(setup: Setup) {
               original: [sources[0]!, "Archive", sources[1]!],
               reduced: sources,
               omitted: [{ source_id: "Archive", reason: "unmapped" }],
-              current: [],
+              current: setup.managedPreview ? labels.slice().reverse() : [],
               current_share: null,
               share: null,
               plan: {
-                managed: false,
-                current_auto_move: false,
+                managed: currentAutoMove,
+                current_auto_move: currentAutoMove,
                 auto_move,
                 quotas,
                 candidates: [
@@ -202,11 +204,27 @@ function bridge(setup: Setup) {
                     kind: "standing",
                     model: null,
                     accounts: [],
-                    policy_clients: ["claude_code"],
+                    policy_clients: setup.managedPreview ? [] : ["claude_code"],
                   },
                 ],
               },
             },
+            ...(setup.managedPreview
+              ? [
+                  {
+                    name: "Detached pin",
+                    project_id: null,
+                    disposition: "skipped" as const,
+                    issue: null,
+                    original: sources,
+                    reduced: [],
+                    current: [],
+                    current_share: null,
+                    share: null,
+                    plan: null,
+                  },
+                ]
+              : []),
           ],
         } satisfies Result<"account.import.preview">);
       }
@@ -313,6 +331,32 @@ for (const locale of ["ru", "en"] as const) {
           path: info.outputPath(`import-plan-${name}-${locale}-${width}.png`),
           animations: "disabled",
         });
+      const pinPreview = dialog.locator(".import-plan");
+      const automatic = dialog.getByLabel(plan.automatic);
+      const standingClient = strings.accounts.clients.claude_code;
+      const expectProposal = async (switching: boolean) => {
+        await expect(pinPreview).toContainText(text.proposedPlan);
+        await expect(pinPreview).toContainText(
+          text.standingHelp(standingClient, false),
+        );
+        await expect(pinPreview).not.toContainText(
+          text.standingHelp(standingClient),
+        );
+        await expect(pinPreview).not.toContainText(text.adoptPlan);
+        await expect(pinPreview).not.toContainText(
+          text.switchChange(false, switching),
+        );
+        await expect(pinPreview).not.toContainText(plan.handover);
+        await expect(pinPreview).toContainText(text.switchPreview(switching));
+        await expect(automatic).toBeDisabled();
+      };
+      const captureSwitching = async (name: string, description: string) => {
+        const copy = pinPreview.getByText(description, { exact: true });
+        await page.evaluate(() => document.fonts.ready);
+        await copy.evaluate((node) => node.scrollIntoView({ block: "center" }));
+        await expect(copy).toBeInViewport();
+        await capture(name);
+      };
       for (const file of ["accounts.json", "compact.json"])
         await dialog
           .getByRole("button", { name: text.selectFile(file) })
@@ -328,6 +372,8 @@ for (const locale of ["ru", "en"] as const) {
       await expect(confirm).toBeDisabled();
       const saveReduced = dialog.getByLabel(text.applyWithout("Archive"));
       await expect(dialog.getByText(text.pinKeep)).toBeVisible();
+      await expectProposal(false);
+      await captureSwitching("kept-details", text.switchPreview(false));
       if (locale === "en" && width === 1440) {
         const policy = dialog.getByText(text.pinPolicy);
         await page.evaluate(() => document.fonts.ready);
@@ -335,6 +381,13 @@ for (const locale of ["ru", "en"] as const) {
           node.scrollIntoView({ block: "start" }),
         );
         await expect(dialog.getByText(text.pinKeep)).toBeInViewport();
+        await capture("preview-keep");
+      } else {
+        const kept = dialog.getByText(text.pinKeep, { exact: true });
+        await kept.evaluate((node) =>
+          node.closest("article")!.scrollIntoView({ block: "start" }),
+        );
+        await expect(kept).toBeInViewport();
         await capture("preview-keep");
       }
       const skip = dialog.getByLabel(text.skipPlan);
@@ -346,9 +399,23 @@ for (const locale of ["ru", "en"] as const) {
         text.missingAccount,
       );
       await expect(confirm).toBeDisabled();
+      await expectProposal(false);
+      await expect(saveReduced).not.toBeChecked();
+      await expect(saveReduced).toBeDisabled();
+      await expect(dialog.locator(".import-orders").last()).toContainText(
+        "Work → Studio",
+      );
+      await captureSwitching("skipped-details", text.switchPreview(false));
       const captureSkipStates = width === 390 || width === 1440;
       if (captureSkipStates) {
         await page.evaluate(() => document.fonts.ready);
+        await skipped.evaluate((node) =>
+          node.closest("article")!.scrollIntoView({ block: "start" }),
+        );
+        await expect(skipped).toBeInViewport();
+        await capture("preview-skip");
+      }
+      if (!captureSkipStates) {
         await skipped.evaluate((node) =>
           node.closest("article")!.scrollIntoView({ block: "start" }),
         );
@@ -359,6 +426,9 @@ for (const locale of ["ru", "en"] as const) {
       await expect(dialog.getByText(text.pinKeep)).toBeVisible();
       await expect(reducedPrompt).toBeVisible();
       await expect(confirm).toBeDisabled();
+      await expectProposal(false);
+      await expect(saveReduced).not.toBeChecked();
+      await expect(saveReduced).toBeEnabled();
       if (captureSkipStates) {
         await reducedPrompt.evaluate((node) =>
           node.scrollIntoView({ block: "center" }),
@@ -376,6 +446,32 @@ for (const locale of ["ru", "en"] as const) {
       await work.getByLabel(plan.weekly).fill("35");
       await unlimited.last().uncheck();
       await work.getByLabel(plan.short).fill("12");
+      await skip.check();
+      await expect(skipped).toBeVisible();
+      await expectProposal(true);
+      await expect(saveReduced).toBeChecked();
+      await expect(saveReduced).toBeDisabled();
+      await expect(automatic).toBeChecked();
+      await expect(work.getByLabel(plan.weekly)).toHaveValue("35");
+      await expect(work.getByLabel(plan.weekly)).toBeDisabled();
+      await expect(work.getByLabel(plan.short)).toHaveValue("12");
+      await expect(work.getByLabel(plan.short)).toBeDisabled();
+      await captureSwitching(
+        "skipped-with-apply-details",
+        text.switchPreview(true),
+      );
+      await skip.uncheck();
+      await expect(saveReduced).toBeChecked();
+      await expect(saveReduced).toBeEnabled();
+      await expect(automatic).toBeChecked();
+      await expect(automatic).toBeEnabled();
+      await expect(work.getByLabel(plan.weekly)).toBeEnabled();
+      await expect(work.getByLabel(plan.short)).toBeEnabled();
+      await expect(pinPreview).toContainText(text.adoptPlan);
+      await expect(pinPreview).toContainText(text.standingHelp(standingClient));
+      await expect(pinPreview).toContainText(text.switchChange(false, true));
+      await expect(pinPreview).toContainText(plan.handover);
+      await expect(confirm).toBeDisabled();
       await dialog.getByRole("button", { name: text.refresh }).click();
       await expect(confirm).toBeEnabled();
       const preview = dialog.locator(".import-plan");
@@ -446,6 +542,7 @@ for (const locale of ["ru", "en"] as const) {
       await capture("candidates");
       await confirm.evaluate((node) => node.scrollIntoView({ block: "end" }));
       await capture("quotas");
+      await captureSwitching("applied-details", text.switchChange(false, true));
       await confirm.click();
       await expect(dialog.getByRole("status")).toContainText(text.refreshed);
       const implementation = preview.locator("dd").first();
@@ -484,6 +581,103 @@ for (const locale of ["ru", "en"] as const) {
         await expect(page.locator("dialog.drawer[open]")).toBeVisible();
         await capture("editor-rail");
       }
+    });
+
+    test(`Preview an existing plan and a server-skipped pin in ${locale} at ${width}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+      await addCoreBridge<Setup>(page, bridge, {
+        locale,
+        project: teamProject,
+        accounts: accounts.slice(0, 2).map((account, index) => ({
+          ...account,
+          label: index ? "Studio" : "Work",
+          client: "codex",
+          overage: "none",
+          home: { ...account.home, path: `/accounts/codex-${index}` },
+        })),
+        managedPreview: true,
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      await page.getByRole("button", { name: text.title }).click();
+      const dialog = page.getByRole("dialog");
+      for (const file of ["accounts.json", "compact.json"])
+        await dialog
+          .getByRole("button", { name: text.selectFile(file) })
+          .click();
+      await dialog
+        .getByRole("button", { name: text.preview, exact: true })
+        .click();
+      const managed = dialog.locator(".import-row").filter({
+        has: page.getByRole("heading", { name: teamProject.name, exact: true }),
+      });
+      const detached = dialog.locator(".import-row").filter({
+        has: page.getByRole("heading", { name: "Detached pin", exact: true }),
+      });
+      const preview = managed.locator(".import-plan");
+      const automatic = managed.getByLabel(plan.automatic);
+      const apply = managed.getByLabel(text.applyWithout("Archive"));
+      const skip = managed.getByLabel(text.skipPlan);
+      await expect(detached).toContainText(text.pinSkip);
+      await expect(detached).toContainText(text.sourceOrder);
+      await expect(detached).toContainText("Work → Studio");
+      await expect(detached.getByLabel(text.skipPlan)).not.toBeChecked();
+      await expect(detached.locator(".import-plan")).toHaveCount(0);
+      await expect(managed).toContainText(text.pinKeep);
+      await expect(managed.locator(".import-orders")).toContainText(
+        "Studio → Work",
+      );
+      await expect(preview).toContainText(text.proposedPlan);
+      await expect(preview).toContainText(text.standingFallback(false));
+      await expect(preview).not.toContainText(text.standingFallback(true));
+      await expect(preview).not.toContainText(text.keepPlan);
+      await expect(preview).toContainText(text.switchPreview(true));
+      await expect(automatic).toBeChecked();
+      await expect(automatic).toBeDisabled();
+
+      await apply.check();
+      await automatic.uncheck();
+      await expect(managed).toContainText(text.pinUpdate);
+      await expect(preview).toContainText(text.keepPlan);
+      await expect(preview).toContainText(text.standingFallback(true));
+      await expect(preview).toContainText(text.switchChange(true, false));
+      const switchOff = preview.getByText(text.switchChange(true, false));
+      await page.evaluate(() => document.fonts.ready);
+      await switchOff.evaluate((node) =>
+        node.scrollIntoView({ block: "center" }),
+      );
+      await expect(switchOff).toBeInViewport();
+      await shot(page, {
+        path: info.outputPath(
+          `import-plan-managed-applied-${locale}-${width}.png`,
+        ),
+        animations: "disabled",
+      });
+
+      await skip.check();
+      await expect(managed).toContainText(text.pinSkip);
+      await expect(preview).toContainText(text.proposedPlan);
+      await expect(preview).toContainText(text.standingFallback(false));
+      await expect(preview).not.toContainText(text.standingFallback(true));
+      await expect(preview).not.toContainText(text.keepPlan);
+      await expect(preview).not.toContainText(text.switchChange(true, false));
+      await expect(preview).toContainText(text.switchPreview(false));
+      await expect(automatic).not.toBeChecked();
+      await expect(automatic).toBeDisabled();
+      await skip.uncheck();
+      await expect(apply).toBeChecked();
+      await expect(automatic).not.toBeChecked();
+      await expect(automatic).toBeEnabled();
+      await expect(preview).toContainText(text.standingFallback(true));
+      await expect(preview).toContainText(text.switchChange(true, false));
+      await apply.uncheck();
+      await expect(managed).toContainText(text.pinKeep);
+      await expect(preview).not.toContainText(text.standingFallback(true));
+      await expect(preview).toContainText(text.switchPreview(false));
+      await expect(
+        dialog.getByRole("button", { name: text.confirm }),
+      ).toBeDisabled();
     });
   }
 }
