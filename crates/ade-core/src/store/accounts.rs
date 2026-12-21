@@ -31,6 +31,17 @@ pub struct AccountRecord {
     pub created_at: Millis,
     pub updated_at: Millis,
     pub removed_at: Option<Millis>,
+    pub profile_retired: bool,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct ProfileRoleChoice {
+    pub id: String,
+    pub name: String,
+    pub project_id: String,
+    pub preference: Option<String>,
+    pub imported: Option<String>,
+    pub generation_account: Option<String>,
 }
 
 impl AccountRecord {
@@ -78,9 +89,21 @@ impl Store {
     }
 
     pub(crate) fn accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
+        self.accounts_where("a.removed_at IS NULL AND a.profile_retired = 0")
+    }
+
+    pub(crate) fn registered_accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
+        self.accounts_where("a.removed_at IS NULL")
+    }
+
+    pub(crate) fn history_accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
+        self.accounts_where("TRUE")
+    }
+
+    fn accounts_where(&self, condition: &str) -> Result<Vec<AccountRecord>, StoreError> {
         read_many(
             &self.connection,
-            &format!("{ACCOUNTS} WHERE a.removed_at IS NULL ORDER BY a.created_at, a.id"),
+            &format!("{ACCOUNTS} WHERE {condition} ORDER BY a.created_at, a.id"),
             [],
             account,
         )
@@ -154,6 +177,9 @@ impl Store {
         failure: Option<UsageNoneWhy>,
         at: Millis,
     ) -> Result<bool, StoreError> {
+        if row.profile_retired || !self.account_can_observe(&row.account.id)? {
+            return Ok(false);
+        }
         let changed =
             row.account.limits != reading || row.limit_failure.map(|(why, _)| why) != failure;
         if !changed && failure.is_none() {
@@ -203,7 +229,10 @@ impl Store {
         sign_in: AccountSignIn,
         at: Millis,
     ) -> Result<bool, StoreError> {
-        if row.account.sign_in == sign_in {
+        if row.profile_retired
+            || row.account.sign_in == sign_in
+            || !self.account_can_observe(&row.account.id)?
+        {
             return Ok(false);
         }
         row.account.sign_in = sign_in;
@@ -212,18 +241,30 @@ impl Store {
         Ok(true)
     }
 
+    fn account_can_observe(&self, id: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1 AND removed_at IS NULL AND profile_retired = 0)",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn removed_account(
         &self,
         client: AccountClient,
         home: &CanonicalPath,
+        file_id: &FileId,
     ) -> Result<Option<AccountRecord>, StoreError> {
         read_one(
             &self.connection,
             &format!(
                 "{ACCOUNTS} WHERE a.client = ?1 AND a.home_canonical = ?2
-                     AND a.removed_at IS NOT NULL ORDER BY a.removed_at DESC, a.id DESC LIMIT 1"
+                     AND a.home_file_id = ?3 AND a.removed_at IS NOT NULL AND a.profile_retired = 0
+                     AND NOT EXISTS (SELECT 1 FROM accounts retired WHERE retired.profile_retired = 1
+                       AND (retired.home_canonical = a.home_canonical OR retired.home_file_id = a.home_file_id))
+                     ORDER BY a.removed_at DESC, a.id DESC LIMIT 1"
             ),
-            params![enum_text(client)?, home.as_str()],
+            params![enum_text(client)?, home.as_str(), file_id.as_str()],
             account,
         )
     }
@@ -232,6 +273,14 @@ impl Store {
         Ok(self.connection.query_row(
             "SELECT count(*) FROM accounts WHERE client = ?1",
             [enum_text(client)?],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn retired_profile_identity(&self, file_id: &FileId) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE profile_retired = 1 AND home_file_id = ?1)",
+            [file_id.as_str()],
             |row| row.get(0),
         )?)
     }
@@ -247,6 +296,35 @@ impl Store {
              WHERE b.role_id = ?1 AND b.client = ?2 AND r.removed_at IS NULL",
             params![role, enum_text(client)?],
             |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn profile_role_choices(
+        &self,
+        client: AccountClient,
+    ) -> Result<Vec<ProfileRoleChoice>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT r.id, r.title, r.project_id, b.account_id, i.account_id,
+                    json_extract(g.launch, '$.account_id')
+             FROM roles r JOIN projects p ON p.id = r.project_id
+             LEFT JOIN role_accounts b ON b.role_id = r.id AND b.client = ?1
+             LEFT JOIN account_import_roles i ON i.role_id = r.id AND i.client = ?1
+             LEFT JOIN terminals t ON t.role_id = r.id
+             LEFT JOIN generations g ON g.terminal_id = t.id AND g.n = t.generation
+             WHERE r.removed_at IS NULL AND p.removed_at IS NULL AND r.client = ?1
+             ORDER BY r.id",
+            [enum_text(client)?],
+            |row| {
+                Ok(ProfileRoleChoice {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    project_id: row.get(2)?,
+                    preference: row.get(3)?,
+                    imported: row.get(4)?,
+                    generation_account: row.get(5)?,
+                })
+            },
         )
     }
 
@@ -306,6 +384,27 @@ impl Store {
                ))
              ORDER BY t.id",
             [id],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn history_session_account(
+        &self,
+        client: AccountClient,
+        session: &str,
+    ) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT json_extract(g.launch, '$.account_id') FROM generations g
+             LEFT JOIN roles r ON r.terminal_id = g.terminal_id
+             WHERE json_extract(g.launch, '$.client') = ?1
+               AND length(json_extract(g.launch, '$.account_id')) > 0
+               AND (json_extract(g.launch, '$.session_id') = ?2
+                 OR json_extract(g.launch, '$.adapter.binding.session.id') = ?2
+                 OR (json_extract(r.session, '$.id') = ?2
+                     AND g.n = (SELECT t.generation FROM terminals t WHERE t.id = g.terminal_id)))
+             ORDER BY g.started_at DESC, g.n DESC, g.terminal_id LIMIT 1",
+            params![enum_text(client)?, session],
             |row| Ok(row.get(0)?),
         )
     }
@@ -573,6 +672,7 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
         created_at,
         updated_at,
         removed_at: row.get("removed_at")?,
+        profile_retired: row.get("profile_retired")?,
     })
 }
 
@@ -582,8 +682,8 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
         "INSERT INTO accounts
          (id, client, label, kind, overage, home_path, home_canonical, home_file_id,
           home_location, home_origin, is_default, projection, sole_writer_confirmed_at,
-          sign_in, created_at, updated_at, removed_at, limit_ceiling_percent, adapter_version)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+          sign_in, created_at, updated_at, removed_at, limit_ceiling_percent, adapter_version, profile_retired)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
          ON CONFLICT(id) DO UPDATE SET
           label = excluded.label, kind = excluded.kind, overage = excluded.overage,
           limit_ceiling_percent = excluded.limit_ceiling_percent,
@@ -591,7 +691,9 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
           home_file_id = excluded.home_file_id, home_location = excluded.home_location,
           home_origin = excluded.home_origin, is_default = excluded.is_default,
           projection = excluded.projection, sole_writer_confirmed_at = excluded.sole_writer_confirmed_at,
-          sign_in = excluded.sign_in, updated_at = excluded.updated_at, removed_at = excluded.removed_at",
+          sign_in = excluded.sign_in, updated_at = excluded.updated_at, removed_at = excluded.removed_at,
+          profile_retired = excluded.profile_retired
+         WHERE accounts.profile_retired = 0 OR excluded.profile_retired = 1",
         params![
             account.id, enum_text(account.client)?, account.label, enum_text(account.kind)?,
             enum_text(account.overage)?, account.home.path, row.canonical.as_str(),
@@ -599,6 +701,7 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
             account.is_default, enum_text(account.projection)?, row.sole_writer_confirmed_at,
             to_json(&account.sign_in)?, row.created_at, row.updated_at, row.removed_at,
             account.limit_ceiling_percent, account.client.definition().adapter.version(),
+            row.profile_retired,
         ],
     )?;
     Ok(())

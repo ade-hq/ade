@@ -112,7 +112,7 @@ impl Service {
         explicit: Option<&[AccountBinding]>,
         previous: Option<Vec<AccountBinding>>,
     ) -> Result<Vec<AccountBinding>> {
-        let live = store.accounts().map_err(store_error)?;
+        let live = store.registered_accounts().map_err(store_error)?;
         let mut bindings = Vec::new();
         for choice in explicit.unwrap_or_default() {
             if bindings
@@ -435,8 +435,26 @@ impl Service {
 }
 
 impl Service {
+    pub(crate) fn history_session_allowed(
+        &self,
+        store: &Store,
+        client: AccountClient,
+        session: &str,
+    ) -> Result<bool> {
+        let Some(id) = store
+            .history_session_account(client, session)
+            .map_err(store_error)?
+        else {
+            return Ok(true);
+        };
+        Ok(store.account(&id).map_err(store_error)?.is_some_and(|row| {
+            row.account.client == client && self.check_account_home(&row).is_ok()
+        }))
+    }
+
     /// Resolve shared history without provisioning folders during discovery.
     pub(crate) fn shared_history(&self, row: &AccountRecord) -> Option<PathBuf> {
+        self.require_account_home(row).ok()?;
         let folder = match row.account.client {
             AccountClient::Codex
                 if self.codex_store_home(row).ok()? && self.codex_links_intact(row) =>
@@ -447,5 +465,28 @@ impl Service {
             _ => return None,
         };
         Some(self.accounts_dir().join(folder))
+    }
+
+    /// A plain transcript lookup must not read through a known broken registration.
+    /// An independently verified account can still use its own or shared history.
+    pub(crate) fn plain_history_allowed(
+        &self,
+        accounts: &[AccountRecord],
+        client: AccountClient,
+        home: &Path,
+    ) -> bool {
+        let paths = self.platform.paths.as_ref();
+        let canonical = paths.canonicalize(home).ok();
+        let file_id = paths.file_id(home).ok();
+        !accounts.iter().any(|row| {
+            row.account.client == client
+                && (Path::new(&row.account.home.path) == home
+                    || row.canonical.as_path() == home
+                    || canonical.as_ref() == Some(&row.canonical)
+                    || file_id.as_ref() == Some(&row.file_id)
+                    || (canonical.is_some()
+                        && paths.canonicalize(Path::new(&row.account.home.path)).ok() == canonical))
+                && self.check_account_home(row).is_err()
+        })
     }
 }

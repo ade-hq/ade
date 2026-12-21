@@ -40,7 +40,7 @@ impl Store {
         file_id: &str,
     ) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM accounts WHERE removed_at IS NOT NULL
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE (removed_at IS NOT NULL OR profile_retired = 1)
              AND (home_canonical = ?1 OR home_file_id = ?2))",
             [canonical, file_id],
             |row| row.get(0),
@@ -99,7 +99,7 @@ impl Store {
         let mut digest = Sha256::new();
         for sql in [
             "SELECT id, client, label, kind, overage, home_path, home_canonical, home_file_id,
-                    is_default, limit_ceiling_percent, removed_at IS NOT NULL FROM accounts ORDER BY id",
+                    is_default, limit_ceiling_percent, removed_at IS NOT NULL, profile_retired FROM accounts ORDER BY id",
             "SELECT id, name, path, canonical_path, file_id, state FROM projects
              WHERE removed_at IS NULL ORDER BY id",
             "SELECT * FROM project_account_settings ORDER BY project_id",

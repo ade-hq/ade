@@ -346,6 +346,9 @@ impl Service {
         let Some(mut row) = store.account(&binding.account_id)? else {
             return Ok(None);
         };
+        if self.check_account_home(&row).is_err() {
+            return Ok(None);
+        }
         let (windows, complete) = claude_windows(rate_limits);
         let reading =
             self.accounts
@@ -378,7 +381,7 @@ impl Service {
         let Some(mut row) = store.account(&binding.account_id)? else {
             return Ok(());
         };
-        if row.account.client != AccountClient::QwenCode {
+        if row.account.client != AccountClient::QwenCode || self.check_account_home(&row).is_err() {
             return Ok(());
         }
         let changed = apply_qwen_effect(&self.accounts.limits, store, &mut row, effect, at)?;
@@ -450,9 +453,7 @@ fn lift_expired(
     if marked.state != SignInState::Expired || marked.source != SignInSource::Session {
         return Ok(false);
     }
-    let present = std::path::Path::new(&row.account.home.path)
-        .join("oauth_creds.json")
-        .is_file();
+    let present = row.canonical.as_path().join("oauth_creds.json").is_file();
     let restored = AccountSignIn {
         state: if present {
             SignInState::Configured
@@ -588,6 +589,7 @@ mod qwen_tests {
             created_at: AT,
             updated_at: AT,
             removed_at: None,
+            profile_retired: false,
         };
         store.change_accounts(&[Change::PutAccount(&row)]).unwrap();
         Fixture {
