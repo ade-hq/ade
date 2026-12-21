@@ -480,7 +480,7 @@ export function AccountImport(props: { actions: AccountActions }) {
   }
   function showPreview(next: Preview) {
     cancelPreview();
-    setPendingPinReviews(new Set());
+    setPendingPinReviews(new Set<number>());
     setPreview(next);
     setDirty(false);
   }
