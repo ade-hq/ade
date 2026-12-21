@@ -178,18 +178,20 @@ fn profile_status_requires_both_features_and_preserves_the_old_wire() {
     let paths = &fx.core.client.paths;
     let original = paths.file_id(&home).unwrap();
     let original_path = paths.canonicalize(&home).unwrap();
+    let path_id: FileId = serde_json::from_value(Value::String(format!(
+        "path:{}",
+        fs::canonicalize(&home).unwrap().display()
+    )))
+    .unwrap();
     let parked = home.with_extension("original");
     fs::rename(&home, &parked).unwrap();
     fs::create_dir(&home).unwrap();
     write_catalogue(&home, "replacement-model");
     assert_eq!(paths.canonicalize(&home).unwrap(), original_path);
     let replacement = paths.file_id(&home).unwrap();
-    #[cfg(unix)]
-    assert_ne!(replacement, original);
-    #[cfg(windows)]
-    {
-        // Windows FakePaths uses the canonical path as its identity. Seed the saved
-        // identity of the old directory after replacing the actual fixture directory.
+    if original == path_id {
+        // The path-based fake keeps its ID across replacement. Give the saved
+        // registration a distinct synthetic identity.
         assert_eq!(replacement, original);
         assert_eq!(
             fx.db()
@@ -200,6 +202,8 @@ fn profile_status_requires_both_features_and_preserves_the_old_wire() {
                 .unwrap(),
             1
         );
+    } else {
+        assert_ne!(replacement, original);
     }
 
     fx.restart();
