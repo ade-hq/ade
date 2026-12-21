@@ -734,7 +734,7 @@ fn linked_checkout(core: &Core, project: &str) -> (String, PathBuf) {
     let root = core.root.path().canonicalize().unwrap();
     let main = root.join("team");
     let linked = root.join("linked");
-    let config = root.join("fixture-gitconfig");
+    let config = core.root.path().join("fixture-gitconfig");
     fs::write(&config, "").unwrap();
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git")
