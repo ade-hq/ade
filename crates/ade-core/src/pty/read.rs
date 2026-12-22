@@ -156,6 +156,20 @@ mod tests {
         );
     }
 
+    /// The terminal view's tests hold the tab to the same line.
+    #[test]
+    fn a_wide_sign_takes_two_cells() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/terminal/wide-sign.json"))
+                .unwrap();
+        let mut parser = parser(3, 20);
+        parser.process(fixture["output"].as_str().unwrap().as_bytes());
+        assert_eq!(
+            plain_lines(parser.screen_mut(), 100).1,
+            [fixture["line"].as_str().unwrap()]
+        );
+    }
+
     #[test]
     fn wide_screen_keeps_newest_complete_rows_below_the_byte_cap() {
         let mut parser = parser(12, 500);

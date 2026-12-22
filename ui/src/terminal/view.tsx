@@ -22,6 +22,7 @@ import { screenReaderMode } from "./preferences";
 import { suppressTerminalReplies } from "./queries";
 import { noteSubmitted } from "./submitted";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
+import { useWideSigns } from "./sign-width";
 import { MIN_FONT_SIZE, wantedAtBase } from "./size";
 import { terminalTheme } from "./theme";
 import "@xterm/xterm/css/xterm.css";
@@ -235,6 +236,7 @@ export function TerminalView(props: {
       linkHandler: agentOutput() ? agentLinkHandler : undefined,
     });
     suppressTerminalReplies(terminal.parser);
+    useWideSigns(terminal);
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(host);

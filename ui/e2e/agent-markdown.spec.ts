@@ -1,8 +1,10 @@
 // ADE-434: agents' Markdown drawn with the app's own elements, in a reply, a
-// review report and a task's description. The core is a bridge in the page that
-// serves one team project with a role's tab, its dialogue and two tasks.
+// review report and a task's description, and the cells an emoji takes in the
+// terminal. The core is a bridge in the page that serves one team project with
+// a role's tab, its dialogue and two tasks.
 //
 // The frames go to the test's output folder, one folder for each browser.
+import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
@@ -26,6 +28,17 @@ const at = "2026-12-22T10:00:00.000Z";
 const sessionId = "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a";
 const uuid = (n: number) =>
   `01a254bc-f780-7009-8009-${String(n).padStart(12, "0")}`;
+
+/** What a program printed, and the line the core's screen has for it. */
+const wideSign = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../crates/ade-core/tests/fixtures/terminal/wide-sign.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+) as { output: string; line: string };
 
 const makefile = "build:\n\tcargo build \\\n\t\t--release\n\n  # end";
 const indent = (text: string, by: string) => text.replace(/^(?=.)/gm, () => by);
@@ -62,6 +75,8 @@ const copy = {
     header: ["File", "State", "Lines"],
     state: "checked",
     small: "Details",
+    attach: "Attach",
+    detach: "Detach",
     wideHeader: ["Module", "What changed", "Path", "Owner", "Status", "Notes"],
     wideCell: "Validation moved to one place",
     wideTitle: "Table and long code",
@@ -88,6 +103,8 @@ const copy = {
     header: ["Файл", "Состояние", "Строки"],
     state: "проверено",
     small: "Подробности",
+    attach: "Подключить",
+    detach: "Отключить",
     wideHeader: [
       "Модуль",
       "Что изменилось",
@@ -242,9 +259,12 @@ type Setup = FixtureBuild & {
   tasks: Common_TaskDetail[];
   replies: Common_DialogueItem[];
   report: string;
+  /** What the core replays to a view that attaches again. */
+  screen: string;
 };
 
 type Fixture = {
+  ADE_PAINT(text: string): void;
   ADE_COPIES: string[];
   ADE_OPENED: unknown[];
   ADE_REPLY(text: string): void;
@@ -294,6 +314,8 @@ function bridge(setup: Setup) {
   let ev = 1;
   let subscription = 0;
   let terminalEvents = 0;
+  let stream = 0;
+  let sequence = 0;
   const lineBytes = 400;
   const size = () => setup.replies.length * lineBytes;
   const send = (frame: object) => {
@@ -302,6 +324,20 @@ function bridge(setup: Setup) {
     message.set(payload, 1);
     channel?.({ index: index++, message });
   };
+
+  function terminalFrame(kind: "snapshot" | "output", text: string) {
+    const bytes = encoder.encode(text);
+    const message = new Uint8Array(1 + 16 + bytes.length);
+    message[0] = 1;
+    const header = new DataView(message.buffer, 1);
+    header.setUint8(0, kind === "snapshot" ? 2 : 1);
+    header.setUint8(1, kind === "snapshot" ? 1 : 0);
+    header.setUint32(4, stream);
+    header.setBigUint64(8, BigInt(sequence));
+    message.set(bytes, 17);
+    channel?.({ index: index++, message });
+    if (kind === "output") sequence += bytes.length;
+  }
 
   function answer(op: string, args: Record<string, unknown>) {
     switch (op) {
@@ -350,6 +386,23 @@ function bridge(setup: Setup) {
           report: setup.tasks.flatMap((row) => row.reviews)[0]?.report,
           text: setup.report,
         };
+      case "terminal.attach":
+        stream++;
+        return {
+          stream,
+          mode: "control",
+          mode_used: "snapshot",
+          output_epoch: epoch,
+          size: { cols: 32, rows: 14 },
+          state: setup.terminal.state,
+          generation: 1,
+          seq_head: sequence,
+          size_owner: false,
+        };
+      case "terminal.detach":
+        return { stream };
+      case "terminal.resize":
+        return { size: { cols: 32, rows: 14 } };
       case "dialogue.read": {
         const after = typeof args.after === "number" ? args.after : 0;
         return {
@@ -383,6 +436,7 @@ function bridge(setup: Setup) {
     ADE_RENDERER: "dom",
     ADE_COPIES: copies,
     ADE_OPENED: opened,
+    ADE_PAINT: (text: string) => terminalFrame("output", text),
     ADE_REPLY(text: string) {
       setup.replies.push({
         kind: "message",
@@ -461,6 +515,24 @@ function bridge(setup: Setup) {
                     },
                   },
             );
+            if (frame.op === "terminal.attach") {
+              const text = stream > 1 ? setup.screen : "";
+              send({
+                t: "evt",
+                stream,
+                name: "stream.snapshot",
+                data: {
+                  snap: 1,
+                  seq: sequence,
+                  generation: 1,
+                  cols: 32,
+                  rows: 14,
+                  encoding: "vt-replay-1",
+                  bytes: encoder.encode(text).length,
+                },
+              });
+              if (text) terminalFrame("snapshot", text);
+            }
             return null;
           }
           default:
@@ -477,22 +549,25 @@ async function open(
   width: number,
   replies: { text: string; truncated?: boolean }[],
   tab: string,
+  running = false,
 ) {
   await page.setViewportSize({ width, height: width < 700 ? 844 : 1400 });
   const source = terminals.find((row) => row.id === workerTerminal);
   if (!source?.agent) throw new Error("The fixture needs the worker's tab");
   const terminal: Common_Terminal = {
     ...source,
-    state: "exited",
-    exit: {
-      reason: "closed",
-      status: { kind: "unix_code", code: 0 },
-      forced: false,
-      at,
-    },
+    state: running ? "running" : "exited",
+    exit: running
+      ? null
+      : {
+          reason: "closed",
+          status: { kind: "unix_code", code: 0 },
+          forced: false,
+          at,
+        },
     agent: {
       ...source.agent,
-      state: "ended",
+      state: running ? "running" : "ended",
       session: { ...source.agent.session, verification: "verified" },
     },
   };
@@ -519,6 +594,7 @@ async function open(
       text,
       truncated: truncated ?? false,
     })),
+    screen: wideSign.line,
     report: `${everything(locale)}\n\n${wide(locale)}\n\`\`\`\n`,
   });
   await page.goto(`/?project=${teamId}&${tab}`);
@@ -608,6 +684,25 @@ function brokenWords(view: Locator): Promise<string[]> {
     }
     return found;
   });
+}
+
+/** The cell of a 32-column terminal row that a letter is drawn in. */
+function cellOf(line: Locator, letter: string): Promise<number | undefined> {
+  return line.evaluate((row, letter) => {
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const at = (node.textContent ?? "").indexOf(letter);
+      if (at < 0) continue;
+      const range = new Range();
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      const box = row.getBoundingClientRect();
+      const left = range.getBoundingClientRect().left - box.left;
+      return Math.round(left / (box.width / 32));
+    }
+    return undefined;
+  }, letter);
 }
 
 /** What every place that shows an agent's Markdown must hold to. */
@@ -786,6 +881,45 @@ for (const locale of ["en", "ru"] as const) {
           element.scrollIntoView({ block: "start" }),
         );
         await shot(page, { path: info.outputPath(name("task")) });
+      });
+
+      test("an emoji takes two cells, live and after reattaching", async ({
+        page,
+      }, info) => {
+        await open(
+          page,
+          locale,
+          width,
+          [],
+          `tab=terminals&terminal=${workerTerminal}`,
+          true,
+        );
+        const view = page.locator(".role-view-terminal");
+        const screen = view.locator(".terminal-screen");
+        await expect(screen).toHaveAttribute("data-attachment", "attached");
+        await expect(screen).toHaveAttribute("data-cols", "32");
+        const paint = (output: string) =>
+          page.evaluate(
+            (output) => (window as unknown as Fixture).ADE_PAINT(output),
+            output,
+          );
+        const line = screen.locator(".xterm-rows > div").first();
+        await paint(wideSign.output);
+        await expect(line).toHaveText(wideSign.line);
+        await expect.poll(() => cellOf(line, "X")).toBe(4);
+
+        await view
+          .getByRole("button", { name: text.detach, exact: true })
+          .click();
+        await view
+          .getByRole("button", { name: text.attach, exact: true })
+          .click();
+        await expect(screen).toHaveAttribute("data-attachment", "attached");
+        await expect(line).toHaveText(wideSign.line);
+        await expect.poll(() => cellOf(line, "X")).toBe(4);
+        await shot(page, { path: info.outputPath(name("terminal")) });
+        await paint("\x1b[1;5HY");
+        await expect(line).toHaveText(wideSign.line.replace("X", "Y"));
       });
 
       const name = (view: string) => `ade-434-${view}-${locale}-${width}.png`;

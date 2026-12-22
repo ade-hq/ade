@@ -434,6 +434,21 @@
       ]
     },
     {
+      "id": "xterm-addon-unicode11",
+      "name": "@xterm/addon-unicode11",
+      "version": "0.9.0",
+      "licence": "MIT",
+      "delivery": "embedded",
+      "mention": "@xterm/addon-unicode11 0.9.0",
+      "locks": [
+        {
+          "ecosystem": "npm",
+          "name": "@xterm/addon-unicode11",
+          "version": "0.9.0"
+        }
+      ]
+    },
+    {
       "id": "ws-stream-wasm",
       "name": "ws_stream_wasm",
       "version": "0.7.5",
