@@ -2,6 +2,7 @@
 # One line per package: name, version, licence (registry metadata of that version, 2026-12-11). Checked by scripts/check-inventory.mjs.
 csstype	3.2.4	MIT
 jsqr	1.4.0	Apache-2.0
+marked	18.4.4	MIT
 seroval	1.9.0	MIT
 seroval-plugins	1.9.0	MIT
 solid-js	2.0.5	MIT

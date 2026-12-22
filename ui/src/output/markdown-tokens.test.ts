@@ -1,0 +1,166 @@
+import type { MarkedToken, Tokens } from "marked";
+import { describe, expect, it } from "vitest";
+import { webTarget } from "./detect";
+import { codeAction, known, parseMarkdown, tokenLink } from "./markdown-tokens";
+
+/** Every token of the text, the ones inside others too. */
+function all(tokens: MarkedToken[]): MarkedToken[] {
+  return tokens.flatMap((token) => {
+    if (token.type === "list")
+      return [token, ...token.items.flatMap((item) => all(known(item.tokens)))];
+    if (token.type === "table")
+      return [
+        token,
+        ...[token.header, ...token.rows]
+          .flat()
+          .flatMap((cell) => all(known(cell.tokens))),
+      ];
+    return "tokens" in token ? [token, ...all(known(token.tokens))] : [token];
+  });
+}
+
+function code(body: string, truncated = false) {
+  return all(parseMarkdown(body, truncated))
+    .filter((token): token is Tokens.Code => token.type === "code")
+    .map(codeAction)
+    .map(({ kind, label, value }) => ({ kind, label, value }));
+}
+
+/** The labels and targets a reader can open. */
+function links(body: string, truncated = false) {
+  return all(parseMarkdown(body, truncated))
+    .filter((token): token is Tokens.Link => token.type === "link")
+    .map(tokenLink)
+    .filter(({ value }) => webTarget(value))
+    .map(({ label, value }) => [label, value]);
+}
+
+const indent = (text: string, by: string) => text.replace(/^(?=.)/gm, () => by);
+
+describe("an agent's Markdown", () => {
+  const makefile = "all:\n\tcc\t-o x  \n\t\tdeep\n\n  two spaces\n\t end";
+  const fenced = "```make\n" + makefile + "\n```";
+
+  it("copies code with the tabs and line breaks it was written with", () => {
+    const quoted = (text: string, by: string) =>
+      indent(text, by).replaceAll("\n\n", `\n${by.trimEnd()}\n`);
+    for (const [place, body] of [
+      ["alone", fenced],
+      ["in a list", `- one\n\n${indent(fenced, "  ")}`],
+      ["in a nested list", `- one\n  - two\n\n${indent(fenced, "    ")}`],
+      [
+        "three lists deep",
+        `1. one\n   - two\n     - three\n${indent(fenced, "       ")}`,
+      ],
+      ["in a list with a tab", `-\tone\n\n${indent(fenced, "\t")}`],
+      ["in a quote", quoted(fenced, "> ")],
+      ["in a list in a quote", `> - one\n${quoted(fenced, ">   ")}`],
+      [
+        "in a nested list in a quote",
+        `> - 1\n>   - 2\n${quoted(fenced, ">     ")}`,
+      ],
+      ["in a quote in a list", `- one\n${quoted(fenced, "  > ")}`],
+    ] as const)
+      expect(code(body), place).toEqual([
+        { kind: "code", label: "make", value: makefile },
+      ]);
+  });
+
+  it("keeps CRLF line breaks inside the code and none at its end", () => {
+    const windows = (text: string) => text.replaceAll("\n", "\r\n");
+    expect(code(windows(`Run:\n${fenced}\nand look.`))).toEqual([
+      { kind: "code", label: "make", value: windows(makefile) },
+    ]);
+    expect(
+      code(windows(`- one\n  - two\n\n${indent(fenced, "    ")}`))[0]?.value,
+    ).toBe(windows(makefile));
+    expect(code("```\r\na\r\n\r\n```\r\n")[0]?.value).toBe("a\r\n");
+  });
+
+  it("tells shell, other and unfinished blocks apart", () => {
+    expect(code("~~~sh\nls\n~~~\n\n```ts title=x\nlet a;\n```")).toEqual([
+      { kind: "command", label: "sh", value: "ls" },
+      { kind: "code", label: "ts", value: "let a;" },
+    ]);
+    expect(code("````md\n```sh\nls\n```\n````")).toEqual([
+      { kind: "code", label: "md", value: "```sh\nls\n```" },
+    ]);
+    for (const truncated of [true, false])
+      expect(code("Run:\n```sh\nprintf 'part", truncated)).toEqual([
+        { kind: "partial", label: "sh", value: "printf 'part" },
+      ]);
+    expect(code("```")).toEqual([{ kind: "partial", label: "", value: "" }]);
+    expect(code("- one\n  ```sh\n  ls\n\nafter")[0]?.kind).toBe("partial");
+  });
+
+  it("opens HTTP(S) targets only and keeps the others' source", () => {
+    const body =
+      "[a](javascript:alert(1)) <javascript:alert(2)> [b](data:text/html,x) " +
+      "[c](file:///etc/hosts) [d](./notes.md) [e](https://name@example.org/) " +
+      "www.example.org name@example.org ![f](https://example.org/f.png) " +
+      "[g](https://example.org/g)";
+    expect(links(body)).toEqual([["g", "https://example.org/g"]]);
+    expect(
+      all(parseMarkdown(body))
+        .filter(({ type }) => type === "link" || type === "image")
+        .map(({ raw }) => raw),
+    ).toEqual(
+      expect.arrayContaining([
+        "[a](javascript:alert(1))",
+        "<javascript:alert(2)>",
+        "![f](https://example.org/f.png)",
+      ]),
+    );
+  });
+
+  it("ends a bare address where the sentence goes on", () => {
+    expect(
+      links(
+        "«https://example.org/run». (https://example.org/a(b)) " +
+          "**https://example.org/c**, https://example.org/_d_*e*?q=1!",
+      ).map(([, target]) => target),
+    ).toEqual([
+      "https://example.org/run",
+      "https://example.org/a(b)",
+      "https://example.org/c",
+      "https://example.org/_d_*e*?q=1",
+    ]);
+  });
+
+  it("shows a link's label as text and where it leads", () => {
+    expect(
+      links("[**Bold** `code`][1]\n\n[1]: https://example.org/one"),
+    ).toEqual([["Bold code", "https://example.org/one"]]);
+    expect(links("[https://bank.example](https://other.example)")).toEqual([
+      ["https://bank.example", "https://other.example"],
+    ]);
+  });
+
+  it("does not open an address that the cut may have halved", () => {
+    const start = "https://example.org/whole and https://example.org/ha";
+    expect(links(start, true)).toEqual([
+      ["https://example.org/whole", "https://example.org/whole"],
+    ]);
+    expect(links(start)).toHaveLength(2);
+    expect(links(`${start}\n`, true)).toHaveLength(2);
+    expect(links("[g][1]\n\n[1]: https://example.org/ha", true)).toEqual([]);
+  });
+
+  it("keeps HTML and single tildes as the agent wrote them", () => {
+    const body = "<b onclick=x>hi</b> ~/a and 3~4, 5~6 ~~gone~~";
+    const tokens = all(parseMarkdown(body));
+    expect(
+      tokens.filter(({ type }) => type === "html").map(({ raw }) => raw),
+    ).toEqual(["<b onclick=x>", "</b>"]);
+    expect(
+      tokens.filter(({ type }) => type === "del").map(({ raw }) => raw),
+    ).toEqual(["~~gone~~"]);
+  });
+
+  it("falls back to the source when the nesting is too deep to parse", () => {
+    const body = "> ".repeat(4000) + "x";
+    const tokens = parseMarkdown(body);
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0]?.raw).toBe(body);
+  });
+});

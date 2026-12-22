@@ -419,6 +419,21 @@
       ]
     },
     {
+      "id": "marked",
+      "name": "marked",
+      "version": "18.4.4",
+      "licence": "MIT",
+      "delivery": "embedded",
+      "mention": "marked 18.4.4",
+      "locks": [
+        {
+          "ecosystem": "npm",
+          "name": "marked",
+          "version": "18.4.4"
+        }
+      ]
+    },
+    {
       "id": "ws-stream-wasm",
       "name": "ws_stream_wasm",
       "version": "0.7.5",
