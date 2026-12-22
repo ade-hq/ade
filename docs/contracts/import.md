@@ -27,8 +27,9 @@ types describe the input profile, without sample account or role data.
   short list of names in `crates/ade-core/src/accounts/import/input.rs` decides, for known and unknown
   fields alike: `api`, `billing`, `burstMax`, `claudeReserve`, `claudeReserveFloorPct`,
   `claudeReserveMinHours`, `claudeReserveStays`, `codexNewTaskMaxPct`, `credits`, `effortPair`,
-  `fableStopPct`, `fanoutGuard`, `grantRouting`, `groups`, `hours`, `newWorkerRoomPct`, `overflow`,
-  `ownerPolicy` and `workersPerDay`. An unknown name outside the list is an ordinary skipped field.
+  `fableStopPct`, `fanoutGuard`, `grantRouting`, `groups`, `hours`, `limits`, `newWorkerRoomPct`,
+  `oneShot`, `overflow`, `ownerPolicy`, `priceUsd`, `workersPerDay` and `wtClean`. An unknown
+  name outside the list is an ordinary skipped field.
 - Read the two selected regular files with the expected leaf names. Realistic event: a router backup
   sits beside the live config and the owner picks the dated backup in the file picker.
 - Treat referenced paths as metadata. The importer opens no key files, auth stores, transcripts or
@@ -236,9 +237,9 @@ is running or bound to a different session.
   that session candidates, language and ordered read paths survive a core restart.
 - Cover a legacy pair with absent optional settings. Accept unknown fields at
   the top and deep in a file, name them, and list rules apart from ordinary fields. Refuse changed
-  versions, wrong types, duplicate keys and IDs, and malformed nested fields. Verify the paid results
-  are deferred and active native settings are protected. Check that field errors contain no input
-  values.
+  versions, wrong types, duplicate known keys, duplicate IDs and malformed nested fields. Verify the
+  paid results are deferred and active native settings are protected. Check that field errors contain
+  no input values.
 - Check both paths for pins and roles that refer to a skipped or held account. A reduced pin
   and a different role account must be visible owner choices before confirmation.
 - Use project-qualified titles with the role word in different positions. Assert that owner-confirmed

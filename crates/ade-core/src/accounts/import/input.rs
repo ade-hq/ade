@@ -140,10 +140,14 @@ const RULES: &[&str] = &[
     "grantRouting",
     "groups",
     "hours",
+    "limits",
     "newWorkerRoomPct",
+    "oneShot",
     "overflow",
     "ownerPolicy",
+    "priceUsd",
     "workersPerDay",
+    "wtClean",
 ];
 
 pub(super) struct Inputs {

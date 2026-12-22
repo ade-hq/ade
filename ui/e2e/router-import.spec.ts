@@ -407,11 +407,11 @@ for (const locale of ["en", "ru"] as const) {
 const rules = [
   "accounts.json/accounts[]/api/billing",
   "accounts.json/burstMax",
+  "accounts.json/limits",
   "accounts.json/ownerPolicy",
 ];
 const skipped = [
   "accounts.json/accounts[]/usageConfigDir",
-  "accounts.json/limits",
   "compact.json/duty/restoreWaitMin",
   "compact.json/sessions[]/model",
 ];
