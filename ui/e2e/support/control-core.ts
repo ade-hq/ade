@@ -852,6 +852,16 @@ function controlBridge(setup: BridgeSetup) {
     return true;
   }
 
+  /** An approval denied in another window. */
+  function settleApproval(id: string) {
+    const approval = approvals.find((item) => item.id === id);
+    if (!approval) return false;
+    approval.state = "denied";
+    approval.decided_at = new Date().toISOString();
+    publish("control.approval.updated", { approval });
+    return true;
+  }
+
   /** The operations of the lists; undefined for any other. */
   function answerWaiting(
     id: number,
@@ -929,7 +939,7 @@ function controlBridge(setup: BridgeSetup) {
   }
   const probe: WaitingProbe = (action, id = "") => {
     if (action === "answer") {
-      if (!settlePermission(id)) settleWaiting(id);
+      if (!settlePermission(id) && !settleApproval(id)) settleWaiting(id);
     } else waiting?.failing.clear();
   };
   Object.assign(window, { ADE_CONTROL_WAITING: probe });

@@ -75,6 +75,9 @@ export function openProjectReads(
   let closed = false;
   let sub: number | undefined;
   let joining = false;
+  // A subscription starts with a gap before it, in which another task's merge
+  // may have moved the target: the next list has every check asked anew.
+  let gap = false;
   // Held beside its signal: a queued check runs before the signal's flush.
   let latest: ReadonlyMap<string, Check> = new Map();
   const [checks, setChecks] = createSignal(latest);
@@ -124,7 +127,10 @@ export function openProjectReads(
           });
           return { rows: page.tasks, next: page.next };
         });
-        if (!closed) checkMerges(rows);
+        if (!closed) {
+          checkMerges(rows, gap);
+          gap = false;
+        }
         return rows;
       })
     : null;
@@ -190,32 +196,34 @@ export function openProjectReads(
     joining = true;
     for (const reader of readers)
       if (reader.latest().state === "failed") reader.mark("loading");
-    client
-      .request(
-        "events.subscribe",
-        {
-          topics: [
-            ...(proposals ? (["owner_pages"] as const) : []),
-            ...(questions ? (["tasks"] as const) : []),
-          ],
-          project_id: projectId,
-        },
-        (reply) => {
-          if (closed) leave(reply.sub);
-          else sub = reply.sub;
-        },
-      )
-      // Neither topic has a snapshot: the lists are read after subscribing.
-      .then(
-        () => {
-          joining = false;
-          for (const reader of readers) reader.refresh();
-        },
-        () => {
-          joining = false;
-          for (const reader of readers) reader.mark("failed");
-        },
-      );
+    // In its turn: the core takes 64 requests at once (core-ipc.md 2.4), and
+    // there may be more projects than that.
+    queues.lists(async () => {
+      if (closed) return;
+      try {
+        await client.request(
+          "events.subscribe",
+          {
+            topics: [
+              ...(proposals ? (["owner_pages"] as const) : []),
+              ...(questions ? (["tasks"] as const) : []),
+            ],
+            project_id: projectId,
+          },
+          (reply) => {
+            if (closed) leave(reply.sub);
+            else sub = reply.sub;
+          },
+        );
+        // Neither topic has a snapshot: the lists are read after subscribing.
+        gap = true;
+        for (const reader of readers) reader.refresh();
+      } catch {
+        for (const reader of readers) reader.mark("failed");
+      } finally {
+        joining = false;
+      }
+    });
   }
 
   const unlisten = client.onEvent((event) => {

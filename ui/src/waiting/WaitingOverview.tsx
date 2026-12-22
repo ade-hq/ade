@@ -11,8 +11,7 @@ import {
   createUniqueId,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { KeptConsents } from "../core/ApprovalRows";
-import { ApprovalsOverview } from "../core/ApprovalsOverview";
+import { ApprovalRows, KeptConsents } from "../core/ApprovalRows";
 import { strings } from "../strings";
 import {
   MergeRow,
@@ -63,8 +62,11 @@ export function WaitingOverview(props: {
   return (
     <div
       class="waiting-page"
+      aria-busy={waiting().loading() ? "true" : undefined}
       ref={(element) => (page = element)}
       onFocusIn={noteFocus}
+      // Safari gives a pressed button no focus.
+      onClick={noteFocus}
     >
       <KeptConsents projectName={nameOf} />
       <For each={shown()}>
@@ -118,10 +120,11 @@ export function WaitingOverview(props: {
               </Match>
               <Match when={kind === "approvals" && waiting().control()}>
                 {(actions) => (
-                  <ApprovalsOverview
+                  <ApprovalRows
                     actions={actions()}
                     approvals={waiting().approvals().rows}
-                    projectName={(id) => waiting().projectName(id)}
+                    initial={5}
+                    projectName={nameOf}
                   />
                 )}
               </Match>

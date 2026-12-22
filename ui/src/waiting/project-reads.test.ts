@@ -37,7 +37,9 @@ function fakeCore(answers: Record<string, Answer>) {
     ) {
       asked.push(op);
       const result =
-        op === "events.subscribe" ? { sub: 7 } : await answers[op]?.(args);
+        op === "events.subscribe" && !answers[op]
+          ? { sub: 7 }
+          : await answers[op]?.(args);
       if (result === undefined) throw new Error(`refused: ${op}`);
       accept?.(result);
       return result;
@@ -125,31 +127,31 @@ test("a change during a read is read after it", async () => {
   reads.close();
 });
 
-test("a task counts as ready only while its check passes", async () => {
-  let ready = false;
-  const task = {
+/** A project with one task at the step `merge`, as `now` says it stands. */
+function mergeCore(now: { ready: boolean; ci: string }) {
+  const task = () => ({
     id: taskId,
     project_id: projectId,
     key: "PAY-7",
     state: "open",
     step: "merge",
     head,
-    ci: "none",
+    ci: now.ci,
     stacked_on: null,
     updated_at: "2026-01-01T00:00:00.000Z",
     merge: null,
-  };
+  });
   const core = fakeCore({
     "mail.list": () => ({ messages: [], next: null }),
-    "task.list": () => ({ tasks: [{ ...task }], next: null }),
-    "task.get": () => ({ task: { ...task } }),
+    "task.list": () => ({ tasks: [task()], next: null }),
+    "task.get": () => ({ task: task() }),
     "merge.check": () => ({
       check: {
         project_id: projectId,
         target: "main",
         target_head: base,
         integration_head: head,
-        ready,
+        ready: now.ready,
         items: [],
         members: [
           {
@@ -160,10 +162,16 @@ test("a task counts as ready only while its check passes", async () => {
             commits: [],
           },
         ],
-        at: task.updated_at,
+        at: task().updated_at,
       },
     }),
   });
+  return { core, task };
+}
+
+test("a task counts as ready only while its check passes", async () => {
+  const now = { ready: false, ci: "none" };
+  const { core, task } = mergeCore(now);
   const reads = openProjectReads(
     core.client,
     projectId,
@@ -175,16 +183,75 @@ test("a task counts as ready only while its check passes", async () => {
     return reads.checks().get(taskId)?.verdict;
   };
   await expect.poll(verdict).toBe("waits");
-  ready = true;
-  task.ci = "passed";
-  core.publish("task.updated", { task: { ...task }, event: null });
+  now.ready = true;
+  now.ci = "passed";
+  core.publish("task.updated", { task: task(), event: null });
   await expect.poll(verdict).toBe("ready");
   // Nothing about the task moved: it is not checked again.
   const checked = core.asked.filter((op) => op === "merge.check").length;
-  core.publish("task.updated", { task: { ...task }, event: null });
+  core.publish("task.updated", { task: task(), event: null });
   await expect
     .poll(() => core.asked.filter((op) => op === "task.list").length)
     .toBe(3);
   expect(core.asked.filter((op) => op === "merge.check")).toHaveLength(checked);
   reads.close();
+});
+
+test("after lost events a ready task is checked again, though it did not change", async () => {
+  const now = { ready: true, ci: "passed" };
+  const { core } = mergeCore(now);
+  const reads = openProjectReads(
+    core.client,
+    projectId,
+    { proposals: false, tasks: true },
+    queues(),
+  );
+  const verdict = () => {
+    flush();
+    return reads.checks().get(taskId)?.verdict;
+  };
+  await expect.poll(verdict).toBe("ready");
+  // Another task was merged in the gap: this one no longer fits the target.
+  now.ready = false;
+  core.publish("events.lagged", { cursor: { epoch: "core", ev: 9 } });
+  await expect.poll(verdict).toBe("waits");
+  reads.close();
+});
+
+test("65 projects stay within the core's limit of requests, and a closed one asks nothing", async () => {
+  const limit = 64;
+  const subscribed: unknown[] = [];
+  let inFlight = 0;
+  /** Answers late, and refuses what is over the limit, as the core does. */
+  const late = (result: object) => async (args: Record<string, unknown>) => {
+    if (inFlight >= limit) return undefined;
+    inFlight += 1;
+    if (!("state" in args)) subscribed.push(args.project_id);
+    await new Promise((resolve) => setTimeout(resolve));
+    inFlight -= 1;
+    return result;
+  };
+  const core = fakeCore({
+    "events.subscribe": late({ sub: 7 }),
+    "proposal.list": late({ proposals: [], next_cursor: null }),
+  });
+  const shared = queues();
+  const ids = Array.from({ length: 65 }, (_, index) => `project-${index}`);
+  const open = (id: string) =>
+    openProjectReads(
+      core.client,
+      id,
+      { proposals: true, tasks: false },
+      shared,
+    );
+  const feeds = ids.map(open);
+  open("closed").close();
+  const states = () =>
+    new Set(feeds.map((feed) => feed.proposals?.latest().state));
+  await expect
+    .poll(() => states().has("loading"), { timeout: 4_000 })
+    .toBe(false);
+  expect(states()).toEqual(new Set(["ready"]));
+  expect(subscribed).toEqual(ids);
+  for (const feed of feeds) feed.close();
 });

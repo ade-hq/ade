@@ -291,3 +291,48 @@ export const longTitleWaits = () => {
   setup.waiting.proposals = [proposal(oldProposal, teamId, longTitle, 30)];
   return setup;
 };
+
+/** The only list that has something to say was refused. */
+export const nothingKnown = () => {
+  const setup = nothingWaits();
+  setup.waiting.failing = [`proposal.list:${storeId}`];
+  return setup;
+};
+
+/** `count` approvals and nothing else, the oldest first, of two projects in turn. */
+export const approvalsWait = (count: number) => {
+  const setup = nothingWaits();
+  setup.approvals = tenPending()
+    .slice(0, count)
+    .reverse()
+    .map((item, index) => ({
+      ...item,
+      project_id: index % 2 === 0 ? teamId : singleId,
+    }));
+  return setup;
+};
+
+/**
+ * A plain terminal stands first in both projects, so a project opened without
+ * a word about the tab shows that one.
+ */
+export const besideOtherTabs = () => {
+  const setup = everythingWaits();
+  const others = [teamId, singleId].map((projectId, index): Common_Terminal => {
+    const { agent: _agent, ...plain } = structuredClone(terminals[0]!);
+    return {
+      ...plain,
+      id: uuid(40 + index),
+      project_id: projectId,
+      shell: { program: "/usr/bin/fish", args: [] },
+      title: "fish",
+      title_user: null,
+      accounts: [],
+    };
+  });
+  setup.waiting.terminals = [
+    ...others,
+    ...setup.waiting.terminals.map((item) => ({ ...item, position: 1 })),
+  ];
+  return setup;
+};

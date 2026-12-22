@@ -278,6 +278,10 @@ export function createWaiting(source: ProjectsSource) {
     total: createMemo(() =>
       waitingKinds.reduce((sum, kind) => sum + kinds[kind]().rows.length, 0),
     ),
+    /** Whether any list is still on its way, also beside one that failed. */
+    loading: createMemo(() =>
+      waitingKinds.some((kind) => kinds[kind]().loading),
+    ),
     /** `away` without a connection; `failed` while any list did not answer. */
     state: createMemo((): "away" | "loading" | "failed" | "ready" => {
       if (core && !core.terminalClient()) return "away";

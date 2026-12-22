@@ -15,11 +15,14 @@ import {
   workerTerminal,
 } from "./support/control-core";
 import {
+  approvalsWait,
+  besideOtherTabs,
   everythingWaits,
   longTitle,
   longTitleWaits,
   newProposal,
   newQuestion,
+  nothingKnown,
   nothingWaits,
   oldProposal,
   oldQuestion,
@@ -93,6 +96,18 @@ const order = (page: Page, name: string) =>
 const railCount = (page: Page) =>
   page.locator(".workspace > .sections .section-count .visually-hidden");
 
+/** The tab a project shows in «Терминалы». */
+const shownTab = (page: Page) =>
+  page.locator('.terminal-tab[aria-selected="true"]');
+
+/** Every list has answered or refused, so nothing on the page is on its way. */
+async function settled(page: Page) {
+  await expect(page.locator('.waiting-page[aria-busy="true"]')).toHaveCount(0);
+  await expect(
+    page.locator('.section-count[data-state="loading"]'),
+  ).toHaveCount(0);
+}
+
 async function noSideScroll(page: Page, width: number) {
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
@@ -109,8 +124,11 @@ for (const width of widths) {
       name: string,
       fullPage = true,
     ) => {
+      await settled(page);
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
       await noSideScroll(page, width);
-      await page.evaluate(() => document.fonts.ready);
       await shot(page, {
         path: info.outputPath(`ade-441-${name}-${at}.png`),
         animations: "disabled",
@@ -202,6 +220,9 @@ for (const width of widths) {
       await expect(
         page.getByRole("tab", { name: text.agents, exact: true }),
       ).toHaveCount(0);
+      // The panel counts every project; below 1200 it is behind the menu.
+      if (width >= 1200)
+        await expect(railCount(page)).toHaveText(text.count(9));
       await frame(page, info, "project-one-agent");
     });
 
@@ -333,19 +354,23 @@ test("a role's permission request is answered in place", async ({ page }) => {
   ]);
 });
 
-test("a permission request opens its dialogue, and an answer there takes the row away", async ({
+test("a permission request opens its own dialogue, and an answer there takes the row away", async ({
   page,
 }) => {
-  await open(page, everythingWaits());
+  await open(page, besideOtherTabs());
   const asked = row(page, agentTerminal);
   await asked.getByRole("button").first().click();
   await asked
     .getByRole("button", { name: "Открыть диалог", exact: true })
     .click();
-  await expect
-    .poll(() => new URL(page.url()).searchParams.get("project"))
-    .toBe(singleId);
-  await waitingCore(page, "answer", agentTerminal);
+  await expect(shownTab(page)).toHaveAttribute("data-terminal", agentTerminal);
+  expect(new URL(page.url()).searchParams.get("project")).toBe(singleId);
+  const request = page.locator(".managed-composer .managed-approval");
+  await expect(request.locator("pre")).toContainText("npm run build");
+  await request
+    .getByRole("button", { name: "Разрешить один раз", exact: true })
+    .click();
+  await expect(request).toHaveCount(0);
   await expect(railCount(page)).toHaveText(labels.ru.count(8));
   await page
     .locator(".workspace > .sections")
@@ -389,7 +414,7 @@ test("a source that failed marks the count and reads again on demand", async ({
 test("a change ready to merge opens its task, a blocked move its terminal", async ({
   page,
 }) => {
-  await open(page, everythingWaits());
+  await open(page, besideOtherTabs());
   await row(page, readyTask).getByRole("button").click();
   await expect(
     page.getByRole("heading", { name: "Проверка срока карты", exact: true }),
@@ -399,8 +424,81 @@ test("a change ready to merge opens its task, a blocked move its terminal", asyn
     .getByRole("link", { name: labels.ru.overview, exact: true })
     .click();
   await row(page, workerTerminal).getByRole("button").click();
+  await expect(shownTab(page)).toHaveAttribute("data-terminal", workerTerminal);
+  const address = new URL(page.url()).searchParams;
+  expect(address.get("tab")).toBe("terminals");
+  expect(address.get("project")).toBe(teamId);
+});
+
+test("a refused list is said where no row is known, and not as nothing waiting", async ({
+  page,
+}) => {
+  await open(page, nothingKnown());
+  await expect(kind(page, "proposals").getByRole("alert")).toContainText(
+    labels.ru.proposalsFailed,
+  );
+  await settled(page);
+  await expect(page.locator(".waiting-page [data-waiting]")).toHaveCount(0);
+  await expect(page.locator(".section-empty")).toHaveCount(0);
+  await expect(page.locator(".waiting-page")).not.toContainText(
+    labels.ru.nothing,
+  );
+  await expect(railCount(page)).toHaveText(labels.ru.countFailed(0));
+});
+
+test("an approval answered elsewhere leaves an open one below it as it was", async ({
+  page,
+}) => {
+  const setup = approvalsWait(3);
+  const [first, between, last] = setup.approvals.map(({ id }) => id);
+  await open(page, setup);
+  // The first and the last are of one project, the one between of another.
   await expect
-    .poll(() => new URL(page.url()).searchParams.get("tab"))
-    .toBe("terminals");
-  expect(new URL(page.url()).searchParams.get("project")).toBe(teamId);
+    .poll(() => order(page, "approvals"))
+    .toEqual([first, between, last]);
+  await row(page, last!).getByRole("button").first().click();
+  const deny = row(page, last!).getByRole("button", {
+    name: "Отклонить",
+    exact: true,
+  });
+  await deny.focus();
+  await waitingCore(page, "answer", between);
+  await expect(row(page, between!)).toHaveCount(0);
+  await expect(deny).toBeVisible();
+  await expect(deny).toBeFocused();
+});
+
+test("the focus of an approval that left goes to the next row, the one before, then the heading", async ({
+  page,
+}) => {
+  const setup = approvalsWait(4);
+  const [first, second, third, last] = setup.approvals.map(({ id }) => id);
+  await open(page, setup);
+  const button = (id: string | undefined) =>
+    row(page, id!).getByRole("button").first();
+  await button(second).focus();
+  // A row above leaves first, so the place of the focused one moves.
+  await waitingCore(page, "answer", first);
+  await expect(row(page, first!)).toHaveCount(0);
+  await expect(button(second)).toBeFocused();
+  await waitingCore(page, "answer", second);
+  await expect(button(third)).toBeFocused();
+  // Answered here, the same holds.
+  await button(last).click();
+  await row(page, last!)
+    .getByRole("button", { name: "Отклонить", exact: true })
+    .click();
+  await expect(row(page, last!)).toHaveCount(0);
+  await expect(button(third)).toBeFocused();
+  await waitingCore(page, "answer", third);
+  await expect(page.locator("#section-title")).toBeFocused();
+});
+
+test("the approvals of all projects fold as one list", async ({ page }) => {
+  await open(page, approvalsWait(10));
+  const list = kind(page, "approvals");
+  await expect(list.getByRole("heading")).toContainText("10");
+  await expect(list.locator(".approval-row")).toHaveCount(5);
+  await list.getByRole("button", { name: "Показать все (10)" }).click();
+  await expect(list.locator(".approval-row")).toHaveCount(10);
 });

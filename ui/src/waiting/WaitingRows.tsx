@@ -298,7 +298,7 @@ export function ReadFailed(props: { said: string; onRetry: () => void }) {
 /**
  * Keeps the keyboard in the list: when the row that had the focus leaves,
  * answered here or in another window, the row now in its place takes it,
- * else what `fallback` names. Approvals hand their focus on themselves.
+ * else the one before it, else what `fallback` names.
  */
 export function keepFocus(
   list: () => HTMLElement | undefined,
@@ -310,7 +310,12 @@ export function keepFocus(
   ];
   let last: { row: HTMLElement; index: number } | undefined;
   createEffect(ids, () => {
-    if (!last || last.row.isConnected) return;
+    if (!last) return;
+    if (last.row.isConnected) {
+      // A row above it may have left.
+      last.index = rows().indexOf(last.row);
+      return;
+    }
     const { index } = last;
     last = undefined;
     const active = document.activeElement;
@@ -322,7 +327,7 @@ export function keepFocus(
     if (!next && !target.hasAttribute("tabindex")) target.tabIndex = -1;
     target.focus();
   });
-  return (event: FocusEvent) => {
+  return (event: Event) => {
     const row =
       event.target instanceof Element
         ? event.target.closest<HTMLElement>("[data-waiting]")
