@@ -43,11 +43,9 @@ function fieldsOf(input: string): [string, unknown][] | null {
   return Object.entries(parsed);
 }
 
-/** A text as it is; anything else, an empty text too, as readable JSON. */
+/** A text as it is, an empty one too; anything else as readable JSON. */
 const readable = (value: unknown) =>
-  typeof value === "string" && value.trim()
-    ? value
-    : JSON.stringify(value, null, 2);
+  typeof value === "string" ? value : JSON.stringify(value, null, 2);
 
 /** The request by its fields, or null where it is to be shown as it came. */
 export function approvalInput(
@@ -70,6 +68,9 @@ export function approvalInput(
   return { main, others };
 }
 
+/** Claude Code's own question to the person, which is no permission. */
+export const asksQuestion = (tool: string) => tool === "AskUserQuestion";
+
 /**
  * Why a request with `can_allow` false cannot be allowed: it asks a question,
  * or it is too large. The core limits its bytes and cuts it by characters, so
@@ -79,6 +80,6 @@ export function approvalRefusal(
   tool: string,
   input: string,
 ): "question" | "large" | "cut" {
-  if (tool === "AskUserQuestion") return "question";
+  if (asksQuestion(tool)) return "question";
   return fieldsOf(input) ? "large" : "cut";
 }

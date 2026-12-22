@@ -1328,9 +1328,12 @@ export const ru: typeof en = {
         message: "Сообщение",
         mail: "Уведомление о письме",
         permission: (tool: string) => `Разрешить ${tool}?`,
+        asksQuestion: "Агент задаёт вопрос",
         requestMore: (fields: string) => `Ещё в запросе: ${fields}`,
         requestWhole: "Показать запрос целиком",
         requestLess: "Свернуть запрос",
+        emptyText: "пустой текст",
+        onlySpaces: "только пробелы и переносы строк",
         cannotAllow: {
           cut: "Запрос слишком большой и показан не полностью, поэтому разрешить его здесь нельзя.",
           large: "Запрос слишком большой, поэтому разрешить его здесь нельзя.",

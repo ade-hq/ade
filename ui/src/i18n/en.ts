@@ -1332,9 +1332,12 @@ export const en = {
         message: "Message",
         mail: "Inbox notice",
         permission: (tool: string) => `Allow ${tool}?`,
+        asksQuestion: "The agent asks a question",
         requestMore: (fields: string) => `Also in the request: ${fields}`,
         requestWhole: "Show the whole request",
         requestLess: "Hide the whole request",
+        emptyText: "empty text",
+        onlySpaces: "only spaces and line breaks",
         /** Why a request can only be denied here. */
         cannotAllow: {
           cut: "The request is too large and is not shown in full, so it cannot be allowed here.",

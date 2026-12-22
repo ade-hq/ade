@@ -586,6 +586,10 @@ const polish = {
     more: "Ещё в запросе: ",
     whole: "Показать запрос целиком",
     less: "Свернуть запрос",
+    permission: (tool: string) => `Разрешить ${tool}?`,
+    question: "Агент задаёт вопрос",
+    empty: "пустой текст",
+    spaces: "только пробелы и переносы строк",
     allow: "Разрешить один раз",
     openDialogue: "Открыть диалог",
     areas: ["Продукт", "Дизайн", "Billing rules"],
@@ -601,6 +605,10 @@ const polish = {
     more: "Also in the request: ",
     whole: "Show the whole request",
     less: "Hide the whole request",
+    permission: (tool: string) => `Allow ${tool}?`,
+    question: "The agent asks a question",
+    empty: "empty text",
+    spaces: "only spaces and line breaks",
     allow: "Allow once",
     openDialogue: "Open dialogue",
     areas: ["Product", "Design", "Billing rules"],
@@ -685,6 +693,36 @@ const requests = {
       ["old_string", replaced],
       ["new_string", replacement],
       ["replace_all", "false"],
+    ],
+  },
+  deletion: {
+    tool: "Edit",
+    input: JSON.stringify({
+      file_path: "/projects/site/src/pages/checkout/payment-form.tsx",
+      new_string: "",
+      old_string: replaced,
+      replace_all: false,
+    }),
+    main: "/projects/site/src/pages/checkout/payment-form.tsx",
+    fields: [
+      ["old_string", replaced],
+      ["new_string", ""],
+      ["replace_all", "false"],
+    ],
+  },
+  "blank-lines": {
+    tool: "Edit",
+    input: JSON.stringify({
+      file_path: "notes.md",
+      new_string: "\n",
+      old_string: " \n\n",
+      replace_all: true,
+    }),
+    main: "notes.md",
+    fields: [
+      ["old_string", " \n\n"],
+      ["new_string", "\n"],
+      ["replace_all", "true"],
     ],
   },
   "not-json": {
@@ -787,9 +825,14 @@ for (const width of [390, 1440]) {
     });
 
     for (const name of Object.keys(requests) as (keyof typeof requests)[]) {
-      const { input, main, fields, refusal }: Asked = requests[name];
-      const values = fields?.map(([, value]) => value) ?? [];
-      const folded = main !== null && values.length > 0;
+      const { tool, input, main, fields, refusal }: Asked = requests[name];
+      const texts = fields?.map(([, value]) => value) ?? [];
+      // A text with nothing to see is named in words, outside a `pre`.
+      const values = texts.filter((value) => value.trim());
+      const blank = texts
+        .filter((value) => !value.trim())
+        .map((value) => (value ? text.spaces : text.empty));
+      const folded = main !== null && texts.length > 0;
       /** Every text of the request stands whole, its line breaks included. */
       const whole = async (request: Locator, texts: readonly string[]) => {
         const shown = request.locator("pre");
@@ -815,6 +858,9 @@ for (const width of [390, 1440]) {
       /** The request before a press, in the list and in the dialogue alike. */
       const says = async (request: Locator) => {
         await expect(request.locator("pre").first()).toBeVisible();
+        await expect(request.locator(":scope > p").first()).toHaveText(
+          refusal === "question" ? text.question : text.permission(tool),
+        );
         await whole(
           request,
           main !== null ? [main] : fields !== null ? values : [input],
@@ -843,6 +889,9 @@ for (const width of [390, 1440]) {
         await whole(request, [main!, ...values]);
         await expect(request.locator("dt")).toHaveText(
           fields!.map(([name]) => name),
+        );
+        await expect(request.locator(".managed-approval-blank")).toHaveText(
+          blank,
         );
         // The page alone scrolls: with the answers in the middle of the
         // window, the line over them is on the screen.

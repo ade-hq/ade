@@ -26,7 +26,7 @@ test("an edit reads as what is replaced, then what replaces it", () => {
     main: "a.md",
     others: [
       { name: "old_string", value: "one\ntwo" },
-      { name: "new_string", value: '""' },
+      { name: "new_string", value: "" },
       { name: "replace_all", value: "false" },
     ],
   });

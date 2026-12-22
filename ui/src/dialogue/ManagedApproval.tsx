@@ -16,6 +16,7 @@ import { strings } from "../strings";
 import {
   approvalInput,
   approvalRefusal,
+  asksQuestion,
   type ApprovalField,
 } from "./approval-input";
 import "./dialogue.css";
@@ -34,7 +35,18 @@ function RequestFields(props: {
           <div>
             <dt translate="no">{field.name}</dt>
             <dd>
-              <pre>{field.value}</pre>
+              {/* A text with nothing to see is named, outside the value's own
+                  box, so the words are not read as the text. */}
+              <Show
+                when={field.value.trim()}
+                fallback={
+                  <p class="muted managed-approval-blank">
+                    {field.value ? text.onlySpaces : text.emptyText}
+                  </p>
+                }
+              >
+                <pre>{field.value}</pre>
+              </Show>
             </dd>
           </div>
         )}
@@ -58,7 +70,9 @@ export function ManagedApproval(props: {
   const whole = () => opened() === props.approval.request_id;
   return (
     <div class="managed-approval">
-      <p>{text.permission(tool())}</p>
+      <p>
+        {asksQuestion(tool()) ? text.asksQuestion : text.permission(tool())}
+      </p>
       <Show when={!props.approval.can_allow}>
         <p class="managed-approval-refusal">
           {text.cannotAllow[approvalRefusal(tool(), raw())]}
