@@ -289,14 +289,15 @@ const difference: Review = {
 };
 const long =
   "count-every-apple-pear-plum-and-cherry-in-the-orchard-before-the-first-frost-of-the-year";
-/** Twenty-four plain names, and one with a remark that the core sends last. */
+/** Twenty-four plain names, and one with a remark, in the core's order. */
 const many: Review = {
   ...first,
   items: [
     item(long),
-    ...Array.from({ length: 23 }, (_, index) =>
-      item(`fruit-number-${index + 1}`),
-    ),
+    ...Array.from({ length: 22 }, (_, index) => `fruit-number-${index + 1}`)
+      .sort()
+      .map((name) => item(name)),
+    item("marker"),
     item("zest", { dropped: ["model"] }),
     rule("fruit.md"),
   ],
@@ -1011,6 +1012,46 @@ test("The keyboard follows a question and a review, and comes back", async ({
   await show(page, { state: states.off, quiet: true });
   await question.getByRole("button", { name: text.turnOff }).press("Enter");
   await expect(button(text.again)).toBeFocused();
+});
+
+test("The keyboard stays in the section when an account's row goes", async ({
+  page,
+}) => {
+  const block = await open(page, "en", 1200, "ok");
+  const rows = block.locator(".own-skills-accounts > li");
+  // Switched off, and one account still has changed files.
+  await show(page, {
+    state: {
+      ...states.off,
+      accounts: own(paused(pauses.first, [changedRule]), {}),
+    },
+  });
+  await expect(rows).toHaveCount(1);
+  await rows.getByRole("button").press("Enter");
+  const question = rows.locator(".core-confirm");
+  await expect(question).toBeFocused();
+  await show(page, { hold: true, quiet: true });
+  const yes = question.getByRole("button", { name: text.restore, exact: true });
+  await yes.press("Enter");
+  await expect(yes).toBeDisabled();
+  await drawn(page);
+  await show(page, { state: states.off, hold: false, quiet: true });
+  await expect(rows).toHaveCount(0);
+  await expect(
+    block.getByRole("button", { name: text.again, exact: true }),
+  ).toBeFocused();
+
+  // With another row left, that one is next.
+  await show(page, { state: { ...states.off, accounts: own(failed) } });
+  await expect(rows).toHaveCount(2);
+  await show(page, {
+    state: { ...states.off, accounts: own({}, failed) },
+    quiet: true,
+  });
+  await rows.first().getByRole("button").press("Enter");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Greenhouse");
+  await expect(rows).toBeFocused();
 });
 
 test("A folder refused at the last moment closes its review", async ({

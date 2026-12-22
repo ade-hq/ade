@@ -212,18 +212,22 @@ fn an_account_gets_one_skill_of_a_name() {
     skill("apple", "apple", "\"claudecode\"");
     skill("plum-one", "plum", "\"*\"");
     skill("plum-two", "plum", "\"codexcli\"");
+    // Case makes no other name.
+    skill("fig-one", "Fig", "\"*\"");
+    skill("fig-two", "fig", "\"*\"");
     // One for each client is no clash.
     skill("pear-claude", "pear", "\"claudecode\"");
     skill("pear-codex", "pear", "\"codexcli\"");
     let reading = orchard.read();
     assert_eq!(
         names_of(&reading),
-        ["apple", "pear-claude", "pear-codex", "plum-one"]
+        ["apple", "fig-one", "pear-claude", "pear-codex", "plum-one"]
     );
     assert_eq!(
         left(&reading),
         [
             ("skills/a-draft", Why::SameName, Some("apple")),
+            ("skills/fig-two", Why::SameName, Some("fig-one")),
             ("skills/plum-two", Why::SameName, Some("plum-one")),
         ]
     );

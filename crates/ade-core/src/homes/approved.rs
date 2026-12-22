@@ -296,6 +296,7 @@ struct Titled {
 
 /// Skills whose name another one has for the same client, with the folder of the one that stays:
 /// an account holds one folder per name. The folder called like the name stays, else the first.
+/// Names that differ only in case are one, as their folders are on a usual macOS disk.
 fn same_name(skills: &[Titled]) -> BTreeMap<String, String> {
     let mut order: Vec<&Titled> = skills.iter().collect();
     order.sort_by_key(|skill| skill.folder != skill.title);
@@ -303,7 +304,7 @@ fn same_name(skills: &[Titled]) -> BTreeMap<String, String> {
     let mut taken = BTreeMap::new();
     for skill in order {
         let other = stay.iter().find(|other| {
-            other.title == skill.title
+            other.title.to_lowercase() == skill.title.to_lowercase()
                 && (other.only.is_none() || skill.only.is_none() || other.only == skill.only)
         });
         match other {

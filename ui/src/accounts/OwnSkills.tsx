@@ -105,6 +105,29 @@ export function OwnSkills(props: {
   const [tried, setTried] = createSignal("");
   const [asking, setAsking] = createSignal<"back" | "off" | null>(null);
 
+  // While it is off, an account that got its copy leaves the list, and the
+  // keyboard may be in its row: it goes on to the next row that stays, else to
+  // the section's own controls. A row that waits for an answer counts as well,
+  // since its pressed button is disabled and may have lost the focus.
+  function update(next: State) {
+    const at = document.activeElement;
+    const rows = Array.from(
+      section?.querySelectorAll<HTMLElement>(".own-skills-accounts > li") ?? [],
+    );
+    const held = rows.findIndex(
+      (row) =>
+        row.contains(at) ||
+        (at === document.body && row.getAttribute("aria-busy") === "true"),
+    );
+    setState(next);
+    if (held < 0) return;
+    flush();
+    if (rows[held]?.isConnected) return;
+    const stays = rows.slice(held + 1).find((row) => row.isConnected);
+    if (stays) stays.focus();
+    else arrive();
+  }
+
   // An answer that a later question or decision has overtaken is dropped.
   let latest = 0;
   async function load() {
@@ -112,7 +135,7 @@ export function OwnSkills(props: {
     try {
       const found = await props.actions.ownSkills();
       if (mine !== latest) return;
-      setState(found);
+      update(found);
       setFailure(null);
     } catch (cause) {
       if (mine === latest) setFailure({ cause });
@@ -134,26 +157,28 @@ export function OwnSkills(props: {
   // decision: the new one drops it.
   async function send(args: Args<"account.own_skills.set">) {
     try {
-      setState(await props.actions.setOwnSkills(args));
+      update(await props.actions.setOwnSkills(args));
     } finally {
       void load();
     }
   }
 
   // The keyboard follows the steps: into the review or the question, and back
-  // to the button that opened it, or the first one when that is gone. A person
-  // who went elsewhere in the meantime is left there.
+  // to the button that opened it, or the first one when that is gone, or the
+  // heading when there is none to press. A person who went elsewhere in the
+  // meantime is left there.
   let opener = "";
   function arrive() {
     flush();
     if (!section || elsewhere(section)) return;
-    const actions = ":scope > .account-actions > button";
+    const actions = ":scope > .account-actions > button:not(:disabled)";
     const target =
       section.querySelector<HTMLElement>(
         ":scope > .own-skills-review, :scope > .core-confirm",
       ) ??
       section.querySelector<HTMLElement>(`${actions}[data-step="${opener}"]`) ??
-      section.querySelector<HTMLElement>(actions);
+      section.querySelector<HTMLElement>(actions) ??
+      section.querySelector<HTMLElement>(":scope > h4");
     target?.focus();
   }
 
@@ -254,7 +279,9 @@ export function OwnSkills(props: {
         aria-labelledby={heading}
         ref={(element) => (section = element)}
       >
-        <h4 id={heading}>{text.title}</h4>
+        <h4 id={heading} tabindex={-1}>
+          {text.title}
+        </h4>
         <Show when={unread()}>
           {(problem) => (
             <>
@@ -792,6 +819,7 @@ function AccountState(props: {
   return (
     <li
       data-state={props.account.state}
+      aria-busy={action.running() ? "true" : undefined}
       tabindex={-1}
       ref={(element) => (row = element)}
     >
