@@ -1017,6 +1017,12 @@ pub struct AdapterHandoverFailure {
     pub phase: AdapterHandoverPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub what: Option<String>,
+    /// The reason code of the error's details; absent in records from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The core's own message, never what a library or a client answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

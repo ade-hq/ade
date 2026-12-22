@@ -2596,13 +2596,15 @@
       }
     },
     "AdapterHandoverFailure": {
-      "description": "The error code (interrupted for a close or a restart), the phase it ended in, and what timed out for a timeout (handover.md 4.4).",
+      "description": "The error code (interrupted for a close or a restart), the phase it ended in, what timed out for a timeout, and the reason code of the error with the core's own message; a record from before reason and message has neither (handover.md 4.4).",
       "type": "object",
       "required": ["code", "phase"],
       "properties": {
         "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
         "phase": { "$ref": "#/$defs/AdapterHandoverPhase" },
-        "what": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" }
+        "what": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+        "reason": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 200 }
       }
     },
     "AdapterHandoverPartKind": {

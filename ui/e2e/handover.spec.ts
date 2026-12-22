@@ -12,6 +12,7 @@ import type {
   Common_AdapterHandoverPart,
   Common_Project,
   Common_Terminal,
+  Session_SandboxAvailability,
 } from "../src/ipc/wire.generated";
 
 const projectId = "01a254bc-f780-7001-8001-5eed00000101";
@@ -330,6 +331,13 @@ function handover(
 }
 
 type Estimates = "answer" | "hold" | "refuse";
+/** What the core answers a replacement it refuses before it admits it. */
+type Refusal = {
+  code: string;
+  message: string;
+  details: Record<string, unknown>;
+};
+type WorktreeSandbox = Session_SandboxAvailability["worktree"];
 
 type Setup = FixtureBuild & {
   projects: Common_Project[];
@@ -342,6 +350,8 @@ type Setup = FixtureBuild & {
   handovers: Record<string, Common_AdapterHandover>;
   handoverId: string;
   excerptOnly: boolean;
+  refusal?: Refusal;
+  worktreeSandbox?: WorktreeSandbox;
 };
 
 function handoverBridge({
@@ -355,6 +365,8 @@ function handoverBridge({
   handovers: initialHandovers,
   handoverId,
   excerptOnly,
+  refusal,
+  worktreeSandbox,
   build,
   desktop,
 }: Setup) {
@@ -488,6 +500,7 @@ function handoverBridge({
       terminal?: Partial<Common_Terminal>;
       agent?: Partial<NonNullable<Common_Terminal["agent"]>>;
       reply?: boolean;
+      refusal?: Refusal;
     },
   ) => {
     const current = state.handovers[role];
@@ -501,6 +514,16 @@ function handoverBridge({
         ...change.terminal,
         agent: { ...terminal.agent!, ...change.agent },
       });
+    if (change.refusal && waiting?.roleId === role) {
+      send({
+        t: "res",
+        id: waiting.id,
+        ev,
+        ok: false,
+        error: { ...change.refusal, retryable: false, admitted: true },
+      });
+      waiting = undefined;
+    }
     if (change.reply && waiting?.roleId === role) {
       const answered = terminalOf(role)!;
       if (waiting.refusal)
@@ -625,7 +648,13 @@ function handoverBridge({
             const project = frame.args?.project_id as string | undefined;
             switch (frame.op) {
               case "core.status":
-                reply(frame.id, { ...status, limits });
+                reply(frame.id, {
+                  ...status,
+                  limits,
+                  ...(worktreeSandbox
+                    ? { sandbox: { worktree: worktreeSandbox } }
+                    : {}),
+                });
                 break;
               case "events.subscribe":
                 reply(frame.id, {
@@ -793,6 +822,16 @@ function handoverBridge({
                   });
                   break;
                 }
+                if (refusal) {
+                  send({
+                    t: "res",
+                    id: frame.id,
+                    ev,
+                    ok: false,
+                    error: { ...refusal, retryable: false, admitted: false },
+                  });
+                  break;
+                }
                 const agent = terminal.agent!;
                 const client = (frame.args.client as string) ?? agent.client;
                 const wait = (frame.args.wait_ms as number | undefined) ?? 0;
@@ -915,6 +954,8 @@ type Step = {
   terminal?: Partial<Common_Terminal>;
   agent?: Partial<NonNullable<Common_Terminal["agent"]>>;
   reply?: boolean;
+  /** Ends the admitted operation with this error. */
+  refusal?: Refusal;
 };
 
 async function stepTo(page: Page, role: string, change: Step) {
@@ -960,6 +1001,8 @@ async function start(
     terminals?: Common_Terminal[];
     handovers?: Record<string, Common_AdapterHandover>;
     excerptOnly?: boolean;
+    refusal?: Refusal;
+    worktreeSandbox?: WorktreeSandbox;
   } = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -975,6 +1018,8 @@ async function start(
     handovers: options.handovers ?? {},
     handoverId,
     excerptOnly: options.excerptOnly ?? false,
+    refusal: options.refusal,
+    worktreeSandbox: options.worktreeSandbox,
   });
 }
 
@@ -1883,4 +1928,366 @@ test("the pack's check keeps the keyboard inside it on a phone", async ({
   await expect(pack).toHaveCount(0);
   await expect(review).toBeFocused();
   expect(await requests(page)).toEqual([]);
+});
+
+// ADE-431: a refused replacement says why, at once and after the core
+// admitted it, with the core's own message and what became of the old agent.
+const refusals = {
+  "bubblewrap-missing": {
+    reason: "bubblewrap_missing",
+    message: "Install Bubblewrap to use the worktree sandbox",
+    ru: "Для запуска в песочнице нужен Bubblewrap (bwrap). Установите Bubblewrap или выключите песочницу.",
+    en: "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
+  },
+  "setup-failed": {
+    reason: "sandbox_setup_failed",
+    message:
+      "Bubblewrap could not open a PTY in a private namespace. Check user namespaces and mount permissions",
+    ru: "Bubblewrap не смог запустить песочницу на этом компьютере. Проверьте, разрешены ли пользовательские пространства имён, или выключите песочницу.",
+    en: "Bubblewrap could not start the sandbox on this computer. Check that user namespaces are allowed, or choose Off.",
+  },
+  "no-own-text": {
+    reason: "not_found",
+    message: "The terminal could not start",
+    ru: undefined,
+    en: undefined,
+  },
+} as const;
+const refusalWords = {
+  ru: {
+    card: "Агент проекта",
+    more: "Ещё действия",
+    menu: "Заменить агента…",
+    title: "Заменить агента",
+    fresh: "Новая сессия с передачей контекста",
+    submit: "Заменить",
+    sandbox: "Песочница рабочей копии",
+    off: "Выключено",
+    on: "Включено",
+    code: "Код ответа: spawn_failed",
+    unknown: "adehq ответил ошибкой spawn_failed.",
+    stopping:
+      "Передача не удалась на шаге «остановка агента»: новый агент не запустился.",
+    starting:
+      "Передача не удалась на шаге «запуск нового агента»: новый агент не запустился.",
+    outgoing: "Прежний агент продолжает работать.",
+    none: "Агент остановлен, новый не запущен",
+    steps: {
+      waiting_idle: "Ждём паузы агента…",
+      stopping: "Останавливаем агента…",
+    },
+  },
+  en: {
+    card: "Project agent",
+    more: "More actions",
+    menu: "Replace agent…",
+    title: "Replace agent",
+    fresh: "New session with the context handed over",
+    submit: "Replace",
+    sandbox: "Worktree sandbox",
+    off: "Off",
+    on: "On",
+    code: "Response code: spawn_failed",
+    unknown: "adehq answered with error spawn_failed.",
+    stopping:
+      "The handover failed at “stopping the agent”: the new agent did not start.",
+    starting:
+      "The handover failed at “starting the new agent”: the new agent did not start.",
+    outgoing: "The previous agent keeps working.",
+    none: "The agent is stopped, and no new one started",
+    steps: {
+      waiting_idle: "Waiting for the agent to pause…",
+      stopping: "Stopping the agent…",
+    },
+  },
+};
+
+/** The single agent's card; the terminals tab holds a folded header too. */
+async function roleHeader(page: Page, language: "ru" | "en") {
+  await page.addInitScript(
+    (value) => localStorage.setItem("ade.ui.language.v1", value),
+    language,
+  );
+  await page.goto(`/?project=${projectId}`);
+  const header = page
+    .getByRole("region", { name: refusalWords[language].card })
+    .getByRole("region", { name: "Агент", exact: true });
+  await expect(header).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  return header;
+}
+
+async function openReplace(header: Locator, language: "ru" | "en") {
+  const words = refusalWords[language];
+  await header.getByRole("button", { name: words.more, exact: true }).click();
+  await header.getByRole("button", { name: words.menu, exact: true }).click();
+  const form = header.getByRole("form", { name: words.title });
+  await expect(form).toBeVisible();
+  return form;
+}
+
+/** Frames of the header at each width; its lines stay inside their block. */
+async function refusalFrames(
+  page: Page,
+  header: Locator,
+  block: Locator,
+  lines: readonly string[],
+  path: (width: number) => string,
+) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    if (width >= 1024)
+      await expect(page.locator("nav.rail .project-list")).toBeVisible();
+    await expect(block).toBeVisible();
+    await expect(block.locator("p")).toHaveText(lines);
+    await fitsWidth(page, width);
+    expect(
+      await block.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
+    await capture(header, path(width), true);
+  }
+}
+
+for (const language of ["ru", "en"] as const) {
+  const words = refusalWords[language];
+  for (const [name, refused] of Object.entries(refusals)) {
+    test(`a replacement refused at once with ${name} says why in ${language}`, async ({
+      page,
+    }, info) => {
+      await start(page, 390, {
+        terminals: [idle, sandboxTerminal],
+        refusal: {
+          code: "spawn_failed",
+          message: refused.message,
+          details: { platform_code: refused.reason },
+        },
+      });
+      const header = await roleHeader(page, language);
+      const form = await openReplace(header, language);
+      await form.getByRole("radio", { name: words.fresh }).check();
+      const submit = form.getByRole("button", {
+        name: words.submit,
+        exact: true,
+      });
+      await expect(submit).toBeEnabled();
+      await submit.click();
+      const block = header.locator(".core-error");
+      const lines = [
+        refused[language] ?? words.unknown,
+        words.outgoing,
+        `${words.code} · ${refused.message}`,
+      ];
+      await refusalFrames(page, header, block, lines, (width) =>
+        info.outputPath(`ade-431-${name}-now-${language}-${width}.png`),
+      );
+    });
+
+    test(`a handover that failed later with ${name} says why in ${language}`, async ({
+      page,
+    }, info) => {
+      // Bubblewrap is checked again before the stop, so that agent still runs.
+      const before = refused.reason === "bubblewrap_missing";
+      await start(page, 390, {
+        terminals: [before ? idle : exited, sandboxTerminal],
+        handovers: {
+          [roleId]: handover("failed", {
+            failure: {
+              code: "spawn_failed",
+              phase: before ? "stopping" : "starting",
+              reason: refused.reason,
+              message: refused.message,
+            },
+            running: before ? "outgoing" : "none",
+            ended_at: later(-5),
+          }),
+        },
+      });
+      const header = await roleHeader(page, language);
+      const block = header.locator(".handover-result-lines");
+      const reason = refused[language];
+      const lines = [
+        before ? words.stopping : words.starting,
+        ...(reason ? [reason] : []),
+        before ? words.outgoing : words.none,
+        `${words.code} · ${refused.message} · ${refused.reason}`,
+      ];
+      await refusalFrames(page, header, block, lines, (width) =>
+        info.outputPath(`ade-431-${name}-later-${language}-${width}.png`),
+      );
+    });
+  }
+
+  for (const name of ["bubblewrap-missing", "setup-failed"] as const) {
+    const refused = refusals[name];
+    test(`an admitted replacement that fails with ${name} says why without a reload in ${language}`, async ({
+      page,
+    }, info) => {
+      const before = name === "bubblewrap-missing";
+      await start(page, 390, { terminals: [idle, sandboxTerminal] });
+      const header = await roleHeader(page, language);
+      const form = await openReplace(header, language);
+      await form.getByRole("radio", { name: words.fresh }).check();
+      const submit = form.getByRole("button", {
+        name: words.submit,
+        exact: true,
+      });
+      await expect(submit).toBeEnabled();
+      await submit.click();
+      await expect(form).toHaveCount(0);
+
+      // The core admitted it: the steps run and nothing has failed.
+      const line = header.locator(".handover-step").getByRole("status");
+      const block = header.locator(".handover-result-lines");
+      await expect(line).toHaveText(words.steps.waiting_idle);
+      await expect(block).toHaveCount(0);
+      await page.evaluate(() => Reflect.set(window, "ADE_SAME_PAGE", true));
+      await stepTo(page, roleId, {
+        handover: {
+          phase: "stopping",
+          phase_started_at: later(1),
+          deadline_at: null,
+        },
+      });
+      await expect(line).toHaveText(words.steps.stopping);
+
+      // The failed record arrives before the operation's own answer, so the
+      // lines come from the live update alone. After the stop the same update
+      // is the first to say that nothing runs.
+      await stepTo(page, roleId, {
+        handover: {
+          phase: "failed",
+          phase_started_at: later(2),
+          ended_at: later(2),
+          failure: {
+            code: "spawn_failed",
+            phase: before ? "stopping" : "starting",
+            reason: refused.reason,
+            message: refused.message,
+          },
+          running: before ? "outgoing" : "none",
+        },
+        ...(before
+          ? {}
+          : {
+              terminal: { state: "exited", exit: exited.exit },
+              agent: { state: "ended" },
+            }),
+      });
+      const lines = [
+        before ? words.stopping : words.starting,
+        refused[language],
+        before ? words.outgoing : words.none,
+        `${words.code} · ${refused.message} · ${refused.reason}`,
+      ];
+      await expect(block.locator("p")).toHaveText(lines);
+      await expect(line).toHaveCount(0);
+
+      // The answer says the same of an admitted operation: no second alert.
+      await stepTo(page, roleId, {
+        refusal: {
+          code: "spawn_failed",
+          message: refused.message,
+          details: { platform_code: refused.reason },
+        },
+      });
+      await refusalFrames(page, header, block, lines, (width) =>
+        info.outputPath(`ade-431-${name}-live-${language}-${width}.png`),
+      );
+      await expect(header.locator(".core-error")).toHaveCount(0);
+      expect(
+        await page.evaluate(() => Reflect.get(window, "ADE_SAME_PAGE")),
+      ).toBe(true);
+      expect((await requests(page)).map(({ op }) => op)).toEqual([
+        "agent.relaunch",
+      ]);
+    });
+  }
+
+  for (const available of [true, false]) {
+    const state = available ? "available" : "unavailable";
+    test(`the replacement's sandbox field, ${state}, in ${language}`, async ({
+      page,
+    }, info) => {
+      await start(page, 390, {
+        terminals: [idle, sandboxTerminal],
+        worktreeSandbox: available
+          ? { available }
+          : { available, reason: "bubblewrap_missing" },
+      });
+      const header = await roleHeader(page, language);
+      await openReplace(header, language);
+      const field = header.locator(".worktree-sandbox-field");
+      const sandbox = field.getByRole("combobox", { name: words.sandbox });
+      await expect(sandbox).toHaveText(words.off);
+      await sandbox.click();
+      const on = field.getByRole("option", { name: words.on, exact: true });
+      if (available) await expect(on).toBeEnabled();
+      else await expect(on).toBeDisabled();
+      await sandbox.press("Escape");
+      await expect(sandbox).toHaveAttribute("aria-expanded", "false");
+      const hint = field.getByText(refusals["bubblewrap-missing"][language]);
+      await expect(hint).toHaveCount(available ? 0 : 1);
+      for (const width of [390, 1024, 1200, 1440]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await field.scrollIntoViewIfNeeded();
+        await expect(sandbox).toBeInViewport();
+        if (!available) await expect(hint).toBeInViewport();
+        await fitsWidth(page, width);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-431-sandbox-${state}-${language}-${width}.png`,
+          ),
+          animations: "disabled",
+        });
+      }
+    });
+  }
+}
+
+test("the core's longest message wraps on a phone in both blocks", async ({
+  page,
+}) => {
+  // One word as long as a stored message may be.
+  const message = "m".repeat(200);
+  await start(page, 390, {
+    terminals: [idle, sandboxTerminal],
+    refusal: {
+      code: "spawn_failed",
+      message,
+      details: { platform_code: "not_found" },
+    },
+    handovers: {
+      [roleId]: handover("failed", {
+        failure: {
+          code: "spawn_failed",
+          phase: "stopping",
+          reason: "not_found",
+          message,
+        },
+        running: "outgoing",
+        ended_at: later(-5),
+      }),
+    },
+  });
+  const header = await roleHeader(page, "ru");
+  const form = await openReplace(header, "ru");
+  await form.getByRole("radio", { name: refusalWords.ru.fresh }).check();
+  await form
+    .getByRole("button", { name: refusalWords.ru.submit, exact: true })
+    .click();
+  for (const block of [".core-error", ".handover-result-lines"]) {
+    const detail = header.locator(`${block} .core-error-detail`);
+    await expect(detail).toContainText(message);
+    expect(
+      await detail.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
+  }
+  await fitsWidth(page, 390);
 });

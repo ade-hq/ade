@@ -275,6 +275,8 @@ fn a_failed_and_a_cancelled_handover_keep_what_stopped_them() {
         code: "timeout".into(),
         phase: AdapterHandoverPhase::Stopping,
         what: Some("stop".into()),
+        reason: Some("stop".into()),
+        message: Some("The handover step timed out".into()),
     });
     failed.ended_at = Some(NOW + 5);
     let mut cancelled = record("handover-cancelled", "role-b", &plain_request());
@@ -288,6 +290,8 @@ fn a_failed_and_a_cancelled_handover_keep_what_stopped_them() {
         code: "not_idle".into(),
         phase: AdapterHandoverPhase::WaitingIdle,
         what: None,
+        reason: None,
+        message: None,
     });
     busy.ended_at = Some(NOW + 7);
     store
