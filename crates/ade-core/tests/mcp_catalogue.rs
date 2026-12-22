@@ -1241,3 +1241,478 @@ command = "owner-orchard-tools"
         owner_config
     );
 }
+
+struct OrchardInput {
+    case: &'static str,
+    script: &'static str,
+    marker: &'static str,
+}
+
+impl OrchardInput {
+    const RULE_PREFIX: &str = "ORCH-7 case: ";
+
+    fn rule(case: &str) -> String {
+        format!(
+            "---\nroot: true\ntargets: [\"*\"]\ndescription: Orchard rule\nglobs: [\"**/*\"]\n---\n{}{case}\n",
+            Self::RULE_PREFIX
+        )
+    }
+
+    fn skill(&self) -> String {
+        format!(
+            "---\nname: marker\ndescription: Orchard marker\n---\n{}\n",
+            self.case
+        )
+    }
+
+    fn write_source(&self, tree: &Path) {
+        write(&tree.join("rules/fruit.md"), &Self::rule(self.case));
+        write(&tree.join("skills/marker/SKILL.md"), &self.skill());
+        let helper = tree.join("skills/marker/helper.sh");
+        write(&helper, self.script);
+        ade_platform::set_permission_bits(&helper, 0o755).unwrap();
+    }
+
+    fn observe_installed(
+        &self,
+        paths: &dyn ade_platform::Paths,
+        tree: &Path,
+        home: &Path,
+    ) -> Value {
+        use std::{fs, process::Command};
+
+        let rule = home.join("AGENTS.md");
+        let skill = home.join("skills/marker");
+        let installed = skill.join("helper.sh");
+        let source = tree.join("skills/marker/helper.sh");
+        for path in [&rule, &skill.join("SKILL.md"), &source, &installed] {
+            assert!(
+                path.canonicalize().unwrap() == *path,
+                "synthetic file identity"
+            );
+            assert!(fs::symlink_metadata(path).unwrap().is_file());
+        }
+        assert!(paths.file_id(&source).unwrap() != paths.file_id(&installed).unwrap());
+        assert!(fs::read(skill.join("SKILL.md")).unwrap() == self.skill().as_bytes());
+
+        let rules = fs::read_to_string(rule).unwrap();
+        let cases: Vec<_> = rules
+            .lines()
+            .filter_map(|line| line.strip_prefix(Self::RULE_PREFIX))
+            .collect();
+        let [case] = cases.as_slice() else {
+            panic!("expected exactly one active orchard case");
+        };
+        assert!(*case == self.case, "active orchard case mismatch");
+
+        for helper in [&source, &installed] {
+            assert!(
+                fs::read(helper).unwrap() == self.script.as_bytes(),
+                "synthetic helper bytes mismatch"
+            );
+            assert_eq!(
+                ade_platform::permission_bits(&fs::symlink_metadata(helper).unwrap()),
+                0o755
+            );
+        }
+        let output = Command::new(&installed)
+            .current_dir(&skill)
+            .env_clear()
+            .output()
+            .expect("run installed synthetic orchard helper");
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "synthetic helper failed"
+        );
+        let stdout = std::str::from_utf8(&output.stdout).unwrap();
+        let marker = stdout
+            .strip_suffix('\n')
+            .expect("one newline-terminated marker");
+        assert!(
+            marker == self.marker,
+            "installed orchard helper result mismatch"
+        );
+        json!({"case": case, "marker": marker})
+    }
+}
+
+fn orchard_hosted_linux() -> bool {
+    use std::{env, ffi::OsStr};
+
+    // Replacing a live skill directory requires the platform's atomic exchange.
+    if env::consts::OS != "linux" {
+        return false;
+    }
+    let actions = env::var_os("GITHUB_ACTIONS");
+    let runner = env::var_os("RUNNER_ENVIRONMENT");
+    let github_actions = actions.as_deref() == Some(OsStr::new("true"));
+    let ci = env::var_os("CI").as_deref() == Some(OsStr::new("true"));
+    if !(github_actions
+        || env::var_os("GITHUB_RUN_ID").is_some()
+        || (ci && (runner.is_some() || env::var_os("RUNNER_OS").is_some())))
+    {
+        return false;
+    }
+    assert!(
+        github_actions,
+        "ORCH-7 MCP projection requires GITHUB_ACTIONS=true"
+    );
+    assert!(
+        runner.as_deref() == Some(OsStr::new("github-hosted")),
+        "ORCH-7 MCP projection requires a GitHub-hosted runner"
+    );
+    true
+}
+
+#[test]
+fn orchard_projected_helper_and_case_reach_mcp_across_rollback() {
+    use std::{
+        env,
+        ffi::{OsStr, OsString},
+        fs,
+        io::Write,
+        path::PathBuf,
+        sync::{Arc, Mutex},
+    };
+
+    use ade_core::homes::{
+        Approval, Client, Feature, Owner, Roots, Scope, StdFs, TargetId,
+        activate::NoSeam,
+        catalogue::SourceCatalogue,
+        generate::{EngineGenerator, SkillImporter},
+        journal::JournalStore,
+        manifest::{Manifest, ManifestStore},
+        project::{Approvals, Engine, OwnerRoot},
+        projector::{Projector, StateName, StateStore},
+        rows::{HomeClass, HomeSpec},
+        rulesync::Runtime,
+        running::{ClientHome, ProcessTable, Unreadable},
+    };
+    use ade_platform::PlatformConfig;
+    use orchard_mcp::{ADDRESS_VAR, OrchardServer, SERVER, TOOL};
+
+    // The fixture owns and joins each process before changing the active home.
+    struct NoProcesses;
+    impl ProcessTable for NoProcesses {
+        fn pids(&self) -> Vec<u32> {
+            Vec::new()
+        }
+
+        fn programs(&self, _pid: u32) -> Vec<PathBuf> {
+            Vec::new()
+        }
+
+        fn variable(&self, _pid: u32, _name: &str) -> Result<Option<OsString>, Unreadable> {
+            Ok(None)
+        }
+    }
+
+    if !orchard_hosted_linux() {
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let paths = ade_platform::fake::test_paths(&root, "orch7mcp").unwrap();
+    let owner = paths.home();
+    let data = &paths.dirs().data;
+    fs::create_dir_all(owner).unwrap();
+    let platform = ade_platform::native(PlatformConfig {
+        root_override: Some(root.clone()),
+        instance_suffix: Some("orch7mcp".into()),
+        paths_override: Some(Arc::clone(&paths)),
+        ..PlatformConfig::default()
+    })
+    .unwrap();
+    let node = env::split_paths(&env::var_os("PATH").unwrap())
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("node"))
+        .find(|candidate| candidate.is_file())
+        .expect("Node on the hosted runner's PATH");
+    let runtime = Runtime::new(
+        node,
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../node_modules/rulesync")
+            .canonicalize()
+            .unwrap(),
+    );
+    let launcher = ade_core::ade_mcp::install_launcher(data, Path::new(CORE)).unwrap();
+    let repo = SourceRepo::open(&*paths, &StdGit).unwrap();
+    let source_commit = repo
+        .revise(&Change {
+            put: vec![
+            (".rulesync/rules/fruit.md".into(), OrchardInput::rule("plain").into_bytes()),
+            (
+                "catalogue/mcp.jsonc".into(),
+                json!({"mcpServers": {SERVER: {"url": format!("http://${{{ADDRESS_VAR}}}/mcp")}}})
+                    .to_string()
+                    .into_bytes(),
+            ),
+        ],
+            remove: vec![],
+            message: "Seed orchard projection and catalogue".into(),
+        })
+        .unwrap();
+    let (catalogue_revision, catalogue) = catalogue_at_head(&*paths, &StdGit).unwrap().unwrap();
+    assert_eq!(catalogue_revision, source_commit);
+    assert_eq!(catalogue.servers.len(), 1);
+    assert_eq!(catalogue.servers[0].name, SERVER);
+    assert!(catalogue.servers[0].on);
+
+    let account_id = "0193f0e8-1111-7222-8333-444455556666";
+    let home = data.join("accounts/codex").join(account_id);
+    fs::create_dir_all(&home).unwrap();
+    let home_id = paths.file_id(&home).unwrap();
+    assert_eq!(HomeKind::of(data, Some(&home)), HomeKind::WrittenByAde);
+
+    let a = OrchardInput {
+        case: "orch-7-a",
+        script: "#!/bin/sh\nprintf '%s\\n' 'pear-7'\n",
+        marker: "pear-7",
+    };
+    let b = OrchardInput {
+        case: "orch-7-b",
+        script: "#!/bin/sh\nprintf '%s\\n' 'plum-7'\n",
+        marker: "plum-7",
+    };
+    let approved = root.join("approved");
+    let tree = approved.join(".rulesync");
+    a.write_source(&tree);
+    let tree_id = paths.file_id(&tree).unwrap();
+    let fs = StdFs::new(Arc::clone(&paths));
+    let generator = EngineGenerator {
+        engine: &Engine {
+            platform: &platform,
+            fs: &fs,
+            runtime: &runtime,
+            source: &repo,
+        },
+        account_id,
+        client: Client::Codex,
+        features: &[Feature::Rules, Feature::Skills, Feature::Mcp],
+        owner_trees: &[OwnerRoot {
+            tree: tree.clone(),
+            approved,
+        }],
+        home: &HomeSpec {
+            client: Client::Codex,
+            class: HomeClass::Created,
+            root: home.clone(),
+            user_home: owner.to_owned(),
+        },
+        approvals: &Approvals {
+            created_home_consent: true,
+            ..Approvals::default()
+        },
+        data,
+        canonical_home: &home,
+        catalogue: &SourceCatalogue {
+            paths: &*paths,
+            git: &StdGit,
+        },
+        memory: false,
+    };
+    let store = data.join("projection");
+    let manifests = ManifestStore::new(store.clone(), Arc::clone(&paths));
+    let projector = Projector {
+        account_id,
+        generator_name: "rulesync@46.0.0",
+        fs: &fs,
+        paths: &*paths,
+        roots: &Roots {
+            home: home.clone(),
+            user_home: owner.to_owned(),
+        },
+        manifests: &manifests,
+        journal: &JournalStore::new(store.clone(), Arc::clone(&paths)),
+        states: &StateStore::new(store, Arc::clone(&paths)),
+        table: &NoProcesses,
+        home: &ClientHome {
+            client: Client::Codex,
+            home: home.clone(),
+            plain: owner.join(".codex"),
+            programs: vec![],
+        },
+        live_generations: &|| 0,
+        lock: &Mutex::new(()),
+        generator: &generator,
+        importer: &SkillImporter {
+            fs: &fs,
+            source: &repo,
+            home: &home,
+        },
+        seam: &NoSeam,
+    };
+    let active = || manifests.active(account_id).unwrap().unwrap();
+    let apply = || {
+        assert_eq!(
+            projector.apply(&source_commit).unwrap().state,
+            StateName::Ok
+        );
+        let manifest = active();
+        let (source, snapshot) = manifest.revision.split_once('+').unwrap();
+        assert_eq!(source, source_commit);
+        assert_eq!(snapshot.len(), 64);
+        assert!(snapshot.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        manifest
+    };
+
+    let server = OrchardServer::bind();
+    let address = server.address().to_string();
+    let vars = Values(BTreeMap::from([(ADDRESS_VAR.to_owned(), address.clone())]));
+    let run = |phase, project, generation, manifest: &Manifest, input: Option<&OrchardInput>| {
+        assert_eq!(&active(), manifest);
+        assert!(home.canonicalize().unwrap() == home && paths.file_id(&home).unwrap() == home_id);
+        assert!(tree.canonicalize().unwrap() == tree && paths.file_id(&tree).unwrap() == tree_id);
+        let entry = manifest
+            .entry(&TargetId::key(
+                home.join("config.toml").to_string_lossy(),
+                &["mcp_servers", SERVER],
+            ))
+            .unwrap();
+        assert_eq!(entry.scope, Scope::CreatedHome);
+        assert_eq!(entry.approval, Approval::CreatedHomeConsent);
+        assert_eq!(entry.owner, Owner::Ade);
+        let entry = orchard_mcp::configured_entry(&home).expect("activated orchard entry");
+        assert!(Path::new(entry["command"].as_str().unwrap()) == launcher.as_path());
+        let projected = ade_core::mcp::projected_names(paths.clone(), account_id);
+        assert_eq!(projected, [SERVER]);
+
+        let mut account = account(&root, "orchard-fake-client", "sample-model");
+        account.account_id = account_id.into();
+        account.program = env::current_exe().unwrap();
+        account.home = Some(home.clone());
+        let dir = root.join(format!("{project}-{generation}"));
+        let mut request = request(&root, &account, None, &dir);
+        request.generation = generation;
+        request.model = Some("sample-model");
+        request.effort = Some("high");
+        let mut plan = LaunchPlan::build_codex(request, Environment::new(), NOW).unwrap();
+        assert!(plan.spec.env.get(OsStr::new("CODEX_HOME")) == Some(home.as_os_str()));
+        assert_eq!(plan.generation.generation, generation);
+        let attached = attach_for_project(
+            &mut plan,
+            data,
+            project,
+            &catalogue,
+            Some(&catalogue_revision),
+            None,
+            &facts(&root, owner, Some(&home)),
+            &projected,
+            &dir,
+            &vars,
+        );
+        let arguments = input.map(|input| input.observe_installed(&*paths, &tree, &home));
+        let (observed, requests) =
+            server.observe(|| orchard_mcp::run_observed_client(&plan.spec, arguments.as_ref()));
+        if let Some(input) = input {
+            assert_eq!(
+                attached,
+                McpAttach::Attached {
+                    names: vec![SERVER.into()],
+                    missing: vec![]
+                }
+            );
+            assert_eq!(
+                plan.spec.env.get(OsStr::new(ON_VARIABLE)),
+                Some(OsStr::new(&on_value(&catalogue_revision, &[SERVER])))
+            );
+            assert_eq!(
+                plan.spec.env.get(OsStr::new(ADDRESS_VAR)),
+                Some(OsStr::new(&address))
+            );
+            assert_eq!(plan.recorded[HASH_KEY], hash_of(&catalogue.servers, None));
+            assert_eq!(
+                observed.tools,
+                json!([{"name": TOOL, "inputSchema": {"type": "object"}}])
+            );
+            assert!(observed.stderr.is_empty());
+            let expected = json!({"marker": input.marker, "case": input.case});
+            assert!(
+                observed.result
+                    == Some(json!({
+                        "content": [{"type": "text", "text": input.marker}],
+                        "structuredContent": expected,
+                    })),
+                "orchard tool response mismatch at {phase}"
+            );
+            let methods: Vec<_> = requests
+                .iter()
+                .map(|req| req["method"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                methods,
+                [
+                    "initialize",
+                    "notifications/initialized",
+                    "tools/list",
+                    "tools/call"
+                ]
+            );
+            assert!(
+                *requests.last().unwrap()
+                    == json!({
+                        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                        "params": {"name": TOOL, "arguments": expected},
+                    }),
+                "orchard tool request mismatch at {phase}"
+            );
+        } else {
+            assert_eq!(attached, McpAttach::Nothing);
+            assert_eq!(plan.spec.env.get(OsStr::new(ON_VARIABLE)), None);
+            assert_eq!(plan.spec.env.get(OsStr::new(ADDRESS_VAR)), None);
+            assert_eq!(plan.recorded[HASH_KEY], hash_of([], None));
+            assert_eq!(observed.tools, json!([]));
+            assert!(observed.result.is_none());
+            assert_eq!(
+                observed.stderr.trim(),
+                format!("ade-mcp: {SERVER}: no tools: the server is not on for this launch")
+            );
+            assert!(
+                requests.is_empty(),
+                "off project contacted the server at {phase}"
+            );
+        }
+        writeln!(
+            std::io::stdout().lock(),
+            "ORCH-7 MCP projection phase={phase} match=true"
+        )
+        .unwrap();
+    };
+
+    save_switch(data, "orchard", SERVER, Switch::On).unwrap();
+    save_switch(data, "grove", SERVER, Switch::Off).unwrap();
+    let manifest_a = apply();
+    run("initial-a", "orchard", 7, &manifest_a, Some(&a));
+    run("disabled-project", "grove", 7, &manifest_a, None);
+
+    b.write_source(&tree);
+    let manifest_b = apply();
+    assert!(manifest_b.n > manifest_a.n);
+    assert_ne!(manifest_b.revision, manifest_a.revision);
+    run("b", "orchard", 8, &manifest_b, Some(&b));
+
+    let refused = projector.rollback(manifest_a.n).unwrap_err();
+    assert_eq!(refused.reason, Reason::Source);
+    assert_eq!(
+        refused.item.as_deref(),
+        Some("the owner's tree changed since this revision")
+    );
+    assert_eq!(active(), manifest_b);
+    a.write_source(&tree);
+    let rolled_back = projector.rollback(manifest_a.n).unwrap();
+    assert_eq!(rolled_back.state, StateName::Ok);
+    assert_eq!(rolled_back.pinned, [manifest_a.n]);
+    let restored = active();
+    assert!(restored.n > manifest_b.n);
+    assert_eq!(restored.revision, manifest_a.revision);
+    assert_eq!(restored.entries, manifest_a.entries);
+    run("restored-a", "orchard", 9, &restored, Some(&a));
+
+    save_switch(data, "orchard", SERVER, Switch::Off).unwrap();
+    run("disabled-relaunch", "orchard", 10, &restored, None);
+    assert_eq!(
+        catalogue_at_head(&*paths, &StdGit).unwrap().unwrap().0,
+        catalogue_revision
+    );
+}

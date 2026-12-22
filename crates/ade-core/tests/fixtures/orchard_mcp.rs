@@ -41,6 +41,14 @@ pub struct Observation {
 }
 
 pub fn run_client(spec: &LaunchSpec) -> Observation {
+    launch_client(spec, "1")
+}
+
+pub fn run_observed_client(spec: &LaunchSpec, arguments: Option<&Value>) -> Observation {
+    launch_client(spec, &serde_json::to_string(&arguments).unwrap())
+}
+
+fn launch_client(spec: &LaunchSpec, mode: &str) -> Observation {
     let stdout = tempfile::tempfile_in(&spec.cwd).unwrap();
     let mut read_stdout = stdout.try_clone().unwrap();
     let mut command = Command::new(&spec.program);
@@ -50,7 +58,7 @@ pub fn run_client(spec: &LaunchSpec) -> Observation {
         .args(["--ignored", "--exact", "orchard_fake_client", "--nocapture"])
         .env_clear()
         .envs(spec.env.iter())
-        .env(CLIENT_MODE, "1")
+        .env(CLIENT_MODE, mode)
         .stdin(Stdio::null())
         .stdout(stdout);
     if let Some(root) = env::var_os("SystemRoot") {
@@ -77,9 +85,9 @@ pub fn run_client(spec: &LaunchSpec) -> Observation {
 }
 
 pub fn fake_client() {
-    if env::var_os(CLIENT_MODE).is_none() {
+    let Some(mode) = env::var_os(CLIENT_MODE) else {
         return;
-    }
+    };
     let home = env::var_os("CODEX_HOME").expect("launch supplies CODEX_HOME");
     let entry = configured_entry(Path::new(&home)).expect("a generated MCP entry in CODEX_HOME");
     // The launch cwd is the disposable root established by run_client.
@@ -152,7 +160,14 @@ pub fn fake_client() {
         .iter()
         .any(|tool| tool["name"] == TOOL)
         .then(|| {
-            send(call());
+            let request = if mode == "1" {
+                call()
+            } else {
+                let arguments: Option<Value> =
+                    serde_json::from_str(mode.to_str().unwrap()).unwrap();
+                tool_call(arguments.expect("tool exposed without observed arguments"))
+            };
+            send(request);
             response(3)
         });
 
@@ -181,8 +196,12 @@ pub fn fake_client() {
 }
 
 pub fn call() -> Value {
+    tool_call(json!({"marker": MARKER, "case": CASE}))
+}
+
+fn tool_call(arguments: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-        "params": {"name": TOOL, "arguments": {"marker": MARKER, "case": CASE}}})
+        "params": {"name": TOOL, "arguments": arguments}})
 }
 
 struct Process(Child);
