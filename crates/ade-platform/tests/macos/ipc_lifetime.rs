@@ -102,9 +102,8 @@ fn a_test_root_too_long_for_the_socket_is_refused_and_never_moved() {
     bounded(
         "a_test_root_too_long_for_the_socket_is_refused_and_never_moved",
         || {
-            let env = native_own_paths(
-                "a_test_root_too_long_for_the_socket_is_refused_and_never_moved",
-            );
+            let env =
+                native_own_paths("a_test_root_too_long_for_the_socket_is_refused_and_never_moved");
             let root_for = |len: usize| {
                 let used = env.dir.as_os_str().len() + "/run/core.sock".len() + 1;
                 let room = len.checked_sub(used).expect("a short scratch directory");

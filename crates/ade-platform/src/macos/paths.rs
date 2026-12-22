@@ -538,7 +538,9 @@ mod tests {
                 dirs: user_dirs(&home),
                 home,
             };
-            let rendezvous = paths.rendezvous().expect("a socket path in UTF-8 that fits");
+            let rendezvous = paths
+                .rendezvous()
+                .expect("a socket path in UTF-8 that fits");
             assert_eq!(rendezvous.runtime_dir, cache.join("ADE/run"));
             let EndpointAddress::UnixSocket(socket) = &rendezvous.endpoint else {
                 panic!("a Unix socket");
