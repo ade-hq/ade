@@ -650,6 +650,51 @@ mod tests {
         assert_eq!(bytes, compose(data, Some(reviewed)).unwrap());
     }
 
+    /// Codex hashes these definitions, so another byte or key would ask every owner to approve
+    /// ADE's hooks again.
+    #[test]
+    fn the_linux_and_macos_hook_definitions_keep_their_bytes() {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            return;
+        }
+        let data = Path::new("/Users/user/Library/Application Support/it's ade");
+        let expected = |event: &str| {
+            format!(
+                r"exec '/Users/user/Library/Application Support/it'\''s ade/bin/ade-hook' --ade-hook codex_hook {event}"
+            )
+        };
+        let groups = |event| {
+            json!([{ "hooks": [
+                { "type": "command", "command": expected(event), "timeout": 5 }
+            ] }])
+        };
+        assert_eq!(
+            ade_document(data),
+            json!({
+                "description": "adehq session binding. Managed by adehq; edits pause adehq's updates to this home.",
+                "hooks": {
+                    "SessionStart": groups("SessionStart"),
+                    "PermissionRequest": groups("PermissionRequest"),
+                },
+            })
+        );
+
+        let mut flags = session_flags(data);
+        flags.extend(prompt_context_flags(data));
+        let events = ["SessionStart", "PermissionRequest", "UserPromptSubmit"];
+        assert_eq!(flags.len(), 2 * events.len());
+        for (pair, event) in flags.chunks(2).zip(events) {
+            assert_eq!(pair[0], "-c");
+            let table: toml::Table = toml::from_str(&pair[1]).unwrap();
+            let mut hooks = Map::new();
+            hooks.insert(event.to_owned(), groups(event));
+            assert_eq!(
+                serde_json::to_value(table).unwrap(),
+                json!({ "hooks": hooks })
+            );
+        }
+    }
+
     #[test]
     fn a_plugin_counts_unless_it_is_switched_off() {
         assert_eq!(plugins_enabled(b"model = \"x\"\n"), Some(false));
