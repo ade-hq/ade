@@ -412,6 +412,8 @@ function ApprovalRow(props: {
    * what it returns moves focus on once the row has left the list.
    */
   handOff: () => () => void;
+  /** Named on the row where the list holds several projects. */
+  project?: string;
 }) {
   const notice = useNotice();
   const panelId = createUniqueId();
@@ -536,6 +538,9 @@ function ApprovalRow(props: {
             </span>
           </span>
           <span class="approval-what">{what()}</span>
+          <Show when={props.project}>
+            {(project) => <span class="approval-project">{project()}</span>}
+          </Show>
         </span>
         <span class="ov-row-meta">
           {text.asked(minutesSince(props.approval.created_at))}
@@ -637,13 +642,17 @@ export function ApprovalRows(props: {
   actions: ControlActions;
   initial?: number;
   afterLast?: (block: Element | null) => () => HTMLElement | null | undefined;
+  /** The project every row names, where the list holds several. */
+  project?: string;
 }) {
   let list: HTMLUListElement | undefined;
   let heading: HTMLElement | null | undefined;
   const count = createMemo(() => props.approvals.length);
   // Found once the list is on the page, while it still is.
   onSettled(() => {
-    heading = list?.closest("section")?.querySelector<HTMLElement>("h2, h3");
+    heading = list
+      ?.closest("section")
+      ?.querySelector<HTMLElement>("h2, h3, h4");
   });
   // Where focus goes is taken as the decision starts: the event that
   // removes the row can come before the reply, and with it the block.
@@ -683,6 +692,7 @@ export function ApprovalRows(props: {
                 approval={item()}
                 actions={props.actions}
                 handOff={() => handOff(index())}
+                project={props.project}
               />
             )}
           </For>

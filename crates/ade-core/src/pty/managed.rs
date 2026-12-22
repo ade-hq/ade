@@ -13,7 +13,7 @@ use super::{
 use crate::{
     agents::{
         claude::LaunchPlan,
-        managed::{Queue, conflict, queue_path},
+        managed::{Permission, Queue, conflict, queue_path},
     },
     ipc::{error, internal},
     supervisor::Service,
@@ -177,12 +177,15 @@ impl Manager {
     }
 }
 
-pub(super) fn tick(service: &Service, store: &Mutex<Store>, session: &Session, process: &Running) {
+pub(super) fn tick(
+    service: &Service,
+    store: &Mutex<Store>,
+    session: &Session,
+    process: &Running,
+) -> Option<Permission> {
     let noticed = {
         let runtime = process.managed.lock().expect("managed transport poisoned");
-        let Some(runtime) = runtime.as_ref() else {
-            return;
-        };
+        let runtime = runtime.as_ref()?;
         runtime.idle().then(|| runtime.noticed())
     };
     let held = process.writer.handover_held() || session.moving().is_some();
@@ -207,15 +210,12 @@ pub(super) fn tick(service: &Service, store: &Mutex<Store>, session: &Session, p
             .flatten()
             .and_then(|id| Uuid::parse_str(&id).ok())
     });
-    if let Some(runtime) = process
-        .managed
-        .lock()
-        .expect("managed transport poisoned")
-        .as_mut()
-        && runtime.tick(mail, held).is_err()
-    {
+    let mut runtime = process.managed.lock().expect("managed transport poisoned");
+    let runtime = runtime.as_mut()?;
+    if runtime.tick(mail, held).is_err() {
         service.trace("managed_turn.update_failed");
     }
+    runtime.permission()
 }
 
 #[cfg(test)]

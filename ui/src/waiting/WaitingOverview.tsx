@@ -1,0 +1,191 @@
+// The section «Обзор»: everything that waits for the owner in all projects,
+// by kind and oldest first within a kind. A list that could not be read says
+// so where its rows would stand, and then the page never says that nothing
+// waits.
+import { For, Match, Show, Switch, createUniqueId } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { KeptConsents } from "../core/ApprovalRows";
+import { ApprovalsOverview } from "../core/ApprovalsOverview";
+import { strings } from "../strings";
+import {
+  MergeRow,
+  MoveRow,
+  PermissionRow,
+  ProposalRow,
+  QuestionRow,
+  ReadFailed,
+  Rows,
+  keepFocus,
+  type WaitingOpeners,
+} from "./WaitingRows";
+import { waitingKinds, type Waiting, type WaitingKind } from "./waiting";
+import "./waiting.css";
+
+const text = strings.waiting;
+
+export function WaitingOverview(props: {
+  waiting: Waiting;
+  open: WaitingOpeners;
+  /** What the page says while nothing waits. */
+  empty: JSX.Element;
+}) {
+  let page: HTMLDivElement | undefined;
+  const waiting = () => props.waiting;
+  const nameOf = (projectId: string | null) =>
+    (projectId && waiting().projectName(projectId)) ||
+    strings.control.waiting.noProject;
+  const noteFocus = keepFocus(
+    () => page,
+    () => waitingKinds.flatMap((kind) => waiting()[kind]().rows.map(rowId)),
+    () => document.getElementById("section-title"),
+  );
+  const shown = () =>
+    waitingKinds.filter((kind) => {
+      const { rows, failed } = waiting()[kind]();
+      return rows.length > 0 || failed.length > 0;
+    });
+  return (
+    <div
+      class="waiting-page"
+      ref={(element) => (page = element)}
+      onFocusIn={noteFocus}
+    >
+      <KeptConsents projectName={nameOf} />
+      <For each={shown()}>
+        {(kind) => (
+          <Kind kind={kind} waiting={waiting()} nameOf={nameOf}>
+            <Switch>
+              <Match when={kind === "proposals"}>
+                <Rows
+                  rows={waiting().proposals().rows}
+                  label={text.kinds.proposals}
+                >
+                  {(row) => (
+                    <ProposalRow
+                      proposal={row()}
+                      waiting={waiting()}
+                      project={nameOf(row().project_id)}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "questions"}>
+                <Rows
+                  rows={waiting().questions().rows}
+                  label={text.kinds.questions}
+                >
+                  {(row) => (
+                    <QuestionRow
+                      mail={row()}
+                      waiting={waiting()}
+                      project={nameOf(row().project_id)}
+                      open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "permissions"}>
+                <Rows
+                  rows={waiting().permissions().rows}
+                  label={text.kinds.permissions}
+                >
+                  {(row) => (
+                    <PermissionRow
+                      terminal={row()}
+                      waiting={waiting()}
+                      projectId={row().project_id ?? ""}
+                      project={nameOf(row().project_id)}
+                      open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "approvals" && waiting().control()}>
+                {(actions) => (
+                  <ApprovalsOverview
+                    actions={actions()}
+                    approvals={waiting().approvals().rows}
+                    projectName={(id) => waiting().projectName(id)}
+                  />
+                )}
+              </Match>
+              <Match when={kind === "moves"}>
+                <Rows rows={waiting().moves().rows} label={text.kinds.moves}>
+                  {(row) => (
+                    <MoveRow
+                      terminal={row()}
+                      projectId={row().project_id ?? ""}
+                      project={nameOf(row().project_id)}
+                      open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "merges"}>
+                <Rows rows={waiting().merges().rows} label={text.kinds.merges}>
+                  {(row) => (
+                    <MergeRow
+                      task={row()}
+                      project={nameOf(row().project_id)}
+                      open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
+            </Switch>
+          </Kind>
+        )}
+      </For>
+      <Switch>
+        <Match when={waiting().state() === "away"}>
+          <p class="muted" role="status">
+            {text.away}
+          </p>
+        </Match>
+        <Match when={waiting().state() === "loading"}>
+          <p class="muted" role="status">
+            {text.loading}
+          </p>
+        </Match>
+        <Match when={waiting().state() === "ready" && shown().length === 0}>
+          {props.empty}
+        </Match>
+      </Switch>
+    </div>
+  );
+}
+
+const rowId = (row: { id: string }) => row.id;
+
+function Kind(props: {
+  kind: WaitingKind;
+  waiting: Waiting;
+  nameOf: (projectId: string | null) => string;
+  children: JSX.Element;
+}) {
+  const heading = createUniqueId();
+  const list = () => props.waiting[props.kind]();
+  return (
+    <section
+      class="waiting-kind"
+      data-kind={props.kind}
+      aria-labelledby={heading}
+    >
+      <h3 id={heading}>
+        <span>{text.kinds[props.kind]}</span>{" "}
+        <Show when={list().rows.length > 0}>
+          <span class="count">{strings.number(list().rows.length)}</span>
+        </Show>
+      </h3>
+      <For each={list().failed}>
+        {(projectId) => (
+          <ReadFailed
+            said={text.failed[props.kind](props.nameOf(projectId))}
+            onRetry={() => props.waiting.retry(projectId)}
+          />
+        )}
+      </For>
+      <Show when={list().rows.length > 0}>{props.children}</Show>
+    </section>
+  );
+}

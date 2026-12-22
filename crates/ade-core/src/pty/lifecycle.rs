@@ -1948,8 +1948,8 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 let adapter_tick = time >= next_adapter;
                 if adapter_tick {
                     super::hand_session::tick(&service, &store, &session, &process);
-                    super::managed::tick(&service, &store, &session, &process);
-                    match update_adapter(&service, &store, &session, &process) {
+                    let permission = super::managed::tick(&service, &store, &session, &process);
+                    match update_adapter(&service, &store, &session, &process, permission) {
                         // New usage moves the project's share (accounts.md 4.4).
                         Ok(Some(account)) => service.pty.usage_committed(&account),
                         Ok(None) => {}
@@ -2041,6 +2041,7 @@ fn update_adapter(
     store: &Mutex<Store>,
     session: &Session,
     process: &Running,
+    permission: Option<crate::agents::managed::Permission>,
 ) -> Result<Option<String>> {
     let mut store = store.lock().expect("store poisoned");
     let Some(mut adapter) = store
@@ -2054,6 +2055,9 @@ fn update_adapter(
     crate::agents::codex_binding::follow_rollout(&mut adapter, now());
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
+    }
+    if let Some(permission) = permission {
+        adapter.permission(permission, now());
     }
     if let Some(monitor) = process
         .opencode

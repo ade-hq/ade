@@ -1527,6 +1527,41 @@ export const ru: typeof en = {
     dismissResult: "Скрыть результат запуска",
     openOutput: "Открыть вывод последнего запуска",
   },
+  /** «Обзор»: what waits for the owner over all projects. */
+  waiting: {
+    kinds: {
+      proposals: "Предложения",
+      questions: "Вопросы",
+      permissions: "Агенты просят разрешения",
+      approvals: "Запросы на разрешение",
+      moves: "Остановленные переносы",
+      merges: "Готово к слиянию",
+    },
+    /** Said where the kind's rows would stand. */
+    failed: {
+      proposals: (project: string) =>
+        `Не удалось прочитать предложения проекта «${project}».`,
+      questions: (project: string) =>
+        `Не удалось прочитать вопросы проекта «${project}».`,
+      permissions: () => "Не удалось прочитать, что просят разрешить агенты.",
+      approvals: () => "Не удалось прочитать запросы на разрешение.",
+      moves: () => "Не удалось прочитать остановленные переносы.",
+      merges: (project: string) =>
+        `Не удалось проверить, что готово к слиянию в проекте «${project}».`,
+    },
+    retry: "Повторить",
+    loading: "Проверяем, что ждёт вас…",
+    away: "Ждём подключения к ядру adehq.",
+    asksPermission: (role: string) => `${role}: нужно ваше разрешение`,
+    openDialogue: "Открыть диалог",
+    requestUnread: "Не удалось прочитать запрос агента.",
+    openTask: "Открыть задачу",
+    /** The count in the left panel, as it is read out. */
+    count: (count: number) => `Ждёт вас: ${count}`,
+    countFailed: (count: number) =>
+      `Ждёт вас: ${count}. Прочитать удалось не всё.`,
+  },
+
   ownerPages: {
     sections: "Разделы агентов",
     roles: "Роли",

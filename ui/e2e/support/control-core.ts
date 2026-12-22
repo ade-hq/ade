@@ -5,6 +5,7 @@
 // `window.ADE_CONTROL_REQUESTS`. Times are relative to when the fixture was
 // built, in UTC.
 import type { Page } from "@playwright/test";
+import type { Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
   Common_AdapterRole,
@@ -13,7 +14,11 @@ import type {
   Common_ControlSession,
   Common_Project,
   Common_RoleRecovery,
+  Common_TaskDetail,
+  Common_TaskMail,
+  Common_TaskMergeCheck,
   Common_Terminal,
+  Owner_pages_proposal,
 } from "../../src/ipc/wire.generated";
 import { addCoreBridge, type FixtureBuild } from "./core-build";
 
@@ -37,7 +42,7 @@ export const ago = (minutes: number) =>
 export const ahead = (minutes: number) =>
   new Date(started + minutes * minute).toISOString();
 
-function project(
+export function project(
   id: string,
   key: string,
   name: string,
@@ -500,7 +505,33 @@ export const consents: Common_ControlConsent[] = [
   },
 ];
 
+type DialogueApproval = NonNullable<Result<"dialogue.turn">["approval"]>;
+
+/**
+ * What the lists of «Ждёт вас» over all projects read (ADE-441): the core
+ * then offers `owner_pages` and `tasks` too, and answers and publishes for
+ * them as the real one does.
+ */
+export type WaitingFixture = {
+  projects: Common_Project[];
+  terminals: Common_Terminal[];
+  proposals: Owner_pages_proposal[];
+  questions: Common_TaskMail[];
+  tasks: Common_TaskDetail[];
+  /** `merge.check` by task id. */
+  checks: Record<string, Common_TaskMergeCheck>;
+  /** What a tab in «Писать в диалоге» asks to allow, by terminal id. */
+  permissions: Record<string, DialogueApproval>;
+  /** Reads refused until `waitingCore(page, "recover")`, as `op:project_id`. */
+  failing: string[];
+};
+
+/** What a test does in the page's core, as another window or the core would. */
+type WaitingAction = "answer" | "recover";
+type WaitingProbe = (action: WaitingAction, id?: string) => void;
+
 export type ControlSetup = {
+  waiting?: WaitingFixture;
   /** control.md 3.3: false for a core without a cgroup per role tab. */
   available: boolean;
   approvals: Common_ControlApproval[];
@@ -764,9 +795,144 @@ function controlBridge(setup: BridgeSetup) {
     channel?.({ index: index++, message });
     channel = undefined;
   };
-  const features = setup.available
-    ? ["agents", "accounts", "control"]
-    : ["agents", "accounts"];
+  const waiting = setup.waiting && {
+    ...setup.waiting,
+    failing: new Set(setup.waiting.failing),
+    answered: new Set<string>(),
+  };
+  const features = [
+    "agents",
+    "accounts",
+    ...(setup.available ? ["control"] : []),
+    ...(waiting ? ["owner_pages", "tasks"] : []),
+  ];
+
+  /** The owner's verdict or answer, recorded and published. */
+  function settleWaiting(id: string, option?: string, words = "") {
+    const proposal = waiting?.proposals.find((item) => item.id === id);
+    if (proposal) {
+      proposal.state = "answered";
+      proposal.current_round.verdict = {
+        revision: 1,
+        option_id: option ?? proposal.current_round.options[0]?.id ?? "",
+        words,
+        at: new Date().toISOString(),
+        by: { kind: "owner", surface: "desktop" },
+      };
+      publish("owner_pages.changed", {
+        project_id: proposal.project_id,
+        section: "proposals",
+      });
+      return { proposal };
+    }
+    const question = waiting?.questions.find((item) => item.id === id);
+    if (!question) return null;
+    waiting?.answered.add(id);
+    const message = {
+      ...question,
+      id: `${id.slice(0, -1)}f`,
+      from: { kind: "owner" },
+      to: question.from,
+      kind: "answer",
+      text: words,
+      reply_to: id,
+      sent_at: new Date().toISOString(),
+    };
+    publish("mail.updated", { message });
+    return { message };
+  }
+
+  /** The answered request leaves the tab's queue, and its agent works on. */
+  function settlePermission(id: string) {
+    const terminal = setup.terminals.find((item) => item.id === id);
+    if (!waiting?.permissions[id] || !terminal?.agent) return false;
+    delete waiting.permissions[id];
+    terminal.agent.state = "running";
+    publish("terminal.updated", { terminal });
+    return true;
+  }
+
+  /** The operations of the lists; undefined for any other. */
+  function answerWaiting(
+    id: number,
+    op: string,
+    args: Record<string, unknown>,
+  ): (() => void) | undefined {
+    if (!waiting) return undefined;
+    const ofProject = <T extends { project_id: string }>(rows: T[]) =>
+      rows.filter((row) => row.project_id === args.project_id);
+    if (waiting.failing.has(`${op}:${String(args.project_id)}`))
+      return () => refuse(id, "unavailable");
+    switch (op) {
+      case "proposal.list":
+        return () =>
+          reply(id, {
+            proposals: ofProject(waiting.proposals).filter(
+              (item) => item.state === args.state,
+            ),
+            next_cursor: null,
+          });
+      case "proposal.verdict":
+      case "mail.send": {
+        requests.push({ op, args });
+        const target = op === "mail.send" ? args.reply_to : args.proposal_id;
+        const words = op === "mail.send" ? args.text : args.words;
+        const settled = settleWaiting(
+          String(target),
+          args.option_id as string | undefined,
+          String(words),
+        );
+        return () => (settled ? reply(id, settled) : refuse(id, "not_found"));
+      }
+      case "mail.list":
+        return () =>
+          reply(id, {
+            messages: args.to_owner
+              ? ofProject(waiting.questions).filter(
+                  (item) => !waiting.answered.has(item.id),
+                )
+              : [],
+            next: null,
+          });
+      case "dialogue.turn": {
+        const { kind } = args.action as { kind: string };
+        const tab = String(args.terminal_id);
+        if (kind === "decide") {
+          requests.push({ op, args });
+          settlePermission(tab);
+        }
+        return () =>
+          reply(id, {
+            online: true,
+            queued: 0,
+            current: null,
+            submission: null,
+            approval: waiting.permissions[tab] ?? null,
+          });
+      }
+      case "task.list":
+        return () => reply(id, { tasks: ofProject(waiting.tasks), next: null });
+      case "task.get": {
+        const { task_id } = args.task as { task_id: string };
+        const task = waiting.tasks.find((item) => item.id === task_id);
+        return () => (task ? reply(id, { task }) : refuse(id, "not_found"));
+      }
+      case "task.events":
+        return () => reply(id, { events: [], next: null });
+      case "merge.check": {
+        const check = waiting.checks[String((args.task_ids as string[])[0])];
+        return () => (check ? reply(id, { check }) : refuse(id, "not_found"));
+      }
+      default:
+        return undefined;
+    }
+  }
+  const probe: WaitingProbe = (action, id = "") => {
+    if (action === "answer") {
+      if (!settlePermission(id)) settleWaiting(id);
+    } else waiting?.failing.clear();
+  };
+  Object.assign(window, { ADE_CONTROL_WAITING: probe });
 
   function answer(id: number, op: string, args: Record<string, unknown>) {
     if (
@@ -780,6 +946,8 @@ function controlBridge(setup: BridgeSetup) {
     // A paired phone calls only what its grants name (core-ipc 4.7).
     if (setup.phone && !setup.phoneOps.includes(op))
       return refuse(id, "permission_denied", { op, reason: "owner_only" });
+    const listed = answerWaiting(id, op, args);
+    if (listed) return listed();
     switch (op) {
       case "core.status":
         return reply(id, { ...status, limits, control });
@@ -1032,8 +1200,8 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
     ...setup,
     epoch,
     at: ago(60),
-    projects: [teamProject, singleProject],
-    terminals,
+    projects: setup.waiting?.projects ?? [teamProject, singleProject],
+    terminals: setup.waiting?.terminals ?? terminals,
     roles,
     phoneOps,
     accounts: accounts.map((item) => {
@@ -1059,6 +1227,21 @@ export async function controlOnline(page: Page) {
     (
       window as unknown as { ADE_CONTROL_ONLINE: () => void }
     ).ADE_CONTROL_ONLINE(),
+  );
+}
+
+/** Acts in the page's core: an answer given elsewhere, or a list that reads again. */
+export async function waitingCore(
+  page: Page,
+  action: WaitingAction,
+  id?: string,
+) {
+  await page.evaluate(
+    ({ action, id }) =>
+      (
+        window as unknown as { ADE_CONTROL_WAITING: WaitingProbe }
+      ).ADE_CONTROL_WAITING(action, id),
+    { action, id },
   );
 }
 

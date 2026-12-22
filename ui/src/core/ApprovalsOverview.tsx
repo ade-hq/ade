@@ -1,53 +1,56 @@
-// The section «Обзор»: what waits for the owner in every project in one place
-// (control.md section 10). Each project's pending approvals under its name,
-// the project whose approval came last first. When a project's last approval
-// goes, focus moves to the next project, else to the one before, else to the
-// page's heading.
-import { For, Show, createMemo, createUniqueId } from "solid-js";
-import type { JSX } from "@solidjs/web";
+// The pending approvals of every project, as «Обзор» lists them (control.md
+// section 10): oldest first, consecutive ones of a project under its name.
+// The name is on every row, so the heading over a run is for a screen reader
+// and for the focus: when a project's last approval goes, focus moves to the
+// next project, else to the one before, else to the page's heading.
+import { For, createMemo, createUniqueId } from "solid-js";
 import type { ControlActions } from "../data/projects-source";
 import type { Common_ControlApproval } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { pendingApprovals } from "./approvals";
-import { ApprovalRows, KeptConsents } from "./ApprovalRows";
-import { createProjectNames } from "./CliSessions";
+import { ApprovalRows } from "./ApprovalRows";
 import "./control.css";
 
 const text = strings.control.waiting;
 
-interface ProjectApprovals {
+interface ApprovalRun {
+  key: string;
   projectId: string | null;
   approvals: Common_ControlApproval[];
 }
 
-function byProject(
-  approvals: readonly Common_ControlApproval[],
-): ProjectApprovals[] {
-  const groups = new Map<string | null, Common_ControlApproval[]>();
-  // Newest first, so the first group is the one asked last.
-  for (const approval of pendingApprovals(approvals)) {
-    const list = groups.get(approval.project_id) ?? [];
-    list.push(approval);
-    groups.set(approval.project_id, list);
+function byProject(approvals: readonly Common_ControlApproval[]) {
+  const runs: ApprovalRun[] = [];
+  const seen = new Map<string | null, number>();
+  for (const approval of approvals) {
+    const projectId = approval.project_id;
+    const last = runs.at(-1);
+    if (last?.projectId === projectId) {
+      last.approvals.push(approval);
+      continue;
+    }
+    const turn = seen.get(projectId) ?? 0;
+    seen.set(projectId, turn + 1);
+    runs.push({
+      key: `${projectId ?? ""}:${String(turn)}`,
+      projectId,
+      approvals: [approval],
+    });
   }
-  return [...groups].map(([projectId, list]) => ({
-    projectId,
-    approvals: list,
-  }));
+  return runs;
 }
 
 /** The next project's heading once this one has gone, else the page's. */
 function afterGroup(block: Element | null) {
   const next = block?.nextElementSibling;
   const previous = block?.previousElementSibling;
-  const page = block?.closest(".approvals-page");
+  const page = block?.closest(".section-page");
   return () => {
     const group = [next, previous].find(
       (element) =>
         element?.isConnected && element.matches(".approvals-project"),
     );
     return (
-      group?.querySelector<HTMLElement>("h3") ??
+      group?.querySelector<HTMLElement>("h4") ??
       (page?.isConnected
         ? page.ownerDocument.getElementById("section-title")
         : null)
@@ -56,7 +59,7 @@ function afterGroup(block: Element | null) {
 }
 
 function ProjectGroup(props: {
-  group: ProjectApprovals;
+  run: ApprovalRun;
   actions: ControlActions;
   name: string;
 }) {
@@ -65,19 +68,18 @@ function ProjectGroup(props: {
     <section
       class="approvals-project"
       aria-labelledby={heading}
-      data-project={props.group.projectId ?? ""}
+      data-project={props.run.projectId ?? ""}
     >
-      <h3 id={heading}>
-        <span>{props.name}</span>
-        <span class="count">
-          {strings.number(props.group.approvals.length)}
-        </span>
-      </h3>
+      <h4 id={heading}>
+        <span>{props.name}</span>{" "}
+        <span class="count">{strings.number(props.run.approvals.length)}</span>
+      </h4>
       <ApprovalRows
-        approvals={props.group.approvals}
+        approvals={props.run.approvals}
         actions={props.actions}
         initial={5}
         afterLast={afterGroup}
+        project={props.name}
       />
     </section>
   );
@@ -85,30 +87,25 @@ function ProjectGroup(props: {
 
 export function ApprovalsOverview(props: {
   actions: ControlActions;
-  /** What the page says while nothing waits: what it will hold. */
-  empty: JSX.Element;
+  /** Pending ones only, the oldest first. */
+  approvals: readonly Common_ControlApproval[];
+  projectName: (projectId: string) => string | undefined;
 }) {
-  const projectName = createProjectNames();
-  const groups = createMemo(() => byProject(props.actions.approvals()));
+  const runs = createMemo(() => byProject(props.approvals));
   return (
     <div class="approvals-page">
-      <KeptConsents
-        projectName={(projectId) => projectName(projectId) ?? text.noProject}
-      />
-      <Show when={groups().length > 0} fallback={props.empty}>
-        <For each={groups()} keyed={(group) => group.projectId ?? ""}>
-          {(group) => (
-            <ProjectGroup
-              group={group()}
-              actions={props.actions}
-              name={
-                (group().projectId && projectName(group().projectId!)) ||
-                text.noProject
-              }
-            />
-          )}
-        </For>
-      </Show>
+      <For each={runs()} keyed={(run) => run.key}>
+        {(run) => (
+          <ProjectGroup
+            run={run()}
+            actions={props.actions}
+            name={
+              (run().projectId && props.projectName(run().projectId!)) ||
+              text.noProject
+            }
+          />
+        )}
+      </For>
     </div>
   );
 }

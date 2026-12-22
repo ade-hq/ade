@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::managed::Permission;
 use crate::{
     supervisor::timestamp,
     wire::agents::{
@@ -589,6 +590,19 @@ impl Generation {
         });
         self.binding.notes.push(AdapterNote::SessionUnverified);
         self.state(AdapterState::Unknown, at);
+    }
+
+    /// A managed dialogue holds the permission requests itself, so its state follows them. The
+    /// hooks alone keep `waiting_approval` after a denial and while an allowed tool runs, and
+    /// lose it when the first of two requests is answered.
+    pub(crate) fn permission(&mut self, permission: Permission, at: i64) {
+        match permission {
+            Permission::Asked | Permission::Waits => self.state(AdapterState::WaitingApproval, at),
+            Permission::Settled if self.binding.state == AdapterState::WaitingApproval => {
+                self.state(AdapterState::Running, at);
+            }
+            Permission::Settled => {}
+        }
     }
 
     pub(super) fn state(&mut self, state: AdapterState, at: i64) {
