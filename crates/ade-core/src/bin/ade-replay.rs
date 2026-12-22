@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use ade_core::claude::Transcript;
+use ade_core::claude::{Transcript, status_line_programs};
 use ade_platform::quote_hook_argument;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::Utc;
@@ -332,11 +332,9 @@ impl Replay {
     }
 
     fn hook(&self, event: &str, template: &str, fields: Value) -> io::Result<()> {
-        let suffix = format!(" --ade-hook claude_hook {event}");
         self.hooks.send(
             &self.hooks.settings["hooks"][event][0]["hooks"][0],
-            &suffix,
-            &["claude_hook", event],
+            &Entry::Event(event),
             self.payload(template, fields),
         )
     }
@@ -358,8 +356,7 @@ impl Replay {
         }
         self.hooks.send(
             &self.hooks.settings["statusLine"],
-            " --ade-hook claude_statusline",
-            &["claude_statusline"],
+            &Entry::StatusLine,
             self.payload("statusline", fields),
         )
     }
@@ -454,6 +451,22 @@ impl Replay {
     }
 }
 
+/// One entry ADE registers in the settings file: a hook of an event, or the status line.
+enum Entry<'a> {
+    Event(&'a str),
+    StatusLine,
+}
+
+impl Entry<'_> {
+    /// The words after `--ade-hook`.
+    fn words(&self) -> Vec<&str> {
+        match self {
+            Self::Event(event) => vec!["claude_hook", *event],
+            Self::StatusLine => vec!["claude_statusline"],
+        }
+    }
+}
+
 struct Hooks {
     forwarder: PathBuf,
     /// The quoted forwarder of the shell-string shape (Linux and macOS). `None` for the Windows
@@ -509,33 +522,50 @@ impl Hooks {
         })
     }
 
-    /// Whether `command` is the entry ADE registers for `args`. A hook entry of the exec form
-    /// names the forwarder and the whole argument list. The status line has no `args` field: its
-    /// one string must end with `suffix`, and on Windows its start is whatever name ADE chose for
-    /// the forwarder (the bare name, a path with forward slashes or a short path).
-    fn registered(&self, command: &Value, suffix: &str, args: &[&str]) -> bool {
+    /// Whether `command` is the entry ADE registers for `entry`, and so a command that a client
+    /// would run. Shell-string shape (Linux and macOS): the one exact string. Exec form
+    /// (Windows): an event hook names the forwarder as its `command` and the complete argument
+    /// list as `args`, with no `shell` field, so a string-form entry beside exec-form ones does
+    /// not pass. The status line has no `args`: its one string is a program ADE can name the
+    /// forwarder by (`status_line_programs`) and the tail, and nothing else.
+    fn registered(&self, command: &Value, entry: &Entry) -> bool {
         if command["type"] != "command" {
             return false;
         }
+        let words = entry.words();
         let Some(quoted) = &self.quoted else {
-            return if command["args"].is_array() {
-                let mut expected = vec!["--ade-hook"];
-                expected.extend_from_slice(args);
-                command["command"].as_str() == self.forwarder.to_str()
-                    && command["args"] == json!(expected)
-            } else {
-                command["command"]
-                    .as_str()
-                    .is_some_and(|line| line.len() > suffix.len() && line.ends_with(suffix))
+            return match entry {
+                Entry::Event(_) => {
+                    let mut args = vec!["--ade-hook"];
+                    args.extend(words.iter().copied());
+                    command["command"].as_str() == self.forwarder.to_str()
+                        && command["args"] == json!(args)
+                        && command.get("shell").is_none()
+                }
+                Entry::StatusLine => {
+                    let tail = format!(" --ade-hook {}", words.join(" "));
+                    command.get("args").is_none()
+                        && command["command"].as_str().is_some_and(|line| {
+                            line.strip_suffix(&tail).is_some_and(|program| {
+                                self.forwarder.to_str().is_some_and(|forwarder| {
+                                    status_line_programs(forwarder).iter().any(|p| p == program)
+                                })
+                            })
+                        })
+                }
             };
         };
-        command["command"] == format!("{quoted}{suffix}")
+        command["command"] == format!("{quoted} --ade-hook {}", words.join(" "))
     }
 
-    fn send(&self, command: &Value, suffix: &str, args: &[&str], payload: Value) -> io::Result<()> {
-        if !self.registered(command, suffix, args) {
-            return Err(invalid(format!("missing ADE hook: {}", args.join(" "))));
+    fn send(&self, command: &Value, entry: &Entry, payload: Value) -> io::Result<()> {
+        if !self.registered(command, entry) {
+            return Err(invalid(format!(
+                "missing ADE hook: {}",
+                entry.words().join(" ")
+            )));
         }
+        let args = entry.words();
         let body = serde_json::to_vec(&payload)?;
         let mut child = Command::new(&self.forwarder)
             .arg("--ade-hook")

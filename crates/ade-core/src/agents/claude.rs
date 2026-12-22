@@ -4,6 +4,7 @@ pub mod carry;
 mod launch;
 pub(crate) mod managed_package;
 mod status_line;
+pub use status_line::status_line_programs;
 mod usage;
 
 pub use super::memory::MemoryAttach;

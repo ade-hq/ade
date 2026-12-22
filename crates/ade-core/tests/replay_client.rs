@@ -85,8 +85,9 @@ impl PtySystem for ReplayPty {
         let mut settings_json: Value =
             serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
         let replace_forwarder = |hook: &mut Value| {
-            if hook.get("args").is_some() {
-                // The exec form (Windows): the entry names the forwarder alone.
+            if cfg!(windows) {
+                // The exec form: the entry names the forwarder alone, its words are in `args`.
+                assert!(hook["args"].is_array());
                 assert_eq!(hook["command"], test_exe.to_str().unwrap());
                 hook["command"] = json!(FORWARDER);
                 return;
@@ -98,12 +99,22 @@ impl PtySystem for ReplayPty {
         for event in settings_json["hooks"].as_object_mut().unwrap().values_mut() {
             replace_forwarder(&mut event[0]["hooks"][0]);
         }
-        // The status line of the exec-form shape (Windows) names the forwarder by the bare launcher
-        // name or a path, and the replay client starts the forwarder from the hook entries.
-        if settings_json["statusLine"]["command"]
-            .as_str()
-            .is_some_and(|command| command.starts_with(&from))
-        {
+        if cfg!(windows) {
+            // The status line is one string for a shell, with no `args`: ADE names the forwarder
+            // by a path or the bare launcher name. ADE may also register none (the owner's stays).
+            if let Some(line) = settings_json.get_mut("statusLine") {
+                assert!(
+                    line["command"]
+                        .as_str()
+                        .is_some_and(|command| command.ends_with(" --ade-hook claude_statusline"))
+                );
+                assert!(line.get("args").is_none());
+                line["command"] = json!(format!(
+                    "{} --ade-hook claude_statusline",
+                    FORWARDER.replace('\\', "/")
+                ));
+            }
+        } else {
             replace_forwarder(&mut settings_json["statusLine"]);
         }
         fs::write(settings, serde_json::to_vec(&settings_json).unwrap()).unwrap();

@@ -42,37 +42,32 @@ fn linux_and_macos_keep_the_quoted_path() {
 }
 
 #[test]
-fn windows_takes_the_bare_name_first_even_for_a_path_with_a_space() {
-    assert_eq!(
-        status_line(HostOs::Windows, SPACED, &bare()),
-        command("ade-hook.exe", Way::BareName)
-    );
-    assert_eq!(
-        status_line(HostOs::Windows, PLAIN, &bare()),
-        command("ade-hook.exe", Way::BareName)
-    );
-    assert_eq!(
-        first_choice(HostOs::Windows, SPACED),
-        format!("ade-hook.exe {TAIL_TEXT}")
-    );
-}
-
-#[test]
-fn without_the_bare_name_a_plain_path_goes_in_with_forward_slashes_and_no_quotes() {
-    assert_eq!(
-        status_line(HostOs::Windows, PLAIN, &Facts::default()),
-        command(
-            "C:/Users/runner/AppData/Local/ade/ade-core.exe",
-            Way::ForwardSlashes
-        )
-    );
-}
-
-#[test]
-fn a_path_with_a_space_takes_the_short_path_when_the_volume_has_one() {
+fn windows_takes_the_forward_slash_path_first_when_it_is_plain() {
+    // Even when every other way is there: the forward-slash path comes first.
     let facts = Facts {
-        bare_name: None,
+        short_path: Some(r"C:\Users\runner\AppData\Local\ade\ade-core.exe".into()),
+        ..bare()
+    };
+    for facts in [Facts::default(), bare(), facts] {
+        assert_eq!(
+            status_line(HostOs::Windows, PLAIN, &facts),
+            command(
+                "C:/Users/runner/AppData/Local/ade/ade-core.exe",
+                Way::ForwardSlashes
+            )
+        );
+    }
+    assert_eq!(
+        first_choice(HostOs::Windows, PLAIN),
+        format!("C:/Users/runner/AppData/Local/ade/ade-core.exe {TAIL_TEXT}")
+    );
+}
+
+#[test]
+fn a_path_with_a_space_takes_the_short_path_before_the_bare_name() {
+    let facts = Facts {
         short_path: Some(r"C:\PROGRA~1\ade\ade-core.exe".into()),
+        ..bare()
     };
     assert_eq!(
         status_line(HostOs::Windows, SPACED, &facts),
@@ -81,13 +76,41 @@ fn a_path_with_a_space_takes_the_short_path_when_the_volume_has_one() {
 }
 
 #[test]
-fn the_owner_keeps_the_status_line_only_when_no_name_works() {
-    // No short names on the volume: the call returns the long path, which has the space.
-    let unchanged = Facts {
-        bare_name: None,
-        short_path: Some(SPACED.into()),
+fn a_short_path_that_is_not_plain_is_not_used_and_the_bare_name_comes_next() {
+    let facts = Facts {
+        short_path: Some(r"C:\Users\a&b\ade-core.exe".into()),
+        ..bare()
     };
-    for facts in [Facts::default(), unchanged] {
+    assert_eq!(
+        status_line(HostOs::Windows, SPACED, &facts),
+        command("ade-hook.exe", Way::BareName)
+    );
+}
+
+#[test]
+fn a_path_with_a_space_and_no_short_path_takes_the_bare_name() {
+    assert_eq!(
+        status_line(HostOs::Windows, SPACED, &bare()),
+        command("ade-hook.exe", Way::BareName)
+    );
+    // The provisional command written before the launch looked at anything: not plain, so quoted.
+    assert_eq!(
+        first_choice(HostOs::Windows, SPACED),
+        format!("\"{SPACED}\" {TAIL_TEXT}")
+    );
+}
+
+#[test]
+fn the_owner_keeps_the_status_line_only_when_no_name_works() {
+    // No short names on the volume: the call answers with the long path, which `gather` drops, so
+    // no fact is left; and no launcher could be named either.
+    for facts in [
+        Facts::default(),
+        Facts {
+            short_path: Some(SPACED.into()),
+            bare_name: None,
+        },
+    ] {
         assert_eq!(
             status_line(HostOs::Windows, SPACED, &facts),
             StatusLine::OwnerKept
@@ -124,11 +147,8 @@ fn a_bare_name_that_is_not_plain_is_not_used() {
         short_path: None,
     };
     assert_eq!(
-        status_line(HostOs::Windows, PLAIN, &facts),
-        command(
-            "C:/Users/runner/AppData/Local/ade/ade-core.exe",
-            Way::ForwardSlashes
-        )
+        status_line(HostOs::Windows, SPACED, &facts),
+        StatusLine::OwnerKept
     );
 }
 
@@ -168,6 +188,54 @@ fn a_choice_never_adds_a_status_line_that_was_not_written() {
     let mut settings = json!({"hooks": {}});
     apply(&mut settings, command("ade-hook.exe", Way::BareName));
     assert_eq!(settings, json!({"hooks": {}}));
+}
+
+#[test]
+fn a_short_path_counts_only_when_it_is_another_spelling_of_the_same_file() {
+    let scratch = tempfile::tempdir().unwrap();
+    let long = scratch.path().join("ade-core");
+    let other = scratch.path().join("another-core");
+    std::fs::write(&long, b"core").unwrap();
+    std::fs::write(&other, b"core").unwrap();
+    // Another spelling of the same file (a link stands in for the short name): used.
+    #[cfg(unix)]
+    {
+        let short = scratch.path().join("ADECOR~1");
+        std::os::unix::fs::symlink(&long, &short).unwrap();
+        assert_eq!(
+            verified_short_path(&long, Some(short.clone())),
+            short.to_str().map(str::to_owned)
+        );
+    }
+    // The long path again (a volume with no short names), however it is spelled: no short path.
+    let again = long.to_str().unwrap().replace('/', "\\");
+    assert_eq!(verified_short_path(&long, Some(long.clone())), None);
+    assert_eq!(verified_short_path(&long, Some(again.into())), None);
+    assert_eq!(
+        verified_short_path(&long, Some(long.to_str().unwrap().to_uppercase().into())),
+        None
+    );
+    // A different file, or one that is not there, or no answer: no short path.
+    assert_eq!(verified_short_path(&long, Some(other)), None);
+    assert_eq!(
+        verified_short_path(&long, Some(scratch.path().join("missing"))),
+        None
+    );
+    assert_eq!(verified_short_path(&long, None), None);
+}
+
+#[test]
+fn the_programs_a_reader_accepts_are_the_ways_the_selector_can_write() {
+    let programs = status_line_programs(PLAIN);
+    assert_eq!(
+        programs,
+        [
+            "C:/Users/runner/AppData/Local/ade/ade-core.exe",
+            "ade-hook.exe"
+        ]
+    );
+    // A path with a space has no plain spelling of its own: only the bare name remains.
+    assert_eq!(status_line_programs(SPACED), ["ade-hook.exe"]);
 }
 
 #[test]

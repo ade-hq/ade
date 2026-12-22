@@ -147,16 +147,26 @@ fn only_the_entry_shape_differs_between_windows_and_linux() {
 }
 
 #[test]
-fn the_windows_status_line_starts_as_the_bare_name_and_keeps_the_owners_fields() {
+fn the_windows_status_line_is_the_first_way_until_the_launch_settles_it() {
     let owner = json!({"command": "echo owner", "padding": 3, "refreshInterval": 9});
-    let launch = settings(HostOs::Windows, WINDOWS_PATH, Some(&owner));
+    // A plain path: the first way, forward slashes and no quotes.
+    let launch = settings(HostOs::Windows, r"C:\ade\ade-core.exe", Some(&owner));
     assert_eq!(
         launch["statusLine"],
         json!({
             "type": "command",
-            "command": "ade-hook.exe --ade-hook claude_statusline",
+            "command": "C:/ade/ade-core.exe --ade-hook claude_statusline",
             "padding": 3,
             "refreshInterval": 9,
         })
     );
+    // A path with a space is not plain: provisionally quoted, and `choose_status_line` replaces it
+    // before the file is written.
+    let launch = settings(HostOs::Windows, WINDOWS_PATH, Some(&owner));
+    assert_eq!(
+        launch["statusLine"]["command"],
+        format!("\"{WINDOWS_PATH}\" --ade-hook claude_statusline")
+    );
+    assert_eq!(launch["statusLine"]["padding"], 3);
+    assert_eq!(launch["statusLine"]["refreshInterval"], 9);
 }
