@@ -1335,6 +1335,13 @@ export const en = {
         requestMore: (fields: string) => `Also in the request: ${fields}`,
         requestWhole: "Show the whole request",
         requestLess: "Hide the whole request",
+        /** Why a request can only be denied here. */
+        cannotAllow: {
+          cut: "The request is too large and is not shown in full, so it cannot be allowed here.",
+          large: "The request is too large, so it cannot be allowed here.",
+          question:
+            "The agent’s question cannot be answered here: deny the request and write your answer as a message in the dialogue; the agent gets it after its current turn.",
+        },
         allow: "Allow once",
         deny: "Deny",
         sendFailed: "Send interrupted. Your draft is saved.",
@@ -1572,8 +1579,8 @@ export const en = {
     kinds: {
       proposals: "Proposals",
       questions: "Questions",
-      permissions: "Agents’ commands and tools",
-      approvals: "Managing agents, worktrees and access",
+      permissions: "Permissions: agent commands",
+      approvals: "Permissions: actions in adehq",
       moves: "Blocked account moves",
       merges: "Ready to merge",
     },

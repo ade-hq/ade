@@ -2791,27 +2791,47 @@ for (const language of ["ru", "en"] as const) {
 
 // ADE-453: the fields of a row start at its top, whatever hint stands under one
 // of them, so their names and their boxes are on one line.
-async function rowsOfFields(fields: Locator) {
-  return fields.evaluateAll((elements) => {
-    const rows = new Map<number, { label: number[]; box: number[] }>();
-    for (const element of elements) {
-      const field = element.getBoundingClientRect();
-      const row = Math.round(field.top);
-      const label = element.querySelector("label")!.getBoundingClientRect();
-      const box = element
-        .querySelector('[role="combobox"], textarea, input')!
-        .getBoundingClientRect();
-      const found = rows.get(row) ?? { label: [], box: [] };
-      found.label.push(label.top);
-      found.box.push(box.top);
-      rows.set(row, found);
-    }
-    const spread = (tops: number[]) => Math.max(...tops) - Math.min(...tops);
-    return [...rows.values()].map(({ label, box }) => ({
-      fields: label.length,
-      label: spread(label),
-      box: spread(box),
-    }));
+const rowFields = {
+  ru: {
+    role: ["CLI агента", "Аккаунт", "Модель", "Усилие"],
+    "add-role": [
+      "Область",
+      "Название роли",
+      "Почему роль постоянная",
+      "Вводная",
+    ],
+  },
+  en: {
+    role: ["Agent CLI", "Account", "Model", "Effort"],
+    "add-role": [
+      "Area",
+      "Role name",
+      "Why this role is ongoing",
+      "Introduction",
+    ],
+  },
+} as const;
+
+/** The columns of the grid of fields, and where each field's parts start. */
+async function measuredFields(part: Locator) {
+  return part.locator(".wizard-agent-fields").evaluate((grid) => {
+    const tracks = getComputedStyle(grid).gridTemplateColumns.split(" ");
+    return {
+      columns: tracks.filter((track) => parseFloat(track) > 0).length,
+      fields: [
+        ...grid.querySelectorAll(
+          ".single-agent-field:not(.wizard-first-task-field)",
+        ),
+      ].map((field) => {
+        const label = field.querySelector("label")!;
+        const box = field.querySelector('[role="combobox"], input')!;
+        return {
+          name: label.textContent,
+          label: label.getBoundingClientRect().top,
+          box: box.getBoundingClientRect().top,
+        };
+      }),
+    };
   });
 }
 
@@ -2825,20 +2845,23 @@ for (const language of ["ru", "en"] as const) {
         language,
         width,
       );
-      const frame = async (name: string, part: Locator) => {
-        const rows = await rowsOfFields(part.locator(".single-agent-field"));
-        if (width === 1440)
-          expect(
-            Math.max(...rows.map((row) => row.fields)),
-          ).toBeGreaterThanOrEqual(3);
-        for (const row of rows) {
-          expect(row.label).toBeLessThan(2);
-          expect(row.box).toBeLessThan(2);
-        }
+      const frame = async (name: "role" | "add-role", part: Locator) => {
         await page.evaluate(async () => {
           await document.fonts.ready;
           document.scrollingElement?.scrollTo(0, 0);
         });
+        const names = rowFields[language][name];
+        const { columns, fields } = await measuredFields(part);
+        expect(fields.map((field) => field.name)).toEqual(names);
+        if (width === 1440) expect(columns).toBeGreaterThanOrEqual(3);
+        // The grid fills its rows in this order, so each row is known by name.
+        for (let first = 0; first < names.length; first += columns) {
+          const row = fields.slice(first, first + columns);
+          for (const { name, label, box } of row) {
+            expect(Math.abs(label - row[0]!.label), name!).toBeLessThan(2);
+            expect(Math.abs(box - row[0]!.box), name!).toBeLessThan(2);
+          }
+        }
         expect(await horizontalOverflow(page)).toEqual([]);
         await shot(page, {
           path: info.outputPath(`ade-453-5-${name}-${language}-${width}.png`),

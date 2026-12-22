@@ -469,17 +469,31 @@
   margin: 0;
 }
 
+/* The request shows whole: a box that scrolls would hide its end, and the
+   keyboard does not reach such a box in WebKit. */
 .managed-approval pre {
-  max-block-size: 10rem;
-  overflow: auto;
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* What is asked for shows whole: a box that scrolls would hide its end. */
-.managed-approval > .managed-approval-main {
-  max-block-size: none;
+.managed-approval-fields {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.managed-approval-fields > div {
+  min-inline-size: 0;
+}
+
+.managed-approval-fields dt {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.managed-approval-fields dd {
+  margin: 0;
 }
 
 .managed-approval-others {
