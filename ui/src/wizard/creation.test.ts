@@ -1,0 +1,97 @@
+// The first message of each role a creation makes (projects.md 1.1): a wrong
+// answer here starts a role that knows none of its commands, or sends a text
+// the person has changed or emptied.
+import { afterEach, expect, test } from "vitest";
+import { catalogs, language, languages, setLanguage } from "../strings";
+import { draftArgs, roleDetail } from "./creation";
+import { emptyDraft, newPick, type AddedRole, type Draft } from "./draft";
+
+const before = language();
+afterEach(() => setLanguage(before));
+
+const added = (
+  introduction: AddedRole["introduction"],
+  prompt: string | null = null,
+): AddedRole => ({
+  area: introduction === "worker" ? "design" : "other",
+  name: introduction === "worker" ? "" : "Checks",
+  reason: "queue",
+  introduction,
+  pick: { ...newPick(), prompt },
+});
+
+const prompts = (patch: Partial<Draft>) =>
+  draftArgs({
+    ...emptyDraft,
+    title: "Shop",
+    folder: "shop",
+    ...patch,
+  }).roles.map((role) => role.prompt);
+
+test("each kind of role gets its introduction in the interface's language", () => {
+  for (const chosen of languages) {
+    setLanguage(chosen);
+    const texts = catalogs[chosen].wizard.introductions;
+    expect(prompts({ added: [added("worker"), added("reviewer")] })).toEqual([
+      texts.pm,
+      texts.lead,
+      texts.worker,
+      texts.reviewer,
+    ]);
+  }
+});
+
+test("a changed text replaces the introduction and an emptied one sends nothing", () => {
+  const agents = {
+    ...emptyDraft.agents,
+    pm: { ...newPick(), prompt: " Only plan " },
+    lead: { ...newPick(), prompt: " \n " },
+  };
+  const { roles } = draftArgs({
+    ...emptyDraft,
+    agents,
+    added: [added("worker", "")],
+  });
+  expect(roles[0]?.prompt).toBe("Only plan");
+  expect(roles[1]).not.toHaveProperty("prompt");
+  expect(roles[2]).not.toHaveProperty("prompt");
+});
+
+test("the single agent starts without a first message", () => {
+  const { roles } = draftArgs({ ...emptyDraft, mode: "single" });
+  expect(roles).toHaveLength(1);
+  expect(roles[0]).not.toHaveProperty("prompt");
+});
+
+test("the plan says which role starts with a first message", () => {
+  const role = {
+    key: "pm",
+    title: "PM",
+    client: "claude_code",
+    account_id: null,
+    start: "now",
+  } as const;
+  setLanguage("en");
+  expect(roleDetail(role, [])).toBe(
+    "Claude Code, default, by launch order, starts at once",
+  );
+  expect(roleDetail({ ...role, prompt_sha256: "5eed" }, [])).toBe(
+    "Claude Code, default, by launch order, starts at once; with a first task",
+  );
+});
+
+test("an introduction is short, and all its commands stand where the parser check reads them", () => {
+  const commands = (text: string) =>
+    [...text.matchAll(/`(ade [^`]+)`/g)].map((match) => match[1]);
+  const { en, ru } = catalogs;
+  for (const kind of ["pm", "lead", "worker", "reviewer"] as const) {
+    const texts = [en, ru].map((catalog) => catalog.wizard.introductions[kind]);
+    for (const text of texts) {
+      expect(text.split(/\s+/).length, kind).toBeLessThan(250);
+      // The check in crates/ade-core/src/cli reads what is between backticks.
+      expect(text.replace(/`[^`]*`/g, ""), kind).not.toMatch(/\bade\b/);
+      expect(text, kind).toContain("AGENTS.md");
+    }
+    expect(commands(texts[0]!), kind).toEqual(commands(texts[1]!));
+  }
+});

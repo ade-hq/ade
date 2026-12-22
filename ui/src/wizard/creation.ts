@@ -21,7 +21,7 @@ import { describeError } from "../core/errors";
 import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
 import { roleAreas, type RoleArea } from "../team/team-source";
-import type { AddedRole, AgentKey, Draft } from "./draft";
+import type { AddedRole, AgentKey, Draft, Introduced } from "./draft";
 import { folderFor } from "./folder";
 
 const text = strings.wizard.core;
@@ -101,6 +101,21 @@ export function addedKeys(added: readonly AddedRole[]): string[] {
   });
 }
 
+/**
+ * The introduction a kind of role starts from (projects.md 1.1), in the
+ * interface's language. A role with a language of its own would choose its
+ * catalog here.
+ */
+export function introduction(kind: Introduced): string {
+  return strings.wizard.introductions[kind];
+}
+
+/** A role's first message: the person's own text, else the introduction. */
+function firstMessage(kind: Introduced, prompt: string | null) {
+  const message = (prompt ?? introduction(kind)).trim();
+  return message ? { prompt: message } : {};
+}
+
 /** The answers as `project.plan` and `project.create` take them (projects.md 1). */
 export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
   const role = (key: AgentKey, title: string, start: "now" | "later") => {
@@ -114,12 +129,12 @@ export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
       ...(pick.effort ? { effort: pick.effort } : {}),
       ...(pick.account ? { account_id: pick.account } : {}),
       start,
+      ...(key === "agent" ? {} : firstMessage(key, pick.prompt)),
     };
   };
   const keys = addedKeys(draft.added);
   const added = draft.added.map((choice, index) => {
     const model = choice.pick.model.trim();
-    const prompt = choice.prompt.trim();
     return {
       key: keys[index] ?? `role-${index + 1}`,
       title: addedTitle(choice),
@@ -129,7 +144,7 @@ export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
       ...(choice.pick.account ? { account_id: choice.pick.account } : {}),
       start: "later" as const,
       standing: { area: choice.area, reason: choice.reason },
-      ...(prompt ? { prompt } : {}),
+      ...firstMessage(choice.introduction, choice.pick.prompt),
     };
   });
   return {
@@ -172,10 +187,11 @@ export function roleDetail(
     accountName(accounts, role.account_id),
     role.start === "now" ? text.startsNow : text.waits,
   ].join(", ");
-  if (!role.standing) return line;
   return [
     line,
-    text.standing(text.reasons[role.standing.reason]),
+    ...(role.standing
+      ? [text.standing(text.reasons[role.standing.reason])]
+      : []),
     ...(role.prompt_sha256 ? [text.firstPrompt] : []),
   ].join("; ");
 }

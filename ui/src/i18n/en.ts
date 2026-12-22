@@ -47,6 +47,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
+import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 
 const locale = "en-US";
@@ -2991,6 +2992,7 @@ export const en = {
       create: "Yes, create",
       demo: "This demo does not create a project.",
     },
+    introductions,
     core: {
       existingHint: "A folder with a Git repository on this computer",
       path: "Repository folder",
@@ -3118,6 +3120,11 @@ export const en = {
         approval: "approvals with you",
       } satisfies Record<StandingReason, string>,
       firstPrompt: "with a first task",
+      introduction: "Introduction",
+      introductionHint:
+        "It only chooses the text below. The role keeps the same rights.",
+      firstTaskHint:
+        "The role gets this text as its first message. You can edit it, add an assignment or clear it to send nothing.",
       repository: {
         branch: (branch: string, head: string) =>
           `Repository: branch ${branch}, commit ${head}`,

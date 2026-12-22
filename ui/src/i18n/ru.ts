@@ -47,6 +47,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
+import { introductions } from "./introductions/ru";
 import type { RestoreCounts } from "../core/RestoreSummary";
 import type { en } from "./en";
 
@@ -3005,6 +3006,7 @@ export const ru: typeof en = {
       create: "Да, создать",
       demo: "Это концепт: проект не создаётся. Создавать проекты adehq научится вместе с ядром.",
     },
+    introductions,
     core: {
       existingHint: "Папка с Git-репозиторием на этом компьютере",
       path: "Папка репозитория",
@@ -3132,6 +3134,10 @@ export const ru: typeof en = {
         approval: "согласования с вами",
       } satisfies Record<StandingReason, string>,
       firstPrompt: "с первым заданием",
+      introduction: "Вводная",
+      introductionHint: "Выбирает только текст ниже. Права роли не меняются.",
+      firstTaskHint:
+        "Роль получит этот текст первым сообщением. Его можно изменить, дополнить заданием или очистить, тогда сообщения не будет.",
       repository: {
         branch: (branch: string, head: string) =>
           `Репозиторий: ветка ${branch}, коммит ${head}`,
