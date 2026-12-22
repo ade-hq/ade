@@ -332,17 +332,18 @@ pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> Tas
     }
 }
 
-/// Whether a role has mail that no open wait is about to take. A stopped role's
+/// How much of a role's mail no open wait is about to take. A stopped role's
 /// mail counts too: nothing wakes it, so the mark is how the owner learns of it.
 pub(crate) fn role_unread(
     service: &Service,
     store: &Store,
     role: &str,
-) -> std::result::Result<bool, crate::store::StoreError> {
+) -> std::result::Result<u64, crate::store::StoreError> {
     Ok(store
         .role_queued_mail(role)?
         .iter()
-        .any(|mail| reach(service, store, mail) != TaskMailDeliveryReach::Waiting))
+        .filter(|mail| reach(service, store, mail) != TaskMailDeliveryReach::Waiting)
+        .count() as u64)
 }
 
 /// Publish a change of the task feature with the reach a message has now.

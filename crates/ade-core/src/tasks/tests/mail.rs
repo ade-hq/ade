@@ -644,15 +644,16 @@ fn a_role_that_never_started_shows_its_unread_mail() {
         let pm = running_role(&db, &project, "planner", "pm");
         let idle = seed_seated_role(&db, &project, "sleeper", "worker");
         let read = json!({"project_id":project});
-        let marked = |response: &Value| {
+        let role_of = |response: &Value| {
             response["result"]["roles"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .find(|role| role["id"] == idle)
-                .unwrap()["unread_mail"]
-                == true
+                .unwrap()
+                .clone()
         };
+        let marked = |response: &Value| role_of(response)["unread_mail"] == true;
         assert!(!marked(
             &owner.request("role.list", read.clone(), None).await
         ));
@@ -664,7 +665,19 @@ fn a_role_that_never_started_shows_its_unread_mail() {
             "Before the first start",
         )
         .unwrap();
-        assert!(marked(&owner.request("role.list", read, None).await));
+        assert!(marked(
+            &owner.request("role.list", read.clone(), None).await
+        ));
+        send(
+            &core,
+            &pm,
+            &project,
+            json!({"kind":"role","role_id":idle}),
+            "The second one",
+        )
+        .unwrap();
+        let counted = role_of(&owner.request("role.list", read, None).await);
+        assert_eq!(counted["unread_mail_count"], 2);
     });
 }
 

@@ -1101,6 +1101,7 @@ function controlBridge(setup: BridgeSetup) {
           exit: null,
           generation: before ? before.generation + 1 : 1,
           unread_mail: before?.unread_mail,
+          unread_mail_count: before?.unread_mail_count,
           agent: {
             ...source.agent,
             role_id: role.id,

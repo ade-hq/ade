@@ -1,11 +1,18 @@
 // A permission request of a role that runs in «Писать в диалоге» (adapters.md
 // 13.6): what the agent wants to do, and the owner's answer. The composer of
 // the dialogue shows it, and so does the role's row in «Ждёт вас».
-import { Show, createEffect, createSignal } from "solid-js";
+import {
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+} from "solid-js";
 import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { approvalInput } from "./approval-input";
 import "./dialogue.css";
 
 const text = strings.terminal.dialogue.composer;
@@ -16,10 +23,42 @@ export function ManagedApproval(props: {
   disabled: boolean;
   onDecide: (allow: boolean) => void;
 }) {
+  const wholeId = createUniqueId();
+  const shown = createMemo(() =>
+    approvalInput(props.approval.tool, props.approval.input),
+  );
+  // Kept by request, so the next one starts folded.
+  const [opened, setOpened] = createSignal<string>();
+  const whole = () => opened() === props.approval.request_id;
   return (
     <div class="managed-approval">
       <p>{text.permission(props.approval.tool)}</p>
-      <pre>{props.approval.input}</pre>
+      <Show when={shown()} fallback={<pre>{props.approval.input}</pre>}>
+        {(input) => (
+          <>
+            <pre class="managed-approval-main">{input().main}</pre>
+            <Show when={input().others.length > 0}>
+              <p class="muted managed-approval-others">
+                {text.requestMore(input().others.join(", "))}
+              </p>
+            </Show>
+            <button
+              type="button"
+              class="quiet managed-approval-toggle"
+              aria-controls={wholeId}
+              aria-expanded={whole() ? "true" : "false"}
+              onClick={() =>
+                setOpened(whole() ? undefined : props.approval.request_id)
+              }
+            >
+              {whole() ? text.requestLess : text.requestWhole}
+            </button>
+            <pre id={wholeId} hidden={!whole()}>
+              {props.approval.input}
+            </pre>
+          </>
+        )}
+      </Show>
       <div class="managed-actions">
         <button
           type="button"

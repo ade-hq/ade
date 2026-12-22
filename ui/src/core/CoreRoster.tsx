@@ -148,7 +148,10 @@ function RoleRow(props: {
       </span>
       <span class="agent-row-identity">
         <AgentRowName id={nameId} name={title()}>
-          <UnreadMail shown={props.terminal.unread_mail} />
+          <UnreadMail
+            shown={props.terminal.unread_mail}
+            count={props.terminal.unread_mail_count}
+          />
         </AgentRowName>
         <Show when={control()}>
           {(current) => <RoleControlLine control={current()} id={controlId} />}
@@ -277,7 +280,10 @@ function WaitingRow(props: {
       </span>
       <span class="agent-row-identity">
         <AgentRowName id={nameId} name={title()}>
-          <UnreadMail shown={props.role.unread_mail} />
+          <UnreadMail
+            shown={props.role.unread_mail}
+            count={props.role.unread_mail_count}
+          />
         </AgentRowName>
         <Show when={control()}>
           {(current) => <RoleControlLine control={current()} />}

@@ -2788,3 +2788,78 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+// ADE-453: the fields of a row start at its top, whatever hint stands under one
+// of them, so their names and their boxes are on one line.
+async function rowsOfFields(fields: Locator) {
+  return fields.evaluateAll((elements) => {
+    const rows = new Map<number, { label: number[]; box: number[] }>();
+    for (const element of elements) {
+      const field = element.getBoundingClientRect();
+      const row = Math.round(field.top);
+      const label = element.querySelector("label")!.getBoundingClientRect();
+      const box = element
+        .querySelector('[role="combobox"], textarea, input')!
+        .getBoundingClientRect();
+      const found = rows.get(row) ?? { label: [], box: [] };
+      found.label.push(label.top);
+      found.box.push(box.top);
+      rows.set(row, found);
+    }
+    const spread = (tops: number[]) => Math.max(...tops) - Math.min(...tops);
+    return [...rows.values()].map(({ label, box }) => ({
+      fields: label.length,
+      label: spread(label),
+      box: spread(box),
+    }));
+  });
+}
+
+for (const language of ["ru", "en"] as const) {
+  for (const width of [390, 1440]) {
+    test(`the wizard's fields line up at the top in ${language} at ${width}px`, async ({
+      page,
+    }, info) => {
+      const { words, box, button, form } = await openAgentsStep(
+        page,
+        language,
+        width,
+      );
+      const frame = async (name: string, part: Locator) => {
+        const rows = await rowsOfFields(part.locator(".single-agent-field"));
+        if (width === 1440)
+          expect(
+            Math.max(...rows.map((row) => row.fields)),
+          ).toBeGreaterThanOrEqual(3);
+        for (const row of rows) {
+          expect(row.label).toBeLessThan(2);
+          expect(row.box).toBeLessThan(2);
+        }
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          document.scrollingElement?.scrollTo(0, 0);
+        });
+        expect(await horizontalOverflow(page)).toEqual([]);
+        await shot(page, {
+          path: info.outputPath(`ade-453-5-${name}-${language}-${width}.png`),
+          animations: "disabled",
+          fullPage: true,
+        });
+      };
+
+      await button(words.setUp(words.pm)).click();
+      const pm = box.locator('[data-agent="pm"]');
+      // The list's line under «Модель» comes with the account's models.
+      await expect(pm.locator(".model-catalog-footer")).toContainText("17");
+      await frame("role", pm);
+      await button(words.setUp(words.pm)).click();
+
+      await button(words.add).click();
+      await fillRole(page, form, words, "Support");
+      await expect(
+        form.getByRole("combobox", { name: words.introduction }),
+      ).toBeVisible();
+      await frame("add-role", form);
+    });
+  }
+}

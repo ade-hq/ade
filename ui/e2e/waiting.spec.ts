@@ -2,8 +2,9 @@
 // left panel counts it. The rows are read from their own sources and
 // answered through them, so an answer given in another window takes the row
 // away here too, and a source that does not answer says so in its place.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { shot } from "./support/core-build";
+import { offCentre } from "./support/labels";
 import {
   addControlCore,
   agentTerminal,
@@ -576,3 +577,217 @@ test("the approvals of all projects fold as one list", async ({ page }) => {
   await list.getByRole("button", { name: "Показать все (10)" }).click();
   await expect(list.locator(".approval-row")).toHaveCount(10);
 });
+
+// ADE-453: two groups that answer different things say so in their names, a
+// request names what it will do, and an area reads in the interface's language.
+const polish = {
+  ru: {
+    groups: [
+      "Команды и инструменты агентов",
+      "Управление агентами, worktree и доступом",
+    ],
+    more: "Ещё в запросе: ",
+    whole: "Показать запрос целиком",
+    less: "Свернуть запрос",
+    allow: "Разрешить один раз",
+    openDialogue: "Открыть диалог",
+    areas: ["Продукт", "Дизайн", "Billing rules"],
+  },
+  en: {
+    groups: [
+      "Agents’ commands and tools",
+      "Managing agents, worktrees and access",
+    ],
+    more: "Also in the request: ",
+    whole: "Show the whole request",
+    less: "Hide the whole request",
+    allow: "Allow once",
+    openDialogue: "Open dialogue",
+    areas: ["Product", "Design", "Billing rules"],
+  },
+};
+
+const longCommand = [
+  "set -euo pipefail",
+  ...Array.from(
+    { length: 24 },
+    (_, index) =>
+      `npm run build -- --mode production --filter "packages/part-${String(index + 1)}" && cp -r dist/part-${String(index + 1)} /srv/releases/`,
+  ),
+  "echo 'the last line of the command'",
+].join("\n");
+
+/** What an agent asks, and what its request shows of it. */
+const requests = {
+  "long-command": {
+    tool: "Bash",
+    input: JSON.stringify({
+      command: longCommand,
+      description: "Builds every part",
+      timeout: 600_000,
+    }),
+    main: longCommand,
+    others: "description, timeout",
+  },
+  "other-tool": {
+    tool: "Edit",
+    input: JSON.stringify({
+      file_path: "/projects/site/src/pages/checkout/payment-form.tsx",
+      old_string: "const limit = 10;",
+      new_string: "const limit = 20;",
+    }),
+    main: "/projects/site/src/pages/checkout/payment-form.tsx",
+    others: "old_string, new_string",
+  },
+  "not-json": {
+    tool: "Bash",
+    input: "npm run build -- --mode production",
+    main: null,
+    others: null,
+  },
+  "cut-input": {
+    tool: "Write",
+    input: JSON.stringify({
+      file_path: "notes.md",
+      content: "A long note. ".repeat(80),
+    }).slice(0, 700),
+    main: null,
+    others: null,
+  },
+} as const;
+
+const asks = (name: keyof typeof requests) => {
+  const setup = everythingWaits();
+  const { tool, input } = requests[name];
+  setup.waiting.permissions[agentTerminal] = {
+    request_id: "request-1",
+    tool,
+    input,
+    can_allow: name !== "cut-input",
+  };
+  return setup;
+};
+
+for (const width of [390, 1440]) {
+  for (const language of languages) {
+    const text = polish[language];
+    const at = `${language}-${String(width)}`;
+    const frame = async (
+      page: Page,
+      info: { outputPath(name: string): string },
+      name: string,
+      target: Page | Locator = page,
+    ) => {
+      await page.evaluate(() => document.fonts.ready);
+      await noSideScroll(page, width);
+      await shot(target, {
+        path: info.outputPath(`ade-453-${name}-${at}.png`),
+        animations: "disabled",
+        ...("goto" in target ? { fullPage: true } : {}),
+      });
+    };
+
+    test(`the two groups of requests have names of their own, ${at}`, async ({
+      page,
+    }, info) => {
+      await open(page, everythingWaits(), { width, language });
+      await settled(page);
+      for (const [index, name] of ["permissions", "approvals"].entries())
+        await expect(kind(page, name).locator("h3 > span").first()).toHaveText(
+          text.groups[index]!,
+        );
+      expect(await damaged(page)).toEqual([]);
+      await frame(page, info, "6-groups");
+    });
+
+    test(`an area reads in the language of the interface, ${at}`, async ({
+      page,
+    }, info) => {
+      const setup = everythingWaits();
+      const areas = new Map([
+        [oldProposal, "product"],
+        [singleProposal, "design"],
+        [newProposal, "billing-rules"],
+      ]);
+      for (const item of setup.waiting.proposals)
+        item.area = areas.get(item.id)!;
+      await open(page, setup, { width, language });
+      for (const [index, id] of [...areas.keys()].entries()) {
+        const asked = row(page, id);
+        await asked.getByRole("button").first().click();
+        await expect(
+          asked.locator(".owner-page-card > header .owner-pages-meta"),
+        ).toContainText(text.areas[index]!);
+      }
+      await settled(page);
+      await frame(page, info, "9-areas");
+    });
+
+    for (const name of Object.keys(requests) as (keyof typeof requests)[]) {
+      const { input, main, others } = requests[name];
+      /** The request's own part, in the list and in the dialogue alike. */
+      const says = async (request: Locator) => {
+        const shown = request.locator("pre").first();
+        await expect(shown).toBeVisible();
+        expect(await shown.textContent()).toBe(main ?? input);
+        const toggle = request.getByRole("button", { name: text.whole });
+        if (main === null) {
+          await expect(request.locator("pre")).toHaveCount(1);
+          await expect(toggle).toHaveCount(0);
+          return;
+        }
+        // Nothing of the main field is behind a scroll.
+        expect(
+          await shown.evaluate(
+            (element) => element.scrollHeight <= element.clientHeight + 1,
+          ),
+        ).toBe(true);
+        await expect(request).toContainText(`${text.more}${others}`);
+        await expect(request.locator("pre").last()).toBeHidden();
+      };
+
+      test(`a request shows what it will do, ${name}, ${at}`, async ({
+        page,
+      }, info) => {
+        await open(page, asks(name), { width, language });
+        const asked = row(page, agentTerminal);
+        await asked.getByRole("button").first().click();
+        const request = asked.locator(".managed-approval");
+        await says(request);
+        await settled(page);
+        await frame(page, info, `7-${name}`);
+        for (const off of await offCentre(
+          request.locator(".managed-actions").getByRole("button"),
+        ))
+          expect(off).toBeLessThan(2);
+        if (name === "other-tool")
+          await frame(
+            page,
+            info,
+            "8-permission",
+            request.locator(".managed-actions"),
+          );
+        if (main !== null) {
+          await request.getByRole("button", { name: text.whole }).click();
+          const whole = request.locator("pre").last();
+          await expect(whole).toBeVisible();
+          expect(await whole.textContent()).toBe(input);
+          await frame(page, info, `7-${name}-whole`);
+          await request.getByRole("button", { name: text.less }).click();
+          await expect(whole).toBeHidden();
+        }
+
+        await asked
+          .getByRole("button", { name: text.openDialogue, exact: true })
+          .click();
+        const composer = page.locator(".managed-composer .managed-approval");
+        await says(composer);
+        for (const off of await offCentre(
+          composer.locator(".managed-actions").getByRole("button"),
+        ))
+          expect(off).toBeLessThan(2);
+        await frame(page, info, `7-${name}-dialogue`);
+      });
+    }
+  }
+}

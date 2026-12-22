@@ -1035,11 +1035,12 @@ export function ProjectTerminals(props: {
               </Show>
               <span class="terminal-tab-name" title={name()}>
                 {name()}
-                {/* A selected role's header shows its mail (ADE-266). */}
-                <UnreadMail
-                  shown={item().unread_mail && !(selected() && item().agent)}
-                />
               </span>
+              {/* A selected role's header shows its mail (ADE-266). */}
+              <UnreadMail
+                shown={item().unread_mail && !(selected() && item().agent)}
+                count={item().unread_mail_count}
+              />
             </button>
           );
         }}
