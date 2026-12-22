@@ -7,7 +7,7 @@
 // The date (UTC, today by default) selects our entries in force; models.dev
 // always gives its prices of now.
 //
-// An entry that differs only until a later entry of the same model, which has
+// An entry that differs only until the next entry of the same model, which has
 // exactly the prices of models.dev, is listed apart and is no failure.
 //
 // Exit codes: 0, no other price differs; 1, at least one does; 2, nothing was
@@ -152,12 +152,10 @@ function report(rates, site, day) {
           (later) =>
             later.client === client &&
             later.model === rate.model &&
-            later.from > day &&
-            !compare(later, cost),
+            later.from > day,
         )
-        .map((later) => later.from)
-        .sort()[0];
-      if (next) announced.push([...row, next]);
+        .sort((a, b) => a.from.localeCompare(b.from))[0];
+      if (next && !compare(next, cost)) announced.push([...row, next.from]);
       else differences.push(row);
     }
 

@@ -10,6 +10,11 @@ type Site = Record<
   "anthropic" | "openai" | "google",
   { models: Record<string, Model> }
 >;
+interface Rate {
+  model: string;
+  from: string;
+  micros_per_mtok: Record<string, number>;
+}
 interface Result {
   code: number;
   text: string;
@@ -33,14 +38,18 @@ const fixture = (name: string) =>
     new URL(`../../scripts/ci/fixtures/price-check/${name}`, import.meta.url),
     "utf8",
   );
-const rates: unknown = JSON.parse(fixture("rates.json"));
+const rates: Rate[] = JSON.parse(fixture("rates.json"));
 const answer = (body: string, status = 200) =>
   priceCheck(rates, "2027-01-01", async () => new Response(body, { status }));
 
-function check(change: (site: Site) => void = () => {}, day = "2027-01-01") {
+function check(
+  change: (site: Site) => void = () => {},
+  day = "2027-01-01",
+  entries = rates,
+) {
   const site: Site = JSON.parse(fixture("models.json"));
   change(site);
-  return priceCheck(rates, day, async () => Response.json(site));
+  return priceCheck(entries, day, async () => Response.json(site));
 }
 function model(site: Site, maker: keyof Site, id: string): Model {
   const found = site[maker].models[id];
@@ -102,6 +111,25 @@ test("fails when the later entry has another price, even one", async () => {
   expect(text).toContain(
     "| google | gemini-3.6-flash | 0.75 / 1.5 | 3.75 / 8 ",
   );
+  expect(text).not.toContain("Price known");
+});
+
+test("fails when the next entry has another price and only the one after it matches", async () => {
+  const matching = rates.find(
+    ({ model, from }) => model === "gemini-3.6-flash" && from === "2027-01-01",
+  );
+  if (!matching) throw new Error("The later entry is not in the fixture");
+  const nearer = {
+    ...matching,
+    from: "2026-12-28",
+    micros_per_mtok: { ...matching.micros_per_mtok, output: 5_000_000 },
+  };
+  const { code, text } = await check(undefined, "2026-12-23", [
+    ...rates,
+    nearer,
+  ]);
+  expect(code).toBe(1);
+  expect(text).toContain("4 entries of rates.json compared: 1 differs.");
   expect(text).not.toContain("Price known");
 });
 

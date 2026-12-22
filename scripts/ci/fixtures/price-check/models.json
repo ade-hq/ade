@@ -22,9 +22,9 @@
           "cache_write": 5
         }
       },
-      "claude-opus-5": {
-        "id": "claude-opus-5",
-        "release_date": "2026-07-24",
+      "claude-opus-4-7": {
+        "id": "claude-opus-4-7",
+        "release_date": "2026-04-14",
         "cost": {
           "input": 5,
           "output": 25,
@@ -42,9 +42,9 @@
           "cache_write": 6.25
         }
       },
-      "claude-opus-4-7": {
-        "id": "claude-opus-4-7",
-        "release_date": "2026-04-14",
+      "claude-opus-5": {
+        "id": "claude-opus-5",
+        "release_date": "2026-07-24",
         "cost": {
           "input": 5,
           "output": 25,
