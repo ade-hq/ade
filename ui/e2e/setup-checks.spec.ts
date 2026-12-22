@@ -825,9 +825,12 @@ test.describe("setup behavior", () => {
       await expect(refresh).toBeEnabled();
       await expect(check).toBeDisabled();
       // The pressed button springs back past its place: wait until it rests.
-      await expect
-        .poll(async () => (await check.boundingBox())?.y)
-        .toBe(before?.y);
+      await check.evaluate(async (button) => {
+        await Promise.allSettled(
+          button.getAnimations().map((animation) => animation.finished),
+        );
+      });
+      expect((await check.boundingBox())?.y).toBe(before?.y);
       expect((await refresh.boundingBox())?.y).toBeGreaterThan(before?.y ?? 0);
       core.release();
       await expect(setup.getByText("Missing", { exact: true })).toHaveCount(2);
