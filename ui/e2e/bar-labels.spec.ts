@@ -3,7 +3,7 @@
 // beside a long agent name. The core here is a bridge in the page: no real
 // core, client or account is involved.
 import { writeFile } from "node:fs/promises";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Common_dialogue_read_result,
@@ -323,52 +323,27 @@ function nextFrame(page: Page) {
   );
 }
 
-/** The project's tab bar as the page holds it now, without waiting. */
-function readTabBar(bar: Locator) {
-  return bar.evaluate((frame) => {
-    const row = frame.querySelector('[role="tablist"]')!;
-    const edge = frame.getBoundingClientRect().right;
-    return {
-      window: innerWidth,
-      width: frame.clientWidth,
-      overflow: frame.hasAttribute("data-overflow"),
-      moreEnd: row.hasAttribute("data-more-end"),
-      labels: Array.from(row.querySelectorAll('[role="tab"]'), (tab) => {
-        const label = tab.querySelector("span")!;
-        const box = label.getBoundingClientRect();
-        const x = Math.floor(box.left);
-        const y = Math.floor(box.top);
-        return {
-          name: tab.getAttribute("aria-label") ?? "",
-          fits: tab.getBoundingClientRect().right <= edge + 1,
-          clipped: label.hasAttribute("data-clipped"),
-          visibility: getComputedStyle(label).visibility,
-          box: {
-            x,
-            y,
-            width: Math.ceil(box.right) - x,
-            height: Math.ceil(box.bottom) - y,
-          },
-        };
-      }),
-    };
-  });
-}
-
 /**
- * What reaches the tab bar from now on, in order: the window's resize, the
- * bar's new size, a change of the marks that hide its labels.
+ * Records, in the page and from its start, what reaches the project's tab bar:
+ * the window's resize, the bar's new size, and how many labels its marks hide.
+ * It never asks the page for a layout, which could itself bring the bar up to
+ * date.
  */
-function watchTabBar(bar: Locator) {
-  return bar.evaluateHandle(async (frame) => {
-    const log: string[] = [];
-    addEventListener("resize", () => log.push(`resize, window ${innerWidth}`));
-    new ResizeObserver(() =>
-      log.push(`size, bar ${frame.clientWidth}`),
-    ).observe(frame);
-    new MutationObserver(() =>
-      log.push(`marks, bar ${frame.clientWidth}`),
-    ).observe(frame, {
+function recordTabBar() {
+  const log: string[] = [];
+  Object.assign(window, { ADE_TAB_BAR_LOG: log });
+  addEventListener("resize", () => log.push("resize"));
+  const search = new MutationObserver(() => {
+    const bar = document.querySelector(".project-page > .project-tabs-frame");
+    if (!bar) return;
+    search.disconnect();
+    const marks = () => {
+      const hidden = bar.querySelectorAll("[data-clipped]").length;
+      const arrow = bar.hasAttribute("data-overflow") ? ", overflow" : "";
+      log.push(`${hidden} labels hidden${arrow}`);
+    };
+    marks();
+    new MutationObserver(marks).observe(bar, {
       subtree: true,
       attributeFilter: [
         "data-clipped",
@@ -377,27 +352,73 @@ function watchTabBar(bar: Locator) {
         "data-overflow",
       ],
     });
-    // The observer's first call reports the size the bar already had.
-    await new Promise<void>((done) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => done())),
-    );
-    log.length = 0;
-    return log;
+    new ResizeObserver(([entry]) =>
+      log.push(`bar ${Math.round(entry?.contentRect.width ?? 0)}px wide`),
+    ).observe(bar);
+  });
+  search.observe(document, { childList: true, subtree: true });
+}
+
+/** The project's tab bar as the page holds it now, without waiting. */
+function readTabBar(page: Page) {
+  return page.evaluate(() => {
+    const bar = document.querySelector(".project-page > .project-tabs-frame")!;
+    const row = bar.querySelector('[role="tablist"]')!;
+    const tabs = [...row.querySelectorAll<HTMLElement>('[role="tab"]')];
+    const outer = bar.getBoundingClientRect();
+    const place = (
+      left: number,
+      top: number,
+      right: number,
+      bottom: number,
+    ) => {
+      const x = Math.floor(left);
+      const y = Math.floor(top);
+      return {
+        x,
+        y,
+        width: Math.ceil(right) - x,
+        height: Math.ceil(bottom) - y,
+      };
+    };
+    // The arrow is as large as a tab is high and ends where the bar ends.
+    const arrow = tabs[0]!.offsetHeight;
+    return {
+      log: Reflect.get(window, "ADE_TAB_BAR_LOG") as string[],
+      overflow: bar.hasAttribute("data-overflow"),
+      moreEnd: row.hasAttribute("data-more-end"),
+      arrow: place(
+        outer.right - arrow,
+        outer.top,
+        outer.right,
+        outer.top + arrow,
+      ),
+      labels: tabs.map((tab) => {
+        const label = tab.querySelector("span")!;
+        const box = label.getBoundingClientRect();
+        return {
+          name: tab.getAttribute("aria-label") ?? "",
+          fits: tab.getBoundingClientRect().right <= outer.right + 1,
+          clipped: label.hasAttribute("data-clipped"),
+          visibility: getComputedStyle(label).visibility,
+          box: place(box.left, box.top, box.right, box.bottom),
+        };
+      }),
+    };
   });
 }
 
-/**
- * The labels a frame really shows: those whose place differs from the same
- * place in a frame where every label is hidden.
- */
-function drawnLabels(
+type Place = Awaited<ReturnType<typeof readTabBar>>["arrow"];
+
+/** Of these places, the ones where the two pictures differ. */
+function drawnPlaces(
   page: Page,
   shown: Buffer,
   bare: Buffer,
-  labels: Awaited<ReturnType<typeof readTabBar>>["labels"],
+  places: { name: string; box: Place }[],
 ) {
   return page.evaluate(
-    async ({ shown, bare, labels }) => {
+    async ({ shown, bare, places }) => {
       const pixels = async (png: string) => {
         const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
         const image = await createImageBitmap(
@@ -412,7 +433,7 @@ function drawnLabels(
         return context;
       };
       const [frame, empty] = [await pixels(shown), await pixels(bare)];
-      return labels
+      return places
         .filter(({ box: { x, y, width, height } }) => {
           const under = empty.getImageData(x, y, width, height).data;
           return frame
@@ -426,36 +447,42 @@ function drawnLabels(
     {
       shown: shown.toString("base64"),
       bare: bare.toString("base64"),
-      labels,
+      places,
     },
   );
 }
 
-// ADE-438: the bar hides the labels its edge cuts off on a phone. In a window
-// that then grows, every tab fits and every label is drawn again.
+// ADE-438: on a phone the bar hides the labels its edge cuts off and says that
+// it goes on. In a window that then grows, every tab fits: every label is drawn
+// and the arrow is gone. Nothing is read from the page between the change and
+// the picture, since a read can give the bar the time to catch up.
 for (const way of ["at-once", "after-a-frame", "pointed-at", "in-steps"]) {
   test(`the project's tabs have their labels after the window widens, ${way}`, async ({
     page,
   }, info) => {
     const widen = (width: number) =>
       page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    /** On the last tab at 1024px; the case checks that after the picture. */
+    const point = { x: 795, y: 151 };
+    const active: Common_Terminal = {
+      ...terminal,
+      state: "running",
+      exit: null,
+      agent: { ...terminal.agent!, state: "running", sandbox: "worktree" },
+    };
+    await page.addInitScript(recordTabBar);
     await widen(390);
     await addCoreBridge(page, coreBridge, {
       project: { ...project, agent_mode: "team" },
-      terminal,
+      terminal: active,
       epoch,
       at,
+      worktreeSandbox: true,
     });
     await page.goto(`/?project=${projectId}&tab=agents`);
-    const bar = page.locator(".project-page > .project-tabs-frame");
-    const last = bar.getByRole("tab", { name: "Настройки", exact: true });
-    await expect(last).toHaveCount(1);
-    await page.evaluate(() => document.fonts.ready);
-    await expect(
-      last.locator("span"),
-      "the phone's bar cuts off its last tab",
-    ).toBeHidden();
-    const log = await watchTabBar(bar);
+    await expect(page.locator(".agent-row .worktree-sandbox-mark")).toHaveText(
+      "В песочнице",
+    );
 
     if (way === "in-steps")
       for (let width = 430; width < 1024; width += 40) {
@@ -463,38 +490,51 @@ for (const way of ["at-once", "after-a-frame", "pointed-at", "in-steps"]) {
         await nextFrame(page);
       }
     await widen(1024);
-    if (way === "after-a-frame" || way === "in-steps") await nextFrame(page);
-    if (way === "pointed-at") {
-      const { box } = (await readTabBar(bar)).labels.at(-1)!;
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    }
-
-    const before = await readTabBar(bar);
-    const logBefore = await log.jsonValue();
+    if (way === "at-once") await page.evaluate(() => document.fonts.ready);
+    else if (way === "pointed-at") await page.mouse.move(point.x, point.y);
+    else await nextFrame(page);
     const shown = await shot(page, {
       path: info.outputPath(`ade-438-tabs-1024-${way}.png`),
       animations: "disabled",
     });
-    const after = await readTabBar(bar);
-    const logAfter = await log.jsonValue();
+
+    const bar = await readTabBar(page);
     await page.addStyleTag({
-      content: ".project-tab > span { visibility: hidden !important; }",
+      content:
+        ".project-tab > span, .project-tabs-scroll { visibility: hidden !important; }",
     });
     const bare = await shot(page, { animations: "disabled" });
-    const drawn = await drawnLabels(page, shown, bare, before.labels);
+    const drawn = await drawnPlaces(page, shown, bare, [
+      ...bar.labels,
+      { name: "arrow", box: bar.arrow },
+    ]);
     await writeFile(
       info.outputPath(`ade-438-tabs-1024-${way}.json`),
-      JSON.stringify({ drawn, before, logBefore, after, logAfter }, null, 2),
+      JSON.stringify({ drawn, afterPicture: bar }, null, 2),
     );
 
     expect(
-      before.labels.filter(({ fits }) => !fits),
+      bar.log.filter((line) => /^[1-9]\d* labels hidden/.test(line)),
+      "the phone's bar cuts off some labels",
+    ).not.toEqual([]);
+    expect(
+      bar.labels.filter(({ fits }) => !fits),
       "every tab fits at 1024px",
     ).toEqual([]);
+    if (way === "pointed-at") {
+      const { box } = bar.labels.at(-1)!;
+      expect(
+        point.x > box.x &&
+          point.x < box.x + box.width &&
+          point.y > box.y &&
+          point.y < box.y + box.height,
+        "the pointer is on the last tab",
+      ).toBe(true);
+    }
     expect(
       drawn,
-      `labels in the frame; before it: ${logBefore.join("; ")}; after it: ${logAfter.join("; ")}`,
-    ).toEqual(before.labels.map(({ name }) => name));
+      `drawn in the picture; the bar's record: ${bar.log.join("; ")}`,
+    ).toEqual(bar.labels.map(({ name }) => name));
   });
 }
 
