@@ -3,8 +3,26 @@
 // (src/common/input/Keyboard.ts), which zsh and bash leave unbound there and
 // type as `;3D` and `;3C`. `ESC b` and `ESC f` are the word moves readline,
 // zle and the agent TUIs bind.
-import type { KeyLike } from "../actions/keys";
+import { detectPlatform, type KeyLike } from "../actions/keys";
 import type { Platform } from "../actions/types";
+
+/** What a browser says of its device; a Navigator is one. */
+type DeviceFacts = NonNullable<Parameters<typeof detectPlatform>[0]> & {
+  maxTouchPoints?: number;
+};
+
+/**
+ * Mac-2: macOS itself, where «Option как Meta в терминале» is offered
+ * (platform.md 8). The key bindings treat an iPhone and an iPad as a Mac, for
+ * ⌘; this does not. iPadOS in desktop mode reports `MacIntel` and a Mac user
+ * agent, and only its touch screen tells it apart: a Mac has none.
+ */
+export function isMacOS(facts: DeviceFacts | undefined): boolean {
+  if (detectPlatform(facts) !== "mac") return false;
+  const named = `${facts?.userAgentData?.platform ?? ""} ${facts?.platform ?? ""} ${facts?.userAgent ?? ""}`;
+  if (/iphone|ipad|ipod/i.test(named)) return false;
+  return (facts?.maxTouchPoints ?? 0) <= 1;
+}
 
 /** What Option with an arrow sends to a Mac's terminal, if it moves by word. */
 export function wordMove(
