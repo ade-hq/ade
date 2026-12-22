@@ -2018,6 +2018,14 @@
   outline-offset: 1px;
 }
 
+/* «Терминалы» on a paired phone: the value the owner set, without the field
+   (core-ipc 24.1). */
+.project-settings .settings-history-value {
+  flex-shrink: 0;
+  font-family: var(--font-terminal);
+  font-variant-numeric: tabular-nums;
+}
+
 /* The confirmation takes the row's width once it opens. */
 .project-settings-remove > .core-removal:has(.core-confirm) {
   flex: 1 1 100%;

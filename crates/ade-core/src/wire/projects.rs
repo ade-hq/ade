@@ -61,6 +61,10 @@ pub struct Project {
     /// Feature `create_project`: the project's creation while it is not done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creation: Option<ProjectCreationRef>,
+    /// The terminal history of the project's terminals (core-ipc 5.1, 24.1);
+    /// a core of an older build does not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_history_lines: Option<u32>,
     pub summary: ProjectSummary,
     pub added_at: String,
 }

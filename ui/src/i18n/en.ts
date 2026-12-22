@@ -3525,6 +3525,14 @@ export const en = {
       resetLayoutHint:
         "Restore the default order, size, and visibility of overview blocks.",
       layoutReset: "Overview layout reset.",
+      /** core-ipc 24.1: the terminal history of the project's terminals. */
+      terminals: "Terminals",
+      historyHint: (fallback: number, most: number) =>
+        `Default ${numbers.format(fallback)}, at most ${numbers.format(most)}: the core keeps each terminal's history in memory. A new value applies to terminals opened after the change.`,
+      historySave: "Save",
+      historySaved: "Terminal history length saved.",
+      historyLines: (lines: number) => numbers.format(lines),
+      historyOwnerOnly: "Only adehq on the computer changes it.",
       remove: "Remove the project from adehq",
       removeTitle: "The project in adehq",
       removeHint:

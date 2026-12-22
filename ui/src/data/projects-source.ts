@@ -89,6 +89,8 @@ export interface Project {
   sandbox?: true;
   /** adapters.md 9; a core before S2 sends none. */
   agent_mode?: "single" | "team";
+  /** Lines of history per terminal (core-ipc 24.1); an older core sends none. */
+  terminal_history_lines?: number;
   /** Its creation while that is not done (projects.md 2.6). */
   creation?: Common_ProjectCreationRef;
   default_branch: string | null;
@@ -366,6 +368,8 @@ export interface CoreActions {
     projectId: string,
     track?: (opId: string) => void,
   ): Promise<void>;
+  /** `settings.set` of `terminal_history_lines` (core-ipc 20, 24.1). */
+  setTerminalHistory(projectId: string, lines: number): Promise<void>;
   sandboxAvailable(): boolean;
   createSandbox(track?: (opId: string) => void): Promise<Project>;
   removeSandbox(

@@ -233,6 +233,31 @@ impl Service {
                     Ok((json!(mode), true))
                 }
             }
+            "terminal_history_lines" => {
+                // core-ipc 24.1: a new value applies to terminals started after it.
+                let project_id = project.ok_or_else(internal)?;
+                let store = self.store_handle().ok_or_else(internal)?;
+                if let Some(value) = change {
+                    let lines = value
+                        .as_u64()
+                        .and_then(|lines| u32::try_from(lines).ok())
+                        .expect("validated terminal history");
+                    self.with_git_context(&store, |context| {
+                        crate::projects::set_terminal_history(
+                            self, context, principal, project_id, lines,
+                        )
+                    })
+                    .map_err(module_error)?;
+                    return Ok((json!(lines), true));
+                }
+                let lines = store
+                    .lock()
+                    .map_err(|_| internal())?
+                    .terminal_history(project_id)
+                    .map_err(|_| internal())?
+                    .ok_or_else(|| not_found("project", project_id))?;
+                Ok((json!(lines), true))
+            }
             "compaction_rule_paths"
             | "compaction_decisions_path"
             | "compaction_records_directory" => {

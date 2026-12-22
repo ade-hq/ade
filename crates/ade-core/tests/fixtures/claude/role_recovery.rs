@@ -588,7 +588,8 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "DROP VIEW messages_with_verdict;
+            "ALTER TABLE projects DROP COLUMN terminal_history_lines;
+             DROP VIEW messages_with_verdict;
              DROP TABLE owner_proposal_verdict_mail; DROP TABLE owner_pages_imports;
              DROP TABLE owner_decisions; DROP TABLE owner_proposal_media;
              DROP TABLE owner_proposal_verdicts; DROP TABLE owner_proposal_rounds;
@@ -614,7 +615,7 @@ fn an_older_store_migrates_with_every_role_off() {
         .unwrap();
     let platform = fixture.machine.another_instance();
     (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
-    assert_eq!(fixture.count("PRAGMA user_version"), 27);
+    assert_eq!(fixture.count("PRAGMA user_version"), 28);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
     assert!(fixture.role_view(&role).get("recovery").is_none());
 

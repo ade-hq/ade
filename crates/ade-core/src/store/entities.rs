@@ -145,6 +145,28 @@ impl Store {
         )
     }
 
+    /// A project's terminal history, read from its column (core-ipc 24.1).
+    /// `None` for an unknown project.
+    pub fn terminal_history(&self, project_id: &str) -> Result<Option<u32>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT terminal_history_lines FROM projects WHERE id = ?1",
+            [project_id],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    /// The terminal history of every project by id, a removed one's included,
+    /// since `project.register` can restore it (core-ipc 24.2).
+    pub fn terminal_histories(&self) -> Result<Vec<(String, u32)>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT id, terminal_history_lines FROM projects",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
     /// List projects for display or registry identity checks (§4.3).
     pub fn projects(&self, include_removed: bool) -> Result<Vec<ProjectRecord>, StoreError> {
         read_many(
@@ -411,6 +433,12 @@ pub(super) fn apply_changes(
                 connection.execute(
                     "UPDATE projects SET agent_mode = ?2 WHERE id = ?1",
                     params![project, enum_text(mode)?],
+                )?;
+            }
+            Change::SetTerminalHistory { project, lines } => {
+                connection.execute(
+                    "UPDATE projects SET terminal_history_lines = ?2 WHERE id = ?1",
+                    params![project, lines],
                 )?;
             }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,

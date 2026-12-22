@@ -1710,6 +1710,7 @@ export type Common_Project = {
   added_at: Common_Timestamp;
   agent_mode?: Common_AdapterAgentMode;
   creation?: Common_ProjectCreationRef;
+  terminal_history_lines?: Common_TerminalHistoryLines;
 };
 
 export type Common_ProjectCreation = {
@@ -3870,6 +3871,8 @@ export type Common_ProjectCreationRef = {
   state: Common_ProjectCreationState;
   step: Common_ProjectCreationStepName;
 };
+
+export type Common_TerminalHistoryLines = number;
 
 export type Common_ProjectCreationState =
   "running" | "failed" | "cancelling" | "cancelled" | "done";

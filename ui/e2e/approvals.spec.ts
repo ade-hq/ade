@@ -1695,3 +1695,89 @@ for (const language of ["ru", "en"] as const) {
     }
   });
 }
+
+// ADE-193 fix round 2 (B3): the Settings section at the four screen widths,
+// with the sections rail and the project list open from 1024 px.
+for (const width of [390, 1024, 1200, 1440]) {
+  // ADE-193: the terminal history length on the project's «Настройки».
+  test(`the terminal history length in the project settings at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(page, width, `/?project=${teamId}&tab=settings`);
+    if (width === 1024) await showTabletRails(page);
+    if (width > 390) {
+      await expect(page.locator(".workspace > .sections")).toBeVisible();
+      await expect(page.locator("#projects .project-list")).toBeVisible();
+    }
+    const section = page.getByRole("region", { name: "Терминалы" });
+    const field = section.getByRole("spinbutton", {
+      name: "Длина истории терминала, строк",
+    });
+    await expect(field).toHaveValue("1000");
+    await expect(section).toContainText(
+      /По умолчанию 1\s000, не больше 10\s000/,
+    );
+    await expect(section).toContainText(
+      "Новое значение действует для терминалов, открытых после изменения.",
+    );
+    await noSideScroll(page, width);
+    await section.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath(`settings-terminal-history-${String(width)}.png`),
+      animations: "disabled",
+    });
+
+    // Past the bound the form does not send the value.
+    const save = section.getByRole("button", { name: "Сохранить" });
+    await field.fill("10001");
+    await save.click();
+    expect(
+      await field.evaluate(
+        (input) =>
+          input instanceof HTMLInputElement && input.validity.rangeOverflow,
+      ),
+    ).toBe(true);
+    await field.fill("2500");
+    await save.click();
+    await expect
+      .poll(() => writes(page))
+      .toEqual([
+        {
+          op: "settings.set",
+          args: {
+            id: "terminal_history_lines",
+            project_id: teamId,
+            value: 2500,
+          },
+        },
+      ]);
+    await expect(field).toHaveValue("2500");
+  });
+}
+
+// ADE-193 fix round 3 (B4): the guard of the setting is `owner_only` and a
+// paired phone's grants have no `settings.*` (core-ipc 24.1), so the phone
+// reads the value without the field and «Сохранить».
+test("a paired phone reads the terminal history without the field", async ({
+  page,
+}, info) => {
+  await open(page, 390, `/?project=${teamId}&tab=settings`, { phone: true });
+  const section = page.getByRole("region", { name: "Терминалы" });
+  await expect(
+    section.getByRole("status", { name: "Длина истории терминала, строк" }),
+  ).toHaveText(/^1\s000$/);
+  await expect(section).toContainText(
+    "Изменить её можно только на компьютере с adehq.",
+  );
+  await expect(section.getByRole("spinbutton")).toHaveCount(0);
+  await expect(section.getByRole("button")).toHaveCount(0);
+  await noSideScroll(page, 390);
+  await section.scrollIntoViewIfNeeded();
+  await page.evaluate(() => document.fonts.ready);
+  await shot(page, {
+    path: info.outputPath("settings-terminal-history-phone-390.png"),
+    animations: "disabled",
+  });
+  expect(await writes(page)).toEqual([]);
+});

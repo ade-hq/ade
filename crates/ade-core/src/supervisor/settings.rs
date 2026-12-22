@@ -303,6 +303,10 @@ mod tests {
                 "compaction_records_directory",
                 json!(compaction.records_directory),
             ),
+            (
+                "terminal_history_lines",
+                json!(store.terminal_history("project").unwrap()),
+            ),
         ]);
         for setting in REGISTRY.iter() {
             if setting.id == "projects_root" {

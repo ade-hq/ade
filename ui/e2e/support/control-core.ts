@@ -53,6 +53,7 @@ function project(
     default_branch: "main",
     state: "ok",
     agent_mode: mode,
+    terminal_history_lines: 1000,
     summary: {
       worktrees: {
         total: 1,
@@ -523,6 +524,12 @@ export type ControlSetup = {
   overage?: Partial<Record<string, Common_Account["overage"]>>;
   /** recovery.md: the roles whose owner saved a recovery policy, by role id. */
   recovery?: Partial<Record<string, Common_RoleRecovery>>;
+  /**
+   * The window is a paired phone (core-ipc 4.7): the welcome names a phone
+   * principal with a phone's grants, and the bridge refuses every other
+   * operation with `permission_denied`, as the core does.
+   */
+  phone?: boolean;
   /** Observe these searches and hold the first refusal for the first text. */
   paletteSearchTexts?: readonly [held: string, next?: string];
 };
@@ -541,6 +548,88 @@ type PaletteSearchProbe = (release: boolean) => {
   entries: PaletteSearchEntry[];
 };
 
+/**
+ * The grants of a paired phone that negotiated `agents`, `accounts` and
+ * `control` (core-ipc 4.7, control.md 10): no `settings.*` among them.
+ */
+const phoneOps = [
+  "core.status",
+  "core.autostart",
+  "core.set_autostart",
+  "events.subscribe",
+  "events.unsubscribe",
+  "operation.get",
+  "local_models.get",
+  "local_models.action",
+  "project.list",
+  "project.ci",
+  "project.register",
+  "project.remove",
+  "worktree.list",
+  "worktree.create",
+  "worktree.remove",
+  "terminal.list",
+  "terminal.create",
+  "terminal.attach",
+  "terminal.detach",
+  "terminal.input",
+  "terminal.resize",
+  "terminal.signal",
+  "terminal.rename",
+  "terminal.close",
+  "terminal.respawn",
+  "stream.ack",
+  "account.detect",
+  "account.probe_home",
+  "account.list",
+  "account.register",
+  "account.create",
+  "account.update",
+  "account.generator.get",
+  "account.generator.preview",
+  "account.generator.layer",
+  "account.set_default",
+  "account.remove",
+  "account.check_sign_in",
+  "account.read_limits",
+  "account.sign_in",
+  "account.resolve",
+  "account.model_options",
+  "account.project.get",
+  "account.project.set",
+  "account.move",
+  "account.move.get",
+  "account.move.preview",
+  "account.install",
+  "account.install.get",
+  "account.client_icons",
+  "agent.start",
+  "agent.relaunch",
+  "agent.stop",
+  "agent.usage",
+  "role.list",
+  "role.remove",
+  "dialogue.read",
+  "dialogue.configure_codex",
+  "dialogue.turn",
+  "agent.handover_pack",
+  "agent.handover_confirm",
+  "role.recovery.set",
+  "role.recovery.history",
+  "control.approval.list",
+  "control.approval.decide",
+  "control.session.list",
+  "control.session.end",
+  "control.overage.list",
+  "control.overage.set",
+  "role.set_control",
+  "project.set_agent_mode",
+  "role.keep",
+  "role.reap",
+  "terminal.read",
+  "terminal.wait",
+];
+
 type BridgeSetup = FixtureBuild &
   ControlSetup & {
     epoch: string;
@@ -549,6 +638,7 @@ type BridgeSetup = FixtureBuild &
     terminals: Common_Terminal[];
     roles: Common_AdapterRole[];
     accounts: Common_Account[];
+    phoneOps: string[];
   };
 
 /** Runs in the page: everything it needs comes in `setup`. */
@@ -683,9 +773,13 @@ function controlBridge(setup: BridgeSetup) {
       op.startsWith("control.") ||
       op.endsWith(".set_control") ||
       op === "role.recovery.set" ||
-      op === "project.set_agent_mode"
+      op === "project.set_agent_mode" ||
+      (op === "settings.set" && args.id === "terminal_history_lines")
     )
       requests.push({ op, args });
+    // A paired phone calls only what its grants name (core-ipc 4.7).
+    if (setup.phone && !setup.phoneOps.includes(op))
+      return refuse(id, "permission_denied", { op, reason: "owner_only" });
     switch (op) {
       case "core.status":
         return reply(id, { ...status, limits, control });
@@ -814,6 +908,26 @@ function controlBridge(setup: BridgeSetup) {
         publish("project.updated", { project: found });
         return reply(id, { project: found });
       }
+      case "settings.set": {
+        // core-ipc 24.1: the bridge answers the terminal history only.
+        if (args.id !== "terminal_history_lines")
+          return refuse(id, "unsupported", { what: op });
+        const found = projects.find((item) => item.id === args.project_id);
+        if (!found) return refuse(id, "not_found");
+        const lines = args.value;
+        if (
+          typeof lines !== "number" ||
+          !Number.isInteger(lines) ||
+          lines < 0 ||
+          lines > 10_000
+        )
+          return refuse(id, "invalid_argument", {
+            expected: "an integer from 0 to 10000",
+          });
+        found.terminal_history_lines = lines;
+        publish("project.updated", { project: found });
+        return reply(id, { value: lines, configured: true });
+      }
       default:
         if (
           op === "search.query" &&
@@ -887,8 +1001,19 @@ function controlBridge(setup: BridgeSetup) {
                 core,
                 features,
                 limits,
-                principal: { kind: "owner", via: "peer" },
-                grants: [{ ops: ["*"], scope: { kind: "all" } }],
+                principal: setup.phone
+                  ? {
+                      kind: "phone",
+                      via: "phone-session",
+                      device_id: "01a254bc-f780-7005-8005-5eed0000000c",
+                    }
+                  : { kind: "owner", via: "peer" },
+                grants: [
+                  {
+                    ops: setup.phone ? setup.phoneOps : ["*"],
+                    scope: { kind: "all" },
+                  },
+                ],
               });
             if (frame.t === "req") answer(frame.id, frame.op, frame.args);
             return null;
@@ -910,6 +1035,7 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
     projects: [teamProject, singleProject],
     terminals,
     roles,
+    phoneOps,
     accounts: accounts.map((item) => {
       const overage = setup.overage?.[item.id];
       return overage ? { ...item, overage } : item;

@@ -63,6 +63,9 @@ export function toProject(project: Common_Project): Project {
     canonical_path: project.canonical_path,
     ...(project.sandbox ? { sandbox: project.sandbox } : {}),
     ...(project.agent_mode ? { agent_mode: project.agent_mode } : {}),
+    ...(project.terminal_history_lines !== undefined
+      ? { terminal_history_lines: project.terminal_history_lines }
+      : {}),
     ...(project.creation && project.creation.state !== "done"
       ? { creation: project.creation }
       : {}),
@@ -806,6 +809,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     async removeProject(projectId, track) {
       await perform("project.remove", { project_id: projectId }, track);
+    },
+    async setTerminalHistory(projectId, lines) {
+      await live().request("settings.set", {
+        id: "terminal_history_lines",
+        project_id: projectId,
+        value: lines,
+      });
     },
     sandboxAvailable() {
       return (
