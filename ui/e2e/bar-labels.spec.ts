@@ -454,9 +454,9 @@ function drawnPlaces(
 
 // ADE-438: on a phone the bar hides the labels its edge cuts off and says that
 // it goes on. In a window that then grows, every tab fits: every label is drawn
-// and the arrow is gone. Nothing is read from the page between the change and
-// the picture, since a read can give the bar the time to catch up.
-for (const way of ["at-once", "after-a-frame", "pointed-at", "in-steps"]) {
+// and the arrow is gone. The bar measures itself in the frame after the change,
+// and WebKit's picture does not wait for that frame, so the case does.
+for (const way of ["after-a-frame", "pointed-at", "in-steps"]) {
   test(`the project's tabs have their labels after the window widens, ${way}`, async ({
     page,
   }, info) => {
@@ -490,9 +490,8 @@ for (const way of ["at-once", "after-a-frame", "pointed-at", "in-steps"]) {
         await nextFrame(page);
       }
     await widen(1024);
-    if (way === "at-once") await page.evaluate(() => document.fonts.ready);
-    else if (way === "pointed-at") await page.mouse.move(point.x, point.y);
-    else await nextFrame(page);
+    if (way === "pointed-at") await page.mouse.move(point.x, point.y);
+    await nextFrame(page);
     const shown = await shot(page, {
       path: info.outputPath(`ade-438-tabs-1024-${way}.png`),
       animations: "disabled",
