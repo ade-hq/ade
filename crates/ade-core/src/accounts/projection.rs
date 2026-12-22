@@ -11,14 +11,16 @@ use std::{
 
 use serde_json::json;
 
-use super::{Result, Service, get, needs_confirm};
+use super::{Result, Service, get, needs_confirm, own_skills};
 use crate::{
     homes::{
         ProjectionError, StdFs,
         activate::NoSeam,
+        approved,
         catalogue::SourceCatalogue,
         codex_hooks,
-        projector::{Choice, ProjectionState, StateName},
+        journal::JournalStore,
+        projector::{Choice, Pending, ProjectionState, StateName, StateStore},
         running::ProcTable,
         service::{self, AccountHome, Action, Context, Outcome, Provisioned, RulesyncFinder},
         source::RunnerGit,
@@ -54,6 +56,9 @@ pub(crate) struct Projections {
     checked: Mutex<HashMap<String, Instant>>,
     /// Drift checks a view found due, for the next projection pass.
     queued: Mutex<Vec<AccountHome>>,
+    /// A person's own skills and rules (`own_skills`): what they approved, and the one pass that
+    /// brings the created homes to it.
+    pub(super) own: own_skills::Locks,
 }
 
 impl Default for Projections {
@@ -63,6 +68,7 @@ impl Default for Projections {
             locks: Mutex::default(),
             checked: Mutex::default(),
             queued: Mutex::default(),
+            own: own_skills::Locks::default(),
         }
     }
 }
@@ -106,7 +112,7 @@ fn account_home(account: &Account, canonical: &std::path::Path) -> AccountHome {
     }
 }
 
-fn record_home(record: &AccountRecord) -> AccountHome {
+pub(super) fn record_home(record: &AccountRecord) -> AccountHome {
     account_home(&record.account, record.canonical.as_path())
 }
 
@@ -165,7 +171,7 @@ pub(crate) fn wire_state(
 impl Service {
     /// Runs one projection action for the account, under its lock where it writes, and publishes
     /// `account.projection.updated` when the state changed.
-    fn projection(
+    pub(super) fn projection(
         &self,
         home: &AccountHome,
         action: Action<'_>,
@@ -180,14 +186,23 @@ impl Service {
             action,
             Action::Check | Action::Apply | Action::Rollback(_) | Action::Resolve(..)
         ) && self.projects_with_memory();
+        // A write into a home ADE created waits for ADE's own live terminals on every OS; the process
+        // table finds the clients started elsewhere, on Linux only. The drift check before a launch
+        // leaves the terminals out: the launch it runs for is one of them.
+        let counts = home.created && !matches!(action, Action::Get | Action::Drift);
         let ctx = Context {
             platform: &self.platform,
             paths: Arc::clone(&self.platform.paths),
             git: &git,
             finder: finder.as_ref(),
             table: &ProcTable,
-            // ADE's generations set the home's variable, so the process table counts them.
-            live_generations: &|| 0,
+            live_generations: &|| {
+                if counts {
+                    self.live_terminals(&home.account_id)
+                } else {
+                    0
+                }
+            },
             lock: &lock,
             catalogue: &SourceCatalogue {
                 paths: &*self.platform.paths,
@@ -217,6 +232,68 @@ impl Service {
             );
         }
         outcome
+    }
+
+    /// ADE's live terminals on the account. One that cannot be counted counts as live, so nothing is
+    /// written under a client. The caller holds the account's lock, never the store.
+    fn live_terminals(&self, account_id: &str) -> usize {
+        self.store_handle()
+            .and_then(|store| {
+                store
+                    .lock()
+                    .expect("store poisoned")
+                    .account_live_terminals(account_id)
+                    .ok()
+            })
+            .map_or(1, |terminals| terminals.len())
+    }
+
+    /// Records a projection that failed before the engine could: it shows as failed with its reason,
+    /// and the next pass does not run it again by itself. Work that waits with another copy than
+    /// the `wanted` one is replaced too, or that copy would still be written.
+    pub(super) fn projection_did_not_run(
+        &self,
+        home: &AccountHome,
+        cause: &ProjectionError,
+        wanted: Option<&str>,
+    ) {
+        let lock = self.accounts.projections.lock(&home.account_id);
+        let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let states = self.projection_states();
+        let Ok(state) = states.read(&home.account_id) else {
+            return;
+        };
+        let replaced = match (state.state, &state.pending) {
+            (StateName::Never | StateName::Ok, _) => true,
+            (StateName::Waiting, Some(Pending::Apply(revision))) => {
+                approved::copy_of(revision) != wanted
+            }
+            _ => false,
+        };
+        if !replaced {
+            return;
+        }
+        let failed = ProjectionState {
+            state: StateName::Failed,
+            reason: Some(cause.reason.name().to_owned()),
+            paths: cause.item.iter().cloned().collect(),
+            pinned: state.pinned,
+            ..ProjectionState::default()
+        };
+        if states.write(&home.account_id, &failed).is_ok() {
+            self.hub.publish(
+                SubscriptionData::AccountProjectionUpdated {
+                    account_id: home.account_id.clone(),
+                    projection: wire_state(&failed, &home.home),
+                },
+                None,
+            );
+        }
+    }
+
+    pub(super) fn projection_states(&self) -> StateStore {
+        let paths = &self.platform.paths;
+        StateStore::new(paths.dirs().data.join("projection"), Arc::clone(paths))
     }
 
     /// A project of the store has its memory on (S11-d): the Codex homes get `ade-memory`.
@@ -316,6 +393,7 @@ impl Service {
                 let _ = self.projection(&home, Action::Check);
             }
         }
+        self.own_skills_pass(false);
     }
 
     /// A projected Codex home without approval in Codex's own config shows `hooks_pending`.
@@ -357,14 +435,10 @@ impl Service {
     }
 
     fn journal_left(&self, account_id: &str) -> bool {
-        self.platform
-            .paths
-            .dirs()
-            .data
-            .join("projection")
-            .join(account_id)
-            .join("journal.json")
-            .exists()
+        let paths = &self.platform.paths;
+        JournalStore::new(paths.dirs().data.join("projection"), Arc::clone(paths))
+            .path(account_id)
+            .is_ok_and(|journal| journal.exists())
     }
 
     pub(crate) fn projection_get(
@@ -475,4 +549,181 @@ fn projection_failed(account_id: &str, failure: &ProjectionError) -> Error<Error
         false,
         details,
     )
+}
+
+/// A core with accounts it created, whose homes are real folders. No Rulesync is there, and Git
+/// answers with one revision, so a generation fails with `rulesync` and downloads nothing.
+#[cfg(test)]
+pub(super) mod fixture {
+    use ade_platform::{
+        Environment,
+        fake::{FakeConfig, FakeHandle, platform},
+    };
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{
+        git::refresh_git,
+        homes::{Reason, rulesync::Runtime},
+        ipc,
+        pty::Manager,
+        store::Change,
+        supervisor::timestamp,
+        wire::accounts::{
+            AccountHome as WireHome, AccountKind, AccountOverage, AccountSignIn, HomeLocation,
+            HomeState,
+        },
+    };
+
+    const AT: i64 = 1_796_855_000_000;
+
+    struct NoRuntime;
+
+    impl RulesyncFinder for NoRuntime {
+        fn find(&self) -> std::result::Result<Runtime, ProjectionError> {
+            Err(ProjectionError::new(Reason::Rulesync, "no runtime"))
+        }
+    }
+
+    pub(in crate::accounts) struct Created {
+        pub service: Service,
+        pub records: Vec<AccountRecord>,
+        pub scratch: TempDir,
+        _world: FakeHandle,
+    }
+
+    pub(in crate::accounts) fn created(ids: &[&str]) -> Created {
+        let scratch = tempfile::tempdir().unwrap();
+        let (platform, world) = platform(FakeConfig::new(scratch.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let paths = Arc::clone(&platform.paths);
+        std::fs::create_dir_all(paths.home()).unwrap();
+        let root = paths.canonicalize(scratch.path()).unwrap();
+        let records: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let label = format!("Orchard {index}");
+                let home = scratch.path().join(&label);
+                std::fs::create_dir(&home).unwrap();
+                let canonical = paths.canonicalize(&home).unwrap();
+                AccountRecord {
+                    account: Account {
+                        id: (*id).to_owned(),
+                        client: AccountClient::ClaudeCode,
+                        label,
+                        kind: AccountKind::Subscription,
+                        limit_ceiling_percent: None,
+                        overage: AccountOverage::None,
+                        home: WireHome {
+                            path: canonical.as_str().into(),
+                            canonical_path: Some(canonical.as_str().into()),
+                            location: HomeLocation::Ade,
+                            origin: HomeOrigin::Created,
+                            state: HomeState::Ok,
+                        },
+                        is_default: false,
+                        sign_in: AccountSignIn::default(),
+                        limits: None,
+                        ceiling: None,
+                        projection: Projection::Ade,
+                        projection_state: None,
+                        created_at: timestamp(AT),
+                        updated_at: timestamp(AT),
+                    },
+                    limit_failure: None,
+                    file_id: paths.file_id(&home).unwrap(),
+                    canonical,
+                    sole_writer_confirmed_at: None,
+                    created_at: AT,
+                    updated_at: AT,
+                    removed_at: None,
+                }
+            })
+            .collect();
+        for record in &records {
+            store
+                .change_accounts(&[Change::PutAccount(record)])
+                .unwrap();
+        }
+
+        let service = Service::new(
+            platform,
+            guard,
+            root,
+            ipc::default_limits(),
+            Manager::new(2_097_152, 1000, Duration::from_secs(3)),
+        )
+        .unwrap();
+        *service.store.write().unwrap() = Some(Arc::new(Mutex::new(store)));
+        *service.accounts.projections.finder.write().unwrap() = Some(Arc::new(NoRuntime));
+        let source = paths.dirs().data.join("source");
+        paths.ensure_private_dir(&source).unwrap();
+        std::fs::create_dir(source.join(".git")).unwrap();
+        let git = scratch.path().join("git");
+        world.register_program(
+            &git,
+            Arc::new(|ctx, _| {
+                ctx.write_out("a".repeat(40).as_bytes()).unwrap();
+                ctx.exit(0);
+            }),
+        );
+        refresh_git(&service.git, scratch.path(), Some(git), Environment::new()).unwrap();
+        Created {
+            service,
+            records,
+            scratch,
+            _world: world,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::homes::{
+        Scope, TargetId, TargetKind,
+        hashing::sha256_hex,
+        journal::{Content, Image, Journal, JournalEntry},
+    };
+
+    const ACCOUNT: &str = "01a254bc-f780-7004-8004-448000000003";
+
+    #[test]
+    fn the_periodic_pass_recovers_a_write_that_was_cut_off() {
+        let created = fixture::created(&[ACCOUNT]);
+        let service = &created.service;
+        // The core stopped after it replaced the file and before it committed the manifest.
+        let file = created.records[0].canonical.as_path().join("CLAUDE.md");
+        std::fs::write(&file, "pears\n").unwrap();
+        let content = |bytes: &[u8]| Content::Present {
+            hash: sha256_hex(bytes),
+            mode: None,
+        };
+        let paths = &service.platform.paths;
+        let journals = JournalStore::new(paths.dirs().data.join("projection"), Arc::clone(paths));
+        journals
+            .write(&Journal {
+                account_id: ACCOUNT.into(),
+                n: 1,
+                entries: vec![JournalEntry {
+                    id: TargetId::file(file.to_str().unwrap()),
+                    kind: TargetKind::File,
+                    scope: Scope::CreatedHome,
+                    pre: content(b"apples\n"),
+                    pre_image: Some(Image::File {
+                        bytes: b"apples\n".to_vec(),
+                        mode: 0o644,
+                    }),
+                    post: content(b"pears\n"),
+                }],
+            })
+            .unwrap();
+
+        service.projection_tick();
+
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "apples\n");
+        assert_eq!(journals.read(ACCOUNT).unwrap(), None);
+    }
 }

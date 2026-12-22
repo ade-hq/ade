@@ -41,6 +41,7 @@ import type {
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
+  Common_OwnSkillsVersion,
 } from "../ipc/wire.generated";
 import type { CiStatus, WaitingKind } from "../overview/overview-source";
 import type { Dimension, Period, ResourcePart } from "../usage/address";
@@ -70,6 +71,11 @@ const averageLoad = new Intl.NumberFormat(locale, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
+const longDay = new Intl.DateTimeFormat(locale, {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
 const {
   numbers,
   compact,
@@ -94,6 +100,15 @@ const {
 
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
+
+const skillsAndRules = (skills: number, rules: number) =>
+  `${counted(skills, { one: "навык", few: "навыка", many: "навыков", other: "навыка" })}, ${counted(rules, { one: "правило", few: "правила", many: "правил", other: "правила" })}`;
+
+/** A person's own version: when they confirmed it, and what it holds. */
+const ownVersion = (version: Common_OwnSkillsVersion) => {
+  const day = new Date(version.approved_at);
+  return `${longDay.format(day)} в ${clock.format(day)}: ${skillsAndRules(version.skills, version.rules)}`;
+};
 
 /** The phases the core records for worktree operations (core-ipc.md 4.4.4, 4.4.5). */
 const phaseNames: Partial<Record<string, string>> = {
@@ -4773,6 +4788,128 @@ export const ru: typeof en = {
         read_path_not_absolute:
           "Путь для чтения должен быть абсолютным или начинаться с ~.",
       },
+    },
+    own: {
+      title: "Ваши навыки и правила",
+      lead: `Выберите одну папку, и ${appName} скопирует навыки и правила из неё во все аккаунты Claude Code и Codex, которые создал сам. Одного согласия хватит на все. Вашу папку ${appName} не меняет.`,
+      unavailable:
+        "Копировать ваши навыки и правила в аккаунты на Windows пока нельзя.",
+      dialog: "Папка с вашими навыками и правилами",
+      choose: "Выбрать папку",
+      chooseOther: "Выбрать другую папку",
+      inUse: (skills: number, rules: number) =>
+        `Подтверждено: ${skillsAndRules(skills, rules)} из папки`,
+      off: "Выключено. Последняя папка:",
+      folder: {
+        same: "Папка не менялась с тех пор, как вы её подтвердили.",
+        changed:
+          "Папка отличается от подтверждённой версии. В аккаунтах остаётся подтверждённая, пока вы не посмотрите изменения и не согласитесь с ними.",
+        gone: "Папки больше нет на месте. Для аккаунтов действует подтверждённая версия.",
+        unusable:
+          "Папку сейчас не удаётся прочитать. Для аккаунтов действует подтверждённая версия.",
+      },
+      review: "Посмотреть изменения",
+      back: "Вернуть прошлую версию",
+      again: "Включить снова",
+      turnOff: "Выключить",
+      askBack: (version: Common_OwnSkillsVersion) =>
+        `Во все аккаунты вернётся версия, которую вы подтвердили ${ownVersion(version)}. Вернуться к нынешней можно так же.`,
+      askAgain: (version: Common_OwnSkillsVersion) =>
+        `Все аккаунты получат версию, которую вы подтвердили ${ownVersion(version)}.`,
+      askOff: `${appName} уберёт из аккаунтов только то, что скопировал сам. Ваша папка останется как есть.`,
+      waits:
+        "Аккаунт с открытыми агентами получит изменение, когда все его агенты будут закрыты.",
+      working: "Выполняется…",
+      unread: "Не удалось узнать, какие навыки и правила стоят в аккаунтах.",
+      reviewTitle: "Что будет скопировано из папки",
+      changesTitle: "Что изменится в аккаунтах",
+      moved: "Пока вы смотрели, папка изменилась. Вот что в ней сейчас.",
+      nothing: "Здесь нет ничего, что можно скопировать.",
+      noChanges: "Навыки и правила те же, что в подтверждённой версии.",
+      copied: (count: number) => `Будет скопировано (${count})`,
+      change: {
+        added: (count: number) => `Добавлено (${count})`,
+        changed: (count: number) => `Изменено (${count})`,
+        removed: (count: number) => `Удалено (${count})`,
+      },
+      same: (count: number) => `Без изменений (${count})`,
+      leftOut: (count: number) => `Не копируется (${count})`,
+      kinds: {
+        skill: (count: number) => `Навыки (${count})`,
+        rule: (count: number) => `Правила (${count})`,
+      },
+      only: (client: string) => `только для ${client}`,
+      everywhere: {
+        all: "Действовало только для части файлов. В аккаунтах будет действовать везде.",
+        codex:
+          "Действует только для части файлов. В Codex будет действовать везде: таких ограничений там нет.",
+      },
+      dropped: "Эти настройки в копию не попадут:",
+      file: { added: "новый файл", changed: "изменён", removed: "удалён" },
+      inside: "Файл:",
+      setting: "Проверьте:",
+      stays: "Копируется навык из папки",
+      why: {
+        credential: "Есть файл с именем ключа, токена или файла входа.",
+        hooks: `Есть хуки. Хуки ${appName} не копирует.`,
+        mcp: `Есть MCP-серверы. ${appName} их не копирует.`,
+        link: `Это ссылка на другое место. По ссылкам ${appName} не ходит.`,
+        no_skill_file: "Нет файла SKILL.md.",
+        no_description: "В начале SKILL.md нет имени или описания.",
+        same_name:
+          "Такое же имя у другого навыка, а в аккаунте может быть только один.",
+        unreadable: "Не удаётся прочитать настройки в начале файла.",
+        too_large: "Слишком большой размер.",
+        unsupported: `Просит то, что ${appName} в аккаунтах не настраивает.`,
+        other_client: "Предназначено не для Claude Code и не для Codex.",
+        other: "Это не навык и не правило.",
+      },
+      never:
+        "Хуки и MCP-серверы не копируются никогда. Ключи, токены и файлы входа тоже.",
+      checked: `Такие файлы ${appName} узнаёт по имени. Ключ, вставленный в обычный текст, он не найдёт, поэтому просмотрите свои файлы сами.`,
+      goesTo: (accounts: readonly string[]) =>
+        `Копию получат все аккаунты, которые создал ${appName}: ${accounts.join(", ")}. Те, что вы создадите позже, тоже.`,
+      noAccounts: `Аккаунтов Claude Code и Codex, созданных в ${appName}, пока нет. Копию получит каждый новый.`,
+      adopted: "Аккаунты, которые вы добавили из своих папок, не меняются.",
+      download: `Для первой копии ${appName} скачает с официальных сайтов две программы, Node и Rulesync.`,
+      copy: "Скопировать во все аккаунты",
+      apply: "Применить во всех аккаунтах",
+      accounts: "Ваши навыки и правила в аккаунтах",
+      state: {
+        current: "Стоит подтверждённая версия",
+        applying: "Изменение записывается",
+        waiting: "Ждёт, пока вы закроете всех этих агентов:",
+        paused: `Скопированные файлы изменили в папке аккаунта. ${appName} ничего туда не пишет, пока вы не решите.`,
+      },
+      outside: (client: string) =>
+        `Ждёт: ${client} работает с этим аккаунтом вне ${appName}. Закройте его там.`,
+      unnamed: "Агент без имени",
+      removeFirst: `Это ${appName} не открывает и заменить не может. Уберите сами:`,
+      restore: `Вернуть копию ${appName}`,
+      askRestore: (label: string) =>
+        `Вернуть копию ${appName} в аккаунт «${label}»? Всё, что изменили в этих файлах и папках, пропадёт: ${appName} этого не сохраняет.`,
+      askRestoreAgain:
+        "Файлы снова изменились, поэтому копия не вернулась. Вот что изменено сейчас.",
+      restoreBusy:
+        "Копия не вернулась. Закройте всех агентов этого аккаунта и попробуйте снова.",
+      failed: (reason: string | null) =>
+        reason === "rulesync"
+          ? "Не удалось подготовить копию. Если скачивались Node и Rulesync, проверьте соединение."
+          : "Не удалось записать копию в папку аккаунта.",
+      retry: "Попробовать снова",
+      refusedFolder: "Папку",
+      refusedWhy: "выбрать нельзя:",
+      refused: {
+        gone: "её нет на месте.",
+        unreadable: "её не удаётся прочитать.",
+        client_home: `в ней работает программа агента или сам ${appName}. Выберите свою папку.`,
+        nothing_there:
+          "в ней нет навыков и правил, которые можно скопировать. Они ищутся внутри неё, в папках skills и rules.",
+        other_folders:
+          "настройки Rulesync в ней читают и другие папки. Выберите папку, в которой лежат сами навыки и правила.",
+      },
+      copyFailed: `${appName} не удалось прочитать или записать свою копию ваших навыков и правил.`,
+      noPrevious: "Более ранней версии нет.",
     },
     generator: {
       title: "Кто обновляет эту папку?",

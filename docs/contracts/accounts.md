@@ -278,6 +278,21 @@ Detection fallback: `account.detect` and the checks of 1.5 resolve a program wit
 
 Plain-word texts (the UI wording; Russian and English, one string per sentence): the offer sentence "adehq will download the installer from <source host> and run it unchanged as you, without administrator rights. It puts files in <files>. <profile sentence>"; the profile sentence is "The installer does not change your shell profile." for `none`, "The installer adds a line to your shell profile (<file>); adehq does not touch it." for `shell_profile` and "The installer adds its folder to your user PATH; adehq does not touch it." for `user_path`; progress "Downloading the installer", "Running the installer", "Looking for the client"; done "Installed: <path>, version <version>"; failures "The installer could not be downloaded (<detail>)", "The installer ended with code <code>", "The installer took longer than 10 minutes and was stopped", "The installer finished, but adehq did not find the client", "The installer could not be started".
 
+### 2.8 A person's own skills and rules (ADE-448)
+
+A person can have their own skills and rules in the Claude Code and Codex accounts ADE created. What is read, copied and left out, and where it is kept, is `homes.md` 1.6.
+
+- The person is asked once, for all accounts. A pass brings each created account to the approved copy: after every decision, and with the periodic projection pass (every 15 seconds), so an account made later gets it too. The pass does nothing on a machine where nobody approved a folder, and on Windows.
+- An account whose copy is the approved one is left alone. One whose agents run waits until they are closed; ADE restarts nothing. One that failed runs again only after a decision of the person. One where a copied file was changed by hand is paused (`homes.md` 1.9), and nothing is written there until the person decides.
+- An adopted account is never touched.
+
+Three calls serve the Settings screen. Like the account import they are for the owner on this computer only (`via: peer`): a phone, a role and a scoped CLI are refused with `permission_denied` (`reason: "owner_only"`).
+
+- `account.own_skills.get` returns whether copying is available on this OS, the folder, whether it still equals the copy (`folder_state`), the version `back` returns (`previous`: its skills, rules and when it was approved, `null` without one), how many skills and rules are in use, and each created account with its state. `waiting` names the agents that have to be closed, by title and project; `outside` says that the client runs outside ADE.
+- `account.own_skills.preview` (`folder?`, the approved one by default) reads the folder and writes nothing. It returns the content hash, each skill and rule as added, changed, removed or the same as the copy in use, and each path left out with a reason and never its content. `needs_download` says that the first copy downloads Node and Rulesync (`homes.md` 1.11).
+- `account.own_skills.set` takes `apply` (`folder` and the `hash` that was shown), `back`, `off` or `retry` (`account_id`: that failed account once more). Each takes its own arguments and no others. The first three also run every failed account again. It records the decision, starts the pass in the background and returns the state. Each account's progress comes as `account.projection.updated`.
+- Refusals are `conflict` with `details.state`: `own_skills_refused` (`reason`: `gone`, `unreadable`, `client_home`, `nothing_there`, `other_folders`), `own_skills_changed` (the folder is not what was shown: review it again), `own_skills_no_previous`, `own_skills_unavailable` (Windows) and `own_skills_failed` (`reason`: a `projection_failed` reason).
+
 ## 3. Launching with an account
 
 ### 3.1 Launch account order
@@ -682,6 +697,9 @@ Conventions are core-ipc 4.1's (class, target, idempotency). Op names follow cor
 | `account.install` | write | none | `op_id` | 2.7 |
 | `account.install.get` | read | none | none needed | 2.7 |
 | `account.client_icons` | read | none | none needed | core-ipc 14 |
+| `account.own_skills.get` | read | none | none needed | 2.8 |
+| `account.own_skills.preview` | read | none | none needed | 2.8 |
+| `account.own_skills.set` | write | none | by value; `back` swaps the two versions, so it is never repeated by itself | 2.8 |
 
 `account.move` returns at admission with the move in `waiting_turn_end`; progress comes as `account.move.updated` events and `account.move.get`. Its `op_id` receipt is the admission; the move's own outcome is in the move record, which outlives the receipt (section 7).
 

@@ -662,6 +662,21 @@ export type Wire = {
       result: Record<string, never>;
       idempotent: false;
     };
+    "account.own_skills.get": {
+      args: Common_account_own_skills_get_args;
+      result: Common_account_own_skills_result;
+      idempotent: false;
+    };
+    "account.own_skills.preview": {
+      args: Common_account_own_skills_preview_args;
+      result: Common_account_own_skills_preview_result;
+      idempotent: false;
+    };
+    "account.own_skills.set": {
+      args: Common_account_own_skills_set_args;
+      result: Common_account_own_skills_result;
+      idempotent: false;
+    };
     "account.generator.get": {
       args: Common_account_generator_get_args;
       result: Common_account_generator_get_result;
@@ -2255,6 +2270,45 @@ export type Accounts_import_receipt = {
   pins: number;
   roles: number;
 };
+
+export type Common_account_own_skills_get_args = Record<string, never>;
+
+export type Common_account_own_skills_result = {
+  available: boolean;
+  on: boolean;
+  folder: Common_DisplayPath | null;
+  folder_state: ("same" | "changed" | "gone" | "unusable") | null;
+  previous: Common_OwnSkillsVersion | null;
+  skills: number;
+  rules: number;
+  accounts: Common_OwnSkillsAccount[];
+};
+
+export type Common_account_own_skills_preview_args = {
+  folder?: Common_DisplayPath;
+};
+
+export type Common_account_own_skills_preview_result = {
+  folder: Common_DisplayPath;
+  hash: Common_Sha256Hex;
+  items: Common_OwnSkillsItem[];
+  left_out: Common_OwnSkillsLeftOut[];
+  needs_download: boolean;
+};
+
+export type Common_account_own_skills_set_args =
+  | {
+      action: "apply";
+      folder: Common_DisplayPath;
+      hash: Common_Sha256Hex;
+    }
+  | {
+      action: "back" | "off";
+    }
+  | {
+      action: "retry";
+      account_id: Common_Uuid7;
+    };
 
 export type Common_account_generator_get_args = {
   account_id: Common_Uuid7;
@@ -4433,6 +4487,50 @@ export type Accounts_import_role_row = {
   effort_deferred: boolean;
 };
 
+export type Common_OwnSkillsVersion = {
+  skills: number;
+  rules: number;
+  approved_at: Common_Timestamp;
+};
+
+export type Common_OwnSkillsAccount = {
+  account_id: Common_Uuid7;
+  label: string;
+  client: Common_AccountClient;
+  state: "current" | "applying" | "waiting" | "paused" | "failed";
+  agents: Common_OwnSkillsAgent[];
+  outside: boolean;
+  projection: Common_AccountProjectionState;
+};
+
+export type Common_OwnSkillsItem = {
+  kind: "skill" | "rule";
+  name: string;
+  change: "added" | "changed" | "removed" | "same";
+  files: Common_OwnSkillsFile[];
+  everywhere: ("all" | "codex") | null;
+  dropped: string[];
+  only: Common_AccountClient | null;
+};
+
+export type Common_OwnSkillsLeftOut = {
+  item: string;
+  why:
+    | "credential"
+    | "hooks"
+    | "mcp"
+    | "link"
+    | "no_skill_file"
+    | "no_description"
+    | "same_name"
+    | "unreadable"
+    | "too_large"
+    | "unsupported"
+    | "other_client"
+    | "other";
+  detail: string | null;
+};
+
 export type Common_GeneratorLayerPlan = {
   base: Common_DisplayPath;
   folder: Common_DisplayPath;
@@ -6454,6 +6552,16 @@ export type Pick_policy_kind =
   | "review"
   | "critical"
   | "design";
+
+export type Common_OwnSkillsAgent = {
+  name: string | null;
+  project: string | null;
+};
+
+export type Common_OwnSkillsFile = {
+  path: string;
+  change: "added" | "changed" | "removed";
+};
 
 export type Common_AccountInstallPlan = {
   platform: "linux" | "macos" | "windows";

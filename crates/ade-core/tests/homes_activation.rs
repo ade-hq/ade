@@ -20,6 +20,7 @@ use ade_core::{
     homes::{
         Client, Feature, Owner, ProjectionError, Reason, Roots, Scope, StdFs, TargetId,
         activate::{Interrupt, NoSeam, Seam, interrupted},
+        approved,
         catalogue::{CatalogueServer, Fixed, Place, Transport},
         codex_trust::with_trust,
         generate::{EngineGenerator, NO_SNAPSHOT, SkillImporter},
@@ -1231,4 +1232,156 @@ fn a_view_reads_the_state_while_a_launch_holds_the_account_lock() {
     // With the launch gone, the queued drift check takes the lock and finds nothing to pause.
     let outcome = service::run(&ctx, &account, Action::Drift).unwrap();
     assert_eq!(outcome.state().state, StateName::Never);
+}
+
+/// The pinned Rulesync of the locked dependencies.
+struct Locked(Runtime);
+
+impl RulesyncFinder for Locked {
+    fn find(&self) -> Result<Runtime, ProjectionError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// A person's own folder (homes.md 1.6): confirmed, copied into a created home, changed, taken back
+/// and switched off. The folder has rules without front matter and no root rule, as a person who
+/// never used Rulesync writes them.
+#[test]
+fn a_persons_own_copy_writes_rules_and_skills_only_and_goes_back_without_the_folder() {
+    if !linux() {
+        return;
+    }
+    for client in approved::CLIENTS {
+        let tools = Tools::new();
+        let home = created_home(&tools, client);
+        fs::write(home.join("own.txt"), "the account's own file\n").unwrap();
+        let mut own = vec!["own.txt"];
+        // Codex keeps its settings here, and ADE's keys would go into the same file.
+        let settings = "model = \"orchard\"\n\n[mcp_servers.own]\ncommand = \"own\"\n";
+        if client == Client::Codex {
+            fs::write(home.join("config.toml"), settings).unwrap();
+            own.push("config.toml");
+        }
+        // Neither ADE's hooks nor a key of ADE's: Codex gets the hooks at every launch, and the file
+        // would register them a second time.
+        let codex_left_alone = |when: &str| {
+            if client == Client::Codex {
+                assert!(!home.join("hooks.json").exists(), "{when}");
+                assert_eq!(text(&home.join("config.toml")), settings, "{when}");
+            }
+        };
+        let folder = tools.root.join("orchard");
+        let put = |rel: &str, text: &str| {
+            let path = folder.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        put("rules/fruit.md", "Wash the fruit.\n");
+        put("rules/leaf.md", "Keep the leaf.\n");
+        put(
+            "skills/marker/SKILL.md",
+            "---\nname: marker\ndescription: Marks a ripe fruit\n---\nMark it.\n",
+        );
+        put("skills/marker/scripts/mark.sh", "echo ripe\n");
+        put("hooks.jsonc", "{\"hooks\": {}}");
+        put(
+            "mcp.jsonc",
+            "{\"mcpServers\": {\"a\": {\"command\": \"a\"}}}",
+        );
+
+        let std_fs = StdFs::new(Arc::clone(&tools.paths));
+        let store = approved::Store::new(&tools.paths.dirs().data, Arc::clone(&tools.paths));
+        let approve = || {
+            let reading = approved::read(&std_fs, &folder, &[])
+                .unwrap_or_else(|why| panic!("refused: {why:?}"));
+            store.approve("orchard", &reading, 1).unwrap();
+        };
+        let git = RunnerGit(&tools.runner);
+        let finder = Locked(Runtime::new(tools.node.clone(), package_dir()));
+        // The catalogue and the memory would add MCP keys to a Codex home on the ordinary path.
+        let catalogue = Fixed(vec![CatalogueServer {
+            name: "docs".into(),
+            place: Place::PerProject,
+            transport: Transport::Stdio,
+            oauth: false,
+            variables: Vec::new(),
+        }]);
+        let core = tools.root.join("ade-core");
+        fs::write(&core, b"core").unwrap();
+        let live = AtomicUsize::new(0);
+        let counted = || live.load(Ordering::SeqCst);
+        let lock = Mutex::new(());
+        let ctx = Context {
+            platform: &tools.platform,
+            paths: Arc::clone(&tools.paths),
+            git: &git,
+            finder: &finder,
+            table: &NoProcesses,
+            live_generations: &counted,
+            lock: &lock,
+            catalogue: &catalogue,
+            memory: true,
+            seam: &NoSeam,
+            core: &core,
+        };
+        let account = AccountHome {
+            account_id: ACCOUNT.into(),
+            client,
+            home: home.clone(),
+            created: true,
+        };
+        let run = |action| {
+            service::run(&ctx, &account, action)
+                .unwrap()
+                .state()
+                .clone()
+        };
+        let mut copied = own.clone();
+        copied.extend(["skills/marker/SKILL.md", "skills/marker/scripts/mark.sh"]);
+        let rules = match client {
+            Client::Codex => vec!["AGENTS.md"],
+            _ => vec!["rules/fruit.md", "rules/leaf.md"],
+        };
+        copied.extend(&rules);
+        let fruit = home.join(rules[0]);
+
+        approve();
+        let state = run(Action::Apply);
+        assert_eq!(state.state, StateName::Ok, "{client:?} {state:?}");
+        assert_eq!(files(&home), set(&copied), "{client:?}");
+        assert!(text(&fruit).contains("Wash the fruit."));
+        codex_left_alone("applied");
+        if client == Client::ClaudeCode {
+            // It always applied, so the copy limits it to no files.
+            assert_eq!(text(&fruit).trim(), "Wash the fruit.");
+        }
+
+        // A running agent: the change waits, and the home keeps what it had.
+        put("rules/fruit.md", "Peel the fruit.\n");
+        fs::remove_file(folder.join("skills/marker/scripts/mark.sh")).unwrap();
+        approve();
+        live.store(1, Ordering::SeqCst);
+        let state = run(Action::Apply);
+        assert_eq!(state.state, StateName::Waiting);
+        assert_eq!(state.reason.as_deref(), Some(CLIENT_RUNNING));
+        assert_eq!(files(&home), set(&copied), "{client:?}");
+        live.store(0, Ordering::SeqCst);
+        assert_eq!(run(Action::Check).state, StateName::Ok);
+        assert!(text(&fruit).contains("Peel the fruit."));
+        assert!(!home.join("skills/marker/scripts/mark.sh").exists());
+
+        // Back to the version before, with the folder gone.
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(store.back().unwrap());
+        assert_eq!(run(Action::Apply).state, StateName::Ok);
+        assert_eq!(files(&home), set(&copied), "{client:?}");
+        assert!(text(&fruit).contains("Wash the fruit."));
+        codex_left_alone("back");
+
+        // Off removes what was copied and nothing else.
+        assert!(store.off().unwrap());
+        assert_eq!(run(Action::Apply).state, StateName::Ok);
+        assert_eq!(files(&home), set(&own), "{client:?}");
+        codex_left_alone("off");
+    }
 }

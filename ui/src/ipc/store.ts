@@ -142,6 +142,8 @@ export function createCoreStore(
   // read once more.
   const [dialogueSnapshots, setDialogueSnapshots] = createSignal(0);
   let synced = false;
+  // Counts the times an account's copied files changed state (homes.md 1.8).
+  const [projectionChanges, setProjectionChanges] = createSignal(0);
   const [projectAccountChanges, setProjectAccountChanges] = createSignal<
     ReadonlyMap<string, number>
   >(new Map());
@@ -264,6 +266,9 @@ export function createCoreStore(
         setInstalls((current) =>
           new Map(current).set(event.data.install.client, event.data.install),
         );
+        break;
+      case "account.projection.updated":
+        setProjectionChanges((count) => count + 1);
         break;
       case "account.project.updated":
         setProjectAccountChanges((changes) =>
@@ -562,6 +567,7 @@ export function createCoreStore(
     dialogueResync,
     dialogueSnapshots,
     projectAccountChanges,
+    projectionChanges,
     lastExit,
     status,
     connect,

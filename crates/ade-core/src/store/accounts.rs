@@ -16,6 +16,7 @@ use crate::{
         accounts::{
             Account, AccountBinding, AccountClient, AccountHome, AccountLimitReading,
             AccountProjectSettings, AccountSignIn, HomeState, LimitSource, LimitVerdict,
+            OwnSkillsAgent,
         },
         usage::UsageNoneWhy,
     },
@@ -308,6 +309,28 @@ impl Store {
             [id],
             |row| Ok(row.get(0)?),
         )
+    }
+
+    /// The live terminals of an account as a person knows them: the agent's title, or the name they
+    /// gave the terminal, and the project.
+    pub(crate) fn account_live_agents(&self, id: &str) -> Result<Vec<OwnSkillsAgent>, StoreError> {
+        self.account_live_terminals(id)?
+            .iter()
+            .map(|terminal| {
+                Ok(self.connection.query_row(
+                    "SELECT COALESCE(r.title, t.title_user) AS name, p.name AS project
+                     FROM terminals t LEFT JOIN roles r ON r.id = t.role_id
+                     LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?1",
+                    [terminal],
+                    |row| {
+                        Ok(OwnSkillsAgent {
+                            name: row.get("name")?,
+                            project: row.get("project")?,
+                        })
+                    },
+                )?)
+            })
+            .collect()
     }
 
     /// Weighted tokens on an account (accounts.md 4.4): the project's own from

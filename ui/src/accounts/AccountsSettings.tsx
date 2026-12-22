@@ -33,6 +33,7 @@ import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
 import { GeneratorChoices } from "./GeneratorChoices";
 import { createInstallClient } from "./InstallClient";
+import { OwnSkills } from "./OwnSkills";
 import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
 import { accountErrorText, homeMissing, installFix } from "./errors";
 import { ceilingText } from "./gates";
@@ -62,6 +63,8 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
   const [detected, setDetected] = createSignal<Detected | null>(null);
   const [detecting, setDetecting] = createSignal(false);
   const [failure, setFailure] = createSignal<{ cause: unknown } | null>(null);
+  // The person asked to look again: their own folder is read again too.
+  const [looks, setLooks] = createSignal(0);
   let again = false;
   let forced = false;
 
@@ -113,7 +116,10 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
           type="button"
           class="quiet"
           disabled={detecting()}
-          onClick={() => void detect(true)}
+          onClick={() => {
+            setLooks((count) => count + 1);
+            void detect(true);
+          }}
         >
           {text.detect}
         </button>
@@ -124,6 +130,7 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
       </Show>
       <Show when={canPickFolder()}>
         <AccountImport actions={props.actions} />
+        <OwnSkills core={props.core} actions={props.actions} looks={looks()} />
       </Show>
       <Show when={detecting()}>
         <p class="core-progress" role="status">

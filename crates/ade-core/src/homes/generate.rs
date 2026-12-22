@@ -10,7 +10,8 @@ use std::{
 use serde_json::json;
 
 use super::{
-    Approval, Client, Feature, ProjectionError, Reason, Scope, TargetId, TargetKind, catalogue,
+    Approval, Client, Feature, ProjectionError, Reason, Scope, TargetId, TargetKind, approved,
+    catalogue,
     catalogue::{CatalogueRecord, Fixed},
     codex_hooks,
     fs::{EntryKind, HomeFs},
@@ -46,6 +47,9 @@ pub struct EngineGenerator<'a> {
 pub(super) struct AdoptionGenerator<'a> {
     pub generator: EngineGenerator<'a>,
     pub manifests: &'a ManifestStore,
+    /// A person approved their own skills and rules for the homes ADE creates (1.6). The revision
+    /// names the copy, and the run writes rules and skills only.
+    pub own: Option<&'a approved::Store>,
 }
 
 impl Generate for AdoptionGenerator<'_> {
@@ -58,7 +62,17 @@ impl Generate for AdoptionGenerator<'_> {
     ) -> Result<(Projection, Inputs), ProjectionError> {
         let Some((baseline, adoption)) = self.manifests.read_adoption(self.generator.account_id)?
         else {
-            return self.generator.generate(revision, n, active, inputs);
+            let Some(own) = self.own else {
+                return self.generator.generate(revision, n, active, inputs);
+            };
+            let trees = own.roots(revision)?;
+            let generator = EngineGenerator {
+                features: &approved::FEATURES,
+                owner_trees: &trees,
+                memory: false,
+                ..self.generator
+            };
+            return generator.run(revision, n, active, inputs, false);
         };
         let generator = EngineGenerator {
             features: &adoption.features(),
@@ -97,6 +111,22 @@ impl Generate for EngineGenerator<'_> {
         n: u64,
         active: Option<&Manifest>,
         inputs: Option<&Inputs>,
+    ) -> Result<(Projection, Inputs), ProjectionError> {
+        self.run(revision, n, active, inputs, true)
+    }
+}
+
+impl EngineGenerator<'_> {
+    /// `codex_targets` adds what ADE composes itself for a Codex home: `hooks.json` and the MCP keys
+    /// of `config.toml`. A person's own copy leaves them alone, since Codex gets ADE's hooks at every
+    /// launch and the file would register the same hook a second time.
+    fn run(
+        &self,
+        revision: &str,
+        n: u64,
+        active: Option<&Manifest>,
+        inputs: Option<&Inputs>,
+        codex_targets: bool,
     ) -> Result<(Projection, Inputs), ProjectionError> {
         // A revision is the source commit, plus the hash of each owner's tree it read (1.6). The
         // trees are read again as they are now; a revision that names other trees cannot be
@@ -137,13 +167,17 @@ impl Generate for EngineGenerator<'_> {
         }
         let inputs = match inputs {
             Some(inputs) => inputs.clone(),
+            None if !codex_targets => Inputs {
+                catalogue: Vec::new(),
+                memory: false,
+            },
             None => Inputs {
                 catalogue: self.catalogue.servers(commit)?,
                 memory: self.memory,
             },
         };
         let mut projection = generated.projection;
-        if self.client == Client::Codex {
+        if codex_targets && self.client == Client::Codex {
             codex_hooks::extend(
                 &mut projection,
                 self.home,
@@ -170,9 +204,7 @@ impl Generate for EngineGenerator<'_> {
         }
         Ok((projection, inputs))
     }
-}
 
-impl EngineGenerator<'_> {
     fn add_memory(&self, projection: &mut Projection) {
         let config = self
             .canonical_home
