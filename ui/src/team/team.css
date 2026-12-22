@@ -500,13 +500,27 @@
   grid-area: mark;
 }
 
+/* What stands beside the name goes under it where the two do not fit. */
+.agent-row-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem var(--space-2);
+  min-inline-size: 0;
+}
+
 .agent-row-name {
   display: flex;
   align-items: flex-end;
   min-inline-size: 0;
+  max-inline-size: 100%;
   overflow: hidden;
   font-weight: 650;
   line-height: 1.35;
+}
+
+.agent-row-name:only-child {
+  flex: 1 1 auto;
 }
 
 .agent-row-name-text {
@@ -521,7 +535,7 @@
   white-space: nowrap;
 }
 
-.agent-row > .agent-row-name {
+.agent-row > .agent-row-title {
   grid-area: name;
 }
 
@@ -1821,7 +1835,7 @@
   }
 
   .agent-row > .agent-mark,
-  .agent-row > .agent-row-name,
+  .agent-row > .agent-row-title,
   .agent-row-open {
     grid-area: auto;
   }

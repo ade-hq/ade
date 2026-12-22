@@ -1276,7 +1276,10 @@ export function RoleTabHeader(props: {
               {props.terminal.title}
             </h5>
             {/* The agent's own region says it has mail, folded or not. */}
-            <UnreadMail shown={props.terminal.unread_mail} />
+            <UnreadMail
+              shown={props.terminal.unread_mail}
+              count={props.terminal.unread_mail_count}
+            />
             {/* The sandbox's stand-in shows the mark of the client it plays. */}
             <ClientName client={agent().client}>
               {props.sandbox
@@ -1587,24 +1590,24 @@ export function RoleTabHeader(props: {
               />
             </Match>
             <Match when={replacing()}>
-              <Show when={!props.sandbox}>
-                <WorktreeSandboxField
-                  anchored
-                  value={
-                    replacementSandbox() ??
-                    props.controls.savedSandbox(agent().role_id)
-                  }
-                  busy={props.controls.busy()}
-                  capability={props.controls.worktreeSandbox()}
-                  linked={linkedCheckout()}
-                  fixedCheckout
-                  change={setReplacementSandbox}
-                />
-              </Show>
               <HandoverPanel
                 terminal={props.terminal}
                 controls={props.controls}
                 sandbox={props.sandbox}
+                worktreeSandbox={
+                  <WorktreeSandboxField
+                    anchored
+                    value={
+                      replacementSandbox() ??
+                      props.controls.savedSandbox(agent().role_id)
+                    }
+                    busy={props.controls.busy()}
+                    capability={props.controls.worktreeSandbox()}
+                    linked={linkedCheckout()}
+                    fixedCheckout
+                    change={setReplacementSandbox}
+                  />
+                }
                 blocked={inPanel(
                   () =>
                     busyReason() ??
@@ -1820,15 +1823,20 @@ export function RoleTabHeader(props: {
   );
 }
 
-export function UnreadMail(props: { shown?: boolean }) {
+/** «2 непрочитанных» by a role's name; an older core sends no number. */
+export function UnreadMail(props: { shown?: boolean; count?: number }) {
+  const label = () =>
+    props.count ? text.unreadMailLabel(props.count) : text.unreadMail;
   return (
     <Show when={props.shown}>
       <span
         class="unread-mail-mark"
-        title={text.unreadMail}
+        title={label()}
         role="img"
-        aria-label={text.unreadMail}
-      />
+        aria-label={label()}
+      >
+        {props.count ? text.unreadMailCount(props.count) : text.unreadMail}
+      </span>
     </Show>
   );
 }

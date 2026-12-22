@@ -465,10 +465,34 @@
   gap: var(--space-2);
 }
 
+.managed-approval p {
+  margin: 0;
+}
+
 .managed-approval pre {
   max-block-size: 10rem;
   overflow: auto;
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* What is asked for shows whole: a box that scrolls would hide its end. */
+.managed-approval > .managed-approval-main {
+  max-block-size: none;
+}
+
+.managed-approval-others {
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.managed-approval-toggle {
+  justify-self: start;
+}
+
+.managed-approval .managed-actions > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }

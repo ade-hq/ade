@@ -2291,3 +2291,161 @@ test("the core's longest message wraps on a phone in both blocks", async ({
   }
   await fitsWidth(page, 390);
 });
+
+// ADE-453: the panel's bar covers what scrolls under it, and «Песочница рабочей
+// копии» stands among the fields. The longest texts are on the page.
+const fieldNames = {
+  ru: ["Клиент", "Аккаунт", "Модель", "Усилие", "Песочница рабочей копии"],
+  en: ["Client", "Account", "Model", "Effort", "Worktree sandbox"],
+};
+
+for (const language of ["ru", "en"] as const) {
+  const words = refusalWords[language];
+  /** The panel with a sandbox that cannot start and a new session chosen. */
+  const longest = async (page: Page, width: number) => {
+    await start(page, width, {
+      terminals: [idle, sandboxTerminal],
+      worktreeSandbox: { available: false, reason: "sandbox_setup_failed" },
+    });
+    const header = await roleHeader(page, language);
+    const form = await openReplace(header, language);
+    await form.getByRole("radio", { name: words.fresh }).check();
+    await expect(
+      form.getByRole("button", { name: words.submit, exact: true }),
+    ).toBeEnabled();
+    // The list's line under «Модель» comes with the account's models.
+    await expect(form.locator(".model-catalog-footer")).toContainText("17");
+    const panel = header.locator(".role-options-popover");
+    return { form, panel };
+  };
+
+  test(`the replacement's bar covers what scrolls under it in ${language}`, async ({
+    page,
+  }, info) => {
+    const { form, panel } = await longest(page, 390);
+    // At every step of the scroll the bar reaches the panel's edges and
+    // nothing of the form is drawn over it.
+    const sweep = () =>
+      panel.evaluate(async (element) => {
+        const bar = element.querySelector<HTMLElement>(".handover-actions")!;
+        const drawn = () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          );
+        const seen = new Set<string>();
+        const last = element.scrollHeight - element.clientHeight;
+        for (let top = 0; top < last + 40; top += 40) {
+          element.scrollTop = Math.min(top, last);
+          await drawn();
+          const box = bar.getBoundingClientRect();
+          const frame = element.getBoundingClientRect();
+          const left = frame.left + element.clientLeft;
+          const bottom = frame.top + element.clientTop + element.clientHeight;
+          if (
+            Math.abs(box.bottom - bottom) > 1 ||
+            Math.abs(box.left - left) > 1 ||
+            Math.abs(box.right - left - element.clientWidth) > 1
+          )
+            seen.add(`${String(top)}: the bar ends before the panel's edge`);
+          // Clear of the panel's round corners.
+          for (let y = box.top + 4; y < box.bottom - 3; y += 6)
+            for (let x = box.left + 20; x < box.right - 20; x += 10) {
+              const hit = document.elementFromPoint(x, y);
+              if (!hit || !bar.contains(hit))
+                seen.add(`${String(top)}: ${hit?.className ?? "nothing"}`);
+            }
+        }
+        return { scrolls: last > 0, seen: [...seen] };
+      });
+    expect(await sweep()).toEqual({ scrolls: true, seen: [] });
+    await panel.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(form.locator(".handover-receives")).toBeInViewport();
+    await fitsWidth(page, 390);
+    await shot(page, {
+      path: info.outputPath(`ade-453-1-end-${language}-390.png`),
+      animations: "disabled",
+    });
+
+    // In a short window the first fields pass under the bar as well, the
+    // line under «Модель» among them.
+    await page.setViewportSize({ width: 390, height: 320 });
+    await expect
+      .poll(() => panel.evaluate((element) => element.clientHeight))
+      .toBeLessThan(320);
+    expect(await sweep()).toEqual({ scrolls: true, seen: [] });
+    for (const [name, target] of [
+      ["model-list", form.locator(".model-catalog-footer")],
+      ["effort", form.getByRole("combobox", { name: fieldNames[language][3] })],
+    ] as const) {
+      const under = await target.evaluate((element) => {
+        const panel = element.closest<HTMLElement>(".role-options-popover")!;
+        const bar = panel.querySelector(".handover-actions")!;
+        panel.scrollTop = 0;
+        panel.scrollTop +=
+          element.getBoundingClientRect().top -
+          bar.getBoundingClientRect().top -
+          8;
+        const line = element.getBoundingClientRect();
+        const box = bar.getBoundingClientRect();
+        return line.top < box.bottom && line.bottom > box.top;
+      });
+      expect(under, `${name} is where the bar stands`).toBe(true);
+      await fitsWidth(page, 390);
+      await shot(page, {
+        path: info.outputPath(`ade-453-1-${name}-${language}-390.png`),
+        animations: "disabled",
+      });
+    }
+  });
+
+  test(`the replacement's bar ends the form on a desktop in ${language}`, async ({
+    page,
+  }, info) => {
+    const { form, panel } = await longest(page, 1440);
+    await panel.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(form.locator(".handover-actions")).toBeInViewport();
+    await shot(page, {
+      path: info.outputPath(`ade-453-1-end-${language}-1440.png`),
+      animations: "disabled",
+    });
+  });
+
+  for (const width of [390, 1440]) {
+    test(`the sandbox is one of the replacement's fields in ${language} at ${width}px`, async ({
+      page,
+    }, info) => {
+      const { form, panel } = await longest(page, width);
+      const order = () =>
+        panel
+          .getByRole("combobox")
+          .evaluateAll((fields) =>
+            fields.map((field) => field.getAttribute("aria-label")),
+          );
+      expect(await order()).toEqual(fieldNames[language]);
+      // Nothing stands over the panel's title.
+      expect(
+        await panel.evaluate(
+          (element) =>
+            element.firstElementChild?.matches("form.handover-panel") ?? false,
+        ),
+      ).toBe(true);
+      const field = form.locator(".worktree-sandbox-field");
+      await expect(field).toContainText(refusals["setup-failed"][language]);
+      await field.evaluate((element) =>
+        element.scrollIntoView({ block: "center", behavior: "instant" }),
+      );
+      await expect(field.getByRole("combobox")).toBeInViewport();
+      await fitsWidth(page, width);
+      await shot(page, {
+        path: info.outputPath(
+          `ade-453-2-sandbox-field-${language}-${width}.png`,
+        ),
+        animations: "disabled",
+      });
+    });
+  }
+}

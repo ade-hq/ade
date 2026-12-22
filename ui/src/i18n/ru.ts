@@ -1019,6 +1019,21 @@ export const ru: typeof en = {
       returnStopWarning:
         "При остановке сейчас черновик или запрос из очереди может потеряться.",
       unreadMail: "Непрочитанные сообщения",
+      /** The mark by a role's name; its label names what is counted. */
+      unreadMailCount: (count: number) =>
+        counted(count, {
+          one: "непрочитанное",
+          few: "непрочитанных",
+          many: "непрочитанных",
+          other: "непрочитанных",
+        }),
+      unreadMailLabel: (count: number) =>
+        counted(count, {
+          one: "непрочитанное сообщение",
+          few: "непрочитанных сообщения",
+          many: "непрочитанных сообщений",
+          other: "непрочитанного сообщения",
+        }),
       remove: "Удалить роль",
       more: "Ещё действия",
       dialog: "Диалог",
@@ -1313,6 +1328,9 @@ export const ru: typeof en = {
         message: "Сообщение",
         mail: "Уведомление о письме",
         permission: (tool: string) => `Разрешить ${tool}?`,
+        requestMore: (fields: string) => `Ещё в запросе: ${fields}`,
+        requestWhole: "Показать запрос целиком",
+        requestLess: "Свернуть запрос",
         allow: "Разрешить один раз",
         deny: "Отклонить",
         sendFailed: "Отправка прервана. Черновик сохранён.",
@@ -1543,8 +1561,8 @@ export const ru: typeof en = {
     kinds: {
       proposals: "Предложения",
       questions: "Вопросы",
-      permissions: "Агенты просят разрешения",
-      approvals: "Запросы на разрешение",
+      permissions: "Команды и инструменты агентов",
+      approvals: "Управление агентами, worktree и доступом",
       moves: "Остановленные переносы",
       merges: "Готово к слиянию",
     },
@@ -1578,6 +1596,8 @@ export const ru: typeof en = {
     roles: "Роли",
     proposals: "Предложения",
     decisions: "Решения",
+    /** An area of proposals and decisions that no role area names. */
+    product: "Продукт",
     status: "Статус",
     open: "Открытые предложения",
     answered: "Отвеченные предложения",
@@ -5700,7 +5720,7 @@ export const ru: typeof en = {
         `Согласие для «${account}» сохранено; разрешён ли запрос, пока неизвестно.`,
       keptDismiss: "Понятно",
       termsChanged: (account: string, overage: string) =>
-        `Условия изменились после запроса: у «${account}» теперь «${overage}». Согласие из этой карточки не даётся, и запуск по ней не пройдёт: агенту нужен новый запрос.`,
+        `Условия изменились после запроса: у «${account}» теперь «${overage}». По этому запросу запуск уже не пройдёт. Отклоните его. Если запуск ещё нужен, попросите отправить новый запрос: в нём будут текущие условия.`,
       now: (value: string) => `сейчас: ${value}`,
       unknownAccount: "аккаунт не найден",
       allProjects: "Все проекты",

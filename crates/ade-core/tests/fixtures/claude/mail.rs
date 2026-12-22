@@ -341,6 +341,7 @@ fn a_stopped_role_shows_its_unread_mail() {
     tab.report("idle_prompt", json!({}));
     ok(tab.fixture.write("agent.stop", target(&tab.launch)));
     assert!(tab.fixture.listed()[0].get("unread_mail").is_none());
+    assert!(tab.fixture.listed()[0].get("unread_mail_count").is_none());
 
     let mut subscriber = tab.fixture.core.connect();
     let mut greeting = hello();
@@ -364,5 +365,9 @@ fn a_stopped_role_shows_its_unread_mail() {
     };
     assert_eq!(marked["name"], "terminal.updated", "{marked}");
     assert_eq!(marked["data"]["terminal"]["state"], "exited");
-    assert_eq!(tab.fixture.listed()[0]["unread_mail"], true);
+    assert_eq!(marked["data"]["terminal"]["unread_mail_count"], 1);
+    tab.send(TEXT);
+    let listed = tab.fixture.listed();
+    assert_eq!(listed[0]["unread_mail"], true);
+    assert_eq!(listed[0]["unread_mail_count"], 2);
 }

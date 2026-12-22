@@ -96,6 +96,7 @@ fn role(id: &str, key: &str) -> AdapterRole {
         control: None,
         recovery: None,
         unread_mail: false,
+        unread_mail_count: None,
     }
 }
 

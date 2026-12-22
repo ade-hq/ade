@@ -1024,6 +1024,21 @@ export const en = {
       returnStopPending: "Stop pending",
       returnStopWarning: "Stopping now can discard a draft or a queued prompt.",
       unreadMail: "Unread mail",
+      /** The mark by a role's name; its label names what is counted. */
+      unreadMailCount: (count: number) =>
+        counted(count, {
+          one: "unread",
+          few: "unread",
+          many: "unread",
+          other: "unread",
+        }),
+      unreadMailLabel: (count: number) =>
+        counted(count, {
+          one: "unread message",
+          few: "unread messages",
+          many: "unread messages",
+          other: "unread messages",
+        }),
       remove: "Remove role",
       more: "More actions",
       dialog: "Dialogue",
@@ -1317,6 +1332,9 @@ export const en = {
         message: "Message",
         mail: "Inbox notice",
         permission: (tool: string) => `Allow ${tool}?`,
+        requestMore: (fields: string) => `Also in the request: ${fields}`,
+        requestWhole: "Show the whole request",
+        requestLess: "Hide the whole request",
         allow: "Allow once",
         deny: "Deny",
         sendFailed: "Send interrupted. Your draft is saved.",
@@ -1554,8 +1572,8 @@ export const en = {
     kinds: {
       proposals: "Proposals",
       questions: "Questions",
-      permissions: "Agents asking for permission",
-      approvals: "Approval requests",
+      permissions: "Agents’ commands and tools",
+      approvals: "Managing agents, worktrees and access",
       moves: "Blocked account moves",
       merges: "Ready to merge",
     },
@@ -1589,6 +1607,8 @@ export const en = {
     roles: "Roles",
     proposals: "Proposals",
     decisions: "Decisions",
+    /** An area of proposals and decisions that no role area names. */
+    product: "Product",
     status: "Status",
     open: "Open proposals",
     answered: "Answered proposals",
@@ -5678,7 +5698,7 @@ export const en = {
         `The consent for “${account}” is saved; whether the request was approved is not known yet.`,
       keptDismiss: "Got it",
       termsChanged: (account: string, overage: string) =>
-        `The terms changed after the request: “${account}” now reads “${overage}”. This card gives no consent, and a start on it will not pass: the agent needs a new request.`,
+        `The terms changed after the request: “${account}” now reads “${overage}”. A start on this request will no longer go through. Deny it. If the start is still needed, ask for a new request: it will show the current terms.`,
       now: (value: string) => `now: ${value}`,
       unknownAccount: "account not found",
       allProjects: "All projects",

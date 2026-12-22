@@ -264,6 +264,9 @@ pub struct AdapterRole {
     /// Unread mail of a role that never started. Once it has a tab, the tab carries the mark.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread_mail: bool,
+    /// How many messages `unread_mail` stands for. Absent without unread mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_mail_count: Option<u64>,
 }
 
 impl AdapterRole {

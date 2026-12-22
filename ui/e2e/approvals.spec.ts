@@ -28,6 +28,7 @@ import {
   workerTerminal,
   type ControlSetup,
 } from "./support/control-core";
+import { offCentre } from "./support/labels";
 
 const widths = [390, 1440] as const;
 
@@ -1832,4 +1833,93 @@ for (const language of ["ru", "en"] as const) {
       );
     }
   });
+}
+
+// ADE-453: the core refuses a start whose terms changed after the request, so
+// the row offers no approval of it, only the denial and what to do next.
+const answers = {
+  ru: {
+    card: "Ждёт вас",
+    approve: "Разрешить",
+    deny: "Отклонить",
+    allow: "Разрешать в этом проекте",
+    next: "По этому запросу запуск уже не пройдёт. Отклоните его. Если запуск ещё нужен, попросите отправить новый запрос: в нём будут текущие условия.",
+  },
+  en: {
+    card: "Waiting for you",
+    approve: "Approve",
+    deny: "Deny",
+    allow: "Allow in this project",
+    next: "A start on this request will no longer go through. Deny it. If the start is still needed, ask for a new request: it will show the current terms.",
+  },
+};
+
+for (const language of ["ru", "en"] as const) {
+  const words = answers[language];
+  for (const width of widths) {
+    const openRequest = async (page: Page, changed: boolean) => {
+      const { overage_account: request } = eachReason();
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      await open(page, width, `/?project=${teamId}`, {
+        approvals: [request],
+        ...(changed ? { overage: { [mainAccount]: "possible" } } : {}),
+      });
+      const card = page.getByRole("region", { name: words.card });
+      await approvalRow(card, request.id).click();
+      const item = approvalItem(card, request.id);
+      const buttons = item.locator(".approval-actions").getByRole("button");
+      return { request, item, buttons };
+    };
+
+    test(`a request whose terms changed can only be denied, ${language} at ${width}px`, async ({
+      page,
+    }, info) => {
+      const { request, item, buttons } = await openRequest(page, true);
+      await expect(item.locator(".approval-changed")).toContainText(words.next);
+      await expect(buttons).toHaveText([words.deny]);
+      await noSideScroll(page, width);
+      await captureApproval(
+        item,
+        width,
+        info.outputPath(`ade-453-3-changed-${language}-${width}.png`),
+      );
+      await buttons.click();
+      await expect(item).toHaveCount(0);
+      expect(await writes(page)).toEqual([
+        {
+          op: "control.approval.decide",
+          args: { approval_id: request.id, decision: "deny" },
+        },
+      ]);
+    });
+
+    test(`a request with its terms keeps every answer, ${language} at ${width}px`, async ({
+      page,
+    }, info) => {
+      const { item, buttons } = await openRequest(page, false);
+      await expect(item.locator(".approval-changed")).toHaveCount(0);
+      await expect(buttons).toHaveText([
+        words.approve,
+        words.deny,
+        words.allow,
+      ]);
+      // A stretched button keeps its words in its middle.
+      for (const off of await offCentre(buttons)) expect(off).toBeLessThan(2);
+      await noSideScroll(page, width);
+      await captureApproval(
+        item,
+        width,
+        info.outputPath(`ade-453-3-unchanged-${language}-${width}.png`),
+      );
+      const actions = item.locator(".approval-actions");
+      await actions.scrollIntoViewIfNeeded();
+      await shot(actions, {
+        path: info.outputPath(`ade-453-8-approval-${language}-${width}.png`),
+        animations: "disabled",
+      });
+    });
+  }
 }

@@ -736,10 +736,15 @@ impl Manager {
         role: &mut crate::wire::agents::AdapterRole,
     ) {
         self.live_handover(role);
-        role.unread_mail = role.terminal_id.is_none()
-            && store
+        let unread = if role.terminal_id.is_none() {
+            store
                 .role_queued_mail(&role.id)
-                .is_ok_and(|mail| !mail.is_empty());
+                .map_or(0, |mail| mail.len() as u64)
+        } else {
+            0
+        };
+        role.unread_mail = unread > 0;
+        role.unread_mail_count = (unread > 0).then_some(unread);
         let (Some(control), Some(id)) = (&mut role.control, &role.terminal_id) else {
             return;
         };
@@ -973,8 +978,9 @@ impl Manager {
                     && store
                         .return_stop(&terminal.id, terminal.generation)?
                         .is_some();
-            terminal.unread_mail =
-                crate::tasks::mail::role_unread(service, store, &adapter.binding.role_id)?;
+            let unread = crate::tasks::mail::role_unread(service, store, &adapter.binding.role_id)?;
+            terminal.unread_mail = unread > 0;
+            terminal.unread_mail_count = (unread > 0).then_some(unread);
             terminal.account_move_blocked = store.active_move_block(&terminal.id)?;
             let binding = &mut adapter.binding;
             if let Some(id) = &binding.session.id

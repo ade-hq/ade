@@ -581,14 +581,18 @@ function ApprovalRow(props: {
           )}
         </Show>
         <div class="approval-actions">
-          <button
-            type="button"
-            class="primary"
-            disabled={busy()}
-            onClick={() => void decide("approve")}
-          >
-            {text.approve}
-          </button>
+          {/* control.md 5.2: the core compares the terms again as the start
+              arrives and refuses it, so there is nothing to approve. */}
+          <Show when={!changed()}>
+            <button
+              type="button"
+              class="primary"
+              disabled={busy()}
+              onClick={() => void decide("approve")}
+            >
+              {text.approve}
+            </button>
+          </Show>
           <button
             type="button"
             class="quiet"

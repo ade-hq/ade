@@ -2106,6 +2106,11 @@
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "return_stop_pending": { "type": "boolean" },
         "unread_mail": { "type": "boolean" },
+        "unread_mail_count": {
+          "description": "How many messages unread_mail stands for. Absent without unread mail and from a core older than the field.",
+          "type": "integer",
+          "minimum": 1
+        },
         "accounts": {
           "description": "S10 accounts feature (accounts.md 3.3): the account per client this tab exports in its environment and shows. Absent without the feature.",
           "type": "array",
@@ -2373,6 +2378,11 @@
         "unread_mail": {
           "description": "Unread mail of a role that never started. Once the role has a tab, the terminal's unread_mail carries the mark.",
           "type": "boolean"
+        },
+        "unread_mail_count": {
+          "description": "How many messages unread_mail stands for. Absent without unread mail and from a core older than the field.",
+          "type": "integer",
+          "minimum": 1
         }
       }
     },
