@@ -1310,12 +1310,25 @@ fn handin_requires_the_tip_a_clean_checkout_and_the_remote_branch() {
             json!({"task_id":id,"to":super::caller_holder(&lead),"purpose":"lead"}),
         )
         .unwrap();
-        call(
+        let implementation = call(
             &lead,
             "task.dispatch",
             json!({"task_id":id,"to":role,"purpose":"work"}),
         )
         .unwrap();
+        let dispatch_notice = |task_id: &str, assignment: &Value| -> String {
+            db.query_row(
+                "SELECT text FROM messages WHERE task_id = ?1
+                 AND json_extract(notice, '$.event') = 'dispatched'
+                 AND json_extract(notice, '$.assignment_id') = ?2",
+                params![task_id, assignment.as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let implementation_prompt = dispatch_notice(id, &implementation["assignment_id"]);
+        assert!(implementation_prompt.contains("Work in this folder. When you are done, commit."));
+        assert!(implementation_prompt.contains("--ready --head <commit>"));
         db.execute(
             "UPDATE projects SET task_policy = json_set(task_policy, '$.target.remote','origin',
             '$.handin.pushed',json('true')) WHERE id = ?1",
@@ -1404,14 +1417,50 @@ fn handin_requires_the_tip_a_clean_checkout_and_the_remote_branch() {
         )
         .unwrap();
         let report_task = report["task"]["id"].as_str().unwrap();
-        call(
+        let research = call(
             &lead,
             "task.dispatch",
             json!({"task_id":report_task,"to":role,"purpose":"work"}),
         )
         .unwrap();
+        assert_eq!(research["task"]["worktree_id"], tree);
+        assert!(research["task"]["head"].is_null());
+        let key = research["task"]["key"].as_str().unwrap();
+        let research_prompt = dispatch_notice(report_task, &research["assignment_id"]);
+        assert!(research_prompt.contains(&format!("Read it first: ade task show {key}\n")));
+        assert!(research_prompt.contains(&format!(
+            "ade task return {key} --ready --summary \"<what changed>\" --report <file>\n"
+        )));
+        for forbidden in [
+            "When you are done, commit.",
+            "Push your branch.",
+            "ade event wait --ci",
+            "--head",
+        ] {
+            assert!(
+                !research_prompt.contains(forbidden),
+                "unexpected research instruction: {forbidden}"
+            );
+        }
+        assert!(research_prompt.contains(&format!("ade task return {key} --blocked")));
+        assert!(research_prompt.contains("Your messages: ade mail inbox."));
         write("tip", tip.as_bytes());
+        let return_report = || {
+            call(
+                &worker,
+                "task.return",
+                json!({"task_id":report_task,"result":"ready","summary":"Done","report":"Report body"}),
+            )
+        };
+        write("base", other.as_bytes());
+        let changed = return_report().unwrap_err();
+        assert_eq!(changed.code, ErrorCode::InvalidArgument);
+        assert_eq!(changed.details["pointer"], "/args/head");
         write("base", tip.as_bytes());
+        write("status", b"1 M. tracked\0");
+        let dirty = return_report().unwrap_err();
+        assert_eq!(dirty.code, ErrorCode::WorktreeDirty);
+        assert_eq!(dirty.details["count"], 1);
         write("status", b"? first.txt\0? second.txt\0");
         call(
             &worker,
@@ -2152,7 +2201,42 @@ fn review_rounds_keep_finding_identity_and_allow_a_lead_fix() {
         );
         let report2 = hand_in("report two")["task"]["report_id"].clone();
         resolve(&report2).unwrap();
-        dispatch(&lead, &reviewer, "review").unwrap();
+        let review2 = dispatch(&lead, &reviewer, "review").unwrap();
+        let review_id = review2["assignment_id"].as_str().unwrap();
+        let (subject, prompt): (String, String) = db
+            .query_row(
+                "SELECT a.subject, m.text FROM task_assignments a JOIN messages m
+               ON m.task_id = a.task_id AND json_extract(m.notice, '$.assignment_id') = a.id
+             WHERE a.id = ?1 AND json_extract(m.notice, '$.event') = 'dispatched'",
+                [review_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let report_id = report2.as_str().unwrap();
+        let report = call(&reviewer, "task.report", json!({"report_id":report_id})).unwrap();
+        let digest = crate::homes::hashing::sha256_hex(b"report two");
+        assert_eq!(report["report"]["sha256"], digest);
+        assert_eq!(report["text"], "report two");
+        assert_eq!(
+            serde_json::from_str::<Value>(&subject).unwrap(),
+            json!({
+                "kind":"report","report_id":report_id,"sha256":digest
+            })
+        );
+        assert!(prompt.contains(&format!("Review the report: ade task report {report_id}\n")));
+        assert!(prompt.contains(&format!("--of-report {report_id} --findings")));
+        assert!(!prompt.contains("--head"));
+        let stale = call(
+            &reviewer,
+            "review.submit",
+            json!({
+                "task_id":id,"of":{"kind":"report","report_id":report1},
+                "verdict":"approve","findings":[],"report":"Stale report"
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(stale.code, ErrorCode::Conflict);
+        assert_eq!(stale.details["reason"], "other_report");
         let second = call(&reviewer, "review.submit", json!({"task_id":id,"of":{"kind":"report","report_id":report2},
             "verdict":"changes","findings":[{"id":"F1.1","severity":"blocking","trigger":"constructed","text":"Count still wrong"}],
             "report":"Second review"})).unwrap();
