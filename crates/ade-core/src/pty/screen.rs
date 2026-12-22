@@ -16,6 +16,9 @@ pub(crate) const MAX_HISTORY: usize = 10_000;
 struct Callbacks {
     replies: VecDeque<Vec<u8>>,
     title: Option<String>,
+    /// Mode 2026, synchronized output. The views draw by it; the emulator
+    /// only keeps it for the answer to the question below.
+    synchronized: bool,
 }
 
 impl vt100::Callbacks for Callbacks {
@@ -39,6 +42,17 @@ impl vt100::Callbacks for Callbacks {
             }
             (None, None, [[]] | [[0]] | [], 'c') => b"\x1b[?1;2c".to_vec(),
             (Some(b'>'), None, [[]] | [[0]] | [], 'c') => b"\x1b[>0;0;0c".to_vec(),
+            // DECRQM: 1 is set and 2 is reset, and both say the mode is known.
+            (Some(b'?'), Some(b'$'), [[2026]], 'p') => {
+                let state = if self.synchronized { 1 } else { 2 };
+                format!("\x1b[?2026;{state}$y").into_bytes()
+            }
+            (Some(b'?'), None, modes, 'h' | 'l') => {
+                if modes.iter().any(|mode| *mode == [2026]) {
+                    self.synchronized = command == 'h';
+                }
+                return;
+            }
             _ => return,
         };
         self.replies.push_back(response);
@@ -269,5 +283,52 @@ impl Boundary {
             (String { escaped: true, .. }, _) => Escape.advance(byte),
             (state, _) => state,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: Size = Size { cols: 80, rows: 24 };
+
+    /// What the program reads back after each write of its output.
+    fn replies(screen: &mut Screen, output: &[u8]) -> Vec<u8> {
+        let base = screen.scan();
+        let head = base + output.len() as u64;
+        screen.render(0, head, output, SIZE);
+        screen.take_replies().into_iter().flatten().collect()
+    }
+
+    #[test]
+    fn answers_the_question_for_synchronized_output_from_its_state() {
+        let mut screen = Screen::new(SIZE, 0);
+        // A program asks at its start, then draws each frame between the two.
+        assert_eq!(replies(&mut screen, b"\x1b[?2026$p"), b"\x1b[?2026;2$y");
+        assert_eq!(replies(&mut screen, b"\x1b[?2026hframe"), b"");
+        assert_eq!(replies(&mut screen, b"\x1b[?2026$p"), b"\x1b[?2026;1$y");
+        assert_eq!(replies(&mut screen, b"\x1b[?2026l"), b"");
+        assert_eq!(replies(&mut screen, b"\x1b[?2026$p"), b"\x1b[?2026;2$y");
+        // Set together with other modes, and asked in the same output.
+        assert_eq!(
+            replies(&mut screen, b"\x1b[?25;2026;1004h\x1b[?2026$p"),
+            b"\x1b[?2026;1$y"
+        );
+        screen.new_generation(screen.scan(), SIZE);
+        assert_eq!(replies(&mut screen, b"\x1b[?2026$p"), b"\x1b[?2026;2$y");
+    }
+
+    #[test]
+    fn answers_a_question_split_between_writes_once() {
+        let mut screen = Screen::new(SIZE, 0);
+        assert_eq!(replies(&mut screen, b"\x1b[?20"), b"");
+        assert_eq!(replies(&mut screen, b"26$p"), b"\x1b[?2026;2$y");
+        assert_eq!(replies(&mut screen, b"text"), b"");
+    }
+
+    #[test]
+    fn leaves_the_questions_for_other_modes_unanswered() {
+        let mut screen = Screen::new(SIZE, 0);
+        assert_eq!(replies(&mut screen, b"\x1b[?2027$p\x1b[4$p\x1b[?1$p"), b"");
     }
 }

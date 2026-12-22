@@ -231,7 +231,7 @@ for step in "$@"; do
     bun | gitleaks | cargo-deny | fedora) ;;
     build) packages+=("${build_packages[@]}") ;;
     cross) packages+=(gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 clang llvm) ;;
-    display) packages+=(weston xvfb xauth) ;;
+    display) packages+=(weston xvfb xauth xdotool) ;;
     keyring) packages+=(gnome-keyring dbus libglib2.0-bin) ;;
     sandbox) packages+=(bubblewrap xdg-dbus-proxy) ;;
     locales) packages+=(locales) ;;

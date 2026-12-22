@@ -1395,6 +1395,12 @@ export const en = {
       },
     },
     inputError: "The terminal rejected input or a resize.",
+    /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
+    programCopy: {
+      offer: "The program in the terminal wants to copy text.",
+      failed: "The browser did not allow the copy.",
+      tooLarge: "The program tried to copy more than 1 MB. Nothing was copied.",
+    },
   },
 
   projects: {

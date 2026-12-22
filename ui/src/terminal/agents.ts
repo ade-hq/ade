@@ -59,29 +59,53 @@ export function terminalAgent(terminal: Common_Terminal) {
   );
 }
 
-/** The observed foreground client, executable or PTY title. */
-export function terminalClient(terminal: Common_Terminal) {
-  if (terminal.hand_session?.client) return terminal.hand_session.client;
+const clientPrograms = {
+  claude: "claude_code",
+  codex: "codex",
+  qwen: "qwen_code",
+  agy: "antigravity",
+  opencode: "open_code2",
+} as const satisfies Record<string, Common_AccountClient>;
+
+/** The client whose executable the terminal itself was started with. */
+function programClient(terminal: Common_Terminal) {
   const executable = terminal.shell.program
     .split(/[\\/]/)
     .at(-1)
     ?.replace(/\.(exe|cmd|bat)$/i, "")
     .toLowerCase();
+  return Object.entries(clientPrograms).find(
+    ([program]) => program === executable,
+  )?.[1];
+}
+
+/** The observed foreground client, executable or PTY title. */
+export function terminalClient(terminal: Common_Terminal) {
+  if (terminal.hand_session?.client) return terminal.hand_session.client;
+  const program = programClient(terminal);
+  if (program) return program;
   const title = terminal.title_program
     ?.trim()
     .replace(/^[✳✶✻]\s*/u, "")
     .toLowerCase();
-  const clients = {
-    claude: "claude_code",
-    codex: "codex",
-    qwen: "qwen_code",
-    agy: "antigravity",
-    opencode: "open_code2",
-  } as const;
-  for (const [program, client] of Object.entries(clients)) {
-    const name = clientNames[client].toLowerCase();
-    if (executable === program || title === name) return client;
-  }
+  return Object.values(clientPrograms).find(
+    (client) => title === clientNames[client].toLowerCase(),
+  );
+}
+
+/**
+ * The agent the keys of a terminal go to: a role, a tab of the agent's own, or
+ * one started by hand in a shell while the core sees it in the foreground. The
+ * title is no sign of it: a shell keeps the last title after the agent ended.
+ */
+export function runningAgent(
+  terminal: Common_Terminal,
+): Common_AccountClient | undefined {
+  return (
+    terminal.agent?.client ??
+    terminal.hand_session?.client ??
+    programClient(terminal)
+  );
 }
 
 export function terminalName(terminal: Common_Terminal): string {

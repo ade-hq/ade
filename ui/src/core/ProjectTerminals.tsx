@@ -32,6 +32,7 @@ import {
   agentPrograms,
   agents,
   clientNames,
+  runningAgent,
   terminalAgent,
   terminalClient,
   terminalName,
@@ -803,6 +804,10 @@ export function ProjectTerminals(props: {
   const wide = createWide();
   const roleViews = ["terminal", "dialogue"] as const;
   const isRole = () => Boolean(terminal()?.agent);
+  const agentRuns = () => {
+    const current = terminal();
+    return current !== undefined && runningAgent(current) !== undefined;
+  };
   const detected = () => {
     const current = terminal();
     return current && !current.agent ? terminalClient(current) : undefined;
@@ -1469,6 +1474,7 @@ export function ProjectTerminals(props: {
                       generation={current().generation}
                       agent={current().agent}
                       role={isRole()}
+                      agentRuns={agentRuns()}
                       label={text.screen}
                       focusRequested={shellToFocus() === current().id}
                       onFocusHandled={() => setShellToFocus(undefined)}
