@@ -23,7 +23,7 @@ Read on main on 2026-12-12.
 | Input (after ADE-233) | The owner sends terminal input through `terminal.input`. The reserved `terminal.send` request returns `unsupported`. Role messages follow 7.2 and handovers can use the excerpt in handover 2.5. | `pty/input.rs`, `ipc/dispatch.rs`, `pty/lifecycle/handovers.rs` |
 | End of a turn | Confirmed idle for Claude Code (adapters 6.1). For Codex, an `agent-turn-complete` report after the tab's latest input (accounts 4.4). Qwen Code and Antigravity CLI `Stop` hooks report `waiting_input` as defined in adapters 6.4 and 6.5. These reports trigger the applicable lifecycle checks in 7.1 and tasks 2.2. | `pty/mod.rs` `turn_ended`, `pty/lifecycle/gates.rs` |
 | Text of a tab | The core's emulator holds the screen and the terminal history of the tab's project, 1,000 lines by default and at most 10,000, because the core keeps every terminal's history in its memory (core-ipc 5.1, 24.1). The owner sets it on the project's «Настройки»; a tab started after the change gets the new value. No operation returns it as text. `dialogue.read` returns the conversation of a role tab (adapters 13). | `pty/screen.rs` |
-| Programs | One binary answers as the core, the hook forwarder, `ade-memory` and `ade-mcp`, chosen by a flag or by the name it was started under; the names are links in `<data>/bin`. No `ade` program exists. | `crates/ade-core/src/main.rs`, `ade_memory::launcher::install_link` |
+| Programs | One binary answers as the core, the hook forwarder, `ade-memory` and `ade-mcp`, chosen by a flag or by the name it was started under; the names are links in `<data>/bin`, on Windows copies (2.1). No `ade` program exists. | `crates/ade-core/src/main.rs`, `ade_memory::launcher::install_link` |
 
 ## 1. Rules
 
@@ -38,7 +38,7 @@ Read on main on 2026-12-12.
 
 ### 2.1 Installation and name
 
-`ade` is one more mode of the core binary, beside `ade-memory` and `ade-mcp`: started under the name `ade` (`ade.exe` on Windows), or as `ade-core --ade-cli <args>`. The core makes the link `<data>/bin/ade` at start-up with `install_link`, which repoints it after an update. The dispatch runs before the instance lock, as the other modes do.
+`ade` is one more mode of the core binary, beside `ade-memory` and `ade-mcp`: started under the name `ade` (`ade.exe` on Windows), or as `ade-core --ade-cli <args>`. The core makes the link `<data>/bin/ade` at start-up with `install_link`, which repoints it after an update. On Windows every launcher in `<data>/bin` is a copy of the core and one rule keeps it current, `ade_platform::refresh_copy`: a copy with the size and modification time of the running core is not written again, an older one is replaced by a rename, and one that a process runs stays, still starts, and is tried again the next time, so a second agent starts while the first one runs these programs. The dispatch runs before the instance lock, as the other modes do.
 
 Outside ADE's tabs the RPM installs `/usr/bin/ade`, a two-line shell script that runs `/usr/bin/ade-core --ade-cli "$@"`, through the `files` map of Tauri's RPM bundle ([Tauri configuration, RpmConfig](https://v2.tauri.app/reference/config/#rpmconfig)). Fedora 44's repositories hold no package with that path (`dnf repoquery --whatprovides /usr/bin/ade`, 2026-12-12).
 

@@ -7,6 +7,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[cfg(test)]
+use ade_platform::same_program;
 use ade_platform::{HostOs, Paths, Platform, host_os};
 
 use super::{
@@ -105,11 +107,8 @@ pub(crate) const HOOK_LAUNCHER: &str = if matches!(host_os(), HostOs::Windows) {
 /// Leave live launchers in place and repair dangling links. A role launch and a projection may
 /// both ask for the same launcher, so keep the existence check and repair together.
 ///
-/// One exception, on Windows only, where a launcher is a copy of the core and not a link to it: a
-/// copy that is not the current core (see [`same_program`]) is replaced, so an update of ADE does
-/// not leave the old program behind for ever. A running hook may hold the copy open; then the old
-/// one stays for this launch, nothing fails, and the next launch tries again. The first copy, when
-/// none is there, is made the same way (`copy_executable`), without removing anything first.
+/// On Windows a launcher is a copy of the core and not a link to it, and follows the core by the
+/// rule of every such copy ([`ade_platform::refresh_copy`]).
 pub(crate) fn ensure_stable_launcher(data: &Path, core: &Path, name: &str) -> std::io::Result<()> {
     ensure_launcher(host_os(), data, core, name, ade_platform::copy_executable)
 }
@@ -124,36 +123,17 @@ fn ensure_launcher(
     replace: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let launcher = data.join("bin").join(name);
+    if os == HostOs::Windows {
+        return ade_platform::refresh_copy(core, &launcher, replace);
+    }
     let _install = INSTALL
         .lock()
         .expect("stable launcher install lock poisoned");
-    let launcher = data.join("bin").join(name);
-    if !launcher.is_file() {
-        if os == HostOs::Windows {
-            // The first copy goes in the way a refresh does: staged and renamed in place, with
-            // nothing removed first, so no start finds the name gone or half a program.
-            std::fs::create_dir_all(data.join("bin"))?;
-            return replace(core, &launcher);
-        }
-        return ade_memory::launcher::install_link(data, core, name).map(|_| ());
+    if launcher.is_file() {
+        return Ok(());
     }
-    if os == HostOs::Windows && !same_program(&launcher, core) {
-        // A refusal (a running hook holds the file) leaves the old copy, which still starts.
-        let _ = replace(core, &launcher);
-    }
-    Ok(())
-}
-
-/// Whether the copy `launcher` already is the program `core`: the same size and modification time
-/// (`copy_executable` gives the copy the time of its source).
-pub(crate) fn same_program(launcher: &Path, core: &Path) -> bool {
-    let (Ok(launcher), Ok(core)) = (std::fs::metadata(launcher), std::fs::metadata(core)) else {
-        return false;
-    };
-    let (Ok(launcher_time), Ok(core_time)) = (launcher.modified(), core.modified()) else {
-        return false;
-    };
-    launcher.is_file() && launcher.len() == core.len() && launcher_time == core_time
+    ade_memory::launcher::install_link(data, core, name).map(|_| ())
 }
 
 /// Makes every launcher a projected Codex entry names, as links under `<data>/bin` to the core

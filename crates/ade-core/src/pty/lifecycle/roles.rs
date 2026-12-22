@@ -1,6 +1,8 @@
 //! Role operations own the tab identity. The terminal lifecycle owns its process.
 
 mod adoption;
+#[cfg(test)]
+mod launchers_in_use_tests;
 pub(crate) mod recovery;
 pub(crate) mod window_close;
 
