@@ -951,15 +951,22 @@ pub struct OwnSkillsPreviewArgs {
     pub folder: Option<String>,
 }
 
-wire_enum!(OwnSkillsAction {
-    Apply,
-    Back,
-    Off,
-    Retry
-});
-
-// `folder` and `hash` belong to `apply`: the folder and the content the person was shown.
-args!(OwnSkillsSetArgs { action: OwnSkillsAction } optional { folder: String, hash: String });
+/// Each decision takes its own arguments and no others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OwnSkillsSetArgs {
+    /// The folder and the content the person was shown.
+    Apply {
+        folder: String,
+        hash: String,
+    },
+    Back {},
+    Off {},
+    /// One account that failed, once more.
+    Retry {
+        account_id: Uuid7,
+    },
+}
 
 wire_enum!(OwnSkillsFolder {
     Same,
@@ -986,10 +993,18 @@ pub struct OwnSkills {
     pub folder: Option<String>,
     /// How the folder compares with the copy; `None` while it is off.
     pub folder_state: Option<OwnSkillsFolder>,
-    pub can_go_back: bool,
+    /// The version `back` returns; `None` without one.
+    pub previous: Option<OwnSkillsVersion>,
     pub skills: usize,
     pub rules: usize,
     pub accounts: Vec<OwnSkillsAccount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsVersion {
+    pub skills: usize,
+    pub rules: usize,
+    pub approved_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1026,6 +1041,7 @@ wire_enum!(OwnSkillsWhy {
     Link,
     NoSkillFile,
     NoDescription,
+    SameName,
     Unreadable,
     TooLarge,
     Unsupported,

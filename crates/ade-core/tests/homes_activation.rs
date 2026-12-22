@@ -1294,7 +1294,7 @@ fn a_persons_own_copy_writes_rules_and_skills_only_and_goes_back_without_the_fol
         let approve = || {
             let reading = approved::read(&std_fs, &folder, &[])
                 .unwrap_or_else(|why| panic!("refused: {why:?}"));
-            store.approve("orchard", &reading).unwrap();
+            store.approve("orchard", &reading, 1).unwrap();
         };
         let git = RunnerGit(&tools.runner);
         let finder = Locked(Runtime::new(tools.node.clone(), package_dir()));

@@ -120,6 +120,8 @@ pub enum Why {
     NoSkillFile,
     /// A `SKILL.md` without a name or a description.
     NoDescription,
+    /// Another skill of the folder has the same `name`; `detail` names its folder.
+    SameName,
     /// The settings at the top do not read; `detail` names the one that does not, when known.
     Unreadable,
     TooLarge,
@@ -220,14 +222,32 @@ fn read_tree(fs: &dyn HomeFs, tree: &Path) -> Reading {
                 .push(file);
         }
     }
-    let mut files = Vec::new();
-    let mut items = Vec::new();
+    let mut judged = Vec::new();
+    let mut titles = Vec::new();
     for (key, mut group) in groups {
-        let judged = match key.strip_prefix("skills/") {
-            Some(name) => skill(name, &group),
+        let item = match key.strip_prefix("skills/") {
+            Some(name) => skill(name, &group).map(|(item, title)| {
+                titles.push(Titled {
+                    folder: name.to_owned(),
+                    title,
+                    only: item.only,
+                });
+                item
+            }),
             None => rule(&mut group),
         };
-        match judged {
+        judged.push((key, group, item));
+    }
+    let taken = same_name(&titles);
+    let mut files = Vec::new();
+    let mut items = Vec::new();
+    for (key, mut group, item) in judged {
+        let other = key.strip_prefix("skills/").and_then(|name| taken.get(name));
+        let item = match (item, other) {
+            (Ok(_), Some(other)) => Err((Why::SameName, Some(other.clone()))),
+            (item, _) => item,
+        };
+        match item {
             Ok(item) => {
                 items.push(item);
                 files.append(&mut group);
@@ -265,6 +285,35 @@ fn read_tree(fs: &dyn HomeFs, tree: &Path) -> Reading {
         items,
         left_out,
     }
+}
+
+/// A skill that can be copied, and the `name` Rulesync takes for its folder in the account.
+struct Titled {
+    folder: String,
+    title: String,
+    only: Option<Client>,
+}
+
+/// Skills whose name another one has for the same client, with the folder of the one that stays:
+/// an account holds one folder per name. The folder called like the name stays, else the first.
+fn same_name(skills: &[Titled]) -> BTreeMap<String, String> {
+    let mut order: Vec<&Titled> = skills.iter().collect();
+    order.sort_by_key(|skill| skill.folder != skill.title);
+    let mut stay: Vec<&Titled> = Vec::new();
+    let mut taken = BTreeMap::new();
+    for skill in order {
+        let other = stay.iter().find(|other| {
+            other.title == skill.title
+                && (other.only.is_none() || skill.only.is_none() || other.only == skill.only)
+        });
+        match other {
+            Some(other) => {
+                taken.insert(skill.folder.clone(), other.folder.clone());
+            }
+            None => stay.push(skill),
+        }
+    }
+    taken
 }
 
 fn digest(file: &Copied) -> FileDigest {
@@ -484,7 +533,8 @@ fn only(reaches: (bool, bool)) -> Result<Option<Client>, Refused> {
     }
 }
 
-fn skill(name: &str, group: &[Copied]) -> Result<Item, Refused> {
+/// The skill, and the `name` it gives itself.
+fn skill(name: &str, group: &[Copied]) -> Result<(Item, String), Refused> {
     let main = group
         .iter()
         .find(|file| file.rel == format!("skills/{name}/SKILL.md"))
@@ -511,7 +561,7 @@ fn skill(name: &str, group: &[Copied]) -> Result<Item, Refused> {
     }
     let reaches = reaches(&front);
     let only = only(reaches)?;
-    Ok(Item {
+    let item = Item {
         kind: ItemKind::Skill,
         name: name.to_owned(),
         files: inner(group),
@@ -525,7 +575,8 @@ fn skill(name: &str, group: &[Copied]) -> Result<Item, Refused> {
             })
             .collect(),
         only,
-    })
+    };
+    Ok((item, title.to_owned()))
 }
 
 /// A rule without a block at the top gets the one Rulesync needs, in the copy only.
@@ -580,12 +631,11 @@ fn everywhere(front: &Map<String, Value>, (claude, codex): (bool, bool)) -> Opti
         .collect();
     let kept = block(front, "claudecode").is_some_and(|inner| set(inner, "paths").is_some());
     let plain = set(front, "paths").is_some();
-    let limited = kept
-        || plain
-        || globs
-            .iter()
-            .any(|glob| !matches!(*glob, "**/*" | "*" | "**"));
-    let lost = plain && !kept && globs.is_empty();
+    let narrow = globs
+        .iter()
+        .any(|glob| !matches!(*glob, "**/*" | "*" | "**"));
+    let limited = kept || plain || narrow;
+    let lost = plain && !kept && !narrow;
     if !limited {
         None
     } else if lost || !claude {
@@ -602,11 +652,13 @@ fn everywhere(front: &Map<String, Value>, (claude, codex): (bool, bool)) -> Opti
 pub struct Kept {
     pub hash: String,
     pub folder: String,
+    /// When the person confirmed it, in milliseconds. It stays with the copy on the way back.
+    pub approved_at: i64,
 }
 
 impl Kept {
     fn to_json(&self) -> Value {
-        json!({"hash": self.hash, "folder": self.folder})
+        json!({"hash": self.hash, "folder": self.folder, "approved_at": self.approved_at})
     }
 
     fn from_json(value: &Value) -> Option<Self> {
@@ -617,6 +669,7 @@ impl Kept {
                 .filter(|hash| is_hash(hash))?
                 .to_owned(),
             folder: value.get("folder")?.as_str()?.to_owned(),
+            approved_at: value.get("approved_at")?.as_i64()?,
         })
     }
 }
@@ -751,13 +804,14 @@ impl Store {
     }
 
     /// Records what the person confirmed: the copy is written first, then named as the current one,
-    /// and the current one before becomes the previous.
-    pub fn approve(&self, folder: &str, reading: &Reading) -> Result<(), ProjectionError> {
+    /// and the current one before becomes the previous. `at` is the time of the confirmation.
+    pub fn approve(&self, folder: &str, reading: &Reading, at: i64) -> Result<(), ProjectionError> {
         self.keep(reading)?;
         let mut approval = self.read()?.unwrap_or_default();
         let kept = Kept {
             hash: reading.hash.clone(),
             folder: folder.to_owned(),
+            approved_at: at,
         };
         if let Some(before) = approval.current.replace(kept)
             && before.hash != reading.hash

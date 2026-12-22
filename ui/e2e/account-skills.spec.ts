@@ -11,6 +11,7 @@ import type {
   Common_Account,
   Common_OwnSkillsAccount,
   Common_OwnSkillsItem,
+  Common_OwnSkillsVersion,
 } from "../src/ipc/wire.generated";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
@@ -23,6 +24,9 @@ const at = "2026-12-23T04:00:00.000Z";
 const epoch = "01a254bc-f780-7000-8000-448000000000";
 const claudeId = "01a254bc-f780-7004-8004-448000000001";
 const codexId = "01a254bc-f780-7004-8004-448000000002";
+const meadowId = "01a254bc-f780-7004-8004-448000000003";
+const cellarId = "01a254bc-f780-7004-8004-448000000004";
+const clientFolder = "/home/user/.claude";
 const folder = "/home/user/orchard-skills";
 const hash = "a".repeat(64);
 
@@ -95,12 +99,73 @@ const own = (
   },
 ];
 
+/** An account whose copied files someone changed. */
+const paused = (
+  pauseId: string,
+  paths: string[],
+  refused: string[] = [],
+): Partial<Common_OwnSkillsAccount> => ({
+  state: "paused",
+  projection: {
+    state: "paused",
+    reason: "foreign_write",
+    paths,
+    pause: {
+      pause_id: pauseId,
+      targets: paths.map((path) => ({
+        path,
+        hash,
+        refused,
+        take_changes: false,
+      })),
+    },
+  },
+});
+const failed: Partial<Common_OwnSkillsAccount> = {
+  state: "failed",
+  projection: { state: "failed", reason: "rulesync", paths: [] },
+};
+const pauses = {
+  first: "01a254bc-f780-7009-8009-448000000001",
+  again: "01a254bc-f780-7009-8009-448000000002",
+  meadow: "01a254bc-f780-7009-8009-448000000003",
+};
+const changedRule = "/home/user/orchard-home/rules/fruit.md";
+const changedSkill = "/home/user/orchard-home/skills/marker";
+/** Two accounts with changed files and two that could not be written. */
+const troubled = (
+  orchard: Partial<Common_OwnSkillsAccount>,
+  meadow: Partial<Common_OwnSkillsAccount> = paused(pauses.meadow, [
+    "/home/user/meadow-home/AGENTS.md",
+  ]),
+  greenhouse: Partial<Common_OwnSkillsAccount> = failed,
+): Common_OwnSkillsAccount[] => {
+  const [first, second] = own({}, {});
+  return [
+    { ...first!, ...orchard },
+    { ...second!, account_id: meadowId, label: "Meadow", ...meadow },
+    { ...second!, ...greenhouse },
+    { ...first!, account_id: cellarId, label: "Cellar", ...failed },
+  ];
+};
+
+const before: Common_OwnSkillsVersion = {
+  skills: 1,
+  rules: 2,
+  approved_at: "2026-11-05T09:30:00.000Z",
+};
+const later: Common_OwnSkillsVersion = {
+  skills: 2,
+  rules: 2,
+  approved_at: "2026-12-22T16:05:00.000Z",
+};
+
 const never: State = {
   available: true,
   on: false,
   folder: null,
   folder_state: null,
-  can_go_back: false,
+  previous: null,
   skills: 0,
   rules: 0,
   accounts: own(),
@@ -116,13 +181,19 @@ const copied: State = {
 const states = {
   first: never,
   copied,
-  changed: { ...copied, folder_state: "changed", can_go_back: true },
-  back: { ...copied, can_go_back: true, rules: 1 },
-  off: { ...never, folder, can_go_back: true },
-  gone: { ...copied, folder_state: "gone", can_go_back: true },
+  changed: { ...copied, folder_state: "changed", previous: before },
+  // The folder still holds the later version, so it differs from the copy now.
+  back: {
+    ...copied,
+    folder_state: "changed",
+    skills: 1,
+    previous: later,
+  },
+  off: { ...never, folder, previous: before },
+  gone: { ...copied, folder_state: "gone", previous: before },
   waiting: {
     ...copied,
-    can_go_back: true,
+    previous: before,
     accounts: own(
       {
         state: "waiting",
@@ -142,30 +213,22 @@ const states = {
   },
   stopped: {
     ...copied,
-    accounts: own(
-      {
-        state: "paused",
-        projection: {
-          state: "paused",
-          reason: "foreign_write",
-          paths: ["/home/user/orchard-home/rules/fruit.md"],
-          pause: {
-            pause_id: "01a254bc-f780-7009-8009-448000000009",
-            targets: [
-              {
-                path: "/home/user/orchard-home/rules/fruit.md",
-                hash,
-                refused: [],
-                take_changes: false,
-              },
-            ],
-          },
-        },
-      },
-      {
-        state: "failed",
-        projection: { state: "failed", reason: "rulesync", paths: [] },
-      },
+    accounts: troubled(paused(pauses.first, [changedRule])),
+  },
+  stoppedAgain: {
+    ...copied,
+    accounts: troubled(paused(pauses.again, [changedRule, changedSkill])),
+  },
+  restored: { ...copied, accounts: troubled({}) },
+  retried: {
+    ...copied,
+    accounts: troubled({}, undefined, { state: "applying" }),
+  },
+  blocked: {
+    ...copied,
+    accounts: troubled(
+      {},
+      paused(pauses.meadow, ["/home/user/meadow-home/skills/marker"], [".env"]),
     ),
   },
   windows: { ...never, available: false, accounts: [] },
@@ -201,6 +264,7 @@ const first: Review = {
     { item: "mcp.jsonc", why: "mcp", detail: null },
     { item: "skills/bell", why: "hooks", detail: null },
     { item: "skills/crate", why: "no_description", detail: null },
+    { item: "skills/marker-draft", why: "same_name", detail: "marker" },
     { item: "skills/press", why: "credential", detail: "keys/id_press" },
   ],
   needs_download: true,
@@ -225,6 +289,7 @@ const difference: Review = {
 };
 const long =
   "count-every-apple-pear-plum-and-cherry-in-the-orchard-before-the-first-frost-of-the-year";
+/** Twenty-four plain names, and one with a remark that the core sends last. */
 const many: Review = {
   ...first,
   items: [
@@ -232,6 +297,7 @@ const many: Review = {
     ...Array.from({ length: 23 }, (_, index) =>
       item(`fruit-number-${index + 1}`),
     ),
+    item("zest", { dropped: ["model"] }),
     rule("fruit.md"),
   ],
 };
@@ -256,6 +322,15 @@ type Fixture = {
     review?: Review;
     refuse?: object | null;
     reading?: Reading;
+    /** What the folder dialog returns. */
+    pick?: string;
+    /** How the core answers the yes to a copy that goes back. */
+    outcome?: "resolved" | "refused";
+    /** Keeps the answers to a yes until it is false again. */
+    hold?: boolean;
+    /** Keeps the answers about the state, as it is when asked. They come in the
+        reverse order once it is false again. */
+    late?: boolean;
     quiet?: boolean;
   }): void;
 };
@@ -264,6 +339,12 @@ function coreBridge(setup: Setup) {
   localStorage.setItem("ade.ui.language.v1", setup.language);
   let { state, review, reading } = setup;
   let refusal: object | null = null;
+  let { folder: pick } = setup;
+  let outcome = "resolved";
+  let hold = false;
+  const held: (() => void)[] = [];
+  let late = false;
+  const reads: (() => void)[] = [];
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   let ev = 1;
@@ -365,8 +446,14 @@ function coreBridge(setup: Setup) {
       if (next.review) review = next.review;
       if (next.refuse !== undefined) refusal = next.refuse;
       if (next.reading) reading = next.reading;
+      if (next.pick) pick = next.pick;
+      if (next.outcome) outcome = next.outcome;
+      if (next.hold !== undefined) hold = next.hold;
+      if (next.state) state = next.state;
+      if (!hold) for (const answer of held.splice(0)) answer();
+      if (next.late !== undefined) late = next.late;
+      if (!late) for (const answer of reads.splice(0).reverse()) answer();
       if (!next.state) return;
-      state = next.state;
       if (next.quiet) return;
       send({
         t: "evt",
@@ -406,7 +493,7 @@ function coreBridge(setup: Setup) {
           case "list_repositories":
             return [];
           case "plugin:dialog|open":
-            return setup.folder;
+            return pick;
           case "core_send": {
             const frame = JSON.parse(
               decoder.decode((args as Uint8Array).subarray(1)),
@@ -428,19 +515,34 @@ function coreBridge(setup: Setup) {
               });
             if (frame.t !== "req") return null;
             calls.push({ op: frame.op, args: frame.args });
+            const reply = (result: object) =>
+              send({ t: "res", id: frame.id, ev, ok: true, result });
+            if (frame.op === "account.projection.resolve") {
+              const resolved = () =>
+                reply({
+                  account_id: frame.args.account_id,
+                  projection: { state: "ok", reason: null, paths: [] },
+                  outcome,
+                });
+              if (hold) held.push(resolved);
+              else resolved();
+              return null;
+            }
             const answer = answers[frame.op];
-            if (refusal && frame.op === "account.own_skills.preview")
+            if (
+              refusal &&
+              (frame.op === "account.own_skills.preview" ||
+                frame.op === "account.own_skills.set")
+            )
               refuse(frame.id, "conflict", refusal);
             else if (reading !== "ok" && frame.op === "account.own_skills.get")
               refuse(frame.id, reading, {});
-            else if (answer)
-              send({
-                t: "res",
-                id: frame.id,
-                ev,
-                ok: true,
-                result: answer(),
-              });
+            else if (late && frame.op === "account.own_skills.get") {
+              const asked = state;
+              reads.push(() => reply(asked));
+            } else if (hold && frame.op === "account.own_skills.set")
+              held.push(() => reply(state));
+            else if (answer) reply(answer());
             else refuse(frame.id, "unsupported", { what: frame.op });
             return null;
           }
@@ -470,6 +572,15 @@ const asked = (page: Page, op: string) =>
         call.op === name ? [call.args] : [],
       ),
     op,
+  );
+
+/** What the page has been told by now is on the screen. */
+const drawn = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
   );
 
 async function open(
@@ -507,39 +618,51 @@ async function open(
   });
 }
 
-/** Words drawn on more than one line, which a reader sees as broken. */
+/** Words drawn on more than one line, and paths cut right after the slash they
+    start with: a reader sees both as broken. */
 const brokenWords = (block: Locator) =>
   block.evaluate((element) => {
     const broken: string[] = [];
+    const lines = (range: Range) =>
+      new Set(Array.from(range.getClientRects(), ({ top }) => Math.round(top)))
+        .size;
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode())
-      for (const word of (node.textContent ?? "").matchAll(/\p{L}+/gu)) {
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const content = node.textContent ?? "";
+      for (const word of content.matchAll(/^\/\p{L}|\p{L}+/gu)) {
         const range = document.createRange();
         range.setStart(node, word.index);
         range.setEnd(node, word.index + word[0].length);
-        const lines = new Set(
-          Array.from(range.getClientRects(), ({ top }) => Math.round(top)),
-        );
-        if (lines.size > 1) broken.push(word[0]);
+        if (lines(range) > 1) broken.push(word[0]);
       }
+    }
     return broken;
   });
 
 for (const language of ["ru", "en"] as const) {
   const text = catalogs[language].accounts.own;
   const cancel = catalogs[language].accounts.cancel;
+  const list = catalogs[language].team.tasks;
   for (const width of [390, 1024, 1200, 1440]) {
     test(`Own skills and rules, ${language} ${width}`, async ({
       page,
     }, info) => {
-      // One page through every state, with up to sixteen pictures.
+      // One page through every state.
       test.setTimeout(120_000);
       const block = await open(page, language, width, "internal");
       const button = (name: string) =>
         block.getByRole("button", { name, exact: true });
+      const settle = async () => {
+        await page.evaluate(() => document.fonts.ready);
+        expect(await brokenWords(block)).toEqual([]);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBe(width);
+      };
       /** The whole block in one picture: the window is made as tall as it needs. */
       const capture = async (name: string) => {
-        await page.evaluate(() => document.fonts.ready);
+        await settle();
+        if (width !== 390 && width !== 1440) return;
         const tall = await block.evaluate((element) =>
           Math.ceil(element.getBoundingClientRect().height),
         );
@@ -550,29 +673,39 @@ for (const language of ["ru", "en"] as const) {
         await block.evaluate((element) =>
           element.scrollIntoView({ block: "center" }),
         );
-        expect(await brokenWords(block)).toEqual([]);
-        expect(
-          await page.evaluate(() => document.documentElement.scrollWidth),
-        ).toBe(width);
         await shot(page, {
           path: info.outputPath(`ade-448-${name}-${language}-${width}.png`),
           animations: "disabled",
         });
       };
 
-      // The state cannot be read: the screen says so and tries again on request.
-      await expect(block.getByRole("alert")).toBeVisible();
+      // The state cannot be read: the screen says what, and tries again on request.
+      await expect(block.getByRole("alert")).toContainText(text.unread);
       await expect(block.getByRole("button")).toHaveText([text.retry]);
-      await capture("settings-unread");
+      await settle();
       await show(page, { reading: "ok" });
       await button(text.retry).click();
       await expect(block.getByRole("alert")).toHaveCount(0);
 
-      // The first yes: one folder, what is copied, what is not and why.
+      // The first yes: one folder, what is not copied and why, then what is.
       await expect(block.getByText(text.lead)).toBeVisible();
-      await capture("settings-first");
+      await settle();
       await button(text.choose).click();
-      const review = block.getByRole("group", { name: text.reviewTitle });
+      const review = block.locator(".own-skills-review");
+      await expect(review.getByRole("heading", { level: 5 })).toHaveText([
+        text.reviewTitle,
+        text.leftOut(first.left_out.length),
+        text.copied(4),
+      ]);
+      await expect(review.getByRole("heading", { level: 6 })).toHaveText([
+        text.kinds.skill(2),
+        text.kinds.rule(2),
+      ]);
+      const names = (kind: "skill" | "rule") =>
+        review.locator(`[data-kind="${kind}"] li > .own-skills-name`);
+      // What the copy loses comes first in its group.
+      await expect(names("skill")).toHaveText(["fruit-basket", "marker"]);
+      await expect(names("rule")).toHaveText(["leaf.md", "fruit.md"]);
       const leftOut = review.locator('[data-list="left-out"] > li');
       await expect(leftOut).toHaveCount(first.left_out.length);
       const press = leftOut.filter({ hasText: "press" });
@@ -580,6 +713,9 @@ for (const language of ["ru", "en"] as const) {
       await expect(press).toContainText("keys/id_press");
       await expect(leftOut.filter({ hasText: "bell" })).toContainText(
         text.why.hooks,
+      );
+      await expect(leftOut.filter({ hasText: "marker-draft" })).toContainText(
+        `${text.why.same_name}${text.stays} marker`,
       );
       await expect(leftOut.filter({ hasText: "crate" })).toContainText(
         text.why.no_description,
@@ -596,7 +732,7 @@ for (const language of ["ru", "en"] as const) {
         text.goesTo(["Orchard", "Greenhouse"]),
       );
       expect(await asked(page, "account.own_skills.set")).toEqual([]);
-      await capture("review-first");
+      await settle();
       await show(page, { state: states.copied, quiet: true });
       await button(text.copy).click();
       await expect(block.locator('[data-folder="same"]')).toBeVisible();
@@ -604,20 +740,25 @@ for (const language of ["ru", "en"] as const) {
       expect(await asked(page, "account.own_skills.set")).toEqual([
         { action: "apply", folder, hash },
       ]);
-      await capture("settings-copied");
+      await settle();
 
       // A changed folder: seen, looked at, and applied only then.
       await show(page, { state: states.changed, review: difference });
       await expect(block.locator('[data-folder="changed"]')).toBeVisible();
-      await capture("settings-changed");
+      await settle();
       await button(text.review).click();
-      for (const line of [
+      await expect(review.getByRole("heading", { level: 5 })).toHaveText([
+        text.changesTitle,
         text.change.added(1),
         text.change.changed(1),
         text.change.removed(1),
-        text.same(1),
-      ])
-        await expect(review.getByText(line, { exact: true })).toBeVisible();
+      ]);
+      await expect(
+        review.getByText(text.same(1), { exact: true }),
+      ).toBeVisible();
+      await expect(
+        review.locator("li").filter({ hasText: "marker" }),
+      ).toContainText("scripts/mark.sh");
       await capture("review-changed");
       // Agents are open: the change waits, and the screen names them.
       await show(page, { state: states.waiting, quiet: true });
@@ -627,75 +768,271 @@ for (const language of ["ru", "en"] as const) {
       await expect(rows.first()).toContainText("Basket weaver");
       await expect(rows.first()).toContainText(text.unnamed);
       await expect(rows.last()).toContainText(text.outside("Codex"));
-      await capture("settings-waiting");
+      await settle();
 
-      // Back to the version before, after a question.
+      // Back to the version before, after a question that says which one it is.
       await button(text.back).click();
       const question = block.locator(".core-confirm");
-      await expect(question).toContainText(text.askBack);
+      await expect(question).toContainText(text.askBack(before));
       await capture("settings-ask-back");
       await show(page, { state: states.back, quiet: true });
       await question.getByRole("button", { name: text.back }).click();
       await expect(question).toHaveCount(0);
       await expect(rows.first()).toContainText(text.state.current);
+      await expect(block.locator('[data-folder="changed"]')).toBeVisible();
+      await expect(button(text.review)).toBeVisible();
       await capture("settings-back");
+      // The way back leads to the later version now, with its own time.
+      await button(text.back).click();
+      await expect(question).toContainText(text.askBack(later));
+      await question.getByRole("button", { name: cancel }).click();
 
       // Switching off, and the folder that is still remembered.
       await button(text.turnOff).click();
       await expect(question).toContainText(text.askOff);
       await question.getByRole("button", { name: cancel }).click();
       await button(text.turnOff).click();
-      await capture("settings-ask-off");
+      await settle();
       await show(page, { state: states.off, quiet: true });
       await question.getByRole("button", { name: text.turnOff }).click();
       await expect(button(text.again)).toBeVisible();
       await expect(rows).toHaveCount(0);
-      await capture("settings-off");
+      await button(text.again).click();
+      await expect(question).toContainText(text.askAgain(before));
+      await settle();
+      await question.getByRole("button", { name: cancel }).click();
       expect(
         (await asked(page, "account.own_skills.set")).map(
           ({ action }) => action,
         ),
       ).toEqual(["apply", "apply", "back", "off"]);
 
+      // Two accounts with changed files and two that could not be written: each
+      // has its own button.
+      await show(page, { state: states.stopped });
+      const row = (label: string) => rows.filter({ hasText: label });
+      const inRow = (label: string, name: string) =>
+        row(label).getByRole("button", { name: `${name}: ${label}` });
+      await expect(inRow("Orchard", text.restore)).toBeVisible();
+      await expect(inRow("Meadow", text.restore)).toBeVisible();
+      await expect(inRow("Greenhouse", text.retry)).toBeVisible();
+      await expect(inRow("Cellar", text.retry)).toBeVisible();
+      await capture("settings-stopped");
+      // A question first: the account, the files, and that the edits are lost.
+      const resolved = () => asked(page, "account.projection.resolve");
+      await inRow("Orchard", text.restore).click();
+      await expect(question).toBeFocused();
+      await expect(question).toContainText(text.askRestore("Orchard"));
+      await expect(question).toContainText(changedRule);
+      await expect(row("Meadow").locator(".core-confirm")).toHaveCount(0);
+      await capture("settings-restore");
+      await question.getByRole("button", { name: cancel }).click();
+      await expect(inRow("Orchard", text.restore)).toBeFocused();
+      expect(await resolved()).toEqual([]);
+      // The files changed again before the yes: asked again with what is there now.
+      await inRow("Orchard", text.restore).click();
+      await show(page, {
+        state: states.stoppedAgain,
+        outcome: "refused",
+        quiet: true,
+      });
+      const yes = question.getByRole("button", {
+        name: text.restore,
+        exact: true,
+      });
+      await yes.click();
+      await expect(question).toContainText(text.askRestoreAgain);
+      await expect(question).toContainText(changedSkill);
+      const answered = (pause: string) => ({
+        account_id: claudeId,
+        pause_id: pause,
+        choice: "restore",
+      });
+      expect(await resolved()).toEqual([answered(pauses.first)]);
+      await settle();
+      // While one runs, a second press does nothing.
+      await show(page, {
+        state: states.restored,
+        outcome: "resolved",
+        hold: true,
+        quiet: true,
+      });
+      await yes.click();
+      await expect(yes).toBeDisabled();
+      await yes.dispatchEvent("click");
+      await show(page, { hold: false });
+      await expect(row("Orchard")).toContainText(text.state.current);
+      await expect(row("Orchard")).toBeFocused();
+      await expect(question).toHaveCount(0);
+      // The other account was never asked about and never written.
+      await expect(inRow("Meadow", text.restore)).toBeVisible();
+      expect(await resolved()).toEqual([
+        answered(pauses.first),
+        answered(pauses.again),
+      ]);
+      // One failed account runs again; the other keeps its own button.
+      await show(page, { state: states.retried, quiet: true });
+      await inRow("Greenhouse", text.retry).click();
+      await expect(row("Greenhouse")).toContainText(text.state.applying);
+      await expect(row("Greenhouse")).toBeFocused();
+      await expect(inRow("Cellar", text.retry)).toBeVisible();
+      expect((await asked(page, "account.own_skills.set")).at(-1)).toEqual({
+        action: "retry",
+        account_id: codexId,
+      });
+      // An entry adehq never opens has to go first: no button for it.
+      await show(page, { state: states.blocked });
+      await expect(row("Meadow")).toContainText(text.removeFirst);
+      await expect(row("Meadow").getByRole("button")).toHaveCount(0);
+      await settle();
+
       // The folder is gone: the accounts keep the copy, nothing to look at.
       await show(page, { state: states.gone });
       await expect(block.locator('[data-folder="gone"]')).toBeVisible();
       await expect(button(text.review)).toHaveCount(0);
-      await capture("settings-gone");
+      await settle();
 
-      // A copied file someone changed, and an account that could not be written.
-      await show(page, { state: states.stopped });
-      await expect(button(text.restore)).toBeVisible();
-      await expect(button(text.retry)).toBeVisible();
-      await capture("settings-stopped");
-
-      // A folder that cannot be used says why.
+      // A folder that cannot be used is named, with the reason.
       await show(page, {
-        state: states.gone,
+        pick: clientFolder,
         refuse: { state: "own_skills_refused", reason: "client_home" },
       });
       await button(text.chooseOther).click();
-      await expect(block.getByText(text.refused.client_home)).toBeVisible();
+      await expect(block.getByRole("alert")).toHaveText(
+        `${text.refusedFolder} ${clientFolder} ${text.refusedWhy} ${text.refused.client_home}`,
+      );
+      await expect(block.locator('[data-folder="gone"]')).toBeVisible();
       await capture("settings-refused");
 
       // Windows: said plainly, with nothing to press.
       await show(page, { state: states.windows });
       await expect(block.getByText(text.unavailable)).toBeVisible();
       await expect(block.getByRole("button")).toHaveCount(0);
-      await capture("settings-windows");
+      await settle();
 
-      if (width === 390 || width === 1440) {
-        await show(page, { state: states.first, review: many, refuse: null });
-        await button(text.choose).click();
-        await expect(
-          review.getByRole("heading", { name: text.copied(25), exact: true }),
-        ).toBeVisible();
-        await expect(review.getByText("fruit-number-23")).toBeVisible();
-        await capture("review-many");
-      }
+      // A long list: twelve plain names, and the rest on request.
+      await show(page, { state: states.first, review: many, refuse: null });
+      await button(text.choose).click();
+      await expect(review.getByRole("heading", { level: 6 })).toHaveText([
+        text.kinds.skill(25),
+        text.kinds.rule(1),
+      ]);
+      await expect(names("skill")).toHaveCount(13);
+      await expect(names("skill").first()).toHaveText("zest");
+      const all = button(list.showAll(25));
+      await expect(all).toHaveAttribute("aria-expanded", "false");
+      await capture("review-many-closed");
+      await all.click();
+      await expect(names("skill")).toHaveCount(25);
+      await expect(button(list.showFewer)).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      await capture("review-many-opened");
     });
   }
 }
+
+/** One language and one width: these cases are about order, not looks. */
+const text = catalogs.en.accounts.own;
+const cancel = catalogs.en.accounts.cancel;
+
+test("An older read does not undo a decision, and the question waits for its answer", async ({
+  page,
+}) => {
+  const block = await open(page, "en", 1200, "ok");
+  const reads = async () =>
+    (await asked(page, "account.own_skills.get")).length;
+  const button = (name: string) =>
+    block.getByRole("button", { name, exact: true });
+  await show(page, { state: states.changed });
+  await button(text.turnOff).click();
+  const question = block.locator(".core-confirm");
+  await show(page, { hold: true, quiet: true });
+  await question.getByRole("button", { name: text.turnOff }).click();
+  await expect(question.getByRole("button", { name: cancel })).toBeDisabled();
+  // An event asks for the state while the decision is under way.
+  const before = await reads();
+  await show(page, { late: true, state: states.changed });
+  await expect.poll(reads).toBeGreaterThan(before);
+  const during = await reads();
+  await show(page, { hold: false, state: states.off, quiet: true });
+  await expect(button(text.again)).toBeVisible();
+  // The state is read once more after the reply; the older answer comes last.
+  await expect.poll(reads).toBeGreaterThan(during);
+  await show(page, { late: false });
+  await drawn(page);
+  await expect(button(text.again)).toBeVisible();
+  await expect(button(text.turnOff)).toHaveCount(0);
+});
+
+test("An edit in the person's own folder shows when they come back or look again", async ({
+  page,
+}) => {
+  const block = await open(page, "en", 1200, "ok");
+  await show(page, { state: states.copied });
+  await expect(block.locator('[data-folder="same"]')).toBeVisible();
+  await show(page, { state: states.changed, quiet: true });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(block.locator('[data-folder="changed"]')).toBeVisible();
+  await show(page, { state: states.gone, quiet: true });
+  await page
+    .getByRole("button", { name: catalogs.en.accounts.detect, exact: true })
+    .click();
+  await expect(block.locator('[data-folder="gone"]')).toBeVisible();
+  expect(await asked(page, "account.own_skills.set")).toEqual([]);
+});
+
+test("The keyboard follows a question and a review, and comes back", async ({
+  page,
+}) => {
+  const block = await open(page, "en", 1200, "ok");
+  await show(page, { state: states.changed, review: difference });
+  const button = (name: string) =>
+    block.getByRole("button", { name, exact: true });
+  const question = block.locator(".core-confirm");
+  await button(text.turnOff).press("Enter");
+  await expect(question).toBeFocused();
+  await expect(question).toHaveAccessibleDescription(
+    `${text.askOff} ${text.waits}`,
+  );
+  await question.getByRole("button", { name: cancel }).press("Enter");
+  await expect(question).toHaveCount(0);
+  await expect(button(text.turnOff)).toBeFocused();
+
+  const review = block.locator(".own-skills-review");
+  await button(text.review).press("Enter");
+  await expect(review).toBeFocused();
+  await review.getByRole("button", { name: cancel }).press("Enter");
+  await expect(button(text.review)).toBeFocused();
+
+  // The button that asked is gone after the yes: the first one in its place.
+  await button(text.turnOff).press("Enter");
+  await show(page, { state: states.off, quiet: true });
+  await question.getByRole("button", { name: text.turnOff }).press("Enter");
+  await expect(button(text.again)).toBeFocused();
+});
+
+test("A folder refused at the last moment closes its review", async ({
+  page,
+}) => {
+  const block = await open(page, "en", 1200, "ok");
+  const button = (name: string) =>
+    block.getByRole("button", { name, exact: true });
+  await button(text.choose).click();
+  const review = block.locator(".own-skills-review");
+  await expect(review).toBeVisible();
+  await show(page, {
+    refuse: { state: "own_skills_refused", reason: "gone" },
+  });
+  await button(text.copy).click();
+  await expect(review).toHaveCount(0);
+  await expect(block.getByRole("alert")).toHaveText(
+    `${text.refusedFolder} ${folder} ${text.refusedWhy} ${text.refused.gone}`,
+  );
+  await expect(button(text.copy)).toHaveCount(0);
+  await expect(button(text.choose)).toBeFocused();
+});
 
 test("An older core without these calls shows no block", async ({ page }) => {
   const block = await open(page, "en", 1440, "unknown_op");
@@ -703,12 +1040,7 @@ test("An older core without these calls shows no block", async ({ page }) => {
     .poll(async () => (await asked(page, "account.own_skills.get")).length)
     .toBeGreaterThan(0);
   // The refusal is in the page already; it is drawn by the next frame.
-  await page.evaluate(
-    () =>
-      new Promise((done) =>
-        requestAnimationFrame(() => requestAnimationFrame(done)),
-      ),
-  );
+  await drawn(page);
   await expect(block).toHaveCount(0);
   // The same page shows it once the core knows the call.
   await show(page, { state: states.first, reading: "ok" });

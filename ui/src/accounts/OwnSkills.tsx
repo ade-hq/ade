@@ -8,7 +8,11 @@ import {
   createEffect,
   createSignal,
   createUniqueId,
+  flush,
+  onCleanup,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { describeError, type ErrorTexts } from "../core/errors";
 import { ErrorMessage, createAction } from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
@@ -17,6 +21,7 @@ import type {
   Common_OwnSkillsAccount,
   Common_OwnSkillsItem,
 } from "../ipc/wire.generated";
+import { ListPreview } from "../overview/parts";
 import { strings } from "../strings";
 import { accountErrorText } from "./errors";
 import { pickFolder } from "./folderPicker";
@@ -26,11 +31,19 @@ const clients = strings.accounts.clients;
 type State = Result<"account.own_skills.get">;
 type Review = Result<"account.own_skills.preview">;
 
-/** A name or a path that breaks after its own separators and not inside a word. */
+/** Names without a remark a group shows before the person asks for the rest. */
+const plainNames = 12;
+
+/** A name or a path that breaks after its own separators and not inside a word;
+    a separator it starts with stays with the first part. */
 function Name(props: { text: string }) {
   return (
     <span class="own-skills-name" translate="no">
-      <For each={props.text.match(/[^-_./\\]*[-_./\\]+|[^-_./\\]+/g)}>
+      <For
+        each={props.text.match(
+          /^[-_./\\]+[^-_./\\]+[-_./\\]*|[^-_./\\]*[-_./\\]+|[^-_./\\]+/g,
+        )}
+      >
         {(part) => (
           <>
             {part}
@@ -48,6 +61,25 @@ function conflictState(cause: unknown): unknown {
     : undefined;
 }
 
+/** Why the core refused the folder. */
+function refusal(cause: unknown): keyof typeof text.refused | null {
+  if (
+    conflictState(cause) !== "own_skills_refused" ||
+    !(cause instanceof CoreError)
+  )
+    return null;
+  const reason = cause.payload.details.reason;
+  return typeof reason === "string" && reason in text.refused
+    ? (reason as keyof typeof text.refused)
+    : null;
+}
+
+/** The keyboard is somewhere else on the page by now. */
+function elsewhere(root: HTMLElement): boolean {
+  const at = document.activeElement;
+  return at !== null && at !== document.body && !root.contains(at);
+}
+
 /** An older core has no such call; there is nothing to show then. */
 function callMissing(cause: unknown): boolean {
   return (
@@ -59,13 +91,18 @@ function callMissing(cause: unknown): boolean {
 export function OwnSkills(props: {
   core: CoreActions;
   actions: AccountActions;
+  /** Goes up when the person asks to look at the accounts again. */
+  looks: number;
 }) {
   const heading = createUniqueId();
   const action = createAction(props.core);
+  let section: HTMLElement | undefined;
   const [state, setState] = createSignal<State | null>(null);
   const [failure, setFailure] = createSignal<{ cause: unknown } | null>(null);
   const [review, setReview] = createSignal<Review | null>(null);
   const [moved, setMoved] = createSignal(false);
+  // The folder of the last look or yes: a refusal names it.
+  const [tried, setTried] = createSignal("");
   const [asking, setAsking] = createSignal<"back" | "off" | null>(null);
 
   // An answer that a later question or decision has overtaken is dropped.
@@ -82,93 +119,128 @@ export function OwnSkills(props: {
     }
   }
   createEffect(
-    () => props.actions.ownSkillsRevision(),
+    () => `${props.actions.ownSkillsRevision()}\n${props.looks}`,
     () => {
       void load();
     },
   );
+  // Nothing tells of an edit in the person's own folder: it is read again when
+  // they come back to the window.
+  const returned = () => void load();
+  window.addEventListener("focus", returned);
+  onCleanup(() => window.removeEventListener("focus", returned));
+
+  // A read that started before the reply may hold the state before the
+  // decision: the new one drops it.
+  async function send(args: Args<"account.own_skills.set">) {
+    try {
+      setState(await props.actions.setOwnSkills(args));
+    } finally {
+      void load();
+    }
+  }
+
+  // The keyboard follows the steps: into the review or the question, and back
+  // to the button that opened it, or the first one when that is gone. A person
+  // who went elsewhere in the meantime is left there.
+  let opener = "";
+  function arrive() {
+    flush();
+    if (!section || elsewhere(section)) return;
+    const actions = ":scope > .account-actions > button";
+    const target =
+      section.querySelector<HTMLElement>(
+        ":scope > .own-skills-review, :scope > .core-confirm",
+      ) ??
+      section.querySelector<HTMLElement>(`${actions}[data-step="${opener}"]`) ??
+      section.querySelector<HTMLElement>(actions);
+    target?.focus();
+  }
+
+  function ask(question: "back" | "off") {
+    opener = question;
+    action.clear();
+    setAsking(question);
+    arrive();
+  }
 
   async function read(folder?: string) {
     setAsking(null);
     setMoved(false);
     setReview(null);
+    setTried(folder ?? state()?.folder ?? "");
     await action.run(async () => {
       setReview(await props.actions.previewOwnSkills(folder ? { folder } : {}));
     });
+    arrive();
   }
 
   async function choose() {
+    opener = "choose";
     let folder: string | null = null;
     if (
       await action.run(async () => {
         folder = await pickFolder(text.dialog);
       })
     )
-      if (folder) await read(folder);
+      if (folder) return read(folder);
+    arrive();
   }
 
   async function decide(args: Args<"account.own_skills.set">) {
     await action.run(async () => {
-      latest += 1;
-      setState(await props.actions.setOwnSkills(args));
-      setReview(null);
-      setMoved(false);
+      await send(args);
       setAsking(null);
     });
+    arrive();
   }
 
   // The folder changed between the look and the yes: the person looks again.
+  // One that cannot be used any more leaves nothing to say yes to.
   async function apply() {
     const shown = review();
     if (!shown) return;
+    setTried(shown.folder);
     await action.run(async () => {
       try {
-        latest += 1;
-        setState(
-          await props.actions.setOwnSkills({
-            action: "apply",
-            folder: shown.folder,
-            hash: shown.hash,
-          }),
-        );
+        await send({
+          action: "apply",
+          folder: shown.folder,
+          hash: shown.hash,
+        });
         setReview(null);
-        setMoved(false);
       } catch (cause) {
-        if (conflictState(cause) !== "own_skills_changed") throw cause;
-        setReview(
-          await props.actions.previewOwnSkills({ folder: shown.folder }),
-        );
+        if (conflictState(cause) !== "own_skills_changed") {
+          if (refusal(cause)) setReview(null);
+          throw cause;
+        }
+        const now = await props.actions
+          .previewOwnSkills({ folder: shown.folder })
+          .catch((again: unknown) => {
+            setReview(null);
+            throw again;
+          });
+        setReview(now);
         setMoved(true);
       }
     });
-  }
-
-  const changedAccounts = () =>
-    (state()?.accounts ?? []).filter(({ state }) => state === "paused");
-  // An entry adehq never opens has to go first; the copy cannot replace it.
-  const restorable = () =>
-    changedAccounts().filter(
-      ({ projection }) =>
-        projection.pause &&
-        projection.pause.targets.every(({ refused }) => !refused.length),
-    );
-  async function restore() {
-    await action.run(async () => {
-      for (const { account_id, projection } of restorable())
-        if (projection.pause)
-          await props.actions.restoreProjection({
-            account_id,
-            pause_id: projection.pause.pause_id,
-            choice: "restore",
-          });
-      await load();
-    });
+    arrive();
   }
 
   const listed = () =>
     (state()?.accounts ?? []).filter(
       (account) => state()?.on || account.state !== "current",
     );
+
+  const asks = (question: "back" | "off") =>
+    question === "off" ? text.turnOff : state()?.on ? text.back : text.again;
+
+  // Going back and switching on again both return the previous version.
+  const askBack = () => {
+    const before = state()?.previous;
+    if (!before) return "";
+    return state()?.on ? text.askBack(before) : text.askAgain(before);
+  };
 
   const unread = () => {
     const problem = failure();
@@ -177,16 +249,21 @@ export function OwnSkills(props: {
 
   return (
     <Show when={state() || unread()}>
-      <section class="own-skills" aria-labelledby={heading}>
+      <section
+        class="own-skills"
+        aria-labelledby={heading}
+        ref={(element) => (section = element)}
+      >
         <h4 id={heading}>{text.title}</h4>
         <Show when={unread()}>
           {(problem) => (
             <>
-              <ErrorMessage
-                error={problem().cause}
-                texts={accountErrorText}
-                lineOnly
-              />
+              <div class="core-error" role="alert">
+                <p>{text.unread}</p>
+                <p>
+                  {describeError(problem().cause, false, accountErrorText).text}
+                </p>
+              </div>
               <div class="account-actions">
                 <button
                   type="button"
@@ -228,11 +305,25 @@ export function OwnSkills(props: {
               </Show>
               <Show when={action.error()}>
                 {(problem) => (
-                  <ErrorMessage
-                    error={problem()}
-                    texts={accountErrorText}
-                    lineOnly
-                  />
+                  <Show
+                    when={refusal(problem())}
+                    fallback={
+                      <ErrorMessage
+                        error={problem()}
+                        texts={accountErrorText}
+                        lineOnly
+                      />
+                    }
+                  >
+                    {(why) => (
+                      <div class="core-error" role="alert">
+                        <p>
+                          {text.refusedFolder} <Name text={tried()} />{" "}
+                          {text.refusedWhy} {text.refused[why()]}
+                        </p>
+                      </div>
+                    )}
+                  </Show>
                 )}
               </Show>
               <Show
@@ -252,21 +343,23 @@ export function OwnSkills(props: {
                           <button
                             type="button"
                             class="primary"
+                            data-step="review"
                             disabled={action.running()}
-                            onClick={() => void read()}
+                            onClick={() => {
+                              opener = "review";
+                              void read();
+                            }}
                           >
                             {text.review}
                           </button>
                         </Show>
-                        <Show when={known().can_go_back}>
+                        <Show when={known().previous}>
                           <button
                             type="button"
                             class="quiet"
+                            data-step="back"
                             disabled={action.running()}
-                            onClick={() => {
-                              action.clear();
-                              setAsking("back");
-                            }}
+                            onClick={() => ask("back")}
                           >
                             {known().on ? text.back : text.again}
                           </button>
@@ -274,6 +367,7 @@ export function OwnSkills(props: {
                         <button
                           type="button"
                           class={known().on ? "quiet" : undefined}
+                          data-step="choose"
                           disabled={action.running()}
                           onClick={() => void choose()}
                         >
@@ -283,11 +377,9 @@ export function OwnSkills(props: {
                           <button
                             type="button"
                             class="quiet"
+                            data-step="off"
                             disabled={action.running()}
-                            onClick={() => {
-                              action.clear();
-                              setAsking("off");
-                            }}
+                            onClick={() => ask("off")}
                           >
                             {text.turnOff}
                           </button>
@@ -296,44 +388,21 @@ export function OwnSkills(props: {
                     }
                   >
                     {(question) => (
-                      <div
-                        class="core-confirm"
-                        role="group"
-                        aria-label={
-                          question() === "off"
-                            ? text.turnOff
-                            : known().on
-                              ? text.back
-                              : text.again
-                        }
+                      <Question
+                        label={asks(question())}
+                        running={action.running()}
+                        onYes={() => void decide({ action: question() })}
+                        onCancel={() => {
+                          action.clear();
+                          setAsking(null);
+                          arrive();
+                        }}
                       >
                         <p>
-                          {question() === "off"
-                            ? text.askOff
-                            : known().on
-                              ? text.askBack
-                              : text.askAgain}{" "}
+                          {question() === "off" ? text.askOff : askBack()}{" "}
                           {text.waits}
                         </p>
-                        <button
-                          type="button"
-                          disabled={action.running()}
-                          onClick={() => void decide({ action: question() })}
-                        >
-                          {question() === "off"
-                            ? text.turnOff
-                            : known().on
-                              ? text.back
-                              : text.again}
-                        </button>
-                        <button
-                          type="button"
-                          class="quiet"
-                          onClick={() => setAsking(null)}
-                        >
-                          {strings.accounts.cancel}
-                        </button>
-                      </div>
+                      </Question>
                     )}
                   </Show>
                 }
@@ -348,6 +417,7 @@ export function OwnSkills(props: {
                     onCancel={() => {
                       action.clear();
                       setReview(null);
+                      arrive();
                     }}
                   />
                 )}
@@ -359,34 +429,23 @@ export function OwnSkills(props: {
               </Show>
               <Show when={listed().length > 0}>
                 <ul class="own-skills-accounts" aria-label={text.accounts}>
-                  <For each={listed()}>
-                    {(account) => <AccountState account={account} />}
+                  <For each={listed()} keyed={(account) => account.account_id}>
+                    {(account) => (
+                      <AccountState
+                        account={account()}
+                        core={props.core}
+                        actions={props.actions}
+                        onRetry={() =>
+                          send({
+                            action: "retry",
+                            account_id: account().account_id,
+                          })
+                        }
+                        onRestored={load}
+                      />
+                    )}
                   </For>
                 </ul>
-              </Show>
-              <Show when={restorable().length > 0}>
-                <div class="account-actions">
-                  <button
-                    type="button"
-                    disabled={action.running()}
-                    onClick={() => void restore()}
-                  >
-                    {text.restore}
-                  </button>
-                </div>
-              </Show>
-              <Show
-                when={known().accounts.some(({ state }) => state === "failed")}
-              >
-                <div class="account-actions">
-                  <button
-                    type="button"
-                    disabled={action.running()}
-                    onClick={() => void decide({ action: "retry" })}
-                  >
-                    {text.retry}
-                  </button>
-                </div>
               </Show>
             </Show>
           )}
@@ -416,16 +475,19 @@ function ReviewFolder(props: {
   const usable = () =>
     props.review.items.some((item) => item.change !== "removed");
   const labels = () => props.state.accounts.map(({ label }) => label);
+  const title = () => (props.state.on ? text.changesTitle : text.reviewTitle);
 
   return (
     <div
       class="accounts-note own-skills-review"
       role="group"
-      aria-label={text.reviewTitle}
+      tabindex={-1}
+      aria-label={title()}
     >
-      <h5>
-        {text.reviewTitle} <Name text={props.review.folder} />
-      </h5>
+      <h5>{title()}</h5>
+      <p>
+        <Name text={props.review.folder} />
+      </p>
       <Show when={props.moved}>
         <p role="status">{text.moved}</p>
       </Show>
@@ -434,6 +496,31 @@ function ReviewFolder(props: {
       </Show>
       <Show when={usable() && !differs()}>
         <p>{text.noChanges}</p>
+      </Show>
+      <Show when={props.review.left_out.length > 0}>
+        <h5>{text.leftOut(props.review.left_out.length)}</h5>
+        <ul class="own-skills-items" data-list="left-out">
+          <For each={props.review.left_out}>
+            {(left) => (
+              <li>
+                <Name text={left.item} />
+                <span class="muted">{text.why[left.why]}</span>
+                <Show when={left.detail}>
+                  {(detail) => (
+                    <span class="muted">
+                      {left.why === "credential"
+                        ? text.inside
+                        : left.why === "same_name"
+                          ? text.stays
+                          : text.setting}{" "}
+                      <Name text={detail()} />
+                    </span>
+                  )}
+                </Show>
+              </li>
+            )}
+          </For>
+        </ul>
       </Show>
       <For each={changes}>
         {(change) => (
@@ -452,27 +539,6 @@ function ReviewFolder(props: {
           <summary>{text.same(same().length)}</summary>
           <Items items={same()} />
         </details>
-      </Show>
-      <Show when={props.review.left_out.length > 0}>
-        <h5>{text.leftOut(props.review.left_out.length)}</h5>
-        <ul class="own-skills-items" data-list="left-out">
-          <For each={props.review.left_out}>
-            {(left) => (
-              <li>
-                <Name text={left.item} />
-                <span class="muted">{text.why[left.why]}</span>
-                <Show when={left.detail}>
-                  {(detail) => (
-                    <span class="muted">
-                      {left.why === "credential" ? text.inside : text.setting}{" "}
-                      <Name text={detail()} />
-                    </span>
-                  )}
-                </Show>
-              </li>
-            )}
-          </For>
-        </ul>
       </Show>
       <p>{text.never}</p>
       <p>{text.checked}</p>
@@ -510,50 +576,225 @@ function ReviewFolder(props: {
   );
 }
 
+const kinds = ["skill", "rule"] as const;
+
+/** Skills and rules apart. What needs reading comes first in its group: a
+    changed item with its files, and what the copy loses. */
 function Items(props: { items: readonly Common_OwnSkillsItem[] }) {
   return (
-    <ul class="own-skills-items">
-      <For each={props.items}>
-        {(item) => (
-          <li>
-            <Name text={item.name} />
-            <span class="muted">{text.kind[item.kind]}</span>
-            <Show when={item.change !== "removed"}>
-              <Show when={item.only}>
-                {(client) => (
-                  <span class="muted">{text.only(clients[client()])}</span>
+    <For each={kinds}>
+      {(kind) => {
+        const all = () => props.items.filter((item) => item.kind === kind);
+        const noted = () => all().filter(remarked);
+        const ordered = () => [
+          ...noted(),
+          ...all().filter((item) => !remarked(item)),
+        ];
+        return (
+          <Show when={all().length > 0}>
+            <div class="own-skills-group" data-kind={kind}>
+              <h6>{text.kinds[kind](all().length)}</h6>
+              <ListPreview
+                count={all().length}
+                initial={noted().length + plainNames}
+              >
+                {(limit, id) => (
+                  <ul class="own-skills-items" id={id}>
+                    <For each={ordered().slice(0, limit())}>
+                      {(item) => <ItemRow item={item} />}
+                    </For>
+                  </ul>
                 )}
-              </Show>
-              <Show when={item.everywhere}>
-                {(where) => <span>{text.everywhere[where()]}</span>}
-              </Show>
-              <Show when={item.dropped.length > 0}>
-                <span>
-                  {text.dropped} <Name text={item.dropped.join(", ")} />
-                </span>
-              </Show>
-            </Show>
-            <For each={item.files}>
-              {(file) => (
-                <span class="muted">
-                  {text.file[file.change]} <Name text={file.path} />
-                </span>
-              )}
-            </For>
-          </li>
-        )}
-      </For>
-    </ul>
+              </ListPreview>
+            </div>
+          </Show>
+        );
+      }}
+    </For>
   );
 }
 
-function AccountState(props: { account: Common_OwnSkillsAccount }) {
+function remarked(item: Common_OwnSkillsItem): boolean {
+  return (
+    item.change === "changed" ||
+    (item.change !== "removed" &&
+      (item.only !== null ||
+        item.everywhere !== null ||
+        item.dropped.length > 0))
+  );
+}
+
+function ItemRow(props: { item: Common_OwnSkillsItem }) {
+  return (
+    <li>
+      <Name text={props.item.name} />
+      <Show when={props.item.change !== "removed"}>
+        <Show when={props.item.only}>
+          {(client) => (
+            <span class="muted">{text.only(clients[client()])}</span>
+          )}
+        </Show>
+        <Show when={props.item.everywhere}>
+          {(where) => <span>{text.everywhere[where()]}</span>}
+        </Show>
+        <Show when={props.item.dropped.length > 0}>
+          <span>
+            {text.dropped} <Name text={props.item.dropped.join(", ")} />
+          </span>
+        </Show>
+      </Show>
+      <For each={props.item.files}>
+        {(file) => (
+          <span class="muted">
+            {text.file[file.change]} <Name text={file.path} />
+          </span>
+        )}
+      </For>
+    </li>
+  );
+}
+
+/** The warning that comes before a decision, read out with its two buttons. */
+function Question(props: {
+  /** What the yes does; also the button's own text. */
+  label: string;
+  /** The account it is about, for a screen reader. */
+  about?: string;
+  running: boolean;
+  onYes: () => void;
+  onCancel: () => void;
+  children: JSX.Element;
+}) {
+  const warning = createUniqueId();
+  return (
+    <div
+      class="core-confirm"
+      role="group"
+      aria-label={props.about ? `${props.label}: ${props.about}` : props.label}
+      aria-describedby={warning}
+      tabindex={-1}
+    >
+      <div class="own-skills-warning" id={warning}>
+        {props.children}
+      </div>
+      <button type="button" disabled={props.running} onClick={props.onYes}>
+        {props.label}
+      </button>
+      <button
+        type="button"
+        class="quiet"
+        disabled={props.running}
+        onClick={props.onCancel}
+      >
+        {strings.accounts.cancel}
+      </button>
+    </div>
+  );
+}
+
+const restoreErrorText: ErrorTexts = (code, details) =>
+  code === "projection_failed"
+    ? details.reason === "not_approved"
+      ? text.restoreBusy
+      : text.failed(null)
+    : accountErrorText(code, details);
+
+function AccountState(props: {
+  account: Common_OwnSkillsAccount;
+  core: CoreActions;
+  actions: AccountActions;
+  onRetry: () => Promise<void>;
+  onRestored: () => Promise<void>;
+}) {
+  const action = createAction(props.core);
+  // The pause the person was asked about. Another one means the files changed
+  // again since, and the question names the files as they are now.
+  const [asked, setAsked] = createSignal<string | null>(null);
+  let row: HTMLLIElement | undefined;
+
   const refused = () =>
     (props.account.projection.pause?.targets ?? []).flatMap((target) =>
       target.refused.map((name) => `${target.path}/${name}`),
     );
+  // An entry adehq never opens has to go first; the copy cannot replace it.
+  const restorable = () =>
+    props.account.state === "paused" && refused().length === 0
+      ? props.account.projection.pause
+      : undefined;
+
+  // A pause that ended another way takes its question along.
+  createEffect(
+    () => props.account.state === "paused",
+    (stopped) => {
+      if (!stopped) setAsked(null);
+    },
+  );
+
+  function ask() {
+    action.clear();
+    setAsked(restorable()?.pause_id ?? null);
+    arrive();
+  }
+
+  function cancel() {
+    action.clear();
+    setAsked(null);
+    arrive();
+  }
+
+  // Into the question, back to the button that opened it, or to the row when
+  // the answer took that away.
+  function arrive() {
+    flush();
+    if (!row || elsewhere(row)) return;
+    const target =
+      row.querySelector<HTMLElement>(
+        ":scope > .core-confirm, :scope > .account-actions > button",
+      ) ?? row;
+    target.focus();
+  }
+
+  async function restore() {
+    const pause = restorable();
+    if (!pause) return;
+    let done = false;
+    await action.run(async () => {
+      try {
+        const { outcome } = await props.actions.restoreProjection({
+          account_id: props.account.account_id,
+          pause_id: pause.pause_id,
+          choice: "restore",
+        });
+        done = outcome === "resolved";
+      } finally {
+        await props.onRestored();
+      }
+    });
+    if (done) setAsked(null);
+    arrive();
+  }
+
+  async function retry() {
+    await action.run(() => props.onRetry());
+    arrive();
+  }
+
+  const paths = () => (
+    <For each={props.account.projection.paths}>
+      {(path) => (
+        <p class="path">
+          <Name text={path} />
+        </p>
+      )}
+    </For>
+  );
+
   return (
-    <li data-state={props.account.state}>
+    <li
+      data-state={props.account.state}
+      tabindex={-1}
+      ref={(element) => (row = element)}
+    >
       <span>
         <Name text={props.account.label} />
         <span class="muted"> · {clients[props.account.client]}</span>
@@ -585,23 +826,68 @@ function AccountState(props: { account: Common_OwnSkillsAccount }) {
         </ul>
       </Show>
       <Show when={props.account.state === "paused"}>
-        <For each={props.account.projection.paths}>
-          {(path) => (
-            <span class="path">
-              <Name text={path} />
-            </span>
+        <Show
+          when={asked() === null ? undefined : restorable()}
+          fallback={
+            <>
+              {paths()}
+              <Show when={refused().length > 0}>
+                <span>{text.removeFirst}</span>
+                <For each={refused()}>
+                  {(path) => (
+                    <span class="path">
+                      <Name text={path} />
+                    </span>
+                  )}
+                </For>
+              </Show>
+              <Show when={restorable()}>
+                <div class="account-actions">
+                  <button
+                    type="button"
+                    aria-label={`${text.restore}: ${props.account.label}`}
+                    onClick={ask}
+                  >
+                    {text.restore}
+                  </button>
+                </div>
+              </Show>
+            </>
+          }
+        >
+          {(pause) => (
+            <Question
+              label={text.restore}
+              about={props.account.label}
+              running={action.running()}
+              onYes={() => void restore()}
+              onCancel={cancel}
+            >
+              <Show when={pause().pause_id !== asked()}>
+                <p role="status">{text.askRestoreAgain}</p>
+              </Show>
+              <p>{text.askRestore(props.account.label)}</p>
+              {paths()}
+            </Question>
           )}
-        </For>
-        <Show when={refused().length > 0}>
-          <span>{text.removeFirst}</span>
-          <For each={refused()}>
-            {(path) => (
-              <span class="path">
-                <Name text={path} />
-              </span>
-            )}
-          </For>
         </Show>
+      </Show>
+      <Show when={action.error()}>
+        {(problem) => (
+          <ErrorMessage error={problem()} texts={restoreErrorText} lineOnly />
+        )}
+      </Show>
+      <Show when={props.account.state === "failed"}>
+        <div class="account-actions">
+          <button
+            type="button"
+            aria-label={`${text.retry}: ${props.account.label}`}
+            disabled={action.running()}
+            onClick={() => void retry()}
+          >
+            {text.retry}
+          </button>
+        </div>
       </Show>
     </li>
   );

@@ -12,7 +12,8 @@
 
 .accounts h3,
 .accounts h4,
-.accounts h5 {
+.accounts h5,
+.accounts h6 {
   margin: 0;
   font-weight: 650;
 }
@@ -21,7 +22,7 @@
   font-size: var(--text-md);
 }
 
-.accounts h5 {
+.accounts :is(h5, h6) {
   font-size: var(--text-sm);
 }
 
@@ -370,6 +371,32 @@
 
 .own-skills-accounts {
   grid-template-columns: minmax(0, 1fr);
+}
+
+.own-skills-group {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.own-skills-warning {
+  display: grid;
+  flex: 1 1 100%;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.own-skills-group > h6 {
+  color: var(--text-muted);
+}
+
+.own-skills-accounts {
+  gap: var(--space-3);
+}
+
+.own-skills-accounts > li > .account-actions,
+.own-skills-accounts > li > .core-confirm {
+  margin-block-start: var(--space-2);
 }
 
 .own-skills-items > li,

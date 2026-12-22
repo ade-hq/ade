@@ -2277,7 +2277,7 @@ export type Common_account_own_skills_result = {
   on: boolean;
   folder: Common_DisplayPath | null;
   folder_state: ("same" | "changed" | "gone" | "unusable") | null;
-  can_go_back: boolean;
+  previous: Common_OwnSkillsVersion | null;
   skills: number;
   rules: number;
   accounts: Common_OwnSkillsAccount[];
@@ -2295,11 +2295,19 @@ export type Common_account_own_skills_preview_result = {
   needs_download: boolean;
 };
 
-export type Common_account_own_skills_set_args = {
-  action: "apply" | "back" | "off" | "retry";
-  folder?: Common_DisplayPath;
-  hash?: Common_Sha256Hex;
-};
+export type Common_account_own_skills_set_args =
+  | {
+      action: "apply";
+      folder: Common_DisplayPath;
+      hash: Common_Sha256Hex;
+    }
+  | {
+      action: "back" | "off";
+    }
+  | {
+      action: "retry";
+      account_id: Common_Uuid7;
+    };
 
 export type Common_account_generator_get_args = {
   account_id: Common_Uuid7;
@@ -4471,6 +4479,12 @@ export type Accounts_import_role_row = {
   effort_deferred: boolean;
 };
 
+export type Common_OwnSkillsVersion = {
+  skills: number;
+  rules: number;
+  approved_at: Common_Timestamp;
+};
+
 export type Common_OwnSkillsAccount = {
   account_id: Common_Uuid7;
   label: string;
@@ -4500,6 +4514,7 @@ export type Common_OwnSkillsLeftOut = {
     | "link"
     | "no_skill_file"
     | "no_description"
+    | "same_name"
     | "unreadable"
     | "too_large"
     | "unsupported"

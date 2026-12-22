@@ -16,10 +16,11 @@ use crate::{
     homes::{
         ProjectionError, StdFs,
         activate::NoSeam,
+        approved,
         catalogue::SourceCatalogue,
         codex_hooks,
         journal::JournalStore,
-        projector::{Choice, ProjectionState, StateName, StateStore},
+        projector::{Choice, Pending, ProjectionState, StateName, StateStore},
         running::ProcTable,
         service::{self, AccountHome, Action, Context, Outcome, Provisioned, RulesyncFinder},
         source::RunnerGit,
@@ -248,15 +249,28 @@ impl Service {
     }
 
     /// Records a projection that failed before the engine could: it shows as failed with its reason,
-    /// and the next pass does not run it again by itself.
-    pub(super) fn projection_did_not_run(&self, home: &AccountHome, cause: &ProjectionError) {
+    /// and the next pass does not run it again by itself. Work that waits with another copy than
+    /// the `wanted` one is replaced too, or that copy would still be written.
+    pub(super) fn projection_did_not_run(
+        &self,
+        home: &AccountHome,
+        cause: &ProjectionError,
+        wanted: Option<&str>,
+    ) {
         let lock = self.accounts.projections.lock(&home.account_id);
         let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let states = self.projection_states();
         let Ok(state) = states.read(&home.account_id) else {
             return;
         };
-        if !matches!(state.state, StateName::Never | StateName::Ok) {
+        let replaced = match (state.state, &state.pending) {
+            (StateName::Never | StateName::Ok, _) => true,
+            (StateName::Waiting, Some(Pending::Apply(revision))) => {
+                approved::copy_of(revision) != wanted
+            }
+            _ => false,
+        };
+        if !replaced {
             return;
         }
         let failed = ProjectionState {
@@ -537,22 +551,20 @@ fn projection_failed(account_id: &str, failure: &ProjectionError) -> Error<Error
     )
 }
 
+/// A core with accounts it created, whose homes are real folders. No Rulesync is there, and Git
+/// answers with one revision, so a generation fails with `rulesync` and downloads nothing.
 #[cfg(test)]
-mod tests {
+pub(super) mod fixture {
     use ade_platform::{
         Environment,
-        fake::{FakeConfig, platform},
+        fake::{FakeConfig, FakeHandle, platform},
     };
+    use tempfile::TempDir;
 
     use super::*;
     use crate::{
         git::refresh_git,
-        homes::{
-            Reason, Scope, TargetId, TargetKind,
-            hashing::sha256_hex,
-            journal::{Content, Image, Journal, JournalEntry},
-            rulesync::Runtime,
-        },
+        homes::{Reason, rulesync::Runtime},
         ipc,
         pty::Manager,
         store::Change,
@@ -563,10 +575,8 @@ mod tests {
         },
     };
 
-    const ACCOUNT: &str = "01a254bc-f780-7004-8004-448000000003";
     const AT: i64 = 1_796_855_000_000;
 
-    /// Recovery needs no Rulesync, and a test downloads none.
     struct NoRuntime;
 
     impl RulesyncFinder for NoRuntime {
@@ -575,8 +585,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_periodic_pass_recovers_a_write_that_was_cut_off() {
+    pub(in crate::accounts) struct Created {
+        pub service: Service,
+        pub records: Vec<AccountRecord>,
+        pub scratch: TempDir,
+        _world: FakeHandle,
+    }
+
+    pub(in crate::accounts) fn created(ids: &[&str]) -> Created {
         let scratch = tempfile::tempdir().unwrap();
         let (platform, world) = platform(FakeConfig::new(scratch.path())).unwrap();
         let guard = platform.lifetime.acquire_instance().unwrap();
@@ -584,44 +600,53 @@ mod tests {
         let paths = Arc::clone(&platform.paths);
         std::fs::create_dir_all(paths.home()).unwrap();
         let root = paths.canonicalize(scratch.path()).unwrap();
-        let home = scratch.path().join("orchard");
-        std::fs::create_dir(&home).unwrap();
-        let canonical = paths.canonicalize(&home).unwrap();
-        let record = AccountRecord {
-            account: Account {
-                id: ACCOUNT.into(),
-                client: AccountClient::ClaudeCode,
-                label: "Orchard".into(),
-                kind: AccountKind::Subscription,
-                limit_ceiling_percent: None,
-                overage: AccountOverage::None,
-                home: WireHome {
-                    path: canonical.as_str().into(),
-                    canonical_path: Some(canonical.as_str().into()),
-                    location: HomeLocation::Ade,
-                    origin: HomeOrigin::Created,
-                    state: HomeState::Ok,
-                },
-                is_default: false,
-                sign_in: AccountSignIn::default(),
-                limits: None,
-                ceiling: None,
-                projection: Projection::Ade,
-                projection_state: None,
-                created_at: timestamp(AT),
-                updated_at: timestamp(AT),
-            },
-            limit_failure: None,
-            file_id: paths.file_id(&home).unwrap(),
-            canonical,
-            sole_writer_confirmed_at: None,
-            created_at: AT,
-            updated_at: AT,
-            removed_at: None,
-        };
-        store
-            .change_accounts(&[Change::PutAccount(&record)])
-            .unwrap();
+        let records: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let label = format!("Orchard {index}");
+                let home = scratch.path().join(&label);
+                std::fs::create_dir(&home).unwrap();
+                let canonical = paths.canonicalize(&home).unwrap();
+                AccountRecord {
+                    account: Account {
+                        id: (*id).to_owned(),
+                        client: AccountClient::ClaudeCode,
+                        label,
+                        kind: AccountKind::Subscription,
+                        limit_ceiling_percent: None,
+                        overage: AccountOverage::None,
+                        home: WireHome {
+                            path: canonical.as_str().into(),
+                            canonical_path: Some(canonical.as_str().into()),
+                            location: HomeLocation::Ade,
+                            origin: HomeOrigin::Created,
+                            state: HomeState::Ok,
+                        },
+                        is_default: false,
+                        sign_in: AccountSignIn::default(),
+                        limits: None,
+                        ceiling: None,
+                        projection: Projection::Ade,
+                        projection_state: None,
+                        created_at: timestamp(AT),
+                        updated_at: timestamp(AT),
+                    },
+                    limit_failure: None,
+                    file_id: paths.file_id(&home).unwrap(),
+                    canonical,
+                    sole_writer_confirmed_at: None,
+                    created_at: AT,
+                    updated_at: AT,
+                    removed_at: None,
+                }
+            })
+            .collect();
+        for record in &records {
+            store
+                .change_accounts(&[Change::PutAccount(record)])
+                .unwrap();
+        }
 
         let service = Service::new(
             platform,
@@ -633,10 +658,9 @@ mod tests {
         .unwrap();
         *service.store.write().unwrap() = Some(Arc::new(Mutex::new(store)));
         *service.accounts.projections.finder.write().unwrap() = Some(Arc::new(NoRuntime));
-        // ADE's source repository is there with one revision, which is all a recovery asks of Git.
-        let data = &paths.dirs().data;
-        paths.ensure_private_dir(&data.join("source")).unwrap();
-        std::fs::create_dir(data.join("source").join(".git")).unwrap();
+        let source = paths.dirs().data.join("source");
+        paths.ensure_private_dir(&source).unwrap();
+        std::fs::create_dir(source.join(".git")).unwrap();
         let git = scratch.path().join("git");
         world.register_program(
             &git,
@@ -646,15 +670,39 @@ mod tests {
             }),
         );
         refresh_git(&service.git, scratch.path(), Some(git), Environment::new()).unwrap();
+        Created {
+            service,
+            records,
+            scratch,
+            _world: world,
+        }
+    }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::homes::{
+        Scope, TargetId, TargetKind,
+        hashing::sha256_hex,
+        journal::{Content, Image, Journal, JournalEntry},
+    };
+
+    const ACCOUNT: &str = "01a254bc-f780-7004-8004-448000000003";
+
+    #[test]
+    fn the_periodic_pass_recovers_a_write_that_was_cut_off() {
+        let created = fixture::created(&[ACCOUNT]);
+        let service = &created.service;
         // The core stopped after it replaced the file and before it committed the manifest.
-        let file = record.canonical.as_path().join("CLAUDE.md");
+        let file = created.records[0].canonical.as_path().join("CLAUDE.md");
         std::fs::write(&file, "pears\n").unwrap();
         let content = |bytes: &[u8]| Content::Present {
             hash: sha256_hex(bytes),
             mode: None,
         };
-        let journals = JournalStore::new(data.join("projection"), Arc::clone(&paths));
+        let paths = &service.platform.paths;
+        let journals = JournalStore::new(paths.dirs().data.join("projection"), Arc::clone(paths));
         journals
             .write(&Journal {
                 account_id: ACCOUNT.into(),

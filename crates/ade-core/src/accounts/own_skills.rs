@@ -27,14 +27,15 @@ use crate::{
         running::{ClientHome, ProcTable, processes_in_home},
         service::{AccountHome, Action},
     },
-    ipc::error,
+    ipc::{error, not_found},
     store::AccountRecord,
+    supervisor::{now, timestamp},
     wire::{
         accounts::{
             AccountClient, HomeOrigin, OwnSkills, OwnSkillsAccount, OwnSkillsAccountState,
-            OwnSkillsAction, OwnSkillsAgent, OwnSkillsChange, OwnSkillsEverywhere, OwnSkillsFile,
-            OwnSkillsFolder, OwnSkillsItem, OwnSkillsKind, OwnSkillsLeftOut, OwnSkillsPreview,
-            OwnSkillsPreviewArgs, OwnSkillsSetArgs, OwnSkillsWhy, Projection,
+            OwnSkillsAgent, OwnSkillsChange, OwnSkillsEverywhere, OwnSkillsFile, OwnSkillsFolder,
+            OwnSkillsItem, OwnSkillsKind, OwnSkillsLeftOut, OwnSkillsPreview, OwnSkillsPreviewArgs,
+            OwnSkillsSetArgs, OwnSkillsVersion, OwnSkillsWhy, Projection,
         },
         common::{Error, ErrorCode},
         events::SubscriptionData,
@@ -49,9 +50,23 @@ pub(super) struct Locks {
     /// The approved state and the copies: a decision writes a copy before the state names it, so the
     /// removal of old copies must not run in between.
     approved: Mutex<()>,
-    /// Failed accounts a decision runs again, until their run ends: they show as being written, not
-    /// as failed.
-    again: Mutex<BTreeSet<String>>,
+    again: Mutex<Again>,
+}
+
+/// Failed accounts a decision runs again. They show as being written, not as failed, until their
+/// run ends.
+#[derive(Default)]
+struct Again {
+    /// Named by a decision. The next pass takes them, so each decision runs an account once.
+    queued: BTreeSet<String>,
+    /// Taken by the pass that runs now.
+    running: BTreeSet<String>,
+}
+
+impl Again {
+    fn has(&self, account_id: &str) -> bool {
+        self.queued.contains(account_id) || self.running.contains(account_id)
+    }
 }
 
 impl Locks {
@@ -59,7 +74,7 @@ impl Locks {
         self.approved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn again(&self) -> MutexGuard<'_, BTreeSet<String>> {
+    fn again(&self) -> MutexGuard<'_, Again> {
         self.again.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -122,13 +137,14 @@ impl Service {
 
     /// Brings the created accounts to the approved copy. An account whose agents run waits, and the
     /// projection pass writes it once they are closed. Nothing happens on a machine where nobody
-    /// approved a folder.
-    pub(super) fn own_skills_pass(&self, again: bool) {
+    /// approved a folder. A pass after a person's decision (`decided`) waits for one that runs; the
+    /// periodic one leaves then.
+    pub(super) fn own_skills_pass(&self, decided: bool) {
         if !available() {
             return;
         }
         let locks = &self.accounts.projections.own;
-        let _pass = if again {
+        let _pass = if decided {
             locks.pass.lock().unwrap_or_else(PoisonError::into_inner)
         } else {
             match locks.pass.try_lock() {
@@ -137,6 +153,20 @@ impl Service {
                 Err(TryLockError::WouldBlock) => return,
             }
         };
+        // Taken before the approval is read: a decision records its approval first, so an account
+        // it names runs with that approval or a later one.
+        let again = {
+            let mut marks = locks.again();
+            marks.running = std::mem::take(&mut marks.queued);
+            marks.running.clone()
+        };
+        self.own_skills_bring(&again, decided);
+        locks.again().running.clear();
+    }
+
+    /// One pass, under its lock. Of the failed accounts it runs those in `again`.
+    fn own_skills_bring(&self, again: &BTreeSet<String>, decided: bool) {
+        let locks = &self.accounts.projections.own;
         let own = self.own_store();
         let Ok(Some(approval)) = own.read() else {
             return;
@@ -147,15 +177,15 @@ impl Service {
             let home = record_home(&record);
             if !self
                 .own_standing(&home.account_id)
-                .is_ok_and(|standing| standing.behind(wanted, again))
+                .is_ok_and(|standing| standing.behind(wanted, again.contains(&home.account_id)))
             {
                 continue;
             }
             wrote = true;
             let ran = self.projection(&home, Action::Apply);
-            locks.again().remove(&home.account_id);
+            locks.again().running.remove(&home.account_id);
             match ran {
-                Err(cause) => self.projection_did_not_run(&home, &cause),
+                Err(cause) => self.projection_did_not_run(&home, &cause, wanted),
                 // The event of the run itself came while the account still showed as being written.
                 Ok(outcome) if outcome.state().state == StateName::Failed => self.hub.publish(
                     SubscriptionData::AccountProjectionUpdated {
@@ -167,7 +197,7 @@ impl Service {
                 Ok(_) => {}
             }
         }
-        if wrote || again {
+        if wrote || decided {
             let _approved = locks.approved();
             let _ = own.prune();
         }
@@ -214,7 +244,7 @@ impl Service {
                 on: false,
                 folder: None,
                 folder_state: None,
-                can_go_back: false,
+                previous: None,
                 skills: 0,
                 rules: 0,
                 accounts: Vec::new(),
@@ -229,7 +259,15 @@ impl Service {
             Some(kept) => own.items(kept).map_err(failed)?,
             None => Vec::new(),
         };
-        let count = |kind: ItemKind| items.iter().filter(|item| item.kind == kind).count();
+        // A previous copy that cannot be read is no way back.
+        let previous = approval.previous.as_ref().and_then(|kept| {
+            let items = own.items(kept).ok()?;
+            Some(OwnSkillsVersion {
+                skills: count(&items, ItemKind::Skill),
+                rules: count(&items, ItemKind::Rule),
+                approved_at: timestamp(kept.approved_at),
+            })
+        });
         let folder_state = match current {
             Some(kept) => Some(
                 match self.own_reading(&kept.folder, &self.own_refused_homes()?) {
@@ -249,9 +287,9 @@ impl Service {
                 .or(approval.previous.as_ref())
                 .map(|kept| kept.folder.clone()),
             folder_state,
-            can_go_back: approval.previous.is_some(),
-            skills: count(ItemKind::Skill),
-            rules: count(ItemKind::Rule),
+            previous,
+            skills: count(&items, ItemKind::Skill),
+            rules: count(&items, ItemKind::Rule),
             accounts: self
                 .own_accounts()
                 .iter()
@@ -268,12 +306,7 @@ impl Service {
     ) -> Result<OwnSkillsAccount> {
         let home = record_home(record);
         let standing = self.own_standing(&home.account_id).map_err(failed)?;
-        let again = self
-            .accounts
-            .projections
-            .own
-            .again()
-            .contains(&home.account_id);
+        let again = self.accounts.projections.own.again().has(&home.account_id);
         let mut agents = Vec::new();
         let mut outside = false;
         let state = match standing.state.state {
@@ -378,16 +411,8 @@ impl Service {
         let own = self.own_store();
         {
             let _approved = self.accounts.projections.own.approved();
-            match args.action {
-                OwnSkillsAction::Apply => {
-                    let folder = args
-                        .folder
-                        .as_deref()
-                        .ok_or_else(|| invalid("/args/folder", "required"))?;
-                    let hash = args
-                        .hash
-                        .as_deref()
-                        .ok_or_else(|| invalid("/args/hash", "required"))?;
+            match args {
+                OwnSkillsSetArgs::Apply { folder, hash } => {
                     absolute(folder)?;
                     let reading = self
                         .own_reading(folder, &self.own_refused_homes()?)
@@ -396,38 +421,55 @@ impl Service {
                         return Err(refused(Refusal::NothingThere));
                     }
                     // Only what the person was shown is copied.
-                    if reading.hash != hash {
+                    if reading.hash != *hash {
                         return Err(conflict("own_skills_changed"));
                     }
-                    own.approve(folder, &reading).map_err(failed)?;
+                    own.approve(folder, &reading, now()).map_err(failed)?;
                 }
-                OwnSkillsAction::Back => {
+                OwnSkillsSetArgs::Back {} => {
                     if !own.back().map_err(failed)? {
                         return Err(conflict("own_skills_no_previous"));
                     }
                 }
-                OwnSkillsAction::Off => {
+                OwnSkillsSetArgs::Off {} => {
                     own.off().map_err(failed)?;
                 }
-                OwnSkillsAction::Retry => {}
+                OwnSkillsSetArgs::Retry { .. } => {}
             }
         }
-        for record in self.own_accounts() {
-            let id = &record.account.id;
-            if self
-                .own_standing(id)
-                .is_ok_and(|standing| standing.state.state == StateName::Failed)
-            {
-                self.accounts.projections.own.again().insert(id.clone());
-            }
-        }
+        self.own_again(match args {
+            OwnSkillsSetArgs::Retry { account_id } => Some(account_id.as_str()),
+            _ => None,
+        })?;
         let service = Arc::clone(self);
-        tokio::task::spawn_blocking(move || {
-            service.own_skills_pass(true);
-            service.accounts.projections.own.again().clear();
-        });
+        tokio::task::spawn_blocking(move || service.own_skills_pass(true));
         self.own_skills_get()
     }
+
+    /// Names the failed accounts the next pass runs again: the one a retry is about, or every one.
+    fn own_again(&self, only: Option<&str>) -> Result<()> {
+        let mut accounts = self.own_accounts();
+        if let Some(id) = only {
+            accounts.retain(|record| record.account.id == id);
+            if accounts.is_empty() {
+                return Err(not_found("account", id));
+            }
+        }
+        let failed: Vec<_> = accounts
+            .into_iter()
+            .map(|record| record.account.id)
+            .filter(|id| {
+                self.own_standing(id)
+                    .is_ok_and(|standing| standing.state.state == StateName::Failed)
+            })
+            .collect();
+        self.accounts.projections.own.again().queued.extend(failed);
+        Ok(())
+    }
+}
+
+fn count(items: &[Item], kind: ItemKind) -> usize {
+    items.iter().filter(|item| item.kind == kind).count()
 }
 
 fn absolute(folder: &str) -> Result<()> {
@@ -549,6 +591,7 @@ fn left_out(left: LeftOut) -> OwnSkillsLeftOut {
             Why::Link => OwnSkillsWhy::Link,
             Why::NoSkillFile => OwnSkillsWhy::NoSkillFile,
             Why::NoDescription => OwnSkillsWhy::NoDescription,
+            Why::SameName => OwnSkillsWhy::SameName,
             Why::Unreadable => OwnSkillsWhy::Unreadable,
             Why::TooLarge => OwnSkillsWhy::TooLarge,
             Why::Unsupported => OwnSkillsWhy::Unsupported,
@@ -562,7 +605,7 @@ fn left_out(left: LeftOut) -> OwnSkillsLeftOut {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::homes::hashing::FileDigest;
+    use crate::{accounts::projection::fixture, homes::hashing::FileDigest};
 
     fn standing(state: StateName, copy: Option<&str>, pending: Option<&str>) -> Standing {
         Standing {
@@ -607,6 +650,87 @@ mod tests {
         }
         assert!(standing(StateName::Failed, None, None).behind(Some("b"), true));
         assert!(!standing(StateName::Paused, Some("a"), None).behind(Some("b"), true));
+    }
+
+    const ONE: &str = "01a254bc-f780-7004-8004-448000000004";
+    const OTHER: &str = "01a254bc-f780-7004-8004-448000000005";
+
+    /// Accounts in one state each, on a machine where a folder with one rule is approved.
+    fn seeded(accounts: &[(&str, ProjectionState)]) -> fixture::Created {
+        let ids: Vec<_> = accounts.iter().map(|(id, _)| *id).collect();
+        let created = fixture::created(&ids);
+        let service = &created.service;
+        let folder = created.scratch.path().canonicalize().unwrap().join("mine");
+        std::fs::create_dir_all(folder.join("rules")).unwrap();
+        std::fs::write(folder.join("rules/fruit.md"), "Wash the fruit.\n").unwrap();
+        let folder = folder.to_str().unwrap();
+        let reading = service
+            .own_reading(folder, &[])
+            .unwrap_or_else(|why| panic!("refused: {why:?}"));
+        service.own_store().approve(folder, &reading, 1).unwrap();
+        for (id, state) in accounts {
+            service.projection_states().write(id, state).unwrap();
+        }
+        created
+    }
+
+    #[test]
+    fn a_retry_runs_only_the_failed_account_it_names() {
+        if !available() {
+            return;
+        }
+        let failed = || ProjectionState {
+            state: StateName::Failed,
+            reason: Some("io".into()),
+            ..ProjectionState::default()
+        };
+        let created = seeded(&[(ONE, failed()), (OTHER, failed())]);
+        let service = &created.service;
+        // A run fails again here, with a reason of its own.
+        let reasons = || {
+            [ONE, OTHER].map(|id| {
+                let state = service.projection_states().read(id).unwrap();
+                state.reason.unwrap_or_default()
+            })
+        };
+
+        service.own_skills_pass(false);
+        assert_eq!(reasons(), ["io", "io"]);
+        service.own_again(Some(ONE)).unwrap();
+        service.own_skills_pass(true);
+        assert_eq!(reasons(), ["rulesync", "io"]);
+        // Every other decision runs each failed account.
+        service.own_again(None).unwrap();
+        service.own_skills_pass(true);
+        assert_eq!(reasons(), ["rulesync", "rulesync"]);
+        let unknown = "01a254bc-f780-7004-8004-448000000006";
+        assert!(service.own_again(Some(unknown)).is_err());
+    }
+
+    #[test]
+    fn work_that_waits_with_a_replaced_copy_fails_with_the_new_decision() {
+        if !available() {
+            return;
+        }
+        let older = format!("{}+{}", "a".repeat(40), "b".repeat(64));
+        let waiting = ProjectionState {
+            state: StateName::Waiting,
+            reason: Some("client_running".into()),
+            pending: Some(Pending::Apply(older)),
+            ..ProjectionState::default()
+        };
+        let created = seeded(&[(ONE, waiting)]);
+        let service = &created.service;
+        // The run stops before the engine: ADE's own source is not there.
+        let source = service.platform.paths.dirs().data.join("source");
+        std::fs::remove_dir_all(&source).unwrap();
+        std::fs::write(&source, "").unwrap();
+
+        service.own_skills_pass(true);
+        let state = service.projection_states().read(ONE).unwrap();
+        assert_eq!(state.state, StateName::Failed);
+        assert_eq!(state.reason.as_deref(), Some("io"));
+        assert_eq!(state.pending, None);
     }
 
     #[test]

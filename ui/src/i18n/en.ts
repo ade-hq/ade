@@ -41,6 +41,7 @@ import type {
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
+  Common_OwnSkillsVersion,
 } from "../ipc/wire.generated";
 import type { CiStatus, WaitingKind } from "../overview/overview-source";
 import type { Dimension, Period, ResourcePart } from "../usage/address";
@@ -67,6 +68,11 @@ const averageLoad = new Intl.NumberFormat(locale, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
+const longDay = new Intl.DateTimeFormat(locale, {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
 const {
   numbers,
   compact,
@@ -90,6 +96,15 @@ const {
 
 /** "at 14:00" today, "Dec 12, 14:00" on another day. */
 const at = (iso: string) => (isToday(iso) ? `at ${moment(iso)}` : moment(iso));
+
+const skillsAndRules = (skills: number, rules: number) =>
+  `${counted(skills, { one: "skill", few: "skills", many: "skills", other: "skills" })}, ${counted(rules, { one: "rule", few: "rules", many: "rules", other: "rules" })}`;
+
+/** A person's own version: when they confirmed it, and what it holds. */
+const ownVersion = (version: Common_OwnSkillsVersion) => {
+  const day = new Date(version.approved_at);
+  return `${longDay.format(day)} at ${clock.format(day)}: ${skillsAndRules(version.skills, version.rules)}`;
+};
 
 /** The phases the core records for worktree operations (core-ipc.md 4.4.4, 4.4.5). */
 const phaseNames: Partial<Record<string, string>> = {
@@ -4695,33 +4710,37 @@ export const en = {
       choose: "Choose a folder",
       chooseOther: "Choose another folder",
       inUse: (skills: number, rules: number) =>
-        `Copied: ${counted(skills, { one: "skill", few: "skills", many: "skills", other: "skills" })}, ${counted(rules, { one: "rule", few: "rules", many: "rules", other: "rules" })} from`,
+        `Confirmed: ${skillsAndRules(skills, rules)} from`,
       off: "Switched off. Last folder:",
       folder: {
         same: "The folder has not changed since you confirmed it.",
         changed:
-          "The folder has changed. The accounts keep the version you confirmed until you look at the changes and confirm them.",
-        gone: "The folder is not there any more. The accounts keep the copied version.",
+          "The folder now differs from the version you confirmed. That version stays in force for the accounts until you look at the changes and confirm them.",
+        gone: "The folder is not there any more. The version you confirmed stays in force for the accounts.",
         unusable:
-          "The folder cannot be read now. The accounts keep the copied version.",
+          "The folder cannot be read now. The version you confirmed stays in force for the accounts.",
       },
       review: "Look at the changes",
       back: "Go back to the version before",
       again: "Switch on again",
       turnOff: "Switch off",
-      askBack:
-        "All accounts get the version you had before. You can come back to this one the same way.",
-      askAgain: "All accounts get the last version you confirmed.",
+      askBack: (version: Common_OwnSkillsVersion) =>
+        `All accounts go back to the version you confirmed on ${ownVersion(version)}. You can return to the present one the same way.`,
+      askAgain: (version: Common_OwnSkillsVersion) =>
+        `All accounts get the version you confirmed on ${ownVersion(version)}.`,
       askOff: `${appName} removes only what it copied into the accounts. Your folder stays as it is.`,
       waits:
         "An account with open agents gets the change after all of its agents are closed.",
       working: "Working…",
-      reviewTitle: "What would be copied from",
+      unread: "Could not read which skills and rules the accounts have.",
+      reviewTitle: "What will be copied from the folder",
+      changesTitle: "What will change in the accounts",
       moved:
         "The folder changed while you were looking. This is what it holds now.",
       nothing: "There is nothing here that can be copied.",
-      noChanges: "The skills and rules are the same as in the accounts.",
-      copied: (count: number) => `Copied (${count})`,
+      noChanges:
+        "The skills and rules are the same as in the version you confirmed.",
+      copied: (count: number) => `Will be copied (${count})`,
       change: {
         added: (count: number) => `Added (${count})`,
         changed: (count: number) => `Changed (${count})`,
@@ -4729,7 +4748,10 @@ export const en = {
       },
       same: (count: number) => `Without changes (${count})`,
       leftOut: (count: number) => `Not copied (${count})`,
-      kind: { skill: "skill", rule: "rule" },
+      kinds: {
+        skill: (count: number) => `Skills (${count})`,
+        rule: (count: number) => `Rules (${count})`,
+      },
       only: (client: string) => `only for ${client}`,
       everywhere: {
         all: "It was limited to some files. In the accounts it applies everywhere.",
@@ -4740,6 +4762,7 @@ export const en = {
       file: { added: "new file", changed: "changed", removed: "removed" },
       inside: "File:",
       setting: "Look at:",
+      stays: "Copied instead is the skill in the folder",
       why: {
         credential: "Has a file with the name of a key, a token or a sign-in.",
         hooks: `Holds hooks. ${appName} does not copy hooks.`,
@@ -4747,6 +4770,8 @@ export const en = {
         link: `Is a link to another place. ${appName} does not follow links.`,
         no_skill_file: "Has no SKILL.md file.",
         no_description: "SKILL.md has no name or no description at the top.",
+        same_name:
+          "Another skill has the same name, and an account can hold only one of them.",
         unreadable: "The settings at the top of the file cannot be read.",
         too_large: "Is too large.",
         unsupported: `Asks for something ${appName} does not set up in accounts.`,
@@ -4775,19 +4800,27 @@ export const en = {
       unnamed: "An agent without a name",
       removeFirst: `${appName} does not open this and cannot replace it. Remove it yourself:`,
       restore: `Put ${appName}'s copy back`,
+      askRestore: (label: string) =>
+        `Put ${appName}'s copy back into the account “${label}”? Everything that was changed in these files and folders will be lost: ${appName} does not save it.`,
+      askRestoreAgain:
+        "The files changed again, so the copy was not put back. This is what is changed now.",
+      restoreBusy:
+        "The copy was not put back. Close all agents of this account and try again.",
       failed: (reason: string | null): string =>
         reason === "rulesync"
           ? "The copy could not be prepared. If Node and Rulesync were being downloaded, check the connection."
           : "The copy could not be written into the account's folder.",
       retry: "Try again",
+      refusedFolder: "The folder",
+      refusedWhy: "cannot be chosen:",
       refused: {
-        gone: "There is no such folder.",
-        unreadable: "The folder cannot be read.",
-        client_home: `This is a folder an agent program or ${appName} works in. Choose a folder of your own.`,
+        gone: "it is not there.",
+        unreadable: "it cannot be read.",
+        client_home: `an agent program or ${appName} works in it. Choose a folder of your own.`,
         nothing_there:
-          "The folder has no skills and no rules to copy. They are looked for in the folders skills and rules inside it.",
+          "it has no skills and no rules to copy. They are looked for in the folders skills and rules inside it.",
         other_folders:
-          "The Rulesync settings in this folder read other folders as well. Choose the folder that holds the skills and rules themselves.",
+          "its Rulesync settings read other folders as well. Choose the folder that holds the skills and rules themselves.",
       },
       copyFailed: `${appName} could not read or write its copy of your skills and rules.`,
       noPrevious: "There is no earlier version to go back to.",

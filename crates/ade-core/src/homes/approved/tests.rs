@@ -141,7 +141,7 @@ fn a_credential_file_is_never_opened_and_the_folder_is_not_changed() {
         "{opened:?}"
     );
     // The block Rulesync needs is added to the copy only.
-    orchard.store().approve("orchard", &reading).unwrap();
+    orchard.store().approve("orchard", &reading, 1).unwrap();
     assert_eq!(
         fs::read_to_string(orchard.folder().join("rules/fruit.md")).unwrap(),
         "Wash the fruit.\n"
@@ -165,6 +165,15 @@ fn a_lost_setting_is_named() {
         "---\ntargets: [\"claudecode\"]\nglobs: [\"trees/**\"]\n---\nD\n",
     );
     orchard.put("rules/e.md", "---\ntargets: [\"cursor\"]\n---\nE\n");
+    // A list that limits nothing saves no plain `paths`.
+    orchard.put(
+        "rules/f.md",
+        "---\npaths: [\"trees/**\"]\nglobs: [\"**/*\"]\n---\nF\n",
+    );
+    orchard.put(
+        "rules/g.md",
+        "---\ntargets: [\"claudecode\"]\npaths: [\"trees/**\"]\nglobs: [\"**/*\"]\n---\nG\n",
+    );
     let reading = orchard.read();
     let everywhere: Vec<_> = reading
         .items
@@ -179,10 +188,45 @@ fn a_lost_setting_is_named() {
             ("b.md", Some(Everywhere::Codex), None),
             ("c.md", None, None),
             ("d.md", None, Some(Client::ClaudeCode)),
+            ("f.md", Some(Everywhere::All), None),
+            ("g.md", Some(Everywhere::All), Some(Client::ClaudeCode)),
         ]
     );
     assert_eq!(reading.items[0].dropped, ["allowed-tools"]);
     assert_eq!(left(&reading), [("rules/e.md", Why::OtherClient, None)]);
+}
+
+#[test]
+fn an_account_gets_one_skill_of_a_name() {
+    let Some(orchard) = Orchard::new() else {
+        return;
+    };
+    let skill = |folder: &str, name: &str, targets: &str| {
+        orchard.put(
+            &format!("skills/{folder}/SKILL.md"),
+            &format!("---\nname: {name}\ndescription: Grows\ntargets: [{targets}]\n---\nGrow.\n"),
+        );
+    };
+    // The folder called like the name stays, wherever it stands; else the first one.
+    skill("a-draft", "apple", "\"*\"");
+    skill("apple", "apple", "\"claudecode\"");
+    skill("plum-one", "plum", "\"*\"");
+    skill("plum-two", "plum", "\"codexcli\"");
+    // One for each client is no clash.
+    skill("pear-claude", "pear", "\"claudecode\"");
+    skill("pear-codex", "pear", "\"codexcli\"");
+    let reading = orchard.read();
+    assert_eq!(
+        names_of(&reading),
+        ["apple", "pear-claude", "pear-codex", "plum-one"]
+    );
+    assert_eq!(
+        left(&reading),
+        [
+            ("skills/a-draft", Why::SameName, Some("apple")),
+            ("skills/plum-two", Why::SameName, Some("plum-one")),
+        ]
+    );
 }
 
 #[test]
@@ -228,7 +272,7 @@ fn the_kept_copy_reads_as_what_was_approved_and_the_way_back_survives_the_folder
     orchard.put("skills/marker/SKILL.md", MARKER);
     orchard.put("rules/fruit.md", "Wash the fruit.\n");
     let first = orchard.read();
-    store.approve("orchard", &first).unwrap();
+    store.approve("orchard", &first, 1_000).unwrap();
     let approval = store.read().unwrap().unwrap();
     let kept = approval.current.clone().unwrap();
     assert_eq!(kept.hash, first.hash);
@@ -238,9 +282,9 @@ fn the_kept_copy_reads_as_what_was_approved_and_the_way_back_survives_the_folder
     orchard.put("rules/fruit.md", "Peel the fruit.\n");
     let second = orchard.read();
     assert_ne!(second.hash, first.hash);
-    store.approve("orchard", &second).unwrap();
-    // The same content again is not a new version.
-    store.approve("orchard", &second).unwrap();
+    store.approve("orchard", &second, 2_000).unwrap();
+    // The same content again is not a new version, only a later confirmation.
+    store.approve("orchard", &second, 3_000).unwrap();
     fs::remove_dir_all(orchard.folder()).unwrap();
     assert!(store.back().unwrap());
     let approval = store.read().unwrap().unwrap();
@@ -248,6 +292,15 @@ fn the_kept_copy_reads_as_what_was_approved_and_the_way_back_survives_the_folder
     assert_eq!(current.hash, first.hash);
     assert_eq!(approval.previous.unwrap().hash, second.hash);
     assert_eq!(store.items(&current).unwrap(), first.items);
+    // Each version keeps the time it was confirmed at, there and back again.
+    let times = || {
+        let approval = store.read().unwrap().unwrap();
+        [approval.current, approval.previous].map(|kept| kept.map(|kept| kept.approved_at))
+    };
+    assert_eq!(times(), [Some(1_000), Some(3_000)]);
+    assert!(store.back().unwrap());
+    assert_eq!(times(), [Some(3_000), Some(1_000)]);
+    assert!(store.back().unwrap());
 
     assert!(store.off().unwrap());
     let approval = store.read().unwrap().unwrap();
@@ -269,7 +322,7 @@ fn only_copies_that_can_be_written_again_are_kept() {
     for text in ["one\n", "two\n", "three\n", "four\n"] {
         orchard.put("rules/fruit.md", text);
         let reading = orchard.read();
-        store.approve("orchard", &reading).unwrap();
+        store.approve("orchard", &reading, 1).unwrap();
         hashes.push(reading.hash);
     }
     // Waiting work of an account still names the second copy.
