@@ -93,7 +93,7 @@ pub const fn can_kill_recovery_survivors() -> bool {
     cfg!(any(target_os = "linux", target_os = "windows"))
 }
 
-/// What the OS shows about one process, from one read (1.5.4).
+/// What the OS shows about one process; both values belong to the same process (1.5.4).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ProcessFacts {
     pub parent: u32,

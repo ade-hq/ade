@@ -1579,7 +1579,7 @@ mod proof {
                 let result = match observation.started {
                     None => "not_proven",
                     Some(_) if right => "proven",
-                    Some(_) if !expected => "not_started_as_expected",
+                    Some(false) if !expected => "not_started_as_expected",
                     Some(_) => "failed",
                 };
                 emit(&format!(

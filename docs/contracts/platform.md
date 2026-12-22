@@ -625,7 +625,7 @@ ADE-9b judges a tree its running instance still holds by `ProcessTree::unit()` a
 Four free functions beside the traits read a process the caller did not start through this crate: the Codex process check (homes.md 3.3) uses them, and a check that walks from a socket peer up to a role's root process can.
 
 ```rust
-/// Parent and start time from one read. `start` is in the unit of `ProcessIdentity::started` (1.3).
+/// Parent and start time of the same process. `start` is in the unit of `ProcessIdentity::started` (1.3).
 pub struct ProcessFacts { pub parent: u32, pub start: u64 }
 pub fn process_facts(pid: u32) -> Option<ProcessFacts>;
 /// Whether the process with this id and start time still runs; an unreaped one that ended does not.
@@ -636,7 +636,7 @@ pub fn process_program(pid: u32) -> Option<PathBuf>;
 pub fn process_children(pid: u32) -> Vec<u32>;
 ```
 
-- Linux reads `/proc/<pid>`. macOS calls `proc_pidinfo(PROC_PIDTBSDINFO)`, `proc_pidpath` and `proc_listchildpids`. Windows opens the process, so that its id cannot be reused meanwhile, and reads `GetProcessTimes`, `QueryFullProcessImageNameW` and the parent ids of a `CreateToolhelp32Snapshot`; the program is the path `std::fs::canonicalize` gives, with its `\\?\` prefix.
+- Linux reads `/proc/<pid>`. macOS calls `proc_pidinfo(PROC_PIDTBSDINFO)`, `proc_pidpath` and `proc_listchildpids`. On both, the parent and the start time come from one read. Windows takes them in two reads while it holds the process open, so that its id cannot be reused meanwhile: it uses `GetProcessTimes`, `QueryFullProcessImageNameW` and the parent ids of a `CreateToolhelp32Snapshot`; the program is the path `std::fs::canonicalize` gives, with its `\\?\` prefix.
 - `None` means that nothing was learned: the process is gone, or it belongs to another user and the OS does not show it. A caller treats that as "not confirmed". There is no error to handle and no panic.
 - On Linux and macOS an ended process that its parent has not reaped keeps its facts and has no program. On Windows an ended process has neither, even while someone holds a handle to it.
 - A Windows process keeps its parent's id after the parent has ended, and the id can be reused. `process_children` leaves out a process that started before the parent asked about; a caller that walks up compares the start times itself (homes.md 3.3).

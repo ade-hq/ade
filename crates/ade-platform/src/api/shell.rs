@@ -61,13 +61,15 @@ pub fn is_plain_hook_path(path: &str) -> bool {
 
 /// The string that starts `program` with `args` as a Codex hook on Windows (homes.md 3.2), where
 /// PowerShell runs it and `cmd.exe` is the fallback. A plain path goes without quotes and with
-/// forward slashes, which both start. Any other path needs PowerShell's call operator.
+/// forward slashes, which both start. Any other path needs PowerShell's call operator, and a
+/// backtick before each `$` and backtick, which PowerShell would expand inside the quotes.
 pub fn windows_shell_hook_command(program: &str, args: &[&str]) -> String {
     let slashes = program.replace('\\', "/");
     let mut command = if is_plain_hook_path(&slashes) {
         slashes
     } else {
-        format!("& {}", quote_hook_argument_for(HostOs::Windows, program))
+        let literal = program.replace('`', "``").replace('$', "`$");
+        format!("& {}", quote_hook_argument_for(HostOs::Windows, &literal))
     };
     for arg in args {
         command.push(' ');
@@ -266,6 +268,10 @@ mod tests {
                 r#"& "D:\with a space\ade\bin\ade-hook.exe""#,
             ),
             (r"C:\R&D\ade-hook.exe", r#"& "C:\R&D\ade-hook.exe""#),
+            (
+                r"D:\$team\a`b\ade-hook.exe",
+                r#"& "D:\`$team\a``b\ade-hook.exe""#,
+            ),
             (
                 "C:\\Jos\u{e9}\\ade-hook.exe",
                 "& \"C:\\Jos\u{e9}\\ade-hook.exe\"",
