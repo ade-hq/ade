@@ -582,6 +582,7 @@ mod tests {
         let guard = platform.lifetime.acquire_instance().unwrap();
         let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
         let paths = Arc::clone(&platform.paths);
+        std::fs::create_dir_all(paths.home()).unwrap();
         let root = paths.canonicalize(scratch.path()).unwrap();
         let home = scratch.path().join("orchard");
         std::fs::create_dir(&home).unwrap();
