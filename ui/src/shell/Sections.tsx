@@ -4,6 +4,7 @@ import { For, Show, createEffect, useContext } from "solid-js";
 import { CoreSystemState } from "../core/CoreStatus";
 import { ProjectsSourceContext } from "../data/projects-source";
 import { strings } from "../strings";
+import { useWaiting } from "../waiting/waiting";
 import { ChevronDown } from "./icons";
 import { useNotice } from "./notice";
 import { showPlaceholderControls } from "./placeholder-controls";
@@ -20,6 +21,49 @@ export function opensInPlace(event: MouseEvent): boolean {
     !event.ctrlKey &&
     !event.shiftKey &&
     !event.altKey
+  );
+}
+
+/**
+ * How much waits, beside «Обзор» and outside its link, whose name stays the
+ * section's. A list that did not answer marks the count, so that it is never
+ * taken for all there is; nothing shows only once every list said so.
+ */
+function WaitingCount() {
+  const waiting = useWaiting();
+  const said = () => {
+    const state = waiting?.state();
+    if (!waiting || !state || state === "away") return null;
+    const total = waiting.total();
+    if (state === "failed")
+      return {
+        state,
+        shown: total > 0 ? `${strings.number(total)} !` : "!",
+        read: strings.waiting.countFailed(total),
+      };
+    if (total > 0)
+      return {
+        state,
+        shown: strings.number(total),
+        read: strings.waiting.count(total),
+      };
+    return state === "loading"
+      ? { state, shown: "…", read: strings.waiting.loading }
+      : null;
+  };
+  return (
+    <Show when={said()}>
+      {(count) => (
+        <span
+          class="section-count"
+          data-state={count().state}
+          title={count().read}
+        >
+          <span aria-hidden="true">{count().shown}</span>
+          <span class="visually-hidden">{count().read}</span>
+        </span>
+      )}
+    </Show>
   );
 }
 
@@ -41,6 +85,9 @@ function SectionsNav(props: SectionsProps) {
           <SectionIcon />
           <span>{text.sections[titleKey]}</span>
         </a>
+        <Show when={section === "overview"}>
+          <WaitingCount />
+        </Show>
       </li>
     );
   };

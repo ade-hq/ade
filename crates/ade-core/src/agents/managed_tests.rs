@@ -410,6 +410,96 @@ fn replays_recorded_claude_approval_results_resume_and_transcript() {
 }
 
 #[test]
+fn permission_follows_the_requests_and_not_the_hooks() {
+    use crate::agents::claude::{Generation, LaunchedGeneration};
+    use crate::wire::agents::{AdapterState, ReportArgs};
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, _output, _frames) = fixture(root.path());
+    let mut role = Generation::launched(LaunchedGeneration {
+        binding: serde_json::from_value(json!({
+            "role_id": "01a254bc-f780-7009-8009-5eed00000009",
+            "client": "claude_code", "session_mode": "new",
+            "session": {"client": "claude_code", "id": id(9),
+                        "verification": "pending", "resumable": false},
+            "state": "starting", "state_since": "2026-12-16T00:00:00Z",
+            "notes": ["managed_dialogue"],
+        }))
+        .unwrap(),
+        generation: 1,
+        home: root.path().to_owned(),
+        previous: None,
+        prompt_passed: false,
+        reports_enabled: true,
+    });
+    let hook = |role: &mut Generation, event: &str| {
+        let report: ReportArgs = serde_json::from_value(json!({
+            "terminal_id": "01a254bc-f780-7006-8006-5eed00000006", "generation": 1,
+            "source": "claude_hook", "event": event, "truncated": false, "payload_bytes": 2,
+            "payload": {"hook_event_name": event, "session_id": id(9), "source": "startup"},
+        }))
+        .unwrap();
+        role.report(&report, 1);
+    };
+    let ask = |runtime: &mut Runtime, request: &str| {
+        runtime
+            .frame(&json!({
+                "type":"control_request", "request_id":request,
+                "request":{"subtype":"can_use_tool", "tool_name":"Bash", "input":{}}
+            }))
+            .unwrap();
+    };
+    let decide = |runtime: &mut Runtime, request: &str, allow: bool| {
+        runtime
+            .action(&DialogueTurnAction::Decide {
+                request_id: request.into(),
+                allow,
+            })
+            .unwrap();
+    };
+    let look = |runtime: &mut Runtime, role: &mut Generation| {
+        let permission = runtime.permission();
+        if let Some(permission) = permission {
+            role.permission(permission, 1);
+        }
+        (permission, role.binding.state)
+    };
+
+    hook(&mut role, "SessionStart");
+    hook(&mut role, "UserPromptSubmit");
+    assert_eq!(look(&mut runtime, &mut role), (None, AdapterState::Running));
+    // The hook is a moment ahead of the request.
+    hook(&mut role, "PermissionRequest");
+    let waiting = AdapterState::WaitingApproval;
+    assert_eq!(look(&mut runtime, &mut role), (None, waiting));
+    ask(&mut runtime, "first");
+    ask(&mut runtime, "second");
+    assert_eq!(
+        look(&mut runtime, &mut role),
+        (Some(Permission::Asked), waiting)
+    );
+    assert_eq!(
+        look(&mut runtime, &mut role),
+        (Some(Permission::Waits), waiting)
+    );
+    // The first tool has run, and the second request still waits.
+    decide(&mut runtime, "first", true);
+    hook(&mut role, "PostToolUse");
+    assert_eq!(role.binding.state, AdapterState::Running);
+    assert_eq!(
+        look(&mut runtime, &mut role),
+        (Some(Permission::Asked), waiting)
+    );
+    // A denial brings no hook.
+    decide(&mut runtime, "second", false);
+    assert_eq!(
+        look(&mut runtime, &mut role),
+        (Some(Permission::Settled), AdapterState::Running)
+    );
+    assert_eq!(look(&mut runtime, &mut role), (None, AdapterState::Running));
+}
+
+#[test]
 fn uncertain_vendor_write_holds_the_queue_until_reconciled() {
     let root = tempfile::tempdir().unwrap();
     let (mut runtime, output, _frames) = fixture(root.path());

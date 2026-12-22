@@ -219,9 +219,11 @@ const deliveryTone: Record<
 
 /** The owner's answer to a question, under it or in «Ждёт вас». */
 export function AnswerForm(props: {
-  session: TeamSession;
+  session: Pick<TeamSession, "answer">;
   questionId: string;
   asker: string;
+  /** Holds what is typed, by question, for a form that may leave the page. */
+  drafts?: Map<string, string>;
   /** Move focus into the field once shown. */
   focus?: boolean;
 }) {
@@ -241,6 +243,7 @@ export function AnswerForm(props: {
     try {
       await props.session.answer(props.questionId, body);
       if (field) field.value = "";
+      props.drafts?.delete(props.questionId);
       notice.say(detail.answer.sent(props.asker));
     } catch (cause) {
       setError({ cause });
@@ -264,7 +267,13 @@ export function AnswerForm(props: {
           id={fieldId}
           rows="2"
           data-answer={props.questionId}
-          ref={(element) => (field = element)}
+          ref={(element) => {
+            field = element;
+            element.value = props.drafts?.get(props.questionId) ?? "";
+          }}
+          onInput={(event) =>
+            props.drafts?.set(props.questionId, event.currentTarget.value)
+          }
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
               event.preventDefault();

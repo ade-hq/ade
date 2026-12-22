@@ -1545,6 +1545,41 @@ export const en = {
     dismissResult: "Dismiss run status",
     openOutput: "Open last run output",
   },
+  /** «Обзор»: what waits for the owner over all projects. */
+  waiting: {
+    kinds: {
+      proposals: "Proposals",
+      questions: "Questions",
+      permissions: "Agents asking for permission",
+      approvals: "Approval requests",
+      moves: "Blocked account moves",
+      merges: "Ready to merge",
+    },
+    /** Said where the kind's rows would stand. */
+    failed: {
+      proposals: (project: string) =>
+        `Could not read the proposals of “${project}”.`,
+      questions: (project: string) =>
+        `Could not read the questions of “${project}”.`,
+      permissions: () => "Could not read what agents ask permission for.",
+      approvals: () => "Could not read the approval requests.",
+      moves: () => "Could not read the blocked account moves.",
+      merges: (project: string) =>
+        `Could not check what is ready to merge in “${project}”.`,
+    },
+    retry: "Retry",
+    loading: "Checking what is waiting for you…",
+    away: "Waiting for the adehq core.",
+    asksPermission: (role: string) => `${role}: your permission is needed`,
+    openDialogue: "Open dialogue",
+    requestUnread: "Could not read the agent’s request.",
+    openTask: "Open task",
+    /** The count in the left panel, as it is read out. */
+    count: (count: number) => `Waiting for you: ${count}`,
+    countFailed: (count: number) =>
+      `Waiting for you: ${count}. Not everything could be read.`,
+  },
+
   ownerPages: {
     sections: "Agent sections",
     roles: "Roles",

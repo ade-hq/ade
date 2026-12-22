@@ -548,6 +548,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
 
   const control: ControlActions = {
     approvals: store.approvals,
+    approvalsRead: store.approvalsRead,
+    rereadApprovals: store.rereadApprovals,
     async decide(approvalId, decision) {
       const { approval } = await live().request("control.approval.decide", {
         approval_id: approvalId,

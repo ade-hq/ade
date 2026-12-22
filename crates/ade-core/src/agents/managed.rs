@@ -206,6 +206,19 @@ struct TransportState {
     vendor_busy: bool,
     fault: bool,
     approvals: VecDeque<Approval>,
+    /// The request `permission` last named as waiting.
+    named: Option<String>,
+}
+
+/// What became of the vendor's permission requests since the last look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Permission {
+    /// A request the owner was not asked before waits now.
+    Asked,
+    /// The same request still waits.
+    Waits,
+    /// The last request was answered or withdrawn.
+    Settled,
 }
 
 struct Approval {
@@ -438,6 +451,24 @@ impl Runtime {
             .filter(|_| !self.transport.fault)
             .map(Approval::view);
         Ok(view)
+    }
+
+    /// `None` while nothing was asked since the last answer. The hook of the next request can
+    /// come before the request itself, so this says nothing against it.
+    pub(crate) fn permission(&mut self) -> Option<Permission> {
+        let waits = self
+            .transport
+            .approvals
+            .front()
+            .filter(|_| !self.transport.fault)
+            .map(|approval| approval.id.clone());
+        let before = std::mem::replace(&mut self.transport.named, waits);
+        match (&before, &self.transport.named) {
+            (None, None) => None,
+            (Some(_), None) => Some(Permission::Settled),
+            (before, now) if *before == *now => Some(Permission::Waits),
+            _ => Some(Permission::Asked),
+        }
     }
 
     pub(crate) fn noticed(&self) -> Vec<String> {

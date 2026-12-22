@@ -199,6 +199,10 @@ export interface ControlAccount {
 export interface ControlActions {
   /** The approvals the core keeps, each in its last known state. */
   approvals(): readonly Common_ControlApproval[];
+  /** Whether the core has given that list; a source without reads has it. */
+  approvalsRead?(): "loading" | "ready" | "failed";
+  /** Reads the list again after a refusal. */
+  rereadApprovals?(): Promise<void>;
   decide(
     approvalId: string,
     decision: "approve" | "deny",

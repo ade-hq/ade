@@ -39,6 +39,41 @@ fn waiting_and_limit_notify_each_channel_once_per_episode() {
 }
 
 #[test]
+fn what_the_owner_is_asked_is_announced_in_the_interface_language() {
+    use waiting::Language;
+    for (chosen, system, language) in [
+        (Some("ru"), Some("en-US"), Language::Russian),
+        (Some("en"), Some("ru-RU"), Language::English),
+        (None, Some("ru-RU"), Language::Russian),
+        (None, Some("ru"), Language::Russian),
+        (None, Some("de-DE"), Language::English),
+        (None, None, Language::English),
+    ] {
+        assert_eq!(
+            Language::of(chosen, system),
+            language,
+            "{chosen:?} {system:?}"
+        );
+    }
+    assert_eq!(
+        Asks::Question.words(Language::Russian),
+        ("Задаёт вам вопрос", "Открыть вопрос")
+    );
+    assert_eq!(
+        Asks::Proposal.words(Language::Russian),
+        ("Ждёт вашего решения по предложению", "Открыть предложение")
+    );
+    assert_eq!(
+        Asks::Permission.words(Language::Russian),
+        ("Нужно ваше разрешение", "Открыть запрос")
+    );
+    assert_eq!(
+        Asks::Proposal.words(Language::English),
+        ("Waits for your decision on a proposal", "Open the proposal")
+    );
+}
+
+#[test]
 fn a_quiet_episode_rearms_on_output_but_an_explicit_wait_does_not() {
     let mut episode = Episode::default();
     assert_eq!(episode.record(Signal::Quiet), Some(Reason::NoOutput));

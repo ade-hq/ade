@@ -903,6 +903,19 @@ A notice contains the project, agent, reason, and a terminal link when a
 remote endpoint is configured. The link uses the existing phone session
 and carries the project and terminal IDs with no pairing credential.
 
+A question to the owner and a proposal round are announced once each, when
+the core stores them: a repeated request, a restart and a reconnect announce
+nothing again, and an import of proposals announces nothing. So is each
+permission request of a role in a managed dialogue (adapters 13.6), in place of
+the approval notice of its waiting episode. The notice names the project and
+who asks, never the text. Its link opens the row in the list of what waits over
+all projects (`?section=overview&waiting=<ID>`, with the ID of the message, of
+the proposal, or of the role's terminal). These notices are in the language of the interface. The core
+reads the `language` setting, which the window and the phone save with
+`settings.set`; while it is `system` or was never saved, the core takes the
+desktop's message locale on Linux, by the rule the window uses, and English
+elsewhere. The other notices are in English.
+
 On Linux the desktop channel uses the session bus. Telegram setup is an
 owner-only operation. `notifications.connect_telegram` starts a pairing
 attempt and `notifications.status` supplies its state and one-time Start

@@ -3,6 +3,7 @@ import { CoreError, type CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { ManagedApproval } from "./ManagedApproval";
 
 const text = strings.terminal.dialogue.composer;
 type Action = Args<"dialogue.turn">["action"];
@@ -164,42 +165,17 @@ export function ManagedComposer(props: {
     >
       <Show when={view()?.approval}>
         {(approval) => (
-          <div class="managed-approval">
-            <p>{text.permission(approval().tool)}</p>
-            <pre>{approval().input}</pre>
-            <div class="managed-actions">
-              <button
-                type="button"
-                class="quiet"
-                disabled={sending()}
-                onClick={() =>
-                  void change({
-                    kind: "decide",
-                    request_id: approval().request_id,
-                    allow: false,
-                  })
-                }
-              >
-                {text.deny}
-              </button>
-              <Show when={approval().can_allow}>
-                <button
-                  type="button"
-                  class="primary"
-                  disabled={sending()}
-                  onClick={() =>
-                    void change({
-                      kind: "decide",
-                      request_id: approval().request_id,
-                      allow: true,
-                    })
-                  }
-                >
-                  {text.allow}
-                </button>
-              </Show>
-            </div>
-          </div>
+          <ManagedApproval
+            approval={approval()}
+            disabled={sending()}
+            onDecide={(allow) =>
+              void change({
+                kind: "decide",
+                request_id: approval().request_id,
+                allow,
+              })
+            }
+          />
         )}
       </Show>
       <div class="managed-status muted" role="status">

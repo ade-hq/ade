@@ -99,6 +99,10 @@ export function createCoreStore(
   const [approvals, setApprovals] = createSignal<
     readonly Common_ControlApproval[]
   >([]);
+  // A refused read of that list is said where the approvals stand.
+  const [approvalsRead, setApprovalsRead] = createSignal<
+    "loading" | "ready" | "failed"
+  >("loading");
   const [sessions, setSessions] = createSignal<
     readonly Common_ControlSession[]
   >([]);
@@ -305,9 +309,7 @@ export function createCoreStore(
     const currentRead = () =>
       current === subscription && subscription.sub === sub;
     void Promise.allSettled([
-      client.request("control.approval.list", {}, ({ approvals }) => {
-        if (currentRead()) listedApprovals(approvals);
-      }),
+      readApprovals(client, currentRead),
       client.request("control.session.list", {}, ({ sessions }) => {
         if (currentRead()) setSessions(sessions);
       }),
@@ -317,6 +319,20 @@ export function createCoreStore(
         setRolesReady(true);
       }),
     ]);
+  }
+
+  /** Every approval the core keeps; a refused read is said, not left out. */
+  async function readApprovals(client: CoreClient, wanted: () => boolean) {
+    setApprovalsRead("loading");
+    try {
+      await client.request("control.approval.list", {}, ({ approvals }) => {
+        if (!wanted()) return;
+        listedApprovals(approvals);
+        setApprovalsRead("ready");
+      });
+    } catch {
+      if (wanted()) setApprovalsRead("failed");
+    }
   }
 
   /** What `control.approval.list` names, merged with what events brought. */
@@ -494,6 +510,16 @@ export function createCoreStore(
     },
     accountsLive,
     approvals,
+    approvalsRead,
+    /** Reads the approvals again on the live subscription, after a refusal. */
+    async rereadApprovals() {
+      const subscription = current;
+      if (subscription)
+        await readApprovals(
+          subscription.client,
+          () => current === subscription,
+        );
+    },
     listedApprovals,
     sessions,
     roles,

@@ -29,6 +29,7 @@ import type {
   Common_AccountLimitWindow,
   Common_ControlApproval,
   Common_Terminal,
+  Owner_pages_proposal,
 } from "../ipc/wire.generated";
 import type { AccountActions, ControlActions } from "../data/projects-source";
 import { LimitRing } from "../overview/LimitRing";
@@ -39,6 +40,17 @@ import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
+import {
+  useWaiting,
+  type Waiting as WaitingList,
+  type WaitingRows,
+} from "../waiting/waiting";
+import {
+  ProposalRow,
+  ReadFailed,
+  Rows,
+  keepFocus,
+} from "../waiting/WaitingRows";
 import { pendingApprovals } from "./approvals";
 import {
   ApprovalRows,
@@ -121,11 +133,33 @@ export function SingleAgent(props: {
       ? pendingApprovals(actions.approvals(), props.controls.projectId())
       : [];
   });
+  // Its tab for agents is hidden, so this project's proposals stand here.
+  const list = useWaiting();
+  const proposals = createMemo(() => {
+    const all = list?.proposals();
+    const projectId = props.controls.projectId();
+    return all
+      ? {
+          ...all,
+          rows: all.rows.filter((row) => row.project_id === projectId),
+          failed: all.failed.filter((id) => id === projectId),
+        }
+      : null;
+  });
   const anyWaiting = () =>
     waiting() !== null ||
     approvals().length > 0 ||
+    Boolean(proposals()?.rows.length || proposals()?.failed.length) ||
     keptConsents(props.controls.projectId()).length > 0;
   let top: HTMLDivElement | undefined;
+  const noteFocus = keepFocus(
+    () => top,
+    () => proposals()?.rows.map((row) => row.id) ?? [],
+    () =>
+      top?.querySelector<HTMLElement>(
+        ".ov-agent-waiting h3, .single-agent-waiting-none",
+      ),
+  );
   return (
     <section class="single-agent" aria-labelledby={heading}>
       <h3 id={heading} class="visually-hidden">
@@ -137,6 +171,7 @@ export function SingleAgent(props: {
         class="single-agent-top"
         data-waiting={anyWaiting() ? "" : undefined}
         ref={(element) => (top = element)}
+        onFocusIn={noteFocus}
       >
         <div class="single-agent-card">
           <Show when={client()}>
@@ -247,6 +282,8 @@ export function SingleAgent(props: {
             approvals={approvals()}
             actions={control()}
             projectId={props.controls.projectId()}
+            proposals={proposals()}
+            waiting={list}
             afterLast={() => () =>
               top?.querySelector<HTMLElement>(".single-agent-waiting-none")
             }
@@ -588,6 +625,9 @@ function AgentWaiting(props: {
   approvals: readonly Common_ControlApproval[];
   actions: ControlActions | null;
   projectId: string;
+  /** This project's part of what waits over all projects. */
+  proposals: WaitingRows<Owner_pages_proposal> | null;
+  waiting: WaitingList | null;
   afterLast: () => () => HTMLElement | null | undefined;
 }) {
   const minutes = () => {
@@ -600,7 +640,11 @@ function AgentWaiting(props: {
     <Card
       area="agent-waiting"
       title={strings.overview.waiting.title}
-      count={(props.kind ? 1 : 0) + props.approvals.length}
+      count={
+        (props.kind ? 1 : 0) +
+        props.approvals.length +
+        (props.proposals?.rows.length ?? 0)
+      }
     >
       <Show when={props.kind}>
         {(kind) => (
@@ -623,6 +667,28 @@ function AgentWaiting(props: {
               </button>
             </li>
           </ul>
+        )}
+      </Show>
+      <Show when={props.waiting}>
+        {(waiting) => (
+          <>
+            <Show when={props.proposals?.failed.length}>
+              <ReadFailed
+                said={strings.waiting.failed.proposals(
+                  waiting().projectName(props.projectId) ?? "",
+                )}
+                onRetry={() => waiting().retry(props.projectId)}
+              />
+            </Show>
+            <Show when={props.proposals?.rows.length}>
+              <Rows
+                rows={props.proposals?.rows ?? []}
+                label={strings.waiting.kinds.proposals}
+              >
+                {(row) => <ProposalRow proposal={row()} waiting={waiting()} />}
+              </Rows>
+            </Show>
+          </>
         )}
       </Show>
       <KeptConsents projectId={props.projectId} />
