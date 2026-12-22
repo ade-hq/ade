@@ -349,6 +349,77 @@ impl Failure {
 
 #[cfg(test)]
 mod tests {
+    use std::{ffi::OsString, io::Write as _};
+
+    use super::Args;
+
+    /// The commands a text names: each one stands between backticks and starts with `ade `.
+    fn commands(source: &str) -> Vec<&str> {
+        source
+            .lines()
+            .filter(|line| !line.starts_with("//"))
+            .flat_map(|line| line.split('`').skip(1).step_by(2))
+            .filter_map(|quoted| quoted.strip_prefix("ade "))
+            .collect()
+    }
+
+    /// Runs `line` through the parser of the command line, a word in capitals as a value.
+    fn parses(line: &str, file: &str) -> Result<(), String> {
+        let words = line
+            .split_whitespace()
+            .map(|word| {
+                OsString::from(match word {
+                    "FILE" => file,
+                    "ID" => "01a254bc-f780-7001-8001-5eed00000001",
+                    "CLIENT" => "claude_code",
+                    _ => word,
+                })
+            })
+            .collect();
+        Args::parse(words, false)
+            .map(|_| ())
+            .map_err(|failure| failure.error.message)
+    }
+
+    #[test]
+    fn every_command_of_the_introductions_exists() {
+        // The findings of a review are a JSON array, and any other file may hold one too.
+        let mut file = tempfile::NamedTempFile::new().expect("a file for FILE");
+        file.write_all(b"[]").expect("its content");
+        let file = file.path().to_str().expect("a UTF-8 path");
+        for (language, source) in [
+            (
+                "en",
+                include_str!("../../../../ui/src/i18n/introductions/en.ts"),
+            ),
+            (
+                "ru",
+                include_str!("../../../../ui/src/i18n/introductions/ru.ts"),
+            ),
+        ] {
+            let commands = commands(source);
+            for family in ["task", "role", "mail", "proposal", "decision", "review"] {
+                assert!(
+                    commands.iter().any(|line| line.starts_with(family)),
+                    "{language}: no {family} command found"
+                );
+            }
+            for line in commands {
+                if let Err(message) = parses(line, file) {
+                    panic!("{language}: ade {line}: {message}");
+                }
+            }
+        }
+        // A command, an action or a flag under another name turns the check red.
+        for renamed in [
+            "tasks list",
+            "task finish KEY --ready --summary TEXT",
+            "mail send --to ROLE --file FILE",
+        ] {
+            assert!(parses(renamed, file).is_err(), "ade {renamed}");
+        }
+    }
+
     #[test]
     fn rpm_overlay_installs_the_staged_cli_launcher() {
         let overlay: serde_json::Value = serde_json::from_str(include_str!(

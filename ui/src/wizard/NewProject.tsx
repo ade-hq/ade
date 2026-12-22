@@ -469,7 +469,10 @@ export function NewProject(props: {
               {text.agents.question}
             </h3>
             <Show when={creation()}>
-              <CoreAgentsStep accounts={core?.accounts() ?? null} />
+              <CoreAgentsStep
+                accounts={core?.accounts() ?? null}
+                control={creation()?.roleControl() ?? false}
+              />
             </Show>
             <Show when={!creation()}>
               <Errored

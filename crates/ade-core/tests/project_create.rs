@@ -1284,6 +1284,53 @@ fn a_crash_after_the_fixture_counted_its_launch_continues_to_exactly_one_launch(
     );
 }
 
+/// The introductions a wizard sends (projects.md 1.1): the PM's goes out with its one launch, also
+/// when the request is repeated, and the lead's waits in the store for its own first start.
+#[test]
+fn a_repeated_creation_sends_each_first_message_once() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let mut args = team("told", Some(&account));
+    args["roles"][0]["prompt"] = json!("You are the PM");
+    args["roles"][1]["prompt"] = json!("You are the lead");
+    let (_, hash) = core.plan(&args);
+    let request = json!({"args": args, "plan_hash": hash});
+    let op_id = Uuid::now_v7();
+    let first = core
+        .main
+        .call("project.create", request.clone(), Some(op_id));
+    assert_eq!(first["ok"], true, "{first}");
+    until_launches(&mut core, 1);
+    let again = core.main.call("project.create", request, Some(op_id));
+    assert_eq!(
+        again["result"]["creation"]["id"], first["result"]["creation"]["id"],
+        "{again}"
+    );
+    assert_eq!(core.launches(), 1);
+    let project = first["result"]["project"]["id"].as_str().unwrap();
+    assert_eq!(core.terminals(project).len(), 1);
+    let database = core.database();
+    let launches: Vec<String> = database
+        .prepare("SELECT launch FROM generations WHERE launch IS NOT NULL")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert_eq!(launches[0].matches("<prompt>").count(), 1, "{launches:?}");
+    let waiting: String = database
+        .query_row(
+            "SELECT first_prompt FROM roles WHERE key = 'lead' AND state = 'never_started'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(waiting, "You are the lead");
+}
+
 /// The owner's Git environment: `GIT_DIR` and `GIT_OBJECT_DIRECTORY` in the login profile, a global
 /// config that signs every commit and names a hooks folder whose hooks leave a marker.
 struct Owner {
