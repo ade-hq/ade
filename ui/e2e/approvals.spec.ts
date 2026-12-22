@@ -1792,7 +1792,7 @@ for (const language of ["ru", "en"] as const) {
     await page.addInitScript((locale) => {
       localStorage.setItem("ade.ui.language.v1", locale);
     }, language);
-    await open(page, 390, "/", { approvals: [approval] });
+    await open(page, 390, `/?project=${teamId}`, { approvals: [approval] });
     const card = page.getByRole("region", {
       name: ru ? "Ждёт вас" : "Waiting for you",
     });
