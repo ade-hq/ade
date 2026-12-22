@@ -80,6 +80,18 @@ describe("an agent's Markdown", () => {
       });
   });
 
+  it("copies code whose quote marks have a space on some lines only", () => {
+    for (const [body, value] of [
+      [">```text\n> one\n>two\n>```", "one\ntwo"],
+      [">```text\r\n> one\r\n>two\r\n>```", "one\r\ntwo"],
+      [">```text\n> \tone\n>two\n>```", "\tone\ntwo"],
+      ["> ```text\r\n>one\r\n> \ttwo\r\n> ```", "one\r\n\ttwo"],
+    ] as const)
+      expect(code(body), JSON.stringify(body)).toEqual([
+        { kind: "code", label: "text", value },
+      ]);
+  });
+
   it("keeps CRLF line breaks inside the code and none at its end", () => {
     const windows = (text: string) => text.replaceAll("\n", "\r\n");
     expect(code(windows(`Run:\n${fenced}\nand look.`))).toEqual([

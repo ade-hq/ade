@@ -912,47 +912,58 @@ for (const locale of ["en", "ru"] as const) {
         ).toBe(true);
         expect(await widened(reply)).toEqual([]);
         expect(await brokenWords(reply)).toEqual([]);
-        // Many columns scroll in their own box, by keyboard too, and each side
-        // that has more says so.
+        // Many columns scroll in their own box, and each side that has more
+        // says so.
         const tables = reply.getByRole("region", {
           name: text.table,
           exact: true,
         });
         await expect(tables).toHaveCount(2);
         const table = tables.first();
-        await expect(table).toHaveAttribute("data-more-end");
-        await expect(table).not.toHaveAttribute("data-more-start");
-        await table.focus();
-        await page.keyboard.press("ArrowRight");
-        await expect(table).toHaveAttribute("data-more-start");
-        await expect(table).toHaveAttribute("data-more-end");
-        // The key's own scrolling ends first.
-        await expect
-          .poll(() =>
-            table.evaluate(async (box) => {
-              const before = box.scrollLeft;
-              await new Promise((done) => setTimeout(done, 100));
-              return box.scrollLeft === before;
-            }),
-          )
-          .toBe(true);
-        await table.evaluate((box) => {
-          box.scrollLeft = box.scrollWidth;
-        });
-        await expect(table).not.toHaveAttribute("data-more-end");
-        await expect(table).toHaveAttribute("data-more-start");
-        await table.evaluate((box) => {
-          box.scrollLeft = 0;
-          box.blur();
-        });
-        await expect(table).not.toHaveAttribute("data-more-start");
+        const scrollTo = (box: Locator, part: number) =>
+          box.evaluate((box, part) => {
+            box.scrollLeft = (box.scrollWidth - box.clientWidth) * part;
+          }, part);
+        const expectMore = async (
+          box: Locator,
+          start: boolean,
+          end: boolean,
+        ) => {
+          for (const [side, more] of [
+            ["data-more-start", start],
+            ["data-more-end", end],
+          ] as const)
+            await (more
+              ? expect(box).toHaveAttribute(side)
+              : expect(box).not.toHaveAttribute(side));
+        };
+        await expectMore(table, false, true);
+        await scrollTo(table, 0.5);
+        await expectMore(table, true, true);
+        await scrollTo(table, 1);
+        await expectMore(table, true, false);
+        await scrollTo(table, 0);
+        await expectMore(table, false, true);
         // A long word breaks in its cell and leaves the short columns in view.
         const narrow = tables.nth(1);
         await expect(narrow).toContainText(longWord);
         expect(
           await narrow.evaluate((box) => box.scrollWidth - box.clientWidth),
         ).toBeLessThanOrEqual(0);
-        await expect(narrow).not.toHaveAttribute("data-more-end");
+        await expectMore(narrow, false, false);
+        // The same table, made too narrow and wide enough again, twice.
+        const resize = (size: string) =>
+          narrow.evaluate((box, size) => {
+            box.parentElement!.style.maxInlineSize = size;
+          }, size);
+        for (let round = 0; round < 2; round++) {
+          await resize("120px");
+          await expectMore(narrow, false, true);
+          await scrollTo(narrow, 0.5);
+          await expectMore(narrow, true, true);
+          await resize("");
+          await expectMore(narrow, false, false);
+        }
         const partial = reply.locator('.output-row[data-kind="partial"]');
         await expect(partial.locator("pre code")).toHaveText("printf 'visible");
         await expect(
@@ -972,6 +983,10 @@ for (const locale of ["en", "ru"] as const) {
         await shot(page, { path: info.outputPath(name("wide-word")) });
         await partial.scrollIntoViewIfNeeded();
         await shot(page, { path: info.outputPath(name("wide-end")) });
+        // The keyboard scrolls it too. Last, so that nothing follows its motion.
+        await table.focus();
+        await page.keyboard.press("ArrowRight");
+        await expect(table).toHaveAttribute("data-more-start");
       });
 
       test("a review report shows its Markdown", async ({ page }, info) => {

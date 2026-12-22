@@ -194,9 +194,12 @@ function sourceCode(
   for (const [index, row] of rows.entries()) {
     const line = lines[first + index + (fenced ? 1 : 0)] ?? "";
     const own = line.replace(/[\r\n]+$/, "");
-    const source = row.trim() ? fromColumn(own, column) : row;
-    if (source.trimStart() !== row.trimStart()) return;
-    text += source;
+    if (!own.endsWith(row.trimStart())) return;
+    // Only where marked changed a tab does its row differ from the source.
+    text +=
+      row.trim() && own.includes("\t") && !own.endsWith(row)
+        ? fromColumn(own, column)
+        : row;
     if (index < rows.length - 1) text += line.slice(own.length);
   }
   return text;
