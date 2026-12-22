@@ -2117,7 +2117,8 @@ function recordModelStep(page: Page) {
         if (option.matches('[data-kind="step"]')) command ??= option;
         if (
           option.matches('[data-kind="action"]') &&
-          option.querySelector(".palette-chip")?.textContent === "Разработчик 2"
+          option.querySelector(".palette-chip")?.textContent ===
+            "Разработчик 2 · Платёжный шлюз"
         )
           target ??= option;
       }
