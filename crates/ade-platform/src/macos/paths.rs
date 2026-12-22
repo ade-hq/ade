@@ -52,10 +52,10 @@ fn user_dirs(home: &Path) -> AdeDirs {
 /// Without a cache directory the long path stays, and `rendezvous` refuses it.
 fn runtime_dir(support: &Path) -> PathBuf {
     let runtime = support.join("run");
-    if runtime.join(SOCKET_FILE).as_os_str().len() <= SOCKET_PATH_MAX {
+    if runtime.join(SOCKET_FILE).as_os_str().len() < SOCKET_PATH_MAX {
         return runtime;
     }
-    user_cache_dir().map_or(runtime, |cache| cache.join(PRODUCT_NAME).join("run"))
+    user_cache_dir().map_or(runtime, |cache| cache.join(PRODUCT_NAME).join("runtime"))
 }
 
 /// `/var/folders/<…>/C/`: macOS makes it for this user with mode 0700, takes no part of it from
