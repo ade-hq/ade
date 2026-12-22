@@ -819,6 +819,18 @@
   color: var(--text-muted);
 }
 
+/* A workflow's name gives way instead, at every width: the run's number, its
+   state and the count stay whole beside the chevron. */
+.ov-ci-title[data-workflow] .ov-ci-branch {
+  flex-shrink: 0;
+  max-inline-size: 40%;
+}
+
+.ov-ci-title[data-workflow] .ov-ci-summary {
+  flex-shrink: 1;
+  max-inline-size: none;
+}
+
 .ov-ci-meta {
   color: var(--text-muted);
   font-size: var(--text-xs);

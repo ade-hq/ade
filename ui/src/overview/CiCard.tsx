@@ -322,7 +322,10 @@ export function CiCard(props: {
         {(run) => (
           <>
             <div id={lineId} class="ov-ci-headline">
-              <p class="ov-ci-title">
+              <p
+                class="ov-ci-title"
+                data-workflow={run.workflow ? "" : undefined}
+              >
                 <span class="ov-ci-branch" translate="no" title={run.branch}>
                   {text.headline(run.branch, run.run)}
                 </span>

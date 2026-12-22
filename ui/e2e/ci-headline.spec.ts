@@ -172,14 +172,26 @@ for (const language of ["ru", "en"] as const) {
         await card.scrollIntoViewIfNeeded();
         await capture(page, info, `overview-${name}-${language}`);
 
-        // The name gives way; the state and the count stay whole in the card.
+        // The name gives way; the run's number, the state and the count stay
+        // whole and end before the chevron.
         const room = await card.boundingBox();
-        for (const label of same ? [state, more] : [state]) {
+        const chevron = await card
+          .locator(".ov-ci-headline .chevron")
+          .boundingBox();
+        if (!room || !chevron) throw new Error("the card is not drawn");
+        const number = card.locator(".ov-ci-title .ov-ci-branch");
+        for (const label of [
+          number,
+          state,
+          workflow,
+          ...(same ? [more] : []),
+        ]) {
           const box = await label.boundingBox();
-          expect(box?.x ?? -1).toBeGreaterThanOrEqual(room?.x ?? 0);
-          expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(
-            (room?.x ?? 0) + (room?.width ?? 0),
-          );
+          if (!box) throw new Error("a label is not drawn");
+          expect(box.x).toBeGreaterThanOrEqual(room.x);
+          expect(box.x + box.width).toBeLessThanOrEqual(chevron.x);
+        }
+        for (const label of [number, state, ...(same ? [more] : [])]) {
           expect(
             await label.evaluate(
               (element) => element.scrollWidth - element.clientWidth,
