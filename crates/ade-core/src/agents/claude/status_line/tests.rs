@@ -231,8 +231,18 @@ fn the_programs_a_reader_accepts_are_the_ways_the_selector_can_write() {
             "ade-hook.exe"
         ]
     );
-    // A path with a space has no plain spelling of its own: only the bare name remains.
-    assert_eq!(status_line_programs(SPACED), ["ade-hook.exe"]);
+    // A path with a space has no plain spelling of its own: only the bare name remains. The path
+    // is under a folder the test owns and does not exist, so no machine has a short name for it
+    // (an installation of ADE under `Program Files` would).
+    let scratch = tempfile::tempdir().unwrap();
+    let spaced = scratch
+        .path()
+        .join("a folder with a space")
+        .join("ade-core.exe");
+    assert_eq!(
+        status_line_programs(spaced.to_str().unwrap()),
+        ["ade-hook.exe"]
+    );
 }
 
 #[test]

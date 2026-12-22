@@ -9,7 +9,7 @@ use std::{
 };
 
 use ade_core::claude::{Transcript, status_line_programs};
-use ade_platform::quote_hook_argument;
+use ade_platform::{HostOs, host_os, quote_hook_argument};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::Utc;
 use serde::Deserialize;
@@ -350,9 +350,25 @@ impl Replay {
                 "five_hour": {"used_percentage": 100.0, "resets_at": resets_at}
             });
         }
-        if self.hooks.quoted.is_none() && self.hooks.settings["statusLine"].is_null() {
-            // Windows with no name that works: ADE registered none, so a client sends none.
-            return Ok(());
+        if self.hooks.quoted.is_none() {
+            match self.hooks.settings.get("statusLine") {
+                // ADE registers none only when no path of its own was usable for the forwarder
+                // (the bare name or the owner's line is all that is left); otherwise it is a miss.
+                None => {
+                    let path_possible = self
+                        .hooks
+                        .forwarder
+                        .to_str()
+                        .is_some_and(|forwarder| status_line_programs(forwarder).len() > 1);
+                    return if path_possible {
+                        Err(invalid("the settings lack the status line a path allowed"))
+                    } else {
+                        Ok(())
+                    };
+                }
+                Some(Value::Null) => return Err(invalid("the status line is null")),
+                Some(_) => {}
+            }
         }
         self.hooks.send(
             &self.hooks.settings["statusLine"],
@@ -479,9 +495,19 @@ struct Hooks {
 impl Hooks {
     fn load(path: &Path) -> io::Result<Self> {
         let settings: Value = serde_json::from_slice(&fs::read(path)?)?;
-        // Exec form (Windows): a hook entry has `args`, and its `command` is the forwarder's path.
+        // The shape comes from the platform: the exec form on Windows (a hook entry has `args`, and
+        // its `command` is the forwarder's path), the quoted string on Linux and macOS. The other
+        // shape is refused, so an old overlay cannot pass on Windows nor an exec one elsewhere.
+        let windows = host_os() == HostOs::Windows;
         let sample = &settings["hooks"]["Stop"][0]["hooks"][0];
-        let (program, quoted) = if sample["args"].is_array() {
+        if windows != sample["args"].is_array() {
+            return Err(invalid(if windows {
+                "a Windows overlay registers its hooks in exec form"
+            } else {
+                "a Linux or macOS overlay registers its hooks as quoted strings"
+            }));
+        }
+        let (program, quoted) = if windows {
             let program = sample["command"]
                 .as_str()
                 .ok_or_else(|| invalid("invalid ADE hook executable"))?;

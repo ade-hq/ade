@@ -103,6 +103,19 @@ impl PtySystem for ReplayPty {
         if windows {
             // The status line is one string for a shell, with no `args`: ADE names the forwarder
             // by a path or the bare launcher name. ADE may also register none (the owner's stays).
+            // A missing line is right only when no path of its own was usable for this forwarder;
+            // a plain path overlay without the line is refused, and so is a `null`.
+            let test_exe = test_exe.to_str().unwrap();
+            let path_possible = ade_core::claude::status_line_programs(test_exe).len() > 1;
+            assert!(
+                settings_json.get("statusLine").is_some() || !path_possible,
+                "a plain or short path was usable, so the status line must be there"
+            );
+            assert!(
+                settings_json
+                    .get("statusLine")
+                    .is_none_or(|line| !line.is_null())
+            );
             if let Some(line) = settings_json.get_mut("statusLine") {
                 assert!(
                     line["command"]
