@@ -22,6 +22,7 @@ import {
 } from "./support/core-build";
 import {
   addControlCore,
+  controlPaletteSearch,
   singleId,
   teamId,
   terminals as controlTerminals,
@@ -3548,3 +3549,594 @@ test("phone revocation disconnects the waiting arrival observer in the same docu
   await expect(page.locator(".project-page")).toHaveCount(0);
   expect(await documentRoot.getAttribute("data-arrival-watches")).toBe("0");
 });
+
+const placementSearch = {
+  ru: {
+    model: "Сменить модель…",
+    reason: "adehq не ответил на поиск. Попробуйте ещё раз.",
+  },
+  en: {
+    model: "Change model…",
+    reason: "adehq did not answer the search. Try again.",
+  },
+};
+const accountStepLabel = "Сменить аккаунт…";
+const modelRoleChip = "Разработчик 2 · Платёжный шлюз";
+
+function placementOption(palette: Locator, kind: string, name: string) {
+  return palette
+    .getByRole("option", { name, exact: true })
+    .and(palette.locator(`[data-kind="${kind}"]`));
+}
+
+function searchRefusal(palette: Locator) {
+  return palette.locator('[data-group="found"] [data-kind="note"]');
+}
+
+async function expectSearchRefusal(note: Locator, reason: string) {
+  await expect(note).toBeVisible();
+  await expect(note).toHaveAttribute("aria-disabled", "true");
+  await expect(note.locator(".palette-reason")).toHaveText(reason);
+}
+
+// Tests arm this recorder on the actual model button, whose identity survives
+// a reply and whose removal must be observable when the query changes.
+function recordPlacementPress(model: Locator) {
+  return model.evaluateHandle((original, accountLabel) => {
+    const sheet = original.closest("dialog");
+    if (!sheet) throw new Error("Missing palette");
+    const selectors = {
+      option: '[role="option"]',
+      note: '[data-group="found"] [data-kind="note"]',
+    };
+    const ids = new WeakMap<Element | Event, number>();
+    let nextId = 0;
+    const id = (object: Element | Event) => {
+      const known = ids.get(object);
+      if (known !== undefined) return known;
+      ids.set(object, ++nextId);
+      return nextId;
+    };
+    const option = (element: Element | null) =>
+      element && {
+        id: id(element),
+        label: element.getAttribute("aria-label"),
+        kind: element.getAttribute("data-kind"),
+        enabled: !element.matches(':disabled, [aria-disabled="true"]'),
+        connected: element.isConnected,
+      };
+    const field = sheet.querySelector<HTMLInputElement>('[role="combobox"]');
+    const state = () => ({
+      search: sheet.open && !sheet.querySelector(".palette-crumb"),
+      query: field?.value,
+      refused: sheet.querySelector(selectors.note) !== null,
+    });
+    let leftSearch = false;
+    let clearedRefusalAt: number | null = null;
+    const observer = new MutationObserver(() => {
+      const current = state();
+      leftSearch ||= !current.search;
+      if (current.query === accountLabel && !current.refused)
+        clearedRefusalAt ??= performance.now();
+    });
+    observer.observe(sheet, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["open"],
+    });
+    const events: {
+      type: string;
+      phase: "capture" | "bubble";
+      id: number;
+      at: number;
+      point: { x: number; y: number };
+      trusted: boolean;
+      mouse: boolean;
+      button: number;
+      hit: number | null;
+      option: ReturnType<typeof option>;
+      state: ReturnType<typeof state>;
+    }[] = [];
+    const listeners = new AbortController();
+    let overflow = false;
+    for (const type of [
+      "pointerdown",
+      "mousedown",
+      "pointerup",
+      "mouseup",
+      "pointercancel",
+      "click",
+    ] as const) {
+      for (const phase of ["capture", "bubble"] as const) {
+        document.addEventListener(
+          type,
+          (event) => {
+            if (events.length >= 16) {
+              overflow = true;
+              return;
+            }
+            const hit = event.target instanceof Element ? event.target : null;
+            events.push({
+              type,
+              phase,
+              id: id(event),
+              at: performance.now(),
+              point: { x: event.clientX, y: event.clientY },
+              trusted: event.isTrusted,
+              mouse: !("pointerType" in event) || event.pointerType === "mouse",
+              button: event.button,
+              hit: hit && id(hit),
+              option: option(hit?.closest(selectors.option) ?? null),
+              state: state(),
+            });
+          },
+          {
+            capture: phase === "capture",
+            passive: true,
+            signal: listeners.signal,
+          },
+        );
+      }
+    }
+    const box = (element: Element) => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { x, y, width, height };
+    };
+    const sample = (point?: { x: number; y: number }) => {
+      const rect = box(original);
+      const { x, y, width, height } = rect;
+      const at = point ?? {
+        x: Math.floor(x + width / 2),
+        y: Math.floor(y + height / 2),
+      };
+      const hit = document.elementFromPoint(at.x, at.y);
+      return {
+        at: performance.now(),
+        point: at,
+        geometry: {
+          sheet: box(sheet),
+          original: option(original),
+          rect: original.isConnected ? rect : null,
+          hit: hit && id(hit),
+          option: option(hit?.closest(selectors.option) ?? null),
+          state: state(),
+        },
+      };
+    };
+    return {
+      sample,
+      async settled() {
+        await Promise.all(
+          sheet
+            .getAnimations()
+            .filter(
+              (animation) =>
+                animation instanceof CSSAnimation &&
+                ["palette-up", "palette-in"].includes(
+                  animation.animationName,
+                ) &&
+                Number.isFinite(animation.effect?.getComputedTiming().endTime),
+            )
+            .map((animation) => animation.finished),
+        );
+        const next = () =>
+          new Promise<ReturnType<typeof sample>>((resolve) =>
+            requestAnimationFrame(() => resolve(sample())),
+          );
+        const first = await next();
+        return [first, await next()] as const;
+      },
+      read(stop: boolean) {
+        if (stop) {
+          observer.disconnect();
+          listeners.abort();
+        }
+        return { events, overflow, leftSearch, clearedRefusalAt };
+      },
+    };
+  }, accountStepLabel);
+}
+
+function capturedPress<T extends { type: string; phase: string; id: number }>(
+  events: readonly T[],
+) {
+  const capture = events.filter(({ phase }) => phase === "capture");
+  expect(new Set(capture.map(({ id }) => id)).size).toBe(capture.length);
+  expect(events.map(({ type, phase, id }) => ({ type, phase, id }))).toEqual(
+    capture.flatMap(({ type, id }) => [
+      { type, id, phase: "capture" },
+      { type, id, phase: "bubble" },
+    ]),
+  );
+  expect(capture.map(({ type }) => type)).not.toContain("pointercancel");
+  return capture;
+}
+
+test.describe("narrow B40 palette placement (ADE-399)", () => {
+  test.use({ locale: "ru-RU", viewport: { width: 390, height: 700 } });
+
+  for (const scenario of [
+    "reply first",
+    "press first",
+    "changed target",
+  ] as const) {
+    test(scenario, async ({ page }, info) => {
+      const { model, reason } = placementSearch.ru;
+      const palette = racePalette(page);
+      const field = palette.getByRole("combobox");
+      const modelStep = placementOption(palette, "step", model);
+      const accountStep = placementOption(palette, "step", accountStepLabel);
+      const note = searchRefusal(palette);
+      const changed = scenario === "changed target";
+      const pressFirst = scenario === "press first";
+      const snapshots: unknown[] = [];
+      let stage = "origin";
+      let recorder:
+        Awaited<ReturnType<typeof recordPlacementPress>> | undefined;
+      let mouseHeld = false;
+      let failure: { error: unknown } | undefined;
+
+      try {
+        await addControlCore(page, {
+          available: true,
+          approvals: [],
+          sessions: [],
+          consents: [],
+          paletteSearchTexts: [model, accountStepLabel],
+        });
+        await page.goto(`/?project=${teamId}`);
+        const origin = page.url();
+        await expect(
+          page.locator(".project-page .project-panel:not([hidden])"),
+        ).toBeVisible();
+        await page.addStyleTag({
+          content: `
+            .project-panel { padding-block: 150vh 300vh; }
+            * { overflow-anchor: none; }
+          `,
+        });
+        await markScroller(page);
+        await placeOrigin(page);
+        const before = await layout(page);
+        expect(before.scroll).toBeGreaterThan(0);
+
+        stage = "hold first search";
+        await page.keyboard.press("Control+K");
+        await expect(field).toBeFocused();
+        expect(await page.evaluate(() => "__ADE_DESKTOP__" in window)).toBe(
+          false,
+        );
+        await expect(palette).not.toHaveAttribute("data-phone", "");
+        await field.fill(model);
+        await expect(modelStep).toBeVisible();
+        await expect(modelStep).toBeEnabled();
+        await expect
+          .poll(async () => (await controlPaletteSearch(page)).held)
+          .toBe(true);
+        const pending = await controlPaletteSearch(page);
+        expect(pending.entries).toEqual([
+          expect.objectContaining({ phase: "request", query: "first" }),
+        ]);
+        const first = pending.entries[0]!;
+        await expect(note).toHaveCount(0);
+        const releaseFirst = async () => {
+          expect((await controlPaletteSearch(page, true)).released).toBe(true);
+          await expectSearchRefusal(note, reason);
+        };
+        if (!pressFirst) await releaseFirst();
+
+        stage = "settle and press";
+        const press = await recordPlacementPress(modelStep);
+        recorder = press;
+        const [frame, start] = await press.evaluate((probe) => probe.settled());
+        snapshots.push({ stage: "settled frames", frame, start });
+        expect(start.geometry).toEqual(frame.geometry);
+        const { point, geometry: initial } = start;
+        expect(initial.original).toMatchObject({
+          label: model,
+          kind: "step",
+          enabled: true,
+          connected: true,
+        });
+        expect(initial.option).toEqual(initial.original);
+        expect(initial.hit).not.toBeNull();
+        expect(initial.state).toEqual({
+          query: model,
+          search: true,
+          refused: !pressFirst,
+        });
+        await page.mouse.move(point.x, point.y);
+        const beforeDown = await press.evaluate(
+          (probe, point) => probe.sample(point),
+          point,
+        );
+        snapshots.push({ stage: "before down", ...beforeDown });
+        expect(beforeDown.geometry).toEqual(initial);
+        const hitAt = ({ hit, option, state }: typeof initial) => ({
+          point,
+          hit,
+          option,
+          state,
+          button: 0,
+          trusted: true,
+          mouse: true,
+        });
+        mouseHeld = true;
+        await page.mouse.down();
+        const held = await press.evaluate((probe) => probe.read(false));
+        expect(held.overflow).toBe(false);
+        const downs = capturedPress(held.events);
+        expect(downs.map(({ type }) => type)).toEqual([
+          "pointerdown",
+          "mousedown",
+        ]);
+        for (const event of held.events)
+          expect(event).toMatchObject(hitAt(initial));
+        const downAt = held.events.at(-1)!.at;
+
+        stage = "resolve search and release";
+        if (pressFirst) {
+          expect(await controlPaletteSearch(page)).toEqual(pending);
+          await releaseFirst();
+        } else if (changed) {
+          await field.fill(accountStepLabel);
+          await expect(modelStep).toHaveCount(0);
+          await expect(accountStep).toBeEnabled();
+          await expect(
+            placementOption(palette, "action", "Добавить аккаунт…"),
+          ).toBeEnabled();
+          await expectSearchRefusal(note, reason);
+        }
+        await manyFrames(page, 2);
+        const release = await press.evaluate(
+          (probe, point) => probe.sample(point),
+          point,
+        );
+        snapshots.push({ stage: "before up", ...release });
+        await page.mouse.up();
+        mouseHeld = false;
+        await manyFrames(page, 2);
+        const trace = await press.evaluate((probe) => probe.read(true));
+        expect(trace.overflow).toBe(false);
+        const captures = capturedPress(trace.events);
+        expect(captures.slice(0, 4).map(({ type }) => type)).toEqual([
+          "pointerdown",
+          "mousedown",
+          "pointerup",
+          "mouseup",
+        ]);
+        const afterDown = trace.events.slice(held.events.length);
+        for (const event of afterDown.filter(
+          ({ type }) => type === "pointerup" || type === "mouseup",
+        )) {
+          expect(event).toMatchObject(hitAt(release.geometry));
+          expect(event.at).toBeGreaterThanOrEqual(release.at);
+        }
+
+        stage = "verify wire timing and release target";
+        const search = await controlPaletteSearch(page);
+        expect(search).toMatchObject({ dropped: 0, held: false });
+        expect(search.entries).toHaveLength(changed ? 4 : 2);
+        const [, reply, next, nextReply] = search.entries;
+        expect(reply).toMatchObject({
+          phase: "refusal",
+          query: "first",
+          id: first.id,
+        });
+        expect(reply!.at).toBeGreaterThanOrEqual(first.at);
+        if (pressFirst) expect(reply!.at).toBeGreaterThanOrEqual(downAt);
+        else expect(reply!.at).toBeLessThanOrEqual(start.at);
+        expect(release.at).toBeGreaterThanOrEqual((nextReply ?? reply)!.at);
+        expect(release.geometry.state).toEqual({
+          search: true,
+          query: changed ? accountStepLabel : model,
+          refused: true,
+        });
+        expect(release.geometry.sheet).toEqual(initial.sheet);
+        expect(release.geometry.hit).not.toBeNull();
+        const clicks = captures.slice(4);
+        for (const click of clicks) {
+          expect(click).toMatchObject({
+            type: "click",
+            point,
+            trusted: true,
+            mouse: true,
+            button: 0,
+          });
+          expect(click.at).toBeGreaterThanOrEqual(captures[3]!.at);
+        }
+
+        if (changed) {
+          expect(next).toMatchObject({ phase: "request", query: "next" });
+          expect(next!.id).not.toBe(first.id);
+          expect(next!.at).toBeGreaterThanOrEqual(downAt);
+          expect(nextReply).toMatchObject({
+            phase: "refusal",
+            query: "next",
+            id: next!.id,
+          });
+          expect(nextReply!.at).toBeGreaterThanOrEqual(next!.at);
+          expect(trace.clearedRefusalAt).toBeGreaterThanOrEqual(downAt);
+          expect(trace.clearedRefusalAt).toBeLessThanOrEqual(next!.at);
+          expect(release.geometry.original).toMatchObject({
+            id: initial.original?.id,
+            connected: false,
+          });
+          expect(release.geometry.option).toMatchObject({
+            label: accountStepLabel,
+            kind: "step",
+            enabled: true,
+            connected: true,
+          });
+          expect(release.geometry.option?.id).not.toBe(initial.original?.id);
+          expect(clicks.length).toBeLessThanOrEqual(1);
+          for (const click of clicks) expect(click.option).toBeNull();
+          expect(trace.leftSearch).toBe(false);
+          expect(trace.events.every(({ state }) => state.search)).toBe(true);
+          await expect(field).toHaveValue(accountStepLabel);
+          await expect(field).toBeFocused();
+          await expect(palette).toBeVisible();
+          await expect(page).toHaveURL(origin);
+          await expect(
+            page.locator(".handover-model, .handover-account"),
+          ).toHaveCount(0);
+          expect(await layout(page)).toEqual(before);
+        } else {
+          expect(release.geometry.rect).toEqual(initial.rect);
+          expect(release.geometry.option).toEqual(initial.original);
+          expect(clicks).toHaveLength(1);
+          expect(clicks[0]).toMatchObject(hitAt(release.geometry));
+
+          stage = "exact model role arrival";
+          await expect(field).toHaveValue("");
+          await expect(palette.locator(".palette-crumb")).toHaveText(
+            `${model} ›`,
+          );
+          const role = placementOption(palette, "action", model).filter({
+            has: page
+              .locator(".palette-chip")
+              .and(page.getByText(modelRoleChip, { exact: true })),
+          });
+          await expect(role).toHaveCount(1);
+          await expect(role).toBeEnabled();
+          await role.click();
+          await expect(palette).toBeHidden();
+          await expect(page).toHaveURL(
+            new RegExp(`[?&]project=${teamId}(?:&|$)`),
+          );
+          await expect(page).toHaveURL(/[?&]tab=terminals(?:&|$)/);
+          await expect(
+            page.locator(`[role="tab"][data-terminal="${workerTerminal}"]`),
+          ).toHaveAttribute("aria-selected", "true");
+          const focus =
+            '.handover-model :is(button, [role="combobox"], select, input)';
+          await expect.poll(() => landed(page, focus)).toBe(true);
+          await frames(page);
+          expect(await layout(page)).toEqual(before);
+          expect(await landed(page, focus)).toBe(true);
+        }
+        stage = "complete";
+      } catch (error) {
+        failure = { error };
+      }
+
+      try {
+        if (mouseHeld) await page.mouse.up();
+      } catch (error) {
+        failure ??= { error };
+      }
+      const trace = await recorder
+        ?.evaluate((probe) => probe.read(true))
+        .catch(() => null);
+      await recorder?.dispose().catch(() => {});
+      const search = await controlPaletteSearch(page).catch(() => null);
+      try {
+        await writeFile(
+          info.outputPath("ade-399-palette-press.json"),
+          JSON.stringify(
+            { scenario, stage, snapshots, trace, search },
+            null,
+            2,
+          ),
+        );
+        if (!trace || !search)
+          throw new Error("Missing palette press evidence");
+      } catch (error) {
+        failure ??= { error };
+      }
+      if (failure) throw failure.error;
+    });
+  }
+});
+
+for (const language of ["ru", "en"] as const) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    test.describe(`palette search reply in ${language} at ${width}px (ADE-399)`, () => {
+      const height = width === 390 ? 700 : 900;
+      test.use({ locale: words[language].locale, viewport: { width, height } });
+
+      test("before and after the refusal", async ({ page }, info) => {
+        const { model, reason } = placementSearch[language];
+        await addControlCore(page, {
+          available: true,
+          approvals: [],
+          sessions: [],
+          consents: [],
+          paletteSearchTexts: [model],
+        });
+        await ready(page, `/?project=${teamId}`);
+        await openRails(page, width);
+        const palette = page.getByRole("dialog", {
+          name: words[language].palette,
+        });
+        const field = palette.getByRole("combobox");
+        const note = searchRefusal(palette);
+        const step = placementOption(palette, "step", model);
+        const capture = async (state: string) => {
+          await noSideScroll(page, width);
+          await wholeWords(page);
+          await shot(page, {
+            path: info.outputPath(`ade-399-${language}-${width}-${state}.png`),
+            animations: "disabled",
+          });
+        };
+
+        await page.keyboard.press("Control+K");
+        await expect(field).toBeFocused();
+        await field.fill(model);
+        await expect(step).toBeEnabled();
+        await expect
+          .poll(async () => (await controlPaletteSearch(page)).held)
+          .toBe(true);
+        await expect(note).toHaveCount(0);
+        await page.evaluate(() => document.fonts.ready);
+        await capture("before-refusal");
+        const before = await palette.boundingBox();
+        const stepBefore = await step.boundingBox();
+        if (!before || !stepBefore)
+          throw new Error("Missing palette placement");
+
+        expect((await controlPaletteSearch(page, true)).released).toBe(true);
+        await expectSearchRefusal(note, reason);
+        await expect(field).toBeFocused();
+        await capture("after-refusal");
+        const after = await palette.boundingBox();
+        if (!after) throw new Error("Missing palette after refusal");
+        if (width === 390) {
+          expect(after).toEqual(before);
+          expect(after.y + after.height).toBe(height);
+        } else {
+          expect(after.y).toBe(before.y);
+        }
+        expect(await step.boundingBox()).toEqual(stepBefore);
+
+        if (language === "ru" && width === 390) {
+          await page.setViewportSize({ width, height: 360 });
+          const list = palette.getByRole("listbox");
+          await expect
+            .poll(() =>
+              palette.evaluate((sheet) => sheet.getBoundingClientRect().bottom),
+            )
+            .toBe(360);
+          await expect(field).toBeInViewport();
+          await expect
+            .poll(() =>
+              list.evaluate(
+                (element) => element.scrollHeight > element.clientHeight,
+              ),
+            )
+            .toBe(true);
+          await page.keyboard.press("ArrowDown");
+          await expect(note).toHaveAttribute("aria-selected", "true");
+          await expect(note).toBeInViewport();
+          expect(
+            await list.evaluate((element) => element.scrollTop),
+          ).toBeGreaterThan(0);
+          await expect(field).toBeFocused();
+          await capture("short-after-arrow");
+        }
+      });
+    });
+  }
+}

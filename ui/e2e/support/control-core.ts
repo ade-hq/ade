@@ -523,6 +523,22 @@ export type ControlSetup = {
   overage?: Partial<Record<string, Common_Account["overage"]>>;
   /** recovery.md: the roles whose owner saved a recovery policy, by role id. */
   recovery?: Partial<Record<string, Common_RoleRecovery>>;
+  /** Observe these searches and hold the first refusal for the first text. */
+  paletteSearchTexts?: readonly [held: string, next?: string];
+};
+
+type PaletteSearchEntry = {
+  phase: "request" | "refusal";
+  query: "first" | "next";
+  id: number;
+  at: number;
+};
+
+type PaletteSearchProbe = (release: boolean) => {
+  held: boolean;
+  released: boolean;
+  dropped: number;
+  entries: PaletteSearchEntry[];
 };
 
 type BridgeSetup = FixtureBuild &
@@ -615,6 +631,36 @@ function controlBridge(setup: BridgeSetup) {
         details,
       },
     });
+  const searchTexts = setup.paletteSearchTexts;
+  const searchEntries: PaletteSearchEntry[] = [];
+  let droppedSearchEntries = 0;
+  let firstSearchSeen = false;
+  let heldSearch: (() => void) | undefined;
+  const recordSearch = (
+    phase: PaletteSearchEntry["phase"],
+    query: PaletteSearchEntry["query"],
+    id: number,
+  ) => {
+    if (searchEntries.length < 8)
+      searchEntries.push({ phase, query, id, at: performance.now() });
+    else droppedSearchEntries++;
+  };
+  if (searchTexts) {
+    const probe: PaletteSearchProbe = (release) => {
+      const sendHeld = release ? heldSearch : undefined;
+      if (sendHeld) {
+        heldSearch = undefined;
+        sendHeld();
+      }
+      return {
+        held: heldSearch !== undefined,
+        released: sendHeld !== undefined,
+        dropped: droppedSearchEntries,
+        entries: searchEntries,
+      };
+    };
+    Object.assign(window, { ADE_CONTROL_PALETTE_SEARCH: probe });
+  }
   const publish = (name: string, data: object) =>
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
   /** The connection ends as a dropped socket would. */
@@ -769,6 +815,31 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { project: found });
       }
       default:
+        if (
+          op === "search.query" &&
+          searchTexts &&
+          typeof args.text === "string"
+        ) {
+          const query =
+            args.text === searchTexts[0]
+              ? "first"
+              : args.text === searchTexts[1]
+                ? "next"
+                : null;
+          if (query) {
+            recordSearch("request", query, id);
+            const sendRefusal = () => {
+              recordSearch("refusal", query, id);
+              refuse(id, "unsupported", { what: op });
+            };
+            if (query === "first" && !firstSearchSeen) {
+              firstSearchSeen = true;
+              heldSearch = sendRefusal;
+              return;
+            }
+            return sendRefusal();
+          }
+        }
         return refuse(id, "unsupported", { what: op });
     }
   }
@@ -844,6 +915,16 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
       return overage ? { ...item, overage } : item;
     }),
   });
+}
+
+export function controlPaletteSearch(page: Page, release = false) {
+  return page.evaluate(
+    (release) =>
+      (
+        window as unknown as { ADE_CONTROL_PALETTE_SEARCH: PaletteSearchProbe }
+      ).ADE_CONTROL_PALETTE_SEARCH(release),
+    release,
+  );
 }
 
 /** The core is reachable again after `loseDecideReply` dropped the line. */
