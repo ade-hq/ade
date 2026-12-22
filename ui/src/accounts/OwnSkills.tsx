@@ -48,6 +48,14 @@ function conflictState(cause: unknown): unknown {
     : undefined;
 }
 
+/** An older core has no such call; there is nothing to show then. */
+function callMissing(cause: unknown): boolean {
+  return (
+    cause instanceof CoreError &&
+    (cause.code === "unknown_op" || cause.code === "unsupported")
+  );
+}
+
 export function OwnSkills(props: {
   core: CoreActions;
   actions: AccountActions;
@@ -162,17 +170,33 @@ export function OwnSkills(props: {
       (account) => state()?.on || account.state !== "current",
     );
 
+  const unread = () => {
+    const problem = failure();
+    return problem && !callMissing(problem.cause) ? problem : null;
+  };
+
   return (
-    <Show when={state() || conflictState(failure()?.cause)}>
+    <Show when={state() || unread()}>
       <section class="own-skills" aria-labelledby={heading}>
         <h4 id={heading}>{text.title}</h4>
-        <Show when={failure()}>
+        <Show when={unread()}>
           {(problem) => (
-            <ErrorMessage
-              error={problem().cause}
-              texts={accountErrorText}
-              lineOnly
-            />
+            <>
+              <ErrorMessage
+                error={problem().cause}
+                texts={accountErrorText}
+                lineOnly
+              />
+              <div class="account-actions">
+                <button
+                  type="button"
+                  disabled={action.running()}
+                  onClick={() => void action.run(load)}
+                >
+                  {text.retry}
+                </button>
+              </div>
+            </>
           )}
         </Show>
         <Show when={state()}>

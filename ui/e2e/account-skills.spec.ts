@@ -244,7 +244,10 @@ type Setup = FixtureBuild & {
   folder: string;
   state: State;
   review: Review;
+  /** How the core answers the first question about the state. */
+  reading: Reading;
 };
+type Reading = "ok" | "internal" | "unknown_op";
 type Fixture = {
   calls: { op: string; args: Record<string, unknown> }[];
   /** What the core answers from now on. `state` also tells the screen to look again, unless `quiet`. */
@@ -252,13 +255,14 @@ type Fixture = {
     state?: State;
     review?: Review;
     refuse?: object | null;
+    reading?: Reading;
     quiet?: boolean;
   }): void;
 };
 
 function coreBridge(setup: Setup) {
   localStorage.setItem("ade.ui.language.v1", setup.language);
-  let { state, review } = setup;
+  let { state, review, reading } = setup;
   let refusal: object | null = null;
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
@@ -360,6 +364,7 @@ function coreBridge(setup: Setup) {
     show(next) {
       if (next.review) review = next.review;
       if (next.refuse !== undefined) refusal = next.refuse;
+      if (next.reading) reading = next.reading;
       if (!next.state) return;
       state = next.state;
       if (next.quiet) return;
@@ -377,6 +382,7 @@ function coreBridge(setup: Setup) {
   };
   Object.assign(window, {
     isTauri: true,
+    __ADE_DESKTOP__: { locale: setup.language, ownFrame: false },
     ADE_OWN_SKILLS: fixture,
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
@@ -425,6 +431,8 @@ function coreBridge(setup: Setup) {
             const answer = answers[frame.op];
             if (refusal && frame.op === "account.own_skills.preview")
               refuse(frame.id, "conflict", refusal);
+            else if (reading !== "ok" && frame.op === "account.own_skills.get")
+              refuse(frame.id, reading, {});
             else if (answer)
               send({
                 t: "res",
@@ -468,7 +476,7 @@ async function open(
   page: Page,
   language: Language,
   width: number,
-  state: State,
+  reading: Reading,
 ) {
   await page.setViewportSize({ width, height: 960 });
   await addCoreBridge(page, coreBridge, {
@@ -477,8 +485,9 @@ async function open(
     epoch,
     at,
     folder,
-    state,
+    state: states.first,
     review: first,
+    reading,
   });
   await page.goto("/?section=settings&settings=accounts");
   // The desktop rail open, as people run adehq.
@@ -525,7 +534,7 @@ for (const language of ["ru", "en"] as const) {
     }, info) => {
       // One page through every state, with up to sixteen pictures.
       test.setTimeout(120_000);
-      const block = await open(page, language, width, states.first);
+      const block = await open(page, language, width, "internal");
       const button = (name: string) =>
         block.getByRole("button", { name, exact: true });
       /** The whole block in one picture: the window is made as tall as it needs. */
@@ -550,6 +559,14 @@ for (const language of ["ru", "en"] as const) {
           animations: "disabled",
         });
       };
+
+      // The state cannot be read: the screen says so and tries again on request.
+      await expect(block.getByRole("alert")).toBeVisible();
+      await expect(block.getByRole("button")).toHaveText([text.retry]);
+      await capture("settings-unread");
+      await show(page, { reading: "ok" });
+      await button(text.retry).click();
+      await expect(block.getByRole("alert")).toHaveCount(0);
 
       // The first yes: one folder, what is copied, what is not and why.
       await expect(block.getByText(text.lead)).toBeVisible();
@@ -679,3 +696,21 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+test("An older core without these calls shows no block", async ({ page }) => {
+  const block = await open(page, "en", 1440, "unknown_op");
+  await expect
+    .poll(async () => (await asked(page, "account.own_skills.get")).length)
+    .toBeGreaterThan(0);
+  // The refusal is in the page already; it is drawn by the next frame.
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  );
+  await expect(block).toHaveCount(0);
+  // The same page shows it once the core knows the call.
+  await show(page, { state: states.first, reading: "ok" });
+  await expect(block).toBeVisible();
+});
