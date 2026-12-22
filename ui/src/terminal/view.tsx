@@ -622,7 +622,7 @@ export function TerminalView(props: {
   });
   createEffect(optionAsMeta, (enabled) => {
     const emulator = mounted();
-    if (emulator) emulator.terminal.options.macOptionIsMeta = enabled;
+    if (emulator && enabled) emulator.terminal.options.macOptionIsMeta = true;
   });
   createEffect(
     () => [actionsOpen(), status()] as const,
