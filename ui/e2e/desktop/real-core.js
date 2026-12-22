@@ -1069,6 +1069,28 @@
       "the shell's own name after the agent ended",
       () => !tabName().startsWith("Claude Code"),
     );
+    // The core, not the view, answers a program's question for mode 2026.
+    command(
+      await shellInput(),
+      `IFS= read -rsd y -p $'\\e[?2026$p' answer; printf 'ADE459-mode%s\\n' "\${answer#*[?]}"`,
+    );
+    await check("shell: mode 2026 is answered", () =>
+      shellOutput("ADE459-mode2026;2$"),
+    ).catch(() => {});
+    // A program's own copy, OSC 52; the paste below shows that it arrived.
+    const copied = "ADE459 from the program";
+    command(
+      await shellInput(),
+      `printf '\\033]52;c;${btoa(copied)}\\a'; '${node}' '${program}' '${notes}/keys-osc52'`,
+    );
+    await call("e2e_wait", { name: "keys-osc52", timeoutMs: 15_000 });
+    await expectKeys(
+      "osc52",
+      "Ctrl+Shift+V pastes what the program copied",
+      "ctrl+shift+v",
+      pasted(copied),
+    );
+    paste(await shellInput(), "ADE459-exit");
     command(await shellInput(), `'${node}' '${program}' '${notes}/keys-shell'`);
     await call("e2e_wait", { name: "keys-shell", timeoutMs: 15_000 });
     await expectKeys("shell", "Shift+Enter", "shift+Return", "0d");

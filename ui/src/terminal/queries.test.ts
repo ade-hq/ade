@@ -56,3 +56,21 @@ it("swallows every CSI, DCS and OSC query using xterm's real parser", async () =
     terminal.dispose();
   }
 });
+
+it("leaves the question for mode 2026 to the core, in either state", async () => {
+  const terminal = new Terminal();
+  const replies: string[] = [];
+  try {
+    terminal.onData((data) => replies.push(data));
+    suppressTerminalReplies(terminal.parser);
+    await new Promise<void>((done) =>
+      terminal.write(
+        "\x1b[?2026$p\x1b[?2026h\x1b[?2026$p\x1b[?2026l\x1b[?2026$p",
+        done,
+      ),
+    );
+    expect(replies).toEqual([]);
+  } finally {
+    terminal.dispose();
+  }
+});

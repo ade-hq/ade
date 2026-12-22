@@ -6,7 +6,7 @@ import type {
   Common_CodexDialogueSetup,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
-import { addCoreBridge, type FixtureBuild } from "./support/core-build";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   accounts,
   epoch,
@@ -52,8 +52,15 @@ type Fixture = {
   /** What the page copied, and the editing commands it ran. */
   copies: string[];
   commands: string[];
+  /** The program writes; a detached view gets it later, as a replay. */
+  output(text: string): void;
+  /** Whether this device owns the terminal, or another one does. */
+  owner(owns: boolean): void;
   update(next: Common_Terminal): void;
 };
+
+/** Copies freely, only during a press, or without the async clipboard API. */
+type CopyMode = "free" | "press" | "none";
 
 function bridge(
   setup: FixtureBuild & {
@@ -63,6 +70,8 @@ function bridge(
     accounts: typeof accounts;
     epoch: string;
     codexSetup: Common_CodexDialogueSetup;
+    clipboard: CopyMode;
+    snapshot: string;
   },
 ) {
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -72,6 +81,8 @@ function bridge(
   let stream = 0;
   let terminal = setup.terminal;
   let input = "";
+  let attached = false;
+  let pressed = false;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const send = (frame: object) => {
@@ -82,6 +93,31 @@ function bridge(
   };
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
+  // The program asks for bracketed paste, so one paste shows as one.
+  const screen = encoder.encode(`\x1b[?2004hready\r\n${setup.snapshot}`);
+  let history = new Uint8Array(0);
+  const head = () => screen.length + history.length;
+  const data = (kind: 1 | 2, seq: number, bytes: Uint8Array) => {
+    const message = new Uint8Array(17 + bytes.length);
+    message[0] = 1;
+    const header = new DataView(message.buffer, 1);
+    header.setUint8(0, kind);
+    header.setUint8(1, kind === 2 ? 1 : 0);
+    header.setUint32(4, stream);
+    header.setBigUint64(8, BigInt(seq));
+    message.set(bytes, 17);
+    channel?.({ index: index++, message });
+  };
+  // Output keeps within the view's stream credit of 64 KiB, as the core's does.
+  let sent = 0;
+  let acked = 0;
+  const pump = () => {
+    while (attached && sent < head() && sent - acked < 49152) {
+      const seq = sent;
+      sent = Math.min(head(), seq + 16384);
+      data(1, seq, history.slice(seq - screen.length, sent - screen.length));
+    }
+  };
   const limits = {
     max_frame_bytes: 4194304,
     max_inflight: 64,
@@ -119,6 +155,17 @@ function bridge(
     input: () => input,
     copies: [],
     commands: [],
+    output(text) {
+      const bytes = encoder.encode(text);
+      const next = new Uint8Array(history.length + bytes.length);
+      next.set(history);
+      next.set(bytes, history.length);
+      history = next;
+      pump();
+    },
+    owner(owner) {
+      send({ t: "evt", stream, name: "stream.size_owner", data: { owner } });
+    },
     update(next) {
       terminal = next;
       send({
@@ -131,15 +178,39 @@ function bridge(
     },
   };
 
-  Object.defineProperty(navigator, "clipboard", {
-    value: {
-      writeText: async (text: string) => {
-        fixture.copies.push(text);
-      },
+  window.addEventListener(
+    "click",
+    () => {
+      pressed = true;
+      setTimeout(() => (pressed = false));
     },
+    true,
+  );
+  const allowed = () => pressed || setup.clipboard === "free";
+  Object.defineProperty(navigator, "clipboard", {
+    value:
+      setup.clipboard === "none"
+        ? undefined
+        : {
+            async writeText(text: string) {
+              if (!allowed())
+                throw new DOMException("No press", "NotAllowedError");
+              fixture.copies.push(text);
+            },
+            async readText() {
+              fixture.commands.push("read");
+              return "the owner's text";
+            },
+          },
   });
   document.execCommand = (command: string) => {
     fixture.commands.push(command);
+    if (command !== "copy") return true;
+    const field = document.activeElement;
+    if (!allowed() || !(field instanceof HTMLTextAreaElement)) return false;
+    fixture.copies.push(
+      field.value.slice(field.selectionStart, field.selectionEnd),
+    );
     return true;
   };
   Object.assign(window, {
@@ -174,7 +245,13 @@ function bridge(
               t: string;
               id: number;
               op: string;
-              args: { mode?: string; data?: string };
+              args: {
+                mode?: string;
+                data?: string;
+                resume?: { epoch: string; seq: number };
+                stream?: number;
+                seq?: number;
+              };
             };
             if (frame.t === "hello") {
               send({
@@ -186,6 +263,13 @@ function bridge(
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
               });
+              return null;
+            }
+            if (frame.t === "ntf") {
+              if (frame.args.stream === stream) {
+                acked = frame.args.seq!;
+                pump();
+              }
               return null;
             }
             if (frame.t !== "req") return null;
@@ -216,40 +300,37 @@ function bridge(
                 return reply(id, { accounts: setup.accounts });
               case "terminal.attach": {
                 stream++;
-                // The program asks for bracketed paste, so one paste shows as one.
-                const bytes = encoder.encode("\x1b[?2004hready\r\n");
+                attached = true;
+                const from = frame.args.resume?.seq;
                 reply(id, {
                   stream,
                   mode: frame.args.mode ?? "control",
-                  mode_used: "snapshot",
+                  mode_used: from === undefined ? "snapshot" : "replay",
                   generation: terminal.generation,
                   state: terminal.state,
                   size: terminal.size,
                   output_epoch: setup.epoch,
-                  seq_head: bytes.length,
+                  seq_head: head(),
                 });
+                sent = acked = from ?? head();
+                if (from !== undefined) {
+                  pump();
+                  return null;
+                }
                 send({
                   t: "evt",
                   stream,
                   name: "stream.snapshot",
                   data: {
                     snap: 1,
-                    seq: bytes.length,
+                    seq: head(),
                     generation: terminal.generation,
                     ...terminal.size,
                     encoding: "vt-replay-1",
-                    bytes: bytes.length,
+                    bytes: screen.length,
                   },
                 });
-                const message = new Uint8Array(17 + bytes.length);
-                message[0] = 1;
-                const header = new DataView(message.buffer, 1);
-                header.setUint8(0, 2);
-                header.setUint8(1, 1);
-                header.setUint32(4, stream);
-                header.setBigUint64(8, BigInt(bytes.length));
-                message.set(bytes, 17);
-                channel?.({ index: index++, message });
+                data(2, head(), screen);
                 return null;
               }
               case "terminal.input": {
@@ -257,8 +338,10 @@ function bridge(
                 input += bytes;
                 return reply(id, { written: bytes.length });
               }
-              case "terminal.resize":
               case "terminal.detach":
+                attached = false;
+                return reply(id, {});
+              case "terminal.resize":
                 return reply(id, {});
               case "dialogue.read":
                 return reply(id, {
@@ -296,11 +379,20 @@ function bridge(
 const focusTerminal = (page: Page) =>
   page.getByRole("textbox", { name: "Ввод в терминал" }).focus();
 
-async function open(page: Page, terminal: Common_Terminal) {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.addInitScript(() => {
-    localStorage.setItem("ade.ui.language.v1", "ru");
-  });
+async function open(
+  page: Page,
+  terminal: Common_Terminal,
+  {
+    width = 1440,
+    locale = "ru",
+    clipboard = "free" as CopyMode,
+    snapshot = "",
+  } = {},
+) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+  await page.addInitScript((language) => {
+    localStorage.setItem("ade.ui.language.v1", language);
+  }, locale);
   await addCoreBridge(page, bridge, {
     project: teamProject,
     terminal,
@@ -308,12 +400,14 @@ async function open(page: Page, terminal: Common_Terminal) {
     accounts,
     epoch,
     codexSetup,
+    clipboard,
+    snapshot,
   });
   await page.goto(`/?project=${teamProject.id}&tab=terminals`);
   await expect(
     page.locator(".project-terminals .terminal-screen"),
   ).toHaveAttribute("data-attachment", "attached");
-  await focusTerminal(page);
+  if (locale === "ru") await focusTerminal(page);
 }
 
 const input = (page: Page) =>
@@ -563,3 +657,142 @@ test("an empty paste sends nothing to an agent", async ({ page }) => {
   await press(page, { ...key, clip: "text" });
   await expect.poll(() => input(page)).toBe(onePaste);
 });
+
+/** OSC 52 as a program writes it, for the clipboard. */
+const osc52 = (text: string) =>
+  `\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`;
+const output = (page: Page, text: string) =>
+  page.evaluate(
+    (value) =>
+      (
+        window as unknown as { ADE_KEYS_FIXTURE: Fixture }
+      ).ADE_KEYS_FIXTURE.output(value),
+    text,
+  );
+const owner = (page: Page, owns: boolean) =>
+  page.evaluate(
+    (value) =>
+      (
+        window as unknown as { ADE_KEYS_FIXTURE: Fixture }
+      ).ADE_KEYS_FIXTURE.owner(value),
+    owns,
+  );
+/** Output is drawn in order, so the mark shows that what came before is read. */
+async function outputRead(page: Page, text: string, mark: string) {
+  await output(page, `${text}${mark}\r\n`);
+  await expect(page.locator(".xterm-rows")).toContainText(mark);
+}
+const notice = (page: Page) => page.locator(".terminal-copy");
+
+test("a program copies, and never reads the clipboard", async ({ page }) => {
+  await open(page, role);
+  await outputRead(page, osc52("из программы"), "mark-1");
+  await expect.poll(() => recorded(page, "copies")).toEqual(["из программы"]);
+  await expect(notice(page)).toHaveCount(0);
+  await outputRead(page, "\x1b]52;c;?\x07\x1b]52;;?\x1b\\", "mark-2");
+  // No answer went out: the next key is the first byte the program gets.
+  await page.keyboard.press("x");
+  await expect.poll(() => input(page)).toBe("x");
+  expect(await recorded(page, "commands")).toEqual([]);
+  expect(await recorded(page, "copies")).toEqual(["из программы"]);
+});
+
+test("an old copy in a snapshot or a replay stays old", async ({ page }) => {
+  await open(page, role, { snapshot: osc52("из снимка") });
+  await outputRead(page, "", "mark-1");
+  expect(await recorded(page, "copies")).toEqual([]);
+
+  await page.getByRole("button", { name: "Отключить", exact: true }).click();
+  await output(page, `${osc52("пока нас не было")}mark-2\r\n`);
+  await page.getByRole("button", { name: "Подключить", exact: true }).click();
+  await expect(page.locator(".xterm-rows")).toContainText("mark-2");
+  expect(await recorded(page, "copies")).toEqual([]);
+
+  await outputRead(page, osc52("сейчас"), "mark-3");
+  await expect.poll(() => recorded(page, "copies")).toEqual(["сейчас"]);
+});
+
+test("only the device in use takes the copy", async ({ page }) => {
+  await open(page, role, { clipboard: "press" });
+  await owner(page, false);
+  await outputRead(page, osc52("другому"), "mark-1");
+  await outputRead(page, osc52("a".repeat(1_100_000)), "mark-2");
+  await expect(notice(page)).toHaveCount(0);
+  await owner(page, true);
+  await outputRead(page, osc52("этому"), "mark-3");
+  await notice(page).getByRole("button", { name: "Копировать" }).click();
+  await expect.poll(() => recorded(page, "copies")).toEqual(["этому"]);
+});
+
+for (const clipboard of ["press", "none"] as const)
+  test(`a copy waits for a press (clipboard: ${clipboard})`, async ({
+    page,
+  }) => {
+    await open(page, role, { clipboard });
+    await output(page, osc52("первый"));
+    await expect(notice(page)).toBeVisible();
+    await outputRead(page, osc52("второй\nс новой строки"), "mark-1");
+    expect(await recorded(page, "copies")).toEqual([]);
+    await notice(page).getByRole("button", { name: "Копировать" }).click();
+    await expect(notice(page)).toHaveCount(0);
+    expect(await recorded(page, "copies")).toEqual(["второй\nс новой строки"]);
+    expect(await input(page)).toBe("");
+  });
+
+test("too large a copy is refused in words", async ({ page }) => {
+  await open(page, role);
+  await outputRead(page, osc52("a".repeat(1_100_000)), "mark-1");
+  await expect(notice(page)).toContainText("больше 1 МБ");
+  await expect(
+    notice(page).getByRole("button", { name: "Копировать" }),
+  ).toHaveCount(0);
+  expect(await recorded(page, "copies")).toEqual([]);
+  await notice(page).getByRole("button", { name: "Закрыть" }).click();
+  await expect(notice(page)).toHaveCount(0);
+});
+
+for (const width of [390, 1024, 1200, 1440])
+  for (const locale of ["ru", "en"] as const)
+    test(`the copy offer at ${width}px in ${locale}`, async ({
+      page,
+    }, info) => {
+      await open(page, role, { width, locale, clipboard: "press" });
+      if (width === 1024)
+        // The owner's layout: both rails open at the narrower width.
+        await page.addStyleTag({
+          content: `
+            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
+            .sections { grid-row: 2; grid-column: 1; display: flex; }
+            .shell { grid-row: 2; grid-column: 2; }
+            .topbar-menu { display: none; }
+          `,
+        });
+      const box = notice(page);
+      const grid = () =>
+        page
+          .locator(".project-terminals .terminal-screen")
+          .evaluate((screen) => screen.getBoundingClientRect().height);
+      const before = await grid();
+      await output(page, osc52("text"));
+      for (const kind of ["offer", "too-large"]) {
+        if (kind === "too-large")
+          await output(page, osc52("a".repeat(1_100_000)));
+        await expect(box.getByRole("button")).toHaveCount(
+          kind === "offer" ? 2 : 1,
+        );
+        await box.scrollIntoViewIfNeeded();
+        await expect(box).toBeInViewport({ ratio: 0.95 });
+        // It lies over the screen, so the program's grid does not change.
+        expect(await grid()).toBe(before);
+        expect(
+          await box.evaluate((element) =>
+            [element, ...element.querySelectorAll("p, button")]
+              .filter((part) => part.scrollWidth > part.clientWidth)
+              .map((part) => part.textContent),
+          ),
+        ).toEqual([]);
+        await shot(page, {
+          path: info.outputPath(`copy-${kind}-${width}-${locale}.png`),
+        });
+      }
+    });

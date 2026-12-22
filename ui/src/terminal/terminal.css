@@ -145,6 +145,40 @@
   }
 }
 
+/* ADE-459: a program's copy that waits for a press. It lies over the oldest
+   lines, so the grid keeps its size and the prompt stays in view. */
+.terminal-copy {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: calc(
+    var(--terminal-tools) + var(--space-1) + var(--space-2)
+  );
+  inset-inline: var(--space-2);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  inline-size: fit-content;
+  max-inline-size: min(36rem, calc(100% - 2 * var(--space-2)));
+  margin-inline: auto;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-popover);
+  font-size: var(--text-sm);
+}
+
+.terminal-copy > p {
+  flex: 1 1 14rem;
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.terminal-copy > button {
+  white-space: nowrap;
+}
+
 /* The padding and the part of a column or row the grid leaves over take the
    terminal's own background, so the grid has no visible edge (ADE-280). */
 .terminal-screen {
