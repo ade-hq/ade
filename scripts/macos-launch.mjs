@@ -25,6 +25,12 @@
 //             ends both;
 //   ask       with «ask» chosen, the red button and ⌘Q ask in the window first,
 //             Escape keeps the app, and each answer does what it says;
+//   menu      «Quit» in the menu of the Dock icon asks like ⌘Q while the window
+//             is open, and ends the app at once when it is not;
+//   again     ⌘Q twice and «Quit» in the Dock before the answer ask once and
+//             end nothing; after Escape the red button still closes the window
+//             and the Dock brings back one window; with «stop» chosen, ⌘Q twice
+//             ends the app only after its core;
 //   stop      the app and its core end, and no process of the run is left.
 //
 // The output directory gets launch.log, the app's own output, the core's logs
@@ -681,8 +687,25 @@ function pressClose(pid) {
   );
 }
 
-function pressQuit(pid) {
-  return type(pid, 'keystroke "q" using command down');
+/** Presses ⌘Q, more than once at once when asked to. */
+function pressQuit(pid, times = 1) {
+  return type(
+    pid,
+    ...Array.from({ length: times }, () => 'keystroke "q" using command down'),
+  );
+}
+
+/** Chooses «Quit» in the menu of the app's icon in the Dock. */
+function quitFromDock() {
+  return systemEvents(
+    'tell process "Dock"',
+    'tell (first UI element of list 1 whose name is "ADE")',
+    'perform action "AXShowMenu"',
+    "delay 0.5",
+    'click menu item "Quit" of menu 1',
+    "end tell",
+    "end tell",
+  );
 }
 
 /** Clicks the app's icon in the Dock. */
@@ -1231,6 +1254,76 @@ try {
     await clickText(pid, stop);
     await ended(windowProgram, STOP_BOUND);
     await ended(coreProgram, STOP_BOUND);
+  });
+
+  const keepRunning = "Keep agents running";
+  /** The core outlived the app, as «Keep agents running» wants. */
+  const coreRuns = async () => {
+    if (!(await processes(coreProgram)).length)
+      throw new Error("the core stopped although the agents were kept");
+  };
+
+  await step("menu", async () => {
+    await open();
+    const { pid } = await openWindow();
+    core = await readyCore();
+    await core.request("core.set_close_behavior", { behavior: "ask" });
+    await quitFromDock();
+    await until("the Dock's «Quit» did not ask", READING_BOUND, () =>
+      findText(pid, keepRunning),
+    );
+    await clickText(pid, keepRunning);
+    await ended(windowProgram, CLOSE_BOUND);
+    await coreRuns();
+    await open();
+    const reopened = await openWindow();
+    await sleep(PAGE_READY);
+    await core.request("core.set_close_behavior", { behavior: "keep" });
+    await pressClose(reopened.pid);
+    await closedIntoDock(reopened.pid);
+    await quitFromDock();
+    await ended(windowProgram, CLOSE_BOUND);
+    await coreRuns();
+  });
+
+  await step("again", async () => {
+    await open();
+    const { pid } = await openWindow();
+    await sleep(PAGE_READY);
+    await core.request("core.set_close_behavior", { behavior: "ask" });
+    // Before the page answers, and while its question is on the screen.
+    await pressQuit(pid, 2);
+    await quitFromDock();
+    await until("⌘Q did not ask", READING_BOUND, () =>
+      findText(pid, keepRunning),
+    );
+    await sleep(WINDOW_STAYS);
+    if (!(await windowsOf(pid)).length)
+      throw new Error("a repeated quit closed the window before the answer");
+    if (!(await findText(pid, keepRunning)))
+      throw new Error("a repeated quit took the question away");
+    await type(pid, "key code 53");
+    await until(
+      "Escape did not take the question away",
+      CLOSE_BOUND,
+      async () => !(await findText(pid, keepRunning)),
+    );
+    await pressClose(pid);
+    await clickText(pid, keepRunning);
+    await closedIntoDock(pid);
+    await coreRuns();
+    await reopen(pid);
+    await clickDock();
+    await sleep(WINDOW_STAYS);
+    const windows = (await windowsOf(pid)).length;
+    if (windows !== 1)
+      throw new Error(`the Dock brought back ${windows} windows`);
+    await core.request("core.set_close_behavior", { behavior: "stop" });
+    await sleep(PAGE_READY);
+    await pressQuit(pid, 2);
+    await ended(windowProgram, STOP_BOUND);
+    await ended(coreProgram, STOP_BOUND);
+    core.close();
   });
 } catch (error) {
   await unlessInterrupted();
