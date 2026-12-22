@@ -26,6 +26,9 @@ const CI_REFRESH_MS = 60_000;
 function toRun(run: Projects_ci_run): CiRun {
   return {
     workflow: run.workflow,
+    manual: run.manual,
+    old: run.old,
+    headline: run.headline,
     run: `#${run.number}`,
     head: run.head_sha.slice(0, 7),
     branch: run.branch,

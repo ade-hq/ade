@@ -94,8 +94,23 @@ pub struct CiRun {
     pub status: CiStatus,
     pub started_at: Timestamp,
     pub duration_seconds: Option<u64>,
+    /// Started by hand: such a run says nothing about the state of the branch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
+    /// Started over 14 days ago for an earlier commit than the newest automatic run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub old: bool,
+    /// On the one run that stands for the project's CI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headline: Option<CiHeadline>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jobs: Option<Vec<CiJob>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiHeadline {
+    /// How many other workflows of the branch ended in the same state.
+    pub same_state: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

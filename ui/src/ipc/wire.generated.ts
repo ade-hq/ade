@@ -3871,6 +3871,11 @@ export type Projects_ci_run = {
     | "unknown";
   started_at: string;
   duration_seconds: number | null;
+  manual?: true;
+  old?: true;
+  headline?: {
+    same_state: number;
+  };
   jobs?: Projects_ci_job[];
 };
 

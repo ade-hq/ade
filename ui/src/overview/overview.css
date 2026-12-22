@@ -793,14 +793,16 @@
 }
 
 .ov-ci-state::before,
-.ov-ci-summary::before {
+.ov-ci-summary::before,
+.ov-ci-same::before {
   content: "·";
   margin-inline-end: var(--space-2);
   color: var(--text-muted);
 }
 
 .ov-ci-state,
-.ov-ci-summary {
+.ov-ci-summary,
+.ov-ci-same {
   flex-shrink: 0;
   font-size: var(--text-sm);
 }
@@ -811,6 +813,10 @@
   overflow: hidden;
   color: var(--text-muted);
   text-overflow: ellipsis;
+}
+
+.ov-ci-same {
+  color: var(--text-muted);
 }
 
 .ov-ci-meta {
@@ -1764,6 +1770,10 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
+}
+
+.ci-latest-workflow {
+  overflow-wrap: anywhere;
 }
 
 .ci-step {

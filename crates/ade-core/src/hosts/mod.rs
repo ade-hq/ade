@@ -1,16 +1,24 @@
 //! Git host binding and capability checks for core operations.
 
+use std::collections::HashSet;
+
 use ade_platform::Platform;
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 
 use crate::{
     tasks::ci_receipts::CiEvidence,
     wire::{
         tasks::TaskCiChecks,
-        telemetry::{CiJob, CiRun},
+        telemetry::{CiHeadline, CiJob, CiRun, CiStatus},
     },
 };
 
 mod github;
+
+/// The newest runs of a branch that are listed whatever their workflow.
+const LISTED_RUNS: usize = 5;
+/// How long a run of an earlier commit still counts for the headline.
+const HEADLINE_AGE: TimeDelta = TimeDelta::days(14);
 
 #[cfg(test)]
 pub(crate) use github::test_support;
@@ -81,6 +89,10 @@ pub(crate) enum HostError {
 
 struct HostRun {
     id: Option<String>,
+    /// Opaque: names of workflows change and repeat.
+    workflow_id: String,
+    /// A repeated run keeps this time, while its start moves.
+    created_at: DateTime<Utc>,
     summary: CiRun,
 }
 
@@ -177,7 +189,7 @@ impl Registry {
         }
         let read_jobs = self.supports(Some(binding), Operation::ListJobs);
         let session = host.connect(platform, binding)?;
-        read_overview(session.as_ref(), binding, branches, read_jobs)
+        read_overview(session.as_ref(), binding, branches, read_jobs, Utc::now())
     }
 
     pub(crate) fn read_commit_checks(
@@ -199,10 +211,13 @@ fn read_overview(
     binding: &ProjectBinding,
     branches: Vec<&str>,
     read_jobs: bool,
+    now: DateTime<Utc>,
 ) -> Result<Vec<CiRun>, HostError> {
     let mut runs = Vec::new();
     for branch in branches {
-        runs.extend(session.list_runs(binding, branch)?);
+        let found = session.list_runs(binding, branch)?;
+        // The first branch that has runs gives the headline, as its first run.
+        runs.extend(branch_runs(found, runs.is_empty(), now));
     }
     if read_jobs
         && let Some(run) = runs.first_mut()
@@ -211,6 +226,72 @@ fn read_overview(
         run.summary.jobs = session.list_jobs(binding, id).ok();
     }
     Ok(runs.into_iter().map(|run| run.summary).collect())
+}
+
+/// The runs of one branch to show: the latest of each workflow and the newest
+/// few, newest first. With `headline`, the run in the worst state among the
+/// latest ones comes first and is marked, so the caller reads that run's jobs.
+fn branch_runs(mut runs: Vec<HostRun>, headline: bool, now: DateTime<Utc>) -> Vec<HostRun> {
+    runs.sort_by_key(|run| std::cmp::Reverse((run.created_at, run.summary.number)));
+    let newest = runs.iter().find(|run| !run.summary.manual).or(runs.first());
+    let Some(head) = newest.map(|run| run.summary.head_sha.clone()) else {
+        return runs;
+    };
+    let since = (now - HEADLINE_AGE).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let mut workflows = HashSet::new();
+    let mut latest = Vec::new();
+    for (index, run) in runs.iter_mut().enumerate() {
+        let summary = &mut run.summary;
+        summary.old = summary.head_sha != head && summary.started_at < since;
+        if !summary.manual && workflows.insert(run.workflow_id.clone()) {
+            latest.push(index);
+        }
+    }
+    if headline {
+        let counted: Vec<_> = latest
+            .iter()
+            .copied()
+            .filter(|&index| !runs[index].summary.old)
+            .collect();
+        // Without automatic runs the newest manual one stands for the branch.
+        let worst = counted
+            .iter()
+            .copied()
+            .min_by_key(|&index| severity(runs[index].summary.status))
+            .unwrap_or(0);
+        let status = runs[worst].summary.status;
+        let same_state = counted
+            .iter()
+            .filter(|&&index| index != worst && runs[index].summary.status == status)
+            .count() as u64;
+        runs[worst].summary.headline = Some(CiHeadline { same_state });
+    }
+    let mut shown: Vec<_> = runs
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| *index < LISTED_RUNS || latest.contains(index))
+        .map(|(_, run)| run)
+        .collect();
+    shown.sort_by(|a, b| {
+        let (a, b) = (&a.summary, &b.summary);
+        b.headline
+            .is_some()
+            .cmp(&a.headline.is_some())
+            .then_with(|| b.started_at.cmp(&a.started_at))
+    });
+    shown
+}
+
+/// Worst first. A run cancelled by its time limit is reported as cancelled.
+fn severity(status: CiStatus) -> u8 {
+    match status {
+        CiStatus::Failed => 0,
+        CiStatus::Cancelled => 1,
+        CiStatus::Running => 2,
+        CiStatus::Queued => 3,
+        CiStatus::Passed => 4,
+        CiStatus::Skipped | CiStatus::Neutral | CiStatus::Unknown => 5,
+    }
 }
 
 #[cfg(test)]

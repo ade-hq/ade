@@ -28,6 +28,10 @@ mod checks;
 const INSTANCE: &str = "https://github.com";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
+/// Keeps the shape of GitHub's answer and only the fields of `WorkflowRun`.
+const RUNS_FILTER: &str = "{workflow_runs: [.workflow_runs[] | {id, workflow_id, run_number, \
+    name, event, head_branch, head_sha, status, conclusion, created_at, run_started_at, \
+    updated_at, repository: {id: .repository.id}, head_repository: {id: .head_repository.id}}]}";
 
 pub(super) struct GitHub;
 
@@ -105,17 +109,12 @@ impl HostSession for Gh<'_> {
                 "-f",
                 &filter,
                 "-F",
-                "per_page=5",
+                "per_page=30",
+                "--jq",
+                RUNS_FILTER,
             ])
             .ok_or(HostError::ProviderUnavailable)?;
-        let runs = map_runs(&response, branch).map_err(|_| HostError::ProviderUnavailable)?;
-        Ok(runs
-            .into_iter()
-            .map(|(id, summary)| HostRun {
-                id: id.map(|id| id.to_string()),
-                summary,
-            })
-            .collect())
+        map_runs(&response, branch).map_err(|_| HostError::ProviderUnavailable)
     }
 
     fn list_jobs(&self, binding: &ProjectBinding, run_id: &str) -> Result<Vec<CiJob>, HostError> {
@@ -308,8 +307,10 @@ struct Response {
 #[derive(Deserialize)]
 struct WorkflowRun {
     id: Option<u64>,
+    workflow_id: Option<u64>,
     run_number: u64,
     name: String,
+    event: Option<String>,
     head_branch: Option<String>,
     head_sha: String,
     status: String,
@@ -317,6 +318,22 @@ struct WorkflowRun {
     created_at: String,
     run_started_at: Option<String>,
     updated_at: String,
+    repository: Option<Repository>,
+    head_repository: Option<Repository>,
+}
+
+#[derive(Deserialize)]
+struct Repository {
+    id: Option<u64>,
+}
+
+impl WorkflowRun {
+    /// GitHub's branch filter also returns pull requests from a fork's branch
+    /// of the same name. A deleted fork has no head repository.
+    fn from_fork(&self) -> bool {
+        let id = |repository: &Option<Repository>| repository.as_ref()?.id;
+        id(&self.repository).is_some_and(|own| id(&self.head_repository) != Some(own))
+    }
 }
 
 fn ci_status(status: &str, conclusion: Option<&str>) -> CiStatus {
@@ -335,15 +352,12 @@ fn ci_status(status: &str, conclusion: Option<&str>) -> CiStatus {
     }
 }
 
-pub(crate) fn map_runs(
-    bytes: &[u8],
-    branch: &str,
-) -> Result<Vec<(Option<u64>, CiRun)>, serde_json::Error> {
+fn map_runs(bytes: &[u8], branch: &str) -> Result<Vec<HostRun>, serde_json::Error> {
     let response: Response = serde_json::from_slice(bytes)?;
-    let mut runs: Vec<_> = response
+    Ok(response
         .workflow_runs
         .into_iter()
-        .filter(|run| run.head_branch.as_deref() == Some(branch))
+        .filter(|run| run.head_branch.as_deref() == Some(branch) && !run.from_fork())
         .filter_map(|run| {
             let status = ci_status(&run.status, run.conclusion.as_deref());
             let started = DateTime::parse_from_rfc3339(
@@ -357,9 +371,13 @@ pub(crate) fn map_runs(
             } else {
                 None
             };
-            Some((
-                run.id,
-                CiRun {
+            Some(HostRun {
+                id: run.id.map(|id| id.to_string()),
+                workflow_id: run
+                    .workflow_id
+                    .map_or_else(|| run.name.clone(), |id| id.to_string()),
+                created_at: DateTime::parse_from_rfc3339(&run.created_at).ok()?.to_utc(),
+                summary: CiRun {
                     number: run.run_number,
                     workflow: run.name,
                     branch: branch.to_owned(),
@@ -367,14 +385,14 @@ pub(crate) fn map_runs(
                     status,
                     started_at: started.to_utc().to_rfc3339_opts(SecondsFormat::Secs, true),
                     duration_seconds,
+                    manual: run.event.as_deref() == Some("workflow_dispatch"),
+                    old: false,
+                    headline: None,
                     jobs: None,
                 },
-            ))
+            })
         })
-        .collect();
-    runs.sort_by(|a, b| b.1.started_at.cmp(&a.1.started_at));
-    runs.truncate(5);
-    Ok(runs)
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -430,11 +448,30 @@ pub(crate) mod test_support {
 
     use super::*;
 
-    pub(crate) use super::{Gh, jobs_endpoint, map_runs};
+    pub(crate) use super::{Gh, jobs_endpoint};
+
+    pub(crate) const RUNS_LIMIT: u64 = MAX_RESPONSE_BYTES;
+
+    pub(crate) fn map_runs(
+        bytes: &[u8],
+        branch: &str,
+    ) -> Result<Vec<(Option<String>, CiRun)>, serde_json::Error> {
+        let runs = super::map_runs(bytes, branch)?;
+        Ok(runs.into_iter().map(|run| (run.id, run.summary)).collect())
+    }
 
     pub(crate) fn read_branches(gh: &Gh<'_>, repository: &str, branches: Vec<&str>) -> ProjectCi {
+        read_branches_at(gh, repository, branches, Utc::now())
+    }
+
+    pub(crate) fn read_branches_at(
+        gh: &Gh<'_>,
+        repository: &str,
+        branches: Vec<&str>,
+        now: DateTime<Utc>,
+    ) -> ProjectCi {
         let binding = GitHub.binding("origin", repository);
-        super::super::read_overview(gh, &binding, branches, true)
+        super::super::read_overview(gh, &binding, branches, true, now)
             .map_or(ProjectCi::Unavailable, |runs| ProjectCi::Ready { runs })
     }
 

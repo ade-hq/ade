@@ -1,6 +1,7 @@
-// «CI»: the latest run of the default branch and how many other runs are
-// going now. The block opens in place to that run's jobs and the live runs. Each
-// list previews its first five items, and «Все прогоны» opens the «CI» tab.
+// «CI»: the run that stands for the project, chosen by the core among the
+// latest run of each workflow, and how many other runs are going now. The block
+// opens in place to that run's jobs and the live runs. Each list previews its
+// first five items, and «Все прогоны» opens the «CI» tab.
 import {
   For,
   Show,
@@ -17,6 +18,7 @@ import {
   StatusGlyph,
 } from "../shell/icons";
 import { strings } from "../strings";
+import type { Projects_ci_run } from "../ipc/wire.generated";
 import type { CiReadState, CiRun, CiStage, CiStatus } from "./overview-source";
 import { ListPreview, NoData, PlaceLink } from "./parts";
 
@@ -190,18 +192,43 @@ export function runSummary(run: CiRun): string {
   return run.duration ? text.took(run.duration) : "";
 }
 
-/** The run the block heads with: the newest on the default branch. */
-export function headlineRun(
-  runs: readonly CiRun[],
-  branch: string | null,
-): CiRun | null {
-  return runs.find((run) => run.branch === branch) ?? runs[0] ?? null;
+/**
+ * The run that stands for the project's CI everywhere. The core chooses it,
+ * because it reads the jobs of that run alone; an older core and the demo
+ * leave it to be the first of the default branch.
+ */
+export function headlineRun<
+  Run extends Pick<Projects_ci_run, "branch" | "headline">,
+>(runs: readonly Run[], branch: string | null): Run | null {
+  return (
+    runs.find((run) => run.headline) ??
+    runs.find((run) => run.branch === branch) ??
+    runs[0] ??
+    null
+  );
+}
+
+/** Why a run in a list does not count for the headline. */
+export function runMarks(run: Pick<CiRun, "manual" | "old">): string[] {
+  return [...(run.manual ? [text.manual] : []), ...(run.old ? [text.old] : [])];
+}
+
+/** What a place that names the headline run says beside its state. */
+export function headlineNotes(
+  run: Pick<CiRun, "manual" | "old" | "headline">,
+): string[] {
+  const same = run.headline?.same_state;
+  return [...runMarks(run), ...(same ? [text.sameState(same)] : [])];
 }
 
 export function LiveRun(props: { run: CiRun }) {
   const detail = () =>
     props.run.workflow
-      ? `${text.status[props.run.status]} · ${props.run.workflow}`
+      ? [
+          text.status[props.run.status],
+          ...runMarks(props.run),
+          props.run.workflow,
+        ].join(" · ")
       : runSummary(props.run);
   return (
     <li class="ov-live-run" data-status={props.run.status}>
@@ -313,9 +340,24 @@ export function CiCard(props: {
                     </span>
                   )}
                 </Show>
+                <Show when={run.headline?.same_state}>
+                  {(count) => (
+                    <span class="ov-ci-same" title={text.sameState(count())}>
+                      <span aria-hidden="true">{text.more(count())}</span>
+                      <span class="visually-hidden">
+                        {text.sameState(count())}
+                      </span>
+                    </span>
+                  )}
+                </Show>
               </p>
               <p class="ov-ci-meta">
-                <span>{strings.overview.when(run.startedAt)}</span>
+                <span>
+                  {[
+                    strings.overview.when(run.startedAt),
+                    ...runMarks(run),
+                  ].join(" · ")}
+                </span>
                 <Show when={props.live.length > 0}>
                   <span class="ov-ci-more">
                     {text.moreLive(props.live.length)}

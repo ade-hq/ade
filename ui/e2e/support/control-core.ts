@@ -5,6 +5,7 @@
 // `window.ADE_CONTROL_REQUESTS`. Times are relative to when the fixture was
 // built, in UTC.
 import type { Page } from "@playwright/test";
+import type { Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
   Common_AdapterRole,
@@ -520,6 +521,8 @@ export type ControlSetup = {
    * core commits. The core stays out of reach until `controlOnline`.
    */
   loseDecideReply?: boolean;
+  /** The answer to `project.ci`; without it the core refuses the request. */
+  ci?: Result<"project.ci">;
   /** Accounts whose spending past the plan changed after the requests came. */
   overage?: Partial<Record<string, Common_Account["overage"]>>;
   /** recovery.md: the roles whose owner saved a recovery policy, by role id. */
@@ -901,6 +904,10 @@ function controlBridge(setup: BridgeSetup) {
         publish("role.updated", { role: found });
         return reply(id, { role: found });
       }
+      case "project.ci":
+        return setup.ci
+          ? reply(id, setup.ci)
+          : refuse(id, "unsupported", { what: op });
       case "project.set_agent_mode": {
         const found = projects.find((item) => item.id === args.project_id);
         if (!found) return refuse(id, "not_found");

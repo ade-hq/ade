@@ -3423,6 +3423,11 @@ export const en = {
         `${numbers.format(count)} of ${numbers.format(total)} failed`,
       took: (duration: string) => `in ${duration}`,
       moreLive: (count: number) => `${numbers.format(count)} more running`,
+      manual: "started manually",
+      old: "old, not counted",
+      more: (count: number) => `${numbers.format(count)} more`,
+      sameState: (count: number) =>
+        `${counted(count, { one: "more run", few: "more runs", many: "more runs", other: "more runs" })} in this state`,
       liveTitle: "Running now",
       allRuns: "All runs",
     },
@@ -3522,7 +3527,7 @@ export const en = {
     },
     ciTab: {
       title: "CI runs",
-      latest: "Latest run",
+      latest: "Branch status",
       history: "Default branch runs",
       duration: (value: string | null) => value ?? "in progress",
     },

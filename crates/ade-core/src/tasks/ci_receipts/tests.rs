@@ -118,7 +118,7 @@ impl FakeGh {
                 }
                 if endpoint.ends_with("/actions/runs") {
                     assert!(args.iter().any(|arg| arg == "branch=main"));
-                    assert!(args.iter().any(|arg| arg == "per_page=5"));
+                    assert!(args.iter().any(|arg| arg == "per_page=30"));
                 }
                 if let Some(answer) = replies.lock().unwrap().get(endpoint) {
                     ctx.write_out(answer.as_bytes()).unwrap();
