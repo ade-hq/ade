@@ -1343,7 +1343,7 @@ export const ru: typeof en = {
       gap: "Показана часть диалога: новые сообщения не добавляются, пока вы не вернётесь к последним.",
       user: "Вы",
       fromRole: (title: string) => `Сообщение от роли «${title}»`,
-      fromSession: (name: string) => `Сообщение из сеанса «${name}»`,
+      fromSession: (name: string) => `Сообщение из сессии «${name}»`,
       agent: "Агент",
       call: "Вызов",
       callFailed: "Вызов завершился ошибкой",
