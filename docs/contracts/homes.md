@@ -480,17 +480,42 @@ A home-level hook runs for every Codex process in that home, not only for the on
 The launch shapes. accounts.md 2.1 stores the program `account.detect` resolved on PATH, and adapters.md 2.1 step 4 makes it the PTY's root process R, with no shell between. Codex comes in two shapes [cx-src `codex-cli/bin/codex.js`, `codex-cli/package.json`]:
 
 - the native executable itself, so R is Codex;
-- the npm launcher `bin/codex.js`, a `#!/usr/bin/env node` script. It resolves one native executable X: `vendor/<target triple>/bin/codex` inside its platform package (`@openai/codex-linux-x64` on x86-64 Linux), found by Node's module resolution from the launcher's folder, else inside the launcher's own package. With a Node that provides `process.execve` (Linux and macOS), it replaces itself with X, so R becomes Codex under the same process id. With an older Node it spawns X as R's child and stays as its parent.
+- the npm launcher `bin/codex.js`, a `#!/usr/bin/env node` script. It resolves one native executable X: `vendor/<target triple>/bin/codex` inside its platform package (the table below), found by Node's module resolution from the launcher's folder, else inside the launcher's own package. With a Node that provides `process.execve` (Linux and macOS), it replaces itself with X, so R becomes Codex under the same process id. With an older Node it spawns X as R's child and stays as its parent.
+
+The platform package and target triple the launcher picks, by the architecture of the Node that runs it. The package names are the `optionalDependencies` of [`@openai/codex` 0.179.0 in the npm registry](https://registry.npmjs.org/@openai/codex/0.179.0); the triples are the launcher's own table and the `vendor/` folder of each package.
+
+| System | Platform package | Target triple |
+| --- | --- | --- |
+| Linux, x86-64 | `@openai/codex-linux-x64` | `x86_64-unknown-linux-musl` |
+| Linux, arm64 | `@openai/codex-linux-arm64` | `aarch64-unknown-linux-musl` |
+| macOS, Apple silicon | `@openai/codex-darwin-arm64` | `aarch64-apple-darwin` |
+| macOS, Intel | `@openai/codex-darwin-x64` | `x86_64-apple-darwin` |
+
+The core takes the row of its own architecture. When the launcher's Node runs with another one, such as an Intel Node under Rosetta, X cannot be resolved and step 3 applies.
 
 Recording the native process N. The core polls every 50 ms for at most 5 s after the spawn:
 
 1. A program that is not a `#!` script: N is R, and X is the program's realpath.
-2. The npm launcher: the core resolves X itself, the way the launcher does: the realpath of the first existing `<folder>/node_modules/<platform package>/vendor/<target triple>/bin/codex`, starting at the launcher package's folder (by realpath, as Node loads it) and then each folder above it, else `<launcher package>/vendor/<target triple>/bin/codex`, with the triple the launcher picks (`x86_64-unknown-linux-musl` on x86-64 Linux). N is R once `/proc/R/exe` resolves to X (the `execve` shape). N is C when R has exactly one child C and `/proc/C/exe` resolves to X (the spawn shape).
+2. The npm launcher: the core resolves X itself, the way the launcher does: the realpath of the first existing `<folder>/node_modules/<platform package>/vendor/<target triple>/bin/codex`, starting at the launcher package's folder (by realpath, as Node loads it) and then each folder above it, else `<launcher package>/vendor/<target triple>/bin/codex`, with the package and triple of the table above. N is R once R runs X (the `execve` shape). N is C when R has exactly one child C and C runs X (the spawn shape).
 3. Anything else: X cannot be resolved; R and its child never run X within 5 s; there are several children; or another wrapper sits between, such as a version manager's shim. Then no N is recorded. The binding stays `pending` and the role shows `hooks_pending` with the reason `launch_shape`; it runs as S2-5 without an identifier, with new sessions only and no Resume, move or usage. This is the native-only qualification: only the shapes in steps 1 and 2 bind.
 
-The core records N with its process start time (from `/proc/N/stat`), so a reused process id never matches. Reading `/proc` is Linux; the same check on Windows and macOS belongs to the platform cards.
+The core records N with its process start time, so a reused process id never matches. It reads the start time before and after the program and records N only when both are the same.
 
-The hook host. Codex runs a hook command as `<shell> -lc <command>`, a child of the Codex process that fired the hook, in a new session, with a filtered snapshot of its environment [cx-src `command_runner.rs` `build_command`]. ADE's command begins with `exec` (3.2), so that shell replaces itself with the forwarder, and the forwarder's parent is the hook host. The forwarder sends its parent's process id and start time with every report.
+Where the facts come from. `ade-platform` reads the parent, the start time, the program and the children of a process (platform.md 1.5.4); the rule above and below is the same on Linux and macOS:
+
+| Fact | Linux | macOS |
+| --- | --- | --- |
+| Parent and start time | fields 4 and 22 of `/proc/<pid>/stat` | `pbi_ppid`, `pbi_start_tvsec` and `pbi_start_tvusec` of `proc_pidinfo(PROC_PIDTBSDINFO)`, from one call |
+| Program | `/proc/<pid>/exe` | `proc_pidpath` |
+| Children | `/proc/<pid>/task/*/children` | `proc_listchildpids` |
+
+`execve` keeps the process id and the start time on both, so N is the same before and after the launcher replaces itself. The program only tells which process is N at the launch. A report is matched by process id and start time alone.
+
+A fact that cannot be read counts as not confirmed: the process ended between two reads, or it belongs to another user, whose start time macOS does not show. No N is recorded from it, and a report whose forwarder or hook host it concerns is not admitted.
+
+Windows has no implementation yet: every fact is missing there, so the binding stays `pending` with `launch_shape`.
+
+The hook host. Codex runs a hook command as `<shell> -c <command>` with the session's shell, and as `<shell> -lc <command>` only when the session has no shell of its own (read in the source of Codex 0.179.0). The shell is a child of the Codex process that fired the hook, in a new session, with a filtered snapshot of its environment [cx-src `command_runner.rs` `build_command`]. ADE's command begins with `exec` (3.2), so that shell replaces itself with the forwarder, and the forwarder's parent is the hook host. The forwarder sends its parent's process id and start time with every report.
 
 The rule for each report:
 
@@ -499,6 +524,8 @@ The rule for each report:
 - The generation's own Codex: its first `SessionStart` with `source: "startup"` (new) or the expected id with `source: "resume"` (resume) binds the session as adapters.md 5.2 describes for S2-5. `PermissionRequest` gives `waiting_approval` (adapters.md 6.3).
 
 S2-5's fixtures, as amended in adapters.md: the native executable as the program; the npm launcher with `execve`; the npm launcher spawning its child; a wrapper shape that ends in `launch_shape`; a nested `codex exec` of the same installation inside the tab; a nested `codex` of a second installation inside the tab; an ordinary `codex` started beside the tab.
+
+The same check on Linux and macOS runs with stand-in processes: the native shape and both npm shapes are confirmed; a nested `codex`, a reused process id, a foreign parent and an ended process are not. Whether the real Codex program behaves this way on macOS is not checked yet.
 
 ### 3.4 Reviewed hooks from the source
 

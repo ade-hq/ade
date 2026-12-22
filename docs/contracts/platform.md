@@ -620,6 +620,25 @@ ADE-9b judges a tree its running instance still holds by `ProcessTree::unit()` a
 
 `launchd.plist(5)`, `launchctl(1)` and `path_helper(8)` have no current Apple web page; Apple ships them as man pages with macOS and the Xcode command line tools (`man launchd.plist` on a Mac). This contract links a public mirror of the Xcode man pages ([keith.github.io/xcode-man-pages](https://keith.github.io/xcode-man-pages/launchd.plist.5.html)), which does not name the SDK version it was taken from. M2 records the macOS and Xcode versions whose man pages it checked against.
 
+#### 1.5.4 Facts about one process
+
+Three free functions beside the traits read a process the caller did not start through this crate: the Codex process check (homes.md 3.3) uses them, and a check that walks from a socket peer up to a role's root process can.
+
+```rust
+/// Parent and start time from one read. `start` is in the unit of `ProcessIdentity::started` (1.3).
+pub struct ProcessFacts { pub parent: u32, pub start: u64 }
+pub fn process_facts(pid: u32) -> Option<ProcessFacts>;
+/// The executable the process runs, with links resolved by the kernel.
+pub fn process_program(pid: u32) -> Option<PathBuf>;
+/// The direct children, in ascending order.
+pub fn process_children(pid: u32) -> Vec<u32>;
+```
+
+- Linux reads `/proc/<pid>`. macOS calls `proc_pidinfo(PROC_PIDTBSDINFO)`, `proc_pidpath` and `proc_listchildpids`. Windows answers `None` and no children until it has an implementation.
+- `None` means that nothing was learned: the process is gone, or it belongs to another user and the OS does not show it. A caller treats that as "not confirmed". There is no error to handle and no panic.
+- An ended process that its parent has not reaped keeps its facts and has no program.
+- Each call is one look. A caller that joins the facts of two calls reads the start time again after the second one and compares.
+
 ### 1.6 Signals: from the wire to the OS (decision 5)
 
 | Wire | Platform call | Target | Linux and macOS | Windows |
