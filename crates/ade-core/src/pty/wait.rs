@@ -12,7 +12,7 @@ use serde_json::json;
 use tokio::time::{Instant, sleep_until};
 
 use crate::{
-    ipc::Fault,
+    ipc::{Caller, Fault},
     store::{Store, TerminalRecord},
     supervisor::{Service, now, timestamp},
     wire::{
@@ -68,7 +68,7 @@ impl TerminalWait {
     pub(crate) fn prepare(
         service: &Arc<Service>,
         args: &WaitArgs,
-        role: Option<&str>,
+        caller: &Caller,
     ) -> Result<Self> {
         let deadline = Instant::now() + Duration::from_millis(u64::from(args.wait_ms));
         service.pty.check_stopping()?;
@@ -118,7 +118,7 @@ impl TerminalWait {
             until: args.until.clone(),
             deadline,
             _slot: service.pty.wait_slot()?,
-            _role_wait: crate::tasks::wait::RoleWait::track(service, role),
+            _role_wait: crate::tasks::wait::RoleWait::track(service, &store, caller)?,
         })
     }
 

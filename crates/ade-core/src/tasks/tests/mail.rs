@@ -1117,6 +1117,330 @@ fn a_generation_with_an_open_wait_has_not_ended_and_its_quiet_time_starts_after_
     });
 }
 
+struct WorkerRelaunch {
+    lead: Caller,
+    worker: Caller,
+    task: String,
+    assignment: String,
+    terminal: String,
+    adapter: crate::agents::claude::Generation,
+    predecessor: wait::EventWait,
+    started: Millis,
+}
+
+impl WorkerRelaunch {
+    fn with_open_wait(core: &Core) -> Self {
+        use crate::wire::agents::{
+            AccountClient, AdapterBinding, AdapterSession, AdapterSessionMode, AdapterState,
+            AdapterVerification,
+        };
+        use crate::wire::tasks::TaskEventDataCause;
+
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let lead = running_role(&db, &project, "developer", "lead");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let Caller::Role { terminal_id, .. } = &worker else {
+            unreachable!("a role");
+        };
+        let task = call(
+            core,
+            &lead,
+            "task.create",
+            json!({"project_id":project,"title":"Work","kind":"routine"}),
+        )
+        .unwrap()["task"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let assignment = call(
+            core,
+            &lead,
+            "task.dispatch",
+            json!({"task_id":task,"to":to(&worker),"purpose":"work"}),
+        )
+        .unwrap()["assignment_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let note = send(core, &worker, &project, to(&lead), "Queued until read").unwrap();
+        assert_eq!(note["delivery"]["state"], "queued");
+        let (predecessor, connection) = begin(
+            core,
+            &worker,
+            json!([{"kind":"delivered","message_id":note["id"]}]),
+            60_000,
+        )
+        .unwrap();
+
+        // Revocation closes the outbox before the event wait polls again.
+        core.service.hub.close(connection, Fault::CapabilityRevoked);
+        assert!(!core.service.hub.is_open(connection));
+        let started = now();
+        let shared = core.service.store_handle().unwrap();
+        let mut store = shared.lock().unwrap();
+        let role = store.role(role_id(&worker)).unwrap().unwrap();
+        let mut row = store.terminal(terminal_id).unwrap().unwrap();
+        row.generation += 1;
+        row.updated_at = started;
+        let changes = crate::tasks::ended::generation_changes(
+            &store,
+            &role,
+            &row,
+            TaskEventDataCause::Restart,
+        )
+        .unwrap();
+        let [(record, mutation)] = changes.as_slice() else {
+            panic!("one assignment follows the successor");
+        };
+        store
+            .apply(&[
+                Change::PutTerminal(&row),
+                Change::MutateTask(record, mutation),
+            ])
+            .unwrap();
+        let adapter = crate::agents::claude::Generation::new_unbound(
+            AdapterBinding {
+                role_id: role.id,
+                client: AccountClient::ClaudeCode,
+                session_mode: AdapterSessionMode::New,
+                model: None,
+                effort: None,
+                session: AdapterSession {
+                    client: AccountClient::ClaudeCode,
+                    id: None,
+                    bound_by: None,
+                    verification: AdapterVerification::Pending,
+                    resumable: false,
+                    bound_at: None,
+                },
+                state: AdapterState::Running,
+                state_since: crate::supervisor::timestamp(started),
+                idle_confirmed_at: None,
+                limit: None,
+                last_error: None,
+                usage: None,
+                notes: Vec::new(),
+                gate_stop: None,
+            },
+            row.generation,
+            core.root.path().into(),
+        );
+        Self {
+            lead,
+            worker: at_generation(&worker, row.generation),
+            task,
+            assignment,
+            terminal: row.id,
+            adapter,
+            predecessor,
+            started,
+        }
+    }
+
+    fn observe(
+        &self,
+        core: &Core,
+        latest: Millis,
+        at: Millis,
+    ) -> Option<crate::wire::tasks::TaskWorkerEnded> {
+        use crate::wire::tasks::TaskAssignmentState;
+
+        let shared = core.service.store_handle().unwrap();
+        let mut store = shared.lock().unwrap();
+        crate::tasks::ended::observe(
+            &core.service,
+            &mut store,
+            &self.terminal,
+            &self.adapter,
+            &crate::tasks::ended::Activity {
+                latest: Some(latest),
+                confirmed_idle: false,
+                turn_report: false,
+                waiting: false,
+            },
+            at,
+        )
+        .unwrap();
+        let task = store
+            .task(&TaskRef::Id {
+                task_id: self.task.clone(),
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.summary.holder.unwrap().assignment_id, self.assignment);
+        let assignment = store
+            .task_assignments(&self.task)
+            .unwrap()
+            .into_iter()
+            .find(|assignment| assignment.id == self.assignment)
+            .unwrap();
+        assert_eq!(assignment.holder, caller_holder(&self.worker).unwrap());
+        assert_eq!(assignment.state, TaskAssignmentState::Open);
+        assert!(assignment.end.is_none());
+        let [predecessor, successor] = assignment.generations.as_slice() else {
+            panic!("the assignment has both generations");
+        };
+        assert!(predecessor.ended_at.is_some());
+        assert_eq!(successor.generation, self.adapter.generation);
+        assert!(successor.ended_at.is_none());
+        assignment.worker_ended
+    }
+
+    fn assert_one_notice(&self, core: &Core) -> String {
+        use crate::wire::tasks::{TaskEventKind, TaskEventsArgs, TaskMailbox, TaskNoticeEvent};
+
+        let shared = core.service.store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let page = store
+            .task_events(&TaskEventsArgs {
+                task_id: self.task.clone(),
+                before_n: None,
+                limit: None,
+            })
+            .unwrap();
+        assert!(page.next.is_none());
+        assert!(
+            !page
+                .events
+                .iter()
+                .any(|event| event.kind == TaskEventKind::Returned)
+        );
+        let mut incidents = page
+            .events
+            .iter()
+            .filter(|event| event.kind == TaskEventKind::WorkerEnded);
+        let incident = incidents.next().expect("one stored incident");
+        assert!(incidents.next().is_none());
+        assert_eq!(
+            incident.data.assignment_id.as_deref(),
+            Some(self.assignment.as_str())
+        );
+        let notices = store.task_notices(&self.task, incident.n).unwrap();
+        let [message] = &*notices else {
+            panic!("one dispatcher notice");
+        };
+        assert_eq!(
+            message.to,
+            TaskMailbox::Role {
+                role_id: role_id(&self.lead).to_owned()
+            }
+        );
+        let notice = message.notice.as_ref().unwrap();
+        assert_eq!(notice.event, TaskNoticeEvent::WorkerStopped);
+        assert_eq!(
+            notice.assignment_id.as_deref(),
+            Some(self.assignment.as_str())
+        );
+        assert_eq!(notice.result.as_deref(), Some("turn_ended"));
+        message.id.clone()
+    }
+}
+
+#[test]
+fn successor_waits_set_the_quiet_boundary_even_with_a_predecessor_wait_open() {
+    use crate::wire::{
+        control::{ControlCondition, ControlWatch, WaitArgs},
+        tasks::{TaskNoticeEvent, TaskWorkerEndedEvidence, TaskWorkerEndedReason},
+    };
+
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let mut case = WorkerRelaunch::with_open_wait(&core);
+        let Caller::Role {
+            terminal_id: lead_terminal,
+            ..
+        } = &case.lead
+        else {
+            unreachable!("a role");
+        };
+        let watch = |terminal_id: &str, caller: &Caller| {
+            crate::pty::TerminalWait::prepare(
+                &core.service,
+                &WaitArgs {
+                    watch: vec![ControlWatch {
+                        terminal_id: terminal_id.into(),
+                        generation: None,
+                        after: None,
+                    }],
+                    until: vec![ControlCondition::Ended],
+                    wait_ms: 60_000,
+                },
+                caller,
+            )
+            .unwrap()
+        };
+        let current_terminal = watch(lead_terminal, &case.worker);
+        let foreign_terminal = watch(&case.terminal, &case.lead);
+        let quiet = core.service.worker_ended_quiet_ms;
+        let started = case.started;
+        assert!(case.observe(&core, started, started + quiet).is_none());
+        let (mut current_event, _) =
+            begin(&core, &case.worker, json!([{"kind":"mail"}]), 60_000).unwrap();
+        drop(current_terminal);
+        assert!(case.observe(&core, started, started + quiet).is_none());
+        let last_drop = started + quiet + 1;
+        current_event.leave(|| last_drop);
+        assert!(
+            case.observe(&core, started, last_drop + quiet - 1)
+                .is_none()
+        );
+        let due = last_drop + quiet;
+        let notice = case
+            .observe(&core, started, due)
+            .expect("the successor is quiet");
+        assert_eq!(notice.reason, TaskWorkerEndedReason::TurnEnded);
+        assert_eq!(notice.evidence, TaskWorkerEndedEvidence::Quiet);
+        assert_eq!(notice.at, crate::supervisor::timestamp(due));
+        assert_eq!(case.observe(&core, started, due), Some(notice.clone()));
+
+        let waits = &core.service.mail.waits;
+        assert!(waits.open_for_role(role_id(&case.worker)));
+        case.predecessor.leave(|| due + 1);
+        assert!(!waits.open_for_role(role_id(&case.worker)));
+        assert!(waits.open_for_role(role_id(&case.lead)));
+        assert_eq!(case.observe(&core, started, due + 1), Some(notice));
+        assert!(case.observe(&core, due + 2, due + 2).is_none());
+        let notice_id = case.assert_one_notice(&core);
+        let delivered = answer(
+            &core,
+            &case.lead,
+            json!([{"kind":"task","task_id":case.task}]),
+            0,
+        )
+        .await;
+        assert_eq!(delivered.state, EventWaitResultState::Met);
+        let notices: Vec<_> = delivered
+            .messages
+            .iter()
+            .filter_map(|message| Some((&message.id, message.notice.as_ref()?.event)))
+            .collect();
+        assert_eq!(notices, [(&notice_id, TaskNoticeEvent::WorkerStopped)]);
+        drop(foreign_terminal);
+    });
+}
+
+#[test]
+fn a_predecessors_last_drop_does_not_start_the_successors_quiet_interval_over() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let mut case = WorkerRelaunch::with_open_wait(&core);
+        let started = case.started;
+        let due = started + core.service.worker_ended_quiet_ms;
+        case.predecessor.leave(|| started + 1);
+        assert!(case.observe(&core, started, due - 1).is_none());
+        assert_eq!(
+            case.observe(&core, started, due).unwrap().at,
+            crate::supervisor::timestamp(due)
+        );
+        case.assert_one_notice(&core);
+    });
+}
+
 /// A session with `seat` that can open a connection with the returned proof.
 pub(super) fn approved_session(
     db: &Connection,

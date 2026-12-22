@@ -1339,11 +1339,11 @@ impl Service {
                 window_close,
             )?),
             Request::TerminalWait(call) => {
-                return TerminalWait::prepare(self, &call.args, principal.role_id.as_deref())
+                return TerminalWait::prepare(self, &call.args, caller)
                     .map(Execution::TerminalWait);
             }
             Request::ControlApprovalWait(call) => {
-                return approvals::Wait::prepare(self, principal, &call.args)
+                return approvals::Wait::prepare(self, principal, &call.args, caller)
                     .map(Execution::ApprovalWait);
             }
             Request::ControlApprovalList(call) => object(self.approvals.list(self, &call.args)?),
