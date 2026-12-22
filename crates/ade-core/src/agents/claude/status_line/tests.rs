@@ -76,10 +76,7 @@ fn a_path_with_a_space_takes_the_short_path_when_the_volume_has_one() {
     };
     assert_eq!(
         status_line(HostOs::Windows, SPACED, &facts),
-        command(
-            "C:/PROGRA~1/ade/ade-core.exe",
-            Way::ShortPath
-        )
+        command("C:/PROGRA~1/ade/ade-core.exe", Way::ShortPath)
     );
 }
 
