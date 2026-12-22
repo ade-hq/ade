@@ -770,6 +770,273 @@ mod tests {
 
     use super::*;
 
+    fn insert_migration_rows(connection: &Connection) {
+        connection
+            .execute_batch(
+                "INSERT INTO projects (id,key,name,path,canonical_path,file_id,common_dir,
+                   common_dir_file_id,default_branch,state,added_at,updated_at,agent_mode,task_next)
+                 VALUES ('p','fixture','Fixture','fixture/project','fixture/project','11:1',
+                   'fixture/project/.git','11:2','trunk','ok',101,102,'team',7);
+                 INSERT INTO roles (id,project_id,key,title,client,model,effort,state,state_since,
+                   created_at,updated_at,first_prompt,seat,idle_compaction,restart_path)
+                 VALUES ('r','p','worker','Fixture Worker','codex','fixture-model','high',
+                   'never_started',201,202,203,'Fixture prompt','worker',1,'fixture/restart.md');",
+            )
+            .unwrap();
+    }
+
+    fn seed_migration_store(
+        paths: &dyn Paths,
+        history: Option<u32>,
+    ) -> [Vec<rusqlite::types::Value>; 2] {
+        let state = &paths.dirs().state;
+        paths.ensure_private_dir(state).unwrap();
+        let db = state.join(DATABASE);
+        paths.create_private_file(&db).unwrap();
+        let connection = connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        super::task_store_fixture::legacy_schema(&connection, 16);
+        install_v17(&connection).unwrap();
+        install_v18(&connection).unwrap();
+        install_v19(&connection).unwrap();
+        install_v20(&connection).unwrap();
+        install_v21(&connection).unwrap();
+        install_v22(&connection).unwrap();
+        install_v23(&connection).unwrap();
+        install_v24(&connection).unwrap();
+        install_v25(&connection).unwrap();
+        install_v26(&connection).unwrap();
+        install_v27(&connection).unwrap();
+        configure_connection(&connection).unwrap();
+        insert_migration_rows(&connection);
+        let version = if let Some(history) = history {
+            install_v28(&connection).unwrap();
+            connection
+                .execute("UPDATE projects SET terminal_history_lines = ?1", [history])
+                .unwrap();
+            28
+        } else {
+            27
+        };
+        connection
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        assert_migration_schema(&connection, version);
+        migration_rows(&connection)
+    }
+
+    fn migration_rows(connection: &Connection) -> [Vec<rusqlite::types::Value>; 2] {
+        ["projects", "roles"].map(|table| {
+            let mut statement = connection
+                .prepare(&format!("SELECT * FROM {table}"))
+                .unwrap();
+            let columns = statement.column_count();
+            let mut rows = statement.query([]).unwrap();
+            let row = rows.next().unwrap().unwrap();
+            let values = (0..columns)
+                .map(|column| row.get(column).unwrap())
+                .collect();
+            assert!(rows.next().unwrap().is_none(), "extra row in {table}");
+            values
+        })
+    }
+
+    fn assert_migration_schema(connection: &Connection, version: u64) {
+        let actual: u64 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(actual, version);
+        let columns: (bool, bool, bool) = connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('projects') WHERE name = 'terminal_history_lines'),
+                        EXISTS (SELECT 1 FROM pragma_table_info('roles') WHERE name = 'sandbox'),
+                        EXISTS (SELECT 1 FROM pragma_table_info('roles') WHERE name = 'sandbox_by')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(columns, (version >= 28, version >= 29, version >= 29));
+        check_foreign_keys(connection).unwrap();
+    }
+
+    fn assert_migration_snapshot(
+        path: &Path,
+        version: u64,
+        expected: &[Vec<rusqlite::types::Value>; 2],
+    ) {
+        let connection = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_migration_schema(&connection, version);
+        assert_eq!(&migration_rows(&connection), expected);
+    }
+
+    fn assert_sandbox_migration_defaults(store: &Store, history: u32) {
+        assert_eq!(store.status().unwrap().schema_version, Some(29));
+        assert_migration_schema(&store.connection, 29);
+        let foreign_keys: bool = store
+            .connection
+            .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+            .unwrap();
+        assert!(foreign_keys);
+        assert_eq!(store.terminal_history("p").unwrap(), Some(history));
+        let sandbox: (String, Option<String>) = store
+            .connection
+            .query_row(
+                "SELECT sandbox, sandbox_by FROM roles WHERE id = 'r'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(sandbox, ("off".into(), None));
+    }
+
+    fn assert_migration_backups(store: &Store, expected: &[(u64, u64)]) -> Vec<PathBuf> {
+        let records = store
+            .connection
+            .prepare("SELECT path, from_version, to_version FROM backups ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<(String, u64, u64)>>>()
+            .unwrap();
+        let pairs: Vec<_> = records.iter().map(|(_, from, to)| (*from, *to)).collect();
+        assert_eq!(pairs, expected);
+        let directory = store.path.with_file_name(BACKUPS);
+        let paths: Vec<_> = records
+            .iter()
+            .map(|(name, from, _)| {
+                let path = directory.join(name);
+                assert_eq!(path.parent(), Some(directory.as_path()));
+                assert_eq!(backup_version(&path), Some(*from));
+                assert_eq!(verify_backup(&path, Some(*from)).unwrap(), Verdict::Valid);
+                path
+            })
+            .collect();
+        let mut actual: Vec<_> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        actual.sort();
+        let mut recorded = paths.clone();
+        recorded.sort();
+        assert_eq!(actual, recorded);
+        let status = store.status().unwrap();
+        assert!(!status.last_backup_missing);
+        assert_eq!(status.last_backup.map(PathBuf::from).as_ref(), paths.last());
+        paths
+    }
+
+    #[test]
+    fn fresh_v29_store_defaults_terminal_history_and_role_sandbox() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        insert_migration_rows(&store.connection);
+        assert_sandbox_migration_defaults(&store, 1_000);
+        let error = store
+            .connection
+            .execute("UPDATE roles SET project_id = 'missing' WHERE id = 'r'", [])
+            .unwrap_err();
+        assert_eq!(
+            error.sqlite_error().unwrap().extended_code,
+            rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
+        );
+        assert_migration_backups(&store, &[]);
+    }
+
+    #[test]
+    fn populated_v27_upgrades_through_v28_and_restores_the_v27_backup() {
+        use rusqlite::types::Value;
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let v27_rows = seed_migration_store(paths, None);
+        let mut v28_rows = v27_rows.clone();
+        v28_rows[0].push(Value::Integer(1_000));
+        let mut v29_rows = v28_rows.clone();
+        v29_rows[1].extend([Value::Text("off".into()), Value::Null]);
+
+        let backup = {
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            let store = Store::open(paths, &guard).unwrap();
+            assert_sandbox_migration_defaults(&store, 1_000);
+            assert_eq!(migration_rows(&store.connection), v29_rows);
+            let backups = assert_migration_backups(&store, &[(27, 28), (28, 29)]);
+            assert_migration_snapshot(&backups[0], 27, &v27_rows);
+            assert_migration_snapshot(&backups[1], 28, &v28_rows);
+            store
+                .connection
+                .execute("UPDATE roles SET title = 'Changed after upgrade'", [])
+                .unwrap();
+            backups[0].clone()
+        };
+
+        crate::store::restore(
+            paths,
+            platform.lifetime.as_ref(),
+            &backup,
+            Duration::from_millis(50),
+        )
+        .unwrap();
+        assert_migration_snapshot(&paths.dirs().state.join(DATABASE), 27, &v27_rows);
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_sandbox_migration_defaults(&store, 1_000);
+        assert_eq!(migration_rows(&store.connection), v29_rows);
+        assert_eq!(verify_backup(&backup, Some(27)).unwrap(), Verdict::Valid);
+        assert_migration_snapshot(&backup, 27, &v27_rows);
+    }
+
+    #[test]
+    fn populated_v28_keeps_custom_history_and_restores_the_pre_sandbox_backup() {
+        use rusqlite::types::Value;
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let history = 2_500;
+        let v28_rows = seed_migration_store(paths, Some(history));
+        let mut v29_rows = v28_rows.clone();
+        v29_rows[1].extend([Value::Text("off".into()), Value::Null]);
+
+        let backups = {
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            let store = Store::open(paths, &guard).unwrap();
+            assert_sandbox_migration_defaults(&store, history);
+            assert_eq!(migration_rows(&store.connection), v29_rows);
+            let backups = assert_migration_backups(&store, &[(28, 29)]);
+            assert_migration_snapshot(&backups[0], 28, &v28_rows);
+            backups
+        };
+        {
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            let store = Store::open(paths, &guard).unwrap();
+            assert_sandbox_migration_defaults(&store, history);
+            assert_eq!(migration_rows(&store.connection), v29_rows);
+            assert_eq!(assert_migration_backups(&store, &[(28, 29)]), backups);
+            store
+                .connection
+                .execute("UPDATE projects SET terminal_history_lines = 4000", [])
+                .unwrap();
+        }
+
+        let backup = &backups[0];
+        crate::store::restore(
+            paths,
+            platform.lifetime.as_ref(),
+            backup,
+            Duration::from_millis(50),
+        )
+        .unwrap();
+        assert_migration_snapshot(&paths.dirs().state.join(DATABASE), 28, &v28_rows);
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_sandbox_migration_defaults(&store, history);
+        assert_eq!(migration_rows(&store.connection), v29_rows);
+    }
+
     #[test]
     fn version_18_rebuild_preserves_accounts_roles_and_account_cleanup() {
         use crate::{
