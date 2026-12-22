@@ -523,6 +523,24 @@ export type ControlSetup = {
   overage?: Partial<Record<string, Common_Account["overage"]>>;
   /** recovery.md: the roles whose owner saved a recovery policy, by role id. */
   recovery?: Partial<Record<string, Common_RoleRecovery>>;
+  /** Hold the first search for the first text. Observe both synthetic texts. */
+  compareSearchTexts?: readonly [held: string, next: string];
+};
+
+type SearchComparisonEntry = {
+  phase: "request" | "refusal";
+  query: "first" | "next";
+  id: number;
+  at: number;
+};
+
+type SearchComparison = {
+  read: () => {
+    held: boolean;
+    dropped: number;
+    entries: SearchComparisonEntry[];
+  };
+  release: () => boolean;
 };
 
 type BridgeSetup = FixtureBuild &
@@ -615,6 +633,37 @@ function controlBridge(setup: BridgeSetup) {
         details,
       },
     });
+  const searchComparison = setup.compareSearchTexts;
+  const searchEntries: SearchComparisonEntry[] = [];
+  let droppedSearchEntries = 0;
+  let heldSearch: (() => void) | undefined;
+  let heldFirstSearch = false;
+  const markSearch = (
+    phase: SearchComparisonEntry["phase"],
+    query: SearchComparisonEntry["query"],
+    id: number,
+  ) => {
+    if (searchEntries.length < 16)
+      searchEntries.push({ phase, query, id, at: performance.now() });
+    else droppedSearchEntries++;
+  };
+  if (searchComparison) {
+    const comparison: SearchComparison = {
+      read: () => ({
+        held: heldSearch !== undefined,
+        dropped: droppedSearchEntries,
+        entries: searchEntries,
+      }),
+      release: () => {
+        if (!heldSearch) return false;
+        const sendRefusal = heldSearch;
+        heldSearch = undefined;
+        sendRefusal();
+        return true;
+      },
+    };
+    Object.assign(window, { ADE_CONTROL_SEARCH_COMPARISON: comparison });
+  }
   const publish = (name: string, data: object) =>
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
   /** The connection ends as a dropped socket would. */
@@ -769,6 +818,27 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { project: found });
       }
       default:
+        if (op === "search.query" && searchComparison) {
+          const query =
+            args.text === searchComparison[0]
+              ? "first"
+              : args.text === searchComparison[1]
+                ? "next"
+                : null;
+          if (query) {
+            markSearch("request", query, id);
+            const sendRefusal = () => {
+              markSearch("refusal", query, id);
+              refuse(id, "unsupported", { what: op });
+            };
+            if (query === "first" && !heldFirstSearch) {
+              heldFirstSearch = true;
+              heldSearch = sendRefusal;
+              return;
+            }
+            return sendRefusal();
+          }
+        }
         return refuse(id, "unsupported", { what: op });
     }
   }
@@ -844,6 +914,16 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
       return overage ? { ...item, overage } : item;
     }),
   });
+}
+
+export function controlSearchComparison(page: Page, release = false) {
+  return page.evaluate((releaseHeld) => {
+    const comparison = (
+      window as unknown as { ADE_CONTROL_SEARCH_COMPARISON: SearchComparison }
+    ).ADE_CONTROL_SEARCH_COMPARISON;
+    const released = releaseHeld ? comparison.release() : null;
+    return { ...comparison.read(), released };
+  }, release);
 }
 
 /** The core is reachable again after `loseDecideReply` dropped the line. */

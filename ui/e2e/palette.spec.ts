@@ -22,6 +22,7 @@ import {
 } from "./support/core-build";
 import {
   addControlCore,
+  controlSearchComparison,
   singleId,
   teamId,
   terminals as controlTerminals,
@@ -3109,6 +3110,658 @@ for (const width of [390, 800]) {
       });
   });
 }
+
+const modelCommand = "Сменить модель…";
+const accountCommand = "Сменить аккаунт…";
+const modelRoleChip = "Разработчик 2 · Платёжный шлюз";
+const failedSearchReason = "adehq не ответил на поиск. Попробуйте ещё раз.";
+
+type PressPoint = { x: number; y: number };
+
+function recordComparisonPress(page: Page) {
+  return page.evaluateHandle(
+    ({ model, account, roleChip, failure }) => {
+      const sheet = document.querySelector<HTMLDialogElement>(
+        "dialog.command-palette",
+      );
+      if (!sheet) throw new Error("Comparison palette is missing");
+      const optionSelector = '[role="option"]';
+      const listSelector = '[role="listbox"]';
+      const noteSelector = '[data-group="found"] [data-kind="note"]';
+      const identities = new WeakMap<Event | Element, number>();
+      let nextIdentity = 0;
+      const identify = (object: Event | Element) => {
+        const id = identities.get(object) ?? ++nextIdentity;
+        identities.set(object, id);
+        return id;
+      };
+      const node = (element: Element | null) =>
+        element && { id: identify(element), connected: element.isConnected };
+      const category = (value: string | null | undefined) => {
+        if (value === model) return "model";
+        if (value === account) return "account";
+        if (value === "") return "empty";
+        return value == null ? null : "other";
+      };
+      const describeOption = (element: Element | null) => {
+        if (!element) return null;
+        const kind = element.getAttribute("data-kind");
+        const group = element
+          .closest("[data-group]")
+          ?.getAttribute("data-group");
+        return {
+          id: identify(element),
+          connected: element.isConnected,
+          command: category(element.getAttribute("aria-label")),
+          kind:
+            kind === "step" || kind === "action" || kind === "note"
+              ? kind
+              : "other",
+          group: group === "commands" || group === "found" ? group : "other",
+          enabled: !element.matches(':disabled, [aria-disabled="true"]'),
+          intendedRole:
+            element.querySelector(".palette-chip")?.textContent === roleChip,
+        };
+      };
+      const generic = (label: string) =>
+        [...sheet.querySelectorAll(`${optionSelector}[data-kind="step"]`)].find(
+          (element) => element.getAttribute("aria-label") === label,
+        ) ?? null;
+      const state = () => {
+        const note = sheet.querySelector(noteSelector);
+        return {
+          dialog: node(sheet),
+          open: sheet.open,
+          list: node(sheet.querySelector(listSelector)),
+          breadcrumb: sheet.querySelector(".palette-crumbs") !== null,
+          query: category(
+            sheet.querySelector<HTMLInputElement>('[role="combobox"]')?.value,
+          ),
+          failedSearch:
+            note !== null &&
+            note.querySelector(".palette-reason")?.textContent === failure &&
+            note.getAttribute("aria-disabled") === "true",
+        };
+      };
+      const states: {
+        at: number;
+        order: number;
+        state: ReturnType<typeof state>;
+      }[] = [];
+      let order = 0;
+      let dropped = 0;
+      let previousState: string | undefined;
+      const sampleState = () => {
+        const current = state();
+        const serialized = JSON.stringify(current);
+        if (serialized === previousState) return;
+        previousState = serialized;
+        if (states.length < 32)
+          states.push({
+            at: performance.now(),
+            order: ++order,
+            state: current,
+          });
+        else dropped++;
+      };
+      const events: {
+        type: string;
+        phase: "capture" | "bubble";
+        event: number;
+        at: number;
+        order: number;
+        point: PressPoint;
+        trusted: boolean;
+        mouse: boolean;
+        button: number;
+        hit: ReturnType<typeof node>;
+        option: ReturnType<typeof describeOption>;
+        state: ReturnType<typeof state>;
+      }[] = [];
+      const listeners = new AbortController();
+      for (const type of [
+        "pointerdown",
+        "pointerup",
+        "pointercancel",
+        "mousedown",
+        "mouseup",
+        "click",
+      ] as const) {
+        for (const phase of ["capture", "bubble"] as const) {
+          document.addEventListener(
+            type,
+            (event) => {
+              if (events.length >= 32) {
+                dropped++;
+                return;
+              }
+              const option = event
+                .composedPath()
+                .find(
+                  (item): item is Element =>
+                    item instanceof Element && item.matches(optionSelector),
+                );
+              events.push({
+                type,
+                phase,
+                event: identify(event),
+                at: performance.now(),
+                order: ++order,
+                point: { x: event.clientX, y: event.clientY },
+                trusted: event.isTrusted,
+                mouse:
+                  !("pointerType" in event) || event.pointerType === "mouse",
+                button: event.button,
+                hit: node(
+                  event.target instanceof Element ? event.target : null,
+                ),
+                option: describeOption(option ?? null),
+                state: state(),
+              });
+            },
+            {
+              capture: phase === "capture",
+              passive: true,
+              signal: listeners.signal,
+            },
+          );
+        }
+      }
+      document.addEventListener("input", sampleState, {
+        signal: listeners.signal,
+      });
+      const observer = new MutationObserver(sampleState);
+      observer.observe(sheet, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: [
+          "open",
+          "aria-disabled",
+          "aria-label",
+          "data-kind",
+          "data-group",
+        ],
+      });
+      sampleState();
+
+      let pressed: Element | null = null;
+      const rect = (element: Element | null) => {
+        if (!element?.isConnected) return null;
+        const { x, y, width, height, left, right, top, bottom } =
+          element.getBoundingClientRect();
+        return { x, y, width, height, left, right, top, bottom };
+      };
+      const geometry = (point?: PressPoint) => {
+        const liveModel = generic(model);
+        if (!point) pressed = liveModel;
+        const modelRect = rect(liveModel);
+        const at =
+          point ??
+          (modelRect && {
+            x: Math.floor(modelRect.x + modelRect.width / 2),
+            y: Math.floor(modelRect.y + modelRect.height / 2),
+          });
+        const hit = at && document.elementFromPoint(at.x, at.y);
+        const liveAccount = generic(account);
+        const pressedRect = rect(pressed);
+        return {
+          at: performance.now(),
+          order: ++order,
+          point: at,
+          state: state(),
+          sheet: rect(sheet),
+          hit: node(hit),
+          option: describeOption(hit?.closest(optionSelector) ?? null),
+          pressed: describeOption(pressed),
+          pressedRect,
+          pointInsidePressed: !!(
+            at &&
+            pressedRect &&
+            at.x >= pressedRect.left &&
+            at.x < pressedRect.right &&
+            at.y >= pressedRect.top &&
+            at.y < pressedRect.bottom
+          ),
+          model: describeOption(liveModel),
+          modelRect,
+          account: describeOption(liveAccount),
+          accountRect: rect(liveAccount),
+        };
+      };
+      let stopped = false;
+      return {
+        geometry,
+        read(stop: boolean) {
+          if (!stopped) {
+            sampleState();
+            if (stop) {
+              observer.disconnect();
+              listeners.abort();
+              stopped = true;
+            }
+          }
+          return { events, states, dropped };
+        },
+      };
+    },
+    {
+      model: modelCommand,
+      account: accountCommand,
+      roleChip: modelRoleChip,
+      failure: failedSearchReason,
+    },
+  );
+}
+
+test.describe("B40 real palette press across a failed search reply (ADE-398)", () => {
+  test.use({ locale: "ru-RU", viewport: { width: 390, height: 700 } });
+
+  for (const scenario of [
+    "reply first",
+    "press first",
+    "changed target",
+  ] as const) {
+    test(scenario, async ({ page }, info) => {
+      type Recorder = Awaited<ReturnType<typeof recordComparisonPress>>;
+      let recorder: Recorder | undefined;
+      const snapshots: { stage: string; geometry: unknown }[] = [];
+      let hitChange:
+        | { sameCommand: boolean; displaced: boolean; replaced: boolean }
+        | undefined;
+      let stage = "origin";
+      let outcome = "inconclusive";
+      let failed = false;
+      try {
+        await addControlCore(page, {
+          available: true,
+          approvals: [],
+          sessions: [],
+          consents: [],
+          compareSearchTexts: [modelCommand, accountCommand],
+        });
+        await page.goto(`/?project=${teamId}`);
+        const origin = page.url();
+        await expect(
+          page.locator(".project-page .project-panel:not([hidden])"),
+        ).toBeVisible();
+        await page.addStyleTag({
+          content: `
+            .project-panel { padding-block: 150vh 300vh; }
+            * { overflow-anchor: none; }
+          `,
+        });
+        await markScroller(page);
+        await placeOrigin(page);
+        const before = await layout(page);
+        expect(before.scroll).toBeGreaterThan(0);
+
+        stage = "hold search";
+        const palette = page.getByRole("dialog", { name: words.ru.palette });
+        const field = palette.getByRole("combobox");
+        const crumbs = palette.locator(".palette-crumbs");
+        const note = palette.locator('[data-group="found"] [data-kind="note"]');
+        const stepRow = (name: string) =>
+          palette
+            .getByRole("option", { name, exact: true })
+            .and(palette.locator('[data-kind="step"]'));
+        const modelStep = stepRow(modelCommand);
+        const accountStep = stepRow(accountCommand);
+        const expectFailure = async () => {
+          await expect(note).toBeVisible();
+          await expect(note).toHaveAttribute("aria-disabled", "true");
+          await expect(note.locator(".palette-reason")).toHaveText(
+            failedSearchReason,
+          );
+          await manyFrames(page, 2);
+        };
+        await page.keyboard.press("Control+K");
+        await expect(field).toBeFocused();
+        expect(await page.evaluate(() => "__ADE_DESKTOP__" in window)).toBe(
+          false,
+        );
+        await expect(
+          page.locator("dialog.command-palette[data-phone]"),
+        ).toHaveCount(0);
+        const probe = await recordComparisonPress(page);
+        recorder = probe;
+        const geometry = async (stage: string, point?: PressPoint) => {
+          const geometry = await probe.evaluate(
+            (probe, point) => probe.geometry(point),
+            point,
+          );
+          snapshots.push({ stage, geometry });
+          return geometry;
+        };
+        await field.fill(modelCommand);
+        await expect(modelStep).toBeVisible();
+        await expect(modelStep).toBeEnabled();
+        await expect(
+          palette.getByRole("option", { name: modelCommand, exact: true }),
+        ).toHaveCount(1);
+        await expect
+          .poll(async () => (await controlSearchComparison(page)).held)
+          .toBe(true);
+        const held = await controlSearchComparison(page);
+        expect(held.entries).toEqual([
+          expect.objectContaining({ phase: "request", query: "first" }),
+        ]);
+        const first = held.entries[0]!;
+        await expect(note).toHaveCount(0);
+        const releaseFirst = async () => {
+          const reply = await controlSearchComparison(page, true);
+          expect(reply.released).toBe(true);
+          expect(reply.held).toBe(false);
+          expect(reply.entries).toEqual([
+            first,
+            expect.objectContaining({
+              phase: "refusal",
+              query: "first",
+              id: first.id,
+            }),
+          ]);
+          await expectFailure();
+        };
+        if (scenario !== "press first") {
+          stage = "render first refusal before press";
+          await releaseFirst();
+        }
+
+        stage = "mouse down";
+        const start = await geometry("before move");
+        const point = start.point;
+        if (!point || !start.pressed || !start.hit || !start.option)
+          throw new Error(
+            "Inconclusive: the model step has no hit at its center",
+          );
+        const original = start.pressed;
+        expect(start.option).toEqual(
+          expect.objectContaining({
+            id: original.id,
+            connected: true,
+            command: "model",
+            kind: "step",
+            enabled: true,
+          }),
+        );
+        expect(start.state.failedSearch).toBe(scenario !== "press first");
+        await page.mouse.move(point.x, point.y);
+        const beforeDown = await geometry("after move", point);
+        expect(beforeDown.sheet).toEqual(start.sheet);
+        expect(beforeDown.pressedRect).toEqual(start.pressedRect);
+        expect(beforeDown.option).toEqual(start.option);
+        await page.mouse.down();
+        const readPress = () => probe.evaluate((probe) => probe.read(false));
+        const downTrace = await readPress();
+        const down = downTrace.events.filter(
+          (event) => event.phase === "capture",
+        );
+        expect(down.map((event) => event.type)).toEqual([
+          "pointerdown",
+          "mousedown",
+        ]);
+        for (const event of down) {
+          expect(event).toMatchObject({
+            point,
+            trusted: true,
+            mouse: true,
+            button: 0,
+            option: start.option,
+            state: {
+              open: true,
+              breadcrumb: false,
+              query: "model",
+              failedSearch: start.state.failedSearch,
+            },
+          });
+          expect(event.hit).not.toBeNull();
+        }
+
+        stage = "render while pressed";
+        if (scenario === "press first") {
+          expect(await controlSearchComparison(page)).toEqual(held);
+          await releaseFirst();
+        } else if (scenario === "changed target") {
+          await field.fill(accountCommand);
+          await expect(accountStep).toBeVisible();
+          await expect(accountStep).toBeEnabled();
+          await expect
+            .poll(
+              async () => (await controlSearchComparison(page)).entries.length,
+            )
+            .toBe(4);
+          await expectFailure();
+        }
+
+        const search = await controlSearchComparison(page);
+        expect(search.dropped).toBe(0);
+        expect(search.held).toBe(false);
+        const [, firstReply, next, nextReply] = search.entries;
+        expect(firstReply).toMatchObject({
+          phase: "refusal",
+          query: "first",
+          id: first.id,
+        });
+        if (!firstReply) throw new Error("Missing first refusal");
+        const downAt = down[0]!.at;
+        if (scenario === "press first")
+          expect(firstReply.at).toBeGreaterThanOrEqual(downAt);
+        else expect(firstReply.at).toBeLessThanOrEqual(start.at);
+        if (scenario === "changed target") {
+          expect(search.entries).toHaveLength(4);
+          expect(next).toMatchObject({ phase: "request", query: "next" });
+          expect(nextReply).toMatchObject({
+            phase: "refusal",
+            query: "next",
+            id: next?.id,
+          });
+          expect(next?.id).not.toBe(first.id);
+          expect(next?.at).toBeGreaterThanOrEqual(downAt);
+        } else expect(search.entries).toHaveLength(2);
+
+        stage = "sample release point";
+        const release = await geometry("before up", point);
+        expect(release.state).toMatchObject({
+          open: true,
+          breadcrumb: false,
+          failedSearch: true,
+          query: scenario === "changed target" ? "account" : "model",
+        });
+        expect(release.at).toBeGreaterThanOrEqual((nextReply ?? firstReply).at);
+        const sameCommand =
+          release.option !== null &&
+          release.option.id === original.id &&
+          release.option.connected &&
+          release.option.enabled &&
+          release.option.command === "model" &&
+          release.option.kind === "step";
+        const displaced = !!(
+          release.pressed?.connected &&
+          release.pressedRect &&
+          !release.pointInsidePressed &&
+          (release.pressedRect.x !== start.pressedRect?.x ||
+            release.pressedRect.y !== start.pressedRect?.y ||
+            release.pressedRect.width !== start.pressedRect?.width ||
+            release.pressedRect.height !== start.pressedRect?.height)
+        );
+        const replaced = !!(release.model && release.model.id !== original.id);
+        hitChange = { sameCommand, displaced, replaced };
+        if (scenario === "changed target") {
+          expect(release.account).not.toBeNull();
+          expect(
+            release.option,
+            "Inconclusive: the new command must occupy the saved point",
+          ).toMatchObject({
+            ...release.account,
+            command: "account",
+            kind: "step",
+            connected: true,
+            enabled: true,
+          });
+        } else if (scenario === "reply first") {
+          expect(
+            sameCommand,
+            "Inconclusive: the completed reply must leave the same command at the point",
+          ).toBe(true);
+        } else if (!sameCommand) {
+          expect(
+            displaced || replaced,
+            "Inconclusive: the press lost its hit without observed displacement or replacement",
+          ).toBe(true);
+        }
+
+        stage = "mouse up";
+        await page.mouse.up();
+        await manyFrames(page, 2);
+        const trace = await readPress();
+        expect(trace.dropped).toBe(0);
+        if (scenario === "changed target")
+          expect(
+            trace.states.some(
+              ({ at, state }) =>
+                at >= downAt &&
+                at <= nextReply!.at &&
+                state.query === "account" &&
+                !state.failedSearch,
+            ),
+            "Inconclusive: the model failure never cleared for the new query",
+          ).toBe(true);
+        const captured = trace.events.filter(
+          (event) => event.phase === "capture",
+        );
+        expect(
+          captured.some((event) => event.type === "pointercancel"),
+          "Inconclusive: pointer cancelled",
+        ).toBe(false);
+        const ups = captured.filter(
+          (event) => event.type === "pointerup" || event.type === "mouseup",
+        );
+        expect(
+          ups.map((event) => event.type),
+          "Inconclusive: missing or repeated release phases",
+        ).toEqual(["pointerup", "mouseup"]);
+        for (const up of ups) {
+          expect(up).toMatchObject({
+            point,
+            trusted: true,
+            mouse: true,
+            button: 0,
+          });
+          expect(up.at).toBeGreaterThanOrEqual(release.at);
+          expect(up.hit).not.toBeNull();
+          expect(
+            up.option,
+            "Inconclusive: actual release disagreed with the hit sample",
+          ).toEqual(release.option);
+        }
+        const clicks = captured.filter((event) => event.type === "click");
+        for (const click of clicks) {
+          expect(click).toMatchObject({
+            point,
+            trusted: true,
+            mouse: true,
+            button: 0,
+          });
+          expect(click.order).toBeGreaterThan(ups[1]!.order);
+        }
+        if (sameCommand) {
+          stage = "model step activation";
+          outcome = clicks.length
+            ? "model click observed"
+            : "inconclusive: unchanged hit without click";
+          expect(clicks).toHaveLength(1);
+          expect(clicks[0]?.option).toEqual(start.option);
+          await expect(field).toHaveValue("");
+          await expect(crumbs.locator(".palette-crumb")).toHaveText(
+            `${modelCommand} ›`,
+          );
+          const target = palette
+            .getByRole("option", { name: modelCommand, exact: true })
+            .and(palette.locator('[data-kind="action"]'))
+            .filter({
+              has: page
+                .locator(".palette-chip")
+                .and(page.getByText(modelRoleChip, { exact: true })),
+            });
+          await expect(target).toHaveCount(1);
+          await expect(target).toBeEnabled();
+          outcome = "model step activated";
+
+          stage = "original role arrival";
+          await probe.evaluate((probe) => probe.read(true));
+          await target.click();
+          await expect(palette).toBeHidden();
+          await expect(page).toHaveURL(
+            new RegExp(`[?&]project=${teamId}(?:&|$)`),
+          );
+          await expect(page).toHaveURL(/[?&]tab=terminals(?:&|$)/);
+          const focus =
+            '.handover-model :is(button, [role="combobox"], select, input)';
+          await expect.poll(() => landed(page, focus)).toBe(true);
+          await frames(page);
+          expect(await layout(page)).toEqual(before);
+          expect(await landed(page, focus)).toBe(true);
+          outcome = "model step and exact role arrival verified";
+        } else {
+          stage = "verify no activation";
+          expect(
+            trace.states.every(({ state }) => state.open && !state.breadcrumb),
+          ).toBe(true);
+          expect(
+            trace.events.every(({ state }) => state.open && !state.breadcrumb),
+          ).toBe(true);
+          await expect(crumbs).toHaveCount(0);
+          await expect(field).toHaveValue(
+            scenario === "changed target" ? accountCommand : modelCommand,
+          );
+          await expect(palette).toBeVisible();
+          await expect(page).toHaveURL(origin);
+          await expect(
+            page.locator(".handover-model, .handover-account"),
+          ).toHaveCount(0);
+          outcome =
+            scenario === "changed target"
+              ? "changed command under release, neither command activated"
+              : "original target lost after render, no command activated";
+        }
+        stage = "complete";
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        const evidence = await recorder
+          ?.evaluate((probe) => probe.read(true))
+          .catch(() => null);
+        await recorder?.dispose().catch(() => {});
+        const search = await controlSearchComparison(page).catch(() => null);
+        try {
+          await writeFile(
+            info.outputPath("ade-398-palette-press.json"),
+            JSON.stringify(
+              {
+                scenario,
+                stage,
+                outcome,
+                failed: failed || !evidence || !search,
+                hitChange,
+                snapshots,
+                search,
+                evidence,
+              },
+              null,
+              2,
+            ),
+          );
+          if (!failed && (!evidence || !search))
+            throw new Error("Comparison evidence was unavailable");
+        } catch (error) {
+          if (!failed) throw error;
+        }
+      }
+    });
+  }
+});
 
 const raceAt = "2026-12-18T02:00:00.000Z";
 const raceProject = runProject(fixture.reverie, "reverie", "Reverie", raceAt);
