@@ -9,12 +9,12 @@ use std::{
 
 use ade_platform::{
     Environment, ExitStatus, HostOs, LaunchSpec, PipedStdio, Platform, Signal, Stage, hook_entry,
-    host_os, quote_hook_argument_for,
+    host_os,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::Generation;
+use super::{Generation, status_line::first_choice};
 use crate::{
     ipc::{error, internal},
     supervisor::{Service, timestamp},
@@ -676,13 +676,9 @@ fn settings(os: HostOs, forwarder: &str, owner_line: Option<&Value>) -> Value {
             ((*event).into(), json!([group]))
         })
         .collect::<Map<_, _>>();
-    let mut line = json!({
-        "type": "command",
-        "command": format!(
-            "{} --ade-hook claude_statusline",
-            quote_hook_argument_for(os, forwarder)
-        ),
-    });
+    // The first choice here; `choose_status_line` settles it at launch (status_line.rs).
+    let command = first_choice(os, forwarder);
+    let mut line = json!({ "type": "command", "command": command });
     for field in ["padding", "refreshInterval"] {
         if let Some(value) = owner_line.and_then(|line| line.get(field)) {
             line[field] = value.clone();

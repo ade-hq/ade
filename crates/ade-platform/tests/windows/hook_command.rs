@@ -10,6 +10,14 @@
 //!   step runs without `--nocapture`, which would hide `println!` of passing libtest tests.
 //!
 //! A shell that is missing on the runner gives the observation `not_proven`, never a pass.
+//!
+//! ADE-423 adds the second part, the `ADE-423` lines: whether the status line's bare name,
+//! `ade-hook.exe --ade-hook claude_statusline`, starts through a PATH built the way
+//! `cli_environment` builds it (`<data>/bin` first), in Windows PowerShell 5.1 and PowerShell 7
+//! without a profile, with the profile files the runner has, and with a fixture profile that edits
+//! PATH, and in Git Bash with and without `-l`; and whether the launcher in `<data>/bin` was made
+//! without administrator rights. The launcher is made by `ade_platform::link_executable`, the
+//! function `ade_memory::launcher::install_link` calls, which is a copy on Windows.
 
 #[cfg(not(windows))]
 fn main() {}
@@ -21,7 +29,7 @@ fn main() {
 
 #[cfg(windows)]
 mod proof {
-    use std::ffi::OsString;
+    use std::ffi::{OsStr, OsString};
     use std::fs::{self, OpenOptions};
     use std::io::{Read, Write};
     use std::os::windows::process::CommandExt;
@@ -31,7 +39,7 @@ mod proof {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use ade_platform::{hook_shell_command, quote_hook_argument};
+    use ade_platform::{hook_shell_command, link_executable, quote_hook_argument};
     use serde_json::{Value, json};
 
     const LOG_NAME: &str = "hook-stub.log";
@@ -227,6 +235,13 @@ mod proof {
     #[derive(Clone, Copy)]
     enum Kind {
         PowerShell,
+        /// ADE-423: PowerShell as a client may start it with the user's profile files: the same
+        /// call without `-NoProfile`. Whether the runner has any profile file is printed.
+        PowerShellProfile,
+        /// ADE-423: `-NoProfile`, then a fixture profile dot-sourced in front of the string. The
+        /// fixture edits PATH the way tool installers do, so the row shows whether a profile that
+        /// edits PATH hides the launcher.
+        PowerShellFixture,
         GitBash {
             login: bool,
         },
@@ -248,6 +263,8 @@ mod proof {
         kind: Kind,
         program: Option<PathBuf>,
         version: String,
+        /// The fixture profile of `Kind::PowerShellFixture`.
+        profile: Option<PathBuf>,
     }
 
     impl Shell {
@@ -257,19 +274,49 @@ mod proof {
                 kind,
                 program,
                 version: "not found".to_owned(),
+                profile: None,
             };
-            if shell.available() {
-                let probe = match kind {
-                    Kind::PowerShell => "$PSVersionTable.PSVersion.ToString()",
-                    Kind::GitBash { .. } => "echo $BASH_VERSION",
-                    Kind::AdeCmd | Kind::CodexCmd | Kind::PlainCmd => "ver",
-                };
-                shell.version = shell.command(probe).map_or_else(
-                    || "unknown".to_owned(),
-                    |command| first_line(&run(command, PROBE_LIMIT).stdout),
-                );
-            }
+            shell.detect_version();
             shell
+        }
+
+        /// The version line of the shell. A PowerShell is asked with `-NoProfile`, so that a
+        /// profile's output cannot become the version.
+        fn detect_version(&mut self) {
+            if !self.available() {
+                return;
+            }
+            let command = match self.kind {
+                Kind::PowerShell | Kind::PowerShellProfile | Kind::PowerShellFixture => {
+                    self.program.as_ref().map(|program| {
+                        let mut command = Command::new(program);
+                        command
+                            .args(["-NoProfile", "-NonInteractive", "-Command"])
+                            .arg("$PSVersionTable.PSVersion.ToString()");
+                        command
+                    })
+                }
+                Kind::GitBash { .. } => self.command("echo $BASH_VERSION"),
+                Kind::AdeCmd | Kind::CodexCmd | Kind::PlainCmd => self.command("ver"),
+            };
+            self.version = command.map_or_else(
+                || "unknown".to_owned(),
+                |command| first_line(&run(command, PROBE_LIMIT).stdout),
+            );
+        }
+
+        fn with_profile(mut self, profile: PathBuf) -> Self {
+            self.profile = Some(profile);
+            self
+        }
+
+        /// `command` with the PATH of the child set to `path`, when one is given.
+        fn command_with_path(&self, text: &str, path: Option<&OsStr>) -> Option<Command> {
+            let mut command = self.command(text)?;
+            if let Some(path) = path {
+                command.env("PATH", path);
+            }
+            Some(command)
         }
 
         fn available(&self) -> bool {
@@ -299,6 +346,19 @@ mod proof {
                     command
                         .args(["-NoProfile", "-NonInteractive", "-Command"])
                         .arg(text);
+                    Some(command)
+                }
+                Kind::PowerShellProfile => {
+                    let mut command = Command::new(self.program.as_ref()?);
+                    command.args(["-NonInteractive", "-Command"]).arg(text);
+                    Some(command)
+                }
+                Kind::PowerShellFixture => {
+                    let mut command = Command::new(self.program.as_ref()?);
+                    let profile = self.profile.as_ref()?.to_string_lossy().into_owned();
+                    command
+                        .args(["-NoProfile", "-NonInteractive", "-Command"])
+                        .arg(format!(". '{profile}'; {text}"));
                     Some(command)
                 }
                 Kind::GitBash { login } => {
@@ -428,6 +488,8 @@ mod proof {
 
     /// One planned observation: a string, handed to one shell, for one stub.
     struct Cell<'a> {
+        /// The marker that starts the observation line: `ADE-414` or `ADE-423`.
+        tag: &'a str,
         shell: &'a str,
         version: &'a str,
         stub: &'a Stub,
@@ -442,6 +504,7 @@ mod proof {
         deadline: Instant,
     ) -> Observation {
         let Cell {
+            tag,
             shell,
             version,
             stub,
@@ -466,7 +529,7 @@ mod proof {
             (skipped, _) => {
                 let reason = skipped.unwrap_or_default();
                 emit(&format!(
-                    "ADE-414 OBS shell={shell:?} version={version:?} stub={stub_label} candidate={candidate} status=not_proven reason={reason:?} command={command_text}"
+                    "{tag} OBS shell={shell:?} version={version:?} stub={stub_label} candidate={candidate} status=not_proven reason={reason:?} command={command_text}"
                 ));
                 return Observation {
                     started: None,
@@ -477,7 +540,7 @@ mod proof {
         let outcome = run(command, RUN_LIMIT.min(remaining));
         if let Some(error) = outcome.spawn_error {
             emit(&format!(
-                "ADE-414 OBS shell={shell:?} version={version:?} stub={stub_label} candidate={candidate} status=not_proven reason={:?} command={command_text}",
+                "{tag} OBS shell={shell:?} version={version:?} stub={stub_label} candidate={candidate} status=not_proven reason={:?} command={command_text}",
                 format!("the shell did not start: {error}")
             ));
             return Observation {
@@ -503,7 +566,7 @@ mod proof {
         let stdout = flat(&outcome.stdout);
         let stderr = flat(&outcome.stderr);
         emit(&format!(
-            "ADE-414 OBS shell={shell:?} version={version:?} stub={stub_label} candidate={candidate} status=observed started={started} starts={starts} args={args} stdin_arrived={stdin_arrived} stdin_bytes={stdin_bytes} stdin_expected={expected} exit={exit} timed_out={timed_out} stdout={stdout:?} stderr={stderr:?} command={command_text}"
+            "{tag} OBS shell={shell:?} version={version:?} stub={stub_label} candidate={candidate} status=observed started={started} starts={starts} args={args} stdin_arrived={stdin_arrived} stdin_bytes={stdin_bytes} stdin_expected={expected} exit={exit} timed_out={timed_out} stdout={stdout:?} stderr={stderr:?} command={command_text}"
         ));
         Observation {
             started: Some(started),
@@ -512,6 +575,276 @@ mod proof {
                 if started { "started" } else { "not_started" }
             ),
         }
+    }
+
+    // ADE-423: the status line's bare name.
+
+    const LAUNCHER: &str = "ade-hook.exe";
+    const STATUS_TAIL: &str = "--ade-hook claude_statusline";
+    const MARK: &str = "ADE-423";
+
+    /// Whether this process's token is elevated, as an administrator's is when UAC is off or when
+    /// it was started elevated. `None` when the token cannot be read.
+    fn token_elevated() -> Option<bool> {
+        use std::ffi::c_void;
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::Security::{
+            GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: the pseudo handle of this process and an output handle that is closed below.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut returned = 0u32;
+        // SAFETY: the buffer is a TOKEN_ELEVATION and its size is the size passed.
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenElevation,
+                (&mut elevation as *mut TOKEN_ELEVATION).cast::<c_void>(),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut returned,
+            )
+        };
+        // SAFETY: the token handle was opened above and is closed once.
+        unsafe { CloseHandle(token) };
+        (ok != 0).then_some(elevation.TokenIsElevated != 0)
+    }
+
+    /// What a real symbolic link to the test binary does for this token, as information only:
+    /// ADE does not use one on Windows (`link_executable` copies).
+    fn symlink_attempt(root: &Path) -> String {
+        let core = std::env::current_exe().expect("the test binary");
+        let link = root.join("symlink-attempt.exe");
+        match std::os::windows::fs::symlink_file(&core, &link) {
+            Ok(()) => {
+                let _ = fs::remove_file(&link);
+                "created".to_owned()
+            }
+            Err(error) => format!("refused os_error={:?}", error.raw_os_error()),
+        }
+    }
+
+    /// `<root>/<directory>/bin/ade-hook.exe`, made by the function ADE makes its launchers with.
+    fn make_launcher(root: &Path, label: &'static str, directory: &str) -> Stub {
+        let bin = root.join(directory).join("bin");
+        let link = bin.join(LAUNCHER);
+        let core = std::env::current_exe().expect("the test binary");
+        let created = fs::create_dir_all(&bin).and_then(|()| link_executable(&core, &link));
+        let result = match &created {
+            Ok(()) => "ok".to_owned(),
+            Err(error) => format!("failed os_error={:?} {error}", error.raw_os_error()),
+        };
+        let exists = link.is_file();
+        let is_symlink =
+            fs::symlink_metadata(&link).is_ok_and(|meta| meta.file_type().is_symlink());
+        emit(&format!(
+            "{MARK} LINK bin={label} path={link:?} made_by=ade_platform::link_executable result={result:?} exists={exists} is_symlink={is_symlink}"
+        ));
+        Stub {
+            label,
+            log: bin.join(LOG_NAME),
+            path: link,
+        }
+    }
+
+    /// A profile that edits PATH the way tool installers do: appends a directory, then puts
+    /// another in front.
+    fn fixture_profile(root: &Path) -> PathBuf {
+        let path = root.join("fixture-profile.ps1");
+        let text = "$env:Path = \"$env:Path;C:\\ade-423-fixture-appended\"\r\n\
+                    $env:Path = \"C:\\ade-423-fixture-prepended;$env:Path\"\r\n";
+        fs::write(&path, text).expect("write the fixture profile");
+        path
+    }
+
+    /// The profile files a PowerShell looks for, and whether each exists on this runner.
+    fn profile_files(program: &Path) -> String {
+        let script = "@($PROFILE.AllUsersAllHosts, $PROFILE.AllUsersCurrentHost, \
+                      $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | \
+                      ForEach-Object { $_ + ' exists=' + (Test-Path -LiteralPath $_) }";
+        let mut command = Command::new(program);
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(script);
+        flat(&run(command, PROBE_LIMIT).stdout)
+    }
+
+    fn bare_name_shells(profile: &Path) -> Vec<Shell> {
+        let labels = [
+            [
+                "powershell.exe -NoProfile",
+                "powershell.exe with the profile files of the runner",
+                "powershell.exe with a fixture profile that edits PATH",
+            ],
+            [
+                "pwsh.exe -NoProfile",
+                "pwsh.exe with the profile files of the runner",
+                "pwsh.exe with a fixture profile that edits PATH",
+            ],
+        ];
+        let programs = [
+            ("powershell.exe", windows_powershell()),
+            ("pwsh.exe", find_on_path("pwsh.exe")),
+        ];
+        let bash = git_bash();
+        let mut shells = Vec::new();
+        for ((name, program), labels) in programs.into_iter().zip(labels) {
+            match &program {
+                Some(program) => emit(&format!(
+                    "{MARK} PROFILE shell={name:?} program={program:?} files={:?}",
+                    profile_files(program)
+                )),
+                None => emit(&format!(
+                    "{MARK} PROFILE shell={name:?} program=none files=\"not found\""
+                )),
+            }
+            shells.push(Shell::new(labels[0], Kind::PowerShell, program.clone()));
+            shells.push(Shell::new(
+                labels[1],
+                Kind::PowerShellProfile,
+                program.clone(),
+            ));
+            shells.push(
+                Shell::new(labels[2], Kind::PowerShellFixture, program)
+                    .with_profile(profile.to_owned()),
+            );
+        }
+        shells.push(Shell::new(
+            "git-bash -c",
+            Kind::GitBash { login: false },
+            bash.clone(),
+        ));
+        shells.push(Shell::new(
+            "git-bash -l -c",
+            Kind::GitBash { login: true },
+            bash,
+        ));
+        shells
+    }
+
+    /// The second part of the run. The PATH of a child is built as `cli_environment` builds it:
+    /// the bin directory first, then the PATH the test process has. Returns what failed, so that
+    /// the caller reports it after every line is printed.
+    fn prove_bare_name(root: &Path, deadline: Instant) -> Vec<String> {
+        let started_at = Instant::now();
+        let elevated = token_elevated();
+        let symlink = symlink_attempt(root);
+        let bins = [
+            make_launcher(root, "spaced", "dir with space"),
+            make_launcher(root, "plain", "nospace"),
+        ];
+        let without_admin = match elevated {
+            Some(false) => "proven",
+            Some(true) => "not_proven_the_token_is_elevated",
+            None => "not_proven_the_token_could_not_be_read",
+        };
+        emit(&format!(
+            "{MARK} ENV elevated={elevated:?} symlink_attempt={symlink:?} launcher_made_without_administrator_rights={without_admin}"
+        ));
+        let base = std::env::var_os("PATH").unwrap_or_default();
+        let path_for = |stub: &Stub| -> OsString {
+            let bin = stub.path.parent().expect("the bin directory").to_path_buf();
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&base)))
+                .expect("a PATH that can be joined")
+        };
+
+        // The control: the launcher started directly must start.
+        let mut controls = Vec::new();
+        let text = format!("{LAUNCHER} {STATUS_TAIL}");
+        for stub in &bins {
+            let mut command = Command::new(&stub.path);
+            command.args(["--ade-hook", "claude_statusline"]);
+            let cell = Cell {
+                tag: MARK,
+                shell: "direct (no shell)",
+                version: "n/a",
+                stub,
+                candidate: "control",
+                text: &text,
+            };
+            controls.push((
+                stub.label,
+                execute(&cell, Some(command), None, deadline).started,
+            ));
+        }
+
+        let profile = fixture_profile(root);
+        let shells = bare_name_shells(&profile);
+        let mut made = 0usize;
+        let mut proven = 0usize;
+        let mut planned = 0usize;
+        for shell in &shells {
+            for with_bin in [true, false] {
+                // Without `bin` on PATH the name must not start: it shows that PATH is what makes
+                // the other rows start. One shell of each family is enough for that.
+                if !with_bin
+                    && !matches!(
+                        shell.kind,
+                        Kind::PowerShell | Kind::GitBash { login: false }
+                    )
+                {
+                    continue;
+                }
+                let mut parts = Vec::new();
+                for stub in &bins {
+                    planned += 1;
+                    let path = path_for(stub);
+                    let unavailable =
+                        (!shell.available()).then_some("shell not found on this runner");
+                    let candidate = if with_bin {
+                        "bare_name_bin_first_on_path"
+                    } else {
+                        "bare_name_bin_not_on_path"
+                    };
+                    let cell = Cell {
+                        tag: MARK,
+                        shell: shell.label,
+                        version: &shell.version,
+                        stub,
+                        candidate,
+                        text: &text,
+                    };
+                    let command =
+                        shell.command_with_path(&text, with_bin.then_some(path.as_os_str()));
+                    let observation = execute(&cell, command, unavailable, deadline);
+                    made += 1;
+                    proven += usize::from(observation.started.is_some());
+                    parts.push(format!("{}={}", stub.label, observation.summary));
+                }
+                let label = shell.label;
+                let line = parts.join(" ");
+                let candidate = if with_bin {
+                    "bare_name_bin_first_on_path"
+                } else {
+                    "bare_name_bin_not_on_path"
+                };
+                emit(&format!(
+                    "{MARK} SUMMARY shell={label:?} candidate={candidate} {line}"
+                ));
+            }
+        }
+        let seconds = started_at.elapsed().as_secs();
+        emit(&format!(
+            "{MARK} DONE planned={planned} made={made} observed={proven} not_proven={} seconds={seconds}",
+            made - proven
+        ));
+        let mut failures = Vec::new();
+        for (label, started) in controls {
+            if started != Some(true) {
+                failures.push(format!(
+                    "the launcher did not start when run directly ({label} bin), so no shell observation proves anything"
+                ));
+            }
+        }
+        if made != planned {
+            failures.push("every planned ADE-423 observation must be made".to_owned());
+        }
+        failures
     }
 
     struct Cleanup(PathBuf);
@@ -545,6 +878,7 @@ mod proof {
             command.args(["--ade-hook", "claude_hook", "Stop"]);
             let text = format!("{:?} {TAIL}", stub.path);
             let cell = Cell {
+                tag: "ADE-414",
                 shell: "direct (no shell)",
                 version: "n/a",
                 stub,
@@ -564,6 +898,7 @@ mod proof {
                     let unavailable =
                         (!shell.available()).then_some("shell not found on this runner");
                     let cell = Cell {
+                        tag: "ADE-414",
                         shell: shell.label,
                         version: &shell.version,
                         stub,
@@ -599,6 +934,9 @@ mod proof {
             made - proven
         ));
 
+        // ADE-423: its lines are printed before any assertion below can stop the run.
+        let bare_name_failures = prove_bare_name(&root, Instant::now() + BUDGET);
+
         for (label, started) in controls {
             assert_eq!(
                 started,
@@ -607,5 +945,6 @@ mod proof {
             );
         }
         assert_eq!(made, planned, "every planned observation must be made");
+        assert!(bare_name_failures.is_empty(), "{bare_name_failures:?}");
     }
 }

@@ -105,6 +105,46 @@ pub fn link_executable(target: &Path, link: &Path) -> std::io::Result<()> {
     }
 }
 
+/// The 8.3 short form of an existing path, on Windows where the volume keeps short names. Where it
+/// keeps none, the answer is the path as given, so the caller checks what comes back. `None` on
+/// Linux and macOS, and when the path does not exist or the call fails.
+pub fn short_path(path: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        windows_short_path(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+#[cfg(windows)]
+fn windows_short_path(path: &Path) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut buffer = vec![0u16; 260];
+    loop {
+        // SAFETY: `wide` is NUL-terminated and outlives the call; the buffer holds the given
+        // number of UTF-16 units.
+        let length =
+            unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) }
+                as usize;
+        if length == 0 {
+            return None;
+        }
+        if length < buffer.len() {
+            return Some(PathBuf::from(OsString::from_wide(&buffer[..length])));
+        }
+        // Too small: `length` is the size needed, with the terminating NUL.
+        buffer.resize(length, 0);
+    }
+}
+
 /// Keep a folder of ADE's own to its owner: mode 0700 on Linux and macOS, nothing to change on
 /// Windows, where a folder under the user's profile is already the user's.
 pub fn restrict_to_owner(path: &Path) -> std::io::Result<()> {

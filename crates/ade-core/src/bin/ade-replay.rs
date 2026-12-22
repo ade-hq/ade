@@ -352,6 +352,10 @@ impl Replay {
                 "five_hour": {"used_percentage": 100.0, "resets_at": resets_at}
             });
         }
+        if self.hooks.quoted.is_none() && self.hooks.settings["statusLine"].is_null() {
+            // Windows with no name that works: ADE registered none, so a client sends none.
+            return Ok(());
+        }
         self.hooks.send(
             &self.hooks.settings["statusLine"],
             " --ade-hook claude_statusline",

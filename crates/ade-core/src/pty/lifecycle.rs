@@ -636,6 +636,8 @@ impl Manager {
                     }
                     service.trace("adapter.folder_trust_unavailable");
                 }
+                // The child's environment is final here: settle how the status line names ADE.
+                plan.choose_status_line(&service.platform, &spec.env);
                 plan.write_settings(&service.platform, &directory)
                     .map_err(|_| {
                         error(

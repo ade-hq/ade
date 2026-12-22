@@ -3,6 +3,7 @@
 pub mod carry;
 mod launch;
 pub(crate) mod managed_package;
+mod status_line;
 mod usage;
 
 pub use super::memory::MemoryAttach;

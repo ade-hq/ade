@@ -98,7 +98,14 @@ impl PtySystem for ReplayPty {
         for event in settings_json["hooks"].as_object_mut().unwrap().values_mut() {
             replace_forwarder(&mut event[0]["hooks"][0]);
         }
-        replace_forwarder(&mut settings_json["statusLine"]);
+        // The status line of the exec-form shape (Windows) names the forwarder by the bare launcher
+        // name or a path, and the replay client starts the forwarder from the hook entries.
+        if settings_json["statusLine"]["command"]
+            .as_str()
+            .is_some_and(|command| command.starts_with(&from))
+        {
+            replace_forwarder(&mut settings_json["statusLine"]);
+        }
         fs::write(settings, serde_json::to_vec(&settings_json).unwrap()).unwrap();
 
         self.native.pty.spawn(

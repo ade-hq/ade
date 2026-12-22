@@ -3,7 +3,8 @@
 //!
 //! On Linux and macOS they are compared with `hook_commands_unix.json`, which holds what the
 //! writers produced before the Windows exec form existed. The Windows shape is built from a
-//! platform value, so these tests cover it on every host.
+//! platform value, so these tests cover it on every host. The status line is a string for a
+//! shell and has its own tests (`status_line/tests.rs`).
 
 use ade_platform::HostOs;
 use serde_json::{Value, json};
@@ -143,4 +144,19 @@ fn only_the_entry_shape_differs_between_windows_and_linux() {
         windows_group["hooks"] = json!([]);
         assert_eq!(linux_group, windows_group, "{event}");
     }
+}
+
+#[test]
+fn the_windows_status_line_starts_as_the_bare_name_and_keeps_the_owners_fields() {
+    let owner = json!({"command": "echo owner", "padding": 3, "refreshInterval": 9});
+    let launch = settings(HostOs::Windows, WINDOWS_PATH, Some(&owner));
+    assert_eq!(
+        launch["statusLine"],
+        json!({
+            "type": "command",
+            "command": "ade-hook.exe --ade-hook claude_statusline",
+            "padding": 3,
+            "refreshInterval": 9,
+        })
+    );
 }
