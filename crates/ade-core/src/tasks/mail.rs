@@ -13,6 +13,7 @@ use crate::{
     events::Written,
     handover::RoleMessages,
     ipc::{Caller, internal},
+    notifications::Asks,
     store::{
         Millis, Store, StoreError,
         tasks::{Inbox, NewMail},
@@ -331,7 +332,9 @@ pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> Tas
     }
 }
 
-pub(crate) fn role_unread_on_read(
+/// Whether a role has mail that no open wait is about to take. A stopped role's
+/// mail counts too: nothing wakes it, so the mark is how the owner learns of it.
+pub(crate) fn role_unread(
     service: &Service,
     store: &Store,
     role: &str,
@@ -339,7 +342,7 @@ pub(crate) fn role_unread_on_read(
     Ok(store
         .role_queued_mail(role)?
         .iter()
-        .any(|mail| reach(service, store, mail) == TaskMailDeliveryReach::OnRead))
+        .any(|mail| reach(service, store, mail) != TaskMailDeliveryReach::Waiting))
 }
 
 /// Publish a change of the task feature with the reach a message has now.
@@ -719,8 +722,8 @@ pub(crate) fn sent(service: &Arc<Service>, store: &Store, mail: &NewMail) {
     }
 }
 
-/// Who a notice about a question names, with the tab it links to: a role by
-/// its title and tab, a session by its name, which has no tab.
+/// Who a notice about a question names, with the tab the question came from: a
+/// role by its title and tab, a session by its name, which has no tab.
 pub(super) fn asker(store: &Store, from: &TaskActor) -> Option<(String, Option<String>)> {
     match from {
         TaskActor::Role {
@@ -736,18 +739,18 @@ pub(super) fn asker(store: &Store, from: &TaskActor) -> Option<(String, Option<S
     }
 }
 
-/// The notice of core-ipc 4.9. It names who asks and never what.
+/// The notice of core-ipc 4.9. It names who asks and never what, and opens the
+/// question in the list of what waits.
 fn notify_owner(service: &Arc<Service>, store: &Store, mail: &NewMail) {
-    let (Ok(Some(project)), Some((name, terminal))) =
+    let (Ok(Some(project)), Some((name, _))) =
         (store.project(&mail.project_id), asker(store, &mail.from))
     else {
         service.trace("notifications.question_unreadable");
         return;
     };
-    let link = terminal.and_then(|id| service.remote.terminal_link(&id, &mail.project_id));
     service
         .notifications
-        .owner_question(service, &project.name, &name, link);
+        .owner_asked(service, Asks::Question, (&project.name, &name), &mail.id);
 }
 
 pub(crate) fn inbox(

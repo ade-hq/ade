@@ -184,6 +184,7 @@ impl Manager {
                     project_id: Some(role.project_id.clone()),
                 }),
                 new_role: false,
+                managed: crate::pty::managed::writes_in_dialogue(&adapter),
                 prompt: args.prompt.clone(),
                 checked: None,
             };

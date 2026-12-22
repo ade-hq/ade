@@ -1101,6 +1101,84 @@ fn a_refused_launch_and_a_failed_spawn_keep_preferences_and_binding() {
 }
 
 #[test]
+fn a_failed_spawn_keeps_its_reason_and_an_old_record_reads_without_one() {
+    let mut fixture = Fixture::new();
+    let source = fixture.start("claude_code");
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    fixture.bind(&source["terminal"], &launch);
+    let codex = fixture.account("codex");
+    let pending = fixture.start_confirmation(&source, "codex", &codex);
+    fixture.fail_spawn.store(true, Ordering::Release);
+    let result = fixture.write("agent.handover_confirm", confirm_args(&pending, "start"));
+    assert_eq!(result["error"]["code"], "spawn_failed", "{result}");
+
+    let failure = json!({
+        "code": "spawn_failed", "phase": "starting", "reason": "not_found",
+        "message": "The terminal could not start"
+    });
+    let handover = fixture.role()["handover"].clone();
+    assert_eq!(handover["failure"], failure);
+    assert_eq!(handover["running"], "none");
+    let id = handover["id"].as_str().unwrap();
+    let stored: String = fixture
+        .db
+        .query_row(
+            "SELECT failure FROM role_handovers WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), failure);
+
+    // A record from before the two fields, and one from a build with more.
+    let old = json!({"code": "spawn_failed", "phase": "starting"});
+    let mut newer = failure.clone();
+    newer["later"] = json!("field");
+    for (stored, read) in [(&old, &old), (&newer, &failure)] {
+        fixture
+            .db
+            .execute(
+                "UPDATE role_handovers SET failure = ?2 WHERE id = ?1",
+                params![id, stored.to_string()],
+            )
+            .unwrap();
+        assert_eq!(&fixture.role()["handover"]["failure"], read);
+    }
+}
+
+#[test]
+fn a_handover_that_fails_before_the_stop_says_the_agent_still_runs() {
+    let mut fixture = Fixture::new();
+    let (source, _launch, _) = outgoing_fixture(&mut fixture);
+    let mut args = excerpt_handover_args(&source);
+    args["wait_ms"] = json!(10_000);
+    let mut relaunch = send_write(&fixture, "agent.relaunch", args);
+    fixture.until_role(|role| role["handover"]["phase"] == "waiting_idle");
+    let set = fixture.read(
+        "role.set_sandbox",
+        json!({"role_id": source["role"]["id"], "sandbox": "worktree"}),
+    );
+    ok(&set);
+    let reply = fixture.core.read(&mut *relaunch);
+    assert_eq!(reply["error"]["code"], "conflict", "{reply}");
+    assert_eq!(reply["error"]["admitted"], true);
+
+    let handover = &fixture.role()["handover"];
+    assert_eq!(handover["phase"], "failed");
+    assert_eq!(
+        handover["failure"],
+        json!({
+            "code": "conflict", "phase": "waiting_idle",
+            "message": "The worktree sandbox preference changed"
+        })
+    );
+    assert_eq!(handover["running"], "outgoing");
+    let tabs = fixture.read("terminal.list", json!({"project_id": fixture.project}));
+    assert_eq!(ok(&tabs)["terminals"][0]["generation"], 1);
+    assert_eq!(ok(&tabs)["terminals"][0]["state"], "running");
+}
+
+#[test]
 fn owner_stop_interrupts_a_handover_waiting_for_idle() {
     let mut fixture = Fixture::new();
     let (source, launch, _) = outgoing_fixture(&mut fixture);

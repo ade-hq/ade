@@ -739,6 +739,12 @@
           }
         },
         "not_imported": {
+          "description": "Schema paths of fields the import leaves out, unknown fields included. Never a value or a row number.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "without_effect": {
+          "description": "Entries of not_imported about money, limits and prohibitions: rules that have no effect in ADE. Absent when there are none.",
           "type": "array",
           "items": { "type": "string" }
         },

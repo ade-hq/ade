@@ -12,7 +12,7 @@ export type OutputLink = {
   target: string;
 };
 
-const shell =
+export const shell =
   /^(?:sh|shell|bash|zsh|fish|ksh|dash|shell-session|bash-session|console|powershell|pwsh|ps1|cmd|bat)$/i;
 const prompt = /^(?:[$%❯] |PS [^>\n]+> |[\w.-]+@[\w.-]+:[^\n]*?[$#] )\S/m;
 const fence = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?$/gm;
@@ -43,7 +43,7 @@ export function onHost(url: URL): boolean {
   );
 }
 
-function trimUrl(value: string): string {
+export function trimUrl(value: string): string {
   let parentheses = 0;
   let brackets = 0;
   let end = value.length;
@@ -70,14 +70,8 @@ const markdownLink =
 const bareLink = /https?:\/\/[^\s<>"'`]+/;
 const terminalText =
   /(?:`[^`\r\n]+`|"[^"\r\n]+"|'[^'\r\n]+')(?::\d+){0,2}|[^\s<>"'`()[\]{},;=|]+/;
-const inlineCode = /`([^`\r\n]+)`/;
-const replyBareLink = /https?:\/\/[^\s<>"'`«»“”‘’]+/;
 const tokens = new RegExp(
   `${markdownLink.source}|${bareLink.source}|${terminalText.source}`,
-  "giu",
-);
-const replyLinks = new RegExp(
-  `${markdownLink.source}|${replyBareLink.source}|${inlineCode.source}`,
   "giu",
 );
 
@@ -97,8 +91,6 @@ export function detectOutput(
     terminal?: boolean;
     truncated?: boolean;
     links?: OutputLink[];
-    /** Return fence and link spans for the reply renderer. */
-    reply?: boolean;
   } = {},
 ): OutputAction[] {
   const actions: OutputAction[] = [];
@@ -111,26 +103,6 @@ export function detectOutput(
 
   function prose(start: number, end: number) {
     const slice = source.slice(start, end);
-    if (options.reply) {
-      for (const match of slice.matchAll(replyLinks)) {
-        const [token, label, destination, code] = match;
-        const from = start + match.index;
-        if (label && (source[from - 1] === "!" || source[from - 1] === "\\"))
-          continue;
-        const value =
-          destination ?? code ?? (webStart.test(token) ? trimUrl(token) : "");
-        if (!value) continue;
-        if (code && !webTarget(code)) continue;
-        actions.push({
-          kind: "link",
-          value,
-          label: label ?? value,
-          start: from,
-          end: from + (destination || code ? token.length : value.length),
-        });
-      }
-      return;
-    }
     const covered = (from: number, to: number) =>
       links.some((link) => from < link.end && to > link.start);
     const prompts: { start: number; end: number }[] = [];
@@ -194,7 +166,7 @@ export function detectOutput(
         : shell.test(opening.label)
           ? "command"
           : "code";
-      if (options.reply || value.trim())
+      if (value.trim())
         actions.push({
           kind,
           value,
@@ -217,7 +189,7 @@ export function detectOutput(
   }
   if (opening) {
     const value = source.slice(opening.body);
-    if (options.reply || value.trim())
+    if (value.trim())
       actions.push({
         kind: "partial",
         value,

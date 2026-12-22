@@ -227,9 +227,17 @@ pub(in crate::ipc) fn coarse(
         }
         return Err(denied(caller.seat(), op, "owner_only"));
     }
-    if matches!(request, Request::AgentStart(start) if start.args.managed.is_some())
-        || matches!(request, Request::AgentRelaunch(relaunch) if relaunch.args.managed.is_some())
-    {
+    // A PM and a lead may ask for Write in Dialogue where they may start a role. Changing the
+    // mode afterwards and writing in the dialogue stay with the person.
+    let asks_dialogue = match request {
+        Request::AgentStart(start) => {
+            start.args.managed.is_some()
+                && !matches!(caller.seat(), Some(ControlSet::Pm | ControlSet::Lead))
+        }
+        Request::AgentRelaunch(relaunch) => relaunch.args.managed.is_some(),
+        _ => false,
+    };
+    if asks_dialogue {
         return Err(denied(caller.seat(), op, "owner_only"));
     }
     let setting_id = match request {
@@ -375,6 +383,10 @@ pub(crate) fn start_scope(
         && existing.is_some_and(|role| principal.role_id.as_deref() == Some(role.id.as_str()))
     {
         return Err(denied(principal.set, op, "self"));
+    }
+    // A role that ran before has a mode, and only the person changes it.
+    if args.managed.is_some() && existing.is_some_and(|role| role.terminal_id.is_some()) {
+        return Err(denied(principal.set, op, "owner_only"));
     }
     if scope == b'T'
         && (!matches!(set, ControlSet::Worker | ControlSet::Reviewer)
@@ -1341,12 +1353,42 @@ pub(super) mod tests {
                 };
                 for (caller, principal) in [(&role_caller, &role_principal), (&cli, &cli_principal)]
                 {
+                    if op == "agent.start" && matches!(seat, ControlSet::Pm | ControlSet::Lead) {
+                        assert!(coarse(caller, principal, op, &request, true).is_ok());
+                        continue;
+                    }
                     let refusal = coarse(caller, principal, op, &request, true).unwrap_err();
                     assert_eq!(refusal.code, ErrorCode::PermissionDenied);
                     assert_eq!(refusal.details["reason"], "owner_only");
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_command_without_a_session_cannot_start_a_role_in_dialogue() {
+        let caller = Caller::Cli {
+            project_id: None,
+            seat: None,
+            session: None,
+        };
+        let principal = Principal {
+            kind: PrincipalKind::Cli,
+            via: AuthScheme::CliApproval,
+            ..crate::ipc::owner_principal(AuthScheme::Peer)
+        };
+        let request = serde_json::from_value(json!({
+            "t": "req", "id": 1, "op": "agent.start",
+            "op_id": "01a254c1-8b60-7100-8100-5eed00000100",
+            "args": {
+                "project_id": "01a254bc-f780-7001-8001-5eed00000001", "client": "claude_code",
+                "role": {"key": "worker", "title": "Worker"}, "cwd": {"kind": "project"},
+                "managed": true,
+            },
+        }))
+        .unwrap();
+        let refusal = coarse(&caller, &principal, "agent.start", &request, true).unwrap_err();
+        assert_eq!(refusal.details["reason"], "owner_only");
     }
 
     #[test]

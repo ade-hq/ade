@@ -4,7 +4,7 @@ mod media;
 use std::{
     collections::HashSet,
     path::PathBuf,
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use ade_platform::FileId;
@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::{
     ipc::{Caller, control::grants, error, internal, not_found, object, receipts::Receipt},
+    notifications::Asks,
     store::{
         Change, Completion, OperationProgress, ProjectRecord, Store, StoreError, WorktreeRecord,
         tasks::NewMail,
@@ -97,7 +98,7 @@ pub(in crate::ipc) fn admit(
 }
 
 pub(super) fn dispatch(
-    service: &Service,
+    service: &Arc<Service>,
     store: &Mutex<Store>,
     caller: &Caller,
     principal: &Principal,
@@ -160,7 +161,7 @@ pub(super) fn dispatch(
 }
 
 struct Entry<'a> {
-    service: &'a Service,
+    service: &'a Arc<Service>,
     store: &'a Mutex<Store>,
     caller: &'a Caller,
     principal: &'a Principal,
@@ -287,6 +288,18 @@ impl<'a> Entry<'a> {
         let (reply, committed) = outcome?;
         if committed {
             files.iter_mut().for_each(media::Staged::keep);
+            // A repeated request commits nothing, so each round is announced once.
+            if let (Some(id), Some(asker)) = (
+                proposal["id"].as_str(),
+                proposal["asked_by"]["label"].as_str(),
+            ) {
+                self.service.notifications.owner_asked(
+                    self.service,
+                    Asks::Proposal,
+                    (&project.name, asker),
+                    id,
+                );
+            }
         }
         Ok(reply)
     }

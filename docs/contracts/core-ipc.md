@@ -519,7 +519,17 @@ Repository identity is the main worktree's canonical path and file id together w
 
 **`project.list`** `{}` returns `{root, projects}`. The summary is what the collapsed worktree row shows. Events: none.
 
-**`project.ci`** `{project_id}` returns `{state}` or `{state: "ready", runs}`. The core reads GitHub Actions for the fetch URL of Git remote `origin`, up to five recent runs per branch, the project default branch first and then the branch checked out in the registered main worktree if it differs. With no default branch the core requests only the checked-out branch, if any. Detached HEAD limits the request to the default branch. Each run carries its workflow name, run number, branch, head SHA, status, start time and nullable duration in seconds. The core returns the last result immediately, or `loading` while awaiting the first result. A request for a missing result or a result at least 60 seconds old queues a background refresh. The core coalesces requests per project, performs one refresh at a time and spaces starts by at least three seconds. Each changed result is published as `project.ci.updated` with `{project_id, ci}` on the `projects` topic. A client subscribed to `projects` can keep the last result across visits and request a freshness check once a minute while viewing the project. `not_github` means the checkout lacks a GitHub origin. `connect_github` means the GitHub CLI or its token is unavailable. `unavailable` means the checkout or GitHub request could not be read. The core asks `gh auth token` at refresh time for a GitHub origin and passes the token only to its GitHub CLI subprocess. Errors include `not_found` for an unknown or removed project.
+**`project.ci`** `{project_id}` returns `{state}` or `{state: "ready", runs}`. The core reads GitHub Actions for the fetch URL of Git remote `origin`, the project default branch first and then the branch checked out in the registered main worktree if it differs. It makes one request per branch, for the 30 newest runs, and returns the latest run of each workflow and the five newest runs of any. With no default branch the core requests only the checked-out branch, if any. Detached HEAD limits the request to the default branch. Each run carries its workflow name, run number, branch, head SHA, status, start time and nullable duration in seconds, and where they apply `manual`, `old`, `headline` and `jobs`. The core returns the last result immediately, or `loading` while awaiting the first result. A request for a missing result or a result at least 60 seconds old queues a background refresh. The core coalesces requests per project, performs one refresh at a time and spaces starts by at least three seconds. Each changed result is published as `project.ci.updated` with `{project_id, ci}` on the `projects` topic. A client subscribed to `projects` can keep the last result across visits and request a freshness check once a minute while viewing the project. `not_github` means the checkout lacks a GitHub origin. `connect_github` means the GitHub CLI or its token is unavailable. `unavailable` means the checkout or GitHub request could not be read. The core asks `gh auth token` at refresh time for a GitHub origin and passes the token only to its GitHub CLI subprocess. Errors include `not_found` for an unknown or removed project.
+
+The headline is the one run that stands for the project's CI on the overview, the CI tab and the status page. The core chooses it, because it reads the jobs of that run alone, puts it first with `headline: {same_state}`, and lists the other runs of the branch after it, newest first. It comes from the first requested branch that has runs:
+
+- Of each workflow only the latest run is considered. Workflows are told apart by GitHub's workflow id, so a renamed workflow stays one and two of the same name stay two. The latest run is the one created last: repeating an earlier run does not make it the latest.
+- A run counts if it is for the commit of the newest automatic run of the branch, or started no more than 14 days ago. Any other run has `old: true` and is only listed. So a red run of the newest commit stays the headline however old it is, and a removed workflow drops out of it.
+- A run started by hand (`workflow_dispatch`) has `manual: true`. It neither counts nor replaces its workflow's result. If the branch has only such runs, the newest of them is the headline.
+- The worst state wins: `failed`, `cancelled`, `running`, `queued`, `passed`, then `skipped`, `neutral` and `unknown` alike. GitHub reports a job stopped by its time limit as cancelled. Of equal states the newer run wins, and of runs created in the same second the one GitHub lists first; run numbers of different workflows are not compared. `same_state` is the number of other runs that count and have the same state.
+- Runs of a fork's branch with the same name are left out of the headline and the list. GitHub's branch filter returns them.
+
+Limit: a workflow that runs every few minutes can fill all 30 places, and then the others are missing. The core makes no further request for them. A client that receives no `headline`, from an older core, takes the first run of the default branch.
 
 The first run in `runs` may include `jobs`, the paginated GitHub Actions jobs for its most recent execution in API order. Each job carries `name`, the same `status` values as the run and nullable `duration_seconds`. A running job with a start time reports elapsed time at refresh. A completed job can report the difference between its start and completion times. Queued and skipped jobs have no duration. An empty array means GitHub reported zero jobs. If the jobs request fails, the core omits the field and still returns the run summaries. The overview card previews five jobs, and the CI tab lists every returned job. Task CI receipts use their own commit-specific reader.
 
@@ -892,6 +902,19 @@ Five minutes without terminal output or input can open a waiting episode.
 A notice contains the project, agent, reason, and a terminal link when a
 remote endpoint is configured. The link uses the existing phone session
 and carries the project and terminal IDs with no pairing credential.
+
+A question to the owner and a proposal round are announced once each, when
+the core stores them: a repeated request, a restart and a reconnect announce
+nothing again, and an import of proposals announces nothing. So is each
+permission request of a role in a managed dialogue (adapters 13.6), in place of
+the approval notice of its waiting episode. The notice names the project and
+who asks, never the text. Its link opens the row in the list of what waits over
+all projects (`?section=overview&waiting=<ID>`, with the ID of the message, of
+the proposal, or of the role's terminal). These notices are in the language of the interface. The core
+reads the `language` setting, which the window and the phone save with
+`settings.set`; while it is `system` or was never saved, the core takes the
+desktop's message locale on Linux, by the rule the window uses, and English
+elsewhere. The other notices are in English.
 
 On Linux the desktop channel uses the session bus. Telegram setup is an
 owner-only operation. `notifications.connect_telegram` starts a pairing
@@ -1972,7 +1995,7 @@ connections cannot invoke them. The desktop Settings dialog uses the native file
   for fifteen minutes. A restart discards these previews and retains committed receipts.
 
 Source profile errors return `invalid_argument` with a file name, a pointer over known field
-names and row indexes, and a stable reason such as `unknown_field`, `required_field`,
+names and row indexes, and a stable reason such as `required_field`, `unsupported_version`,
 `duplicate_key`, or `expected_number`. Confirmation can return `preview_expired`,
 `choices_required`, `source_changed`, or `destination_changed` as its reason. The core
 keeps pending session IDs, selected clients and accounts, languages, and ordered read paths

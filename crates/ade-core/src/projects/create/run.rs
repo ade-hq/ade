@@ -998,6 +998,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 handover: None,
                 control: None,
                 recovery: None,
+                unread_mail: false,
             };
             let binding = account.map(|account_id| AccountBinding {
                 client: wanted.client,

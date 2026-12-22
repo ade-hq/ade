@@ -48,6 +48,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
+import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 
 const locale = "en-US";
@@ -1258,6 +1259,10 @@ export const en = {
       partial: "Partial block",
       hostFile: "File on your computer",
       hostAddress: "Address on your computer",
+      table: "Table",
+      taskDone: "Done",
+      taskOpen: "Not done",
+      image: "Image",
     },
     screenReader: "Terminal screen reader",
     attach: "Attach",
@@ -1294,6 +1299,8 @@ export const en = {
     dialogue: {
       composer: {
         enable: "Write in Dialogue",
+        enableHint:
+          "Team messages wake the agent when it is running and idle. Idle compaction does not work in this mode.",
         versionMismatch:
           "This Claude Code version has not been verified for Dialogue yet. For now, you can write to the agent in the terminal.",
         preparing: "Preparing Claude Code for Dialogue…",
@@ -1313,6 +1320,8 @@ export const en = {
           start: "the copy did not start",
         },
         prepareAgain: "Retry",
+        otherClient:
+          "Write in Dialogue works only with Claude Code. Choose a Claude Code account or start the role in the terminal.",
         startsInTerminal:
           "The Claude Code copy for Dialogue is not ready, so the agent starts in the terminal.",
         label: "Message to agent",
@@ -1357,6 +1366,8 @@ export const en = {
       newBelow: "New messages",
       gap: "Part of the dialogue is shown: new messages are not added until you return to the latest.",
       user: "You",
+      fromRole: (title: string) => `Message from ${title}`,
+      fromSession: (name: string) => `Message from session ${name}`,
       agent: "Agent",
       call: "Call",
       callFailed: "The call failed",
@@ -1553,6 +1564,41 @@ export const en = {
     dismissResult: "Dismiss run status",
     openOutput: "Open last run output",
   },
+  /** «Обзор»: what waits for the owner over all projects. */
+  waiting: {
+    kinds: {
+      proposals: "Proposals",
+      questions: "Questions",
+      permissions: "Agents asking for permission",
+      approvals: "Approval requests",
+      moves: "Blocked account moves",
+      merges: "Ready to merge",
+    },
+    /** Said where the kind's rows would stand. */
+    failed: {
+      proposals: (project: string) =>
+        `Could not read the proposals of “${project}”.`,
+      questions: (project: string) =>
+        `Could not read the questions of “${project}”.`,
+      permissions: () => "Could not read what agents ask permission for.",
+      approvals: () => "Could not read the approval requests.",
+      moves: () => "Could not read the blocked account moves.",
+      merges: (project: string) =>
+        `Could not check what is ready to merge in “${project}”.`,
+    },
+    retry: "Retry",
+    loading: "Checking what is waiting for you…",
+    away: "Waiting for the adehq core.",
+    asksPermission: (role: string) => `${role}: your permission is needed`,
+    openDialogue: "Open dialogue",
+    requestUnread: "Could not read the agent’s request.",
+    openTask: "Open task",
+    /** The count in the left panel, as it is read out. */
+    count: (count: number) => `Waiting for you: ${count}`,
+    countFailed: (count: number) =>
+      `Waiting for you: ${count}. Not everything could be read.`,
+  },
+
   ownerPages: {
     sections: "Agent sections",
     roles: "Roles",
@@ -3006,6 +3052,7 @@ export const en = {
       create: "Yes, create",
       demo: "This demo does not create a project.",
     },
+    introductions,
     core: {
       existingHint: "A folder with a Git repository on this computer",
       path: "Repository folder",
@@ -3133,6 +3180,15 @@ export const en = {
         approval: "approvals with you",
       } satisfies Record<StandingReason, string>,
       firstPrompt: "with a first task",
+      introduction: "Introduction",
+      introductionHint:
+        "It only chooses the text below. The role keeps the same rights.",
+      firstTaskHint:
+        "The role gets this text as its first message. You can edit it, add an assignment or clear it to send nothing.",
+      firstTaskNow: (name: string) =>
+        `The ${name} reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.`,
+      firstTaskNone: (name: string) =>
+        `The ${name} starts without a message and waits for you to write.`,
       repository: {
         branch: (branch: string, head: string) =>
           `Repository: branch ${branch}, commit ${head}`,
@@ -3407,7 +3463,6 @@ export const en = {
       stagesLabel: "Run stages",
       jobsEmpty: "No jobs reported yet.",
       jobsUnavailable: "Job details are unavailable.",
-      headline: (branch: string, run: string) => `${branch} ${run}`,
       state: {
         queued: "queued",
         running: "in progress",
@@ -3441,6 +3496,11 @@ export const en = {
         `${numbers.format(count)} of ${numbers.format(total)} failed`,
       took: (duration: string) => `in ${duration}`,
       moreLive: (count: number) => `${numbers.format(count)} more running`,
+      manual: "started manually",
+      old: "old, not counted",
+      more: (count: number) => `${numbers.format(count)} more`,
+      sameState: (count: number) =>
+        `${counted(count, { one: "more run", few: "more runs", many: "more runs", other: "more runs" })} in this state`,
       liveTitle: "Running now",
       allRuns: "All runs",
     },
@@ -3540,7 +3600,7 @@ export const en = {
     },
     ciTab: {
       title: "CI runs",
-      latest: "Latest run",
+      latest: "Branch status",
       history: "Default branch runs",
       duration: (value: string | null) => value ?? "in progress",
     },
@@ -4500,6 +4560,10 @@ export const en = {
       deferred:
         "API budgets, routing weights, credit rules, recovery and compaction are deferred. Imported sessions remain pending. The import starts no clients.",
       notImported: "Not imported",
+      withoutEffect: `These rules have no effect in ${appName}`,
+      withoutEffectHelp: `The files set budgets, limits or prohibitions that ${appName} does not apply. Set the ones you need before you switch.`,
+      burstPlace: (section: string, json: string) =>
+        `${appName} limits new sessions per account: Settings → ${section} → “${json}”, burst_max in account_rules.`,
       refreshed: "Preview refreshed. Choices for unchanged rows were kept.",
       removed: (rows: string) => `Removed from the preview: ${rows}`,
       rowChanged: "New or changed since the previous preview. Review this row.",
@@ -4629,7 +4693,6 @@ export const en = {
           "Choose the regular file with this exact name.",
         file_too_large: "The file exceeds the import size limit.",
         malformed_json: "Invalid JSON.",
-        unknown_field: "Unrecognized field.",
         unsupported_version: "This source version is unsupported.",
         duplicate_key: "Duplicate key.",
         duplicate_id: "Empty or duplicate source ID.",

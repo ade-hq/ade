@@ -48,6 +48,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
+import { introductions } from "./introductions/ru";
 import type { RestoreCounts } from "../core/RestoreSummary";
 import type { en } from "./en";
 
@@ -1254,6 +1255,10 @@ export const ru: typeof en = {
       partial: "Неполный блок",
       hostFile: "Файл на вашем компьютере",
       hostAddress: "Адрес на вашем компьютере",
+      table: "Таблица",
+      taskDone: "Сделано",
+      taskOpen: "Не сделано",
+      image: "Картинка",
     },
     screenReader: "Экранный диктор в терминале",
     attach: "Подключить",
@@ -1290,6 +1295,8 @@ export const ru: typeof en = {
     dialogue: {
       composer: {
         enable: "Писать в диалоге",
+        enableHint:
+          "Сообщения команды будят агента, когда он запущен и свободен. Сжатие в простое в этом режиме не работает.",
         versionMismatch:
           "Эта версия Claude Code ещё не проверена для диалога. Пока пишите агенту в терминале.",
         preparing: "Готовим Claude Code для диалога…",
@@ -1309,6 +1316,8 @@ export const ru: typeof en = {
           start: "копия не запустилась",
         },
         prepareAgain: "Повторить",
+        otherClient:
+          "Писать в диалоге можно только с Claude Code. Выберите аккаунт Claude Code или запустите роль в терминале.",
         startsInTerminal:
           "Копия Claude Code для диалога не готова: агент запустится в терминале.",
         label: "Сообщение агенту",
@@ -1353,6 +1362,8 @@ export const ru: typeof en = {
       newBelow: "Новые сообщения",
       gap: "Показана часть диалога: новые сообщения не добавляются, пока вы не вернётесь к последним.",
       user: "Вы",
+      fromRole: (title: string) => `Сообщение от роли «${title}»`,
+      fromSession: (name: string) => `Сообщение из сессии «${name}»`,
       agent: "Агент",
       call: "Вызов",
       callFailed: "Вызов завершился ошибкой",
@@ -1542,6 +1553,41 @@ export const ru: typeof en = {
     dismissResult: "Скрыть результат запуска",
     openOutput: "Открыть вывод последнего запуска",
   },
+  /** «Обзор»: what waits for the owner over all projects. */
+  waiting: {
+    kinds: {
+      proposals: "Предложения",
+      questions: "Вопросы",
+      permissions: "Агенты просят разрешения",
+      approvals: "Запросы на разрешение",
+      moves: "Остановленные переносы",
+      merges: "Готово к слиянию",
+    },
+    /** Said where the kind's rows would stand. */
+    failed: {
+      proposals: (project: string) =>
+        `Не удалось прочитать предложения проекта «${project}».`,
+      questions: (project: string) =>
+        `Не удалось прочитать вопросы проекта «${project}».`,
+      permissions: () => "Не удалось прочитать, что просят разрешить агенты.",
+      approvals: () => "Не удалось прочитать запросы на разрешение.",
+      moves: () => "Не удалось прочитать остановленные переносы.",
+      merges: (project: string) =>
+        `Не удалось проверить, что готово к слиянию в проекте «${project}».`,
+    },
+    retry: "Повторить",
+    loading: "Проверяем, что ждёт вас…",
+    away: "Ждём подключения к ядру adehq.",
+    asksPermission: (role: string) => `${role}: нужно ваше разрешение`,
+    openDialogue: "Открыть диалог",
+    requestUnread: "Не удалось прочитать запрос агента.",
+    openTask: "Открыть задачу",
+    /** The count in the left panel, as it is read out. */
+    count: (count: number) => `Ждёт вас: ${count}`,
+    countFailed: (count: number) =>
+      `Ждёт вас: ${count}. Прочитать удалось не всё.`,
+  },
+
   ownerPages: {
     sections: "Разделы агентов",
     roles: "Роли",
@@ -3020,6 +3066,7 @@ export const ru: typeof en = {
       create: "Да, создать",
       demo: "Это концепт: проект не создаётся. Создавать проекты adehq научится вместе с ядром.",
     },
+    introductions,
     core: {
       existingHint: "Папка с Git-репозиторием на этом компьютере",
       path: "Папка репозитория",
@@ -3147,6 +3194,14 @@ export const ru: typeof en = {
         approval: "согласования с вами",
       } satisfies Record<StandingReason, string>,
       firstPrompt: "с первым заданием",
+      introduction: "Вводная",
+      introductionHint: "Выбирает только текст ниже. Права роли не меняются.",
+      firstTaskHint:
+        "Роль получит этот текст первым сообщением. Его можно изменить, дополнить заданием или очистить, тогда сообщения не будет.",
+      firstTaskNow: (name: string) =>
+        `${name} прочитает этот текст сразу после создания проекта и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.`,
+      firstTaskNone: (name: string) =>
+        `${name} запустится без сообщения и будет ждать, пока вы напишете.`,
       repository: {
         branch: (branch: string, head: string) =>
           `Репозиторий: ветка ${branch}, коммит ${head}`,
@@ -3421,7 +3476,6 @@ export const ru: typeof en = {
       stagesLabel: "Этапы прогона",
       jobsEmpty: "Список проверок пока пуст.",
       jobsUnavailable: "Сведения о проверках недоступны.",
-      headline: (branch: string, run: string) => `${branch} ${run}`,
       state: {
         queued: "в очереди",
         running: "идёт",
@@ -3456,6 +3510,11 @@ export const ru: typeof en = {
       took: (duration: string) => `за ${duration}`,
       moreLive: (count: number) =>
         `ещё ${counted(count, { one: "идёт", few: "идут", many: "идут", other: "идут" })}`,
+      manual: "запущен вручную",
+      old: "старый, не учитывается",
+      more: (count: number) => `ещё ${numbers.format(count)}`,
+      sameState: (count: number) =>
+        `ещё ${counted(count, { one: "прогон", few: "прогона", many: "прогонов", other: "прогона" })} в этом состоянии`,
       liveTitle: "Идут сейчас",
       allRuns: "Все прогоны",
     },
@@ -3555,7 +3614,7 @@ export const ru: typeof en = {
     },
     ciTab: {
       title: "Прогоны CI",
-      latest: "Последний прогон",
+      latest: "Состояние ветки",
       history: "Прогоны основной ветки",
       duration: (value: string | null) => value ?? "идёт",
     },
@@ -4517,6 +4576,10 @@ export const ru: typeof en = {
     importRouter: {
       title: "Импорт настроек роутера",
       notImported: "Не переносится",
+      withoutEffect: `Эти правила в ${appName} не действуют`,
+      withoutEffectHelp: `В файлах заданы бюджеты, ограничения или запреты, которые ${appName} не применяет. Настройте нужные до перехода.`,
+      burstPlace: (section: string, json: string) =>
+        `${appName} ограничивает новые сессии для каждого аккаунта: Настройки → ${section} → «${json}», burst_max в account_rules.`,
       refreshed:
         "Предпросмотр обновлён. Выбор для неизменившихся строк сохранён.",
       removed: (rows: string) => `Больше нет в предпросмотре: ${rows}`,
@@ -4654,7 +4717,6 @@ export const ru: typeof en = {
           "Выберите обычный файл с указанным именем.",
         file_too_large: "Файл превышает допустимый размер.",
         malformed_json: "Некорректный JSON.",
-        unknown_field: "Неизвестное поле.",
         unsupported_version: "Версия источника не поддерживается.",
         duplicate_key: "Повторяющийся ключ.",
         duplicate_id: "Пустой или повторяющийся идентификатор.",

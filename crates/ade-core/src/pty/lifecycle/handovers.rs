@@ -21,6 +21,8 @@ const GENERATION_NOTE: &str = "handover-note.md";
 const STATE_NOTE: &str = "note.md";
 const OWNER_NOTE: &str = "owner_note.md";
 const INTERRUPTED_TURN: &str = "interrupted-turn";
+/// The bound of a failure's message, as of a task's title in the pack's parts.
+const FAILURE_MESSAGE_CHARS: usize = 200;
 
 pub(super) struct SpawnCommit {
     pub row: HandoverRecord,
@@ -65,16 +67,38 @@ pub(super) fn end(row: &mut HandoverRecord, state: Phase) {
 }
 
 pub(super) fn fail(row: &mut HandoverRecord, cause: &Failure) {
-    row.failure = Some(AdapterHandoverFailure {
-        code: wire_failure(cause.clone()).code,
-        phase: row.phase,
-        what: cause
-            .details
-            .get("what")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned),
-    });
+    row.failure = Some(stored_failure(row.phase, cause));
     end(row, Phase::Failed);
+}
+
+/// What the record keeps of an error. It is stored and sent to the phone, so
+/// `details` never goes in whole: only a reason that is a code, and the
+/// message, which the core writes itself (library errors are mapped to its own
+/// texts where they arise, as `sandbox_io` does). The one message built from
+/// data names a sandbox project's folder and lists it in `paths`; it is left out.
+fn stored_failure(phase: Phase, cause: &Failure) -> AdapterHandoverFailure {
+    let detail = |key: &str| cause.details.get(key).and_then(serde_json::Value::as_str);
+    AdapterHandoverFailure {
+        code: wire_failure(cause.clone()).code,
+        phase,
+        what: detail("what").map(str::to_owned),
+        reason: ["platform_code", "what", "reason"]
+            .into_iter()
+            .filter_map(detail)
+            .find(|value| is_code(value))
+            .map(str::to_owned),
+        message: (!cause.message.is_empty() && !cause.details.contains_key("paths"))
+            .then(|| cause.message.chars().take(FAILURE_MESSAGE_CHARS).collect()),
+    }
+}
+
+/// The schema's pattern of a code: `^[a-z][a-z0-9_]{0,63}$`.
+fn is_code(value: &str) -> bool {
+    value.len() <= 64
+        && value.starts_with(|first: char| first.is_ascii_lowercase())
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
 fn interrupted(phase: &str) -> Failure {
@@ -1342,4 +1366,130 @@ fn reload(store: &SharedStore, row: &mut HandoverRecord) -> Result<()> {
         .map_err(store_failure)?
         .ok_or_else(internal)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PRIVATE: &str = "api_key = 'fixture-private-value'";
+
+    fn stored(cause: &Failure) -> AdapterHandoverFailure {
+        let failure = stored_failure(Phase::Starting, cause);
+        let text = serde_json::to_string(&failure).unwrap();
+        assert!(!text.contains("fixture-private"), "{text}");
+        failure
+    }
+
+    fn spawn_failed(message: &str, details: serde_json::Value) -> Failure {
+        error(ErrorCode::SpawnFailed, message, false, details)
+    }
+
+    #[test]
+    fn a_failure_keeps_the_reason_code_and_the_cores_own_message() {
+        let failure = stored(&sandbox_error("Could not start Bubblewrap"));
+        assert_eq!(failure.code, "spawn_failed");
+        assert_eq!(failure.phase, Phase::Starting);
+        assert_eq!(failure.what, None);
+        assert_eq!(failure.reason.as_deref(), Some("sandbox_setup_failed"));
+        assert_eq!(
+            failure.message.as_deref(),
+            Some("Could not start Bubblewrap")
+        );
+
+        // The platform's code first, then `what`, then `reason`; the rest stays out.
+        for (details, reason) in [
+            (
+                json!({"platform_code": "io", "what": "spawn", "reason": "expired"}),
+                Some("io"),
+            ),
+            (json!({"what": "spawn", "reason": "expired"}), Some("spawn")),
+            (
+                json!({"reason": "expired", "account_id": "a"}),
+                Some("expired"),
+            ),
+            (
+                json!({"path": "/fixture-private", "installed_version": "1"}),
+                None,
+            ),
+        ] {
+            let failure = stored(&spawn_failed("The terminal could not start", details));
+            assert_eq!(failure.reason.as_deref(), reason);
+            assert_eq!(
+                failure.message.as_deref(),
+                Some("The terminal could not start")
+            );
+        }
+        let timed_out = stored(&timeout("stop", Duration::from_secs(1)));
+        assert_eq!(timed_out.what.as_deref(), Some("stop"));
+        assert_eq!(timed_out.reason.as_deref(), Some("stop"));
+    }
+
+    #[test]
+    fn a_failure_keeps_no_settings_no_path_and_no_library_answer() {
+        // The settings' own parse error quotes the line it could not read.
+        let parse = format!("{PRIVATE} trailing")
+            .parse::<toml::Table>()
+            .unwrap_err();
+        assert!(parse.to_string().contains("fixture-private"));
+        let failure = stored(&sandbox_io(std::io::Error::other(parse)));
+        assert_eq!(failure.reason.as_deref(), Some("sandbox_setup_failed"));
+        assert_eq!(
+            failure.message.as_deref(),
+            Some("Check the sandbox paths, client settings and session bus")
+        );
+
+        // The platform's own words stay behind its code.
+        let failure = stored(&spawn_failure(PlatformError::NotFound {
+            what: "program",
+            detail: PRIVATE.into(),
+        }));
+        assert_eq!(failure.reason.as_deref(), Some("not_found"));
+        assert_eq!(
+            failure.message.as_deref(),
+            Some("The terminal could not start")
+        );
+
+        // A reason that is a sentence is not a code.
+        let long = "a".repeat(65);
+        for value in [PRIVATE, "", "Expired", "fixture-private", long.as_str()] {
+            let failure = stored(&spawn_failed(
+                "The terminal could not start",
+                json!({"reason": value}),
+            ));
+            assert_eq!(failure.reason, None, "{value}");
+        }
+
+        // The message that names a sandbox project's folder.
+        let failure = stored(&error(
+            ErrorCode::RepositoryIdentityMismatch,
+            "ADE could not verify this sandbox path: /fixture-private",
+            false,
+            json!({"reason": "sandbox_identity", "paths": ["/fixture-private"]}),
+        ));
+        assert_eq!(failure.reason.as_deref(), Some("sandbox_identity"));
+        assert_eq!(failure.message, None);
+    }
+
+    #[test]
+    fn a_failures_message_is_bounded_in_characters() {
+        let failure = stored(&spawn_failed(&"д".repeat(500), json!({})));
+        assert_eq!(failure.message, Some("д".repeat(200)));
+    }
+
+    #[test]
+    fn a_failure_reads_without_the_new_fields_and_with_unknown_ones() {
+        let old = r#"{"code":"spawn_failed","phase":"starting"}"#;
+        let failure: AdapterHandoverFailure = serde_json::from_str(old).unwrap();
+        assert_eq!((&failure.reason, &failure.message), (&None, &None));
+        assert_eq!(serde_json::to_string(&failure).unwrap(), old);
+
+        // A build reads a record with fields it does not know, as one from
+        // before `reason` and `message` reads theirs.
+        let newer = r#"{"code":"spawn_failed","phase":"starting","later":"field"}"#;
+        assert_eq!(
+            serde_json::from_str::<AdapterHandoverFailure>(newer).unwrap(),
+            failure
+        );
+    }
 }

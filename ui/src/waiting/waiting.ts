@@ -1,0 +1,379 @@
+// Everything that waits for the owner, over all projects (docs/contracts/
+// tasks.md 9.2, control.md section 10): open proposals, questions,
+// permission requests of roles that run in «Писать в диалоге», pending
+// approvals, account moves that are blocked, and changes ready to merge.
+// «Обзор» lists it, the left panel counts it, and a single-agent project
+// shows its own proposals from it.
+//
+// Nothing is kept here but what the core last answered. Approvals and
+// terminals are the lists the window holds already; the rest is read per
+// project (project-reads.ts). An answer goes out through the operation its
+// own screen uses, and the row leaves when the source says so.
+import {
+  createContext,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  useContext,
+} from "solid-js";
+import { CoreNotReady } from "../data/core-source";
+import { singleAgentMode, type ProjectsSource } from "../data/projects-source";
+import { prepareOperation, type CoreClient } from "../ipc/client";
+import type {
+  Common_ControlApproval,
+  Common_TaskMail,
+  Common_TaskSummary,
+  Common_Terminal,
+  Owner_pages_proposal,
+} from "../ipc/wire.generated";
+import { pendingApprovals } from "../core/approvals";
+import { createProjectNames } from "../core/CliSessions";
+import { strings } from "../strings";
+import type { Draft, VerdictOperation } from "../team/ProposalCard";
+import { offersTasks } from "../team/core-team-source";
+import {
+  awaitsMerge,
+  openProjectReads,
+  type ProjectReads,
+} from "./project-reads";
+import { createQueue, type Read } from "./reader";
+
+export const waitingKinds = [
+  "proposals",
+  "questions",
+  "permissions",
+  "approvals",
+  "moves",
+  "merges",
+] as const;
+export type WaitingKind = (typeof waitingKinds)[number];
+
+/** What one kind has, oldest first, and which projects did not answer. */
+export interface WaitingRows<T> {
+  rows: readonly T[];
+  loading: boolean;
+  /** Projects whose read failed; null stands for a read over all projects. */
+  failed: readonly (string | null)[];
+}
+
+/**
+ * The row a notice names in the address it opens (core-ipc.md 4.9). It is
+ * taken out at once: a reload or a later link must not open the row again.
+ */
+function takeNamedRow(): string | undefined {
+  const url = new URL(location.href);
+  const id = url.searchParams.get("waiting");
+  if (id === null) return undefined;
+  url.searchParams.delete("waiting");
+  history.replaceState(history.state, "", url);
+  return id || undefined;
+}
+
+/** Oldest first; ids settle the order of equal times. */
+function oldestFirst<T extends { id: string }>(
+  rows: readonly T[],
+  at: (row: T) => string,
+): T[] {
+  return [...rows].sort((a, b) => {
+    const [first, second] = [at(a), at(b)];
+    if (first !== second) return first < second ? -1 : 1;
+    return a.id < b.id ? -1 : 1;
+  });
+}
+
+/**
+ * The role's dialogue asks for a permission (adapters.md 13.6). A role in a
+ * raw terminal asks there, and only the terminal can answer.
+ */
+const asksPermission = (terminal: Common_Terminal) =>
+  terminal.state === "running" &&
+  terminal.agent?.state === "waiting_approval" &&
+  terminal.agent.notes.includes("managed_dialogue");
+
+/** Since when a row waits. */
+export const waitsSince = {
+  proposals: (row: Owner_pages_proposal) => row.current_round.submitted_at,
+  questions: (row: Common_TaskMail) => row.sent_at,
+  permissions: (row: Common_Terminal) =>
+    row.agent?.state_since ?? row.created_at,
+  approvals: (row: Common_ControlApproval) => row.created_at,
+  moves: (row: Common_Terminal) =>
+    row.account_move_blocked?.created_at ?? row.created_at,
+  // The core keeps no time of its own for the passing check.
+  merges: (row: Common_TaskSummary) => row.updated_at,
+};
+
+export function createWaiting(source: ProjectsSource) {
+  const { core } = source;
+  const [feeds, setFeeds] = createSignal<ReadonlyMap<string, ProjectReads>>(
+    new Map(),
+  );
+
+  if (core) {
+    const queues = { lists: createQueue(), checks: createQueue() };
+    let open = new Map<string, { single: boolean; reads: ProjectReads }>();
+    let connection: CoreClient | undefined;
+    const closeAll = () => {
+      for (const { reads } of open.values()) reads.close();
+      open = new Map();
+    };
+    // A project's own changes (its CI, its name) leave its reads alone.
+    const known = createMemo(
+      () =>
+        (core.cachedProjects() ?? []).map((project) => ({
+          id: project.id,
+          single: singleAgentMode(project, true),
+        })),
+      {
+        equals: (a, b) =>
+          a.length === b.length &&
+          a.every(
+            (row, index) =>
+              row.id === b[index]?.id && row.single === b[index].single,
+          ),
+      },
+    );
+    createEffect(
+      () => ({ client: core.terminalClient(), projects: known() }),
+      ({ client, projects }) => {
+        if (client !== connection) closeAll();
+        connection = client;
+        const next: typeof open = new Map();
+        for (const { id, single } of client ? projects : []) {
+          const kept = open.get(id);
+          if (kept?.single === single) {
+            next.set(id, kept);
+            open.delete(id);
+            continue;
+          }
+          if (!client) continue;
+          const offers = {
+            proposals: client.welcome.features.includes("owner_pages"),
+            // One agent has no role mail and no merge approval (tasks.md 1).
+            tasks: offersTasks(client) && !single,
+          };
+          if (offers.proposals || offers.tasks)
+            next.set(id, {
+              single,
+              reads: openProjectReads(client, id, offers, queues),
+            });
+        }
+        closeAll();
+        open = next;
+        setFeeds(
+          new Map([...next].map(([id, { reads }]) => [id, reads] as const)),
+        );
+      },
+    );
+    onCleanup(closeAll);
+  }
+
+  const control = () => {
+    const state = source.control?.();
+    return state?.offered ? state.actions : null;
+  };
+  const projects = () => core?.cachedProjects() ?? [];
+  // The demo has no core to name its projects at once.
+  const listedName = core ? undefined : createProjectNames();
+
+  /** Tabs of every project; the window holds them, so nothing is read. */
+  const tabs = (
+    waits: (terminal: Common_Terminal) => boolean,
+    at: (terminal: Common_Terminal) => string,
+  ): WaitingRows<Common_Terminal> => ({
+    rows: oldestFirst(
+      projects().flatMap((project) =>
+        (core?.terminals(project.id) ?? []).filter(waits),
+      ),
+      at,
+    ),
+    loading: false,
+    failed: [],
+  });
+
+  /** One kind over all projects, each project's list as it was last read. */
+  function gather<T extends { id: string }>(
+    pick: (reads: ProjectReads) => Read<T> | undefined,
+    at: (row: T) => string,
+  ): WaitingRows<T> {
+    const reads = [...feeds().values()].map(
+      (feed) => [feed.projectId, pick(feed)] as const,
+    );
+    return {
+      rows: oldestFirst(
+        reads.flatMap(([, read]) => read?.rows ?? []),
+        at,
+      ),
+      loading: reads.some(([, read]) => read?.state === "loading"),
+      failed: reads
+        .filter(([, read]) => read?.state === "failed")
+        .map(([projectId]) => projectId),
+    };
+  }
+
+  const kinds = {
+    proposals: createMemo(() =>
+      gather((feed) => feed.proposals?.read(), waitsSince.proposals),
+    ),
+    questions: createMemo(() =>
+      gather((feed) => feed.questions?.read(), waitsSince.questions),
+    ),
+    permissions: createMemo(() => tabs(asksPermission, waitsSince.permissions)),
+    approvals: createMemo((): WaitingRows<Common_ControlApproval> => {
+      const actions = control();
+      const read = actions?.approvalsRead?.();
+      return {
+        rows: oldestFirst(
+          pendingApprovals(actions?.approvals() ?? []),
+          waitsSince.approvals,
+        ),
+        loading: read === "loading",
+        failed: read === "failed" ? [null] : [],
+      };
+    }),
+    moves: createMemo(() =>
+      tabs(
+        (terminal) => Boolean(terminal.account_move_blocked),
+        waitsSince.moves,
+      ),
+    ),
+    merges: createMemo(() =>
+      gather((feed) => {
+        const read = feed.tasks?.read();
+        if (!read) return undefined;
+        const checks = feed.checks();
+        const verdicts = [...checks.values()].map(({ verdict }) => verdict);
+        return {
+          rows: read.rows.filter(
+            (task) =>
+              awaitsMerge(task) && checks.get(task.id)?.verdict === "ready",
+          ),
+          state:
+            read.state === "failed" || verdicts.includes("failed")
+              ? "failed"
+              : read.state === "loading" || verdicts.includes("checking")
+                ? "loading"
+                : "ready",
+        };
+      }, waitsSince.merges),
+    ),
+  } satisfies Record<WaitingKind, () => WaitingRows<{ id: string }>>;
+
+  // Answers being written outlive the row's page: the owner may look at a
+  // project before deciding, and a verdict whose reply was lost is retried.
+  const drafts = new Map<string, Draft>();
+  const answers = new Map<string, string>();
+  let named = takeNamedRow();
+  const [opened, setOpened] = createSignal<ReadonlySet<string>>(
+    new Set(named ? [named] : []),
+  );
+  const [verdicts, setVerdicts] = createSignal<
+    ReadonlyMap<string, VerdictOperation>
+  >(new Map());
+
+  return {
+    ...kinds,
+    /** The rows of every kind together: what the left panel says. */
+    total: createMemo(() =>
+      waitingKinds.reduce((sum, kind) => sum + kinds[kind]().rows.length, 0),
+    ),
+    /** Whether any list is still on its way, also beside one that failed. */
+    loading: createMemo(() =>
+      waitingKinds.some((kind) => kinds[kind]().loading),
+    ),
+    /** `away` without a connection; `failed` while any list did not answer. */
+    state: createMemo((): "away" | "loading" | "failed" | "ready" => {
+      if (core && !core.terminalClient()) return "away";
+      const all = waitingKinds.map((kind) => kinds[kind]());
+      if (all.some(({ failed }) => failed.length > 0)) return "failed";
+      return all.some(({ loading }) => loading) ? "loading" : "ready";
+    }),
+    /** Asks again for what did not answer; null for the reads of all projects. */
+    retry(projectId: string | null) {
+      if (projectId === null) void control()?.rereadApprovals?.();
+      else feeds().get(projectId)?.retry();
+    },
+    control,
+    client: () => core?.terminalClient(),
+    projectName: (projectId: string) =>
+      listedName
+        ? listedName(projectId)
+        : projects().find((project) => project.id === projectId)?.name,
+    /** The key of an open task, where its project's list names it. */
+    taskKey: (projectId: string, taskId: string | null) =>
+      feeds()
+        .get(projectId)
+        ?.tasks?.read()
+        .rows.find((task) => task.id === taskId)?.key,
+    asker(mail: Common_TaskMail): string {
+      const { from } = mail;
+      if (from.kind === "cli") return from.session;
+      const role =
+        from.kind === "role"
+          ? (core
+              ?.liveRoles?.(mail.project_id)
+              ?.find((role) => role.id === from.role_id) ??
+            core
+              ?.terminals(mail.project_id)
+              .find((terminal) => terminal.agent?.role_id === from.role_id))
+          : undefined;
+      return role?.title ?? strings.team.unknownAgent;
+    },
+    /** The owner's answer, as the task's own thread sends it (tasks.md 4.2). */
+    async answer(mail: Common_TaskMail, text: string): Promise<void> {
+      const client = core?.terminalClient();
+      const { from } = mail;
+      if (!client || (from.kind !== "role" && from.kind !== "cli"))
+        throw new CoreNotReady("disconnected");
+      await prepareOperation("mail.send", {
+        project_id: mail.project_id,
+        to:
+          from.kind === "role"
+            ? { kind: "role", role_id: from.role_id }
+            : { kind: "cli", session: from.session },
+        kind: "answer",
+        text,
+        reply_to: mail.id,
+        ...(mail.task_id ? { task_id: mail.task_id } : {}),
+      }).attempt(client);
+      feeds().get(mail.project_id)?.questions?.refresh();
+    },
+    /** Whether the row's own panel is open; it stays so over a reconnect. */
+    isOpen: (id: string) => opened().has(id),
+    setOpen(id: string, open: boolean) {
+      setOpened((known) => {
+        const next = new Set(known);
+        if (open) next.add(id);
+        else next.delete(id);
+        return next;
+      });
+    },
+    /** The row a notice opened, once, when its list has it. */
+    arrival(ids: readonly string[]): string | undefined {
+      if (!named || !ids.includes(named)) return undefined;
+      const id = named;
+      named = undefined;
+      return id;
+    },
+    drafts,
+    answers,
+    verdict: (proposalId: string) => verdicts().get(proposalId),
+    setVerdict(proposalId: string, operation: VerdictOperation | undefined) {
+      setVerdicts((known) => {
+        const next = new Map(known);
+        if (operation) next.set(proposalId, operation);
+        else next.delete(proposalId);
+        return next;
+      });
+    },
+    proposalsChanged: (projectId: string) =>
+      feeds().get(projectId)?.proposals?.refresh(),
+  };
+}
+
+export type Waiting = ReturnType<typeof createWaiting>;
+
+export const WaitingContext = createContext<Waiting | null>(null);
+
+export const useWaiting = () => useContext(WaitingContext);

@@ -985,9 +985,6 @@
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   background: var(--canvas);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
 }
 
 .finding-severities {
@@ -1926,6 +1923,10 @@
 
 .core-role-form .role-form-live {
   max-inline-size: 48rem;
+}
+
+.core-role-form > .managed-notice {
+  margin-block-start: var(--space-4);
 }
 
 .roster-item {

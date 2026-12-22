@@ -358,6 +358,32 @@ button.primary .icon {
   white-space: normal;
 }
 
+/* How much waits, over the end of «Обзор»; the press goes to the link. */
+.sections-nav li:has(> .section-count) {
+  position: relative;
+}
+
+.sections-nav li:has(> .section-count) > .section-link {
+  padding-inline-end: 3.25rem;
+}
+
+.section-count {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: var(--space-3);
+  display: grid;
+  align-content: center;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.section-count[data-state="failed"] {
+  color: var(--warn);
+}
+
 /* The current section: a filled pill, its icon in the accent. */
 .section-link[aria-current="page"] {
   background: var(--surface-raised);

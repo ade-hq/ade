@@ -18,6 +18,8 @@ export type CodeKind = "new" | "existing" | "clone";
 export type AgentMode = "team" | "single";
 /** The roles the wizard sets up on the real core: a team's two, or the one agent. */
 export type AgentKey = "pm" | "lead" | "agent";
+/** The kinds of role that have an introduction (projects.md 1.1). */
+export type Introduced = "pm" | "lead" | "worker" | "reviewer";
 
 export interface AgentPick {
   client: Common_AccountClient;
@@ -26,6 +28,11 @@ export interface AgentPick {
   /** Empty uses the client's default. */
   model: string;
   effort?: string;
+  /**
+   * The role's first message as the person wrote it, empty for none; null
+   * while it is the introduction of the role's kind, untouched.
+   */
+  prompt: string | null;
 }
 
 /** A standing role the owner adds to a team on the real core (projects.md 1). */
@@ -34,8 +41,8 @@ export interface AddedRole {
   /** The owner's name for «Другая»; the other areas use their own. */
   name: string;
   reason: StandingReason;
-  /** The role's first prompt at its first start; empty for none. */
-  prompt: string;
+  /** Whose introduction its first message starts from. */
+  introduction: Extract<Introduced, "worker" | "reviewer">;
   pick: AgentPick;
 }
 
@@ -95,6 +102,7 @@ const pick = (): AgentPick => ({
   client: "claude_code",
   account: "",
   model: "",
+  prompt: null,
 });
 
 export const emptyDraft: Draft = {

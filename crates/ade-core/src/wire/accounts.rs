@@ -1230,6 +1230,9 @@ pub struct ImportPreview {
     pub projects: Vec<ImportProject>,
     pub account_options: Vec<ImportAccountOption>,
     pub not_imported: Vec<String>,
+    /// Entries of `not_imported` about money, limits and prohibitions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without_effect: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

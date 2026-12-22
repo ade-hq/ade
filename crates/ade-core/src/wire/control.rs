@@ -277,6 +277,9 @@ pub struct ControlTerms {
     pub set: Option<ControlSet>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<AccountClient>,
+    /// The role opens in "Write in Dialogue".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]

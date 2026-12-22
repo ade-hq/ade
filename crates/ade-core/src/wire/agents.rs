@@ -261,6 +261,9 @@ pub struct AdapterRole {
     /// switch off and no recovery authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<RoleRecovery>,
+    /// Unread mail of a role that never started. Once it has a tab, the tab carries the mark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread_mail: bool,
 }
 
 impl AdapterRole {
@@ -579,7 +582,7 @@ pub struct ReportArgs {
     pub host: Option<ReportHost>,
 }
 
-/// A process by id and start time (`/proc/<pid>/stat` field 22).
+/// A process by id and start time (`ade_platform::ProcessFacts::start`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportHost {
@@ -667,6 +670,15 @@ wire_enum!(DialogueState {
 });
 wire_enum!(DialogueRole { User, Assistant });
 
+/// Who sent a user message that the person did not write (adapters.md 13.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DialogueSender {
+    Role { title: String },
+    Session { session: String },
+    Core,
+}
+
 /// One thing the agent CLI's own record says (adapters.md 13.1). `offset` is the
 /// byte offset of the record's line and `n` the item's index within that line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -678,6 +690,8 @@ pub enum DialogueItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<Timestamp>,
         role: DialogueRole,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<DialogueSender>,
         text: String,
         truncated: bool,
     },
@@ -1017,6 +1031,12 @@ pub struct AdapterHandoverFailure {
     pub phase: AdapterHandoverPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub what: Option<String>,
+    /// The reason code of the error's details; absent in records from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The core's own message, never what a library or a client answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

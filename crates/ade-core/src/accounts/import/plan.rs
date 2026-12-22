@@ -100,6 +100,7 @@ pub(super) fn build(
                 .collect(),
             account_options: vec![],
             not_imported: inputs.not_imported.clone(),
+            without_effect: inputs.without_effect.clone(),
         },
         paths: projects
             .iter()
@@ -1076,6 +1077,7 @@ impl Roles<'_, '_> {
             handover: None,
             control: Some(ControlRole::owner(view.seat)),
             recovery: None,
+            unread_mail: false,
         });
         if self
             .store

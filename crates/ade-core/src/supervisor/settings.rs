@@ -20,6 +20,7 @@ use crate::{
 };
 
 type RootError = Error<ErrorCode>;
+type Preferences = serde_json::Map<String, serde_json::Value>;
 const ROOT_OP: &str = "core.set_projects_root";
 const TRUST_OP: &str = "core.set_folder_trust";
 
@@ -226,11 +227,7 @@ impl Service {
     ) -> Result<Option<serde_json::Value>, RootError> {
         let _change = self.settings_change.lock().map_err(|_| internal())?;
         let paths = self.platform.paths.as_ref();
-        let path = paths.dirs().state.join("ui-settings.json");
-        let mut preferences: serde_json::Map<String, serde_json::Value> =
-            crate::lan::records::read(&path)
-                .map_err(|_| internal())?
-                .unwrap_or_default();
+        let (path, mut preferences) = self.ui_preferences()?;
         let key = project.map_or_else(|| id.to_owned(), |project| format!("{project}/{id}"));
         if let Some(value) = change {
             preferences.insert(key.clone(), value);
@@ -238,6 +235,23 @@ impl Service {
             write_private(paths, &path, &body).map_err(|_| internal())?;
         }
         Ok(preferences.remove(&key))
+    }
+
+    /// The interface language chosen in Settings; `None` while it follows the system.
+    /// A notice asks while the store is locked, so this takes no settings lock:
+    /// `set_projects_root` holds that one when it locks the store.
+    pub(crate) fn chosen_language(&self) -> Option<String> {
+        let (_, preferences) = self.ui_preferences().ok()?;
+        let chosen = preferences.get("language")?.as_str()?;
+        (chosen != "system").then(|| chosen.to_owned())
+    }
+
+    fn ui_preferences(&self) -> Result<(PathBuf, Preferences), RootError> {
+        let path = self.platform.paths.dirs().state.join("ui-settings.json");
+        let preferences = crate::lan::records::read(&path)
+            .map_err(|_| internal())?
+            .unwrap_or_default();
+        Ok((path, preferences))
     }
 }
 

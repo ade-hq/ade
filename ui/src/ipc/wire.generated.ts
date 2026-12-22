@@ -2252,6 +2252,7 @@ export type Accounts_import_preview_result = {
     name: string;
   }[];
   not_imported: string[];
+  without_effect?: string[];
   account_options: {
     selection: string;
     label: string;
@@ -3925,6 +3926,11 @@ export type Projects_ci_run = {
     | "unknown";
   started_at: string;
   duration_seconds: number | null;
+  manual?: true;
+  old?: true;
+  headline?: {
+    same_state: number;
+  };
   jobs?: Projects_ci_job[];
 };
 
@@ -4152,6 +4158,7 @@ export type Common_AdapterRole = {
   first_prompt_set?: boolean;
   handover?: Common_AdapterHandover;
   recovery?: Common_RoleRecovery;
+  unread_mail?: boolean;
 };
 
 export type Common_AdapterSessionMode = "new" | "resume";
@@ -4247,6 +4254,7 @@ export type Common_DialogueItem =
       n: Common_U32;
       at?: Common_Timestamp;
       role: "user" | "assistant";
+      from?: Common_DialogueSender;
       text: string;
       truncated: boolean;
     }
@@ -6408,6 +6416,8 @@ export type Common_AdapterHandoverFailure = {
   code: string;
   phase: Common_AdapterHandoverPhase;
   what?: string;
+  reason?: string;
+  message?: string;
 };
 
 export type Common_AdapterHandoverRunning = "outgoing" | "none" | "incoming";
@@ -6418,6 +6428,19 @@ export type Common_AccountMoveLosses = (
 
 export type Common_AdapterUsageSource =
   "transcript" | "session_file" | "statusline" | "hook";
+
+export type Common_DialogueSender =
+  | {
+      kind: "role";
+      title: string;
+    }
+  | {
+      kind: "session";
+      session: Common_Slug;
+    }
+  | {
+      kind: "core";
+    };
 
 export type Common_RecoveryCause = "reboot" | "reset" | "crash";
 
@@ -7683,6 +7706,7 @@ export type Common_ControlTerms = {
   sandbox_by?: Common_SandboxAuthority;
   set?: Common_ControlSet;
   client?: Common_AccountClient;
+  managed?: boolean;
   account_id?: Common_Uuid7;
   account_kind?: Common_AccountKind;
   overage?: Common_AccountOverage;

@@ -49,6 +49,26 @@ function unusableText(
     : undefined;
 }
 
+/** What an error's reason code says in words, where the app has them. */
+export function reasonText(
+  code: string,
+  details: Record<string, unknown>,
+): string | undefined {
+  return (
+    sandboxReason(details.platform_code ?? details.what) ??
+    unusableText(code, details)
+  );
+}
+
+/** The code, the core's own message and the reason code under a line. */
+export function coreDetail(
+  code: string,
+  message?: string | null,
+  reason?: string | null,
+): string {
+  return [text.errorCode(code), message, reason].filter(Boolean).join(" · ");
+}
+
 /** A screen's own line for a code, before the general ones. */
 export type ErrorTexts = (
   code: string,
@@ -64,8 +84,12 @@ export function describeError(
     error instanceof CoreError ? error.payload.details : {};
   const byCode = (code: string) =>
     texts?.(code, details) ??
-    sandboxReason(details.platform_code ?? details.what) ??
-    unusableText(code, details) ??
+    reasonText(code, details) ??
+    (code === "unsupported" &&
+    details.what === "managed_dialogue" &&
+    details.reason === undefined
+      ? strings.terminal.dialogue.composer.otherClient
+      : undefined) ??
     text.errors[code] ??
     (plain ? text.unexpected : text.unknownError(code));
 
@@ -94,9 +118,7 @@ export function describeError(
       text: sandboxPaths
         ? text.sandbox.inspectPaths(sandboxPaths)
         : byCode(error.code),
-      detail: [text.errorCode(error.code), error.message, named]
-        .filter(Boolean)
-        .join(" · "),
+      detail: coreDetail(error.code, error.message, named),
     };
   }
   if (error instanceof BridgeError)

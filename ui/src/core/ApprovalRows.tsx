@@ -266,6 +266,11 @@ function ApprovalFacts(props: {
           </Fact>
         )}
       </Show>
+      <Show when={terms().managed}>
+        <Fact label={strings.terminal.dialogue.composer.enable}>
+          {strings.worktreeSandbox.worktree}
+        </Fact>
+      </Show>
       <Show when={terms().account_id}>
         <Fact label={facts.account}>
           <span translate="no">{account() || text.unknownAccount}</span>
@@ -412,6 +417,10 @@ function ApprovalRow(props: {
    * what it returns moves focus on once the row has left the list.
    */
   handOff: () => () => void;
+  /** Named on the row where the list holds several projects. */
+  project?: string;
+  /** The row's id for the page that keeps the focus in its lists. */
+  waiting?: string;
 }) {
   const notice = useNotice();
   const panelId = createUniqueId();
@@ -514,6 +523,7 @@ function ApprovalRow(props: {
     <li
       class="approval"
       data-approval={props.approval.id}
+      data-waiting={props.waiting}
       data-open={open() ? "" : undefined}
     >
       <button
@@ -536,6 +546,9 @@ function ApprovalRow(props: {
             </span>
           </span>
           <span class="approval-what">{what()}</span>
+          <Show when={props.project}>
+            {(project) => <span class="approval-project">{project()}</span>}
+          </Show>
         </span>
         <span class="ov-row-meta">
           {text.asked(minutesSince(props.approval.created_at))}
@@ -630,24 +643,29 @@ function ApprovalRow(props: {
  * row leaves the list, and focus goes to the row now in its place, else to
  * the heading of the block the list is in. Where that block leaves with its
  * last row, `afterLast` names the place: it is asked while the block is
- * still on the page and answers once it has gone.
+ * still on the page and answers once it has gone. With `projectName` the list
+ * is one of «Обзор»: each row names its project, and that page moves the focus.
  */
 export function ApprovalRows(props: {
   approvals: readonly Common_ControlApproval[];
   actions: ControlActions;
   initial?: number;
   afterLast?: (block: Element | null) => () => HTMLElement | null | undefined;
+  projectName?: (projectId: string | null) => string;
 }) {
   let list: HTMLUListElement | undefined;
   let heading: HTMLElement | null | undefined;
   const count = createMemo(() => props.approvals.length);
   // Found once the list is on the page, while it still is.
   onSettled(() => {
-    heading = list?.closest("section")?.querySelector<HTMLElement>("h2, h3");
+    heading = list
+      ?.closest("section")
+      ?.querySelector<HTMLElement>("h2, h3, h4");
   });
   // Where focus goes is taken as the decision starts: the event that
   // removes the row can come before the reply, and with it the block.
   const handOff = (index: number) => {
+    if (props.projectName) return () => undefined;
     const elsewhere = props.afterLast?.(list?.closest("section") ?? null);
     return () =>
       onSettled(() => {
@@ -683,6 +701,8 @@ export function ApprovalRows(props: {
                 approval={item()}
                 actions={props.actions}
                 handOff={() => handOff(index())}
+                project={props.projectName?.(item().project_id)}
+                waiting={props.projectName && item().id}
               />
             )}
           </For>

@@ -20,7 +20,7 @@ Read on main on 2026-12-12 (section 12).
 | --- | --- | --- |
 | Roles and generations | A role with its key, title, client, model, effort, worktree and bound session; each run of it as a generation with its launch record. Confirmed idle for Claude Code only. | adapters 1, 5, 6; core-ipc 13.4 |
 | Starting and stopping | `agent.start`, `agent.relaunch`, `agent.stop`, `role.remove`, as the owner. | adapters 8 |
-| CI | `project.ci`: recent workflow runs of the default branch and of the checked-out branch, with jobs for the displayed run, through `gh`, cached for 60 s. Commit-specific checks, runner evidence and events use the CI receipt. | `crates/ade-core/src/ci.rs` |
+| CI | `project.ci`: recent workflow runs of the default branch and of the checked-out branch, with jobs for the headline run, through `gh`, cached for 60 s. Commit-specific checks, runner evidence and events use the CI receipt. | `crates/ade-core/src/ci.rs` |
 | Notices | A waiting notice and a limit notice to the owner, after five quiet minutes or a recorded limit. | core-ipc 4.9 |
 | Handover | The pack's `task` and `messages` parts name two sources that do not exist yet: `RoleTask` and `RoleMessages`. | handover 2.1, 6 |
 | Usage | Hourly buckets per generation, session and model, with no task. «Модели» shows no rating, because no outcome is recorded. | usage 4.3 to 4.5 |
@@ -410,7 +410,7 @@ The core stores mail before signaling the recipient. `delivery.reach` reports ho
 | `waiting` | A recipient has an open `event.wait` that takes this mail. The wait gets the message. |
 | `nudge` | The live generation has a qualified wake transport (adapters 6.6). It can receive a request to check its mailbox. |
 | `on_read` | The mail stays queued for the recipient's next authorized inbox read or wait. The owner sees an unread mark on the role's tab and in Agents. |
-| `stopped` | The role has no live generation or the session ended. The message waits for the next recipient. |
+| `stopped` | The role has no live generation or the session ended. The message waits for the next recipient. The owner sees the same unread mark on the stopped role's tab and in Agents, and in Agents for a role that never started. |
 | `owner` | The window and phone show the owner's mail. |
 
 A notice carries a mailbox reference or unread count. The reader uses `ade mail inbox` and `ade mail ack` or an ADE MCP tool with the same caller and scope. A turn-bound hook can expose a mailbox instruction as context or a client notice at its own callback. A hook that only runs at a turn boundary offers `on_read`. Never type a notice, payload or pointer into a PTY (control 7.2).
@@ -1563,6 +1563,7 @@ The views exist on demo data and keep their layout. A core-backed `TeamSource` r
 | Task, «Проверки» | the required checks of the head, each attempt with a link to its run, and why one does not count | `checks` |
 | Task, «Слияние» | the nine items, the failing ones first; for a stack the tasks in their order, each with its own seven; the approval; after the merge the commits and the method | `merge.check` when opened and on `task.updated`, `merge` |
 | «Ждёт вас» | one row per open question, with the project, the task and the PM, next to the rows that exist. A tap opens the question. | `mail.list` with `to_owner` and `unanswered` |
+| The section Overview | everything that waits for the owner over all projects, by kind, the oldest first in each, with the project on every row: open proposals (owner-pages), questions, permission requests of roles in a managed dialogue (adapters 13.6), pending approvals (control 10), blocked account moves, and tasks at the step `merge` whose check is ready and has no approval yet. A proposal, a question, a permission request and an approval are answered in place with the operation their own screen uses; a blocked move opens its terminal and a merge its task, where the diff is inspected first. A list that could not be read says so in its place. The left panel shows the number of rows, marked while a list did not answer. No event says that only the target branch moved, so a ready merge is checked again when its task changes or another task of the project closes. | `proposal.list` with `state: open`, `owner_pages.changed`; `mail.list` with `to_owner` and `unanswered`, `mail.updated`; `task.list`, `task.updated`, `merge.check`; `control.approval.list`; the terminals, and `dialogue.turn` while a permission request is open |
 | A closed task | the close record (2.6). What is in `missing` reads «не записано», and typed values are marked. | `TaskDetail.close` |
 | «Обзор», the row for the team | as today, with real numbers, at most eight open tasks | `task.list` |
 | «Агенты», a role | its task beside the set and the starter of control 10, and «закончил, но не вернул задачу» after `worker_ended` | `TaskSummary.holder`, `worker_ended` |
@@ -1571,7 +1572,7 @@ The views exist on demo data and keep their layout. A core-backed `TeamSource` r
 
 The owner can answer, write to a role, close, reopen and recall a task, and change the policy. Tasks are created by the PM: the owner says in the PM's chat what is wanted, as today, so there is no form for it (O-5).
 
-A notice to the owner's desktop or Telegram for a question uses core-ipc 4.9 with the reason `question` and the project and the agent's name. The text of the question is not in it.
+A notice to the owner's desktop or Telegram for a question uses core-ipc 4.9 with the reason `question` and the project and the agent's name. The text of the question is not in it, and its link opens the question in Overview.
 
 New strings, in `ru.ts` and `en.ts`. The names are proposals for the card's screenshots:
 

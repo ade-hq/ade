@@ -404,6 +404,121 @@ for (const locale of ["en", "ru"] as const) {
   }
 }
 
+const rules = [
+  "accounts.json/accounts[]/api/billing",
+  "accounts.json/burstMax",
+  "accounts.json/limits",
+  "accounts.json/ownerPolicy",
+];
+const skipped = [
+  "accounts.json/accounts[]/usageConfigDir",
+  "compact.json/duty/restoreWaitMin",
+  "compact.json/sessions[]/model",
+];
+const manySkipped = Array.from(
+  { length: 40 },
+  (_, index) =>
+    `${index < 20 ? "accounts.json/accounts[]" : "compact.json/sessions[]"}/futureSetting${index + 1}`,
+);
+
+for (const locale of ["en", "ru"] as const) {
+  const ru = locale === "ru";
+  for (const [name, width, ordinary] of [
+    ["rules", 390, skipped],
+    ["rules", 1024, skipped],
+    ["rules", 1200, skipped],
+    ["rules", 1440, skipped],
+    ["many", 390, manySkipped],
+  ] as const) {
+    test(`router import names left out fields, ${name} at ${width} in ${locale}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addCoreBridge(page, bridge, {
+        locale,
+        preview: {
+          ...preview,
+          not_imported: [...ordinary, ...rules].sort(),
+          without_effect: rules,
+        },
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      await page
+        .getByRole("button", {
+          name: ru ? "Импорт настроек роутера" : "Import router settings",
+        })
+        .click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: /accounts\.json/ }).click();
+      await dialog.getByRole("button", { name: /compact\.json/ }).click();
+      await dialog
+        .getByRole("button", {
+          name: ru ? "Предпросмотр" : "Preview",
+          exact: true,
+        })
+        .click();
+
+      // Rules have their own open list. The ordinary list does not repeat them.
+      const withoutEffect = dialog.getByRole("region", {
+        name: ru
+          ? "Эти правила в adehq не действуют"
+          : "These rules have no effect in adehq",
+      });
+      await expect(withoutEffect.locator("code")).toHaveText(rules);
+      await expect(withoutEffect).toContainText(
+        ru
+          ? "Настройки → Выбор моделей → «Правила в JSON, для опытных»"
+          : "Settings → Model selection → “Rules as JSON, for advanced users”",
+      );
+      const notImported = dialog.locator("details").filter({
+        has: page.getByText(ru ? "Не переносится" : "Not imported", {
+          exact: true,
+        }),
+      });
+      await expect(notImported.locator("summary")).toContainText(
+        String(ordinary.length),
+      );
+      await notImported.locator("summary").click();
+      await expect(notImported.locator("code")).toHaveText(
+        [...ordinary].sort(),
+      );
+      await expect(notImported.locator("code").last()).toBeVisible();
+      await expect(
+        dialog.getByRole("button", {
+          name: ru ? "Подтвердить импорт" : "Confirm import",
+        }),
+      ).toBeDisabled();
+
+      expect(
+        await dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBe(0);
+      // A long path wraps between its parts, never inside a name.
+      expect(
+        await dialog.locator(".import-fields code").evaluateAll((paths) =>
+          paths.flatMap((path) =>
+            Array.from(path.childNodes)
+              .filter((node) => node.nodeType === Node.TEXT_NODE)
+              .filter((node) => {
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                return range.getClientRects().length > 1;
+              })
+              .map((node) => node.textContent),
+          ),
+        ),
+      ).toEqual([]);
+      await withoutEffect.evaluate((node) =>
+        node.scrollIntoView({ block: "start", behavior: "instant" }),
+      );
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await shot(page, {
+        path: info.outputPath(`ade-443-import-${name}-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+    });
+  }
+}
+
 for (const expiry of ["review", "confirm"] as const) {
   test(`router choices survive expiry during ${expiry}`, async ({ page }) => {
     const source =

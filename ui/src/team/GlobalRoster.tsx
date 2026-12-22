@@ -342,6 +342,7 @@ function CoreWaitingRow(props: {
       account={live.accountAtLaunch}
       accountMissing={false}
       state={live.waiting}
+      unreadMail={props.role.unread_mail}
       task={props.task}
       activity=""
     />

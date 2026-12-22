@@ -2,11 +2,11 @@
 use std::io;
 use std::mem::{MaybeUninit, size_of};
 use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::unix::process::cvt;
-use crate::{BootId, ProcessIdentity};
+use crate::{BootId, ProcessFacts, ProcessIdentity};
 
 #[derive(Clone, Copy)]
 pub(super) struct ProcInfo {
@@ -124,6 +124,56 @@ pub(super) fn positive_pid(pid: u32) -> io::Result<libc::pid_t> {
 
 pub(super) fn gone(error: &io::Error) -> bool {
     error.raw_os_error() == Some(libc::ESRCH)
+}
+
+pub(crate) fn process_facts(pid: u32) -> Option<ProcessFacts> {
+    let info = ProcInfo::read(pid).ok()?;
+    Some(ProcessFacts {
+        parent: info.parent,
+        start: u64::try_from(info.started).ok()?,
+    })
+}
+
+pub(crate) fn process_program(pid: u32) -> Option<PathBuf> {
+    ProcInfo::read(pid)
+        .ok()
+        .filter(|info| info.alive)?
+        .executable()
+}
+
+/// False when either file cannot be read.
+pub(crate) fn is_same_file(first: &Path, second: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |path: &Path| {
+        std::fs::metadata(path)
+            .ok()
+            .map(|meta| (meta.dev(), meta.ino()))
+    };
+    id(first).is_some_and(|first| id(second) == Some(first))
+}
+
+pub(crate) fn process_children(pid: u32) -> Vec<u32> {
+    let Ok(parent) = positive_pid(pid) else {
+        return Vec::new();
+    };
+    let mut children: Vec<libc::pid_t> = vec![0; 32];
+    loop {
+        let bytes = size_of_val(children.as_slice()) as libc::c_int;
+        // SAFETY: children owns bytes of writable storage. The function returns a count of pids,
+        // and 0 for an error too.
+        let count =
+            unsafe { libc::proc_listchildpids(parent, children.as_mut_ptr().cast(), bytes) };
+        let count = usize::try_from(count).unwrap_or(0);
+        if count < children.len() {
+            children.truncate(count);
+            children.sort_unstable();
+            return children
+                .into_iter()
+                .filter_map(|pid| u32::try_from(pid).ok())
+                .collect();
+        }
+        children.resize(children.len() * 2, 0);
+    }
 }
 
 pub(super) struct Snapshot {

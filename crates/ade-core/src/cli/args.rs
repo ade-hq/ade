@@ -24,7 +24,11 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   role list | show ROLE
   role start KEY [--as SET] [--title TEXT] (--worktree WORKTREE | --main)
     --client CLIENT [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] [--sandbox off|worktree]
-    [--brief FILE] [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY]]
+    [--dialogue] [--brief FILE]
+    [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY]]
+    --dialogue opens the role in Write in Dialogue: a team message wakes it while it runs and
+    is idle. Claude Code only, for a PM or lead. Idle compaction works only in an ordinary
+    terminal.
   role relaunch ROLE (--resume | --new) [--account LABEL_OR_ID] [--model MODEL]
     [--effort EFFORT] [--sandbox off|worktree] [--brief FILE] [--wait-rest SECONDS]
   role stop ROLE [--generation N] | remove ROLE | keep ROLE [--until TIME | --off]

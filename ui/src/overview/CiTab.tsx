@@ -1,6 +1,7 @@
-// «CI»: the last run's stages one per line, every run going now on any
-// branch (the overview lists five at most and sends the rest here), then the
-// recent runs of the default branch with their result and time.
+// «CI»: the stages of the run that stands for the project one per line, every
+// run going now on any branch (the overview lists five at most and sends the
+// rest here), then the recent runs of the default branch with their result and
+// time.
 import { For, Loading, Show, createMemo, useContext } from "solid-js";
 import type { Project } from "../data/projects-source";
 import { StatusGlyph } from "../shell/icons";
@@ -10,8 +11,10 @@ import {
   CiEmpty,
   CiJobsEmpty,
   CiRunLine,
+  headlineNotes,
   headlineRun,
   LiveRun,
+  runMarks,
 } from "./CiCard";
 import {
   OverviewSourceContext,
@@ -32,8 +35,9 @@ function Latest(props: { run: CiRun }) {
       </div>
       <CiRunLine run={props.run} />
       <Show when={props.run.workflow}>
-        <p class="muted" translate="no">
-          {props.run.workflow}
+        <p class="ci-latest-workflow muted">
+          <span translate="no">{props.run.workflow}</span>
+          {["", ...headlineNotes(props.run)].join(" · ")}
         </p>
       </Show>
       <Show
@@ -75,6 +79,16 @@ function Going(props: { runs: readonly CiRun[] }) {
   );
 }
 
+/** Newest first, the headline's branch before the other: the core sends the
+ * headline run ahead of newer ones. */
+function history(runs: readonly CiRun[], branch: string): CiRun[] {
+  return [...runs].sort(
+    (a, b) =>
+      Number(b.branch === branch) - Number(a.branch === branch) ||
+      b.startedAt.localeCompare(a.startedAt),
+  );
+}
+
 function Runs(props: { project: Project; ci?: ProjectCi }) {
   const source = useContext(OverviewSourceContext);
   const overview = createMemo(() => source.getOverview(props.project.id));
@@ -102,7 +116,7 @@ function Runs(props: { project: Project; ci?: ProjectCi }) {
           <section class="ci-history" aria-label={text.history}>
             <h4>{text.history}</h4>
             <ul class="ci-runs">
-              <For each={runs()}>
+              <For each={history(runs(), latest.branch)}>
                 {(run) => (
                   <li class="ci-run" data-status={run.status}>
                     <CiBadge status={run.status} />
@@ -114,9 +128,11 @@ function Runs(props: { project: Project; ci?: ProjectCi }) {
                       translate="no"
                       title={run.workflow ?? run.branch}
                     >
-                      {run.workflow
-                        ? `${run.branch} · ${run.workflow}`
-                        : run.branch}
+                      {[
+                        run.branch,
+                        ...runMarks(run),
+                        ...(run.workflow ? [run.workflow] : []),
+                      ].join(" · ")}
                     </span>
                     <span class="ci-run-when">
                       {strings.overview.when(run.startedAt)}

@@ -23,10 +23,12 @@ import { strings } from "../strings";
 import {
   dismissHandover,
   dismissedHandovers,
+  failureDetail,
   failureLines,
   handoverErrorText,
   missingNoteLine,
   passedLine,
+  runningLine,
   stepLine,
   unfinished,
   vendor,
@@ -277,6 +279,13 @@ export function HandoverStatus(props: {
                   <For each={failureLines(handover())}>
                     {(line) => <p>{line}</p>}
                   </For>
+                  <Show when={failureDetail(handover())}>
+                    {(detail) => (
+                      <p class="core-error-detail" translate="no">
+                        {detail()}
+                      </p>
+                    )}
+                  </Show>
                 </Match>
                 <Match when={handover().phase === "cancelled"}>
                   <p>{text.result.cancelled}</p>
@@ -370,7 +379,11 @@ export function HandoverStatus(props: {
                       <ErrorMessage
                         error={cause()}
                         texts={handoverErrorText}
-                        lineOnly
+                        note={
+                          cause() instanceof CoreError
+                            ? runningLine(handover().running)
+                            : undefined
+                        }
                       />
                     )}
                   </Show>

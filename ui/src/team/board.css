@@ -176,7 +176,6 @@
 
 .board-card-name,
 .board-detail-facts dd,
-.board-description p,
 .board-comment,
 .board-subtasks li,
 .board-assignee-list li,
@@ -342,8 +341,7 @@
   min-inline-size: 0;
 }
 
-.board-comment,
-.board-description p {
+.board-comment {
   overflow: auto;
   white-space: pre-wrap;
 }

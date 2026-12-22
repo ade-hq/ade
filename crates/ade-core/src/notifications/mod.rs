@@ -7,6 +7,7 @@ pub(crate) use agent::claude_hooks;
 mod telegram;
 #[cfg(test)]
 mod tests;
+mod waiting;
 
 use std::{
     path::{Path, PathBuf},
@@ -32,6 +33,7 @@ use crate::{
 };
 
 pub(crate) use agent::Agent;
+pub(crate) use waiting::Asks;
 
 const TOKEN_ACCOUNT: &str = "notifications:telegram";
 const PAIR_LIFETIME: Duration = Duration::from_secs(300);
@@ -262,24 +264,6 @@ impl Notifications {
         );
     }
 
-    /// A role asked the owner something (tasks.md 3.1). The text stays in the
-    /// mailbox: a channel gets who asks and a link to the tab.
-    pub(crate) fn owner_question(
-        &self,
-        service: &Arc<Service>,
-        project: &str,
-        agent: &str,
-        link: Option<String>,
-    ) {
-        service.trace("notifications.owner_question");
-        self.deliver(
-            service,
-            Reason::Input,
-            (format!("{project} · {agent}"), "Asks you a question".into()),
-            link,
-        );
-    }
-
     /// Unattended recovery gave up on a role (recovery.md): the owner's
     /// enabled channels get the outcome and a link to the role's tab.
     pub(crate) fn recovery_failed(
@@ -391,6 +375,17 @@ impl Notifications {
         rendered: (String, String),
         link: Option<String>,
     ) {
+        self.deliver_labelled(service, reason, rendered, link, "Open terminal");
+    }
+
+    fn deliver_labelled(
+        &self,
+        service: &Arc<Service>,
+        reason: Reason,
+        rendered: (String, String),
+        link: Option<String>,
+        label: &'static str,
+    ) {
         let (channels, binding) = {
             let inner = self.inner.lock().expect("notifications poisoned");
             (inner.settings.channels, inner.settings.binding.clone())
@@ -422,8 +417,8 @@ impl Notifications {
                 let _permit = permit;
                 match channel {
                     Channel::Desktop => {
-                        if !ade_platform::desktop_notification(&title, &text, link.as_deref()).await
-                        {
+                        let link = link.as_deref().map(|link| (link, label));
+                        if !ade_platform::desktop_notification(&title, &text, link).await {
                             service.trace("notifications.desktop_failed");
                         }
                     }

@@ -29,6 +29,7 @@ use crate::{
             ManagedTurnView,
         },
         common::{Error, ErrorCode},
+        tasks::TaskActor,
     },
 };
 
@@ -56,6 +57,9 @@ struct Turn {
     view: ManagedTurnView,
     text: Option<String>,
     digest: [u8; 32],
+    /// The role or session whose brief this is; absent for the person's own turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<TaskActor>,
 }
 
 impl Turn {
@@ -68,6 +72,7 @@ impl Turn {
             },
             text: Some(text.into()),
             digest: Sha256::digest(text.as_bytes()).into(),
+            from: None,
         }
     }
 
@@ -114,11 +119,23 @@ impl Queue {
         }
     }
 
-    fn initial(&mut self, text: &str) {
+    pub(crate) fn initial(&mut self, text: &str, from: Option<TaskActor>) {
         // The launch prompt joins the same FIFO as messages from the composer.
         if !text.trim().is_empty() {
-            self.0.push(Turn::new(Uuid::now_v7(), text, false));
+            self.0.push(Turn {
+                from,
+                ..Turn::new(Uuid::now_v7(), text, false)
+            });
         }
+    }
+
+    /// The turns the person did not write: the id, whether it is a mail notice, whose id is
+    /// the message's, and who sent the brief.
+    pub(crate) fn sent_by_others(&self) -> impl Iterator<Item = (Uuid, bool, Option<&TaskActor>)> {
+        self.0
+            .iter()
+            .filter(|turn| turn.view.mail || turn.from.is_some())
+            .map(|turn| (turn.view.id, turn.view.mail, turn.from.as_ref()))
     }
 
     fn queued(&self) -> usize {
@@ -189,6 +206,19 @@ struct TransportState {
     vendor_busy: bool,
     fault: bool,
     approvals: VecDeque<Approval>,
+    /// The request `permission` last named as waiting.
+    named: Option<String>,
+}
+
+/// What became of the vendor's permission requests since the last look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Permission {
+    /// A request the owner was not asked before waits now.
+    Asked,
+    /// The same request still waits.
+    Waits,
+    /// The last request was answered or withdrawn.
+    Settled,
 }
 
 struct Approval {
@@ -241,7 +271,7 @@ impl Runtime {
             },
         )?;
         if let Some(prompt) = launch_prompt {
-            queue.initial(prompt);
+            queue.initial(prompt, None);
         }
         if queue.save(platform.paths.as_ref(), &path).is_err() {
             let _ = child.tree.stop(Signal::Terminate, Duration::ZERO);
@@ -421,6 +451,24 @@ impl Runtime {
             .filter(|_| !self.transport.fault)
             .map(Approval::view);
         Ok(view)
+    }
+
+    /// `None` while nothing was asked since the last answer. The hook of the next request can
+    /// come before the request itself, so this says nothing against it.
+    pub(crate) fn permission(&mut self) -> Option<Permission> {
+        let waits = self
+            .transport
+            .approvals
+            .front()
+            .filter(|_| !self.transport.fault)
+            .map(|approval| approval.id.clone());
+        let before = std::mem::replace(&mut self.transport.named, waits);
+        match (&before, &self.transport.named) {
+            (None, None) => None,
+            (Some(_), None) => Some(Permission::Settled),
+            (before, now) if *before == *now => Some(Permission::Waits),
+            _ => Some(Permission::Asked),
+        }
     }
 
     pub(crate) fn noticed(&self) -> Vec<String> {

@@ -882,7 +882,7 @@ for (const width of widths) {
     });
   });
 
-  test(`the last approval of a project hands focus on at ${width}px`, async ({
+  test(`a decided approval hands focus to the next project's at ${width}px`, async ({
     page,
   }) => {
     const { cli_write: typed, cli_session: session } = eachReason();
@@ -892,13 +892,20 @@ for (const width of widths) {
         { ...session, project_id: singleId },
       ],
     });
-    const groups = page.locator(".approvals-project");
-    await expect(groups).toHaveCount(2);
-    const firstId = await groups.nth(0).getAttribute("data-project");
-    const first = page.locator(`.approvals-project[data-project="${firstId}"]`);
-    const next = page.locator(
-      `.approvals-project:not([data-project="${firstId}"])`,
+    const rows = page.locator(".waiting-page .approval");
+    await expect(rows).toHaveCount(2);
+    // Each row names its own project.
+    const project = (id: string) =>
+      approvalItem(page.locator(".waiting-page"), id).locator(
+        ".approval-project",
+      );
+    await expect(project(typed.id)).toHaveText("Платёжный шлюз");
+    await expect(project(session.id)).toHaveText("Сайт");
+    const [firstId, nextId] = await rows.evaluateAll((items) =>
+      items.map((item) => (item as HTMLElement).dataset.approval ?? ""),
     );
+    const first = approvalItem(page.locator(".waiting-page"), firstId!);
+    const next = approvalItem(page.locator(".waiting-page"), nextId!);
     // By keyboard: open the first project's only row and approve it.
     await tabTo(page, first.locator(".approval-row"));
     await page.keyboard.press("Enter");
@@ -906,11 +913,11 @@ for (const width of widths) {
     await expectRing(first.getByRole("button", { name: "Разрешить" }));
     await page.keyboard.press("Enter");
     await expect(first).toHaveCount(0);
-    // Its project left with it; the next project's heading takes focus.
-    await expect(next.getByRole("heading")).toBeFocused();
+    // The next row takes focus, though it is another project's.
+    await expect(next.locator(".approval-row")).toBeFocused();
     await next.locator(".approval-row").click();
     await next.getByRole("button", { name: "Отклонить" }).click();
-    await expect(groups).toHaveCount(0);
+    await expect(rows).toHaveCount(0);
     // None is left: the page's heading.
     await expect(page.locator("#section-title")).toBeFocused();
   });
@@ -919,15 +926,19 @@ for (const width of widths) {
     page,
   }, info) => {
     await open(page, width, "/?section=overview", { approvals: tenPending() });
-    const group = page.getByRole("region", { name: /Платёжный шлюз/ });
+    const group = page.locator('.waiting-kind[data-kind="approvals"]');
     await expect(group.getByRole("heading")).toContainText("10");
     await expect(group.locator(".approval-row")).toHaveCount(5);
+    // Every row names the project.
+    const projects = group.locator(".approval-row .approval-project");
+    await expect(projects).toHaveText(Array(5).fill("Платёжный шлюз"));
     await shot(page, {
       path: info.outputPath(`approvals-ten-${String(width)}.png`),
       animations: "disabled",
     });
     await group.getByRole("button", { name: "Показать все (10)" }).click();
     await expect(group.locator(".approval-row")).toHaveCount(10);
+    await expect(projects).toHaveText(Array(10).fill("Платёжный шлюз"));
     await noSideScroll(page, width);
     await shot(page, {
       path: info.outputPath(`approvals-ten-all-${String(width)}.png`),

@@ -7,6 +7,7 @@ import {
   onSettled,
 } from "solid-js";
 import type { Common_TaskEvent } from "../ipc/wire.generated";
+import { Markdown } from "../output/Markdown";
 import { strings } from "../strings";
 import {
   assigneeName,
@@ -21,6 +22,7 @@ import { BoardTaskForm } from "./BoardTaskForm";
 import { Badge, RichText } from "./parts";
 import type { TeamSession } from "./session";
 import { AssigneeAvatar } from "./TaskBoard";
+import { createPhone } from "./TaskParts";
 import { partyOf } from "./task-wire";
 import { isClosed, type Task } from "./team-source";
 
@@ -52,6 +54,7 @@ export function BoardTaskDetails(props: {
   plainDescription: boolean;
   onOpenTask: (key: string, opener: string) => void;
 }) {
+  const phone = createPhone();
   const [editing, setEditing] = createSignal(false);
   const [confirm, setConfirm] = createSignal(false);
   const [comment, setComment] = createSignal("");
@@ -330,9 +333,7 @@ export function BoardTaskDetails(props: {
                 {(body) => (
                   <div class="board-description">
                     <h5>{text.description}</h5>
-                    <p>
-                      <RichText text={body()} />
-                    </p>
+                    <Markdown body={body()} phone={phone()} heading={6} />
                   </div>
                 )}
               </Show>

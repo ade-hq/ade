@@ -112,9 +112,10 @@ pub fn interface_locale() -> Option<String> {
     }
 }
 
-/// Show an owner notification via the running desktop session.
+/// Show an owner notification via the running desktop session. `link` is an address and the
+/// words that name it.
 #[cfg(target_os = "linux")]
-pub async fn desktop_notification(title: &str, body: &str, link: Option<&str>) -> bool {
+pub async fn desktop_notification(title: &str, body: &str, link: Option<(&str, &str)>) -> bool {
     use std::{collections::HashMap, time::Duration};
 
     use zbus::Variant;
@@ -142,10 +143,14 @@ pub async fn desktop_notification(title: &str, body: &str, link: Option<&str>) -
         } else {
             body.into()
         };
-        if let Some(link) = link {
+        if let Some((link, label)) = link {
             body.push('\n');
             if has("body-markup") && has("body-hyperlinks") {
-                body.push_str(&format!("<a href=\"{}\">Open terminal</a>", escape(link)));
+                body.push_str(&format!(
+                    "<a href=\"{}\">{}</a>",
+                    escape(link),
+                    escape(label)
+                ));
             } else if has("body-markup") {
                 body.push_str(&escape(link));
             } else {
@@ -166,6 +171,6 @@ pub async fn desktop_notification(title: &str, body: &str, link: Option<&str>) -
 }
 
 #[cfg(not(target_os = "linux"))]
-pub async fn desktop_notification(_title: &str, _body: &str, _link: Option<&str>) -> bool {
+pub async fn desktop_notification(_title: &str, _body: &str, _link: Option<(&str, &str)>) -> bool {
     false
 }

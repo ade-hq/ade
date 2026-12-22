@@ -199,6 +199,10 @@ export interface ControlAccount {
 export interface ControlActions {
   /** The approvals the core keeps, each in its last known state. */
   approvals(): readonly Common_ControlApproval[];
+  /** Whether the core has given that list; a source without reads has it. */
+  approvalsRead?(): "loading" | "ready" | "failed";
+  /** Reads the list again after a refusal. */
+  rereadApprovals?(): Promise<void>;
   decide(
     approvalId: string,
     decision: "approve" | "deny",
@@ -448,6 +452,11 @@ export interface CreationActions {
   dismiss(creationId: string): Promise<void>;
   /** The connection is up; it turns true again after a reconnect. */
   live(): boolean;
+  /**
+   * The core offers role control (control.md 3.3), so `ade` works in its tabs:
+   * the last welcome's answer, kept while the connection is down.
+   */
+  roleControl(): boolean;
   /** The stored outcome of an operation by its `op_id` (core-ipc 2.8). */
   outcome(opId: string): Promise<Result<"operation.get">["operation"]>;
 }
