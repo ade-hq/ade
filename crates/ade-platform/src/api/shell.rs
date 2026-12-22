@@ -50,6 +50,32 @@ pub fn hook_entry(os: HostOs, forwarder: &str, args: &[&str]) -> Value {
     json!({ "type": "command", "command": command })
 }
 
+/// Whether a path written with forward slashes needs no quotes in PowerShell, `cmd.exe` and Git
+/// Bash: only ASCII letters and digits and `: / . _ - ~`, nothing a shell reads as an operator.
+pub fn is_plain_hook_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '_' | '-' | '~'))
+}
+
+/// The string that starts `program` with `args` as a Codex hook on Windows (homes.md 3.2), where
+/// PowerShell runs it and `cmd.exe` is the fallback. A plain path goes without quotes and with
+/// forward slashes, which both start. Any other path needs PowerShell's call operator.
+pub fn windows_shell_hook_command(program: &str, args: &[&str]) -> String {
+    let slashes = program.replace('\\', "/");
+    let mut command = if is_plain_hook_path(&slashes) {
+        slashes
+    } else {
+        format!("& {}", quote_hook_argument_for(HostOs::Windows, program))
+    };
+    for arg in args {
+        command.push(' ');
+        command.push_str(arg);
+    }
+    command
+}
+
 /// Build a shell invocation for a configured agent hook command.
 pub fn hook_shell_command(command: OsString) -> Command {
     #[cfg(windows)]
@@ -224,6 +250,33 @@ mod tests {
                 json!({"type": "command", "command": "'/a'"})
             );
         }
+    }
+
+    #[test]
+    fn a_windows_codex_hook_quotes_only_a_path_that_is_not_plain() {
+        let args = ["--ade-hook", "codex_hook", "SessionStart"];
+        for (program, start) in [
+            (
+                r"D:\data\ade\bin\ade-hook.exe",
+                "D:/data/ade/bin/ade-hook.exe",
+            ),
+            (r"D:\RUNNER~1\a_b-c.d.exe", "D:/RUNNER~1/a_b-c.d.exe"),
+            (
+                r"D:\with a space\ade\bin\ade-hook.exe",
+                r#"& "D:\with a space\ade\bin\ade-hook.exe""#,
+            ),
+            (r"C:\R&D\ade-hook.exe", r#"& "C:\R&D\ade-hook.exe""#),
+            (
+                "C:\\Jos\u{e9}\\ade-hook.exe",
+                "& \"C:\\Jos\u{e9}\\ade-hook.exe\"",
+            ),
+        ] {
+            assert_eq!(
+                windows_shell_hook_command(program, &args),
+                format!("{start} --ade-hook codex_hook SessionStart")
+            );
+        }
+        assert!(!is_plain_hook_path(""));
     }
 
     #[test]

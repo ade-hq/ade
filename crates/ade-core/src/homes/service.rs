@@ -94,7 +94,13 @@ impl RulesyncFinder for Found {
 
 /// The launchers ADE's Codex entries name besides `ade-memory`: `hooks.json` runs `ade-hook`
 /// (3.2), a catalogue key `ade-mcp` (2.5).
-pub const LAUNCHERS: [&str; 2] = ["ade-hook", "ade-mcp"];
+pub const LAUNCHERS: [&str; 2] = [HOOK_LAUNCHER, "ade-mcp"];
+/// Windows starts a program from PowerShell or `cmd.exe` only by a name with its extension.
+pub(crate) const HOOK_LAUNCHER: &str = if matches!(host_os(), HostOs::Windows) {
+    "ade-hook.exe"
+} else {
+    "ade-hook"
+};
 
 /// Leave live launchers in place and repair dangling links. A role launch and a projection may
 /// both ask for the same launcher, so keep the existence check and repair together.

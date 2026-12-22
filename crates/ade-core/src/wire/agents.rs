@@ -574,7 +574,7 @@ pub struct ReportArgs {
     pub payload: JsonObject,
     pub truncated: bool,
     pub payload_bytes: u64,
-    /// `codex_hook`: the forwarder's parent, the Codex process that ran the hook (homes.md 3.3).
+    /// `codex_hook`: the Codex process that ran the hook (homes.md 3.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<ReportHost>,
 }

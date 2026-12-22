@@ -189,8 +189,8 @@ fn send_report(
             payload,
             truncated,
             payload_bytes: bytes.len() as u64,
-            // The Codex process that ran the hook: ADE's command `exec`s the forwarder, so the
-            // parent is the hook host (homes.md 3.3).
+            // The Codex process that ran the hook: the forwarder's parent after the `exec` in
+            // ADE's command, and one shell further up on Windows (homes.md 3.3).
             host: (source == AdapterReportSource::CodexHook)
                 .then(crate::homes::codex_process::hook_host)
                 .flatten()

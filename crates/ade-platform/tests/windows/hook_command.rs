@@ -27,6 +27,12 @@
 //! which is a staged copy and a rename on Windows; `launcher_made_without_administrator_rights`
 //! is `proven` only for a token without elevation, both copies made and both launchers started
 //! directly.
+//!
+//! ADE-426 adds the `ADE-426` lines: the string ADE writes as Codex's `commandWindows`
+//! (`windows_shell_hook_command`), run as Codex runs it, in both PowerShells with the lines Codex
+//! adds after it and through `cmd /C`. A row that ran without the right arguments, standard
+//! input and exit code fails the run, but for a path with a space in `cmd`, which that string is
+//! not made for.
 
 #[cfg(not(windows))]
 fn main() {}
@@ -48,7 +54,10 @@ mod proof {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use ade_platform::{hook_shell_command, link_executable, quote_hook_argument, short_path};
+    use ade_platform::{
+        hook_shell_command, link_executable, quote_hook_argument, short_path,
+        windows_shell_hook_command,
+    };
     use serde_json::{Value, json};
 
     const LOG_NAME: &str = "hook-stub.log";
@@ -244,6 +253,9 @@ mod proof {
     #[derive(Clone, Copy)]
     enum Kind {
         PowerShell,
+        /// ADE-426: Codex's own PowerShell call, with the lines it adds to give the exit code of
+        /// the hook back (codex-rs/hooks `command_runner.rs`, `build_command`, 0.179.0).
+        CodexPowerShell,
         /// ADE-423: PowerShell as a client may start it with the user's profile files: the same
         /// call without `-NoProfile`. Whether the runner has any profile file is printed.
         PowerShellProfile,
@@ -305,15 +317,16 @@ mod proof {
                 return;
             }
             let command = match self.kind {
-                Kind::PowerShell | Kind::PowerShellProfile | Kind::PowerShellFixture => {
-                    self.program.as_ref().map(|program| {
-                        let mut command = Command::new(program);
-                        command
-                            .args(["-NoProfile", "-NonInteractive", "-Command"])
-                            .arg("$PSVersionTable.PSVersion.ToString()");
-                        command
-                    })
-                }
+                Kind::PowerShell
+                | Kind::CodexPowerShell
+                | Kind::PowerShellProfile
+                | Kind::PowerShellFixture => self.program.as_ref().map(|program| {
+                    let mut command = Command::new(program);
+                    command
+                        .args(["-NoProfile", "-NonInteractive", "-Command"])
+                        .arg("$PSVersionTable.PSVersion.ToString()");
+                    command
+                }),
                 Kind::GitBash { .. } => self.command("echo $BASH_VERSION"),
                 Kind::AdeCmd | Kind::CodexCmd | Kind::PlainCmd => self.command("ver"),
             };
@@ -367,6 +380,13 @@ mod proof {
                     command
                         .args(["-NoProfile", "-NonInteractive", "-Command"])
                         .arg(text);
+                    Some(command)
+                }
+                Kind::CodexPowerShell => {
+                    let mut command = Command::new(self.program.as_ref()?);
+                    command.args(["-NoProfile", "-Command"]).arg(format!(
+                        "{text}\nif ($?) {{ exit 0 }}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\nexit 1"
+                    ));
                     Some(command)
                 }
                 Kind::PowerShellProfile => {
@@ -1512,6 +1532,71 @@ mod proof {
         failures
     }
 
+    const CODEX_BUDGET: Duration = Duration::from_secs(90);
+
+    /// ADE-426: the final string for a stub in `<data>/bin`, in the shells Codex runs a hook in.
+    /// Returns the rows that ran and are wrong.
+    fn prove_codex_hook(root: &Path, deadline: Instant) -> Vec<String> {
+        const EVENT: &str = "SessionStart";
+        let args = ["--ade-hook", "codex_hook", EVENT];
+        let stubs = [
+            (
+                make_stub(root, "codex_spaced", "codex data with space\\bin"),
+                true,
+            ),
+            (make_stub(root, "codex_plain", "codex-data\\bin"), false),
+        ];
+        let shells = [
+            (
+                "powershell.exe",
+                Kind::CodexPowerShell,
+                windows_powershell(),
+            ),
+            ("pwsh.exe", Kind::CodexPowerShell, find_on_path("pwsh.exe")),
+            ("cmd.exe /C quoted", Kind::CodexCmd, None),
+        ]
+        .map(|(label, kind, program)| Shell::new(label, kind, program, deadline));
+        let mut failures = Vec::new();
+        for shell in &shells {
+            for (stub, spaced) in &stubs {
+                let text = windows_shell_hook_command(&stub.path.to_string_lossy(), &args);
+                let cell = Cell {
+                    tag: "ADE-426",
+                    shell: shell.label,
+                    version: &shell.version,
+                    stub,
+                    candidate: "command_windows",
+                    text: &text,
+                };
+                let unavailable = (!shell.available()).then_some("shell not found on this runner");
+                let observation = execute(&cell, shell.command(&text), unavailable, deadline);
+                let record = read_log(&stub.log);
+                let right = record.starts == 1
+                    && record.args == args
+                    && record.stdin_bytes == Some(PAYLOAD.len() as u64)
+                    && observation.summary == format!("started(exit={STUB_EXIT})");
+                let expected = !(*spaced && matches!(shell.kind, Kind::CodexCmd));
+                let result = match observation.started {
+                    None => "not_proven",
+                    Some(_) if right => "proven",
+                    Some(_) if !expected => "not_started_as_expected",
+                    Some(_) => "failed",
+                };
+                emit(&format!(
+                    "ADE-426 PROOF shell={:?} stub={} result={result}",
+                    shell.label, stub.label
+                ));
+                if result == "failed" {
+                    failures.push(format!(
+                        "{} {} {}",
+                        shell.label, stub.label, observation.summary
+                    ));
+                }
+            }
+        }
+        failures
+    }
+
     struct Cleanup(PathBuf);
 
     impl Drop for Cleanup {
@@ -1599,7 +1684,8 @@ mod proof {
             made - proven
         ));
 
-        // ADE-423: its lines are printed before any assertion below can stop the run.
+        // ADE-426 and ADE-423: their lines are printed before any assertion below can stop the run.
+        let codex_failures = prove_codex_hook(&root, Instant::now() + CODEX_BUDGET);
         let bare_name_failures = prove_status_line(&root, Instant::now() + STATUS_BUDGET);
 
         for (label, started) in controls {
@@ -1611,5 +1697,6 @@ mod proof {
         }
         assert_eq!(made, planned, "every planned observation must be made");
         assert!(bare_name_failures.is_empty(), "{bare_name_failures:?}");
+        assert!(codex_failures.is_empty(), "{codex_failures:?}");
     }
 }

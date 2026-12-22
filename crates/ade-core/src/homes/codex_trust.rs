@@ -180,9 +180,6 @@ impl Truster<'_> {
             }
             records.push((*record).clone());
         }
-        let forwarder = codex_hooks::forwarder(self.data)
-            .to_string_lossy()
-            .into_owned();
         let strays = listed
             .iter()
             .filter(|record| records.iter().all(|ours| ours.key != record.key))
@@ -190,7 +187,7 @@ impl Truster<'_> {
                 record
                     .command
                     .as_deref()
-                    .is_some_and(|command| command.contains(&forwarder))
+                    .is_some_and(|command| codex_hooks::names_forwarder(command, self.data))
             })
             .map(|record| record.key.clone())
             .collect();
