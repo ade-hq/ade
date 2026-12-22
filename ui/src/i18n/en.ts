@@ -4686,6 +4686,112 @@ export const en = {
           "Role read paths must be absolute or start with the home shorthand.",
       },
     },
+    own: {
+      title: "Your skills and rules",
+      lead: `Choose one folder, and ${appName} copies its skills and rules into every Claude Code and Codex account it created. You confirm once for all of them. ${appName} never changes your folder.`,
+      unavailable:
+        "Copying your own skills and rules into accounts is not available on Windows yet.",
+      dialog: "Folder with your skills and rules",
+      choose: "Choose a folder",
+      chooseOther: "Choose another folder",
+      inUse: (skills: number, rules: number) =>
+        `Copied: ${counted(skills, { one: "skill", few: "skills", many: "skills", other: "skills" })}, ${counted(rules, { one: "rule", few: "rules", many: "rules", other: "rules" })} from`,
+      off: "Switched off. Last folder:",
+      folder: {
+        same: "The folder has not changed since you confirmed it.",
+        changed:
+          "The folder has changed. The accounts keep the version you confirmed until you look at the changes and confirm them.",
+        gone: "The folder is not there any more. The accounts keep the copied version.",
+        unusable:
+          "The folder cannot be read now. The accounts keep the copied version.",
+      },
+      review: "Look at the changes",
+      back: "Go back to the version before",
+      again: "Switch on again",
+      turnOff: "Switch off",
+      askBack:
+        "All accounts get the version you had before. You can come back to this one the same way.",
+      askAgain: "All accounts get the last version you confirmed.",
+      askOff: `${appName} removes only what it copied into the accounts. Your folder stays as it is.`,
+      waits:
+        "An account with open agents gets the change after all of its agents are closed.",
+      working: "Working…",
+      reviewTitle: "What would be copied from",
+      moved:
+        "The folder changed while you were looking. This is what it holds now.",
+      nothing: "There is nothing here that can be copied.",
+      noChanges: "The skills and rules are the same as in the accounts.",
+      copied: (count: number) => `Copied (${count})`,
+      change: {
+        added: (count: number) => `Added (${count})`,
+        changed: (count: number) => `Changed (${count})`,
+        removed: (count: number) => `Removed (${count})`,
+      },
+      same: (count: number) => `Without changes (${count})`,
+      leftOut: (count: number) => `Not copied (${count})`,
+      kind: { skill: "skill", rule: "rule" },
+      only: (client: string) => `only for ${client}`,
+      everywhere: {
+        all: "It was limited to some files. In the accounts it applies everywhere.",
+        codex:
+          "It is limited to some files. In Codex it applies everywhere, because Codex has no such limit.",
+      },
+      dropped: "These settings do not reach the copy:",
+      file: { added: "new file", changed: "changed", removed: "removed" },
+      inside: "File:",
+      setting: "Look at:",
+      why: {
+        credential: "Has a file with the name of a key, a token or a sign-in.",
+        hooks: `Holds hooks. ${appName} does not copy hooks.`,
+        mcp: `Holds MCP servers. ${appName} does not copy them.`,
+        link: `Is a link to another place. ${appName} does not follow links.`,
+        no_skill_file: "Has no SKILL.md file.",
+        no_description: "SKILL.md has no name or no description at the top.",
+        unreadable: "The settings at the top of the file cannot be read.",
+        too_large: "Is too large.",
+        unsupported: `Asks for something ${appName} does not set up in accounts.`,
+        other_client: "Is meant for programs other than Claude Code and Codex.",
+        other: "Is neither a skill nor a rule.",
+      },
+      never:
+        "Hooks and MCP servers are never copied, and neither are keys, tokens and sign-in files.",
+      checked: `${appName} knows such files by their names. It does not find a key pasted into ordinary text, so look through your files yourself.`,
+      goesTo: (accounts: readonly string[]) =>
+        `The copy goes to every account ${appName} created: ${accounts.join(", ")}. Accounts you create later get it too.`,
+      noAccounts: `There is no Claude Code or Codex account ${appName} created yet. Each one you create gets the copy.`,
+      adopted: "Accounts you added from your own folders stay as they are.",
+      download: `The first copy downloads two programs ${appName} needs for it, Node and Rulesync, from their official sites.`,
+      copy: "Copy to all accounts",
+      apply: "Apply to all accounts",
+      accounts: "Your skills and rules in the accounts",
+      state: {
+        current: "Has the confirmed version",
+        applying: "The change is being written",
+        waiting: "Waits until all of these agents are closed:",
+        paused: `The copied files were changed in the account's folder. ${appName} writes nothing there until you decide.`,
+      },
+      outside: (client: string) =>
+        `Waits: ${client} runs with this account outside ${appName}. Close it there.`,
+      unnamed: "An agent without a name",
+      removeFirst: `${appName} does not open this and cannot replace it. Remove it yourself:`,
+      restore: `Put ${appName}'s copy back`,
+      failed: (reason: string | null): string =>
+        reason === "rulesync"
+          ? "The copy could not be prepared. If Node and Rulesync were being downloaded, check the connection."
+          : "The copy could not be written into the account's folder.",
+      retry: "Try again",
+      refused: {
+        gone: "There is no such folder.",
+        unreadable: "The folder cannot be read.",
+        client_home: `This is a folder an agent program or ${appName} works in. Choose a folder of your own.`,
+        nothing_there:
+          "The folder has no skills and no rules to copy. They are looked for in the folders skills and rules inside it.",
+        other_folders:
+          "The Rulesync settings in this folder read other folders as well. Choose the folder that holds the skills and rules themselves.",
+      },
+      copyFailed: `${appName} could not read or write its copy of your skills and rules.`,
+      noPrevious: "There is no earlier version to go back to.",
+    },
     generator: {
       title: "Who updates this folder?",
       question: "Choose who updates the rules and skills",

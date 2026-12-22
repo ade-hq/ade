@@ -470,6 +470,20 @@ export interface AccountActions {
   probeHome(
     args: Args<"account.probe_home">,
   ): Promise<Result<"account.probe_home">>;
+  /** The person's own skills and rules in the created accounts (accounts.md 2.8). */
+  ownSkills(): Promise<Result<"account.own_skills.get">>;
+  previewOwnSkills(
+    args: Args<"account.own_skills.preview">,
+  ): Promise<Result<"account.own_skills.preview">>;
+  setOwnSkills(
+    args: Args<"account.own_skills.set">,
+  ): Promise<Result<"account.own_skills.set">>;
+  /** Changes when an answer of `ownSkills` may no longer be true. */
+  ownSkillsRevision(): string;
+  /** Writes adehq's version back over what was changed in an account's folder (homes.md 1.9). */
+  restoreProjection(
+    args: Args<"account.projection.resolve">,
+  ): Promise<Result<"account.projection.resolve">>;
   generatorOptions(
     args: Args<"account.generator.get">,
   ): Promise<Result<"account.generator.get">>;

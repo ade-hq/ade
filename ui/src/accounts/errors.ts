@@ -14,6 +14,12 @@ export const accountErrorText: ErrorTexts = (code, details) => {
     return text.generator.changed;
   if (code === "conflict" && details.state === "generator_failed")
     return text.generator.failed;
+  if (code === "conflict" && details.state === "own_skills_refused")
+    return text.own.refused[details.reason as keyof typeof text.own.refused];
+  if (code === "conflict" && details.state === "own_skills_failed")
+    return text.own.copyFailed;
+  if (code === "conflict" && details.state === "own_skills_no_previous")
+    return text.own.noPrevious;
   if (code === "conflict" && details.state === "in_use")
     return text.errors.in_use;
   if (code === "conflict" && details.state === "install_running")

@@ -434,6 +434,23 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     importConfirm: (args) => live().request("account.import.confirm", args),
     importCancel: (args) => live().request("account.import.cancel", args),
     probeHome: (args) => live().request("account.probe_home", args),
+    ownSkills: () => live().request("account.own_skills.get", {}),
+    previewOwnSkills: (args) =>
+      live().request("account.own_skills.preview", args),
+    setOwnSkills: (args) => live().request("account.own_skills.set", args),
+    // An account was written, one came or went, or an agent opened or closed.
+    ownSkillsRevision: () =>
+      [
+        store.projectionChanges(),
+        store.dialogueResync(),
+        ...store.accounts().map(({ id, label }) => `${id} ${label}`),
+        ...store
+          .terminals()
+          .filter(({ state }) => state === "starting" || state === "running")
+          .map(({ id }) => id),
+      ].join("\n"),
+    restoreProjection: (args) =>
+      live().request("account.projection.resolve", args),
     generatorOptions: (args) => live().request("account.generator.get", args),
     generatorPreview: (args) =>
       live().request("account.generator.preview", args),
