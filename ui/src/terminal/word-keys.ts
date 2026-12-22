@@ -9,7 +9,7 @@ import type { Platform } from "../actions/types";
 /** What Option with an arrow sends to a Mac's terminal, if it moves by word. */
 export function wordMove(
   event: KeyLike,
-  platform: Platform,
+  _platform: Platform,
 ): string | undefined {
   if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
     return undefined;
