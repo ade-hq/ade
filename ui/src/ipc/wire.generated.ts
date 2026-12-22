@@ -4098,6 +4098,7 @@ export type Common_AdapterRole = {
   first_prompt_set?: boolean;
   handover?: Common_AdapterHandover;
   recovery?: Common_RoleRecovery;
+  unread_mail?: boolean;
 };
 
 export type Common_AdapterSessionMode = "new" | "resume";

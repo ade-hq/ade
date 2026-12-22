@@ -507,6 +507,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
             compaction: None,
         }),
         recovery: None,
+        unread_mail: false,
     })
 }
 

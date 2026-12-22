@@ -2369,6 +2369,10 @@
         "recovery": {
           "description": "Present once the owner saved a recovery policy (recovery.md). Absent: every switch off and no recovery authority.",
           "$ref": "#/$defs/RoleRecovery"
+        },
+        "unread_mail": {
+          "description": "Unread mail of a role that never started. Once the role has a tab, the terminal's unread_mail carries the mark.",
+          "type": "boolean"
         }
       }
     },

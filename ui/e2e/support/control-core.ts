@@ -5,6 +5,7 @@
 // `window.ADE_CONTROL_REQUESTS`. Times are relative to when the fixture was
 // built, in UTC.
 import type { Page } from "@playwright/test";
+import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
   Common_AdapterRole,
@@ -530,6 +531,16 @@ export type ControlSetup = {
    * operation with `permission_denied`, as the core does.
    */
   phone?: boolean;
+  /** The roles and tabs of this core, in place of the shared ones. */
+  roles?: Common_AdapterRole[];
+  terminals?: Common_Terminal[];
+  /**
+   * What `agent.start` and `agent.relaunch` answer, in order. Without it the
+   * bridge refuses both. The requests are recorded with the control ones.
+   */
+  launches?: ("started" | "package_unavailable")[];
+  /** The turn a tab in «Писать в диалоге» shows; `null` for none. */
+  dialogueTurn?: Result<"dialogue.turn">["current"];
   /** Observe these searches and hold the first refusal for the first text. */
   paletteSearchTexts?: readonly [held: string, next?: string];
 };
@@ -818,6 +829,98 @@ function controlBridge(setup: BridgeSetup) {
             (item) => !args.project_id || item.project_id === args.project_id,
           ),
         });
+      case "account.model_options":
+        if (!setup.launches) break;
+        return reply(id, {
+          default_model: "claude-opus-5-5",
+          models: [
+            {
+              id: "claude-opus-5-5",
+              output_micros_per_mtok: null,
+              efforts: null,
+            },
+          ],
+          efforts: [],
+        });
+      case "dialogue.turn":
+        if (setup.dialogueTurn === undefined) break;
+        return reply(id, {
+          online: true,
+          queued: 0,
+          current: setup.dialogueTurn,
+          submission: null,
+          approval: null,
+        });
+      case "dialogue.read":
+        if (setup.dialogueTurn === undefined) break;
+        return reply(id, {
+          state: "unavailable",
+          client: "claude_code",
+          reason: "file_missing",
+        });
+      case "agent.start":
+      case "agent.relaunch": {
+        if (!setup.launches) break;
+        requests.push({ op, args });
+        if (setup.launches.shift() !== "started")
+          return refuse(id, "unavailable", {
+            what: "managed_dialogue",
+            reason: "package_unavailable",
+          });
+        const start =
+          op === "agent.start"
+            ? (args as unknown as Args<"agent.start">)
+            : undefined;
+        const template = setup.terminals.find((item) => item.agent);
+        const before = start
+          ? undefined
+          : setup.terminals.find(
+              (item) => item.agent?.role_id === args.role_id,
+            );
+        const source = before ?? template;
+        if (!source?.agent) return refuse(id, "not_found");
+        const next = `01a254bc-f780-7009-8009-${String(ev).padStart(12, "0")}`;
+        const role = start
+          ? {
+              ...roles[0]!,
+              ...start.role,
+              id: next,
+              project_id: start.project_id,
+              client: start.client,
+              terminal_id: next,
+              state: "starting" as const,
+            }
+          : roles.find((item) => item.id === args.role_id);
+        if (!role) return refuse(id, "not_found");
+        const inherited = source.agent.notes.includes("managed_dialogue");
+        const managed = args.managed ?? (before ? inherited : false);
+        const terminal: Common_Terminal = {
+          ...source,
+          id: before?.id ?? next,
+          project_id: role.project_id,
+          title: role.title,
+          title_user: role.title,
+          state: "running",
+          exit: null,
+          generation: before ? before.generation + 1 : 1,
+          unread_mail: before?.unread_mail,
+          agent: {
+            ...source.agent,
+            role_id: role.id,
+            client: role.client,
+            state: "waiting_input",
+            notes: managed ? ["managed_dialogue"] : [],
+          },
+        };
+        if (before) setup.terminals[setup.terminals.indexOf(before)] = terminal;
+        else {
+          setup.terminals.push(terminal);
+          roles.push(role);
+          publish("role.added", { role });
+        }
+        publish("terminal.updated", { terminal });
+        return reply(id, { role, terminal });
+      }
       case "control.approval.list":
         return reply(id, { approvals });
       case "control.approval.decide": {
@@ -954,8 +1057,8 @@ function controlBridge(setup: BridgeSetup) {
             return sendRefusal();
           }
         }
-        return refuse(id, "unsupported", { what: op });
     }
+    return refuse(id, "unsupported", { what: op });
   }
 
   Object.assign(window, {
@@ -1033,8 +1136,8 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
     epoch,
     at: ago(60),
     projects: [teamProject, singleProject],
-    terminals,
-    roles,
+    terminals: setup.terminals ?? terminals,
+    roles: setup.roles ?? roles,
     phoneOps,
     accounts: accounts.map((item) => {
       const overage = setup.overage?.[item.id];

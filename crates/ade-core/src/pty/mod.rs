@@ -736,6 +736,10 @@ impl Manager {
         role: &mut crate::wire::agents::AdapterRole,
     ) {
         self.live_handover(role);
+        role.unread_mail = role.terminal_id.is_none()
+            && store
+                .role_queued_mail(&role.id)
+                .is_ok_and(|mail| !mail.is_empty());
         let (Some(control), Some(id)) = (&mut role.control, &role.terminal_id) else {
             return;
         };
@@ -964,12 +968,8 @@ impl Manager {
                     && store
                         .return_stop(&terminal.id, terminal.generation)?
                         .is_some();
-            terminal.unread_mail = matches!(terminal.state, State::Running | State::Starting)
-                && crate::tasks::mail::role_unread_on_read(
-                    service,
-                    store,
-                    &adapter.binding.role_id,
-                )?;
+            terminal.unread_mail =
+                crate::tasks::mail::role_unread(service, store, &adapter.binding.role_id)?;
             terminal.account_move_blocked = store.active_move_block(&terminal.id)?;
             let binding = &mut adapter.binding;
             if let Some(id) = &binding.session.id
@@ -1493,10 +1493,22 @@ impl Manager {
     }
 
     pub(crate) fn publish_role_mail(&self, service: &Service, store: &Store, role: &str) {
-        if let Ok(Some((terminal, _))) = store.live_generation(role)
-            && let Ok(Some(row)) = store.terminal(&terminal)
-        {
-            let _ = self.publish_updated(service, store, row);
+        let Ok(Some(mut role)) = store.role(role) else {
+            return;
+        };
+        if let Some(terminal) = &role.terminal_id {
+            if let Ok(Some(row)) = store.terminal(terminal)
+                && row.closed_at.is_none()
+            {
+                let _ = self.publish_updated(service, store, row);
+            }
+        } else {
+            // A role that never started has no tab to carry the mark.
+            self.live_role_view(store, &mut role);
+            let project = Some(role.project_id.clone());
+            service
+                .hub
+                .publish(SubscriptionData::RoleUpdated { role }, project);
         }
     }
 

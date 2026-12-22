@@ -261,6 +261,9 @@ pub struct AdapterRole {
     /// switch off and no recovery authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<RoleRecovery>,
+    /// Unread mail of a role that never started. Once it has a tab, the tab carries the mark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread_mail: bool,
 }
 
 impl AdapterRole {

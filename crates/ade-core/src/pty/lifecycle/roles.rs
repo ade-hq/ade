@@ -510,6 +510,9 @@ impl Manager {
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
         adoption::validate(args, &receipt.request.principal)?;
+        if args.managed == Some(true) {
+            super::super::managed::check_launch_client(args.client, false)?;
+        }
         if let Some(source) = &args.resume_past {
             past::owner(&receipt.request.principal)?;
             if source.client != args.client
@@ -779,6 +782,7 @@ impl Manager {
                     ..ControlRole::owner(set)
                 }),
                 recovery: None,
+                unread_mail: false,
             });
             let preference = crate::ipc::control::grants::sandbox_preference(
                 &store,

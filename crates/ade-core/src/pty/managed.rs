@@ -66,6 +66,8 @@ pub(super) fn prepare_inherited(
     Ok(())
 }
 
+/// The one place that says which clients have the mode. Another client joins here and in the
+/// interface's `writesInDialogue`.
 pub(super) fn check_launch_client(client: AccountClient, replay: bool) -> Result<()> {
     if client != AccountClient::ClaudeCode || replay {
         return Err(managed_unsupported());
@@ -76,7 +78,7 @@ pub(super) fn check_launch_client(client: AccountClient, replay: bool) -> Result
 fn managed_unsupported() -> crate::wire::common::Error<ErrorCode> {
     error(
         ErrorCode::Unsupported,
-        "Managed dialogue requires Claude Code with hooks enabled",
+        "Write in Dialogue works only with Claude Code while its hooks are on. Start this role in the terminal instead.",
         false,
         json!({"what": "managed_dialogue"}),
     )

@@ -1260,7 +1260,7 @@
   min-inline-size: 0;
 }
 
-.single-agent-start .single-agent-managed {
+.single-agent-fields .single-agent-managed {
   grid-column: 1 / -1;
   flex-wrap: nowrap;
   justify-self: start;

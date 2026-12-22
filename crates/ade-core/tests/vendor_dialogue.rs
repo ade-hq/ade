@@ -360,6 +360,7 @@ fn build_pack(root: &Path, generation: &Generation) -> Pack {
         handover: None,
         control: None,
         recovery: None,
+        unread_mail: false,
     };
     let from = HandoverSide {
         client,

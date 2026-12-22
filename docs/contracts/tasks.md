@@ -410,7 +410,7 @@ The core stores mail before signaling the recipient. `delivery.reach` reports ho
 | `waiting` | A recipient has an open `event.wait` that takes this mail. The wait gets the message. |
 | `nudge` | The live generation has a qualified wake transport (adapters 6.6). It can receive a request to check its mailbox. |
 | `on_read` | The mail stays queued for the recipient's next authorized inbox read or wait. The owner sees an unread mark on the role's tab and in Agents. |
-| `stopped` | The role has no live generation or the session ended. The message waits for the next recipient. |
+| `stopped` | The role has no live generation or the session ended. The message waits for the next recipient. The owner sees the same unread mark on the stopped role's tab and in Agents, and in Agents for a role that never started. |
 | `owner` | The window and phone show the owner's mail. |
 
 A notice carries a mailbox reference or unread count. The reader uses `ade mail inbox` and `ade mail ack` or an ADE MCP tool with the same caller and scope. A turn-bound hook can expose a mailbox instruction as context or a client notice at its own callback. A hook that only runs at a turn boundary offers `on_read`. Never type a notice, payload or pointer into a PTY (control 7.2).

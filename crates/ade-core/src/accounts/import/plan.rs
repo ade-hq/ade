@@ -1076,6 +1076,7 @@ impl Roles<'_, '_> {
             handover: None,
             control: Some(ControlRole::owner(view.seat)),
             recovery: None,
+            unread_mail: false,
         });
         if self
             .store

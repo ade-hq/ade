@@ -49,7 +49,11 @@ import {
 import { createAction, ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
-import { adoptionReason, type RoleLaunchDefaults } from "./CoreRoleForm";
+import {
+  adoptionReason,
+  writesInDialogue,
+  type RoleLaunchDefaults,
+} from "./CoreRoleForm";
 import type { RoleAdoption } from "./RoleAdoption";
 
 const text = strings.terminal.single;
@@ -963,7 +967,7 @@ export function StartForm(props: {
               },
               client: selected,
               ...(sandbox() ? { sandbox: mode() } : {}),
-              ...(selected === "claude_code" && managed()
+              ...(writesInDialogue(selected) && managed()
                 ? { managed: true }
                 : {}),
               ...(resume
@@ -1113,7 +1117,7 @@ export function StartForm(props: {
               </Loading>
             </Show>
           </div>
-          <Show when={client() === "claude_code"}>
+          <Show when={writesInDialogue(client())}>
             <SettingsSwitch
               class="single-agent-managed"
               label={strings.terminal.dialogue.composer.enable}
