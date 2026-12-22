@@ -3118,6 +3118,34 @@ const failedSearchReason = "adehq не ответил на поиск. Попр�
 
 type PressPoint = { x: number; y: number };
 
+function expectPressPairs(
+  events: readonly {
+    type: string;
+    phase: "capture" | "bubble";
+    event: number;
+    order: number;
+  }[],
+) {
+  expect(
+    events.some(({ type }) => type === "pointercancel"),
+    "Inconclusive: pointer cancelled",
+  ).toBe(false);
+  const capture = events.filter(({ phase }) => phase === "capture");
+  const bubble = events.filter(({ phase }) => phase === "bubble");
+  const identities = capture.map(({ event }) => event);
+  const message = "Inconclusive: missing or repeated capture/bubble event";
+  expect(new Set(identities).size, message).toBe(capture.length);
+  expect(
+    bubble.map(({ event, type }) => ({ event, type })),
+    message,
+  ).toEqual(capture.map(({ event, type }) => ({ event, type })));
+  for (const [index, event] of capture.entries())
+    expect(
+      bubble[index]?.order,
+      "Inconclusive: bubble preceded capture",
+    ).toBeGreaterThan(event.order);
+}
+
 function recordComparisonPress(page: Page) {
   return page.evaluateHandle(
     ({ model, account, roleChip, failure }) => {
@@ -3333,6 +3361,25 @@ function recordComparisonPress(page: Page) {
       let stopped = false;
       return {
         geometry,
+        async initialGeometry() {
+          const entrance = sheet
+            .getAnimations()
+            .filter(
+              (animation) =>
+                animation instanceof CSSAnimation &&
+                (animation.animationName === "palette-up" ||
+                  animation.animationName === "palette-in") &&
+                animation.effect !== null &&
+                Number.isFinite(animation.effect.getComputedTiming().endTime),
+            );
+          await Promise.all(entrance.map((animation) => animation.finished));
+          const nextGeometry = () =>
+            new Promise<ReturnType<typeof geometry>>((resolve) =>
+              requestAnimationFrame(() => resolve(geometry())),
+            );
+          const first = await nextGeometry();
+          return [first, await nextGeometry()] as const;
+        },
         read(stop: boolean) {
           if (!stopped) {
             sampleState();
@@ -3372,7 +3419,7 @@ test.describe("B40 real palette press across a failed search reply (ADE-398)", (
         | undefined;
       let stage = "origin";
       let outcome = "inconclusive";
-      let failed = false;
+      let failure: { error: unknown } | undefined;
       try {
         await addControlCore(page, {
           available: true,
@@ -3468,8 +3515,20 @@ test.describe("B40 real palette press across a failed search reply (ADE-398)", (
           await releaseFirst();
         }
 
+        stage = "settle palette entrance";
+        const [firstFrame, start] = await probe.evaluate((probe) =>
+          probe.initialGeometry(),
+        );
+        snapshots.push(
+          { stage: "first frame after entrance", geometry: firstFrame },
+          { stage: "before move", geometry: start },
+        );
+        const unsettled = "Inconclusive: palette geometry did not settle";
+        expect(start.sheet, unsettled).toEqual(firstFrame.sheet);
+        expect(start.modelRect, unsettled).toEqual(firstFrame.modelRect);
+        expect(start.model, unsettled).toEqual(firstFrame.model);
+
         stage = "mouse down";
-        const start = await geometry("before move");
         const point = start.point;
         if (!point || !start.pressed || !start.hit || !start.option)
           throw new Error(
@@ -3494,6 +3553,7 @@ test.describe("B40 real palette press across a failed search reply (ADE-398)", (
         await page.mouse.down();
         const readPress = () => probe.evaluate((probe) => probe.read(false));
         const downTrace = await readPress();
+        expectPressPairs(downTrace.events);
         const down = downTrace.events.filter(
           (event) => event.phase === "capture",
         );
@@ -3614,14 +3674,16 @@ test.describe("B40 real palette press across a failed search reply (ADE-398)", (
         stage = "mouse up";
         await page.mouse.up();
         await manyFrames(page, 2);
-        const trace = await readPress();
+        const trace = await probe.evaluate((probe) => probe.read(true));
         expect(trace.dropped).toBe(0);
+        expectPressPairs(trace.events);
         if (scenario === "changed target")
           expect(
             trace.states.some(
               ({ at, state }) =>
+                nextReply !== undefined &&
                 at >= downAt &&
-                at <= nextReply!.at &&
+                at <= nextReply.at &&
                 state.query === "account" &&
                 !state.failedSearch,
             ),
@@ -3630,10 +3692,6 @@ test.describe("B40 real palette press across a failed search reply (ADE-398)", (
         const captured = trace.events.filter(
           (event) => event.phase === "capture",
         );
-        expect(
-          captured.some((event) => event.type === "pointercancel"),
-          "Inconclusive: pointer cancelled",
-        ).toBe(false);
         const ups = captured.filter(
           (event) => event.type === "pointerup" || event.type === "mouseup",
         );
@@ -3689,7 +3747,6 @@ test.describe("B40 real palette press across a failed search reply (ADE-398)", (
           outcome = "model step activated";
 
           stage = "original role arrival";
-          await probe.evaluate((probe) => probe.read(true));
           await target.click();
           await expect(palette).toBeHidden();
           await expect(page).toHaveURL(
@@ -3727,38 +3784,37 @@ test.describe("B40 real palette press across a failed search reply (ADE-398)", (
         }
         stage = "complete";
       } catch (error) {
-        failed = true;
-        throw error;
-      } finally {
-        const evidence = await recorder
-          ?.evaluate((probe) => probe.read(true))
-          .catch(() => null);
-        await recorder?.dispose().catch(() => {});
-        const search = await controlSearchComparison(page).catch(() => null);
-        try {
-          await writeFile(
-            info.outputPath("ade-398-palette-press.json"),
-            JSON.stringify(
-              {
-                scenario,
-                stage,
-                outcome,
-                failed: failed || !evidence || !search,
-                hitChange,
-                snapshots,
-                search,
-                evidence,
-              },
-              null,
-              2,
-            ),
-          );
-          if (!failed && (!evidence || !search))
-            throw new Error("Comparison evidence was unavailable");
-        } catch (error) {
-          if (!failed) throw error;
-        }
+        failure = { error };
       }
+      const evidence = await recorder
+        ?.evaluate((probe) => probe.read(true))
+        .catch(() => null);
+      await recorder?.dispose().catch(() => {});
+      const search = await controlSearchComparison(page).catch(() => null);
+      try {
+        await writeFile(
+          info.outputPath("ade-398-palette-press.json"),
+          JSON.stringify(
+            {
+              scenario,
+              stage,
+              outcome,
+              failed: failure !== undefined || !evidence || !search,
+              hitChange,
+              snapshots,
+              search,
+              evidence,
+            },
+            null,
+            2,
+          ),
+        );
+      } catch (error) {
+        failure ??= { error };
+      }
+      if (failure) throw failure.error;
+      if (!evidence || !search)
+        throw new Error("Comparison evidence was unavailable");
     });
   }
 });
