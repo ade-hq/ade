@@ -1,0 +1,32 @@
+name: model prices
+
+# Compares crates/ade-core/src/usage/rates.json with models.dev and reports the
+# differences in the job summary. It changes nothing and is not part of the
+# merge gate: a red run means that a price differs, or that models.dev could
+# not be read, and the summary says which.
+on:
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  model-prices:
+    name: Model prices against models.dev
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Compare the prices
+        run: node scripts/ci/price-check.mjs
