@@ -88,7 +88,11 @@ fn fixture_management() -> ! {
             let (saved, config, revision, digest) =
                 fixture_profile(request["profile"].as_str().unwrap());
             if config["edit_after_plan"] == true {
-                fs::write(saved["source_config"].as_str().unwrap(), format!("{config}\n")).unwrap();
+                fs::write(
+                    saved["source_config"].as_str().unwrap(),
+                    format!("{config}\n"),
+                )
+                .unwrap();
             }
             json!({ "ok": true, "plan": {
                 "launch": { "profile_revision": revision, "engine_exe": config["exe"] },

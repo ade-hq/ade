@@ -153,7 +153,8 @@ impl Bridge {
         if reply.get("state").is_none() {
             return accepted(reply);
         }
-        let status: HostStatus = serde_json::from_value(reply).map_err(|_| BridgeError::Protocol)?;
+        let status: HostStatus =
+            serde_json::from_value(reply).map_err(|_| BridgeError::Protocol)?;
         if status
             .instance_id
             .as_ref()
