@@ -38,7 +38,11 @@ export const newQuestion = uuid(21);
 export const readyTask = uuid(30);
 export const pendingTask = uuid(31);
 
-const storeProject = project(storeId, "store", "Склад", "team");
+/** Longer than a phone's screen is wide, so its rows wrap. */
+export const longProject =
+  "Личный кабинет покупателя и программа лояльности розничной сети";
+
+const storeProject = project(storeId, "store", longProject, "team");
 
 export const longTitle =
   "Перенести расчёт комиссии платёжного шлюза в отдельную службу и согласовать порядок отключения прежнего расчёта для всех магазинов, которые принимают оплату в нескольких валютах одновременно";
@@ -299,15 +303,15 @@ export const nothingKnown = () => {
   return setup;
 };
 
-/** `count` approvals and nothing else, the oldest first, of two projects in turn. */
-export const approvalsWait = (count: number) => {
+/** `count` approvals and nothing else, the oldest first, of the projects in turn. */
+export const approvalsWait = (count: number, projects = [teamId, singleId]) => {
   const setup = nothingWaits();
   setup.approvals = tenPending()
     .slice(0, count)
     .reverse()
     .map((item, index) => ({
       ...item,
-      project_id: index % 2 === 0 ? teamId : singleId,
+      project_id: projects[index % projects.length]!,
     }));
   return setup;
 };

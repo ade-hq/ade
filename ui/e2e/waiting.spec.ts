@@ -18,6 +18,7 @@ import {
   approvalsWait,
   besideOtherTabs,
   everythingWaits,
+  longProject,
   longTitle,
   longTitleWaits,
   newProposal,
@@ -40,7 +41,7 @@ const labels = {
   ru: {
     overview: "Обзор",
     nothing: "Ничего не ждёт",
-    proposalsFailed: "Не удалось прочитать предложения проекта «Склад».",
+    proposalsFailed: `Не удалось прочитать предложения проекта «${longProject}».`,
     approvalsFailed: "Не удалось прочитать запросы на разрешение.",
     retry: "Повторить",
     count: (count: number) => `Ждёт вас: ${String(count)}`,
@@ -51,7 +52,7 @@ const labels = {
   en: {
     overview: "Overview",
     nothing: "Nothing waiting",
-    proposalsFailed: "Could not read the proposals of “Склад”.",
+    proposalsFailed: `Could not read the proposals of “${longProject}”.`,
     approvalsFailed: "Could not read the approval requests.",
     retry: "Retry",
     count: (count: number) => `Waiting for you: ${String(count)}`,
@@ -108,6 +109,62 @@ async function settled(page: Page) {
   ).toHaveCount(0);
 }
 
+/**
+ * What a narrow row must not do: split a word of a project's name or of a
+ * button between two lines, or cut a row's time or a button.
+ */
+async function damaged(page: Page) {
+  return page.locator(".waiting-page").evaluate((root) => {
+    const shown = (selector: string) =>
+      [...root.querySelectorAll<HTMLElement>(selector)].filter(
+        (element) => element.getClientRects().length > 0,
+      );
+    /** How many lines each piece of the element's text takes. */
+    const lines = (element: Element, piece: RegExp) => {
+      const found: { text: string; lines: number }[] = [];
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        for (const match of (node.textContent ?? "").matchAll(piece)) {
+          const range = document.createRange();
+          range.setStart(node, match.index);
+          range.setEnd(node, match.index + match[0].length);
+          const rects = [...range.getClientRects()].filter(
+            (rect) => rect.width > 0,
+          );
+          const tops = new Set(rects.map((rect) => Math.round(rect.top)));
+          found.push({ text: match[0], lines: tops.size });
+        }
+      }
+      return found;
+    };
+    const split = [
+      ...shown(
+        ".waiting-where, .approval-project, button:not(.ov-row)",
+      ).flatMap(
+        // A line may end after a hyphen.
+        (element) => lines(element, /[^\s-]+/g),
+      ),
+      ...shown(".ov-row-meta").flatMap((element) => lines(element, /.+/g)),
+    ]
+      .filter((piece) => piece.lines > 1)
+      .map((piece) => `split: ${piece.text}`);
+    // Both widths are rounded, so one pixel says nothing.
+    const cut = shown("button, .ov-row-meta")
+      .filter((element) => {
+        const { left, right } = element.getBoundingClientRect();
+        return (
+          left < -1 ||
+          right > window.innerWidth + 1 ||
+          (element.clientWidth > 0 &&
+            element.scrollWidth > element.clientWidth + 1)
+        );
+      })
+      .map((element) => `cut: ${element.textContent ?? ""}`);
+    return [...split, ...cut];
+  });
+}
+
 async function noSideScroll(page: Page, width: number) {
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
@@ -129,6 +186,8 @@ for (const width of widths) {
         await document.fonts.ready;
       });
       await noSideScroll(page, width);
+      if (await page.locator(".waiting-page").isVisible())
+        expect(await damaged(page)).toEqual([]);
       await shot(page, {
         path: info.outputPath(`ade-441-${name}-${at}.png`),
         animations: "disabled",
@@ -139,14 +198,21 @@ for (const width of widths) {
     test(`everything that waits over the projects, ${at}`, async ({
       page,
     }, info) => {
-      await open(page, everythingWaits(), { width, language });
-      await expect(kind(page, "merges").locator("[data-waiting]")).toHaveCount(
-        1,
+      // Three projects, one with a long name, also among the approvals.
+      const { approvals } = approvalsWait(3, [teamId, storeId, singleId]);
+      await open(
+        page,
+        { ...everythingWaits(), approvals },
+        { width, language },
+      );
+      await expect(page.locator(".waiting-page [data-waiting]")).toHaveCount(
+        11,
       );
       await expect(
-        page.locator(".waiting-page [data-waiting], .waiting-page .approval"),
-      ).toHaveCount(9);
-      await frame(page, info, "list-two-projects");
+        kind(page, "approvals").locator(".approval-project"),
+      ).toHaveText(["Платёжный шлюз", longProject, "Сайт"]);
+      await expect(row(page, oldProposal)).toContainText(longProject);
+      await frame(page, info, "list-three-projects");
       await row(page, oldProposal).getByRole("button").first().click();
       await expect(
         row(page, oldProposal).locator(".owner-page-card"),
@@ -158,13 +224,18 @@ for (const width of widths) {
         row(page, agentTerminal).locator(".managed-approval pre"),
       ).toContainText("npm run build");
       await frame(page, info, "list-permission-open");
+      await row(page, agentTerminal).getByRole("button").first().click();
+      const asked = row(page, approvals[1]!.id);
+      await asked.getByRole("button").first().click();
+      await expect(asked.locator(".approval-actions")).toBeVisible();
+      await frame(page, info, "list-approval-open");
       if (width >= 1200) return;
       // The panel is behind the menu button here.
       await page.locator(".topbar-menu").click();
       await expect(
         page.locator("dialog.drawer[open] .section-count .visually-hidden"),
-      ).toHaveText(text.count(9));
-      await frame(page, info, "menu-two-projects", false);
+      ).toHaveText(text.count(11));
+      await frame(page, info, "menu-three-projects", false);
     });
 
     test(`a source that does not answer, ${at}`, async ({ page }, info) => {
@@ -252,7 +323,7 @@ test("the oldest comes first, each row names its project, and the panel counts t
   expect(await order(page, "questions")).toEqual([oldQuestion, newQuestion]);
   // The task whose check has not passed is not offered.
   expect(await order(page, "merges")).toEqual([readyTask]);
-  await expect(row(page, oldProposal)).toContainText("Склад");
+  await expect(row(page, oldProposal)).toContainText(longProject);
   await expect(row(page, singleProposal)).toContainText("Сайт");
   await expect(row(page, newQuestion)).toContainText("Платёжный шлюз");
   await expect(row(page, workerTerminal)).toContainText("Платёжный шлюз");
