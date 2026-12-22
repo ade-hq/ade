@@ -21,6 +21,7 @@ import {
   type Repository,
 } from "./data/projects-source";
 import { readDataChoice } from "./data/source-choice";
+import { afterFirstFrame } from "./first-frame";
 import { desktopCarrier, restartDesktopCore } from "./ipc/carriers";
 import { CoreClient } from "./ipc/client";
 import { LanUnreachable, PairingPage } from "./lan/PairingPage";
@@ -114,8 +115,9 @@ function showApp() {
 if (desktop) {
   showApp();
   // The window reports ready first, then reaches the core: the smoke run
-  // ends at ready and starts no core.
-  requestAnimationFrame(() => {
+  // ends at ready and starts no core. A window opened behind another one has
+  // no frames, and it reaches the core all the same.
+  afterFirstFrame(() => {
     const ready = app.querySelector("[data-ui-ready]")
       ? invoke("ui_ready")
       : Promise.resolve();
