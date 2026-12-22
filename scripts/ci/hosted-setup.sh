@@ -64,6 +64,17 @@ linux_only() {
   }
 }
 
+# One part of apt_install. apt's output goes to a file, shown only in its last lines on failure;
+# errors go to the job log. Prints the seconds and returns the command's status.
+apt_part() {
+  local what=$1 log="$tools/apt.log" start=$SECONDS status=0
+  shift
+  "$@" >"$log" || status=$?
+  echo "apt $what: $((SECONDS - start)) s"
+  [[ $status -eq 0 ]] || tail -n 20 "$log"
+  return "$status"
+}
+
 apt_install() {
   linux_only apt
   local ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
@@ -73,7 +84,35 @@ apt_install() {
   echo 'Active apt sources for ADE:'
   grep -h '^deb\|^URIs' "$ubuntu_sources"
   sudo apt-get "${sources[@]}" -o APT::Update::Error-Mode=any update
-  sudo DEBIAN_FRONTEND=noninteractive apt-get "${sources[@]}" install -y -qq --no-install-recommends "$@" >/dev/null
+  # Not -qq: the last lines of a failed download then show what it was fetching.
+  local -a install=("${sources[@]}" install -y -q --no-install-recommends) limit
+  local attempt status reason
+  # Download alone first: it is safe to stop, and the cache keeps what has arrived. The limit is
+  # inside sudo, so apt-get itself ends and frees its lock. The last attempt has none, so that a
+  # slow download that works still passes; the job's limit bounds it.
+  for attempt in 1 2 3; do
+    limit=()
+    [[ $attempt -eq 3 ]] || limit=(timeout --kill-after=10s 90s)
+    status=0
+    apt_part "download, attempt $attempt" \
+      sudo "${limit[@]}" apt-get "${install[@]}" --download-only "$@" || status=$?
+    [[ $status -ne 0 ]] || break
+    reason="apt-get failed with exit status $status"
+    if [[ ${#limit[@]} -gt 0 && ($status -eq 124 || $status -eq 137) ]]; then
+      reason="time limit reached (exit status $status)"
+    fi
+    echo "apt download, attempt $attempt: $reason" >&2
+  done
+  [[ $status -eq 0 ]] || {
+    echo 'apt could not download the ADE system packages in 3 attempts' >&2
+    exit 1
+  }
+  # No time limit here: a stopped dpkg leaves the system half installed.
+  apt_part install \
+    sudo DEBIAN_FRONTEND=noninteractive apt-get "${install[@]}" --no-download "$@" || {
+    echo "apt could not install the ADE system packages: exit status $?" >&2
+    exit 1
+  }
   echo 'ADE system packages installed successfully'
 }
 
