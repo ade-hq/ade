@@ -605,9 +605,11 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await capture("full-models", '.usage[data-usage="models"]');
   await open("overview");
   await capture("full-restore", ".restore-summary", { scroll: true });
-  await capture("full-approvals", ".approvals-page .approvals-project", {
-    scroll: true,
-  });
+  await capture(
+    "full-approvals",
+    '.waiting-page .waiting-kind[data-kind="approvals"]',
+    { scroll: true },
+  );
   await openSettings("accounts");
   await capture("full-accounts", '.settings-section[data-settings="accounts"]');
   await capture(
