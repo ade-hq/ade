@@ -66,6 +66,20 @@ describe("an agent's Markdown", () => {
       ]);
   });
 
+  it("takes code from its own block, not from a lookalike before it", () => {
+    const spaces = "```make\nall:\n    cc x\n```";
+    const tabs = "```make\nall:\n\tcc x\n```";
+    for (const before of [
+      `<pre>\n${spaces}\n</pre>`,
+      `\`\`\`\`md\n${spaces}\n\`\`\`\``,
+    ])
+      expect(code(`${before}\n\n${tabs}`).at(-1), before).toEqual({
+        kind: "code",
+        label: "make",
+        value: "all:\n\tcc x",
+      });
+  });
+
   it("keeps CRLF line breaks inside the code and none at its end", () => {
     const windows = (text: string) => text.replaceAll("\n", "\r\n");
     expect(code(windows(`Run:\n${fenced}\nand look.`))).toEqual([
@@ -91,6 +105,14 @@ describe("an agent's Markdown", () => {
       ]);
     expect(code("```")).toEqual([{ kind: "partial", label: "", value: "" }]);
     expect(code("- one\n  ```sh\n  ls\n\nafter")[0]?.kind).toBe("partial");
+    // A closing fence has at most three spaces before it.
+    const open = "```md\ntext\n    ```";
+    expect(code(open)).toEqual([
+      { kind: "partial", label: "md", value: "text\n    ```" },
+    ]);
+    expect(code(`${open}\n   \`\`\``)).toEqual([
+      { kind: "code", label: "md", value: "text\n    ```" },
+    ]);
   });
 
   it("opens HTTP(S) targets only and keeps the others' source", () => {
@@ -157,10 +179,44 @@ describe("an agent's Markdown", () => {
     ).toEqual(["~~gone~~"]);
   });
 
-  it("falls back to the source when the nesting is too deep to parse", () => {
-    const body = "> ".repeat(4000) + "x";
-    const tokens = parseMarkdown(body);
-    expect(tokens).toHaveLength(1);
-    expect(tokens[0]?.raw).toBe(body);
+  it("shows marks repeated in a loop as source instead of nesting them", () => {
+    const depth = (tokens: MarkedToken[]): number =>
+      Math.max(
+        0,
+        ...tokens.map((token) =>
+          token.type === "list"
+            ? 1 +
+              Math.max(...token.items.map((item) => depth(known(item.tokens))))
+            : "tokens" in token
+              ? 1 + depth(known(token.tokens))
+              : 1,
+        ),
+      );
+    const size = 64 * 1024;
+    const loop = (mark: string) => mark.repeat(size / mark.length) + "x";
+    for (const mark of ["> ", ">", "- ", "1. ", "> - "]) {
+      const body = loop(mark);
+      const tokens = parseMarkdown(body);
+      expect(
+        tokens.map(({ type }) => type),
+        mark,
+      ).toEqual(["paragraph"]);
+      expect(tokens[0]?.raw === body, mark).toBe(true);
+    }
+    for (const [open, close] of [
+      ["**a ", " b**"],
+      ["*a ", " b*"],
+      ["~~a ", " b~~"],
+    ] as const) {
+      const body = `${open.repeat(size / 8)}x${close.repeat(size / 8)}`;
+      const tokens = parseMarkdown(body);
+      expect(tokens.map(({ raw }) => raw).join("") === body, open).toBe(true);
+      expect(depth(tokens), open).toBeLessThan(16);
+    }
+    // A list that goes one step deeper on every line.
+    const steps = Array.from({ length: 40 }, (_, n) => "  ".repeat(n) + "- a");
+    expect(depth(parseMarkdown(steps.join("\n")))).toBeLessThan(16);
+    // Twelve quotes inside each other are still quotes.
+    expect(parseMarkdown("> ".repeat(12) + "x")[0]?.type).toBe("blockquote");
   });
 });

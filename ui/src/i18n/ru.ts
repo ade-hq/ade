@@ -1239,6 +1239,7 @@ export const ru: typeof en = {
       table: "Таблица",
       taskDone: "Сделано",
       taskOpen: "Не сделано",
+      image: "Картинка",
     },
     screenReader: "Экранный диктор в терминале",
     attach: "Подключить",

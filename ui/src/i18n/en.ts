@@ -1243,6 +1243,7 @@ export const en = {
       table: "Table",
       taskDone: "Done",
       taskOpen: "Not done",
+      image: "Image",
     },
     screenReader: "Terminal screen reader",
     attach: "Attach",

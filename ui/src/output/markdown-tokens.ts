@@ -7,17 +7,72 @@ import {
   type MarkedToken,
   type Token,
   type Tokens,
+  type TokensList,
 } from "marked";
 import { shell, trimUrl, webTarget, type OutputAction } from "./detect";
 
-/** Containers inside each other past this are shown as their source. */
-export const MAX_DEPTH = 12;
+/** Marks inside each other past this are not parsed but shown as source. */
+const MAX_DEPTH = 12;
+/** A line that starts with more quote and list marks than that. */
+const nestedMarks = new RegExp(
+  `^(?:[ \\t]*(?:>|(?:[-*+]|\\d{1,9}[.)])(?=[ \\t]))){${MAX_DEPTH + 1}}`,
+);
 
 const bareLink = /^https?:\/\/[^\s<>"'`«»“”‘’]+/i;
+
+/**
+ * A model that repeats a mark in a loop would keep marked busy for seconds: its
+ * time grows with the square of the nesting. Text past the limit stays as it is.
+ */
+class AgentLexer extends Lexer {
+  private depth = 0;
+
+  override blockTokens(
+    src: string,
+    tokens?: Token[],
+    clipped?: boolean,
+  ): Token[];
+  override blockTokens(
+    src: string,
+    tokens?: TokensList,
+    clipped?: boolean,
+  ): TokensList;
+  override blockTokens(src: string, tokens?: Token[], clipped?: boolean) {
+    return this.nested(src, tokens, () =>
+      super.blockTokens(src, tokens, clipped),
+    );
+  }
+
+  override inlineTokens(src: string, tokens?: Token[]) {
+    return this.nested(src, tokens, () => super.inlineTokens(src, tokens));
+  }
+
+  private nested(src: string, tokens: Token[] = [], lex: () => Token[]) {
+    // The text itself is the first call.
+    if (this.depth > MAX_DEPTH) {
+      if (src) tokens.push({ type: "text", raw: src, text: src });
+      return tokens;
+    }
+    this.depth++;
+    try {
+      return lex();
+    } finally {
+      this.depth--;
+    }
+  }
+}
 
 class AgentTokenizer extends Tokenizer {
   constructor(private readonly cut: string | undefined) {
     super();
+  }
+
+  override blockquote(src: string): Tokens.Blockquote | undefined {
+    return nestedMarks.test(src) ? undefined : super.blockquote(src);
+  }
+
+  override list(src: string): Tokens.List | undefined {
+    return nestedMarks.test(src) ? undefined : super.list(src);
   }
 
   /** Bare HTTP(S) addresses only, ended by the same rule as in the terminal. */
@@ -61,32 +116,41 @@ export function known(tokens: Token[] | undefined): MarkedToken[] {
 }
 
 export function parseMarkdown(body: string, truncated = false): MarkedToken[] {
-  let tokens: MarkedToken[];
-  try {
-    tokens = known(
-      new Lexer({
-        gfm: true,
-        tokenizer: new AgentTokenizer(truncated ? body : undefined),
-      }).lex(body),
-    );
-  } catch {
-    // Thousands of nested quotes or lists run marked out of stack.
-    return [{ type: "text", raw: body, text: body }];
-  }
-  const blocks = codeTokens(tokens);
-  // The line end before the closing fence is not part of the code.
-  for (const token of blocks) token.text = token.text.replace(/\n$/, "");
-  if (/[\t\r]/.test(body)) restoreCode(body, blocks);
+  const tokens = known(
+    new AgentLexer({
+      gfm: true,
+      tokenizer: new AgentTokenizer(truncated ? body : undefined),
+    }).lex(body),
+  );
+  finishCode(tokens, body.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g) ?? [], 0);
   return tokens;
 }
 
-function codeTokens(tokens: MarkedToken[]): Tokens.Code[] {
-  return tokens.flatMap((token) => {
-    if (token.type === "code") return [token];
-    if (token.type === "list")
-      return token.items.flatMap((item) => codeTokens(known(item.tokens)));
-    return token.type === "blockquote" ? codeTokens(known(token.tokens)) : [];
-  });
+/**
+ * Gives every code block the agent's own text. A token's `raw` has the line
+ * breaks of its source, so the ones before it give the block's first line.
+ */
+function finishCode(tokens: MarkedToken[], lines: string[], line: number) {
+  for (const token of tokens) {
+    if (token.type === "code") {
+      // The line end before the closing fence is not part of the code.
+      token.text = token.text.replace(/\n$/, "");
+      token.text = sourceCode(token, lines, line) ?? token.text;
+    } else if (token.type === "blockquote") {
+      finishCode(known(token.tokens), lines, line);
+    } else if (token.type === "list") {
+      let at = line;
+      for (const item of token.items) {
+        finishCode(known(item.tokens), lines, at);
+        at += lineBreaks(item.raw);
+      }
+    }
+    line += lineBreaks(token.raw);
+  }
+}
+
+function lineBreaks(raw: string): number {
+  return raw.split("\n").length - 1;
 }
 
 /** Columns that `text` takes from the start of a line, with tabs at every 4. */
@@ -107,61 +171,43 @@ function fromColumn(line: string, column: number): string {
 }
 
 /**
- * marked turns CRLF into LF, and some of the tabs that indent code inside
- * lists and quotes into spaces. Copied code must be the agent's own, so each
- * block is found again in the source and its lines are taken from there.
+ * The text of a block that starts at line `first` of the source. marked turns
+ * CRLF into LF, and some of the tabs that indent code inside lists and quotes
+ * into spaces; a copy must have the agent's own.
  */
-function restoreCode(body: string, blocks: Tokens.Code[]) {
-  const lines = body.split("\n");
-  const plain = lines.map((line) => line.replace(/\r$/, ""));
-  let from = 0;
-  for (const token of blocks) {
-    const rows = token.text.split("\n");
-    const fence =
-      token.codeBlockStyle === "indented"
-        ? undefined
-        : token.raw.split("\n", 1)[0]?.trim();
-    // The block's text starts at the column of its fence or first line.
-    const opening = fence ?? rows[0]?.trimStart() ?? "";
-    const inset = fence ? 0 : columns(rows[0] ?? "") - opening.length;
-    for (let at = from; at < lines.length; at++) {
-      const line = plain[at]?.trimEnd() ?? "";
-      if (!line.endsWith(opening.trimEnd())) continue;
-      const first = fence ? at + 1 : at;
-      const column =
-        columns(line.slice(0, line.length - opening.trimEnd().length)) - inset;
-      const source = rows.map((row, index) =>
-        // The end of an unfinished block can lie past the last line.
-        row.trim() ? fromColumn(plain[first + index] ?? "", column) : row,
-      );
-      if (
-        !source.every(
-          (row, index) => row.trimStart() === rows[index]?.trimStart(),
-        )
-      )
-        continue;
-      token.text = source
-        .map((row, index) =>
-          index < rows.length - 1 && lines[first + index]?.endsWith("\r")
-            ? row + "\r"
-            : row,
-        )
-        .join("\n");
-      from = first + rows.length;
-      break;
-    }
+function sourceCode(
+  token: Tokens.Code,
+  lines: string[],
+  first: number,
+): string | undefined {
+  const rows = token.text.split("\n");
+  const fenced = token.codeBlockStyle !== "indented";
+  const opening =
+    (fenced ? token.raw.split("\n", 1)[0] : rows[0])?.trim() ?? "";
+  const start = lines[first]?.trimEnd() ?? "";
+  if (!start.endsWith(opening)) return;
+  // The block's text starts at the column of its fence or first line.
+  const column =
+    columns(start.slice(0, start.length - opening.length)) -
+    (fenced ? 0 : columns(/^\s*/.exec(rows[0] ?? "")?.[0] ?? ""));
+  let text = "";
+  for (const [index, row] of rows.entries()) {
+    const line = lines[first + index + (fenced ? 1 : 0)] ?? "";
+    const own = line.replace(/[\r\n]+$/, "");
+    const source = row.trim() ? fromColumn(own, column) : row;
+    if (source.trimStart() !== row.trimStart()) return;
+    text += source;
+    if (index < rows.length - 1) text += line.slice(own.length);
   }
+  return text;
 }
 
-/** Whether a fenced block has its closing fence. */
+/** Whether a fenced block has its closing fence, by marked's own rule. */
 function closed(raw: string): boolean {
   const marker = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1];
   if (!marker) return true;
-  const last = raw.trimEnd().split("\n").slice(1).at(-1)?.trim() ?? "";
-  return (
-    last.length >= marker.length &&
-    last === marker.charAt(0).repeat(last.length)
-  );
+  const last = raw.trimEnd().split("\n").slice(1).at(-1) ?? "";
+  return new RegExp(`^ {0,3}${marker}${marker.charAt(0)}*$`).test(last);
 }
 
 /** A code block as the row that shows and copies it. */
@@ -191,6 +237,7 @@ function plainText(tokens: MarkedToken[]): string {
           return plainText(known(token.tokens));
         case "codespan":
         case "escape":
+        case "image":
           return token.text;
         case "br":
           return " ";

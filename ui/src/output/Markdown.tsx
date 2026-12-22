@@ -3,12 +3,11 @@
 // their source, and nothing here writes HTML into the page.
 import { isTauri } from "@tauri-apps/api/core";
 import type { MarkedToken, Token, Tokens } from "marked";
-import { createMemo } from "solid-js";
+import { createMemo, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { strings } from "../strings";
 import { webTarget, type OutputAction } from "./detect";
 import {
-  MAX_DEPTH,
   codeAction,
   known,
   linkAction,
@@ -20,6 +19,50 @@ import { ReplyLink } from "./ReplyLink";
 import "./markdown.css";
 
 const text = strings.terminal.output;
+
+/**
+ * Text with its long unspaced runs (addresses, paths, hashes) marked: in a
+ * table those break inside their cell, and other words never do.
+ */
+function words(value: string): JSX.Element {
+  const parts = value.split(/(\S{21,})/);
+  if (parts.length === 1) return value;
+  return parts.map((part, index) =>
+    index % 2 ? <span class="markdown-long">{part}</span> : part,
+  );
+}
+
+/** A table that scrolls in its own box and shows at which sides it has more. */
+function ScrollingTable(props: { children: JSX.Element }) {
+  let scroll!: HTMLDivElement;
+  const showMore = () => {
+    const start = scroll.scrollLeft;
+    const end = scroll.scrollWidth - scroll.clientWidth - start;
+    scroll.toggleAttribute("data-more-start", start > 0.5);
+    scroll.toggleAttribute("data-more-end", end > 0.5);
+  };
+  const observer = new ResizeObserver(showMore);
+  onCleanup(() => observer.disconnect());
+  return (
+    <div class="markdown-table">
+      <div
+        ref={(element) => {
+          scroll = element;
+          observer.observe(element);
+        }}
+        class="markdown-table-scroll"
+        role="region"
+        aria-label={text.table}
+        tabindex="0"
+        onScroll={showMore}
+      >
+        <table ref={(element) => observer.observe(element)}>
+          {props.children}
+        </table>
+      </div>
+    </div>
+  );
+}
 
 export function Markdown(props: {
   body: string;
@@ -33,39 +76,49 @@ export function Markdown(props: {
   // Parsed again only when this text changes.
   const tokens = createMemo(() => parseMarkdown(props.body, props.truncated));
 
-  const link = (item: OutputAction, raw: string) => (
-    <ReplyLink item={item} desktop={desktop} raw={raw} />
-  );
+  const link = (item: OutputAction, raw: string) => {
+    const shown = <ReplyLink item={item} desktop={desktop} raw={raw} />;
+    return /\S{21}/.test((webTarget(item.value) && item.label) || raw) ? (
+      <span class="markdown-long">{shown}</span>
+    ) : (
+      shown
+    );
+  };
 
-  function inline(children: Token[] | undefined, depth: number): JSX.Element {
-    return known(children).map((token) => inlineToken(token, depth + 1));
+  function inline(children: Token[] | undefined): JSX.Element {
+    return known(children).map((token) => inlineToken(token));
   }
 
-  function inlineToken(token: MarkedToken, depth: number): JSX.Element {
-    if (depth > MAX_DEPTH) return token.raw;
+  function inlineToken(token: MarkedToken): JSX.Element {
     switch (token.type) {
       case "text":
-        return token.tokens ? inline(token.tokens, depth) : token.raw;
+        return token.tokens ? inline(token.tokens) : words(token.raw);
       case "escape":
         return token.text;
       case "strong":
-        return <strong>{inline(token.tokens, depth)}</strong>;
+        return <strong>{inline(token.tokens)}</strong>;
       case "em":
-        return <em>{inline(token.tokens, depth)}</em>;
+        return <em>{inline(token.tokens)}</em>;
       case "del":
-        return <del>{inline(token.tokens, depth)}</del>;
+        return <del>{inline(token.tokens)}</del>;
       case "codespan":
         return webTarget(token.text) ? (
           link(linkAction(token.text), token.raw)
         ) : (
           <code class="markdown-code" translate="no">
-            {token.text}
+            {words(token.text)}
           </code>
         );
       case "br":
         return <br />;
       case "link":
         return link(tokenLink(token), token.raw);
+      case "image":
+        // Never loaded: the reader opens it if they want to.
+        return link(
+          linkAction(token.href, token.text.trim() || text.image),
+          token.raw,
+        );
       case "checkbox":
         return (
           <input
@@ -76,31 +129,30 @@ export function Markdown(props: {
           />
         );
       default:
-        return token.raw;
+        return words(token.raw);
     }
   }
 
-  function blocks(children: Token[] | undefined, depth: number): JSX.Element {
-    return known(children).map((token) => block(token, depth + 1));
+  function blocks(children: Token[] | undefined): JSX.Element {
+    return known(children).map((token) => block(token));
   }
 
-  function block(token: MarkedToken, depth: number): JSX.Element {
-    if (depth > MAX_DEPTH) return token.raw;
+  function block(token: MarkedToken): JSX.Element {
     switch (token.type) {
       case "space":
         return null;
       case "heading":
         return props.heading === 5 ? (
           <h5 class="markdown-heading" data-depth={token.depth}>
-            {inline(token.tokens, depth)}
+            {inline(token.tokens)}
           </h5>
         ) : (
           <h6 class="markdown-heading" data-depth={token.depth}>
-            {inline(token.tokens, depth)}
+            {inline(token.tokens)}
           </h6>
         );
       case "paragraph":
-        return <p>{inline(token.tokens, depth)}</p>;
+        return <p>{inline(token.tokens)}</p>;
       case "code":
         return (
           <OutputRow
@@ -112,14 +164,12 @@ export function Markdown(props: {
         );
       case "blockquote":
         return (
-          <blockquote class="markdown-flow">
-            {blocks(token.tokens, depth)}
-          </blockquote>
+          <blockquote class="markdown-flow">{blocks(token.tokens)}</blockquote>
         );
       case "list":
-        return list(token, depth);
+        return list(token);
       case "table":
-        return table(token, depth);
+        return table(token);
       case "hr":
         return <hr />;
       case "html":
@@ -135,15 +185,15 @@ export function Markdown(props: {
         );
       }
       default:
-        return inlineToken(token, depth);
+        return inlineToken(token);
     }
   }
 
-  function list(token: Tokens.List, depth: number) {
+  function list(token: Tokens.List) {
     const items = () =>
       token.items.map((item) => (
         <li class={["markdown-flow", { "markdown-task": item.task }]}>
-          {blocks(item.tokens, depth)}
+          {blocks(item.tokens)}
         </li>
       ));
     if (!token.ordered) return <ul class="markdown-list">{items()}</ul>;
@@ -162,39 +212,32 @@ export function Markdown(props: {
     );
   }
 
-  function table(token: Tokens.Table, depth: number) {
+  function table(token: Tokens.Table) {
     return (
-      <div
-        class="markdown-table"
-        role="region"
-        aria-label={text.table}
-        tabindex="0"
-      >
-        <table>
-          <thead>
+      <ScrollingTable>
+        <thead>
+          <tr>
+            {token.header.map((cell) => (
+              <th scope="col" data-align={cell.align ?? undefined}>
+                {inline(cell.tokens)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {token.rows.map((row) => (
             <tr>
-              {token.header.map((cell) => (
-                <th scope="col" data-align={cell.align ?? undefined}>
-                  {inline(cell.tokens, depth)}
-                </th>
+              {row.map((cell) => (
+                <td data-align={cell.align ?? undefined}>
+                  {inline(cell.tokens)}
+                </td>
               ))}
             </tr>
-          </thead>
-          <tbody>
-            {token.rows.map((row) => (
-              <tr>
-                {row.map((cell) => (
-                  <td data-align={cell.align ?? undefined}>
-                    {inline(cell.tokens, depth)}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+          ))}
+        </tbody>
+      </ScrollingTable>
     );
   }
 
-  return <div class="markdown">{blocks(tokens(), 0)}</div>;
+  return <div class="markdown">{blocks(tokens())}</div>;
 }

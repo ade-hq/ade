@@ -1,6 +1,7 @@
 /* An agent's Markdown. The line breaks and tabs of the source are kept, as
-   they are what a selection copies. Only a word longer than its line breaks;
-   tables and code scroll in their own box, so nothing widens the page. */
+   they are what a selection copies. Only a word longer than its line breaks.
+   A table scrolls sideways in its own box. Code wraps at its spaces, and its
+   box scrolls when it is taller, or when one word is longer than a line. */
 .markdown {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -16,7 +17,23 @@
 }
 
 .markdown .output-row {
+  row-gap: 0;
   white-space: normal;
+}
+
+/* The language stands right above the code. The copy button keeps its size and
+   takes the room from the block's own padding. */
+.markdown .output-code-header {
+  align-items: end;
+  margin-block-start: calc(-1 * var(--space-1));
+}
+
+.markdown .output-value ~ :is(.output-label, .output-copy-field) {
+  margin-block-start: var(--space-2);
+}
+
+.markdown .output-value ~ .output-status:not(:empty) {
+  margin-block-start: var(--space-2);
 }
 
 /* Headings stay close to the text's size: the page's own are above them. */
@@ -117,23 +134,68 @@
 }
 
 .markdown-table {
+  --table-fade: 2rem;
+
   max-inline-size: 100%;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
+  min-inline-size: 0;
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
 }
 
-.markdown-table:focus-visible {
+/* The frame has the focus ring, out of the fade below. */
+.markdown-table:has(> :focus-visible) {
   outline: 2px solid var(--accent-primary);
   outline-offset: 2px;
+}
+
+.markdown-table-scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  outline: none;
+}
+
+/* Markdown.tsx marks the sides that have more, as the project's tabs do. */
+.markdown-table-scroll[data-more-start] {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    var(--text) var(--table-fade)
+  );
+}
+
+.markdown-table-scroll[data-more-end] {
+  mask-image: linear-gradient(
+    to left,
+    transparent,
+    var(--text) var(--table-fade)
+  );
+}
+
+.markdown-table-scroll[data-more-start][data-more-end] {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    var(--text) var(--table-fade),
+    var(--text) calc(100% - var(--table-fade)),
+    transparent
+  );
 }
 
 .markdown-table table {
   min-inline-size: 100%;
   border-collapse: collapse;
-  /* A word that does not fit widens the table, which then scrolls. */
+  /* Many columns widen the table, which then scrolls. */
   overflow-wrap: normal;
+}
+
+/* One long run, marked by Markdown.tsx, takes the room its column has and
+   breaks there. It asks for a readable width and leaves the rest to others. */
+.markdown-table .markdown-long {
+  display: inline-block;
+  min-inline-size: 10ch;
+  overflow-wrap: anywhere;
+  vertical-align: top;
 }
 
 .markdown-table :is(th, td) {

@@ -44,8 +44,9 @@ const makefile = "build:\n\tcargo build \\\n\t\t--release\n\n  # end";
 const indent = (text: string, by: string) => text.replace(/^(?=.)/gm, () => by);
 const html = "<strong data-fixture-html>HTML</strong>";
 const htmlBlock = '<div data-fixture-html>\n<img src="x">\n</div>';
-const image = "![chart](https://destination.example/chart.png)";
+const chart = "https://destination.example/chart.png";
 const unsafe = [
+  "![four](javascript:alert(3))",
   "[one](javascript:alert(1))",
   "[two](data:text/html,hello)",
   "<javascript:alert(2)>",
@@ -62,6 +63,8 @@ const copy = {
     table: "Table",
     done: "Done",
     open: "Not done",
+    image: "Image",
+    caption: "Load over a day",
     review: "Review",
     report: "Report: Round 1",
     title: "Result of the check",
@@ -90,6 +93,8 @@ const copy = {
     table: "Таблица",
     done: "Сделано",
     open: "Не сделано",
+    image: "Картинка",
+    caption: "Нагрузка за сутки",
     review: "Ревью",
     report: "Отчёт: Круг 1",
     title: "Результат проверки",
@@ -135,7 +140,7 @@ function everything(locale: Locale): string {
     `| ${text.header.join(" | ")} |\n| --- | :-: | --: |\n| \`src/app.ts\` | ${text.state} | 12 |\n| \`src/view.ts\` | ${text.state} | 7 |`,
     "---",
     `### ${text.small}`,
-    `${html} ${image}`,
+    `${html} ![${text.caption}](${chart}) ![](${chart})`,
     htmlBlock,
     unsafe.join(" "),
   ].join("\n\n");
@@ -148,10 +153,15 @@ const longPath = "crates/core/src/validation/requests/incoming/registry.rs";
 /** Things that are wider than any window; the last fence was cut. */
 function wide(locale: Locale): string {
   const text = copy[locale];
-  const row = `| core | ${text.wideCell} | ${longPath} | core | ${text.state} | ${text.wideCell} |`;
+  // Sixteen more short columns: wider than any of the windows.
+  const more = (cell: (n: number) => string) =>
+    Array.from({ length: 16 }, (_, n) => ` ${cell(n)} |`).join("");
+  const row = `| core | ${text.wideCell} | ${longPath} | core | ${text.state} | ${text.wideCell} |${more((n) => `${40 + n} ms`)}`;
   return [
     `## ${text.wideTitle}`,
-    `| ${text.wideHeader.join(" | ")} |\n|${" --- |".repeat(6)}\n${`${row}\n`.repeat(3)}| ${longWord} | 1 | 2 | 3 | 4 | 5 |`,
+    `| ${text.wideHeader.join(" | ")} |${more((n) => `1.${n}`)}\n|${" --- |".repeat(22)}\n${`${row}\n`.repeat(3)}`,
+    // One long word beside short columns: all of them stay in view.
+    `| ${text.header.join(" | ")} |\n| --- | --- | --- |\n| ${longWord} | ${text.state} | 7 |\n| \`${longPath}\` | ${text.state} | 12 |`,
     longWord,
     `- ${longWord}`,
     `\`${longWord}\``,
@@ -599,16 +609,11 @@ async function open(
   });
   await page.goto(`/?project=${teamId}&${tab}`);
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
-  if (width === 1024)
-    // Show the desktop rail beside the content, as in the other captures.
-    await page.addStyleTag({
-      content: `
-        .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-        .sections { grid-row: 2; grid-column: 1; display: flex; }
-        .shell { grid-row: 2; grid-column: 2; }
-        .topbar-menu { display: none; }
-      `,
-    });
+  // The app keeps the sections beside the content from 1200 px on. Below that
+  // they open over it from the menu, and the frames show it that way.
+  await expect(page.locator(".sections")).toBeVisible({
+    visible: width >= 1200,
+  });
 }
 
 async function openDialogue(
@@ -664,22 +669,62 @@ function widened(view: Locator): Promise<string[]> {
   });
 }
 
-/** Words of the text, outside code blocks, that break between two letters. */
+/**
+ * Words of the text, outside code blocks, that break between two letters
+ * without need. An address or a path longer than a line must break somewhere,
+ * so a word counts only when the unspaced run around it would fit one line of
+ * its block. In a table every run of up to 20 characters stays whole.
+ */
 function brokenWords(view: Locator): Promise<string[]> {
   return view.evaluate((element) => {
     const found: string[] = [];
+    const blocks = new Map<Element, Text[]>();
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
-      const node = walker.currentNode;
-      if (node.parentElement?.closest("pre")) continue;
-      for (const word of (node.textContent ?? "").matchAll(/\p{L}+/gu)) {
-        if (word[0].length > 60) continue;
-        const range = new Range();
-        range.setStart(node, word.index);
-        range.setEnd(node, word.index + word[0].length);
-        const tops = [...range.getClientRects()].map((rect) => rect.top);
-        if (tops.length && Math.max(...tops) - Math.min(...tops) > 4)
-          found.push(word[0]);
+      const node = walker.currentNode as Text;
+      let block = node.parentElement!;
+      if (block.closest("pre")) continue;
+      while (getComputedStyle(block).display.startsWith("inline"))
+        block = block.parentElement!;
+      blocks.set(block, [...(blocks.get(block) ?? []), node]);
+    }
+    for (const [block, nodes] of blocks) {
+      const text = nodes.map((node) => node.data).join("");
+      const lines = (from: number, to: number) => {
+        const rects: DOMRect[] = [];
+        let start = 0;
+        for (const node of nodes) {
+          const end = start + node.length;
+          if (from < end && to > start) {
+            const range = new Range();
+            range.setStart(node, Math.max(from, start) - start);
+            range.setEnd(node, Math.min(to, end) - start);
+            rects.push(...range.getClientRects());
+          }
+          start = end;
+        }
+        return rects;
+      };
+      const style = getComputedStyle(block);
+      const room =
+        block.clientWidth -
+        parseFloat(style.paddingLeft) -
+        parseFloat(style.paddingRight);
+      for (const run of text.matchAll(/\S+/g)) {
+        const width = lines(run.index, run.index + run[0].length).reduce(
+          (sum, rect) => sum + rect.width,
+          0,
+        );
+        const whole = block.closest("td, th")
+          ? run[0].length <= 20
+          : width <= room;
+        if (!whole) continue;
+        for (const word of run[0].matchAll(/\p{L}+/gu)) {
+          const from = run.index + word.index;
+          const tops = lines(from, from + word[0].length).map(({ top }) => top);
+          if (tops.length && Math.max(...tops) - Math.min(...tops) > 4)
+            found.push(word[0]);
+        }
       }
     }
     return found;
@@ -706,17 +751,26 @@ function cellOf(line: Locator, letter: string): Promise<number | undefined> {
 }
 
 /** What every place that shows an agent's Markdown must hold to. */
-async function expectSafe(view: Locator, heading: 5 | 6) {
+async function expectSafe(view: Locator, heading: 5 | 6, locale: Locale) {
+  await expect(view.locator(".markdown-heading").nth(1)).toBeVisible();
   expect(await widened(view)).toEqual([]);
   expect(await brokenWords(view)).toEqual([]);
   // Raw HTML and images are text; the only addresses are HTTP(S).
   await expect(view.locator("[data-fixture-html], img, script")).toHaveCount(0);
-  for (const source of [html, image, htmlBlock, ...unsafe])
+  for (const source of [html, htmlBlock, ...unsafe])
     await expect.poll(() => view.textContent()).toContain(source);
   const addresses = await view
     .locator("a")
     .evaluateAll((links) => links.map((link) => link.getAttribute("href")));
-  expect(addresses).toEqual([guide, guide]);
+  expect(addresses).toEqual([guide, guide, chart, chart]);
+  // An image is a link with its caption and host.
+  for (const name of [copy[locale].caption, copy[locale].image])
+    await expect(
+      view
+        .locator(".dialogue-link-preview")
+        .filter({ has: view.page().getByRole("link", { name, exact: true }) })
+        .locator(".dialogue-link-target"),
+    ).toHaveText("(destination.example)");
   // One level for all headings, under the page's own.
   const headings = view.locator(":is(h1, h2, h3, h4, h5, h6)");
   const levels = await headings.evaluateAll((elements) =>
@@ -732,11 +786,15 @@ for (const locale of ["en", "ru"] as const) {
       test("a reply shows every Markdown element", async ({ page }, info) => {
         const errors: string[] = [];
         page.on("pageerror", (error) => errors.push(error.message));
+        page.on("request", (request) => {
+          if (request.url().startsWith("https://destination.example"))
+            errors.push(`requested ${request.url()}`);
+        });
         const dialogue = await openDialogue(page, locale, width, [
           { text: everything(locale) },
         ]);
         const reply = dialogue.locator(".markdown");
-        await expectSafe(reply, 6);
+        await expectSafe(reply, 6, locale);
 
         await expect(
           reply.getByRole("heading", { name: text.title, exact: true }),
@@ -771,11 +829,30 @@ for (const locale of ["en", "ru"] as const) {
         });
         await expect(table.getByRole("columnheader")).toHaveText(text.header);
         await expect(table.getByRole("row")).toHaveCount(3);
+        // Everything fits, so neither side says that there is more.
+        await expect(table).not.toHaveAttribute("data-more-start");
+        await expect(table).not.toHaveAttribute("data-more-end");
         // The nested block copies the tabs that the list's indent came before.
         const block = reply.locator('.output-row[data-kind="code"]');
         await expect
           .poll(() => block.locator("pre code").textContent())
           .toBe(makefile);
+        // The language stands right above the code, whatever the button's size.
+        expect(
+          await block.evaluate((row) => {
+            const box = (part: string) =>
+              row.querySelector(part)!.getBoundingClientRect();
+            return {
+              gap: Math.abs(
+                Math.round(
+                  box("pre").top -
+                    box(".output-code-header .output-label").bottom,
+                ),
+              ),
+              button: box(".output-code-copy").height,
+            };
+          }),
+        ).toEqual({ gap: 0, button: 32 });
         await block
           .getByRole("button", { name: text.copy, exact: true })
           .click();
@@ -795,6 +872,14 @@ for (const locale of ["en", "ru"] as const) {
         await shot(page, { path: info.outputPath(name("reply")) });
         await table.scrollIntoViewIfNeeded();
         await shot(page, { path: info.outputPath(name("reply-end")) });
+        if (width === 1024) {
+          await page.locator(".topbar-menu").click();
+          await expect(page.locator("dialog.drawer[open]")).toBeVisible();
+          await shot(page, {
+            path: info.outputPath(name("reply-sections")),
+            animations: "disabled",
+          });
+        }
         expect(errors).toEqual([]);
       });
 
@@ -805,25 +890,69 @@ for (const locale of ["en", "ru"] as const) {
           { text: wide(locale), truncated: true },
         ]);
         const reply = dialogue.locator(".markdown");
+        // The whole line is there, and its end can be scrolled into view.
+        const code = reply.locator('.output-row[data-kind="code"] pre');
+        await expect.poll(() => code.textContent()).toBe(longLine);
+        expect(
+          await code.evaluate((box) => {
+            box.scrollTo(box.scrollWidth, box.scrollHeight);
+            const text = box.querySelector("code")!.firstChild as Text;
+            const range = new Range();
+            range.setStart(text, text.length - 1);
+            range.setEnd(text, text.length);
+            const end = range.getBoundingClientRect();
+            const view = box.getBoundingClientRect();
+            box.scrollTo(0, 0);
+            return (
+              end.width > 0 &&
+              end.right <= view.right + 1 &&
+              end.bottom <= view.bottom + 1
+            );
+          }),
+        ).toBe(true);
         expect(await widened(reply)).toEqual([]);
         expect(await brokenWords(reply)).toEqual([]);
-        // The table scrolls in its own box, by keyboard too.
-        const table = reply.getByRole("region", {
+        // Many columns scroll in their own box, by keyboard too, and each side
+        // that has more says so.
+        const tables = reply.getByRole("region", {
           name: text.table,
           exact: true,
         });
-        expect(
-          await table.evaluate((box) => box.scrollWidth > box.clientWidth),
-        ).toBe(true);
+        await expect(tables).toHaveCount(2);
+        const table = tables.first();
+        await expect(table).toHaveAttribute("data-more-end");
+        await expect(table).not.toHaveAttribute("data-more-start");
         await table.focus();
         await page.keyboard.press("ArrowRight");
+        await expect(table).toHaveAttribute("data-more-start");
+        await expect(table).toHaveAttribute("data-more-end");
+        // The key's own scrolling ends first.
         await expect
-          .poll(() => table.evaluate((box) => box.scrollLeft))
-          .toBeGreaterThan(0);
+          .poll(() =>
+            table.evaluate(async (box) => {
+              const before = box.scrollLeft;
+              await new Promise((done) => setTimeout(done, 100));
+              return box.scrollLeft === before;
+            }),
+          )
+          .toBe(true);
+        await table.evaluate((box) => {
+          box.scrollLeft = box.scrollWidth;
+        });
+        await expect(table).not.toHaveAttribute("data-more-end");
+        await expect(table).toHaveAttribute("data-more-start");
         await table.evaluate((box) => {
           box.scrollLeft = 0;
           box.blur();
         });
+        await expect(table).not.toHaveAttribute("data-more-start");
+        // A long word breaks in its cell and leaves the short columns in view.
+        const narrow = tables.nth(1);
+        await expect(narrow).toContainText(longWord);
+        expect(
+          await narrow.evaluate((box) => box.scrollWidth - box.clientWidth),
+        ).toBeLessThanOrEqual(0);
+        await expect(narrow).not.toHaveAttribute("data-more-end");
         const partial = reply.locator('.output-row[data-kind="partial"]');
         await expect(partial.locator("pre code")).toHaveText("printf 'visible");
         await expect(
@@ -839,6 +968,8 @@ for (const locale of ["en", "ru"] as const) {
           log.scrollTop = 0;
         });
         await shot(page, { path: info.outputPath(name("wide")) });
+        await narrow.scrollIntoViewIfNeeded();
+        await shot(page, { path: info.outputPath(name("wide-word")) });
         await partial.scrollIntoViewIfNeeded();
         await shot(page, { path: info.outputPath(name("wide-end")) });
       });
@@ -861,8 +992,8 @@ for (const locale of ["en", "ru"] as const) {
           .click();
         const report = review.locator(".review-report-text .markdown");
         await expect(report).toBeVisible();
-        await expectSafe(report, 5);
-        await expect(report.getByRole("table")).toHaveCount(2);
+        await expectSafe(report, 5, locale);
+        await expect(report.getByRole("table")).toHaveCount(3);
         await report.evaluate((element) =>
           element.scrollIntoView({ block: "start" }),
         );
@@ -876,7 +1007,7 @@ for (const locale of ["en", "ru"] as const) {
         await openTask(page, 1);
         const description = page.locator(".board-description .markdown");
         await expect(description).toBeVisible();
-        await expectSafe(description, 6);
+        await expectSafe(description, 6, locale);
         await description.evaluate((element) =>
           element.scrollIntoView({ block: "start" }),
         );
@@ -908,6 +1039,9 @@ for (const locale of ["en", "ru"] as const) {
         await expect(line).toHaveText(wideSign.line);
         await expect.poll(() => cellOf(line, "X")).toBe(4);
 
+        // Another letter, so that only the core's snapshot brings the X back.
+        await paint("\x1b[1;5HY");
+        await expect(line).toHaveText(wideSign.line.replace("X", "Y"));
         await view
           .getByRole("button", { name: text.detach, exact: true })
           .click();
@@ -918,14 +1052,27 @@ for (const locale of ["en", "ru"] as const) {
         await expect(line).toHaveText(wideSign.line);
         await expect.poll(() => cellOf(line, "X")).toBe(4);
         await shot(page, { path: info.outputPath(name("terminal")) });
-        await paint("\x1b[1;5HY");
-        await expect(line).toHaveText(wideSign.line.replace("X", "Y"));
       });
 
       const name = (view: string) => `ade-434-${view}-${locale}-${width}.png`;
     });
   }
 }
+
+test("the check for broken words finds a short one and spares a long address", async ({
+  page,
+}) => {
+  await page.setContent(`<!doctype html>
+    <div id="view" style="inline-size: 12ch; font: 16px monospace">
+      <p style="word-break: break-all">one two broken</p>
+      <p style="overflow-wrap: break-word">see ${chart}</p>
+      <p>plain words that wrap between them</p>
+      <table style="table-layout: fixed; inline-size: 12ch; word-break: break-all">
+        <tr><td style="inline-size: 3ch">state</td><td>${longPath}</td></tr>
+      </table>
+    </div>`);
+  expect(await brokenWords(page.locator("#view"))).toEqual(["broken", "state"]);
+});
 
 test("a new reply does not draw the earlier ones again, however deep it nests", async ({
   page,
