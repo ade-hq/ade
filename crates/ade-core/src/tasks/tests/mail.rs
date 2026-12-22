@@ -1288,6 +1288,10 @@ impl WorkerRelaunch {
     }
 
     fn assert_one_notice(&self, core: &Core) -> String {
+        self.assert_worker_notice(core, "turn_ended").1
+    }
+
+    fn assert_worker_notice(&self, core: &Core, result: &str) -> (u64, String) {
         use crate::wire::tasks::{TaskEventKind, TaskEventsArgs, TaskMailbox, TaskNoticeEvent};
 
         let shared = core.service.store_handle().unwrap();
@@ -1332,8 +1336,8 @@ impl WorkerRelaunch {
             notice.assignment_id.as_deref(),
             Some(self.assignment.as_str())
         );
-        assert_eq!(notice.result.as_deref(), Some("turn_ended"));
-        message.id.clone()
+        assert_eq!(notice.result.as_deref(), Some(result));
+        (incident.n, message.id.clone())
     }
 }
 
@@ -1438,6 +1442,65 @@ fn a_predecessors_last_drop_does_not_start_the_successors_quiet_interval_over() 
             crate::supervisor::timestamp(due)
         );
         case.assert_one_notice(&core);
+    });
+}
+
+#[test]
+fn a_successor_reports_a_usage_limit_before_the_predecessor_wait_drops() {
+    use crate::wire::{
+        agents::{AdapterLimit, AdapterLimitKind, AdapterLimitSource, AdapterState},
+        tasks::{TaskWorkerEndedEvidence, TaskWorkerEndedReason},
+    };
+
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let mut case = WorkerRelaunch::with_open_wait(&core);
+        let started = case.started;
+        // Observe the successor inside the predecessor's 500 ms event-wait poll interval.
+        let first_tick = started + 250;
+        case.adapter.binding.state = AdapterState::AtLimit;
+        case.adapter.binding.state_since = crate::supervisor::timestamp(first_tick);
+        case.adapter.binding.limit = Some(AdapterLimit {
+            kind: AdapterLimitKind::UsageLimit,
+            resets_at: None,
+            source: AdapterLimitSource::Forwarder,
+        });
+        let waits = &core.service.mail.waits;
+        assert!(waits.open_for_role(role_id(&case.worker)));
+        let marker = case
+            .observe(&core, started, first_tick)
+            .expect("the successor's first tick reports its usage limit");
+        assert_eq!(marker.reason, TaskWorkerEndedReason::AtLimit);
+        assert_eq!(marker.evidence, TaskWorkerEndedEvidence::AdapterState);
+        assert_eq!(marker.at, crate::supervisor::timestamp(first_tick));
+        let incident = case.assert_worker_notice(&core, "at_limit");
+
+        assert_eq!(
+            case.observe(&core, started, first_tick + 1),
+            Some(marker.clone())
+        );
+        assert_eq!(case.assert_worker_notice(&core, "at_limit"), incident);
+        assert!(waits.open_for_role(role_id(&case.worker)));
+
+        case.predecessor.leave(|| started + 499);
+        assert!(!waits.open_for_role(role_id(&case.worker)));
+        assert_eq!(case.observe(&core, started, started + 500), Some(marker));
+        assert_eq!(case.assert_worker_notice(&core, "at_limit"), incident);
+
+        let delivered = answer(
+            &core,
+            &case.lead,
+            json!([{"kind":"task","task_id":case.task}]),
+            0,
+        )
+        .await;
+        assert_eq!(delivered.state, EventWaitResultState::Met);
+        let [message] = delivered.messages.as_slice() else {
+            panic!("the dispatcher receives one notice");
+        };
+        assert_eq!(message.id, incident.1);
     });
 }
 
