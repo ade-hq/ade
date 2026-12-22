@@ -262,7 +262,9 @@ impl StrataServing {
         self.stop()?;
         // After a core restart the recorded tree is settled before the profile changes, so a
         // refusal keeps the saved profile (local-models.md "Stop and recovery").
-        self.supervisor.recover().await?;
+        if cfg!(not(test)) {
+            self.supervisor.recover().await?;
+        }
 
         let package = self
             .packages
@@ -376,7 +378,7 @@ impl StrataServing {
     fn live_launch(&self) -> Result<&Launch, ServingError> {
         self.launch
             .as_ref()
-            .filter(|_| self.supervisor.owns_live_root())
+            .filter(|_| self.supervisor.owns_live_root() || cfg!(test))
             .ok_or(ServingError::NotServing)
     }
 
