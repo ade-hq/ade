@@ -18,6 +18,7 @@ use crate::{
         activate::NoSeam,
         catalogue::SourceCatalogue,
         codex_hooks,
+        journal::JournalStore,
         projector::{Choice, ProjectionState, StateName, StateStore},
         running::ProcTable,
         service::{self, AccountHome, Action, Context, Outcome, Provisioned, RulesyncFinder},
@@ -420,14 +421,10 @@ impl Service {
     }
 
     fn journal_left(&self, account_id: &str) -> bool {
-        self.platform
-            .paths
-            .dirs()
-            .data
-            .join("projection")
-            .join(account_id)
-            .join("journal.json")
-            .exists()
+        let paths = &self.platform.paths;
+        JournalStore::new(paths.dirs().data.join("projection"), Arc::clone(paths))
+            .path(account_id)
+            .is_ok_and(|journal| journal.exists())
     }
 
     pub(crate) fn projection_get(
@@ -538,4 +535,146 @@ fn projection_failed(account_id: &str, failure: &ProjectionError) -> Error<Error
         false,
         details,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use ade_platform::{
+        Environment,
+        fake::{FakeConfig, platform},
+    };
+
+    use super::*;
+    use crate::{
+        git::refresh_git,
+        homes::{
+            Reason, Scope, TargetId, TargetKind,
+            hashing::sha256_hex,
+            journal::{Content, Image, Journal, JournalEntry},
+            rulesync::Runtime,
+        },
+        ipc,
+        pty::Manager,
+        store::Change,
+        supervisor::timestamp,
+        wire::accounts::{
+            AccountHome as WireHome, AccountKind, AccountOverage, AccountSignIn, HomeLocation,
+            HomeState,
+        },
+    };
+
+    const ACCOUNT: &str = "01a254bc-f780-7004-8004-448000000003";
+    const AT: i64 = 1_796_855_000_000;
+
+    /// Recovery needs no Rulesync, and a test downloads none.
+    struct NoRuntime;
+
+    impl RulesyncFinder for NoRuntime {
+        fn find(&self) -> std::result::Result<Runtime, ProjectionError> {
+            Err(ProjectionError::new(Reason::Rulesync, "no runtime"))
+        }
+    }
+
+    #[test]
+    fn the_periodic_pass_recovers_a_write_that_was_cut_off() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (platform, world) = platform(FakeConfig::new(scratch.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let paths = Arc::clone(&platform.paths);
+        let root = paths.canonicalize(scratch.path()).unwrap();
+        let home = scratch.path().join("orchard");
+        std::fs::create_dir(&home).unwrap();
+        let canonical = paths.canonicalize(&home).unwrap();
+        let record = AccountRecord {
+            account: Account {
+                id: ACCOUNT.into(),
+                client: AccountClient::ClaudeCode,
+                label: "Orchard".into(),
+                kind: AccountKind::Subscription,
+                limit_ceiling_percent: None,
+                overage: AccountOverage::None,
+                home: WireHome {
+                    path: canonical.as_str().into(),
+                    canonical_path: Some(canonical.as_str().into()),
+                    location: HomeLocation::Ade,
+                    origin: HomeOrigin::Created,
+                    state: HomeState::Ok,
+                },
+                is_default: false,
+                sign_in: AccountSignIn::default(),
+                limits: None,
+                ceiling: None,
+                projection: Projection::Ade,
+                projection_state: None,
+                created_at: timestamp(AT),
+                updated_at: timestamp(AT),
+            },
+            limit_failure: None,
+            file_id: paths.file_id(&home).unwrap(),
+            canonical,
+            sole_writer_confirmed_at: None,
+            created_at: AT,
+            updated_at: AT,
+            removed_at: None,
+        };
+        store
+            .change_accounts(&[Change::PutAccount(&record)])
+            .unwrap();
+
+        let service = Service::new(
+            platform,
+            guard,
+            root,
+            ipc::default_limits(),
+            Manager::new(2_097_152, 1000, Duration::from_secs(3)),
+        )
+        .unwrap();
+        *service.store.write().unwrap() = Some(Arc::new(Mutex::new(store)));
+        *service.accounts.projections.finder.write().unwrap() = Some(Arc::new(NoRuntime));
+        // ADE's source repository is there with one revision, which is all a recovery asks of Git.
+        let data = &paths.dirs().data;
+        paths.ensure_private_dir(&data.join("source")).unwrap();
+        std::fs::create_dir(data.join("source").join(".git")).unwrap();
+        let git = scratch.path().join("git");
+        world.register_program(
+            &git,
+            Arc::new(|ctx, _| {
+                ctx.write_out("a".repeat(40).as_bytes()).unwrap();
+                ctx.exit(0);
+            }),
+        );
+        refresh_git(&service.git, scratch.path(), Some(git), Environment::new()).unwrap();
+
+        // The core stopped after it replaced the file and before it committed the manifest.
+        let file = record.canonical.as_path().join("CLAUDE.md");
+        std::fs::write(&file, "pears\n").unwrap();
+        let content = |bytes: &[u8]| Content::Present {
+            hash: sha256_hex(bytes),
+            mode: None,
+        };
+        let journals = JournalStore::new(data.join("projection"), Arc::clone(&paths));
+        journals
+            .write(&Journal {
+                account_id: ACCOUNT.into(),
+                n: 1,
+                entries: vec![JournalEntry {
+                    id: TargetId::file(file.to_str().unwrap()),
+                    kind: TargetKind::File,
+                    scope: Scope::CreatedHome,
+                    pre: content(b"apples\n"),
+                    pre_image: Some(Image::File {
+                        bytes: b"apples\n".to_vec(),
+                        mode: 0o644,
+                    }),
+                    post: content(b"pears\n"),
+                }],
+            })
+            .unwrap();
+
+        service.projection_tick();
+
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "apples\n");
+        assert_eq!(journals.read(ACCOUNT).unwrap(), None);
+    }
 }
