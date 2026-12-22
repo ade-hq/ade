@@ -2139,7 +2139,7 @@ fn review_rounds_keep_finding_identity_and_allow_a_lead_fix() {
         let reviewer = running_role(&db, &project, "reader", "reviewer");
         let call_id = |caller: &Caller, op: &str, args: Value, op_id: Uuid| {
             let mut request = json!({"t":"req","id":1,"op":op,"args":args});
-            if op != "review.resolve" {
+            if op != "review.resolve" && op != "task.report" {
                 request["op_id"] = json!(op_id);
             }
             core.service.dispatch_task_as(caller, &principal, request)
