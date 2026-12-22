@@ -191,17 +191,27 @@
 
 /* One long run, marked by Markdown.tsx, takes the room its column has and
    breaks there. It asks for a readable width and leaves the rest to others. */
-.markdown-table .markdown-long {
+.markdown-table .markdown-long,
+.markdown-table-scroll[data-fit="break"] .markdown-word {
   display: inline-block;
   min-inline-size: 10ch;
   overflow-wrap: anywhere;
   vertical-align: top;
 }
 
+.markdown-table-scroll[data-fit="break"] :is(.markdown-long, .markdown-word) {
+  min-inline-size: 6ch;
+}
+
 .markdown-table :is(th, td) {
   padding: var(--space-1) var(--space-2);
   text-align: start;
   vertical-align: top;
+}
+
+/* Markdown.tsx takes these steps only while the table is wider than its box. */
+.markdown-table-scroll:is([data-fit="tight"], [data-fit="break"]) :is(th, td) {
+  padding-inline: var(--space-1);
 }
 
 .markdown-table th {

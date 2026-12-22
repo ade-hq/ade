@@ -21,28 +21,56 @@ import "./markdown.css";
 const text = strings.terminal.output;
 
 /**
- * Text with its long unspaced runs (addresses, paths, hashes) marked: in a
- * table those break inside their cell, and other words never do.
+ * A table cell's text with its longer words marked. Runs of more than 20
+ * characters (addresses, paths, hashes) break inside their cell; words from 9
+ * on only in a table that fits its box in no other way.
  */
-function words(value: string): JSX.Element {
-  const parts = value.split(/(\S{21,})/);
+function cellWords(value: string): JSX.Element {
+  const parts = value.split(/(\S{9,})/);
   if (parts.length === 1) return value;
   return parts.map((part, index) =>
-    index % 2 ? <span class="markdown-long">{part}</span> : part,
+    index % 2 ? (
+      <span class={part.length > 20 ? "markdown-long" : "markdown-word"}>
+        {part}
+      </span>
+    ) : (
+      part
+    ),
   );
 }
 
-/** A table that scrolls in its own box and shows at which sides it has more. */
+/**
+ * A table in its own box. One that is too wide first gets tighter cells, then
+ * breaks its longer words. With more columns than that helps, it keeps its
+ * normal look, scrolls, and shows at which sides it has more.
+ */
 function ScrollingTable(props: { children: JSX.Element }) {
   let scroll!: HTMLDivElement;
+  let frame = 0;
   const showMore = () => {
     const start = scroll.scrollLeft;
     const end = scroll.scrollWidth - scroll.clientWidth - start;
     scroll.toggleAttribute("data-more-start", start > 0.5);
     scroll.toggleAttribute("data-more-end", end > 0.5);
   };
-  const observer = new ResizeObserver(showMore);
-  onCleanup(() => observer.disconnect());
+  const fit = () => {
+    const start = scroll.scrollLeft;
+    for (const step of ["normal", "tight", "break", "normal"]) {
+      scroll.dataset.fit = step;
+      if (scroll.scrollWidth <= scroll.clientWidth) break;
+    }
+    scroll.scrollLeft = start;
+    showMore();
+  };
+  // In the next frame: a new size inside the callback would call it again.
+  const observer = new ResizeObserver(() => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(fit);
+  });
+  onCleanup(() => {
+    observer.disconnect();
+    cancelAnimationFrame(frame);
+  });
   return (
     <div class="markdown-table">
       <div
@@ -76,48 +104,53 @@ export function Markdown(props: {
   // Parsed again only when this text changes.
   const tokens = createMemo(() => parseMarkdown(props.body, props.truncated));
 
-  const link = (item: OutputAction, raw: string) => {
+  const link = (item: OutputAction, raw: string, cell = false) => {
     const shown = <ReplyLink item={item} desktop={desktop} raw={raw} />;
-    return /\S{21}/.test((webTarget(item.value) && item.label) || raw) ? (
-      <span class="markdown-long">{shown}</span>
-    ) : (
-      shown
+    if (!cell) return shown;
+    const long = /\S{21}/.test((webTarget(item.value) && item.label) || raw);
+    return (
+      <span class={long ? "markdown-long" : "markdown-word"}>{shown}</span>
     );
   };
 
-  function inline(children: Token[] | undefined): JSX.Element {
-    return known(children).map((token) => inlineToken(token));
+  function inline(children: Token[] | undefined, cell = false): JSX.Element {
+    return known(children).map((token) => inlineToken(token, cell));
   }
 
-  function inlineToken(token: MarkedToken): JSX.Element {
+  function inlineToken(token: MarkedToken, cell = false): JSX.Element {
     switch (token.type) {
       case "text":
-        return token.tokens ? inline(token.tokens) : words(token.raw);
+        return token.tokens
+          ? inline(token.tokens, cell)
+          : cell
+            ? cellWords(token.raw)
+            : token.raw;
       case "escape":
         return token.text;
       case "strong":
-        return <strong>{inline(token.tokens)}</strong>;
+        return <strong>{inline(token.tokens, cell)}</strong>;
       case "em":
-        return <em>{inline(token.tokens)}</em>;
+        return <em>{inline(token.tokens, cell)}</em>;
       case "del":
-        return <del>{inline(token.tokens)}</del>;
+        return <del>{inline(token.tokens, cell)}</del>;
       case "codespan":
         return webTarget(token.text) ? (
-          link(linkAction(token.text), token.raw)
+          link(linkAction(token.text), token.raw, cell)
         ) : (
           <code class="markdown-code" translate="no">
-            {words(token.text)}
+            {cell ? cellWords(token.text) : token.text}
           </code>
         );
       case "br":
         return <br />;
       case "link":
-        return link(tokenLink(token), token.raw);
+        return link(tokenLink(token), token.raw, cell);
       case "image":
         // Never loaded: the reader opens it if they want to.
         return link(
           linkAction(token.href, token.text.trim() || text.image),
           token.raw,
+          cell,
         );
       case "checkbox":
         return (
@@ -129,7 +162,7 @@ export function Markdown(props: {
           />
         );
       default:
-        return words(token.raw);
+        return cell ? cellWords(token.raw) : token.raw;
     }
   }
 
@@ -219,7 +252,7 @@ export function Markdown(props: {
           <tr>
             {token.header.map((cell) => (
               <th scope="col" data-align={cell.align ?? undefined}>
-                {inline(cell.tokens)}
+                {inline(cell.tokens, true)}
               </th>
             ))}
           </tr>
@@ -229,7 +262,7 @@ export function Markdown(props: {
             <tr>
               {row.map((cell) => (
                 <td data-align={cell.align ?? undefined}>
-                  {inline(cell.tokens)}
+                  {inline(cell.tokens, true)}
                 </td>
               ))}
             </tr>

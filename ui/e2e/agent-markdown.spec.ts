@@ -1074,6 +1074,39 @@ for (const locale of ["en", "ru"] as const) {
   }
 }
 
+for (const [width, room] of [
+  [1200, "narrow"],
+  [1024, "wide"],
+] as const)
+  test(`three columns of long words need no scrolling in a ${room} dialogue`, async ({
+    page,
+  }, info) => {
+    const words = ["Исполнитель", "Комментарий", "Согласование"];
+    const dialogue = await openDialogue(page, "ru", width, [
+      {
+        text: `| ${words.join(" | ")} |\n| --- | --- | --- |\n| ${words.join(" | ")} |`,
+      },
+    ]);
+    const table = dialogue.getByRole("region", {
+      name: copy.ru.table,
+      exact: true,
+    });
+    await expect(table.getByRole("columnheader")).toHaveText(words);
+    // Words break only where the whole ones do not fit.
+    await expect(table).toHaveAttribute(
+      "data-fit",
+      room === "narrow" ? "break" : "normal",
+    );
+    await expect(table).not.toHaveAttribute("data-more-end");
+    expect(
+      await table.evaluate((box) => box.scrollWidth - box.clientWidth),
+    ).toBeLessThanOrEqual(0);
+    expect((await brokenWords(table)).length > 0).toBe(room === "narrow");
+    await shot(page, {
+      path: info.outputPath(`ade-434-long-words-ru-${width}.png`),
+    });
+  });
+
 test("the check for broken words finds a short one and spares a long address", async ({
   page,
 }) => {
