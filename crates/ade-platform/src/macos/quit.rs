@@ -99,7 +99,7 @@ unsafe extern "C-unwind" fn should_terminate(
         // SAFETY: `unhide:` takes any sender or nil and returns nothing.
         let _: () = unsafe { msg_send![application, unhide: sender] };
     }
-    TERMINATE_CANCEL
+    TERMINATE_CANCEL.max(TERMINATE_NOW)
 }
 
 /// Whether the quit comes from a logout, a restart or a shutdown.
