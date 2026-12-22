@@ -5,7 +5,7 @@ mod ipc;
 mod kqueue;
 mod launchd;
 mod libproc;
-pub(crate) use libproc::{process_children, process_facts, process_program};
+pub(crate) use libproc::{is_same_file, process_children, process_facts, process_program};
 mod lifetime;
 mod locale;
 mod machine;

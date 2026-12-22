@@ -509,7 +509,7 @@ Where the facts come from. `ade-platform` reads the parent, the start time, the 
 | Program | `/proc/<pid>/exe` | `proc_pidpath` |
 | Children | `/proc/<pid>/task/*/children` | `proc_listchildpids` |
 
-`execve` keeps the process id and the start time on both, so N is the same before and after the launcher replaces itself. The program only tells which process is N at the launch. A report is matched by process id and start time alone.
+`execve` keeps the process id and the start time on both, so N is the same before and after the launcher replaces itself. The program only tells which process is N at the launch. macOS can name one file by two paths (another letter case, another hard link), so when the path of the running program differs from X there, the device and inode of both decide, and a path that cannot be read is not X; Linux compares the paths alone. A report is matched by process id and start time alone.
 
 A fact that cannot be read counts as not confirmed: the process ended between two reads, or it belongs to another user, whose start time macOS does not show. No N is recorded from it, and a report whose forwarder or hook host it concerns is not admitted.
 

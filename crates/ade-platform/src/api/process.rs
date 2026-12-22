@@ -1,7 +1,7 @@
 //! Process trees, containment and survivors (contract 1.5).
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -135,6 +135,20 @@ pub fn process_program(pid: u32) -> Option<PathBuf> {
     {
         let _ = pid;
         None
+    }
+}
+
+/// Whether the program a process runs, as `process_program` names it, is the file at `expected`,
+/// a resolved path. macOS can name one file by two paths (letter case, hard links), so there the
+/// device and inode decide when the paths differ.
+pub fn is_same_program(running: &Path, expected: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        running == expected || crate::macos::is_same_file(running, expected)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        running == expected
     }
 }
 

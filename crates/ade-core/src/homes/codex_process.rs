@@ -154,8 +154,10 @@ pub fn observe(procs: &dyn Procs, root: u32, shape: &Shape) -> Option<ProcessSta
     // The start time is read on both sides of the program, so the two belong to one process.
     let running = |pid, native: &PathBuf| {
         let start = procs.start_time(pid)?;
-        (procs.exe(pid).as_ref() == Some(native) && procs.start_time(pid) == Some(start))
-            .then_some(ProcessStamp { pid, start })
+        let runs_native = procs
+            .exe(pid)
+            .is_some_and(|exe| ade_platform::is_same_program(&exe, native));
+        (runs_native && procs.start_time(pid) == Some(start)).then_some(ProcessStamp { pid, start })
     };
     match shape {
         // R itself, once it runs X: a wrapper that execs something else never matches.
@@ -876,6 +878,56 @@ mod tests {
             None
         );
         assert_eq!(answer(recorded, report), Admission::Dropped);
+    }
+
+    /// macOS can name the program by either path of the file, and both are the same program.
+    #[test]
+    fn a_hard_linked_stand_in_codex_is_confirmed_on_macos() {
+        if ade_platform::host_os() != ade_platform::HostOs::Macos {
+            return;
+        }
+        let Some((_dir, root)) = stand_in_root() else {
+            return;
+        };
+        let program = native_program(&root);
+        let linked = root.join("linked");
+        std::fs::hard_link(&program, &linked).unwrap();
+        assert_eq!(shape(&linked), Shape::Native(linked.clone()));
+        let codex = StandIn::start(
+            std::process::Command::new(&program),
+            "codex",
+            root.join("tab"),
+        );
+        // Whichever path the kernel reports, one of these two differs from it.
+        let recorded = native(record_at_launch(codex.pid(), &linked));
+        assert_eq!(native(record_at_launch(codex.pid(), &program)), recorded);
+        assert_eq!(recorded.pid, codex.pid());
+        assert_eq!(answer(recorded, codex.report()), Admission::Admitted);
+    }
+
+    #[test]
+    fn a_copy_of_the_stand_in_codex_is_not_confirmed() {
+        let Some((_dir, root)) = stand_in_root() else {
+            return;
+        };
+        let program = native_program(&root);
+        let copy = root.join("copy");
+        std::fs::copy(&program, &copy).unwrap();
+        let codex = StandIn::start(
+            std::process::Command::new(&program),
+            "codex",
+            root.join("tab"),
+        );
+        let recorded = native(record_at_launch(codex.pid(), &program));
+        assert_eq!(recorded.pid, codex.pid());
+        assert_eq!(shape(&copy), Shape::Native(copy.clone()));
+        assert_eq!(
+            observe(&ProcProcs, codex.pid(), &Shape::Native(copy.clone())),
+            None
+        );
+        // A path that cannot be read is no match either.
+        std::fs::remove_file(&copy).unwrap();
+        assert_eq!(observe(&ProcProcs, codex.pid(), &Shape::Native(copy)), None);
     }
 
     /// macOS names the program of another user's process and hides its start time.

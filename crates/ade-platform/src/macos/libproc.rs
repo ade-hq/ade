@@ -2,7 +2,7 @@
 use std::io;
 use std::mem::{MaybeUninit, size_of};
 use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::unix::process::cvt;
@@ -139,6 +139,17 @@ pub(crate) fn process_program(pid: u32) -> Option<PathBuf> {
         .ok()
         .filter(|info| info.alive)?
         .executable()
+}
+
+/// False when either file cannot be read.
+pub(crate) fn is_same_file(first: &Path, second: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |path: &Path| {
+        std::fs::metadata(path)
+            .ok()
+            .map(|meta| (meta.dev(), meta.ino()))
+    };
+    id(first).is_some_and(|first| id(second) == Some(first))
 }
 
 pub(crate) fn process_children(pid: u32) -> Vec<u32> {
