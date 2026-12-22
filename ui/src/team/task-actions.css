@@ -51,6 +51,11 @@
   user-select: all;
 }
 
+.task-journal-approval-reason {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
 .task-journal-member {
   display: grid;
   min-inline-size: 0;

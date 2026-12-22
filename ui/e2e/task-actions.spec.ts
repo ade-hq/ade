@@ -118,6 +118,7 @@ type ApprovalTrace = {
 type ApprovalFixture = {
   approvalTrace: ApprovalTrace;
   moveHeadOnApproval(button: Element, head: string): void;
+  passMergeCheckOnRefresh(button: Element): void;
 };
 
 function bridge(setup: Setup) {
@@ -167,6 +168,7 @@ function bridge(setup: Setup) {
   let index = 0;
   let sub = 0;
   let ev = 1;
+  let passMergeCheck = false;
   const projectSubscriptions = new Set<number>();
 
   function send(frame: object) {
@@ -258,6 +260,32 @@ function bridge(setup: Setup) {
       case "mail.list":
         return reply({ messages: [], next: null });
       case "merge.check":
+        if (
+          passMergeCheck &&
+          args.project_id === setup.task.project_id &&
+          Array.isArray(args.task_ids) &&
+          args.task_ids.length === 1 &&
+          args.task_ids[0] === setup.task.id &&
+          // The background detail read queues events, mail and merge check in
+          // one batch. A refresh from the approval control reads without them.
+          !(
+            requests.at(-3)?.op === "task.events" &&
+            requests.at(-2)?.op === "mail.list"
+          )
+        ) {
+          passMergeCheck = false;
+          return reply({
+            check: {
+              ...setup.check,
+              ready: true,
+              items: setup.check.items.map((item) =>
+                item.name === "ci_passed"
+                  ? { ...item, state: "pass", reason: null }
+                  : item,
+              ),
+            },
+          });
+        }
         return reply({ check: setup.check });
       case "task.diff":
         return reply({
@@ -348,6 +376,17 @@ function bridge(setup: Setup) {
         { capture: true },
       );
     },
+    passMergeCheckOnRefresh(button: Element) {
+      if (!(button instanceof HTMLButtonElement) || button.disabled)
+        throw new Error("Expected an enabled merge check button");
+      button.addEventListener(
+        "click",
+        (event) => {
+          if (event.isTrusted && !button.disabled) passMergeCheck = true;
+        },
+        { capture: true, once: true },
+      );
+    },
     isTauri: true,
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
@@ -425,6 +464,7 @@ const labels = {
     check: "Refresh merge check",
     approve: "Approve this revision",
     blockers: "The merge check has blockers.",
+    approvalReason: "the check has no result on this commit",
     view: "View changes",
     reviewed: "I reviewed these changes",
   },
@@ -436,6 +476,7 @@ const labels = {
     check: "Обновить проверку слияния",
     approve: "Одобрить эту ревизию",
     blockers: "Проверка выявила препятствия для слияния.",
+    approvalReason: "у проверки нет результата на этом коммите",
     view: "Посмотреть изменения",
     reviewed: "Я проверил изменения",
   },
@@ -662,6 +703,33 @@ for (const width of [390, 1024, 1200, 1440]) {
       expect(coveringChrome, "sticky chrome over the approval button").toEqual(
         [],
       );
+      const reason = merge.locator(".task-journal-approval-reason");
+      await expect(reason).toHaveText(text.approvalReason);
+      await expect(approve).toHaveAccessibleDescription(text.approvalReason);
+      await expect(reason).toBeInViewport({ ratio: 1 });
+      const reasonCoveringChrome = await reason.evaluate((element) => {
+        const reason = element.getBoundingClientRect();
+        return Array.from(
+          document.querySelectorAll(".app-header.topbar, .project-head-main"),
+        )
+          .filter((header) => {
+            const style = getComputedStyle(header);
+            const bounds = header.getBoundingClientRect();
+            return (
+              style.position === "sticky" &&
+              style.visibility === "visible" &&
+              bounds.left < reason.right &&
+              bounds.right > reason.left &&
+              bounds.top < reason.bottom &&
+              bounds.bottom > reason.top
+            );
+          })
+          .map((header) => header.className);
+      });
+      expect(
+        reasonCoveringChrome,
+        "sticky chrome over the approval reason",
+      ).toEqual([]);
       await expect(approve).toBeDisabled();
       await shot(page, {
         path: info.outputPath(`task-approval-control-${locale}-${width}.png`),
@@ -848,6 +916,10 @@ for (const moved of [false, true]) {
           merge.getByText(nextHead, { exact: true }).first(),
         ).toBeVisible();
         await expect(approve).toBeDisabled();
+        await expect(staleWarning).toBeHidden();
+        await expect(
+          merge.locator(".task-journal-approval-reason"),
+        ).toHaveCount(0);
         expect(await actionRequests(page)).toEqual([]);
       } else {
         await approve.click();
@@ -861,6 +933,9 @@ for (const moved of [false, true]) {
           merge.getByRole("button", { name: text.view }),
         ).toHaveCount(0);
         await expect(approve).toHaveCount(0);
+        await expect(
+          merge.locator(".task-journal-approval-reason"),
+        ).toHaveCount(0);
         expect(await actionRequests(page)).toEqual([
           expect.objectContaining({
             op: "merge.approve",
@@ -876,6 +951,80 @@ for (const moved of [false, true]) {
     },
   );
 }
+
+test("a passing refresh clears the approval reason and requires a new comparison", async ({
+  page,
+}) => {
+  await open(page, "en");
+  const text = labels.en;
+  const merge = await openMerge(page);
+  const history = merge.getByRole("list", {
+    name: "Merge conditions",
+    exact: true,
+  });
+  const historyCi = history.locator('[data-item="ci_passed"]');
+  await expect(historyCi).toHaveAttribute("data-state", "fail");
+  const approval = merge.getByRole("region", {
+    name: "Merge approval",
+    exact: true,
+  });
+  const refresh = approval.getByRole("button", {
+    name: text.check,
+    exact: true,
+  });
+  const approve = approval.getByRole("button", {
+    name: text.approve,
+    exact: true,
+  });
+  const ci = approval
+    .getByRole("list", { name: "Merge approval", exact: true })
+    .locator('[data-item="ci_passed"]');
+  const reason = approval.locator(".task-journal-approval-reason");
+  const member = approval.getByRole("region", { name: task.key, exact: true });
+  const view = member.getByRole("button", { name: text.view, exact: true });
+  const reviewed = member.getByRole("button", {
+    name: text.reviewed,
+    exact: true,
+  });
+  const diff = member.getByText("+ example label", { exact: true });
+
+  await refresh.click();
+  await expect(ci).toHaveAttribute("data-state", "fail");
+  await expect(member.getByText(head, { exact: true })).toBeVisible();
+  await view.click();
+  await expect(diff).toBeVisible();
+  await reviewed.click();
+  await expect(
+    member.getByRole("button", { name: "Review confirmed", exact: true }),
+  ).toBeDisabled();
+  await expect(approve).toBeVisible();
+  await expect(approve).toBeDisabled();
+  await expect(reason).toBeVisible();
+  await expect(reason).toHaveText(text.approvalReason);
+  await expect(approve).toHaveAccessibleDescription(text.approvalReason);
+
+  await refresh.evaluate((button) => {
+    const fixture = window as typeof window & ApprovalFixture;
+    fixture.passMergeCheckOnRefresh(button);
+  });
+  await refresh.click();
+  await expect(ci).toHaveAttribute("data-state", "pass");
+  await expect(ci.getByText("yes", { exact: true })).toBeVisible();
+  await expect(member.getByText(head, { exact: true })).toBeVisible();
+  await expect(historyCi).toHaveAttribute("data-state", "fail");
+  await expect(approve).toBeVisible();
+  await expect(approve).toBeDisabled();
+  await expect(reason).toHaveCount(0);
+  expect(await approve.getAttribute("aria-describedby")).toBeNull();
+  await expect(approve).toHaveAccessibleDescription("");
+
+  await view.click();
+  await expect(diff).toBeVisible();
+  await expect(approve).toBeDisabled();
+  await reviewed.click();
+  await expect(approve).toBeEnabled();
+  expect(await actionRequests(page)).toEqual([]);
+});
 
 test("missing comparison capability leaves a ready check ineligible for approval", async ({
   page,
