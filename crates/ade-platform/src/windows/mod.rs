@@ -20,6 +20,8 @@ mod shell;
 mod spawn;
 mod win;
 
+pub(crate) use process::{process_children, process_facts, process_program, process_runs};
+
 use std::sync::Arc;
 
 use crate::api::sandbox::NoSandbox;

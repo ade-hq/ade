@@ -25,16 +25,15 @@
 use std::{ffi::OsStr, fs, io, path::Path};
 
 use ade_platform::{
-    Environment, HostOs, Platform, Stage, host_os, quote_hook_argument_for, short_path,
+    Environment, HostOs, Platform, Stage, host_os, is_plain_hook_path as plain,
+    quote_hook_argument_for, short_path,
 };
 use serde_json::json;
 
 use super::LaunchPlan;
 use crate::{homes::service::ensure_stable_launcher, wire::agents::AccountClient};
 
-/// The launcher's stem under `<data>/bin/`. Codex's hook entries name `<data>/bin/ade-hook`
-/// with no extension (homes.md 3.2); this launcher is the one with the extension Windows needs
-/// to find a program by name.
+/// The launcher's stem under `<data>/bin/`. Windows needs the extension to find a program by name.
 const HOOK_LAUNCHER: &str = "ade-hook";
 const WINDOWS_LAUNCHER: &str = "ade-hook.exe";
 const TAIL: &str = "--ade-hook claude_statusline";
@@ -100,13 +99,6 @@ impl StatusLine {
             Self::OwnerKept => "adapter.claude.statusline_owner_kept",
         }
     }
-}
-
-fn plain(path: &str) -> bool {
-    !path.is_empty()
-        && path
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '_' | '-' | '~'))
 }
 
 fn forward(path: &str) -> String {
@@ -178,8 +170,8 @@ pub fn status_line_programs(forwarder: &str) -> Vec<String> {
 
 /// Makes `<data>/bin/ade-hook.exe` (Windows; `ade-hook` elsewhere) the current core binary, the
 /// way `ade-memory`'s launcher is made (`ade_memory::launcher`), and returns its file name. On
-/// Windows that is a copy, so no administrator right is needed. It is the copy Codex's entries
-/// name without the extension, kept current by the same function (`ensure_stable_launcher`): a
+/// Windows that is a copy, so no administrator right is needed. It is the copy Codex's
+/// entries name too (homes.md 3.2), kept current by the same function (`ensure_stable_launcher`): a
 /// copy of an older core is replaced, and one that a running status line holds open stays for
 /// this launch, so a launch never fails for it while a program is there.
 fn ensure_hook_launcher(data: &Path, core: &Path) -> io::Result<String> {

@@ -1098,7 +1098,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                     Ok(peer) if peer.peer.user == io.user => {
                         clients.spawn(connection(service.clone(), Local::new(peer.stream), Authentication::LocalPeer {
                             pid: peer.peer.pid,
-                            parent: peer.peer.pid.and_then(crate::homes::codex_process::parent_of),
+                            parent: peer.peer.pid.and_then(crate::homes::codex_process::hook_host_of),
                         },
                             Duration::from_millis(service.limits.hello_timeout_ms)));
                     }
