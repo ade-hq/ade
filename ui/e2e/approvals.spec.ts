@@ -615,6 +615,8 @@ for (const width of widths) {
       page,
     }, info) => {
       const approvals = eachReason();
+      // The account's present terms: a request with others offers no approval.
+      approvals.standing_role.subject.terms.overage = "possible";
       await open(page, width, `/?project=${teamId}`, {
         approvals: Object.values(approvals),
       });

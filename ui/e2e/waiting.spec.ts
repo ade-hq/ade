@@ -582,28 +582,34 @@ test("the approvals of all projects fold as one list", async ({ page }) => {
 // request names what it will do, and an area reads in the interface's language.
 const polish = {
   ru: {
-    groups: [
-      "Команды и инструменты агентов",
-      "Управление агентами, worktree и доступом",
-    ],
+    groups: ["Разрешения: команды агентов", "Разрешения: действия в adehq"],
     more: "Ещё в запросе: ",
     whole: "Показать запрос целиком",
     less: "Свернуть запрос",
     allow: "Разрешить один раз",
     openDialogue: "Открыть диалог",
     areas: ["Продукт", "Дизайн", "Billing rules"],
+    refusals: {
+      cut: "Запрос слишком большой и показан не полностью, поэтому разрешить его здесь нельзя.",
+      large: "Запрос слишком большой, поэтому разрешить его здесь нельзя.",
+      question:
+        "На вопрос агента здесь ответить нельзя: отклоните запрос и напишите ответ сообщением в диалоге, агент получит его после текущего хода.",
+    },
   },
   en: {
-    groups: [
-      "Agents’ commands and tools",
-      "Managing agents, worktrees and access",
-    ],
+    groups: ["Permissions: agent commands", "Permissions: actions in adehq"],
     more: "Also in the request: ",
     whole: "Show the whole request",
     less: "Hide the whole request",
     allow: "Allow once",
     openDialogue: "Open dialogue",
     areas: ["Product", "Design", "Billing rules"],
+    refusals: {
+      cut: "The request is too large and is not shown in full, so it cannot be allowed here.",
+      large: "The request is too large, so it cannot be allowed here.",
+      question:
+        "The agent’s question cannot be answered here: deny the request and write your answer as a message in the dialogue; the agent gets it after its current turn.",
+    },
   },
 };
 
@@ -617,44 +623,101 @@ const longCommand = [
   "echo 'the last line of the command'",
 ].join("\n");
 
-/** What an agent asks, and what its request shows of it. */
+const longDescription = Array.from(
+  { length: 14 },
+  (_, index) => `Part ${String(index + 1)} goes to the folder of releases.`,
+).join("\n");
+
+const replaced = "const limit = 10;\nconst label = 'Card';";
+const replacement =
+  "const limit = 20;\nconst label = 'Card number';\nconst hint = 'On the front';";
+
+const question = [
+  {
+    header: "Provider",
+    multiSelect: false,
+    options: [
+      { description: "Cards only", label: "Northbank" },
+      { description: "Cards and transfers", label: "Paylane" },
+    ],
+    question: "Which payment provider should the form use?",
+  },
+];
+
+/** Under the limit in characters and over it in bytes. */
+const longNote = "Заметка о сверке платежей. ".repeat(400).trim();
+
+type Asked = {
+  tool: string;
+  input: string;
+  /** The text of the main field; null where the tool has none. */
+  main: string | null;
+  /** The other fields as they are read; null where the input stays as it came. */
+  fields: readonly (readonly [name: string, value: string])[] | null;
+  refusal?: "cut" | "large" | "question";
+};
+
+/** What an agent asks, its names in the core's order, and what is shown of it. */
 const requests = {
   "long-command": {
     tool: "Bash",
     input: JSON.stringify({
       command: longCommand,
-      description: "Builds every part",
-      timeout: 600_000,
+      dangerouslyDisableSandbox: false,
+      description: longDescription,
     }),
     main: longCommand,
-    others: "description, timeout",
+    fields: [
+      ["dangerouslyDisableSandbox", "false"],
+      ["description", longDescription],
+    ],
   },
   "other-tool": {
     tool: "Edit",
     input: JSON.stringify({
       file_path: "/projects/site/src/pages/checkout/payment-form.tsx",
-      old_string: "const limit = 10;",
-      new_string: "const limit = 20;",
+      new_string: replacement,
+      old_string: replaced,
+      replace_all: false,
     }),
     main: "/projects/site/src/pages/checkout/payment-form.tsx",
-    others: "old_string, new_string",
+    fields: [
+      ["old_string", replaced],
+      ["new_string", replacement],
+      ["replace_all", "false"],
+    ],
   },
   "not-json": {
     tool: "Bash",
     input: "npm run build -- --mode production",
     main: null,
-    others: null,
+    fields: null,
   },
   "cut-input": {
     tool: "Write",
     input: JSON.stringify({
-      file_path: "notes.md",
       content: "A long note. ".repeat(80),
+      file_path: "notes.md",
     }).slice(0, 700),
     main: null,
-    others: null,
+    fields: null,
+    refusal: "cut",
   },
-} as const;
+  "large-input": {
+    tool: "Write",
+    input: JSON.stringify({ content: longNote, file_path: "notes.md" }),
+    main: "notes.md",
+    fields: [["content", longNote]],
+    refusal: "large",
+  },
+  question: {
+    tool: "AskUserQuestion",
+    input: JSON.stringify({ questions: question }),
+    main: null,
+    fields: [["questions", JSON.stringify(question, null, 2)]],
+    refusal: "question",
+  },
+} satisfies Record<string, Asked>;
 
 const asks = (name: keyof typeof requests) => {
   const setup = everythingWaits();
@@ -663,7 +726,7 @@ const asks = (name: keyof typeof requests) => {
     request_id: "request-1",
     tool,
     input,
-    can_allow: name !== "cut-input",
+    can_allow: !("refusal" in requests[name]),
   };
   return setup;
 };
@@ -724,26 +787,90 @@ for (const width of [390, 1440]) {
     });
 
     for (const name of Object.keys(requests) as (keyof typeof requests)[]) {
-      const { input, main, others } = requests[name];
-      /** The request's own part, in the list and in the dialogue alike. */
+      const { input, main, fields, refusal }: Asked = requests[name];
+      const values = fields?.map(([, value]) => value) ?? [];
+      const folded = main !== null && values.length > 0;
+      /** Every text of the request stands whole, its line breaks included. */
+      const whole = async (request: Locator, texts: readonly string[]) => {
+        const shown = request.locator("pre");
+        await expect(shown).toHaveCount(texts.length);
+        expect(await shown.allTextContents()).toEqual(texts);
+        const damaged = await shown.evaluateAll((elements) =>
+          elements
+            .filter((element) => {
+              const words = document.createRange();
+              words.selectNodeContents(element);
+              const lines = new Set(
+                [...words.getClientRects()].map((rect) => Math.round(rect.top)),
+              );
+              return (
+                element.scrollHeight > element.clientHeight + 1 ||
+                lines.size < element.textContent.split("\n").length
+              );
+            })
+            .map((element) => element.textContent),
+        );
+        expect(damaged).toEqual([]);
+      };
+      /** The request before a press, in the list and in the dialogue alike. */
       const says = async (request: Locator) => {
-        const shown = request.locator("pre").first();
-        await expect(shown).toBeVisible();
-        expect(await shown.textContent()).toBe(main ?? input);
-        const toggle = request.getByRole("button", { name: text.whole });
-        if (main === null) {
-          await expect(request.locator("pre")).toHaveCount(1);
-          await expect(toggle).toHaveCount(0);
-          return;
-        }
-        // Nothing of the main field is behind a scroll.
+        await expect(request.locator("pre").first()).toBeVisible();
+        await whole(
+          request,
+          main !== null ? [main] : fields !== null ? values : [input],
+        );
+        await expect(
+          request.getByRole("button", { name: text.whole }),
+        ).toHaveCount(folded ? 1 : 0);
+        if (folded)
+          await expect(request).toContainText(
+            `${text.more}${fields!.map(([name]) => name).join(", ")}`,
+          );
+        await expect(request.locator(".managed-approval-refusal")).toHaveText(
+          refusal ? [text.refusals[refusal]] : [],
+        );
+        await expect(
+          request.getByRole("button", { name: text.allow }),
+        ).toHaveCount(refusal ? 0 : 1);
+        for (const off of await offCentre(
+          request.locator(".managed-actions").getByRole("button"),
+        ))
+          expect(off).toBeLessThan(2);
+      };
+      /** Opens the other fields and reads them to the last character. */
+      const opens = async (request: Locator) => {
+        await request.getByRole("button", { name: text.whole }).click();
+        await whole(request, [main!, ...values]);
+        await expect(request.locator("dt")).toHaveText(
+          fields!.map(([name]) => name),
+        );
+        // The page alone scrolls: with the answers in the middle of the
+        // window, the line over them is on the screen.
+        await request
+          .locator(".managed-actions")
+          .evaluate((element) =>
+            element.scrollIntoView({ block: "center", behavior: "instant" }),
+          );
         expect(
-          await shown.evaluate(
-            (element) => element.scrollHeight <= element.clientHeight + 1,
-          ),
+          await request
+            .locator("pre")
+            .last()
+            .evaluate((element) => {
+              const words = document.createRange();
+              words.selectNodeContents(element);
+              const end = [...words.getClientRects()].at(-1)!;
+              const hit = document.elementFromPoint(
+                end.right - 2,
+                (end.top + end.bottom) / 2,
+              );
+              return hit === element;
+            }),
+          "the end of the request is on the screen",
         ).toBe(true);
-        await expect(request).toContainText(`${text.more}${others}`);
-        await expect(request.locator("pre").last()).toBeHidden();
+      };
+      const closes = async (request: Locator) => {
+        await request.getByRole("button", { name: text.less }).click();
+        await expect(request.locator("pre")).toHaveCount(1);
       };
 
       test(`a request shows what it will do, ${name}, ${at}`, async ({
@@ -755,11 +882,7 @@ for (const width of [390, 1440]) {
         const request = asked.locator(".managed-approval");
         await says(request);
         await settled(page);
-        await frame(page, info, `7-${name}`);
-        for (const off of await offCentre(
-          request.locator(".managed-actions").getByRole("button"),
-        ))
-          expect(off).toBeLessThan(2);
+        if (name !== "large-input") await frame(page, info, `7-${name}`);
         if (name === "other-tool")
           await frame(
             page,
@@ -767,14 +890,10 @@ for (const width of [390, 1440]) {
             "8-permission",
             request.locator(".managed-actions"),
           );
-        if (main !== null) {
-          await request.getByRole("button", { name: text.whole }).click();
-          const whole = request.locator("pre").last();
-          await expect(whole).toBeVisible();
-          expect(await whole.textContent()).toBe(input);
-          await frame(page, info, `7-${name}-whole`);
-          await request.getByRole("button", { name: text.less }).click();
-          await expect(whole).toBeHidden();
+        if (folded) {
+          await opens(request);
+          if (!refusal) await frame(page, info, `7-${name}-whole`);
+          await closes(request);
         }
 
         await asked
@@ -782,11 +901,12 @@ for (const width of [390, 1440]) {
           .click();
         const composer = page.locator(".managed-composer .managed-approval");
         await says(composer);
-        for (const off of await offCentre(
-          composer.locator(".managed-actions").getByRole("button"),
-        ))
-          expect(off).toBeLessThan(2);
-        await frame(page, info, `7-${name}-dialogue`);
+        if (!refusal) await frame(page, info, `7-${name}-dialogue`);
+        if (folded) {
+          await opens(composer);
+          await noSideScroll(page, width);
+          await closes(composer);
+        }
       });
     }
   }
