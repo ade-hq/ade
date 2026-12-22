@@ -253,7 +253,7 @@ export function TerminalView(props: {
       disableStdin: true,
       theme: terminalTheme(),
       screenReaderMode: screenReaderMode(),
-      macOptionIsMeta: false,
+      macOptionIsMeta: optionAsMeta(),
       linkHandler: agentOutput() ? agentLinkHandler : undefined,
     });
     suppressTerminalReplies(terminal.parser);
@@ -748,7 +748,7 @@ export function TerminalView(props: {
   });
   createEffect(optionAsMeta, (enabled) => {
     const emulator = mounted();
-    if (emulator) emulator.terminal.options.macOptionIsMeta = enabled && false;
+    if (emulator) emulator.terminal.options.macOptionIsMeta = enabled;
   });
   createEffect(
     () => [actionsOpen(), status()] as const,

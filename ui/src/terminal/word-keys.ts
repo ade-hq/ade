@@ -9,11 +9,17 @@ import type { Platform } from "../actions/types";
 /** What Option with an arrow sends to a Mac's terminal, if it moves by word. */
 export function wordMove(
   event: KeyLike,
-  _platform: Platform,
+  platform: Platform,
 ): string | undefined {
-  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+  if (
+    platform !== "mac" ||
+    !event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  )
     return undefined;
-  if (event.key === "ArrowLeft") return "\x1b[1;3D";
+  if (event.key === "ArrowLeft") return "\x1bb";
   if (event.key === "ArrowRight") return "\x1bf";
   return undefined;
 }
