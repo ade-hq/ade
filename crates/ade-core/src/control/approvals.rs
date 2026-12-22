@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     events::ConnectionId,
-    ipc::{Fault, error, internal, not_found, receipts::requester},
+    ipc::{Caller, Fault, error, internal, not_found, receipts::requester},
     store::{Millis, OperationRequest, Store, hash_arguments},
     supervisor::{Service, now, timestamp},
     wire::{
@@ -466,6 +466,7 @@ impl Wait {
         service: &Arc<Service>,
         principal: &Principal,
         args: &ApprovalWaitArgs,
+        identity: &Caller,
     ) -> Result<Self> {
         let caller =
             requester(principal).ok_or_else(|| not_found("approval", &args.approval_id))?;
@@ -473,14 +474,14 @@ impl Wait {
             .approvals
             .status(service, &caller, &args.approval_id)?;
         let store = service.store_handle().ok_or_else(internal)?;
-        let _store = store.lock().expect("store poisoned");
+        let store = store.lock().expect("store poisoned");
         Ok(Self {
             service: service.clone(),
             caller,
             id: args.approval_id.clone(),
             deadline: Instant::now() + Duration::from_millis(u64::from(args.wait_ms)),
             _slot: service.pty.wait_slot()?,
-            _role_wait: crate::tasks::wait::RoleWait::track(service, principal.role_id.as_deref()),
+            _role_wait: crate::tasks::wait::RoleWait::track(service, &store, identity)?,
         })
     }
 
