@@ -225,6 +225,8 @@ export const en = {
       "This session has no ready linked worktree. Choose Off to continue here.",
     bubblewrap:
       "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
+    setupFailed:
+      "Bubblewrap could not start the sandbox on this computer. Check that user namespaces are allowed, or choose Off.",
   },
   core: {
     connecting: "Connecting to the adehq core…",

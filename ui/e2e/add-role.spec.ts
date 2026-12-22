@@ -1669,6 +1669,10 @@ const sandboxReasons = {
     ru: "Для запуска в песочнице нужен Bubblewrap (bwrap). Установите Bubblewrap или выключите песочницу.",
     en: "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
   },
+  sandbox_setup_failed: {
+    ru: "Bubblewrap не смог запустить песочницу на этом компьютере. Проверьте, разрешены ли пользовательские пространства имён, или выключите песочницу.",
+    en: "Bubblewrap could not start the sandbox on this computer. Check that user namespaces are allowed, or choose Off.",
+  },
 };
 const linkedWorktreeHint = {
   ru: "Песочница работает только в отдельном worktree. Выберите его в поле «Рабочая папка агента».",
@@ -1817,6 +1821,7 @@ for (const language of ["ru", "en"] as const) {
     "sandbox_windows_unavailable",
     "sandbox_macos_unavailable",
     "bubblewrap_missing",
+    "sandbox_setup_failed",
   ] as const) {
     test(`single-agent sandbox shows ${reason} in ${language}`, async ({
       page,
@@ -1834,18 +1839,20 @@ for (const language of ["ru", "en"] as const) {
       await expect(sandbox).toHaveAccessibleDescription(hint);
       await expect(form.getByText(hint, { exact: true })).toBeVisible();
       expect(await agentStartCalls(page)).toEqual([]);
-      if (reason !== "bubblewrap_missing") return;
+      const frame =
+        reason === "bubblewrap_missing"
+          ? "bubblewrap-missing"
+          : reason === "sandbox_setup_failed"
+            ? "setup-failed"
+            : undefined;
+      if (!frame) return;
       for (const width of [390, 1024, 1200, 1440]) {
         await page.setViewportSize({
           width,
           height: width === 390 ? 844 : 950,
         });
         await form.locator(".worktree-sandbox-field").scrollIntoViewIfNeeded();
-        await capture(
-          page,
-          info,
-          `ade-422-bubblewrap-missing-${language}-${width}`,
-        );
+        await capture(page, info, `ade-422-${frame}-${language}-${width}`);
       }
     });
   }
