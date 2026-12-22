@@ -77,7 +77,7 @@ pub const GPU_PROFILES: [GpuProfile; 4] = [
         platform: WINDOWS.platform,
         backend: "cuda13",
         card: "NVIDIA",
-        packaged: true,
+        packaged: false,
         status: GpuStatus::VerificationPending,
     },
 ];
@@ -290,7 +290,7 @@ impl StrataServing {
             settings.profile.clone(),
         ));
         let plan = bridge.plan_start()?;
-        if plan.engine != entry.engine && plan.engine.as_os_str().is_empty() {
+        if plan.engine != entry.engine {
             return Err(ServingError::EngineMismatch);
         }
         let backend = EffectiveBackend::of(&entry.config);
@@ -302,18 +302,13 @@ impl StrataServing {
         getrandom::fill(&mut secret).map_err(|_| Failure::Process)?;
         let key = hex::encode(secret);
         env.set("STRATA_API_KEY", &key);
-        let _ = fs::write(runtime.join("key"), &key);
         let mut args = module_args(HOST_MODULE);
         for (flag, value) in [
             ("--host", settings.profile.clone()),
             ("--shutdown-timeout", DRAIN_SECONDS.to_string()),
             ("--startup-wait", READY_BOUND.as_secs().to_string()),
             ("--expected-profile-revision", plan.profile_revision),
-            ("--expected-source-sha256", {
-                use sha2::Digest;
-                let _ = plan.source_sha256;
-                hex::encode(sha2::Sha256::digest(fs::read(&settings.run_config).unwrap_or_default()))
-            }),
+            ("--expected-source-sha256", plan.source_sha256),
         ] {
             args.extend([flag, value.as_str()].map(OsString::from));
         }
@@ -341,7 +336,7 @@ impl StrataServing {
             backend,
             service: service.expect("attested Strata service"),
         });
-        let _ = (&state, remove_older_runtimes as fn(&Path, &Path));
+        remove_older_runtimes(&state, &runtime);
         Ok(())
     }
 
@@ -356,7 +351,7 @@ impl StrataServing {
             && let Some(previous) = previous
         {
             // The owner needs the reason for the rejected settings, not this second outcome.
-            let _ = previous;
+            let _ = self.start(&previous).await;
         }
         result
     }
@@ -421,7 +416,7 @@ impl StrataServing {
                 return Ok(());
             }
         }
-        Ok(())
+        Err(ServingError::Interrupted)
     }
 }
 
@@ -566,7 +561,6 @@ struct AnswerEvents {
 impl AnswerEvents {
     /// True once the final `[DONE]` event has arrived.
     fn read(&mut self, chunk: &[u8], on_text: &mut impl FnMut(&str)) -> Result<bool, ServingError> {
-        self.line.clear();
         for &byte in chunk {
             if byte != b'\n' {
                 self.line.push(byte);
