@@ -442,11 +442,12 @@ ADE's file. In every Codex home where ADE writes `hooks.json`, ADE's two entries
 - No matcher: `SessionStart` must report every source (`startup`, `resume`, `clear`, `compact`, `fork`) for the transitions of adapters.md 5.2, and `PermissionRequest` every tool.
 - The forwarder prints nothing and exits 0 (adapters.md section 3). For `SessionStart`, plain stdout would become developer context; for `PermissionRequest`, no decision leaves Codex's normal approval prompt [cx-hooks `SessionStart`, `PermissionRequest`].
 - The command starts with `exec`, so the shell Codex starts for the hook replaces itself with the forwarder, and the forwarder's parent is the Codex process that ran the hook (3.3).
-- `<data>/bin/ade-hook` is a stable path that the installer points at the current core binary. The hash covers the command string, so a version-dependent path would make every ADE update untrust the hooks. The path is written with the account's canonical `<data>`, quoted as adapters.md 4.1 quotes the forwarder.
+- On Windows, and only there, each entry also has `commandWindows`, which Codex 0.131.0 and later run in place of `command`. Codex runs it in PowerShell when it finds one and in `cmd.exe` otherwise, and neither starts `exec ...`. A forwarder path that has only ASCII letters and digits and `: / . _ - ~` once its backslashes are forward slashes is written that way, without quotes: `C:/Users/user/AppData/Local/ade/bin/ade-hook.exe --ade-hook codex_hook SessionStart`. Both shells start it. Any other path is written as `& "<path>" --ade-hook codex_hook SessionStart`, which only PowerShell starts; in the `cmd.exe` fallback that hook does not run and the binding stays `pending`. An older Codex ignores the key and runs `command`, which does not start there. The Linux and macOS files and `-c` flags have no such key, and their bytes stay as they are.
+- `<data>/bin/ade-hook` (`ade-hook.exe` on Windows, a copy that a launch refreshes, as adapters.md 4.1 says of the status line's) is a stable path that the installer points at the current core binary. The hash covers the command string, so a version-dependent path would make every ADE update untrust the hooks. The path is written with the account's canonical `<data>`, quoted as adapters.md 4.1 quotes the forwarder.
 - `codex_hook` is a new `<source>` for the forwarder; S11-b adds it to the `adapter_report_args.source` enum of `common.schema.json`, which today lists `claude_hook`, `claude_statusline`, `codex_notify`, `qwen_hook` and `antigravity_hook`.
 - Reviewed hooks from the source (3.4) are appended after ADE's groups by the same composer, never by Rulesync writing the live file.
 
-The expected records. ADE's approval is bound to exactly two records, one per entry, each with: the key `<canonical home>/hooks.json:session_start:0:0` or `...:permission_request:0:0`; `eventName` `sessionStart` or `permissionRequest` as the protocol spells it; `matcher: null`; `handlerType: "command"`; the exact `command` above; `async: false`; `timeoutSec: 5`; `statusMessage: null`; `additionalContextLimit: null`; `sourcePath` the canonical `<home>/hooks.json`; `source: "user"`; `pluginId: null`; `isManaged: false`; `enabled: true`.
+The expected records. ADE's approval is bound to exactly two records, one per entry, each with: the key `<canonical home>/hooks.json:session_start:0:0` or `...:permission_request:0:0`; `eventName` `sessionStart` or `permissionRequest` as the protocol spells it; `matcher: null`; `handlerType: "command"`; the exact `command` above, on Windows the `commandWindows` string, since Codex lists and hashes the command it runs; `async: false`; `timeoutSec: 5`; `statusMessage: null`; `additionalContextLimit: null`; `sourcePath` the canonical `<home>/hooks.json`; `source: "user"`; `pluginId: null`; `isManaged: false`; `enabled: true`.
 
 Trust without `--dangerously-bypass-hook-trust`, in a home where ADE wrote `hooks.json` and with the client stopped (1.8):
 
@@ -480,7 +481,7 @@ A home-level hook runs for every Codex process in that home, not only for the on
 The launch shapes. accounts.md 2.1 stores the program `account.detect` resolved on PATH, and adapters.md 2.1 step 4 makes it the PTY's root process R, with no shell between. Codex comes in two shapes [cx-src `codex-cli/bin/codex.js`, `codex-cli/package.json`]:
 
 - the native executable itself, so R is Codex;
-- the npm launcher `bin/codex.js`, a `#!/usr/bin/env node` script. It resolves one native executable X: `vendor/<target triple>/bin/codex` inside its platform package (the table below), found by Node's module resolution from the launcher's folder, else inside the launcher's own package. With a Node that provides `process.execve` (Linux and macOS), it replaces itself with X, so R becomes Codex under the same process id. With an older Node it spawns X as R's child and stays as its parent.
+- the npm launcher `bin/codex.js`, a `#!/usr/bin/env node` script. It resolves one native executable X: `vendor/<target triple>/bin/codex` (`codex.exe` on Windows) inside its platform package (the table below), found by Node's module resolution from the launcher's folder, else inside the launcher's own package. With a Node that provides `process.execve` (Linux and macOS), it replaces itself with X, so R becomes Codex under the same process id. With an older Node, and always on Windows, it spawns X as R's child and stays as its parent.
 
 The platform package and target triple the launcher picks, by the architecture of the Node that runs it. The package names are the `optionalDependencies` of [`@openai/codex` 0.179.0 in the npm registry](https://registry.npmjs.org/@openai/codex/0.179.0); the triples are the launcher's own table and the `vendor/` folder of each package.
 
@@ -490,8 +491,12 @@ The platform package and target triple the launcher picks, by the architecture o
 | Linux, arm64 | `@openai/codex-linux-arm64` | `aarch64-unknown-linux-musl` |
 | macOS, Apple silicon | `@openai/codex-darwin-arm64` | `aarch64-apple-darwin` |
 | macOS, Intel | `@openai/codex-darwin-x64` | `x86_64-apple-darwin` |
+| Windows, x86-64 | `@openai/codex-win32-x64` | `x86_64-pc-windows-msvc` |
+| Windows, arm64 | `@openai/codex-win32-arm64` | `aarch64-pc-windows-msvc` |
 
 The core takes the row of its own architecture. When the launcher's Node runs with another one, such as an Intel Node under Rosetta, X cannot be resolved and step 3 applies.
+
+On Windows npm also writes the command file `codex.cmd`, which starts Node on `codex.js`. As the program it puts `cmd.exe` between ADE and Node, so it is not one of the two shapes and step 3 applies. A role launch does not get that far today: its `-c` arguments hold quotes, which platform.md 1.5 refuses for a `.cmd` program.
 
 Recording the native process N. The core polls every 50 ms for at most 5 s after the spawn:
 
@@ -501,31 +506,34 @@ Recording the native process N. The core polls every 50 ms for at most 5 s after
 
 The core records N with its process start time, so a reused process id never matches. It reads the start time before and after the program and records N only when both are the same.
 
-Where the facts come from. `ade-platform` reads the parent, the start time, the program and the children of a process (platform.md 1.5.4); the rule above and below is the same on Linux and macOS:
+Where the facts come from. `ade-platform` reads the parent, the start time, the program and the children of a process (platform.md 1.5.4); the rule above and below is the same on every system:
 
-| Fact | Linux | macOS |
-| --- | --- | --- |
-| Parent and start time | fields 4 and 22 of `/proc/<pid>/stat` | `pbi_ppid`, `pbi_start_tvsec` and `pbi_start_tvusec` of `proc_pidinfo(PROC_PIDTBSDINFO)`, from one call |
-| Program | `/proc/<pid>/exe` | `proc_pidpath` |
-| Children | `/proc/<pid>/task/*/children` | `proc_listchildpids` |
+| Fact | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Parent and start time | fields 4 and 22 of `/proc/<pid>/stat` | `pbi_ppid`, `pbi_start_tvsec` and `pbi_start_tvusec` of `proc_pidinfo(PROC_PIDTBSDINFO)`, from one call | `th32ParentProcessID` of a Toolhelp snapshot and the creation time of `GetProcessTimes`, both while one open handle keeps the id from being reused |
+| Program | `/proc/<pid>/exe` | `proc_pidpath` | `QueryFullProcessImageNameW`, resolved |
+| Children | `/proc/<pid>/task/*/children` | `proc_listchildpids` | the snapshot's processes that name this parent, still run and did not start before it |
 
-`execve` keeps the process id and the start time on both, so N is the same before and after the launcher replaces itself. The program only tells which process is N at the launch. macOS can name one file by two paths (another letter case, another hard link), so when the path of the running program differs from X there, the device and inode of both decide, and a path that cannot be read is not X; Linux compares the paths alone. A report is matched by process id and start time alone.
+`execve` keeps the process id and the start time on Linux and macOS, so N is the same before and after the launcher replaces itself. The program only tells which process is N at the launch. macOS can name one file by two paths (another letter case, another hard link), so when the path of the running program differs from X there, the device and inode of both decide, and a path that cannot be read is not X; Linux and Windows compare the resolved paths alone. A report is matched by process id and start time alone.
 
 A fact that cannot be read counts as not confirmed: the process ended between two reads, or it belongs to another user, whose start time macOS does not show. No N is recorded from it, and a report whose forwarder or hook host it concerns is not admitted.
 
-Windows has no implementation yet: every fact is missing there, so the binding stays `pending` with `launch_shape`.
+The hook host. Codex runs a hook command as `<shell> -c <command>` with the session's shell, and as `<shell> -lc <command>` only when the session has no shell of its own (read in the source of Codex 0.179.0). The shell is a child of the Codex process that fired the hook, in a new session, with a filtered snapshot of its environment [cx-src `command_runner.rs` `build_command`]. ADE's command begins with `exec` (3.2), so that shell replaces itself with the forwarder, and the forwarder's parent is the hook host. The forwarder sends the hook host's process id and start time with every report, and the core finds the hook host of the kernel's peer in the same way when it accepts the connection.
 
-The hook host. Codex runs a hook command as `<shell> -c <command>` with the session's shell, and as `<shell> -lc <command>` only when the session has no shell of its own (read in the source of Codex 0.179.0). The shell is a child of the Codex process that fired the hook, in a new session, with a filtered snapshot of its environment [cx-src `command_runner.rs` `build_command`]. ADE's command begins with `exec` (3.2), so that shell replaces itself with the forwarder, and the forwarder's parent is the hook host. The forwarder sends its parent's process id and start time with every report.
+Windows has no `exec`: the shell, PowerShell or `cmd.exe`, starts the forwarder as its child and waits for it. So there the way from the forwarder to the hook host is walked parent by parent, with these limits:
+
+- Exactly two steps: from the forwarder to the shell, and from the shell to the Codex process that started it. The second process is the hook host, whatever it is. The walk does not look for N further up: a nested `codex` is a descendant of N, so a longer walk, or one that stops wherever it meets N, would take the nested process's report for N's. A shell that a shim starts, such as a PowerShell from a package manager that puts its own program in between, makes the way longer, and its reports are dropped: the safe failure.
+- Each step reads the parent's start time. Windows keeps a parent's id after the parent has ended and may give the id to a new process, so a parent that started after its child is a reused id and ends the walk without a hook host. So does a step that cannot be read. The start times are wall-clock times: when the clock is set back while Codex runs, its reports are dropped until the clock has passed Codex's start time again.
 
 The rule for each report:
 
 - A `codex` the owner starts outside ADE: no `ADE_TERMINAL_ID` or `ADE_GENERATION` in its environment, so the forwarder sends nothing (adapters.md section 3, point 2).
-- Inside the tab: the core admits a `codex_hook` report only when its hook host is exactly N, by process id and start time. A nested `codex` the agent starts from its tool shell, from the same installation or from a second one, inherits the `ADE_*` variables, but its hooks run with the nested process as their host. Its reports are dropped and counted, and do not mark the binding `unverified`; adapters.md 5.2's Codex row is narrowed to that effect with this contract. A shell that does not honour `exec` leaves the shell as the parent, so the report is dropped and the binding stays `pending`: the safe failure.
+- Inside the tab: the core admits a `codex_hook` report only when its hook host is exactly N, by process id and start time. A nested `codex` the agent starts from its tool shell, from the same installation or from a second one, inherits the `ADE_*` variables, but its hooks run with the nested process as their host. Its reports are dropped and counted, and do not mark the binding `unverified`; adapters.md 5.2's Codex row is narrowed to that effect with this contract. On Linux and macOS a shell that does not honour `exec` leaves the shell as the parent, so the report is dropped and the binding stays `pending`: the safe failure.
 - The generation's own Codex: its first `SessionStart` with `source: "startup"` (new) or the expected id with `source: "resume"` (resume) binds the session as adapters.md 5.2 describes for S2-5. `PermissionRequest` gives `waiting_approval` (adapters.md 6.3).
 
 S2-5's fixtures, as amended in adapters.md: the native executable as the program; the npm launcher with `execve`; the npm launcher spawning its child; a wrapper shape that ends in `launch_shape`; a nested `codex exec` of the same installation inside the tab; a nested `codex` of a second installation inside the tab; an ordinary `codex` started beside the tab.
 
-The same check on Linux and macOS runs with stand-in processes: the native shape and both npm shapes are confirmed; a nested `codex`, a reused process id, a foreign parent and an ended process are not. Whether the real Codex program behaves this way on macOS is not checked yet.
+The same check on Linux and macOS runs with stand-in processes: the native shape and both npm shapes are confirmed; a nested `codex`, a reused process id, a foreign parent and an ended process are not. On Windows the native shape and the npm shape with Codex as Node's child are confirmed through PowerShell, and the native shape through `cmd.exe` with a plain path; the same four are not. Whether the real Codex program behaves this way on macOS and on Windows is not checked yet.
 
 ### 3.4 Reviewed hooks from the source
 
