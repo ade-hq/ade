@@ -1255,6 +1255,21 @@ fn a_persons_own_copy_writes_rules_and_skills_only_and_goes_back_without_the_fol
         let tools = Tools::new();
         let home = created_home(&tools, client);
         fs::write(home.join("own.txt"), "the account's own file\n").unwrap();
+        let mut own = vec!["own.txt"];
+        // Codex keeps its settings here, and ADE's keys would go into the same file.
+        let settings = "model = \"orchard\"\n\n[mcp_servers.own]\ncommand = \"own\"\n";
+        if client == Client::Codex {
+            fs::write(home.join("config.toml"), settings).unwrap();
+            own.push("config.toml");
+        }
+        // Neither ADE's hooks nor a key of ADE's: Codex gets the hooks at every launch, and the file
+        // would register them a second time.
+        let codex_left_alone = |when: &str| {
+            if client == Client::Codex {
+                assert!(!home.join("hooks.json").exists(), "{when}");
+                assert_eq!(text(&home.join("config.toml")), settings, "{when}");
+            }
+        };
         let folder = tools.root.join("orchard");
         let put = |rel: &str, text: &str| {
             let path = folder.join(rel);
@@ -1321,11 +1336,8 @@ fn a_persons_own_copy_writes_rules_and_skills_only_and_goes_back_without_the_fol
                 .state()
                 .clone()
         };
-        let mut copied = vec![
-            "own.txt",
-            "skills/marker/SKILL.md",
-            "skills/marker/scripts/mark.sh",
-        ];
+        let mut copied = own.clone();
+        copied.extend(["skills/marker/SKILL.md", "skills/marker/scripts/mark.sh"]);
         let rules = match client {
             Client::Codex => vec!["AGENTS.md"],
             _ => vec!["rules/fruit.md", "rules/leaf.md"],
@@ -1338,6 +1350,7 @@ fn a_persons_own_copy_writes_rules_and_skills_only_and_goes_back_without_the_fol
         assert_eq!(state.state, StateName::Ok, "{client:?} {state:?}");
         assert_eq!(files(&home), set(&copied), "{client:?}");
         assert!(text(&fruit).contains("Wash the fruit."));
+        codex_left_alone("applied");
         if client == Client::ClaudeCode {
             // It always applied, so the copy limits it to no files.
             assert_eq!(text(&fruit).trim(), "Wash the fruit.");
@@ -1363,10 +1376,12 @@ fn a_persons_own_copy_writes_rules_and_skills_only_and_goes_back_without_the_fol
         assert_eq!(run(Action::Apply).state, StateName::Ok);
         assert_eq!(files(&home), set(&copied), "{client:?}");
         assert!(text(&fruit).contains("Wash the fruit."));
+        codex_left_alone("back");
 
         // Off removes what was copied and nothing else.
         assert!(store.off().unwrap());
         assert_eq!(run(Action::Apply).state, StateName::Ok);
-        assert_eq!(files(&home), set(&["own.txt"]), "{client:?}");
+        assert_eq!(files(&home), set(&own), "{client:?}");
+        codex_left_alone("off");
     }
 }
