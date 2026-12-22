@@ -1972,7 +1972,7 @@ connections cannot invoke them. The desktop Settings dialog uses the native file
   for fifteen minutes. A restart discards these previews and retains committed receipts.
 
 Source profile errors return `invalid_argument` with a file name, a pointer over known field
-names and row indexes, and a stable reason such as `unknown_field`, `required_field`,
+names and row indexes, and a stable reason such as `required_field`, `unsupported_version`,
 `duplicate_key`, or `expected_number`. Confirmation can return `preview_expired`,
 `choices_required`, `source_changed`, or `destination_changed` as its reason. The core
 keeps pending session IDs, selected clients and accounts, languages, and ordered read paths

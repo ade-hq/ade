@@ -13,11 +13,22 @@ types describe the input profile, without sample account or role data.
 
 - Accept the unversioned profile below. Fields are optional unless the table requires them. Validate
   each value as its stated JSON type, including optional fields when present and values in keyed maps.
-  Parse both files before producing a preview. Any explicit source version, unknown key, wrong JSON
-  type, missing required field, duplicate key or source ID, or malformed JSON refuses the pair. Report
-  the file kind, row and known field, and the expected type or other reason. Never coerce the value.
-  Realistic event: the router adds or changes a field in a schema update, or someone pastes a duplicate
-  into the live file while editing it.
+  Parse both files before producing a preview. An explicit source version at the top of a file, a wrong
+  JSON type in a known field, a missing required field, a duplicate known key or source ID, or malformed
+  JSON refuses the pair. Report the file kind, row and known field, and the expected type or other
+  reason. Never coerce the value. Realistic event: someone pastes a duplicate into the live file while
+  editing it.
+- An unknown field does not refuse the pair. Skip its value without keeping it and name the field under
+  **Not imported** (`not_imported`) by its file and schema path, for example
+  `compact.json/duty/restoreWaitMin`. This holds at every depth, also inside a section that is not
+  imported itself. Realistic event: the router adds a field in an update.
+- Never skip a rule about money, a limit or a prohibition silently. The preview lists these fields
+  separately (`without_effect`, a part of `not_imported`) and says that they have no effect in ADE. A
+  short list of names in `crates/ade-core/src/accounts/import/input.rs` decides, for known and unknown
+  fields alike: `api`, `billing`, `burstMax`, `claudeReserve`, `claudeReserveFloorPct`,
+  `claudeReserveMinHours`, `claudeReserveStays`, `codexNewTaskMaxPct`, `credits`, `effortPair`,
+  `fableStopPct`, `fanoutGuard`, `grantRouting`, `groups`, `hours`, `newWorkerRoomPct`, `overflow`,
+  `ownerPolicy` and `workersPerDay`. An unknown name outside the list is an ordinary skipped field.
 - Read the two selected regular files with the expected leaf names. Realistic event: a router backup
   sits beside the live config and the owner picks the dated backup in the file picker.
 - Treat referenced paths as metadata. The importer opens no key files, auth stores, transcripts or
@@ -60,8 +71,10 @@ that path. See `crates/ade-core/src/wire/accounts.rs:216`, `crates/ade-core/src/
 | <code>accounts[].api</code> with <code>budgetNote</code>, <code>consoleNote</code>, <code>haltsResetNote</code>, <code>note</code>, <code>keyFile</code> | Members of the API object. String each. | Drop notes and key reference. |
 | <code>accounts[].api</code> with <code>haltsResetAt</code>, <code>refusalsResetAt</code>, optional <code>paused</code> | Members of the API object. String for both dates. String, null or false for the pause. | Defer dated reset and configured pause rules with the API account. The pause accepts a reason, null or the disabled flag. |
 | <code>claudeSwitchAtPct</code> | Number | Router switch threshold. Owner question for a Claude subscription ceiling. See below. |
+| <code>ownerPolicy</code> | Not read | Rule without effect in ADE. The policy file of [Pick](pick.md) has its own `owner` section. |
+| <code>burstMax</code> | Not read | Rule without effect in ADE. `burst_max` in `account_rules` of the policy file means the same, new sessions of an account in a rolling 20 minutes, but is set per account. The import does not write that file. The preview names the place: Settings → Model selection → Rules as JSON. |
 | <code>claudeReserve</code>, <code>claudeReserveStays[]</code> | Boolean for <code>claudeReserve</code>. Array of strings for <code>claudeReserveStays</code>. | Defer reserve and stay policy to R4–R5. |
-| <code>alertCommand[]</code>, <code>alertRoutes.info</code> | Array of strings for <code>alertCommand</code>. Object with string <code>info</code> for <code>alertRoutes</code>. | Drop the executable and delivery override. Use ADE notification settings separately. |
+| <code>alertCommand[]</code>, <code>alertRoutes.info</code> | Array of strings for <code>alertCommand</code>. Object with <code>info</code>, a string or an array of strings, for <code>alertRoutes</code>. | Drop the executable and delivery override. Use ADE notification settings separately. |
 | <code>modelArm</code> with <code>control</code>, <code>enabled</code>, <code>start</code>, <code>variant</code> | Object. String: <code>control</code>, <code>start</code>, <code>variant</code>. Boolean: <code>enabled</code>. | Drop the experiment. |
 | <code>effortPair</code> with <code>arms[]</code>, <code>budgetUsd</code>, <code>client</code>, <code>enabled</code>, <code>kind</code>, <code>model</code>, <code>ownerWord</code>, <code>pairs</code>, <code>start</code> | Object. String: <code>client</code>, <code>kind</code>, <code>model</code>, <code>ownerWord</code>, <code>start</code>. Number: <code>budgetUsd</code>, <code>pairs</code>. Boolean: <code>enabled</code>. Array of strings: <code>arms</code>. | Drop the experiment. |
 | <code>limits</code> | Object. Safe integers: <code>journalBytes</code>, <code>journalRows</code>, <code>archiveManifestBytes</code>, <code>etaSnapshotBytes</code>, <code>limitsSummaryBytes</code>, <code>waitReportBytes</code>, <code>waitReportLineChars</code>, <code>failoverScanBytes</code>, <code>failoverLineBytes</code>, <code>failoverRanScanBytes</code>, <code>failoverRanLineChars</code>, <code>failoverPrecloseBytes</code>, <code>failoverStopTailBytes</code>, <code>citeReportBytes</code>, <code>mergeGuardFlagBytes</code>, <code>taskFileBytes</code>, <code>taskIssuesBytes</code>, <code>ownerStateBytes</code>, <code>digestLineBytes</code>. <code>unitMemory</code> is a map of service names to size strings. | Drop router runtime bounds. These settings have no ADE target. |
@@ -150,13 +163,16 @@ the role's preference for that client. See [Control §4.1](control.md#41-fields-
 | <code>sessions[].read[]</code> (path string or object with <code>path</code> and optional <code>note</code>) | Array of strings or objects. Object members <code>path</code> and <code>note</code> are strings. | Save the ordered absolute paths in core-only import metadata for R6 and R7. Paths are inert until a later native recovery or compaction action applies its own read approvals and limits. Drop descriptions in `note`. |
 | <code>sessions[].language</code> | String | Save a role language preference in import metadata. The role record has no language field. Apply the preference when a later role-context card adds native language handling. It has no effect on ADE's interface locale. `crates/ade-core/src/wire/agents.rs:175` |
 | <code>sessions[].effort</code> | String | Suggest the native saved role effort after client/model validation. If the owner has yet to choose a model that supports it, defer the source effort with a warning and leave the native setting alone. `crates/ade-core/src/wire/agents.rs:175` |
+| <code>sessions[].model</code> | Not read | Skipped and named. A role in ADE has a model, but no check of a model against an account can run here: the Codex catalogue may start the client to read its version, the Claude Code one covers only accounts already in ADE and reads the key of an API account, and Qwen Code subscriptions and Antigravity have none. The owner chooses the role's model in ADE. |
+| <code>sessions[].client</code>, <code>account</code> | Not read | Skipped and named. The owner confirms the account of each role, and the account sets the client. |
 | <code>sessions[].minTokens</code>, <code>autocompactWindow</code>, top-level <code>minTokens</code>, <code>cacheAgeFromMin</code>, <code>cacheAgeToMin</code> | Number each | Skip. [R7](control.md#74-idle-compaction-and-reread-r7) follows the client's native settings. |
 | <code>projects</code>, <code>projects[].root</code> | Array of objects for <code>projects</code>, string for <code>root</code>. | Optional project lookup list. Each root used in a session must resolve to one row. Other project rows never create ADE projects. |
 | <code>projects[].rules[]</code> with <code>path</code> and <code>headings[]</code>, and <code>projects[].decisions</code> | Array of objects for <code>rules</code>. String for <code>path</code>, array of strings for <code>headings</code>. String or false for <code>decisions</code>. | Defer context-source rules and the optional decisions file (or disabled flag) to R6/R7. C1 stores only role-level read paths. |
 | <code>projects[].idleWithRoom</code> with <code>backlog.command[]</code>, <code>backlog.timeoutSec</code>, <code>lead.role</code>, <code>pm.role</code> | Object. Objects <code>backlog</code>, <code>lead</code>, and <code>pm</code>. Array of strings: <code>command</code>. Number: <code>timeoutSec</code>. String: both <code>role</code> members. | Defer the wake policy and role references to R6. Drop the command and its timeout. |
 | <code>projects[].watchers[]</code> with <code>argv[]</code>, <code>name</code>, <code>stoppedMin</code> | Array of objects. String: <code>name</code>. Array of strings: <code>argv</code>. Number: <code>stoppedMin</code>. | Defer watcher policy to R6. Drop the executable arguments. |
 | <code>duty</code> with <code>effort</code>, <code>kind</code>, <code>raiseStopped</code>, <code>waitBusyMin</code> | Object. String: <code>effort</code>, <code>kind</code>. Boolean: <code>raiseStopped</code>. Number: <code>waitBusyMin</code>. | Defer duty policy to R6. |
-| <code>duty</code> with <code>workspace</code>, <code>rolesWorkspaces</code> (root-to-selector map), <code>notes[]</code> | Members of the duty object. String: <code>workspace</code>. Map of string keys to string values: <code>rolesWorkspaces</code>. Array of strings: <code>notes</code>. | Drop workspace selectors and notes. The native project and role record provide placement. `crates/ade-core/src/wire/agents.rs:175` |
+| <code>duty</code> with <code>workspace</code>, <code>rolesWorkspaces</code> (root-to-selector map), <code>notes[]</code> | Members of the duty object. String: <code>workspace</code>. Map of string keys to string values: <code>rolesWorkspaces</code>. String or array of strings: <code>notes</code>. | Drop workspace selectors and notes. The native project and role record provide placement. `crates/ade-core/src/wire/agents.rs:175` |
+| <code>duty.restoreWaitMin</code> | Not read | Skipped and named. It holds back a role while another program restores its tabs. ADE restores its own tabs and has no such wait. |
 | <code>hungChild</code> with <code>quietMin</code>, <code>waitQuietMin</code>, <code>waits[]</code> | Object. Number: <code>quietMin</code>, <code>waitQuietMin</code>. Array of strings: <code>waits</code>. | Defer detection policy to R6. Drop command fragments. |
 | <code>fanoutGuard</code> with <code>mode</code> | Object with string <code>mode</code>. | Defer client fan-out behavior to the native routing/control policy card. C1 grants no capabilities. |
 
@@ -185,9 +201,10 @@ is running or bound to a different session.
    defaults and privileged team roles.
 2. **Preview.** Read both files, match existing records and build the plan in memory for the selected
    projects. Show each account, pin and standing role, including the full candidate session ID for its
-   owner, proposed changes, dependency conflicts and deferred policies. List recognized inactive
+   owner, proposed changes, dependency conflicts and deferred policies. List inactive and unknown
    fields present in the files under **Not imported**, using schema paths without values, indexes or
-   dynamic map keys. Existing settings are kept by
+   dynamic map keys. Rules about money, limits and prohibitions stand in their own open list, with the
+   statement that they have no effect in ADE. Existing settings are kept by
    default. Preview and cancellation make zero writes to the core store, journal, sources or homes.
    Realistic event: the owner opens the preview to see how many pins would change and cancels.
 3. **Source recheck.** Bind confirmation to the current owner's preview, its displayed decisions,
@@ -217,9 +234,11 @@ is running or bound to a different session.
 - Import one synthetic fixture pair using the source profiles above. Show the matched and
   proposed accounts, ordered pins, explicit quota choices, and stopped role records. Verify
   that session candidates, language and ordered read paths survive a core restart.
-- Cover a legacy pair with absent optional settings. Refuse changed versions, unknown types, duplicate
-  keys and IDs, and malformed nested fields. Verify the paid results are deferred and active native
-  settings are protected. Check that field errors contain no input values.
+- Cover a legacy pair with absent optional settings. Accept unknown fields at
+  the top and deep in a file, name them, and list rules apart from ordinary fields. Refuse changed
+  versions, wrong types, duplicate keys and IDs, and malformed nested fields. Verify the paid results
+  are deferred and active native settings are protected. Check that field errors contain no input
+  values.
 - Check both paths for pins and roles that refer to a skipped or held account. A reduced pin
   and a different role account must be visible owner choices before confirmation.
 - Use project-qualified titles with the role word in different positions. Assert that owner-confirmed

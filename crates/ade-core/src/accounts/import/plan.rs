@@ -100,6 +100,7 @@ pub(super) fn build(
                 .collect(),
             account_options: vec![],
             not_imported: inputs.not_imported.clone(),
+            without_effect: inputs.without_effect.clone(),
         },
         paths: projects
             .iter()

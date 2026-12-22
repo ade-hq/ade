@@ -4502,6 +4502,10 @@ export const ru: typeof en = {
     importRouter: {
       title: "Импорт настроек роутера",
       notImported: "Не переносится",
+      withoutEffect: `Эти правила в ${appName} не действуют`,
+      withoutEffectHelp: `В файлах заданы бюджеты, ограничения или запреты, которые ${appName} не применяет. Настройте нужные до перехода.`,
+      burstPlace: (section: string, json: string) =>
+        `${appName} ограничивает новые сессии для каждого аккаунта: Настройки → ${section} → «${json}», burst_max в account_rules.`,
       refreshed:
         "Предпросмотр обновлён. Выбор для неизменившихся строк сохранён.",
       removed: (rows: string) => `Больше нет в предпросмотре: ${rows}`,
@@ -4639,7 +4643,6 @@ export const ru: typeof en = {
           "Выберите обычный файл с указанным именем.",
         file_too_large: "Файл превышает допустимый размер.",
         malformed_json: "Некорректный JSON.",
-        unknown_field: "Неизвестное поле.",
         unsupported_version: "Версия источника не поддерживается.",
         duplicate_key: "Повторяющийся ключ.",
         duplicate_id: "Пустой или повторяющийся идентификатор.",
