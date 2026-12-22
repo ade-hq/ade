@@ -449,7 +449,7 @@ function bridge(
           ...(worktree
             ? { worktree_id: worktree.location === "main" ? null : worktree.id }
             : {}),
-          ...(capability && args.sandbox ? { sandbox: args.sandbox } : {}),
+          ...(sandbox ? { sandbox } : {}),
         };
         const terminal: Common_Terminal = {
           ...existing,
