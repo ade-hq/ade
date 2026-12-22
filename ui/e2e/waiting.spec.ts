@@ -208,6 +208,9 @@ for (const width of widths) {
       await expect(page.locator(".waiting-page [data-waiting]")).toHaveCount(
         11,
       );
+      await expect(kind(page, "merges").locator("[data-waiting]")).toHaveCount(
+        1,
+      );
       await expect(
         kind(page, "approvals").locator(".approval-project"),
       ).toHaveText(["Платёжный шлюз", longProject, "Сайт"]);
