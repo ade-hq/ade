@@ -1,4 +1,7 @@
-use std::sync::{Mutex, MutexGuard, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use ade_platform::APP_OUTLIVES_WINDOW;
@@ -138,7 +141,10 @@ fn open_from_dock(app: &AppHandle, visible: bool) {
     app.state::<CloseRequests>().reset();
     // A close that stopped the core also kept the closing window from starting it again.
     let bridge = app.state::<Bridge>();
-    bridge.core_starts.closing_core.store(false, Ordering::Release);
+    bridge
+        .core_starts
+        .closing_core
+        .store(false, Ordering::Release);
     if let Err(error) = window_frame::open(app) {
         eprintln!("Could not open the window: {error}");
     }
