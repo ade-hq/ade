@@ -266,6 +266,11 @@ function ApprovalFacts(props: {
           </Fact>
         )}
       </Show>
+      <Show when={terms().managed}>
+        <Fact label={strings.terminal.dialogue.composer.enable}>
+          {strings.worktreeSandbox.worktree}
+        </Fact>
+      </Show>
       <Show when={terms().account_id}>
         <Fact label={facts.account}>
           <span translate="no">{account() || text.unknownAccount}</span>

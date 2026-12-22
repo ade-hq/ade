@@ -26,6 +26,7 @@ fn read_page(
             limit: Some(if after.is_some() { 1 } else { 48 }),
         },
         ReadOptions {
+            senders: None,
             filter: Some(filter),
             message_chars: after.map(|_| usize::MAX),
             deadline: Some(deadline),

@@ -53,6 +53,7 @@ pub(in crate::pty::lifecycle) struct LaunchApproval {
     pub sandbox_override: Option<crate::wire::agents::SandboxMode>,
     pub selection: Option<ResolveArgs>,
     pub new_role: bool,
+    pub managed: bool,
     pub prompt: Option<String>,
     pub checked: Option<Checked>,
 }
@@ -85,6 +86,7 @@ impl LaunchApproval {
         subject.terms.sandbox = Some(sandbox.mode);
         subject.terms.sandbox_by = sandbox.by;
         subject.terms.client = Some(role.client);
+        subject.terms.managed = self.managed.then_some(true);
         subject.terms.model = Some(role.model.clone());
         subject.terms.effort = Some(role.effort.clone());
         subject.terms.worktree_id.clone_from(&row.worktree_id);

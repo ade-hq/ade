@@ -541,6 +541,8 @@ export type ControlSetup = {
   launches?: ("started" | "package_unavailable")[];
   /** The turn a tab in «Писать в диалоге» shows; `null` for none. */
   dialogueTurn?: Result<"dialogue.turn">["current"];
+  /** What the session's record says; without it the record is missing. */
+  dialogueItems?: Result<"dialogue.read">["items"];
   /** Observe these searches and hold the first refusal for the first text. */
   paletteSearchTexts?: readonly [held: string, next?: string];
 };
@@ -853,6 +855,19 @@ function controlBridge(setup: BridgeSetup) {
         });
       case "dialogue.read":
         if (setup.dialogueTurn === undefined) break;
+        if (setup.dialogueItems)
+          return reply(id, {
+            state: "available",
+            client: "claude_code",
+            session_id: "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+            generation: 1,
+            items: args.after === undefined ? setup.dialogueItems : [],
+            start: 0,
+            end: 1000,
+            size: 1000,
+            older: false,
+            more: false,
+          });
         return reply(id, {
           state: "unavailable",
           client: "claude_code",

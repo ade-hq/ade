@@ -66,6 +66,11 @@ export function describeError(
     texts?.(code, details) ??
     sandboxReason(details.platform_code ?? details.what) ??
     unusableText(code, details) ??
+    (code === "unsupported" &&
+    details.what === "managed_dialogue" &&
+    details.reason === undefined
+      ? strings.terminal.dialogue.composer.otherClient
+      : undefined) ??
     text.errors[code] ??
     (plain ? text.unexpected : text.unknownError(code));
 

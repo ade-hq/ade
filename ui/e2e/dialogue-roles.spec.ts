@@ -1,6 +1,7 @@
 // A team role in «Писать в диалоге»: the start form offers the mode for Claude
-// Code only, a restart keeps it, and unread mail shows on every role, the ones
-// that nothing can wake included. Captured in Russian and English at the four
+// Code only, a restart keeps it, an approval names it, the dialogue signs what a
+// role sent, and unread mail shows on every role, the ones that nothing can wake
+// included. Captured in Russian and English at the four
 // widths.
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type {
@@ -12,6 +13,7 @@ import {
   addControlCore,
   ago,
   controlRequests,
+  eachReason,
   leadRole,
   roles,
   teamId,
@@ -28,6 +30,8 @@ const labels = {
     worker: "Разработчик",
     agents: "Агенты",
     projects: "Проекты",
+    sections: "Разделы",
+    menu: "Меню",
     add: "Добавить роль",
     name: "Название роли",
     newRole: "Ревьюер",
@@ -40,6 +44,12 @@ const labels = {
     message: "Сообщение агенту",
     mailTurn: "Уведомление о письме · В работе",
     unread: "Непрочитанные сообщения",
+    waiting: "Ждёт вас",
+    on: "Включено",
+    fromLead: "Сообщение от роли «Лид»",
+    you: "Вы",
+    brief: "Сделай экран оплаты картой и приложи скриншоты.",
+    asked: "Покажи сначала черновик.",
   },
   en: {
     locale: "en-US",
@@ -47,6 +57,8 @@ const labels = {
     worker: "Developer",
     agents: "Agents",
     projects: "Projects",
+    sections: "Sections",
+    menu: "Menu",
     add: "Add role",
     name: "Role name",
     newRole: "Reviewer",
@@ -59,6 +71,12 @@ const labels = {
     message: "Message to agent",
     mailTurn: "Inbox notice · Running",
     unread: "Unread mail",
+    waiting: "Waiting for you",
+    on: "On",
+    fromLead: "Message from Lead",
+    you: "You",
+    brief: "Build the card payment screen and attach the screenshots.",
+    asked: "Show me a draft first.",
   },
 } as const;
 
@@ -153,10 +171,15 @@ for (const language of ["ru", "en"] as const) {
       view: string,
       name: string,
     ) => {
-      if (width !== 390)
-        await expect(
-          page.getByRole("navigation", { name: text.projects }),
-        ).toBeVisible();
+      // Only the Projects section has the project rail; another section shows
+      // the sections beside it, or their menu button on a tablet.
+      const landmark =
+        view !== "all-agents"
+          ? page.getByRole("navigation", { name: text.projects })
+          : width === 1024
+            ? page.getByRole("button", { name: text.menu, exact: true })
+            : page.getByRole("navigation", { name: text.sections });
+      if (width !== 390) await expect(landmark).toBeVisible();
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
@@ -318,6 +341,69 @@ for (const language of ["ru", "en"] as const) {
             .getByRole("img", { name: text.unread }),
         ).toBeVisible();
         await frame(page, info, "tab", "mail-wakes");
+      });
+
+      test("the dialogue signs what the lead sent", async ({ page }, info) => {
+        const from = { kind: "role", title: text.lead } as const;
+        const line = (offset: number, words: string) =>
+          ({
+            kind: "message",
+            offset,
+            n: 0,
+            at: ago(3),
+            role: "user",
+            text: words,
+            truncated: false,
+          }) as const;
+        await open(
+          page,
+          language,
+          `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+          {
+            ...team(language, {}, ["managed_dialogue"]),
+            dialogueTurn: null,
+            dialogueItems: [
+              { ...line(0, text.brief), from },
+              line(300, text.asked),
+              {
+                ...line(
+                  600,
+                  "ADE inbox notice: You have unread role mail. Read it with `ade mail inbox`.",
+                ),
+                from,
+              },
+            ],
+          },
+        );
+        const log = page.locator(".role-view-dialogue").getByRole("log");
+        await expect(
+          log.getByRole("article", { name: text.fromLead, exact: true }),
+        ).toHaveCount(2);
+        const own = log.getByRole("article", { name: text.you, exact: true });
+        await expect(own).toHaveCount(1);
+        await expect(own).toContainText(text.asked);
+        await frame(page, info, "tab", "signed");
+      });
+
+      test("an approval says the role opens in Dialogue", async ({
+        page,
+      }, info) => {
+        const approval = eachReason().standing_role;
+        approval.subject.terms.managed = true;
+        await open(page, language, `/?project=${teamId}`, {
+          ...team(language, {}),
+          approvals: [approval],
+        });
+        const item = page
+          .getByRole("region", { name: text.waiting })
+          .locator(`[data-approval="${approval.id}"]`);
+        await item.locator(".approval-row").click();
+        const fact = item
+          .locator(".approval-facts > div")
+          .filter({ hasText: text.dialogue });
+        await expect(fact.locator("dd")).toHaveText(text.on);
+        await item.scrollIntoViewIfNeeded();
+        await frame(page, info, "approval", "dialogue");
       });
 
       test("mail shows on roles that nothing wakes", async ({ page }, info) => {

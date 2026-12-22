@@ -106,6 +106,7 @@ impl RoleLaunch {
                 project_id: Some(self.role.project_id.clone()),
             }),
             new_role: !registered_role,
+            managed: super::super::managed::writes_in_dialogue(&self.plan.generation),
             prompt,
             checked: None,
         }
@@ -884,6 +885,9 @@ impl Manager {
             )?;
             pick.apply(&mut role);
             if role.client != args.client {
+                if args.managed == Some(true) {
+                    super::super::managed::check_launch_client(role.client, false)?;
+                }
                 launch_mode = None;
             }
             if role.client == AccountClient::ClaudeCode
@@ -2084,6 +2088,13 @@ impl Manager {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
         let is_handover = handover.is_some();
+        let prompt_from = super::super::managed::prompt_from(
+            is_handover || recovery.is_some(),
+            approval
+                .as_ref()
+                .map(|approval| &approval.principal)
+                .or(receipt.as_ref().map(|receipt| &receipt.request.principal)),
+        );
         let result = self.spawn(
             service,
             store,
@@ -2107,6 +2118,7 @@ impl Manager {
                 recovery,
                 account_pick,
                 save_sandbox,
+                prompt_from,
             },
         );
         match &receipt {

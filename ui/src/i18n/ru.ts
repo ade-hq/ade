@@ -1296,6 +1296,8 @@ export const ru: typeof en = {
           start: "копия не запустилась",
         },
         prepareAgain: "Повторить",
+        otherClient:
+          "Писать в диалоге можно только с Claude Code. Выберите аккаунт Claude Code или запустите роль в терминале.",
         startsInTerminal:
           "Копия Claude Code для диалога не готова: агент запустится в терминале.",
         label: "Сообщение агенту",
@@ -1340,6 +1342,8 @@ export const ru: typeof en = {
       newBelow: "Новые сообщения",
       gap: "Показана часть диалога: новые сообщения не добавляются, пока вы не вернётесь к последним.",
       user: "Вы",
+      fromRole: (title: string) => `Сообщение от роли «${title}»`,
+      fromSession: (name: string) => `Сообщение из сеанса «${name}»`,
       agent: "Агент",
       call: "Вызов",
       callFailed: "Вызов завершился ошибкой",
