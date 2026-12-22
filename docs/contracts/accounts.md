@@ -278,6 +278,14 @@ Detection fallback: `account.detect` and the checks of 1.5 resolve a program wit
 
 Plain-word texts (the UI wording; Russian and English, one string per sentence): the offer sentence "adehq will download the installer from <source host> and run it unchanged as you, without administrator rights. It puts files in <files>. <profile sentence>"; the profile sentence is "The installer does not change your shell profile." for `none`, "The installer adds a line to your shell profile (<file>); adehq does not touch it." for `shell_profile` and "The installer adds its folder to your user PATH; adehq does not touch it." for `user_path`; progress "Downloading the installer", "Running the installer", "Looking for the client"; done "Installed: <path>, version <version>"; failures "The installer could not be downloaded (<detail>)", "The installer ended with code <code>", "The installer took longer than 10 minutes and was stopped", "The installer finished, but adehq did not find the client", "The installer could not be started".
 
+### 2.8 A person's own skills and rules (ADE-448)
+
+A person can have their own skills and rules in the Claude Code and Codex accounts ADE created. What is read, copied and left out, and where it is kept, is `homes.md` 1.6.
+
+- The person is asked once, for all accounts. A pass brings each created account to the approved copy: after every decision, and with the periodic projection pass (every 15 seconds), so an account made later gets it too. The pass does nothing on a machine where nobody approved a folder, and on Windows.
+- An account whose copy is the approved one is left alone. One whose agents run waits until they are closed; ADE restarts nothing. One that failed runs again only after a decision of the person. One where a copied file was changed by hand is paused (`homes.md` 1.9), and nothing is written there until the person decides.
+- An adopted account is never touched.
+
 ## 3. Launching with an account
 
 ### 3.1 Launch account order

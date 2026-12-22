@@ -12,6 +12,7 @@ use ade_platform::{HostOs, Paths, Platform, host_os};
 use super::{
     Client, ProjectionError, Reason, Roots, StdFs,
     activate::Seam,
+    approved,
     catalogue::CatalogueRecord,
     generate::{AdoptionGenerator, EngineGenerator, SkillImporter},
     journal::JournalStore,
@@ -287,6 +288,18 @@ fn run_with_owner_trees(
         ..Approvals::default()
     };
     let repo = SourceRepo::open(&*ctx.paths, ctx.git)?;
+    // A person's own skills and rules (1.6) go into the homes ADE created. Reading the state and the
+    // drift check need no approval.
+    let own = approved::Store::new(&data, Arc::clone(&ctx.paths));
+    let approval = if account.created
+        && approved::CLIENTS.contains(&account.client)
+        && owner_trees.is_empty()
+        && !matches!(action, Action::Get | Action::Drift)
+    {
+        own.read()?
+    } else {
+        None
+    };
     // Only a generation needs the runtime: reading the state, the drift check and recovery never
     // look for it (nor install it).
     let runtime = (!matches!(action, Action::Get | Action::Drift)).then(|| ctx.finder.find());
@@ -301,6 +314,7 @@ fn run_with_owner_trees(
         });
     let production = engine.as_ref().map(|engine| AdoptionGenerator {
         manifests: &manifests,
+        own: approval.is_some().then_some(&own),
         generator: EngineGenerator {
             engine,
             account_id: &account.account_id,
@@ -356,7 +370,11 @@ fn run_with_owner_trees(
         Action::Check => projector.check().map(Outcome::State),
         Action::Drift => projector.drift_check().map(Outcome::State),
         Action::Apply => {
-            let revision = repo.head()?;
+            let commit = repo.head()?;
+            let revision = match &approval {
+                Some(approval) => approval.revision(&commit),
+                None => commit,
+            };
             projector.apply(&revision).map(Outcome::State)
         }
         Action::Rollback(n) => projector.rollback(n).map(Outcome::State),

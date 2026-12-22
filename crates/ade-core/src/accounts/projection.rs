@@ -11,14 +11,14 @@ use std::{
 
 use serde_json::json;
 
-use super::{Result, Service, get, needs_confirm};
+use super::{Result, Service, get, needs_confirm, own_skills};
 use crate::{
     homes::{
         ProjectionError, StdFs,
         activate::NoSeam,
         catalogue::SourceCatalogue,
         codex_hooks,
-        projector::{Choice, ProjectionState, StateName},
+        projector::{Choice, ProjectionState, StateName, StateStore},
         running::ProcTable,
         service::{self, AccountHome, Action, Context, Outcome, Provisioned, RulesyncFinder},
         source::RunnerGit,
@@ -54,6 +54,9 @@ pub(crate) struct Projections {
     checked: Mutex<HashMap<String, Instant>>,
     /// Drift checks a view found due, for the next projection pass.
     queued: Mutex<Vec<AccountHome>>,
+    /// A person's own skills and rules (`own_skills`): what they approved, and the one pass that
+    /// brings the created homes to it.
+    pub(super) own: own_skills::Locks,
 }
 
 impl Default for Projections {
@@ -63,6 +66,7 @@ impl Default for Projections {
             locks: Mutex::default(),
             checked: Mutex::default(),
             queued: Mutex::default(),
+            own: own_skills::Locks::default(),
         }
     }
 }
@@ -106,7 +110,7 @@ fn account_home(account: &Account, canonical: &std::path::Path) -> AccountHome {
     }
 }
 
-fn record_home(record: &AccountRecord) -> AccountHome {
+pub(super) fn record_home(record: &AccountRecord) -> AccountHome {
     account_home(&record.account, record.canonical.as_path())
 }
 
@@ -165,7 +169,7 @@ pub(crate) fn wire_state(
 impl Service {
     /// Runs one projection action for the account, under its lock where it writes, and publishes
     /// `account.projection.updated` when the state changed.
-    fn projection(
+    pub(super) fn projection(
         &self,
         home: &AccountHome,
         action: Action<'_>,
@@ -180,14 +184,23 @@ impl Service {
             action,
             Action::Check | Action::Apply | Action::Rollback(_) | Action::Resolve(..)
         ) && self.projects_with_memory();
+        // A write into a home ADE created waits for ADE's own live terminals on every OS; the process
+        // table finds the clients started elsewhere, on Linux only. The drift check before a launch
+        // leaves the terminals out: the launch it runs for is one of them.
+        let counts = home.created && !matches!(action, Action::Get | Action::Drift);
         let ctx = Context {
             platform: &self.platform,
             paths: Arc::clone(&self.platform.paths),
             git: &git,
             finder: finder.as_ref(),
             table: &ProcTable,
-            // ADE's generations set the home's variable, so the process table counts them.
-            live_generations: &|| 0,
+            live_generations: &|| {
+                if counts {
+                    self.live_terminals(&home.account_id)
+                } else {
+                    0
+                }
+            },
             lock: &lock,
             catalogue: &SourceCatalogue {
                 paths: &*self.platform.paths,
@@ -217,6 +230,55 @@ impl Service {
             );
         }
         outcome
+    }
+
+    /// ADE's live terminals on the account. One that cannot be counted counts as live, so nothing is
+    /// written under a client. The caller holds the account's lock, never the store.
+    fn live_terminals(&self, account_id: &str) -> usize {
+        self.store_handle()
+            .and_then(|store| {
+                store
+                    .lock()
+                    .expect("store poisoned")
+                    .account_live_terminals(account_id)
+                    .ok()
+            })
+            .map_or(1, |terminals| terminals.len())
+    }
+
+    /// Records a projection that failed before the engine could: it shows as failed with its reason,
+    /// and the next pass does not run it again by itself.
+    pub(super) fn projection_did_not_run(&self, home: &AccountHome, cause: &ProjectionError) {
+        let lock = self.accounts.projections.lock(&home.account_id);
+        let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let states = self.projection_states();
+        let Ok(state) = states.read(&home.account_id) else {
+            return;
+        };
+        if !matches!(state.state, StateName::Never | StateName::Ok) {
+            return;
+        }
+        let failed = ProjectionState {
+            state: StateName::Failed,
+            reason: Some(cause.reason.name().to_owned()),
+            paths: cause.item.iter().cloned().collect(),
+            pinned: state.pinned,
+            ..ProjectionState::default()
+        };
+        if states.write(&home.account_id, &failed).is_ok() {
+            self.hub.publish(
+                SubscriptionData::AccountProjectionUpdated {
+                    account_id: home.account_id.clone(),
+                    projection: wire_state(&failed, &home.home),
+                },
+                None,
+            );
+        }
+    }
+
+    pub(super) fn projection_states(&self) -> StateStore {
+        let paths = &self.platform.paths;
+        StateStore::new(paths.dirs().data.join("projection"), Arc::clone(paths))
     }
 
     /// A project of the store has its memory on (S11-d): the Codex homes get `ade-memory`.
@@ -316,6 +378,7 @@ impl Service {
                 let _ = self.projection(&home, Action::Check);
             }
         }
+        self.own_skills_pass(false);
     }
 
     /// A projected Codex home without approval in Codex's own config shows `hooks_pending`.
