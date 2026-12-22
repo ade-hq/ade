@@ -24,6 +24,7 @@ mod proof {
     use std::ffi::OsString;
     use std::fs::{self, OpenOptions};
     use std::io::{Read, Write};
+    use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
@@ -232,6 +233,14 @@ mod proof {
         /// `ade_platform::hook_shell_command`, the `cmd.exe /D /S /C` ADE itself uses to run a
         /// configured hook command. A reference column, not a client.
         AdeCmd,
+        /// What Codex runs on Windows when no shell is configured (codex-rs/hooks
+        /// `command_runner.rs`, `build_command`): `%COMSPEC% /C "<command>"`, the command line in
+        /// one more pair of quotes. This row runs that shape; it is not Codex.
+        CodexCmd,
+        /// `cmd.exe /c <command>` with the command line unwrapped, the shape Antigravity's pages
+        /// name for hooks and the status line on Windows ("through `cmd.exe`", "`cmd /c`"). How the
+        /// CLI quotes the string is not documented; this row is one guess, not the CLI.
+        PlainCmd,
     }
 
     struct Shell {
@@ -253,7 +262,7 @@ mod proof {
                 let probe = match kind {
                     Kind::PowerShell => "$PSVersionTable.PSVersion.ToString()",
                     Kind::GitBash { .. } => "echo $BASH_VERSION",
-                    Kind::AdeCmd => "ver",
+                    Kind::AdeCmd | Kind::CodexCmd | Kind::PlainCmd => "ver",
                 };
                 shell.version = shell.command(probe).map_or_else(
                     || "unknown".to_owned(),
@@ -264,7 +273,8 @@ mod proof {
         }
 
         fn available(&self) -> bool {
-            matches!(self.kind, Kind::AdeCmd) || self.program.is_some()
+            matches!(self.kind, Kind::AdeCmd | Kind::CodexCmd | Kind::PlainCmd)
+                || self.program.is_some()
         }
 
         /// How a client passes the string: as the one argument after `-Command` for PowerShell
@@ -272,6 +282,18 @@ mod proof {
         fn command(&self, text: &str) -> Option<Command> {
             match self.kind {
                 Kind::AdeCmd => Some(hook_shell_command(OsString::from(text))),
+                Kind::PlainCmd => {
+                    let comspec = env_dir("COMSPEC").unwrap_or_else(|| PathBuf::from("cmd.exe"));
+                    let mut command = Command::new(comspec);
+                    command.arg("/c").raw_arg(text);
+                    Some(command)
+                }
+                Kind::CodexCmd => {
+                    let comspec = env_dir("COMSPEC").unwrap_or_else(|| PathBuf::from("cmd.exe"));
+                    let mut command = Command::new(comspec);
+                    command.arg("/C").raw_arg(format!("\"{text}\""));
+                    Some(command)
+                }
                 Kind::PowerShell => {
                     let mut command = Command::new(self.program.as_ref()?);
                     command
@@ -347,6 +369,8 @@ mod proof {
             Shell::new("git-bash -c", Kind::GitBash { login: false }, git_bash()),
             Shell::new("git-bash -l -c", Kind::GitBash { login: true }, git_bash()),
             Shell::new("cmd.exe via hook_shell_command", Kind::AdeCmd, None),
+            Shell::new("cmd.exe /C quoted (Codex shape)", Kind::CodexCmd, None),
+            Shell::new("cmd.exe /c plain (Antigravity shape)", Kind::PlainCmd, None),
         ]
     }
 
