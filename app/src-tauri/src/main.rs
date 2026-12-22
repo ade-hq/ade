@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+#[cfg(not(feature = "e2e"))]
+mod daily_backup;
 mod editors;
 // Like ade-core's test-loopback: the e2e harness never reaches a release build.
 #[cfg(all(feature = "e2e", not(debug_assertions)))]
@@ -87,6 +89,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         bridge::core_send,
         bridge::core_close,
         upgrade::core_restart,
+        daily_backup::daily_backup_status,
+        daily_backup::daily_backup_list,
+        daily_backup::daily_backup_restore,
         window_close::window_watch_close,
         window_close::window_close_response,
         window_close::window_finish_close,
@@ -127,13 +132,21 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 }
 
 fn main() {
+    // Names the build and opens no window, like `ade-core --version`.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == "--version")
+    {
+        println!("ade-desktop {}", ade_platform::build_id());
+        return;
+    }
     let builder = tauri::Builder::default();
     #[cfg(not(feature = "e2e"))]
     let builder = builder.manage(window_close::CloseRequests::default());
     #[cfg(feature = "e2e")]
     let builder = builder
         .register_uri_scheme_protocol(e2e::WEBVIEW_FIXTURE_SCHEME, |_, _| e2e::webview_fixture());
-    builder
+    let app = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Bridge::new(platform_config()))
@@ -155,6 +168,7 @@ fn main() {
                     && window.state::<window_close::CloseRequests>().ask_webview(
                         window
                             .state::<Bridge>()
+                            .core_starts
                             .closing_core
                             .load(std::sync::atomic::Ordering::Acquire),
                     ) =>
@@ -167,6 +181,14 @@ fn main() {
             }
             _ => {}
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("start adehq");
+    app.run(|_, event| {
+        #[cfg(not(feature = "e2e"))]
+        if matches!(event, tauri::RunEvent::Exit) {
+            daily_backup::shutdown();
+        }
+        #[cfg(feature = "e2e")]
+        let _ = event;
+    });
 }

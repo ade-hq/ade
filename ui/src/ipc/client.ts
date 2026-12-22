@@ -152,6 +152,7 @@ export class CoreClient {
         "control",
         // tasks.md 7.1: the task journal, role mail and receipts.
         "tasks",
+        "task_diff",
         "project_run",
         "owner_pages",
       ],

@@ -700,5 +700,31 @@
     },
     "restart_required": false,
     "guard": "owner_only"
+  },
+  {
+    "id": "terminal_history_lines",
+    "section": "terminals",
+    "scope": "project",
+    "kind": "integer",
+    "default": 1000,
+    "allowed": {
+      "min": 0,
+      "max": 10000
+    },
+    "label": {
+      "en": "Terminal history length, lines",
+      "ru": "Длина истории терминала, строк"
+    },
+    "description": {
+      "en": "Lines of scrollback adehq keeps for each terminal of this project, from 0 to 10,000. Every terminal keeps its history in memory.",
+      "ru": "Сколько строк прокрутки adehq хранит для каждого терминала проекта, от 0 до 10 000. Каждый терминал держит историю в памяти."
+    },
+    "effect": {
+      "en": "Applies to terminals opened after the change. Open terminals keep their history.",
+      "ru": "Действует для терминалов, открытых после изменения. Открытые терминалы сохраняют свою историю."
+    },
+    "restart_required": false,
+    "guard": "owner_only",
+    "managed_in": "Project Settings > Terminals"
   }
 ]

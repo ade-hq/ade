@@ -1,0 +1,1068 @@
+#!/usr/bin/env node
+// Starts the packaged ADE.app the way a person does and proves that it works.
+//
+//   node scripts/macos-launch.mjs <ADE-macos-arch.zip> <output directory>
+//
+// The app is the release build from the archive that CI uploads, so it has no
+// test hooks. The check opens it with `open`, uses it through the keyboard and
+// reads the result off the window's own picture. It asks the core's endpoint,
+// where every process of the same user is the owner (core-ipc 3.1), only
+// whether the core runs and which terminal the window opened. In order:
+//
+//   build     the app names the whole build id of this run: the version, the
+//             release number and the commit;
+//   window    a window of the app is on the screen and stays there;
+//   core      the core that the window started welcomes a client within a
+//             bound, names the same build id and is ready;
+//   terminal  ⌘K opens a project and ⌘T a terminal in it, and the result of a
+//             command typed into the window can be read in the window;
+//   shot      window.png, the picture it was read from, is whole;
+//   stop      the app and its core end, and no process of the run is left.
+//
+// The output directory gets launch.log, the app's own output, the core's logs
+// and, after a failure, a screenshot of the display. Logs never stand in for
+// window.png. The run ends its processes whatever happened before, also when
+// it is interrupted.
+//
+// ADE_LAUNCH_BREAK spoils one thing outside the product, on the unpacked copy
+// or the running processes, to show that check going red on the same commit:
+//
+//   window    the app quits as soon as its interface is ready;
+//   core      the unpacked app has no core executable;
+//   welcome   the core is frozen: it takes a connection and never answers;
+//   terminal  the terminal's shell is frozen;
+//   blank     the command prints its result and clears the terminal at once;
+//   late      the result is read from the window after the bound for it;
+//   shot      window.png is cut in half;
+//   hang      the check stops with everything open until the job interrupts it;
+//   ps        the same, and there is no `ps` any more;
+//   slow      the same, and `ps` and `pgrep` answer only after the time that an
+//             interrupted run has to end its processes.
+//
+// The app uses the real folders of the user, so this runs on a GitHub-hosted
+// macOS runner only, and refuses when ADE already has data there.
+import { execFile } from "node:child_process";
+import {
+  appendFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createConnection } from "node:net";
+import { homedir, tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { readPng } from "./ci/png.mjs";
+
+if (process.env.GITHUB_ACTIONS !== "true" || process.platform !== "darwin") {
+  console.error("Start the packaged app on a GitHub-hosted macOS runner");
+  process.exit(1);
+}
+const [archive, output] = process.argv.slice(2);
+if (!archive || !output) {
+  console.error("Usage: macos-launch.mjs <archive> <output directory>");
+  process.exit(2);
+}
+
+const broken = process.env.ADE_LAUNCH_BREAK || "none";
+const breaks = [
+  "none",
+  "window",
+  "core",
+  "welcome",
+  "terminal",
+  "blank",
+  "late",
+  "shot",
+  "hang",
+  "ps",
+  "slow",
+];
+if (!breaks.includes(broken)) {
+  console.error(`Unknown ADE_LAUNCH_BREAK: ${broken}`);
+  process.exit(2);
+}
+const { ADE_BUILD_RELEASE: release, ADE_BUILD_COMMIT: commit } = process.env;
+if (!release || !commit) {
+  console.error("Set ADE_BUILD_RELEASE and ADE_BUILD_COMMIT as for the build");
+  process.exit(2);
+}
+
+/** No process of this run is older. */
+const BEGAN = Date.now();
+/** A name that no palette action matches, so the project is the first row. */
+const PROJECT = "packaged-check";
+const WINDOW_BOUND = 30_000;
+/** A window that opens and goes away again is not an open window. */
+const WINDOW_STAYS = 3_000;
+/** `START_BOUND` and the login shell's environment (platform.md 3.2, 5.3). */
+const CORE_BOUND = 45_000;
+/** One connection's wait for the core's welcome; then the next one tries. */
+const WELCOME_BOUND = 5_000;
+const TERMINAL_BOUND = 20_000;
+/** The first reading of a picture loads the system's text recognition. */
+const READING_BOUND = 40_000;
+/** The core's ordered stop takes at most 35 s (platform.md 3.2). */
+const STOP_BOUND = 40_000;
+/**
+ * All checks together, out of the 6 minutes of the job's step: the ordered
+ * stop, the logs and the last screenshot need the rest.
+ */
+const CHECKS_BOUND = 260_000;
+const CLOSING_BOUND = 60_000;
+/**
+ * GitHub interrupts a step with SIGINT, SIGTERM 7.5 s later and SIGKILL after
+ * 2.5 s more. The processes get this much of it and the logs the rest.
+ */
+const KILL_BOUND = 5_000;
+/** One listing of the processes, so that a slow one leaves time for another. */
+const LISTING_BOUND = 3_000;
+
+const support = join(homedir(), "Library/Application Support/ADE");
+const logs = join(homedir(), "Library/Logs/ADE");
+const socketPath = join(support, "run/core.sock");
+const repository = join(homedir(), "project", PROJECT);
+
+function say(line) {
+  console.log(line);
+  appendFileSync(join(output, "launch.log"), `${line}\n`);
+}
+
+/** When the checks, or the shutdown after them, must be over. */
+let finishBy = Date.now() + CHECKS_BOUND;
+/** When the wait that now runs must be over. */
+let waitBy = Infinity;
+let interrupted = false;
+
+/** A step's own bound, or the time that is left when that is less. */
+function within(bound) {
+  if (interrupted) throw new Error("the check was interrupted");
+  const rest = Math.min(finishBy, waitBy) - Date.now();
+  if (rest <= 0) throw new Error("no time is left for the check");
+  return Math.min(bound, rest);
+}
+
+/** The tools that this check itself has running. */
+const tools = new Set();
+
+/** Runs a tool without blocking, so that an interrupt is handled at once. */
+function tool(program, args, bound, env = process.env) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      program,
+      args,
+      { encoding: "utf8", env },
+      (error, printed) => {
+        clearTimeout(timer);
+        tools.delete(child);
+        if (error) reject(error);
+        else resolve(printed);
+      },
+    );
+    tools.add(child);
+    // Rejects by itself: a killed tool's own child can hold the output open.
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`${program} took longer than ${Math.round(bound)} ms`));
+    }, bound);
+  });
+}
+
+async function run(program, args) {
+  return tool(program, args, within(30_000));
+}
+
+let ps = "/bin/ps";
+let pgrep = "/usr/bin/pgrep";
+
+/**
+ * The processes of this run that lived when they were last listed: those of
+ * the bundle and those below them. A shell of a terminal runs outside the
+ * bundle and outlives a killed core, so it is remembered from the time when
+ * its parent still lived. A process id alone can come back for another
+ * process, so the key holds the start time too.
+ */
+let ours = new Map();
+
+/**
+ * What the system's libproc told of the processes of this run while the core
+ * lived: the start time to the microsecond, the user and the program's path.
+ */
+let identities = [];
+
+/**
+ * Runs inside `osascript` and needs neither `ps` nor `pgrep`: libproc names
+ * the start time, the user and the program of each process. A process is of
+ * this run when all three are right:
+ *
+ * - its program is in the bundle, a random folder made for this run, it is
+ *   the user's and it started after the check did; or
+ * - it is the user's and a living process of this run started it; or
+ * - it still has the start time, the user and the program noted in `known`.
+ *
+ * One that is known by less than that and cannot be told from another process
+ * is `unknown` and gets no signal. With `until` the others get SIGKILL right
+ * after they were checked, again and again until none is left.
+ */
+function byIdentity({ programs, user, began, known, remembered, until }) {
+  /* global ObjC, $, delay */
+  ObjC.import("Foundation");
+  const functions = {
+    proc_listallpids: ["int", ["void *", "int"]],
+    proc_pidinfo: [
+      "int",
+      ["int", "int", "unsigned long long", "void *", "int"],
+    ],
+    proc_pidpath: ["int", ["int", "void *", "unsigned int"]],
+    kill: ["int", ["int", "int"]],
+    __error: ["int *", []],
+  };
+  for (const name of Object.keys(functions))
+    ObjC.bindFunction(name, functions[name]);
+  // From <sys/proc_info.h>, <sys/proc.h>, <sys/errno.h> and <signal.h>.
+  const PROC_PIDTBSDINFO = 3;
+  const INFO_SIZE = 136;
+  const PATH_SIZE = 4096;
+  const SZOMB = 5;
+  const ESRCH = 3;
+  const SIGKILL = 9;
+  const LATIN1 = 5;
+  const UTF8 = 4;
+
+  const buffer = $.NSMutableData.dataWithLength(1 << 18);
+  const text = (length, encoding) =>
+    ObjC.unwrap(
+      $.NSString.alloc.initWithDataEncoding(
+        buffer.subdataWithRange($.NSMakeRange(0, length)),
+        encoding,
+      ),
+    );
+  const number = (bytes, at) =>
+    [3, 2, 1, 0].reduce((sum, i) => sum * 256 + bytes.charCodeAt(at + i), 0);
+
+  /** Nothing for a process that ended, `{ pid }` for one that stays closed. */
+  const look = (pid) => {
+    const size = $.proc_pidinfo(
+      pid,
+      PROC_PIDTBSDINFO,
+      1,
+      buffer.mutableBytes,
+      INFO_SIZE,
+    );
+    if (size !== INFO_SIZE)
+      return $.__error()[0] === ESRCH ? undefined : { pid };
+    const info = text(INFO_SIZE, LATIN1);
+    if (number(info, 4) === SZOMB) return undefined;
+    const length = $.proc_pidpath(pid, buffer.mutableBytes, PATH_SIZE);
+    return {
+      pid,
+      parent: number(info, 16),
+      user: number(info, 20),
+      seconds: number(info, 120) + number(info, 124) * 2 ** 32,
+      micros: number(info, 128),
+      path: length > 0 ? text(length, UTF8) : "",
+    };
+  };
+  const list = () => {
+    const count = $.proc_listallpids(buffer.mutableBytes, buffer.length);
+    if (count <= 0) throw new Error("libproc listed no processes");
+    const bytes = text(count * 4, LATIN1);
+    const all = [];
+    for (let i = 0; i < count; i++) {
+      const pid = number(bytes, i * 4);
+      if (pid > 1) all.push(pid);
+    }
+    return all.map(look).filter((each) => each && each.path);
+  };
+  const started = (each) => each.seconds + each.micros / 1e6;
+  const same = (a, b) =>
+    a.pid === b.pid &&
+    a.seconds === b.seconds &&
+    a.micros === b.micros &&
+    a.user === b.user &&
+    a.path === b.path;
+
+  const noted = [...known];
+  const ended = [];
+  for (;;) {
+    const mine = list().filter((each) => each.user === user);
+    const living = new Map();
+    for (let size = -1; size !== living.size;) {
+      size = living.size;
+      for (const each of mine) {
+        const parent = living.get(each.parent);
+        if (
+          (each.path.startsWith(programs) && started(each) >= began) ||
+          (parent && started(each) >= started(parent)) ||
+          noted.some((one) => same(one, each))
+        )
+          living.set(each.pid, each);
+      }
+    }
+    // A shell outlives its core: from now on it is known by itself.
+    for (const each of living.values())
+      if (!noted.some((one) => same(one, each))) noted.push(each);
+    if (until)
+      for (const each of living.values()) {
+        const now = look(each.pid);
+        if (!now || !same(now, each)) continue;
+        $.kill(each.pid, SIGKILL);
+        if (!ended.some((one) => same(one, each))) ended.push(each);
+      }
+    if (!until || !living.size || Date.now() >= until) {
+      const unknown = [...known, ...remembered]
+        .filter(({ pid, seconds }) => {
+          const now = look(pid);
+          // Another start time: the number went to another process.
+          return (
+            now &&
+            !living.has(pid) &&
+            (now.seconds === undefined || now.seconds === seconds)
+          );
+        })
+        .map(({ pid }) => pid);
+      return {
+        living: [...living.values()],
+        ended,
+        unknown: [...new Set(unknown)],
+      };
+    }
+    delay(0.05);
+  }
+}
+
+/** Asks libproc; kills what is surely of this run when `until` is given. */
+async function checked(bound, until) {
+  const input = {
+    programs,
+    user: process.getuid(),
+    began: BEGAN / 1000,
+    known: identities,
+    remembered: [...ours].map(([key, pid]) => ({
+      pid,
+      seconds: Date.parse(`${key.slice(key.indexOf(" ") + 1)} UTC`) / 1000,
+    })),
+    until,
+  };
+  const script = `JSON.stringify((${byIdentity})(${JSON.stringify(input)}))`;
+  try {
+    return JSON.parse(
+      await tool(
+        "/usr/bin/osascript",
+        ["-l", "JavaScript", "-e", script],
+        bound,
+      ),
+    );
+  } catch (error) {
+    // The message of a failed tool repeats the whole script before the cause.
+    const cause = error.message.trim().split("\n").at(-1);
+    throw new Error(cause, { cause: error });
+  }
+}
+
+/**
+ * Lists the processes and remembers those of this run. One that ended and only
+ * waits for its parent (state Z) is not listed.
+ */
+async function listed(bound) {
+  const printed = await tool(
+    ps,
+    ["-axww", "-o", "pid=,ppid=,stat=,lstart=,command="],
+    bound,
+    { LC_ALL: "C", TZ: "UTC" },
+  );
+  const all = printed
+    .split("\n")
+    .map((line) =>
+      /^\s*(\d+)\s+(\d+)\s+([^Z\s]\S*)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(.*)$/.exec(
+        line,
+      ),
+    )
+    .filter((match) => match !== null)
+    .map(([, pid, parent, , since, command]) => ({
+      pid: Number(pid),
+      parent: Number(parent),
+      key: `${pid} ${since}`,
+      command,
+    }));
+  const living = new Map();
+  const pids = new Set();
+  for (let size = -1; size !== pids.size;) {
+    size = pids.size;
+    for (const { pid, parent, key, command } of all)
+      if (ours.has(key) || command.startsWith(programs) || pids.has(parent)) {
+        living.set(key, pid);
+        pids.add(pid);
+      }
+  }
+  ours = living;
+  return all;
+}
+
+/** The processes started from this bundle, by the path of their program. */
+async function processes(program) {
+  return (await listed(within(LISTING_BOUND)))
+    .filter(({ command }) => command.startsWith(program))
+    .map(({ pid }) => pid);
+}
+
+/** The process ids that `pgrep` finds; it answers 1 when there are none. */
+async function found(args, bound) {
+  try {
+    return (await tool(pgrep, args, bound))
+      .split("\n")
+      .filter(Boolean)
+      .map(Number);
+  } catch (error) {
+    if (error.code === 1) return [];
+    throw error;
+  }
+}
+
+/**
+ * The processes of this run without `ps`: those with the bundle's path, a
+ * random folder made for this run, and the children of these. A process id
+ * that is only remembered is not enough.
+ */
+async function foundByPath(bound) {
+  const parents = [...ours.values()];
+  const [bundle, ...children] = await Promise.all([
+    found(["-f", `^${programs}`], bound),
+    ...parents.map((pid) => found(["-P", `${pid}`], bound)),
+  ]);
+  const pids = new Set(bundle);
+  for (const [index, parent] of parents.entries())
+    if (pids.has(parent)) for (const pid of children[index]) pids.add(pid);
+  return [...pids];
+}
+
+/**
+ * Every process that is now known to be of this run. Both ways start at once,
+ * so a slow or failed `ps` costs no second wait.
+ */
+async function left(bound) {
+  const byPath = foundByPath(bound);
+  byPath.catch(() => undefined);
+  try {
+    await listed(bound);
+    return [...ours.values()];
+  } catch {
+    return byPath;
+  }
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+function signal(pid, name) {
+  try {
+    process.kill(pid, name);
+  } catch {
+    // It ended between the listing and the signal.
+  }
+}
+
+/**
+ * Kills what `ps` or `pgrep` finds until nothing is found, `deadline` or
+ * `over.now`. Returns whether one of them ever answered.
+ */
+async function killListed(deadline, over) {
+  let answered = false;
+  let problem;
+  for (;;) {
+    const rest = deadline - Date.now();
+    if (rest <= 0 || over.now) break;
+    try {
+      const pids = await left(Math.min(LISTING_BOUND, rest));
+      if (over.now) break;
+      if (!answered && pids.length) say(`processes to end: ${pids.join(" ")}`);
+      answered = true;
+      if (!pids.length) break;
+      for (const pid of pids) signal(pid, "SIGKILL");
+    } catch (error) {
+      if (over.now) break;
+      if (!problem) say(`the processes could not be listed: ${error.message}`);
+      problem = error;
+    }
+    await sleep(100);
+  }
+  return answered;
+}
+
+/**
+ * Kills every process of the run, a frozen one too, within `KILL_BOUND` and
+ * returns those that are left. libproc and the listings start at once, so
+ * neither waits for the other to fail. A process that cannot be told for sure
+ * is returned as unknown, never as ended.
+ */
+async function killAll() {
+  const deadline = Date.now() + KILL_BOUND;
+  const over = { now: false };
+  const listing = killListed(deadline, over);
+  try {
+    let answer;
+    try {
+      // It stops earlier than its bound, so that it can still tell the rest.
+      answer = await checked(KILL_BOUND, deadline - 500);
+      const ended = answer.ended.map(
+        ({ pid, path }) => `${pid} (${basename(path)})`,
+      );
+      say(`ended without ps and pgrep: ${ended.join(", ") || "none"}`);
+      if (!answer.living.length && !answer.unknown.length) return [];
+    } catch (error) {
+      say(`libproc gave no answer: ${error.message}`);
+    }
+    const answered = await listing;
+    const unknown = answer ? answer.unknown : [...ours.values()];
+    const rest = [
+      ...(answer?.living ?? []).map(({ pid }) => pid).filter(alive),
+      ...unknown.filter(alive).map((pid) => `${pid} (unknown)`),
+    ];
+    return rest.length || answer || answered ? rest : ["unknown"];
+  } finally {
+    // A tool that still runs has the bundle's path among its arguments.
+    over.now = true;
+    for (const child of tools) child.kill("SIGKILL");
+  }
+}
+
+const late = new Error("no answer came in time");
+
+/** What `probe` answers before `deadline`; a later answer does not count. */
+async function inTime(probe, deadline) {
+  let timer;
+  try {
+    const value = await Promise.race([
+      probe(),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(late),
+          Math.max(0, deadline - Date.now()),
+        );
+      }),
+    ]);
+    if (Date.now() >= deadline) throw late;
+    return value;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function until(what, bound, probe) {
+  const limit = within(bound);
+  const deadline = Date.now() + limit;
+  const outer = waitBy;
+  // The tools and requests of the probe get no more than this wait has left.
+  waitBy = Math.min(outer, deadline);
+  let last;
+  try {
+    while (Date.now() < deadline) {
+      try {
+        const value = await inTime(probe, deadline);
+        if (value) return value;
+      } catch (error) {
+        if (error !== late || !last) last = error;
+      }
+      await sleep(250);
+    }
+  } finally {
+    waitBy = outer;
+  }
+  const cause = last instanceof Error ? `: ${last.message}` : "";
+  throw new Error(`${what} within ${Math.round(limit / 1000)} s${cause}`);
+}
+
+/** What a script of the system's JavaScript for Automation answers. */
+async function automation(script) {
+  return JSON.parse(
+    await run("/usr/bin/osascript", ["-l", "JavaScript", "-e", script]),
+  );
+}
+
+/** The app's normal windows on the screen, the largest first. */
+async function windowsOf(pid) {
+  const script = `
+    ObjC.import("CoreGraphics");
+    const list = ObjC.deepUnwrap(ObjC.castRefToObject(
+      $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)));
+    JSON.stringify(list
+      .filter((each) => each.kCGWindowOwnerPID === ${pid} && each.kCGWindowLayer === 0)
+      .map((each) => ({
+        id: each.kCGWindowNumber,
+        width: each.kCGWindowBounds.Width,
+        height: each.kCGWindowBounds.Height,
+      })));`;
+  return (await automation(script))
+    .filter(({ width, height }) => width >= 360 && height >= 320)
+    .sort((a, b) => b.width * b.height - a.width * a.height);
+}
+
+/** The lines of text that the system recognizes in a picture. */
+function textIn(picture) {
+  return automation(`
+    ObjC.import("Vision");
+    const handler = $.VNImageRequestHandler.alloc.initWithURLOptions(
+      $.NSURL.fileURLWithPath(${JSON.stringify(picture)}), $());
+    const request = $.VNRecognizeTextRequest.alloc.init;
+    request.recognitionLevel = 0;
+    request.usesLanguageCorrection = false;
+    if (!handler.performRequestsError($([request]), Ref()))
+      throw new Error("the picture could not be read");
+    const lines = [];
+    for (let i = 0; i < request.results.count; i++)
+      lines.push(ObjC.unwrap(request.results.objectAtIndex(i)
+        .topCandidates(1).objectAtIndex(0).string));
+    JSON.stringify(lines);`);
+}
+
+async function systemEvents(...lines) {
+  await run("/usr/bin/osascript", [
+    "-e",
+    ['tell application "System Events"', ...lines, "end tell"].join("\n"),
+  ]);
+}
+
+/** Types into the app only: the keys go to whichever window is in front. */
+async function type(pid, ...lines) {
+  await systemEvents(
+    `set adehq to first process whose unix id is ${pid}`,
+    "set frontmost of adehq to true",
+    "delay 0.3",
+    'if not (frontmost of adehq) then error "the app is not in front"',
+    ...lines,
+  );
+}
+
+/** An operation id: a UUIDv7 (core-ipc 2.8). */
+function operationId() {
+  const bytes = randomBytes(16);
+  bytes.writeUIntBE(Date.now(), 0, 6);
+  bytes[6] = (bytes[6] & 0x0f) | 0x70;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+}
+
+/** One owner connection to the core's local endpoint (core-ipc 2.2 to 2.5). */
+class Core {
+  #socket;
+  #buffer = Buffer.alloc(0);
+  #waiting = new Map();
+  #next = 1;
+  #closed;
+  #welcomed;
+
+  constructor(socket) {
+    this.#socket = socket;
+    this.welcome = new Promise((resolve, reject) => {
+      this.#welcomed = { resolve, reject };
+    });
+    socket.on("data", (chunk) => this.#read(chunk));
+    socket.on("error", (error) => this.#end(error));
+    socket.on("close", () => this.#end(new Error("the core closed")));
+  }
+
+  static async connect() {
+    const bound = within(WELCOME_BOUND);
+    const socket = createConnection(socketPath);
+    const core = new Core(socket);
+    // A core that takes the connection and stays silent counts as no answer.
+    const timer = setTimeout(
+      () =>
+        socket.destroy(
+          new Error(`no welcome within ${Math.round(bound / 1000)} s`),
+        ),
+      bound,
+    );
+    core.#send({
+      t: "hello",
+      protocol: { versions: [1] },
+      client: { name: "ade-packaged-check", version: "0.1.0" },
+      features: [],
+      auth: { scheme: "peer" },
+    });
+    try {
+      return { core, welcome: await core.welcome };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async request(op, args, operation = false) {
+    if (this.#closed) throw this.#closed;
+    const id = this.#next++;
+    const bound = within(15_000);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#waiting.delete(id);
+        reject(new Error(`${op} did not answer`));
+      }, bound);
+      this.#waiting.set(id, { op, resolve, reject, timer });
+      this.#send({
+        t: "req",
+        id,
+        op,
+        ...(operation ? { op_id: operationId() } : {}),
+        args,
+      });
+    });
+  }
+
+  close() {
+    this.#socket.destroy();
+  }
+
+  #send(message) {
+    const payload = Buffer.from(JSON.stringify(message));
+    const head = Buffer.alloc(5);
+    head.writeUInt32BE(payload.length + 1, 0);
+    this.#socket.write(Buffer.concat([head, payload]));
+  }
+
+  #read(chunk) {
+    this.#buffer = Buffer.concat([this.#buffer, chunk]);
+    while (this.#buffer.length >= 5) {
+      const length = this.#buffer.readUInt32BE(0);
+      if (this.#buffer.length < 4 + length) return;
+      const payload = this.#buffer.subarray(5, 4 + length);
+      if (this.#buffer[4] === 0) this.#message(JSON.parse(payload.toString()));
+      this.#buffer = this.#buffer.subarray(4 + length);
+    }
+  }
+
+  #message(message) {
+    if (message.t === "welcome") this.#welcomed.resolve(message);
+    if (message.t === "bye") this.#end(new Error(`bye ${message.code}`));
+    if (message.t !== "res") return;
+    const waiting = this.#waiting.get(message.id);
+    if (!waiting) return;
+    this.#waiting.delete(message.id);
+    clearTimeout(waiting.timer);
+    if (message.ok) waiting.resolve(message.result);
+    else
+      waiting.reject(
+        new Error(`${waiting.op} answered ${message.error?.code}`),
+      );
+  }
+
+  #end(error) {
+    this.#closed ??= error;
+    this.#welcomed.reject(this.#closed);
+    for (const { reject, timer } of this.#waiting.values()) {
+      clearTimeout(timer);
+      reject(this.#closed);
+    }
+    this.#waiting.clear();
+  }
+}
+
+async function step(name, action) {
+  const started = Date.now();
+  try {
+    const value = await action();
+    say(`pass ${name} (${Date.now() - started} ms)`);
+    return value;
+  } catch (error) {
+    throw new Error(`${name}: ${error.message}`, { cause: error });
+  }
+}
+
+async function stop(program, bound) {
+  for (const pid of await processes(program)) signal(pid, "SIGTERM");
+  await until(
+    `${program} did not stop`,
+    bound,
+    async () => !(await processes(program)).length,
+  );
+}
+
+for (const path of [support, logs, repository])
+  if (existsSync(path)) {
+    console.error("ADE already has data on this machine; nothing was started");
+    process.exit(1);
+  }
+
+mkdirSync(output, { recursive: true });
+say(`check ${archive}, deliberate break: ${broken}`);
+const work = realpathSync(mkdtempSync(join(tmpdir(), "ade-packaged-")));
+await run("/usr/bin/ditto", ["-x", "-k", archive, work]);
+const app = join(work, "ADE.app");
+const programs = join(app, "Contents/MacOS/");
+function plist(key) {
+  return run("/usr/libexec/PlistBuddy", [
+    "-c",
+    `Print :${key}`,
+    join(app, "Contents/Info.plist"),
+  ]).then((value) => value.trim());
+}
+const windowProgram = join(programs, await plist("CFBundleExecutable"));
+
+/** `<version>-<release>+<commit>` (`crates/ade-platform/src/build_id.rs`). */
+const { version } = JSON.parse(
+  readFileSync(new URL("../app/src-tauri/tauri.conf.json", import.meta.url)),
+);
+const build = `${version}-${release}+${commit.slice(0, 12)}`;
+
+if (broken === "core") rmSync(join(programs, "ade-core"));
+
+function keepLogs() {
+  try {
+    if (existsSync(logs))
+      cpSync(logs, join(output, "logs"), { recursive: true });
+  } catch (error) {
+    say(`the core's logs could not be copied: ${error.message}`);
+  }
+}
+
+// A cancelled or timed-out step gets a few seconds: end the processes at once
+// and keep the logs whatever comes of that.
+for (const name of ["SIGINT", "SIGTERM"])
+  process.on(name, async () => {
+    if (interrupted) return;
+    interrupted = true;
+    const started = Date.now();
+    try {
+      say(`FAIL interrupted by ${name}`);
+      for (const child of tools) child.kill("SIGKILL");
+      say(`processes left: ${(await killAll()).join(", ") || 0}`);
+    } finally {
+      keepLogs();
+      say(`ended ${Date.now() - started} ms after ${name}`);
+      process.exit(1);
+    }
+  });
+
+/** The interrupt's handler ends the run, so nothing else may go on. */
+async function unlessInterrupted() {
+  if (interrupted) await new Promise(() => undefined);
+}
+
+const shot = join(output, "window.png");
+let core;
+let failure;
+try {
+  await step("build", async () => {
+    const packaged = await plist("CFBundleShortVersionString");
+    if (packaged !== version)
+      throw new Error(`the app's version is ${packaged}, not ${version}`);
+    const own = (await run(windowProgram, ["--version"])).trim();
+    if (own !== `ade-desktop ${build}`)
+      throw new Error(`the app is "${own}", not of build ${build}`);
+    say(`the app is of build ${build}`);
+  });
+
+  const { pid, windowId } = await step("window", async () => {
+    const appLog = join(output, "app.log");
+    await run("/usr/bin/open", [
+      "--stdout",
+      appLog,
+      "--stderr",
+      appLog,
+      ...(broken === "window" ? ["--env", "ADE_SMOKE_TEST=1"] : []),
+      app,
+    ]);
+    const shown = async () => {
+      const [pid] = await processes(windowProgram);
+      const [found] = pid ? await windowsOf(pid) : [];
+      return found && { pid, windowId: found.id };
+    };
+    const first = await until(
+      "no window of the app is on the screen",
+      WINDOW_BOUND,
+      shown,
+    );
+    await sleep(WINDOW_STAYS);
+    const still = await shown();
+    if (still?.pid !== first.pid) throw new Error("the window did not stay");
+    return still;
+  });
+
+  core = await step("core", async () => {
+    if (broken === "welcome") {
+      const program = join(programs, "ade-core");
+      await until("the core did not start", CORE_BOUND, () =>
+        existsSync(socketPath),
+      );
+      for (const pid of await processes(program)) signal(pid, "SIGSTOP");
+    }
+    const opened = await until("the core does not answer", CORE_BOUND, () =>
+      Core.connect(),
+    );
+    const running = opened.welcome.core.build;
+    if (running !== build)
+      throw new Error(`the core is of build ${running}, not ${build}`);
+    say(`the core is of build ${running}`);
+    await until("the core is not ready", CORE_BOUND, async () => {
+      const status = await opened.core.request("core.status", {});
+      return status.core.state === "ready";
+    });
+    return opened.core;
+  });
+
+  await step("terminal", async () => {
+    mkdirSync(repository, { recursive: true });
+    const git = ["-C", repository, "-c", "user.name=ade"];
+    await run("git", [...git, "init", "--quiet", "--initial-branch=main"]);
+    await run("git", [
+      ...git,
+      "-c",
+      "user.email=ade@example.com",
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "--message=start",
+    ]);
+    const { project } = await core.request(
+      "project.register",
+      { path: repository },
+      true,
+    );
+    // The window learns of the project from an event and then lists it.
+    await sleep(2_000);
+    await type(
+      pid,
+      'keystroke "k" using command down',
+      "delay 1",
+      `keystroke "${PROJECT}"`,
+      "delay 1",
+      "key code 36",
+      "delay 2",
+      'keystroke "t" using command down',
+    );
+    const opened = () =>
+      core
+        .request("terminal.list", { project_id: project.id })
+        .then(({ terminals }) =>
+          // `attached` counts the views, so the window shows this terminal.
+          terminals.find(
+            (each) => each.state === "running" && each.attached > 0,
+          ),
+        );
+    const terminal = await until(
+      "the window opened no terminal",
+      TERMINAL_BOUND,
+      opened,
+    );
+    // Remembers the shell while the core, its parent, lives.
+    const { pid: shell } = terminal.process;
+    await listed(within(LISTING_BOUND));
+    await until(
+      "the shell printed no prompt",
+      TERMINAL_BOUND,
+      async () => (await opened())?.seq_head > 0,
+    );
+    // Now the shell runs its own program, so this is what it is known by.
+    identities = (await checked(within(15_000))).living;
+    if (!identities.some((each) => each.pid === shell))
+      throw new Error("the terminal's shell is not a process of this run");
+    await sleep(1_000);
+    if (broken === "terminal") signal(shell, "SIGSTOP");
+    // The typed line holds no "packaged-42", so only the shell can print it.
+    const command = "echo packaged-$((40 + 2))";
+    await type(
+      pid,
+      `keystroke "${command}${broken === "blank" ? "; clear" : ""}"`,
+      "key code 36",
+    );
+    // What the core sent proves nothing about the window, so the result is
+    // read from the picture of the window, on a line of its own.
+    let read = [];
+    try {
+      await until(
+        "the window does not show the command's result",
+        READING_BOUND,
+        async () => {
+          await sleep(500);
+          await run("/usr/sbin/screencapture", [
+            "-x",
+            "-o",
+            `-l${windowId}`,
+            shot,
+          ]);
+          read = await textIn(shot);
+          if (broken === "late") await sleep(READING_BOUND);
+          return read.some((line) => line.trim() === "packaged-42");
+        },
+      );
+    } finally {
+      say(`text in the window: ${JSON.stringify(read)}`);
+    }
+  });
+
+  if (["hang", "ps", "slow"].includes(broken)) {
+    if (broken === "ps") ps = "/nonexistent/ps";
+    if (broken === "slow") {
+      const slowly = (program) => {
+        const path = join(work, `slow-${basename(program)}`);
+        const script = `#!/bin/sh\nsleep ${KILL_BOUND / 1000 + 1}\nexec ${program} "$@"\n`;
+        writeFileSync(path, script, { mode: 0o755 });
+        return path;
+      };
+      ps = slowly(ps);
+      pgrep = slowly(pgrep);
+    }
+    say("hanging until the job interrupts the check");
+    for (;;) await sleep(1_000);
+  }
+
+  await step("shot", () => {
+    if (broken === "shot") {
+      const whole = readFileSync(shot);
+      writeFileSync(shot, whole.subarray(0, whole.length / 2));
+    }
+    const { width, height } = readPng(readFileSync(shot));
+    if (width < 360 || height < 320)
+      throw new Error(`window.png is only ${width} by ${height} pixels`);
+    say(`window.png is ${width} by ${height} pixels`);
+  });
+} catch (error) {
+  await unlessInterrupted();
+  failure = error;
+  say(`FAIL ${error.message}`);
+  finishBy = Date.now() + 10_000;
+  try {
+    await run("/usr/sbin/screencapture", ["-x", join(output, "failure.png")]);
+  } catch {
+    console.error("Could not take a screenshot of the failure");
+  }
+}
+
+core?.close();
+finishBy = Date.now() + CLOSING_BOUND;
+let remaining = [];
+try {
+  await step("stop", async () => {
+    // A frozen process would hold up the ordered stop.
+    for (const pid of await left(within(LISTING_BOUND))) signal(pid, "SIGCONT");
+    // The window first, so that it does not start its core again.
+    await stop(windowProgram, 10_000);
+    await stop(programs, STOP_BOUND);
+    await until(
+      "a terminal's shell did not stop",
+      5_000,
+      async () => !(await left(within(LISTING_BOUND))).length,
+    );
+  });
+} catch (error) {
+  await unlessInterrupted();
+  failure ??= error;
+  say(`FAIL ${error.message}`);
+  remaining = await killAll();
+} finally {
+  keepLogs();
+}
+say(`processes left: ${remaining.join(", ") || 0}`);
+if (remaining.length) failure ??= new Error("processes of the run are left");
+if (failure) process.exitCode = 1;

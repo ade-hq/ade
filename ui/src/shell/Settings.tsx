@@ -17,6 +17,7 @@ import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { CliSessions } from "../core/CliSessions";
+import { DailyBackupSettings } from "../core/DailyBackups";
 import { EditorSetting } from "../core/Editor";
 import { NotificationSettings } from "../core/NotificationSettings";
 import { PickPolicySettings } from "../core/PickPolicySettings";
@@ -200,7 +201,7 @@ function languageOptions() {
   );
 }
 
-function General(props: { offerDeveloper: boolean }) {
+function General(props: { offerDeveloper: boolean; panelKey: string }) {
   const core = useCore();
   const action = createAction(core);
   onSettled(() => {
@@ -291,6 +292,9 @@ function General(props: { offerDeveloper: boolean }) {
           />
         )}
       </Show>
+      <Show when={props.panelKey} keyed>
+        <DailyBackupSettings />
+      </Show>
     </>
   );
 }
@@ -340,6 +344,7 @@ export function SettingsPage(props: {
       case "general":
         return (
           <General
+            panelKey={picked() ?? "default"}
             offerDeveloper={
               props.developer !== undefined && props.developerShown !== true
             }

@@ -17,7 +17,7 @@ mod read;
 mod rest;
 mod return_stop;
 mod screen;
-pub(crate) use screen::HISTORY;
+pub(crate) use screen::{DEFAULT_HISTORY, MAX_HISTORY};
 mod wait;
 pub(crate) use wait::TerminalWait;
 pub(crate) use wait::WaitSlot;
@@ -47,7 +47,8 @@ use crate::{
     supervisor::{Service, check_trees, now, survivor_evidence, terminal_view},
     wire::{
         agents::{
-            AccountClient, AdapterNote, AdapterReportSource, AdapterVerification, ReportArgs,
+            AccountClient, AdapterNote, AdapterReportSource, AdapterSession, AdapterSessionMode,
+            AdapterVerification, ReportArgs,
         },
         common::{Error, ErrorCode, Principal, Size},
         envelope::Success,
@@ -88,6 +89,9 @@ pub(crate) struct Manager {
     gate_clock: Arc<lifecycle::GateClock>,
     pub(crate) wait_changed: Arc<tokio::sync::Notify>,
     wait_count: Arc<std::sync::atomic::AtomicUsize>,
+    /// Lines of terminal history by project id, read from the store when it
+    /// opens and on `settings.set` (core-ipc 24.2, ADE-193).
+    histories: Mutex<HashMap<String, usize>>,
 }
 
 struct Session {
@@ -125,12 +129,49 @@ struct Running {
     /// The length of the dialogue file as the adapter tick last saw it.
     dialogue: Mutex<crate::dialogue::Watch>,
     hand_session: Option<hand_session::Monitor>,
-    /// Codex: the tab's last input when the latest turn completion came,
-    /// `None` before any (accounts.md 4.4).
-    turn_end: Mutex<Option<(Option<i64>, i64)>>,
+    turn_end: Mutex<Option<CodexTurn>>,
     launch: Mutex<Option<launch_state::Launch>>,
     last_task_report: std::sync::atomic::AtomicI64,
     return_stop: Mutex<return_stop::Evidence>,
+}
+
+struct CodexTurn {
+    input: Option<i64>,
+    at: i64,
+    session: AdapterSession,
+}
+
+fn same_codex_binding(first: &AdapterSession, current: &AdapterSession) -> bool {
+    // Rollout discovery can change resumability independently of identity.
+    first.client == current.client
+        && first.id == current.id
+        && first.verification == current.verification
+        && first.bound_at == current.bound_at
+        && first.bound_by == current.bound_by
+}
+
+/// Attribute a legacy completion using the binding at intake. A pending
+/// launch can report a turn without proving which session is attached.
+fn codex_completion<'a>(
+    report: &ReportArgs,
+    adapter: &'a crate::claude::Generation,
+) -> Option<&'a AdapterSession> {
+    let thread = report
+        .payload
+        .get("thread-id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|thread| !thread.is_empty())?;
+    let binding = &adapter.binding;
+    let session = &binding.session;
+    let matches = match (session.verification, binding.session_mode) {
+        (AdapterVerification::Verified, _)
+        | (AdapterVerification::Pending, AdapterSessionMode::Resume) => {
+            session.id.as_deref() == Some(thread)
+        }
+        (AdapterVerification::Pending, AdapterSessionMode::New) => session.id.is_none(),
+        _ => false,
+    };
+    (binding.client == AccountClient::Codex && matches).then_some(session)
 }
 
 impl Running {
@@ -144,21 +185,33 @@ impl Running {
 
     /// A Codex `agent-turn-complete`: the turn ends after the tab's latest
     /// input so far.
-    fn end_turn(&self, at: i64) {
-        *self.turn_end.lock().expect("PTY turn poisoned") = Some((self.writer.last_write(), at));
+    fn end_turn(&self, at: i64, session: &AdapterSession) {
+        *self.turn_end.lock().expect("PTY turn poisoned") = Some(CodexTurn {
+            input: self.writer.last_write(),
+            at,
+            session: session.clone(),
+        });
     }
 
-    /// The turn ended and no input reached the tab since.
-    fn turn_ended(&self, last_write: Option<i64>) -> bool {
-        self.turn_ended_at(last_write).is_some()
+    fn turn_ended(&self, last_write: Option<i64>, session: &AdapterSession) -> bool {
+        self.turn_end
+            .lock()
+            .expect("PTY turn poisoned")
+            .as_ref()
+            .is_some_and(|turn| {
+                turn.input == last_write && same_codex_binding(&turn.session, session)
+            })
     }
 
+    // Terminal wait reads under the store lock that also guards invalidation
+    // on a native binding change.
     fn turn_ended_at(&self, last_write: Option<i64>) -> Option<i64> {
         self.turn_end
             .lock()
             .expect("PTY turn poisoned")
-            .filter(|(input, _)| *input == last_write)
-            .map(|(_, at)| at)
+            .as_ref()
+            .filter(|turn| turn.input == last_write)
+            .map(|turn| turn.at)
     }
 
     fn launch_evidence(&self, report: &ReportArgs, at: i64) {
@@ -256,6 +309,7 @@ impl Manager {
         let running = session.as_ref().and_then(|session| session.running());
         let agent = running.as_ref().and_then(|running| running.agent.as_ref());
         let mut gates = None;
+        let mut notify_owner = true;
         let role_report = {
             let mut store = store.lock().expect("store poisoned");
             let terminal = match store.terminal(id) {
@@ -305,23 +359,30 @@ impl Manager {
             {
                 return ReportOutcome::Accepted;
             }
-            // An admitted Codex report of a role binds its new session and shows approvals
-            // (homes.md 3.3).
-            if role_client.is_some()
-                && report.source.client() == AccountClient::Codex
-                && let Some(process) = &running
-            {
-                match store.claude_generation(&report.terminal_id, report.generation) {
-                    Ok(Some(mut state)) => {
-                        if crate::agents::codex_binding::observe(&mut state, report, now()) {
-                            if store.save_claude(&report.terminal_id, &state).is_err() {
-                                return ReportOutcome::StoreUnavailable;
-                            }
-                            process.adapter_dirty.store(true, Ordering::Release);
-                        }
+            let mut codex =
+                if role_client.is_some() && report.source.client() == AccountClient::Codex {
+                    match store.claude_generation(id, report.generation) {
+                        Ok(state) => state,
+                        Err(_) => return ReportOutcome::StoreUnavailable,
                     }
-                    Ok(None) => {}
-                    Err(_) => return ReportOutcome::StoreUnavailable,
+                } else {
+                    None
+                };
+            // The admitted native hook binds the session and shows approvals (homes.md 3.3).
+            if report.source == AdapterReportSource::CodexHook
+                && let Some(process) = &running
+                && let Some(state) = codex.as_mut()
+            {
+                let before = state.binding.session.clone();
+                if crate::agents::codex_binding::observe(state, report, now()) {
+                    if store.save_claude(id, state).is_err() {
+                        return ReportOutcome::StoreUnavailable;
+                    }
+                    if !same_codex_binding(&before, &state.binding.session) {
+                        *process.turn_end.lock().expect("PTY turn poisoned") = None;
+                        process.invalidate_codex_return_stop();
+                    }
+                    process.adapter_dirty.store(true, Ordering::Release);
                 }
             }
             // Reuse the completion report already used by the account gates.
@@ -338,29 +399,23 @@ impl Manager {
                     == Some("agent-turn-complete")
                 && let Some(process) = &running
             {
-                let at = now();
-                process.end_turn(at);
-                if let Ok(Some(adapter)) = store.claude_generation(id, report.generation) {
-                    let thread = report
-                        .payload
-                        .get("thread-id")
-                        .and_then(serde_json::Value::as_str);
-                    let binding = &adapter.binding.session;
-                    // A new launch can run with the legacy notifier alone. If
-                    // a session has been bound, require the report to name it.
-                    if thread.is_some()
-                        && binding.verification != AdapterVerification::Unverified
-                        && binding.id.as_deref().is_none_or(|id| thread == Some(id))
-                    {
-                        process.launch_evidence(report, at);
-                        if binding.verification == AdapterVerification::Verified
-                            && thread == binding.id.as_deref()
-                        {
-                            process.return_stop_report(report, &adapter);
-                        }
+                notify_owner = false;
+                if let Some(adapter) = &codex
+                    && let Some(binding) = codex_completion(report, adapter)
+                {
+                    let at = now();
+                    process.end_turn(at, binding);
+                    process.launch_evidence(report, at);
+                    if binding.verification == AdapterVerification::Verified {
+                        process.return_stop_report(report, adapter);
                     }
+                    notify_owner = true;
+                    gates = Some(GateScope::Turn(
+                        id.clone(),
+                        report.generation,
+                        binding.clone(),
+                    ));
                 }
-                gates = Some(GateScope::Turn(id.clone()));
             }
             if role_client.is_some()
                 && matches!(
@@ -387,7 +442,8 @@ impl Manager {
         if let Some(scope) = gates {
             self.check_gates(service, scope);
         }
-        if let Some(agent) = agent
+        if notify_owner
+            && let Some(agent) = agent
             && (role_report || agent.installed_client() == Some(report.source.client()))
             && let Some(session) = &session
         {
@@ -637,7 +693,41 @@ impl Manager {
             gate_clock: Arc::default(),
             wait_changed: Arc::default(),
             wait_count: Arc::default(),
+            histories: Mutex::default(),
         }
+    }
+
+    /// Takes every project's terminal history from the store as it opens,
+    /// removed projects included, before recovery restores a terminal
+    /// (core-ipc 24.2).
+    pub(crate) fn set_histories(&self, histories: Vec<(String, u32)>) {
+        let histories: HashMap<_, _> = histories
+            .into_iter()
+            .map(|(project, lines)| (project, lines as usize))
+            .collect();
+        *self.histories.lock().expect("terminal histories poisoned") = histories;
+    }
+
+    /// A project's new terminal history, for the terminals whose emulator
+    /// starts after it; a running terminal keeps its own (core-ipc 24.1).
+    pub(crate) fn set_history(&self, project: &str, lines: u32) {
+        self.histories
+            .lock()
+            .expect("terminal histories poisoned")
+            .insert(project.to_owned(), lines as usize);
+    }
+
+    /// The terminal history of a terminal the core starts now (core-ipc 5.1).
+    fn history(&self, project: Option<&str>) -> usize {
+        project
+            .and_then(|project| {
+                self.histories
+                    .lock()
+                    .expect("terminal histories poisoned")
+                    .get(project)
+                    .copied()
+            })
+            .unwrap_or(DEFAULT_HISTORY)
     }
 
     pub(crate) fn live_role_view(
@@ -733,10 +823,12 @@ impl Manager {
     }
 
     fn new_session(&self, row: &TerminalRecord) -> Arc<Session> {
+        // The project's terminal history when the emulator starts (core-ipc 5.1, 24.1).
+        let history = self.history(row.project_id.as_deref());
         Arc::new(Session {
             id: row.id.clone(),
             ring: Ring::new(self.ring_bytes),
-            streams: Mutex::new(Streams::new(row.size, row.generation)),
+            streams: Mutex::new(Streams::new(row.size, row.generation, history)),
             lifecycle: Mutex::new(()),
             #[cfg(test)]
             exit_monitor_paused: AtomicBool::new(false),
@@ -990,8 +1082,9 @@ impl Manager {
             .hub
             .has_size_owner(connection)
             .then(|| streams.is_owner(key));
-        // The one terminal history the view keeps (core-ipc 4.5.4, 5.1, ADE-39).
-        let history_lines = u32::try_from(HISTORY).expect("terminal history fits in u32");
+        // The terminal's history, which the view keeps (core-ipc 4.5.4, 5.1, ADE-39).
+        let history = streams.screen.history();
+        let history_lines = u32::try_from(history).expect("terminal history fits in u32");
         service.hub.respond(connection, id, |ev| {
             Success::new(
                 id,
@@ -1771,7 +1864,7 @@ pub(crate) mod tests_hook {
 
 #[cfg(test)]
 mod tests {
-    use super::{needs_resize, screen::Screen};
+    use super::{DEFAULT_HISTORY, MAX_HISTORY, Manager, needs_resize, screen::Screen};
 
     #[test]
     fn a_size_the_os_holds_needs_no_resize_unless_an_earlier_one_is_unsettled() {
@@ -1782,17 +1875,18 @@ mod tests {
         assert!(needs_resize((120, 40), (120, 40), true));
     }
 
-    #[test]
-    fn the_default_reattach_restores_exactly_the_history_the_core_keeps() {
-        let history = crate::supervisor::default_snapshot_lines();
+    /// Prints more lines than `history` and the screen hold together, then
+    /// checks that the emulator keeps `history` lines and that a snapshot of
+    /// the default `snapshot_lines` restores exactly them (core-ipc 5.1, 5.2).
+    fn reattach_restores_exactly(history: usize) {
+        let snapshot_lines = crate::supervisor::default_snapshot_lines();
         let size = crate::wire::common::Size { cols: 40, rows: 8 };
         let rows = usize::from(size.rows);
-        // More lines than the history and the screen hold together.
         let printed: Vec<_> = (0..history + rows + 100)
             .map(|number| format!("row-{number:05}"))
             .collect();
         let output = printed.join("\r\n");
-        let mut screen = Screen::new(size);
+        let mut screen = Screen::new(size, history);
         screen.render(0, output.len() as u64, output.as_bytes(), size);
 
         let (_, held, _) = screen.plain_lines(usize::MAX);
@@ -1803,7 +1897,7 @@ mod tests {
         );
 
         let limit = crate::ipc::default_limits().max_snapshot_bytes as usize;
-        let replay = screen.snapshot(history, limit);
+        let replay = screen.snapshot(snapshot_lines, limit);
         let height = std::num::NonZeroU16::new(size.rows).unwrap();
         let width = std::num::NonZeroU16::new(size.cols).unwrap();
         let mut display = vt100::Parser::new(height, width, 2 * history);
@@ -1823,5 +1917,33 @@ mod tests {
             printed[printed.len() - history - rows..],
             "a reattach must restore exactly the last {history} history rows and the screen"
         );
+    }
+
+    #[test]
+    fn the_default_reattach_restores_exactly_the_history_the_core_keeps() {
+        reattach_restores_exactly(DEFAULT_HISTORY);
+    }
+
+    #[test]
+    fn a_projects_history_is_what_the_emulator_keeps_and_a_reattach_restores() {
+        reattach_restores_exactly(2_500);
+    }
+
+    #[test]
+    fn the_bound_of_the_history_is_kept_and_restored_whole() {
+        reattach_restores_exactly(MAX_HISTORY);
+    }
+
+    #[test]
+    fn a_terminal_takes_its_projects_history_and_one_without_it_the_default() {
+        let manager = Manager::new(262_144, MAX_HISTORY, std::time::Duration::from_secs(1));
+        assert_eq!(manager.history(Some("project")), DEFAULT_HISTORY);
+        manager.set_histories(vec![("project".into(), 2_500), ("quiet".into(), 0)]);
+        assert_eq!(manager.history(Some("project")), 2_500);
+        assert_eq!(manager.history(Some("quiet")), 0);
+        assert_eq!(manager.history(Some("other")), DEFAULT_HISTORY);
+        assert_eq!(manager.history(None), DEFAULT_HISTORY);
+        manager.set_history("project", MAX_HISTORY as u32);
+        assert_eq!(manager.history(Some("project")), MAX_HISTORY);
     }
 }

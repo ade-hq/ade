@@ -82,16 +82,28 @@ export function usePlanPreview(input: {
   const [result, setResult] = createSignal<Result<"account.plan.preview">>();
   const [error, setError] = createSignal<unknown>();
   const [loading, setLoading] = createSignal(false);
+  const scope = () => ({
+    actions: input.actions(),
+    project_id: input.projectId(),
+    role_id: input.roleId(),
+  });
+  let previousScope: ReturnType<typeof scope> | undefined;
   createEffect(
     () => ({
-      actions: input.actions(),
-      project_id: input.projectId(),
-      role_id: input.roleId(),
+      request: scope(),
       plan: input.plan?.(),
       version: input.version(),
     }),
-    ({ actions, project_id, role_id, plan }) => {
-      setResult(undefined);
+    ({ request, plan }) => {
+      const { actions, project_id, role_id } = request;
+      if (
+        actions !== previousScope?.actions ||
+        project_id !== previousScope?.project_id ||
+        role_id !== previousScope?.role_id
+      ) {
+        setResult(undefined);
+      }
+      previousScope = request;
       setError(undefined);
       setLoading(!!actions && !!project_id && !!role_id);
       if (!actions || !project_id || !role_id) return;
@@ -107,6 +119,7 @@ export function usePlanPreview(input: {
             },
             (problem: unknown) => {
               if (!active) return;
+              setResult(undefined);
               setError(() => problem);
               setLoading(false);
             },
@@ -131,7 +144,7 @@ export function AccountPlanStatus(props: {
 }) {
   return (
     <div class="account-plan-status">
-      <Show when={props.preview.loading()}>
+      <Show when={props.preview.loading() && !props.preview.result()}>
         <p class="muted" role="status">
           {text.checking}
         </p>

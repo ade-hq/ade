@@ -743,7 +743,7 @@ Errors: `not_found`, `cwd_invalid`, `path_unsupported`, `path_too_long`, `shell_
 
 #### 4.5.4 `terminal.attach` and `terminal.detach`
 
-**`terminal.attach`** `{terminal_id, mode?, resume?, window_bytes?}` returns `{stream, mode, mode_used, generation, state, size, size_owner, history_lines, output_epoch, seq_head}`. `size_owner` is true when this attachment owns the terminal's size (4.5.6). It is sent only to a connection that negotiated the feature `size-owner` (2.7); a client without it reads absent as true, as it was under last writer wins. `history_lines` is the terminal history of 5.1: the lines of scrollback the core keeps for a terminal and the most a snapshot carries. The view sets its own scrollback to it before it writes any frame of the attachment, so the window keeps exactly the history the core keeps (ADE-39). A core of an older build does not send it, and the view then keeps its terminal's default scrollback; a client that does not know the field ignores it. `mode` is `control` (may send input, resize and signals; the desktop default) or `view` (the phone default, 3.3). `mode_used` is `replay` or `snapshot`, and the stream frames of section 5 follow the response. Attaching to an `exited` or `lost` terminal gives its last screen while this core instance still has it, else an empty snapshot. Errors: `not_found`, `conflict` (`closed`), `permission_denied` (a phone `control` attachment without `terminal.input`). Events: `terminal.updated` (`attached`).
+**`terminal.attach`** `{terminal_id, mode?, resume?, window_bytes?}` returns `{stream, mode, mode_used, generation, state, size, size_owner, history_lines, output_epoch, seq_head}`. `size_owner` is true when this attachment owns the terminal's size (4.5.6). It is sent only to a connection that negotiated the feature `size-owner` (2.7); a client without it reads absent as true, as it was under last writer wins. `history_lines` is the terminal history of 5.1: the lines of scrollback the core keeps for this terminal and the most a snapshot carries. The view sets its own scrollback to it before it writes any frame of the attachment, so the window keeps exactly the history the core keeps (ADE-39). A core of an older build does not send it, and the view then keeps its terminal's default scrollback; a client that does not know the field ignores it. `mode` is `control` (may send input, resize and signals; the desktop default) or `view` (the phone default, 3.3). `mode_used` is `replay` or `snapshot`, and the stream frames of section 5 follow the response. Attaching to an `exited` or `lost` terminal gives its last screen while this core instance still has it, else an empty snapshot. Errors: `not_found`, `conflict` (`closed`), `permission_denied` (a phone `control` attachment without `terminal.input`). Events: `terminal.updated` (`attached`).
 
 **`terminal.detach`** `{stream}` returns `{stream}`. After its `res` no frame for that stream follows. Errors: `stream_not_found`. Events: `terminal.updated` (`attached`).
 
@@ -941,13 +941,13 @@ With the feature negotiated, `core.status` includes optional `close_behavior` an
 - Generation fence (platform.md 1.4.3). Each spawn gets a new sink. Before the core fixes a generation's `final_seq` (4.5.9, 4.5.10) it calls that spawn's `PtyControl::detach_output()`: when it returns, the platform is in no sink call and makes none afterwards, `closed` and `Settled` included, and it drops what it still reads (traced as `DroppedAfterDetach`). A spawn that returned `Timeout` is abandoned by the platform: its sink gets `closed(OutputEnd::Abandoned)` and never `bytes`, and the core has already failed that spawn (4.5.3). So no output of a generation lands after its `final_seq` or among the next generation's bytes.
 - Every terminal has one output position `seq`: the number of bytes read from its PTY since `output_epoch` began. `output_epoch` is the core's `instance_id`; positions restart at 0 in a new core instance and continue across generations within one.
 - The ring holds the last `ring_bytes` of output (default 2 MiB, configurable from 256 KiB to 64 MiB). `seq_base` is the position of its oldest byte, `seq_head` the position after its newest.
-- Each terminal has one headless terminal emulator (the MIT-licensed `vt100` crate, lead decision 62), fed from the ring in order: screen, modes, cursor and the terminal history, 1,000 lines of scrollback. The terminal history is one value (ADE-39): the emulator keeps that many lines, a snapshot carries at most that many (`snapshot_lines`, 5.2), and a view keeps that many lines in its own scrollback, which it takes from `history_lines` in the `terminal.attach` result (4.5.4) instead of holding its own copy of the number. So a reattach can restore every line the core holds, and the core holds no line a view cannot show. It records the last position at which its parser was in the ground state, with no escape sequence or UTF-8 character begun and unfinished. If the ring overwrites bytes it has not read, it resets, goes on from `seq_base`, and the core logs `emulator_overrun`; later snapshots show what the program draws after that. The PTY card measures that the emulator keeps up.
+- Each terminal has one headless terminal emulator (the MIT-licensed `vt100` crate, lead decision 62), fed from the ring in order: screen, modes, cursor and the terminal history, the lines of scrollback of the terminal's project (`Project.terminal_history_lines`, default 1,000, from 0 to 10,000, 24.1; ADE-193). The core reads the project's value when it creates the terminal's emulator, at the terminal's first start or restore in this core instance, and the emulator keeps that value until the terminal closes or the core stops; a terminal without a project keeps 1,000 lines. The terminal history is one value per terminal (ADE-39): the emulator keeps that many lines, a snapshot carries at most that many (`snapshot_lines`, 5.2), and a view keeps that many lines in its own scrollback, which it takes from `history_lines` in the `terminal.attach` result (4.5.4) instead of holding its own copy of the number. So a reattach restores up to the lines the core holds while the snapshot cap of 5.2 allows, newest lines first, and the core holds no line a view cannot show. It records the last position at which its parser was in the ground state, with no escape sequence or UTF-8 character begun and unfinished. If the ring overwrites bytes it has not read, it resets, goes on from `seq_base`, and the core logs `emulator_overrun`; later snapshots show what the program draws after that. The PTY card measures that the emulator keeps up.
 - Marks: beside the ring the core keeps the position of every size change and every generation start, up to 1,024 per terminal. `replay_base` is the oldest position replay can start from: `seq_base`, raised past any mark the core has dropped.
 
 ### 5.2 Snapshots
 
 - The client starts at home on a reset screen of `meta.rows` rows.
-- Encoding `vt-replay-1`: a byte string that, written into a terminal that was just reset and sized to `cols` x `rows`, reproduces the visible screen, the cursor, the active modes (alternate screen, bracketed paste, application cursor keys, mouse reporting) and up to `snapshot_lines` lines of scrollback (from 0 to the terminal history of 5.1; default the terminal history, 1,000). At most `max_snapshot_bytes` (2 MiB).
+- Encoding `vt-replay-1`: a byte string that, written into a terminal that was just reset and sized to `cols` x `rows`, reproduces the visible screen, the cursor, the active modes (alternate screen, bracketed paste, application cursor keys, mouse reporting) and up to `snapshot_lines` lines of scrollback and never more than the terminal history of 5.1 (`config.toml`, from 0 to 10,000; default 10,000, so by default a snapshot asks for the whole terminal history). At most `max_snapshot_bytes` (2 MiB): the visible screen and the newest lines of scrollback come first, and older lines that do not fit are left out. Event: 10,000 lines of 240-column output take about 2.4 MB, so a wide terminal near the bound restores fewer lines than it keeps.
 - Cut: a snapshot reflects position S, the latest ground-state position at or below `seq_head` that the emulator has processed. Output from S on follows as OUTPUT, so no escape sequence or UTF-8 character is split by the cut.
 - Delivery: `stream.snapshot {snap, seq: S, generation, cols, rows, encoding, bytes}`, then SNAPSHOT chunks carrying `seq` S, the last with flag bit 0. `snap` numbers the attachment's snapshots from 1. A snapshot of 0 bytes, such as an empty screen, has no chunk and is complete with its event (2.5).
 - Applying it in a view: reset the terminal, resize it to `cols` x `rows`, write the snapshot bytes, then write OUTPUT from S. Queries inside a snapshot are swallowed (5.5).
@@ -1844,12 +1844,15 @@ Task ADE-139, 2026-12-12. `docs/contracts/tasks.md` gives the meaning of everyth
 
 ### 19.1 Feature and operations
 
+The additional feature `task_diff` requires both `agents` and `tasks`. It enables the read in tasks.md 1.3 with the scope of `task.get`, and the optional `mail.send` precondition in tasks.md 3.4 under the existing mail grants. Without it `task.diff` is `unknown_op` and `expected_task` is an invalid argument. The caller supplies only journal IDs and full commit IDs. The core accepts no path or revision expression.
+
 The feature name is `tasks` (2.7). A core enables it only on a connection that also negotiated `agents`; principals `owner`, `phone` (a paired device, by `phone-session` and by `remote-session`), `role` and `cli` may negotiate it, the last two as `docs/contracts/control.md` 3.1 says. A `pairing` connection may not. Without it the operations below stay `unknown_op` (2.6 step 2). The family is `tasks`; args and results are in tasks.md 7.2, and who may call each one in tasks.md 7.3.
 
 | Operations | Class | Target | Idempotency | Meaning |
 | --- | --- | --- | --- | --- |
 | `task.list`, `task.policy.get` | read | project | none needed | tasks.md 1, 5.6 |
 | `task.get`, `task.events`, `task.report` | read | task | none needed | tasks.md 1 |
+| `task.diff` | read | task | none needed | tasks.md 1.3, requires `task_diff` |
 | `task.create` | write | project | `op_id` | tasks.md 2.2 |
 | `task.update`, `task.dispatch`, `task.return`, `task.recall`, `task.close`, `task.reopen` | write | task | `op_id` | tasks.md 2 |
 | `task.comment`, `task.archive` | write | task | `op_id` | [Built-in task board](task-board.md) |
@@ -1924,6 +1927,9 @@ available in English and Russian.
   project ID. The first is an ordered array of paths. The other two accept
   a path or `null`. The core stores the policy in schema version 22.
   See [control 7.4](control.md#74-idle-compaction-and-reread-r7).
+- The local owner reads and writes `terminal_history_lines` under a project ID,
+  an integer from 0 to 10,000. Other seats receive `permission_denied` with
+  `owner_only`. See 24.
 - Task review and CI policy, account records, subscription overage consent and
   catalogue workflows name their existing screens or commands. Their domain
   APIs retain their existing authorization and consent checks.
@@ -1982,3 +1988,25 @@ the decision log and a status view fed by existing role, terminal, Run and CI st
 The proposal round holds ADE-stored media with authenticated byte reads. Decision entries
 keep replacement and withdrawal history, including imported legacy IDs. Verdicts write
 a message through the role mailbox in the same commit as the answer or revision.
+
+## 24. Terminal history as a project setting (ADE-193)
+
+Task ADE-193, 2026-12-14. The terminal history of 5.1 becomes a setting of each project, which the owner changes on the project's «Настройки».
+
+### 24.1 The value and its bound
+
+- `Project.terminal_history_lines`: an integer from 0 to 10,000, default 1,000. `project.list`, `project.register` and `project.updated` carry it. A core of an older build does not send it, and the window then does not show the field.
+- Bound: the core keeps the history of every terminal in its own memory for as long as the terminal lives, one row of cells per line at the terminal's width, and a project can have many terminals. So the most a project can ask for is 10,000 lines per terminal, the history every terminal had before ADE-39, and the core's memory grows by at most that much for each terminal. Event: before ADE-39 each terminal held 10,000 lines while a view showed 1,000.
+- The settings registry (20) holds it as `terminal_history_lines`: scope `project`, kind `integer`, from 0 to 10,000, default 1,000, guard `owner_only`. `settings.set` and `settings.reset` change it; a value outside the range returns `invalid_argument` with `details.expected`. Only the local owner changes it. A role tab, a delegated seat and an external CLI session receive `permission_denied` with `owner_only`. A paired phone (4.7, 4.8) has no `settings.*` in its grants, so the project's «Настройки» on the phone shows the value without the field and without «Сохранить». Event: the field on a paired phone sent `settings.set`, and every save failed. A change publishes `project.updated`.
+- A terminal that runs keeps its history; terminals whose emulator the core creates after the change get the new value (5.1). `snapshot_lines` (5.2) and the view's scrollback (4.5.4) follow the history of each terminal.
+
+### 24.2 Store
+
+One migration step to schema version 28 (6.4):
+
+```sql
+ALTER TABLE projects ADD COLUMN terminal_history_lines INTEGER NOT NULL DEFAULT 1000
+  CHECK (terminal_history_lines BETWEEN 0 AND 10000);
+```
+
+Every existing project gets 1,000, the history it had before the step. The core reads every project's value when the store opens, a removed project's included because `project.register` can restore it, before recovery restores any terminal, and keeps it in memory beside its terminals; `settings.set` writes the column and the value in memory together.

@@ -5,6 +5,7 @@ import { OpenInIde } from "../core/Editor";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { TabPanel } from "./TabPanel";
+import { TaskChanges } from "./TaskChanges";
 
 const text = strings.overview.code;
 
@@ -39,7 +40,6 @@ export function CodeTab(props: {
           <dd>{strings.number(linkedWorktreeCount(props.project))}</dd>
         </div>
       </dl>
-      <p class="muted">{text.later}</p>
       <Show when={props.editorFolder}>
         {(folder) => (
           <div class="tab-actions">
@@ -54,6 +54,9 @@ export function CodeTab(props: {
             <OpenInIde folder={folder()} targetName={checkoutName()} />
           </div>
         )}
+      </Show>
+      <Show when={props.project.id} keyed>
+        {(project) => <TaskChanges project={project} />}
       </Show>
     </TabPanel>
   );

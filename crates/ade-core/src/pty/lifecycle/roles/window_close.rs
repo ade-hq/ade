@@ -275,7 +275,7 @@ impl Manager {
                                 .is_some_and(|since| since >= write)
                         });
                     let ordinary_idle = adapter.confirmed_idle(last_write)
-                        || process.turn_ended(last_write)
+                        || process.turn_ended(last_write, &adapter.binding.session)
                         || adapter.quiet_since_limit(last_write)
                         || waiting && last_write.is_none();
                     let idle = match interrupt {

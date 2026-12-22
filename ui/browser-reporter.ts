@@ -15,8 +15,10 @@ import type {
   TestRun,
 } from "@playwright/test/reporter";
 
-// Screenshot spans in seconds from ADE-235's R (WebKit) and C (Chromium)
-// hosted runs. These are estimates of file cost, including gaps between shots.
+// Most file cost estimates use hosted screenshot spans in seconds, including
+// gaps between shots. The WebKit weights for local-models and new-project are
+// medians of per-file totals of passing test durations from four prior hosted
+// WebKit runs, rounded to the nearest second.
 const captureSpans = new Map<string, [number, number]>([
   ["approvals", [74, 50]],
   ["client-icons", [18, 8]],
@@ -27,11 +29,11 @@ const captureSpans = new Map<string, [number, number]>([
   ["handover", [100, 68]],
   ["install-client", [4, 2]],
   ["known-at-once", [76, 46]],
-  ["local-models", [12, 8]],
+  ["local-models", [184, 8]],
   ["meetings", [36, 16]],
   ["model-outcomes", [6, 4]],
   ["navigation-focus", [12, 10]],
-  ["new-project", [116, 62]],
+  ["new-project", [93, 62]],
   ["project-state", [4, 2]],
   ["projects", [106, 70]],
   ["qwen-accounts", [16, 8]],

@@ -107,6 +107,7 @@ const TABLE: &[Row] = &[
         ops: &[
             "task.list",
             "task.get",
+            "task.diff",
             "task.events",
             "task.report",
             "task.policy.get",
@@ -644,6 +645,10 @@ pub(in crate::ipc) fn scope(
                 .and_then(Value::as_str),
         ),
         Request::TaskGet(call) => task_in_project(store, &call.args.task, project)?,
+        Request::TaskDiff(call) => {
+            call.args.project_id == project
+                && task_id_in_project(store, &call.args.task_id, project)?
+        }
         Request::TaskReport(call) => store
             .task_report(&call.args.report_id)
             .map_err(|_| internal())?
@@ -979,6 +984,7 @@ fn feature_enabled(features: Features, op: &str) -> bool {
             || features.control)
         && (!crate::wire::usage::OPS.contains(&op) || features.usage)
         && (!crate::wire::tasks::OPS.contains(&op) || features.tasks)
+        && (op != crate::wire::tasks::DIFF_OP || features.task_diff)
         && (op != "agent.start with task" || features.tasks)
 }
 
@@ -1221,6 +1227,7 @@ pub(in crate::ipc) fn context(
                     | "worktree.remove"
                     | "task.list"
                     | "task.get"
+                    | "task.diff"
                     | "task.events"
                     | "task.report"
                     | "task.policy.get"
@@ -1418,6 +1425,71 @@ pub(super) mod tests {
                 };
                 let error = coarse(&caller, &principal, op, &request, true)
                     .expect_err("task_policy writes must require the owner");
+                assert_eq!(error.code, ErrorCode::PermissionDenied);
+                assert_eq!(error.details.get("reason"), Some(&json!("owner_only")));
+            }
+        }
+    }
+
+    #[test]
+    fn the_terminal_history_setting_is_owner_only_for_every_delegated_seat() {
+        use crate::wire::common::PrincipalKind;
+
+        // ADE-193 (core-ipc 24.1): the local owner changes it; a role tab or an
+        // external CLI session of any seat is refused.
+        for (op, args) in [
+            (
+                "settings.set",
+                json!({"id": "terminal_history_lines", "value": 2500}),
+            ),
+            ("settings.reset", json!({"id": "terminal_history_lines"})),
+        ] {
+            let request = serde_json::from_value(json!({
+                "t": "req",
+                "id": 1,
+                "op": op,
+                "args": args,
+            }))
+            .unwrap();
+            let owner = crate::ipc::owner_principal(AuthScheme::Peer);
+            assert!(coarse(&Caller::Owner, &owner, op, &request, true).is_ok());
+
+            for seat in [
+                ControlSet::Pm,
+                ControlSet::Lead,
+                ControlSet::Duty,
+                ControlSet::Worker,
+                ControlSet::Reviewer,
+                ControlSet::Agent,
+            ] {
+                let role = Caller::Role {
+                    role_id: "worker".into(),
+                    terminal_id: "terminal".into(),
+                    generation: 1,
+                    seat,
+                };
+                let principal = Principal {
+                    kind: PrincipalKind::Role,
+                    via: AuthScheme::RoleCapability,
+                    set: Some(seat),
+                    ..owner.clone()
+                };
+                let error = coarse(&role, &principal, op, &request, true)
+                    .expect_err("a role tab changed the terminal history");
+                assert_eq!(error.details.get("reason"), Some(&json!("owner_only")));
+
+                let cli = Caller::Cli {
+                    project_id: None,
+                    seat: Some(seat),
+                    session: None,
+                };
+                let principal = Principal {
+                    kind: PrincipalKind::Cli,
+                    set: Some(seat),
+                    ..owner.clone()
+                };
+                let error = coarse(&cli, &principal, op, &request, true)
+                    .expect_err("a CLI session changed the terminal history");
                 assert_eq!(error.code, ErrorCode::PermissionDenied);
                 assert_eq!(error.details.get("reason"), Some(&json!("owner_only")));
             }

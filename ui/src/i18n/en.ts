@@ -3541,6 +3541,14 @@ export const en = {
       resetLayoutHint:
         "Restore the default order, size, and visibility of overview blocks.",
       layoutReset: "Overview layout reset.",
+      /** core-ipc 24.1: the terminal history of the project's terminals. */
+      terminals: "Terminals",
+      historyHint: (fallback: number, most: number) =>
+        `Default ${numbers.format(fallback)}, at most ${numbers.format(most)}: the core keeps each terminal's history in memory. A new value applies to terminals opened after the change.`,
+      historySave: "Save",
+      historySaved: "Terminal history length saved.",
+      historyLines: (lines: number) => numbers.format(lines),
+      historyOwnerOnly: "Only adehq on the computer changes it.",
       remove: "Remove the project from adehq",
       removeTitle: "The project in adehq",
       removeHint:
@@ -4523,6 +4531,7 @@ export const en = {
         "Applying this order saves it as the project's account plan. Roles can start automatically only on accounts in the plan. A ceiling can stop a running generation. The import skips overflow rules, credit rules and timed holds.",
       adoptPlan: "Applying this list sets up the project's account plan",
       keepPlan: "The project keeps using its account plan",
+      proposedPlan: "Proposed account plan",
       oldShare: (share: string) =>
         `The old project share (${share}) also covered other windows. Check the separate 5-hour share.`,
       switchChange: (before: boolean, after: boolean): string =>
@@ -4533,26 +4542,32 @@ export const en = {
           : after
             ? "Automatic switching will turn on."
             : "Automatic switching will turn off.",
+      switchPreview: (enabled: boolean): string =>
+        enabled
+          ? "Automatic switching is on in this proposal."
+          : "Automatic switching is off in this proposal.",
       byKind: "First choices by task",
       candidateNote:
         "Accounts are listed in order for the first matching model. At launch, adehq checks model access, sign-in and available quota. Reviews also depend on the author.",
       noCandidate: "No matching account",
-      standingHelp: (clients: string) =>
-        `Confirmation saves the selected plan even without a match. To start these roles automatically, add an available account for ${clients} to the plan.`,
-      standingFallback:
-        "You can save the plan. Check the client in the model rules and add an available account for it.",
+      standingHelp: (clients: string, willSave = true) =>
+        `${willSave ? "Confirmation saves the selected plan even without a match. " : ""}To start these roles automatically, add an available account for ${clients} to the plan.`,
+      standingFallback: (willSave: boolean) =>
+        `${willSave ? "You can save the plan. " : ""}Check the client in the model rules and add an available account for it.`,
       pinUpdate: "The import will save this account plan for the project.",
       pinKeep:
         "The import will leave this project's account settings unchanged.",
       pinUnchanged: "This project's account plan already matches.",
-      pinSkip: "The import will skip this project’s account plan.",
-      skipPlan: "Skip this project’s account plan",
+      pinPendingReview: (review: string) =>
+        `Draft changed. Select “${review}”.`,
+      pinSkip: "The import will skip this project's account plan.",
+      skipPlan: "Skip this project's account plan",
       sourceOrder: "Source order",
       currentOrder: "Current order",
       proposedOrder: "Available in source order",
       noPlan: "this project has no account plan yet",
       noAccounts: "no accounts",
-      missingAccount: "Missing from the file’s account list.",
+      missingAccount: "Missing from the file's account list.",
       deferredAccount: "This import skips API accounts.",
       skippedAccount: "You skipped this account.",
       zeroCeiling: "A 0% ceiling pauses this account.",

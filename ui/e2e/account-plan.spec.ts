@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { writeFile } from "node:fs/promises";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import type { Args, ClientFrame, Result } from "../src/ipc/wire";
@@ -8,6 +9,7 @@ import type {
   Common_AdapterRole,
   Common_Project,
   Common_Terminal,
+  Events_account_updated,
 } from "../src/ipc/wire.generated";
 import {
   accounts,
@@ -66,6 +68,7 @@ type Setup = FixtureBuild & {
   initial: Read;
   preview: Preview;
   collide: boolean;
+  holdEditedPreview?: boolean;
   reviewerSignedOutAccount?: string;
 };
 
@@ -113,6 +116,7 @@ function bridge(setup: Setup) {
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
+  let eventSequence = 1;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
 
@@ -123,10 +127,34 @@ function bridge(setup: Setup) {
     channel?.({ index: index++, message });
   }
 
+  if (setup.holdEditedPreview) {
+    document.addEventListener(
+      "update-preview-account",
+      () => {
+        // The last fixture account is outside the plan, so its label does not
+        // change the text or layout of the preview being measured.
+        const accountIndex = setup.accounts.length - 1;
+        const account = {
+          ...setup.accounts[accountIndex]!,
+          label: "Codex 4 updated",
+        };
+        setup.accounts[accountIndex] = account;
+        send({
+          t: "evt",
+          sub: 1,
+          ev: ++eventSequence,
+          name: "account.updated",
+          data: { account },
+        } satisfies Events_account_updated);
+      },
+      { once: true },
+    );
+  }
+
   function answer(frame: Extract<ClientFrame, { t: "req" }>) {
     const { id, op } = frame;
     const result = (value: object) =>
-      send({ t: "res", id, ev: 1, ok: true, result: value });
+      send({ t: "res", id, ev: eventSequence, ok: true, result: value });
     switch (op) {
       case "core.status":
         return result(status);
@@ -166,10 +194,25 @@ function bridge(setup: Setup) {
         return result(
           (frame.args as Args<"account.plan.get">).project_id ? plan : template,
         );
-      case "account.plan.preview":
+      case "account.plan.preview": {
+        const args = frame.args as Args<"account.plan.preview">;
+        if (
+          setup.holdEditedPreview &&
+          args.plan?.allowed.some((row) => row.limit_share_percent === 35) &&
+          setup.preview.next
+        ) {
+          const next = { ...setup.preview.next, model: "gpt-5.6-updated" };
+          document.addEventListener(
+            "release-edited-preview",
+            () => result({ ...setup.preview, next }),
+            { once: true },
+          );
+          document.documentElement.dataset.editedPreview =
+            eventSequence === 1 ? "held" : "held-after-account-update";
+          return;
+        }
         return result(
-          (frame.args as Args<"account.plan.preview">).role_id ===
-            setup.roles[0]?.id
+          args.role_id === setup.roles[0]?.id
             ? setup.preview
             : {
                 ...setup.preview,
@@ -189,6 +232,7 @@ function bridge(setup: Setup) {
                   : [],
               },
         );
+      }
       case "account.plan.set": {
         const args = frame.args as Args<"account.plan.set">;
         const current = args.project_id ? plan : template;
@@ -278,7 +322,11 @@ async function open(
   page: Page,
   language: Language,
   path: string,
-  options: { collide?: boolean; reviewerSignedOut?: boolean } = {},
+  options: {
+    collide?: boolean;
+    reviewerSignedOut?: boolean;
+    holdEditedPreview?: boolean;
+  } = {},
 ) {
   const source = terminals[0];
   const agent = source?.agent;
@@ -362,6 +410,7 @@ async function open(
       extra,
     ],
     collide: options.collide ?? false,
+    holdEditedPreview: options.holdEditedPreview,
     reviewerSignedOutAccount: options.reviewerSignedOut ? claude.id : undefined,
     initial: {
       revision: 1,
@@ -499,9 +548,260 @@ for (const language of ["ru", "en"] as const) {
   }
 }
 
-test("Keyboard and drag reorder, addition, removal and revision conflict", async ({
+test("An edited share keeps the previous preview rows in place until the reply", async ({
   page,
 }) => {
+  const text = catalogs.en.accounts.plan;
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await open(page, "en", projectSettings, { holdEditedPreview: true });
+  const editor = page.locator(".account-plan");
+  await editor.getByRole("button", { name: text.edit }).click();
+  const preview = editor.locator(".account-plan-preview");
+  await preview.locator("summary").click();
+  const rows = preview.locator(".account-plan-status p");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.last()).toContainText("gpt-5.6");
+  await page.evaluate(() => document.fonts.ready);
+  const readRows = () =>
+    rows.evaluateAll((elements) =>
+      elements.map((element) => ({
+        text: element.textContent,
+        top:
+          element.getBoundingClientRect().top -
+          element.closest(".account-plan")!.getBoundingClientRect().top,
+      })),
+    );
+  const previous = await readRows();
+
+  await editor
+    .locator(`[data-account-id="${active.id}"]`)
+    .getByRole("spinbutton", { name: text.weekly })
+    .fill("35");
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-edited-preview",
+    "held",
+  );
+  expect(await readRows()).toEqual(previous);
+
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("update-preview-account"));
+  });
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-edited-preview",
+    "held-after-account-update",
+  );
+  expect(await readRows()).toEqual(previous);
+
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("release-edited-preview"));
+  });
+  await expect(rows.last()).toContainText("gpt-5.6-updated");
+});
+
+function observePrimaryDrag(page: Page) {
+  const { primary, current, next: nextBadge } = en.accounts.plan;
+  return page.evaluateHandle(
+    ({ primary, current, nextBadge, fixtureIds, source, target }) => {
+      const selector = `#project-account-plan .account-plan-list[aria-label="${CSS.escape(primary)}"] > ol`;
+      const list = () => document.querySelector(selector);
+      const identities = new WeakMap<Element, number>();
+      const statuses = new WeakMap<
+        Element,
+        { text: string; revision: number }
+      >();
+      let nextIdentity = 0;
+      function identity(element: Element | null) {
+        if (!element) return null;
+        const id = identities.get(element) ?? ++nextIdentity;
+        identities.set(element, id);
+        return id;
+      }
+      function account(row: Element | null) {
+        const id = row?.getAttribute("data-account-id");
+        return id && fixtureIds.includes(id) ? id : null;
+      }
+      function statusRevision(status: Element | null) {
+        if (!status) return null;
+        const text = status.textContent ?? "";
+        const previous = statuses.get(status);
+        if (previous?.text === text) return previous.revision;
+        const revision = ++nextIdentity;
+        statuses.set(status, { text, revision });
+        return revision;
+      }
+      const grip = (row: Element | null) =>
+        row?.querySelector(".account-plan-grip") ?? null;
+      function rendered() {
+        const element = list();
+        return {
+          list: identity(element),
+          rows: Array.from(element?.children ?? [], (row) => {
+            const badges = Array.from(
+              row.querySelectorAll(
+                ":scope > .account-plan-row-head > .ov-badge",
+              ),
+              (badge) => badge.textContent,
+            );
+            return {
+              account: account(row),
+              row: identity(row),
+              grip: identity(grip(row)),
+              current: badges.includes(current),
+              next: badges.includes(nextBadge),
+              statusRevision: statusRevision(
+                row.querySelector(":scope > p.muted"),
+              ),
+            };
+          }),
+        };
+      }
+
+      let sequence = 0;
+      const stamp = () => ({ sequence: ++sequence, at: performance.now() });
+      function retain<T>(records: T[], record: T, limit: number) {
+        // Keep the first samples and the latest sample in each phase.
+        if (records.length < limit) records.push(record);
+        else records[limit - 1] = record;
+      }
+      function sample(event: MouseEvent, eventId: number) {
+        const element = event.target instanceof Element ? event.target : null;
+        const row =
+          element?.closest("#project-account-plan li[data-account-id]") ?? null;
+        const rowList = row?.parentElement ?? null;
+        const primaryList = list();
+        const order = Array.from(primaryList?.children ?? [], account);
+        return {
+          ...stamp(),
+          eventId,
+          xy: [event.clientX, event.clientY],
+          target: identity(element),
+          account: account(row),
+          row: identity(row),
+          grip: identity(grip(row)),
+          rowList: identity(rowList),
+          list: identity(primaryList),
+          rowIndex:
+            rowList && row ? Array.from(rowList.children).indexOf(row) : -1,
+          sourceIndex: order.indexOf(source),
+          targetIndex: order.indexOf(target),
+          order,
+          defaultPrevented: event.defaultPrevented,
+          cancelable: event.cancelable,
+        };
+      }
+
+      const initial = { ...stamp(), state: rendered() };
+      let previous = JSON.stringify(initial.state);
+      const changes: (typeof initial)[] = [];
+      let changesSeen = 0;
+      function recordChange() {
+        const state = rendered();
+        const key = JSON.stringify(state);
+        if (key !== previous) {
+          previous = key;
+          changesSeen++;
+          retain(changes, { ...stamp(), state }, 16);
+        }
+        return state;
+      }
+      const observer = new MutationObserver(recordChange);
+      const listeners = new AbortController();
+      const types = [
+        "pointerdown",
+        "pointercancel",
+        "dragstart",
+        "dragenter",
+        "dragover",
+        "dragleave",
+        "drop",
+        "dragend",
+      ] as const;
+      let nextEvent = 0;
+      try {
+        observer.observe(document.body, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ["aria-label", "data-account-id", "draggable"],
+        });
+        const phases = types.map((type) => {
+          const eventIds = new WeakMap<Event, number>();
+          let paired = 0;
+          const read = [true, false].map((capture) => {
+            const records: ReturnType<typeof sample>[] = [];
+            let seen = 0;
+            window.addEventListener(
+              type,
+              (event) => {
+                seen++;
+                let id = eventIds.get(event);
+                if (capture || id === undefined) {
+                  id = ++nextEvent;
+                  if (capture) eventIds.set(event, id);
+                } else {
+                  paired++;
+                }
+                retain(records, sample(event, id), 8);
+              },
+              { capture, passive: true, signal: listeners.signal },
+            );
+            return () => ({
+              phase: capture ? "capture" : "bubble",
+              seen,
+              lost: seen - records.length,
+              unmatched: seen - paired,
+              records,
+            });
+          });
+          return () => ({ type, phases: read.map((phase) => phase()) });
+        });
+        return (collect: boolean) => {
+          try {
+            if (!collect) return;
+            let final: typeof initial | null = null;
+            try {
+              observer.takeRecords();
+              const state = recordChange();
+              final = { ...stamp(), state };
+            } catch {
+              // Retain the event records even if the final DOM snapshot fails.
+            }
+            return {
+              collection: final ? "drained" : "partial",
+              source,
+              target,
+              initial,
+              events: phases.map((read) => read()),
+              changes,
+              changesLost: changesSeen - changes.length,
+              final,
+            };
+          } finally {
+            observer.disconnect();
+            listeners.abort();
+          }
+        };
+      } catch (error) {
+        observer.disconnect();
+        listeners.abort();
+        throw error;
+      }
+    },
+    {
+      primary,
+      current,
+      nextBadge,
+      source: next.id,
+      target: active.id,
+      fixtureIds: [claude.id, active.id, next.id, overflow.id, extra.id],
+    },
+  );
+}
+
+test("Keyboard and drag reorder, addition, removal and revision conflict", async ({
+  page,
+}, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 960 });
   await open(page, "en", projectSettings, { collide: true });
   const text = en.accounts.plan;
@@ -510,23 +810,50 @@ test("Keyboard and drag reorder, addition, removal and revision conflict", async
   const row = (id: string) => primary.locator(`[data-account-id="${id}"]`);
   await editor.getByRole("button", { name: text.edit }).click();
   const up = row(active.id).getByRole("button", { name: text.up, exact: true });
-  await up.focus();
-  await page.keyboard.press("Enter");
-  await expect(primary.locator("li").first()).toHaveAttribute(
-    "data-account-id",
-    active.id,
-  );
-  const dropTarget = row(active.id);
-  await row(next.id).locator("[draggable]").hover();
-  await page.mouse.down();
-  // The first move can start the drag. Move again to deliver dragover.
-  await dropTarget.hover();
-  await dropTarget.hover();
-  await page.mouse.up();
-  await expect(primary.locator("li").first()).toHaveAttribute(
-    "data-account-id",
-    next.id,
-  );
+  const trace = await observePrimaryDrag(page).catch(() => null);
+  let failed = true;
+  try {
+    await up.focus();
+    await page.keyboard.press("Enter");
+    await expect(primary.locator("li").first()).toHaveAttribute(
+      "data-account-id",
+      active.id,
+    );
+    const dropTarget = row(active.id);
+    await primary
+      .locator("ol")
+      .evaluate((list) => list.scrollIntoView({ block: "center" }));
+    await expect(row(next.id).locator("[draggable]")).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(dropTarget).toBeInViewport({ ratio: 1 });
+    await row(next.id).locator("[draggable]").hover();
+    await page.mouse.down();
+    // The first move can start the drag. Move again to deliver dragover.
+    await dropTarget.hover();
+    await dropTarget.hover();
+    await page.mouse.up();
+    await expect(primary.locator("li").first()).toHaveAttribute(
+      "data-account-id",
+      next.id,
+    );
+    failed = false;
+  } finally {
+    const evidence = await trace
+      ?.evaluate((stop, collect) => stop(collect), failed)
+      .catch(() => null);
+    await trace?.dispose().catch(() => {});
+    if (failed) {
+      try {
+        await writeFile(
+          testInfo.outputPath("ade-319-drag.json"),
+          JSON.stringify(evidence ?? { collection: "unavailable" }),
+        );
+      } catch {
+        // Keep the original gesture or assertion failure.
+      }
+    }
+  }
   await primary.getByRole("combobox", { name: text.account }).click();
   await page.getByRole("option", { name: /Codex 4/ }).click();
   await primary.getByRole("button", { name: text.add, exact: true }).click();

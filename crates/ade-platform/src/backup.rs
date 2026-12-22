@@ -6,7 +6,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::api::paths::Paths;
+use crate::api::paths::{Paths, open_regular_nofollow};
 use crate::error::PlatformError;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -63,16 +63,10 @@ pub fn publish_backup(
             Ok(Verdict::Valid) if name == final_name || exists(&target) => {
                 published.retained.push(leftover);
             }
-            Ok(Verdict::Valid) => match paths.durable_rename(&leftover, &target) {
+            Ok(Verdict::Valid) => match publish_verified_backup(paths, &leftover, &target) {
                 Ok(()) => published.recovered.push(target),
-                // Renamed, but its directory entry is not confirmed: repeat the flush once, as step 6
-                // does, and report the file where it now is.
-                Err(PlatformError::NotDurable { .. }) => {
-                    match repeat_durability(paths, dir, &target) {
-                        Ok(()) => published.recovered.push(target),
-                        Err(_) => published.unconfirmed.push(target),
-                    }
-                }
+                // The rename happened and the repeated flush failed.
+                Err(PlatformError::NotDurable { .. }) => published.unconfirmed.push(target),
                 // Conflict, Unsupported or an OS failure: nothing was renamed (4.8).
                 Err(_) => published.retained.push(leftover),
             },
@@ -124,20 +118,41 @@ pub fn publish_backup(
     }
 
     // Step 6: publish.
-    match paths.durable_rename(&temp, final_path) {
+    match publish_verified_backup(paths, &temp, final_path) {
         Ok(()) => Ok(published),
-        Err(PlatformError::NotDurable { .. }) => match repeat_durability(paths, dir, final_path) {
-            Ok(()) => Ok(published),
-            Err(error) => Err(PlatformError::NotDurable {
-                path: final_path.to_path_buf(),
-                detail: error.to_string(),
-            }),
-        },
+        Err(error @ PlatformError::NotDurable { .. }) => Err(error),
         Err(error) => {
             // Conflict, Unsupported or an OS failure: nothing was renamed, so the file is ours.
             remove_quietly(&temp);
             Err(error)
         }
+    }
+}
+
+/// Publishes a flushed, verified backup from a staging name in the same
+/// directory. A failed post-rename flush is retried once under contract 4.9.
+pub fn publish_verified_backup(
+    paths: &dyn Paths,
+    staged_path: &Path,
+    final_path: &Path,
+) -> Result<(), PlatformError> {
+    let Some(dir) = final_path
+        .parent()
+        .filter(|dir| dir.is_absolute() && staged_path.parent() == Some(*dir))
+    else {
+        return Err(PlatformError::InvalidInput {
+            what: "backup publication",
+            reason: "staging and publication must share an absolute directory".into(),
+        });
+    };
+    match paths.durable_rename(staged_path, final_path) {
+        Err(PlatformError::NotDurable { .. }) => {
+            repeat_durability(paths, dir, final_path).map_err(|error| PlatformError::NotDurable {
+                path: final_path.to_path_buf(),
+                detail: error.to_string(),
+            })
+        }
+        result => result,
     }
 }
 
@@ -205,6 +220,31 @@ fn sync_path(paths: &dyn Paths, path: &Path) -> Result<(), PlatformError> {
     paths.sync_file(&file)
 }
 
+/// Flushes a staged or published backup without following links. Windows opens it with
+/// write access and write-through, as when repeating a failed publication flush.
+pub fn sync_backup_file(paths: &dyn Paths, path: &Path) -> Result<(), PlatformError> {
+    let file = open_write_through(path).unwrap_or_else(|| {
+        open_regular_nofollow(path).map_err(|e| PlatformError::io("open a backup file", e))
+    })?;
+    paths.sync_file(&file)
+}
+
+/// Flushes a backup directory or its parent after the published file has been
+/// flushed. Windows can rely on that file flush when directory flush is unsupported.
+pub fn sync_backup_directory(paths: &dyn Paths, dir: &Path) -> Result<(), PlatformError> {
+    directory_flush(paths.sync_dir(dir), cfg!(windows))
+}
+
+fn directory_flush(
+    result: Result<(), PlatformError>,
+    allow_unsupported: bool,
+) -> Result<(), PlatformError> {
+    match result {
+        Err(PlatformError::Unsupported { .. }) if allow_unsupported => Ok(()),
+        result => result,
+    }
+}
+
 /// 4.9, NotDurable in step 6: repeat the durability step once. Linux and macOS flush the directory.
 /// Windows flushes the directory too and always flushes the renamed file again through a new
 /// write-through handle (4.8): Microsoft documents `FlushFileBuffers` for files and volumes, not
@@ -232,23 +272,30 @@ fn repeat_flushes(
         return directory;
     };
     let file = file.and_then(|file| paths.sync_file(&file));
-    match directory {
-        Ok(()) | Err(PlatformError::Unsupported { .. }) => file,
-        Err(error) => Err(error),
-    }
+    directory_flush(directory, true).and(file)
 }
 
 #[cfg(windows)]
 fn open_write_through(path: &Path) -> Option<Result<std::fs::File, PlatformError>> {
     use std::os::windows::fs::OpenOptionsExt;
-    const FILE_FLAG_WRITE_THROUGH: u32 = 0x8000_0000;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH,
+    };
+
     Some(
         std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .custom_flags(FILE_FLAG_WRITE_THROUGH)
+            .custom_flags(FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
-            .map_err(|e| PlatformError::io("open", e)),
+            .and_then(|file| {
+                let metadata = file.metadata()?;
+                if !metadata.is_file() || crate::api::paths::is_link(&metadata) {
+                    return Err(std::io::Error::other("expected a regular file"));
+                }
+                Ok(file)
+            })
+            .map_err(|e| PlatformError::io("open a backup file for write-through", e)),
     )
 }
 
@@ -334,6 +381,27 @@ mod tests {
             });
             let result = repeat_flushes(platform.paths.as_ref(), &dir, &published, reopen);
             assert_eq!(result.is_ok(), holds, "case {n}: {result:?}");
+        }
+
+        let paths = platform.paths.as_ref();
+        handle.set_faults(|f| {
+            f.paths.sync_dir = Unsupported;
+            f.paths.sync_file = Works;
+        });
+        sync_backup_file(paths, &published).expect("flush published file");
+        for directory in [&dir, &root] {
+            assert_eq!(
+                sync_backup_directory(paths, directory).is_ok(),
+                cfg!(windows)
+            );
+        }
+        handle.set_faults(|f| {
+            f.paths.sync_dir = Fails;
+            f.paths.sync_file = Fails;
+        });
+        assert!(sync_backup_file(paths, &published).is_err());
+        for directory in [&dir, &root] {
+            assert!(sync_backup_directory(paths, directory).is_err());
         }
         drop(platform);
         let _ = std::fs::remove_dir_all(&root);

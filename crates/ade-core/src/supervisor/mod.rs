@@ -14,8 +14,11 @@ use std::{
     fmt,
     net::Ipv4Addr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
-    time::Duration,
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use ade_platform::{
@@ -32,7 +35,7 @@ use crate::{
     git::{self, GitContext, GitRunner, RepositoryQueue},
     ipc::{self, Authentication, Decoder, Local, connection},
     pty::Manager,
-    store::{Store, StoreError, UnitKind},
+    store::{Store, StoreError, UnitKind, daily},
     wire::{
         common::{CoreInfo, CoreState, EnvInfo, EnvironmentSource, GitInfo, StoreInfo, StoreState},
         events::{CoreData, SubscriptionData},
@@ -46,6 +49,7 @@ pub(crate) use views::{project as project_view, snapshot, terminal as terminal_v
 const REQUEST_DRAIN: Duration = Duration::from_secs(1);
 /// How long shutdown waits for a stopped installer to finish its cleanup.
 const INSTALL_STOP_BOUND: Duration = Duration::from_secs(5);
+const DAILY_BACKUP_BUDGET: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 pub struct Options {
@@ -501,7 +505,7 @@ impl Service {
         }
     }
 
-    fn open(self: &Arc<Self>) {
+    fn open(self: &Arc<Self>) -> Option<daily::DailyBackup> {
         if self.meetings.recover().is_err() {
             self.trace("meeting.recovery_failed");
         }
@@ -517,14 +521,17 @@ impl Service {
             store.set_usage_sink(self.usage_sink());
             let status = store.status()?;
             let installation_id = store.installation_id();
+            let backup = store.daily_backup();
             // Store recovery observes the same opened connection later lent to the dispatcher.
+            // Project terminal histories, before recovery restores a terminal (core-ipc 24.2).
+            self.pty.set_histories(store.terminal_histories()?);
             let store = Arc::new(Mutex::new(store));
             recovery::recover(self, &store)?;
             store.lock().expect("store poisoned").retain(now())?;
-            Ok((store, status, installation_id))
+            Ok((store, status, installation_id, backup))
         });
         match opened {
-            Ok((store, status, installation_id)) => {
+            Ok((store, status, installation_id, backup)) => {
                 let mut slot = self.store.write().expect("store slot poisoned");
                 *slot = Some(store.clone());
                 drop(slot);
@@ -540,8 +547,10 @@ impl Service {
                     self.trace("core.ready");
                     // A cancel of a new project that the last stop interrupted goes on (projects.md 7.4).
                     crate::projects::create::resume_cancels(self);
+                    Some(backup)
                 } else {
                     self.store.write().expect("store slot poisoned").take();
+                    None
                 }
             }
             Err(cause) => {
@@ -555,6 +564,7 @@ impl Service {
                 if self.set_state(CoreState::Degraded, Some(status), None) {
                     self.trace("core.degraded");
                 }
+                None
             }
         }
     }
@@ -741,13 +751,13 @@ impl Config {
             move_turn_wait_ms: number("move_turn_wait_ms", 600_000, 1, i64::MAX)?,
             move_confirm_ms: number("move_confirm_ms", 120_000, 1, i64::MAX)?,
             ring_bytes: number("ring_bytes", 2_097_152, 262_144, 67_108_864)? as usize,
-            // One terminal history (core-ipc 5.1, ADE-39): a snapshot carries
-            // at most the lines the emulator keeps, and by default all of them.
+            // A snapshot carries at most the lines the terminal's emulator
+            // keeps, and by default all of them (core-ipc 5.2, 24.1).
             snapshot_lines: number(
                 "snapshot_lines",
-                crate::pty::HISTORY as i64,
+                crate::pty::MAX_HISTORY as i64,
                 0,
-                crate::pty::HISTORY as i64,
+                crate::pty::MAX_HISTORY as i64,
             )? as usize,
             worker_ended_quiet_ms: number("worker_ended_quiet_ms", 300_000, 1, i64::MAX)?,
             approval_pending_ms: number(
@@ -1047,6 +1057,12 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     let period = Duration::from_secs(3600);
     let mut retention = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     retention.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut daily_tick = tokio::time::interval(Duration::from_secs(60));
+    daily_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut daily_schedule = daily::Schedule::default();
+    let mut daily_backup = JoinSet::new();
+    let mut ready_backup = None;
+    let stop_daily = Arc::new(AtomicBool::new(false));
     service.lan.boot(&service);
     service.remote.boot(&service);
     let lan_period = crate::lan::REFRESH_PERIOD;
@@ -1072,9 +1088,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             _ = &mut stop => break Ok(()),
             result = &mut init, if !initialized => {
                 initialized = true;
-                if result.is_err() {
+                let Ok(backup) = result else {
                     break Err(StartError::internal());
-                }
+                };
+                ready_backup = backup;
             }
             result = io.local.accept() => {
                 match result {
@@ -1106,6 +1123,30 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 let service = service.clone();
                 clients.spawn_blocking(move || service.prune_expired_records());
             }
+            _ = daily_tick.tick(), if ready_backup.is_some() && daily_backup.is_empty() => {
+                let at = Utc::now();
+                if let Some(backup) = ready_backup.as_ref()
+                    && daily_schedule.start(at.date_naive(), Instant::now())
+                {
+                    let backup = backup.clone();
+                    let service = service.clone();
+                    let stopping = stop_daily.clone();
+                    daily_backup.spawn_blocking(move || backup.run_until_stopped(
+                        service.platform.paths.as_ref(),
+                        &service.guard,
+                        at,
+                        DAILY_BACKUP_BUDGET,
+                        &stopping,
+                    ));
+                }
+            }
+            result = daily_backup.join_next(), if !daily_backup.is_empty() => {
+                if matches!(result, Some(Ok(Ok(_)))) {
+                    daily_schedule.complete();
+                } else {
+                    service.trace("store.daily_backup_failed");
+                }
+            }
             _ = lan_refresh.tick() => {
                 let service = service.clone();
                 clients.spawn_blocking(move || service.lan.refresh(&service));
@@ -1126,6 +1167,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         }
     };
 
+    stop_daily.store(true, Ordering::Relaxed);
+    daily_backup.abort_all();
     machine.abort();
     ci.abort();
     dispatch_queue.abort();
@@ -1192,6 +1235,9 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             let _ = tokio::time::timeout(crate::remote::CLOSE_BOUND, endpoint.close()).await;
         }
 
+        // Terminal and client shutdown can proceed while a backup finishes its
+        // current filesystem operation. The store stays open until it joins.
+        while daily_backup.join_next().await.is_some() {}
         let closing = service.clone();
         tokio::task::spawn_blocking(move || {
             drop(io);

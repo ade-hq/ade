@@ -139,6 +139,42 @@ export function createPastSessions(
 
 type Picker = ReturnType<typeof createPastSessions>;
 
+function PastSessionList(props: { children: JSX.Element }) {
+  const [moreBelow, setMoreBelow] = createSignal(false);
+  let list!: HTMLDivElement;
+  let rows!: HTMLDivElement;
+  const measure = () => {
+    // scrollTop can be fractional while scrollHeight and clientHeight are rounded.
+    setMoreBelow(list.scrollHeight - list.clientHeight - list.scrollTop > 1);
+  };
+
+  onSettled(() => {
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    observer.observe(rows);
+    measure();
+    return () => observer.disconnect();
+  });
+
+  return (
+    <div
+      ref={(element) => (list = element)}
+      class={
+        moreBelow()
+          ? "past-session-list past-session-list-fade"
+          : "past-session-list"
+      }
+      role="group"
+      aria-label={text.recent}
+      onScroll={measure}
+    >
+      <div class="past-session-rows" ref={(element) => (rows = element)}>
+        {props.children}
+      </div>
+    </div>
+  );
+}
+
 export function PastSessions(props: {
   picker: Picker;
   disabled: boolean;
@@ -180,11 +216,7 @@ export function PastSessions(props: {
             </button>
           </div>
           <Show when={picker.selected() || !picker.available()}>
-            <div
-              class="past-session-list"
-              role="group"
-              aria-label={text.recent}
-            >
+            <PastSessionList>
               <For each={picker.rows()}>
                 {(row) => (
                   <button
@@ -208,7 +240,7 @@ export function PastSessions(props: {
                   </button>
                 )}
               </For>
-            </div>
+            </PastSessionList>
           </Show>
           <Show when={picker.selected()} keyed>
             {(row) => (

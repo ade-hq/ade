@@ -1,3 +1,5 @@
+mod brief;
+
 use std::{
     fs::File,
     io::{self, Read},
@@ -17,6 +19,10 @@ use super::{
 };
 
 pub(super) const REPORT_LIMIT: u64 = 256 * 1024;
+
+pub(super) fn render_brief(bytes: &[u8]) -> Result<String, Failure> {
+    brief::render_brief(bytes)
+}
 
 pub(super) struct Command {
     op: &'static str,

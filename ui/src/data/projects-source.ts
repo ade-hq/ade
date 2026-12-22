@@ -4,6 +4,7 @@
 // The demo source implements it, and in the desktop window the core-backed
 // source (core-source.ts) does, with the core's actions on top.
 import { createContext } from "solid-js";
+import type { StoreStartup } from "../core/store-diagnostics";
 import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type {
@@ -88,6 +89,8 @@ export interface Project {
   sandbox?: true;
   /** adapters.md 9; a core before S2 sends none. */
   agent_mode?: "single" | "team";
+  /** Lines of history per terminal (core-ipc 24.1); an older core sends none. */
+  terminal_history_lines?: number;
   /** Its creation while that is not done (projects.md 2.6). */
   creation?: Common_ProjectCreationRef;
   default_branch: string | null;
@@ -323,8 +326,12 @@ export interface CoreActions {
   search(args: Args<"search.query">): Promise<Result<"search.query">>;
   /** One message of a team project, by its id; null when it is not there. */
   mail(projectId: string, id: string): Promise<Common_TaskMail | null>;
-  /** The core's state from its subscription, null before the first snapshot. */
+  /** The core's state on this connection, from startup status or the live subscription. */
   coreState(): CoreState | null;
+  /** The current core's startup status, independent of the projects subscription. */
+  startupStore(): StoreStartup | null;
+  /** A snapshot already received in this window, for the startup screen's project rail. */
+  cachedProjects(): readonly Project[] | null;
   retry(): void;
   /** The projects folder the core reads, once connected. */
   projectsRoot(): string | null;
@@ -364,6 +371,8 @@ export interface CoreActions {
     projectId: string,
     track?: (opId: string) => void,
   ): Promise<void>;
+  /** `settings.set` of `terminal_history_lines` (core-ipc 20, 24.1). */
+  setTerminalHistory(projectId: string, lines: number): Promise<void>;
   sandboxAvailable(): boolean;
   createSandbox(track?: (opId: string) => void): Promise<Project>;
   removeSandbox(

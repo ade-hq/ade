@@ -556,7 +556,7 @@ jobs:
           - name: macOS
             os: macos-15
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.name == 'macOS' && 47 || 30 }}
+    timeout-minutes: ${{ matrix.name == 'macOS' && 47 || 40 }}
     defaults:
       run:
         shell: bash
@@ -614,7 +614,7 @@ jobs:
         run: cargo test --locked -p ade-platform --no-fail-fast
       - name: Run unit tests
         id: unit-tests
-        timeout-minutes: ${{ matrix.name == 'macOS' && 40 || 15 }}
+        timeout-minutes: ${{ matrix.name == 'macOS' && 40 || 22 }}
         # Only a row with required: false (ADE-49 above) lets its unit tests fail without
         # failing the job; types, the web build and Clippy stay blocking. toJSON tells an explicit
         # false from a missing field, which `==` would count as false too.

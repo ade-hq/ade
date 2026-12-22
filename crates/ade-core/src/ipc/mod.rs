@@ -355,6 +355,7 @@ struct Features {
     usage: bool,
     control: bool,
     tasks: bool,
+    task_diff: bool,
     window_close: bool,
     project_run: bool,
     owner_pages: bool,
@@ -373,6 +374,7 @@ impl Features {
             usage: has(crate::wire::usage::FEATURE),
             control: has(crate::wire::control::FEATURE),
             tasks: has(crate::wire::tasks::FEATURE),
+            task_diff: has(crate::wire::tasks::DIFF_FEATURE),
             window_close: has(crate::wire::session::WINDOW_CLOSE_FEATURE),
             project_run: has(crate::wire::project_run::FEATURE),
             owner_pages: has("owner_pages"),
@@ -390,6 +392,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         create_project,
         usage,
         tasks,
+        task_diff,
         control,
         window_close,
         project_run,
@@ -454,7 +457,9 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
             )
             .chain(agent_ops)
             .chain(create_ops)
-            .chain(task_ops.iter().filter(|op| task_phone_op(op)))
+            .chain(task_ops.iter().filter(|op| {
+                task_phone_op(op) && (task_diff || **op != crate::wire::tasks::DIFF_OP)
+            }))
             .chain(
                 (control && principal.kind == PrincipalKind::Phone)
                     .then_some(crate::wire::control::PHONE_OPS)
@@ -502,6 +507,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     // The core offers `usage` only with `agents` and `accounts`, as its results carry their types (usage.md 5.1).
     let usage = requested.usage && agents && accounts;
     let tasks = requested.tasks && agents;
+    let task_diff = tasks && requested.task_diff;
     let window_close = requested.window_close && owner;
     let project_run = requested.project_run;
     let control = requested.control
@@ -529,6 +535,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
+            .chain(task_diff.then(|| crate::wire::tasks::DIFF_FEATURE.to_owned()))
             .chain(control.then(|| crate::wire::control::FEATURE.to_owned()))
             .chain(owner_pages.then(|| "owner_pages".to_owned()))
             .chain(project_run.then(|| crate::wire::project_run::FEATURE.to_owned()))
@@ -546,6 +553,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 create_project,
                 usage,
                 tasks,
+                task_diff,
                 control,
                 window_close,
                 project_run,

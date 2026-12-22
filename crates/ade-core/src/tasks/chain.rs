@@ -516,7 +516,10 @@ fn prompt(
             );
         }
         None => {
-            if assignment.purpose == TaskPurpose::Work && task.summary.worktree_id.is_some() {
+            if assignment.purpose == TaskPurpose::Work
+                && task.summary.worktree_id.is_some()
+                && (task.summary.kind != TaskKind::Research || task.summary.head.is_some())
+            {
                 prompt.push_str("Work in this folder. When you are done, commit.\n");
                 if policy.handin.pushed {
                     prompt.push_str("Push your branch.\n");

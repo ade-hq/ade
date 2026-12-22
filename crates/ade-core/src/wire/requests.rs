@@ -147,6 +147,7 @@ requests! {
     RoleRecoveryHistory(Call<agents::RecoveryHistoryArgs>) => "role.recovery.history", "agents", "role_recovery_history_request";
     TaskList(Call<tasks::TaskListArgs>) => "task.list", "tasks", "task_list_request";
     TaskGet(Call<tasks::TaskGetArgs>) => "task.get", "tasks", "task_get_request";
+    TaskDiff(Call<tasks::TaskDiffArgs>) => "task.diff", "tasks", "task_diff_request";
     TaskEvents(Call<tasks::TaskEventsArgs>) => "task.events", "tasks", "task_events_request";
     TaskReport(Call<tasks::TaskReportArgs>) => "task.report", "tasks", "task_report_request";
     TaskCreate(IdempotentCall<tasks::TaskCreateArgs>) => "task.create", "tasks", "task_create_request";

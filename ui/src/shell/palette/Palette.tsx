@@ -13,6 +13,7 @@ import {
 } from "solid-js";
 import { beginArrival } from "../../actions/arrival";
 import type { ActionContext } from "../../actions/context";
+import { recentId } from "../../actions/recent";
 import { actionEntry } from "../../actions/registry";
 import type { ActionId, ActionState, Target } from "../../actions/types";
 import { ChevronLeft } from "../../components/icons";
@@ -43,7 +44,44 @@ function fixOf(ctx: ActionContext, state: ActionState) {
     entry,
     target: state.fix.target,
     label: entry.paletteLabel(state.fix.target, ctx),
+    key: recentId(entry.id, state.fix.target),
   };
+}
+
+function rowKey(ctx: ActionContext, row: Row): string {
+  const { state, target } = row;
+  const fix = state.kind === "unavailable" ? state.fix : undefined;
+  const run =
+    row.id === "project.run" && target?.kind === "project"
+      ? ctx.projectRun(target.projectId)
+      : null;
+  // The same project action can start another revision or stop a new run.
+  // A change in availability or recovery action also ends the old press.
+  return JSON.stringify([
+    row.key,
+    state.kind,
+    fix && recentId(fix.id, fix.target),
+    run && typeof run === "object"
+      ? [run.revision, run.live, run.runId, run.confirmed]
+      : run,
+  ]);
+}
+
+function keyedRows(ctx: ActionContext, rows: readonly Row[]) {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  const items = rows.map((row) => {
+    const key = rowKey(ctx, row);
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
+    return { key, row };
+  });
+  // Stored recents, for example, can contain the same action twice. Give
+  // each ambiguous row its own key for this render so neither claims a press.
+  return items.map((item) => ({
+    row: item.row,
+    key: duplicates.has(item.key) ? item : item.key,
+  }));
 }
 
 export function Palette(props: {
@@ -352,38 +390,52 @@ export function Palette(props: {
           aria-label={shell.title}
           ref={(element) => (results = element)}
         >
-          <For each={groups()}>
+          <For each={groups()} keyed={(group) => group.id}>
             {(group) => {
               const headingId = createUniqueId();
+              const items = createMemo(() =>
+                keyedRows(props.ctx, group().rows),
+              );
               return (
                 <div
                   role="group"
                   class="palette-group"
-                  aria-labelledby={group.title ? headingId : undefined}
-                  data-group={group.id}
+                  aria-labelledby={group().title ? headingId : undefined}
+                  data-group={group().id}
                 >
-                  <Show when={group.title}>
+                  <Show when={group().title}>
                     <div class="palette-group-title" id={headingId}>
-                      {group.title}
+                      {group().title}
                     </div>
                   </Show>
-                  <For each={group.rows}>
-                    {(row) => {
-                      const at = () => positions().get(row) ?? -1;
+                  <For each={items()} keyed={(item) => item.key}>
+                    {(item) => {
+                      const row = () => item().row;
+                      const at = () => positions().get(row()) ?? -1;
                       return (
                         <PaletteRow
-                          row={row}
+                          row={row()}
                           id={optionId(at())}
                           selected={at() === currentIndex()}
                           platform={props.ctx.platform}
                           hints={!phone()}
                           onChoose={() => {
-                            setIndex(at());
-                            choose(row);
+                            const next = row();
+                            const position = positions().get(next);
+                            if (!dialog?.open || position === undefined) return;
+                            setIndex(position);
+                            choose(next);
                             if (dialog?.open) input?.focus();
                           }}
-                          onHover={() => setIndex(at())}
-                          onActions={() => openActions(row)}
+                          onHover={() => {
+                            const position = at();
+                            if (position >= 0) setIndex(position);
+                          }}
+                          onActions={() => {
+                            const next = row();
+                            if (dialog?.open && positions().has(next))
+                              openActions(next);
+                          }}
                         />
                       );
                     }}
@@ -415,7 +467,8 @@ export function Palette(props: {
           )}
         </Show>
         <Show
-          when={fix()}
+          when={fix()?.key}
+          keyed
           fallback={
             <div class="palette-foot" aria-hidden="true">
               <Show
@@ -455,15 +508,19 @@ export function Palette(props: {
             </div>
           }
         >
-          {(found) => (
+          {(key) => (
             <div class="palette-foot palette-why">
               <button
                 type="button"
                 class="primary palette-fix"
-                onClick={() => run(found().entry.id, found().target)}
+                onClick={() => {
+                  const found = fix();
+                  if (dialog?.open && found?.key === key)
+                    run(found.entry.id, found.target);
+                }}
               >
                 <kbd data-keys="Enter" aria-hidden="true" />
-                {found().label}
+                {fix()?.label}
               </button>
             </div>
           )}

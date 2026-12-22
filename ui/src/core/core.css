@@ -1269,7 +1269,7 @@
 }
 
 .past-sessions,
-.past-session-list {
+.past-session-rows {
   display: grid;
   min-inline-size: 0;
   gap: var(--space-2);
@@ -1299,13 +1299,24 @@
 }
 
 .past-session-list {
-  grid-template-columns: minmax(0, 1fr);
   /* Scroll the list when wrapped details make a row taller. */
-  grid-auto-rows: max-content;
   max-block-size: 13rem;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scroll-padding-block-end: var(--space-4);
   padding: 3px;
+}
+
+.past-session-rows {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.past-session-list-fade {
+  /* Reveal the surface of the enclosing form or dialog. */
+  mask-image: linear-gradient(
+    var(--surface) calc(100% - var(--space-4)),
+    transparent
+  );
 }
 
 .past-session-list button {
