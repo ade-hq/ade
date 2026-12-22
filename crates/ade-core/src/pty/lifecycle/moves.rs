@@ -1331,7 +1331,7 @@ pub(super) fn managed_idle(
     input: Option<i64>,
 ) -> bool {
     let idle = match adapter.binding.client {
-        AccountClient::Codex => process.turn_ended(input),
+        AccountClient::Codex => process.turn_ended(input, &adapter.binding.session),
         AccountClient::ClaudeCode => matches!(
             manager.role_rest(&session.id, adapter),
             crate::pty::rest::Rest::Ready { last_write, .. } if last_write == input
