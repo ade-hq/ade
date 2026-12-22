@@ -33,6 +33,10 @@
 //! adds after it and through `cmd /C`. A row that ran without the right arguments, standard
 //! input and exit code fails the run, but for a path with a space in `cmd`, which that string is
 //! not made for.
+//!
+//! ADE-425 adds the `ADE-425` lines: a command line through `hook_shell_command`, with a path that
+//! has a space and with quotes of its own around the whole line. A row that did not start the stub
+//! once, with the right arguments, standard input and exit code, fails the run.
 
 #[cfg(not(windows))]
 fn main() {}
@@ -1597,6 +1601,64 @@ mod proof {
         failures
     }
 
+    const SHELL_BUDGET: Duration = Duration::from_secs(60);
+
+    /// ADE-425: a configured command line through `hook_shell_command`. Returns the rows that did
+    /// not start the stub as the line says.
+    fn prove_shell_command(root: &Path, deadline: Instant) -> Vec<String> {
+        const ARGS: [&str; 3] = ["--ade-hook", "claude_statusline", "two words"];
+        let tail = r#"--ade-hook claude_statusline "two words""#;
+        let spaced = make_stub(root, "shell_spaced", "shell dir with space");
+        let plain = make_stub(root, "shell_plain", "shell-dir");
+        let quoted = |stub: &Stub| format!("\"{}\" {tail}", stub.path.display());
+        let cases = [
+            (
+                "path with a space through /D /S /C",
+                &spaced,
+                quoted(&spaced),
+            ),
+            (
+                "path with a space and own outer quotes through /D /S /C",
+                &spaced,
+                format!("\"{}\"", quoted(&spaced)),
+            ),
+            (
+                "path without a space through /D /S /C",
+                &plain,
+                format!("{} {tail}", plain.path.display()),
+            ),
+        ];
+        let shell = Shell::new(
+            "cmd.exe via hook_shell_command",
+            Kind::AdeCmd,
+            None,
+            deadline,
+        );
+        let mut failures = Vec::new();
+        for (case, stub, text) in &cases {
+            let cell = Cell {
+                tag: "ADE-425",
+                shell: shell.label,
+                version: &shell.version,
+                stub,
+                candidate: "shell_command",
+                text,
+            };
+            let observation = execute(&cell, shell.command(text), None, deadline);
+            let record = read_log(&stub.log);
+            let right = record.starts == 1
+                && record.args == ARGS
+                && record.stdin_bytes == Some(PAYLOAD.len() as u64)
+                && observation.summary == format!("started(exit={STUB_EXIT})");
+            let result = if right { "proven" } else { "failed" };
+            emit(&format!("ADE-425 PROOF case={case:?} result={result}"));
+            if !right {
+                failures.push(format!("{case}: {}", observation.summary));
+            }
+        }
+        failures
+    }
+
     struct Cleanup(PathBuf);
 
     impl Drop for Cleanup {
@@ -1684,7 +1746,9 @@ mod proof {
             made - proven
         ));
 
-        // ADE-426 and ADE-423: their lines are printed before any assertion below can stop the run.
+        // ADE-425, ADE-426 and ADE-423: their lines are printed before any assertion below can stop
+        // the run.
+        let shell_failures = prove_shell_command(&root, Instant::now() + SHELL_BUDGET);
         let codex_failures = prove_codex_hook(&root, Instant::now() + CODEX_BUDGET);
         let bare_name_failures = prove_status_line(&root, Instant::now() + STATUS_BUDGET);
 
@@ -1698,5 +1762,6 @@ mod proof {
         assert_eq!(made, planned, "every planned observation must be made");
         assert!(bare_name_failures.is_empty(), "{bare_name_failures:?}");
         assert!(codex_failures.is_empty(), "{codex_failures:?}");
+        assert!(shell_failures.is_empty(), "{shell_failures:?}");
     }
 }
