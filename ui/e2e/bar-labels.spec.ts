@@ -452,6 +452,18 @@ function drawnPlaces(
   );
 }
 
+/** The tabs of this fixture's project, in order; never read from the bar. */
+const tabNames = [
+  "Обзор",
+  "Задачи",
+  "Агенты",
+  "Терминалы",
+  "Код",
+  "Worktree",
+  "CI",
+  "Настройки",
+];
+
 // ADE-438: on a phone the bar hides the labels its edge cuts off and says that
 // it goes on. In a window that then grows, every tab fits: every label is drawn
 // and the arrow is gone. The bar measures itself in the frame after the change,
@@ -517,6 +529,10 @@ for (const way of ["after-a-frame", "pointed-at", "in-steps"]) {
       "the phone's bar cuts off some labels",
     ).not.toEqual([]);
     expect(
+      bar.labels.map(({ name }) => name),
+      "the bar has every tab of the project",
+    ).toEqual(tabNames);
+    expect(
       bar.labels.filter(({ fits }) => !fits),
       "every tab fits at 1024px",
     ).toEqual([]);
@@ -533,7 +549,7 @@ for (const way of ["after-a-frame", "pointed-at", "in-steps"]) {
     expect(
       drawn,
       `drawn in the picture; the bar's record: ${bar.log.join("; ")}`,
-    ).toEqual(bar.labels.map(({ name }) => name));
+    ).toEqual(tabNames);
   });
 }
 
