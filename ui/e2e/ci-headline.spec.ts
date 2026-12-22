@@ -1,7 +1,13 @@
 // ADE-439: the CI card and tab head with the worst of the latest runs of each
 // workflow, which the core marks, and say when a run was cancelled, started by
 // hand or left out for its age. The team's Status page names the same run.
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import type { Projects_ci_run } from "../src/ipc/wire.generated";
@@ -14,6 +20,7 @@ type Language = keyof typeof catalogs;
 const day = 24 * 60;
 const longName =
   "Nightly compatibility checks on every supported desktop platform";
+const longBranch = "release/2027-01-desktop-packages";
 
 function run(
   number: number,
@@ -95,6 +102,16 @@ const cases: Case[] = [
     ],
     history: ["#8", "#7"],
   },
+  {
+    name: "long-branch",
+    runs: [
+      run(12345, "CI", "running", 10, {
+        branch: longBranch,
+        ...headline(0, "running"),
+      }),
+    ],
+    history: ["#12345"],
+  },
 ];
 
 async function open(
@@ -150,13 +167,16 @@ for (const language of ["ru", "en"] as const) {
 
         const card = page.getByRole("region", { name: "CI", exact: true });
         await expect(card.locator(".ov-ci-title")).toContainText(
-          `main #${first.number}`,
+          `${first.branch} #${first.number}`,
         );
         await expect(card.locator(".ov-badge")).toHaveText(
           text.ci.status[first.status],
         );
         const state = card.locator(".ov-ci-state");
         await expect(state).toHaveText(text.ci.state[first.status]);
+        // The badge alone says that a run is going.
+        const running = first.status === "running";
+        await expect(state).toBeVisible({ visible: !running });
         const workflow = card.locator(".ov-ci-summary");
         await expect(workflow).toHaveText(first.workflow);
         await expect(workflow).toHaveAttribute("title", first.workflow);
@@ -172,31 +192,41 @@ for (const language of ["ru", "en"] as const) {
         await card.scrollIntoViewIfNeeded();
         await capture(page, info, `overview-${name}-${language}`);
 
-        // The name gives way; the run's number, the state and the count stay
-        // whole and end before the chevron.
+        // The workflow's name gives way, then a long branch; the run's number,
+        // the state and the count stay whole and end before the chevron.
         const room = await card.boundingBox();
         const chevron = await card
           .locator(".ov-ci-headline .chevron")
           .boundingBox();
         if (!room || !chevron) throw new Error("the card is not drawn");
-        const number = card.locator(".ov-ci-title .ov-ci-branch");
-        for (const label of [
+        const pair = card.locator(".ov-ci-title .ov-ci-branch");
+        await expect(pair).toHaveAttribute("title", first.branch);
+        const branch = pair.locator(".ov-ci-name");
+        const number = pair.locator(".ov-ci-number");
+        const whole = [
           number,
-          state,
-          workflow,
+          ...(running ? [] : [state]),
           ...(same ? [more] : []),
-        ]) {
+        ];
+        for (const label of [pair, branch, workflow, ...whole]) {
           const box = await label.boundingBox();
           if (!box) throw new Error("a label is not drawn");
           expect(box.x).toBeGreaterThanOrEqual(room.x);
           expect(box.x + box.width).toBeLessThanOrEqual(chevron.x);
         }
-        for (const label of [number, state, ...(same ? [more] : [])]) {
-          expect(
-            await label.evaluate(
-              (element) => element.scrollWidth - element.clientWidth,
-            ),
-          ).toBeLessThanOrEqual(1);
+        const cut = (label: Locator) =>
+          label.evaluate(
+            (element) => element.scrollWidth - element.clientWidth,
+          );
+        // The pair clips, so its own overflow would hide the number's end.
+        for (const label of [pair, ...whole]) {
+          expect(await cut(label)).toBeLessThanOrEqual(1);
+        }
+        if (first.branch === longBranch) {
+          expect(await cut(branch)).toBeGreaterThan(1);
+          await expect(branch).toHaveCSS("text-overflow", "ellipsis");
+        } else {
+          expect(await cut(branch)).toBeLessThanOrEqual(1);
         }
 
         await card.getByRole("button", { name: "CI", exact: true }).click();

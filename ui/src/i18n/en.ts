@@ -3389,7 +3389,6 @@ export const en = {
       stagesLabel: "Run stages",
       jobsEmpty: "No jobs reported yet.",
       jobsUnavailable: "Job details are unavailable.",
-      headline: (branch: string, run: string) => `${branch} ${run}`,
       state: {
         queued: "queued",
         running: "in progress",

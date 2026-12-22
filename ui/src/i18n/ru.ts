@@ -3403,7 +3403,6 @@ export const ru: typeof en = {
       stagesLabel: "Этапы прогона",
       jobsEmpty: "Список проверок пока пуст.",
       jobsUnavailable: "Сведения о проверках недоступны.",
-      headline: (branch: string, run: string) => `${branch} ${run}`,
       state: {
         queued: "в очереди",
         running: "идёт",

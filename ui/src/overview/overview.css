@@ -820,10 +820,23 @@
 }
 
 /* A workflow's name gives way instead, at every width: the run's number, its
-   state and the count stay whole beside the chevron. */
+   state and the count stay whole beside the chevron. A long branch ends in «…»
+   before the number. */
 .ov-ci-title[data-workflow] .ov-ci-branch {
+  display: flex;
   flex-shrink: 0;
+  gap: 1ch;
   max-inline-size: 40%;
+}
+
+.ov-ci-title[data-workflow] .ov-ci-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ov-ci-title[data-workflow] .ov-ci-number {
+  flex-shrink: 0;
 }
 
 .ov-ci-title[data-workflow] .ov-ci-summary {

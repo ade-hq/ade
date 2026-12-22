@@ -327,7 +327,8 @@ export function CiCard(props: {
                 data-workflow={run.workflow ? "" : undefined}
               >
                 <span class="ov-ci-branch" translate="no" title={run.branch}>
-                  {text.headline(run.branch, run.run)}
+                  <span class="ov-ci-name">{run.branch}</span>{" "}
+                  <span class="ov-ci-number">{run.run}</span>
                 </span>
                 <span
                   class="ov-ci-state"
