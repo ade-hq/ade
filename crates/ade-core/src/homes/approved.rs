@@ -711,9 +711,9 @@ impl Store {
         file.write_all(text.as_bytes()).map_err(|_| failed())?;
         self.paths.sync_file(&file).map_err(|_| failed())?;
         drop(file);
-        self.paths
-            .durable_rename(&temporary, &self.root.join(STATE))
-            .map_err(|_| failed())
+        // Every decision after the first replaces the file, which `durable_rename` refuses.
+        std::fs::rename(&temporary, self.root.join(STATE)).map_err(|_| failed())?;
+        self.paths.sync_dir(&self.root).map_err(|_| failed())
     }
 
     fn copy(&self, hash: &str) -> Result<PathBuf, ProjectionError> {
