@@ -34,7 +34,7 @@ const singleAgentWorktree: Common_Worktree = {
   canonical_path: "/projects/.worktrees/payments/sandbox",
   location: "sibling",
   origin: "ade",
-  task: null,
+  task: "sandbox",
   branch: "sandbox",
   head: "5b7d9f1c1f0e9d8a7b6c5d4e3f2a1b0c9d8e7f60",
   base_commit: "5b7d9f1c1f0e9d8a7b6c5d4e3f2a1b0c9d8e7f60",
@@ -45,6 +45,17 @@ const singleAgentWorktree: Common_Worktree = {
   holders: [],
   created_at: ago(60),
   updated_at: ago(1),
+};
+const singleAgentMainWorktree: Common_Worktree = {
+  ...singleAgentWorktree,
+  id: "01a254bc-f780-7004-8004-5eed00000408",
+  path: teamProject.path,
+  canonical_path: teamProject.canonical_path,
+  location: "main",
+  origin: "discovered",
+  task: null,
+  branch: teamProject.default_branch,
+  base_commit: null,
 };
 
 type HandSession = NonNullable<Common_Terminal["hand_session"]>;
@@ -364,6 +375,7 @@ function bridge(
         return reply({ consents: [] });
       case "agent.start": {
         const args = input as Args<"agent.start">;
+        if (setup.sandbox && args.project_id !== project.id) break;
         if (
           project.agent_mode === "single" &&
           (args.role.key !== "agent" || roles.length)
@@ -387,11 +399,46 @@ function bridge(
           break;
         }
         const terminalId = source?.id ?? setup.terminalId;
-        const checkout = setup.sandbox ? args.cwd : undefined;
-        const worktree =
-          checkout?.kind === "worktree"
-            ? worktrees.find((tree) => tree.id === checkout.worktree_id)
-            : undefined;
+        const checkout = args.cwd;
+        const capability = setup.sandbox?.worktree;
+        const sandbox = capability ? (args.sandbox ?? "off") : undefined;
+        const worktree = capability
+          ? worktrees.find(
+              (tree) =>
+                tree.project_id === project.id &&
+                tree.state === "ready" &&
+                (checkout?.kind === "worktree"
+                  ? tree.id === checkout.worktree_id
+                  : tree.location === "main"),
+            )
+          : undefined;
+        if (
+          sandbox === "worktree" &&
+          (!capability?.available || !worktree || worktree.location === "main")
+        ) {
+          const reason = capability?.available
+            ? "sandbox_linked_worktree_required"
+            : capability?.reason;
+          const platformUnavailable =
+            reason === "sandbox_windows_unavailable" ||
+            reason === "sandbox_macos_unavailable";
+          return send({
+            t: "res",
+            id,
+            ev,
+            ok: false,
+            error: {
+              code: platformUnavailable ? "unsupported" : "spawn_failed",
+              message: "Worktree sandbox cannot start",
+              retryable: false,
+              admitted: false,
+              details: platformUnavailable
+                ? { what: "sandbox_platform_unavailable" }
+                : { platform_code: reason },
+            },
+          });
+        }
+        if (capability && !worktree) break;
         const role = {
           ...(setup.role ?? setup.roleTemplate),
           id: setup.roleId,
@@ -400,6 +447,7 @@ function bridge(
           terminal_id: terminalId,
           model: source?.hand_session?.model ?? args.model ?? null,
           ...(worktree ? { worktree_id: worktree.id } : {}),
+          ...(sandbox ? { sandbox } : {}),
         };
         const terminal: Common_Terminal = {
           ...existing,
@@ -423,6 +471,7 @@ function bridge(
             role_id: role.id,
             client: role.client,
             model: role.model,
+            ...(sandbox ? { sandbox } : {}),
             session: {
               ...binding.session,
               client: role.client,
@@ -589,6 +638,18 @@ async function openProject(
       ...teamProject,
       name: "ADE",
       agent_mode: single ? "single" : "team",
+      ...(worktreeSandbox
+        ? {
+            summary: {
+              worktrees: {
+                ...teamProject.summary.worktrees,
+                total: 2,
+                sibling: 1,
+              },
+              terminals: { running: 0 },
+            },
+          }
+        : {}),
     },
     agentTemplate: first,
     roleTemplate: role,
@@ -701,7 +762,7 @@ async function openProject(
     ...(worktreeSandbox
       ? {
           sandbox: { worktree: worktreeSandbox },
-          worktrees: [singleAgentWorktree],
+          worktrees: [singleAgentMainWorktree, singleAgentWorktree],
         }
       : {}),
     adoptionSession:
@@ -1649,6 +1710,7 @@ async function openSingleAgentSandbox(
     exact: true,
   });
   await expect(form).toBeVisible();
+  await expect(sandbox).toBeVisible();
   await expect(sandbox).toBeEnabled();
   await expect(sandbox).toHaveValue("off");
   await expect(sandbox.locator('option[value="off"]')).toHaveText(
@@ -1679,6 +1741,7 @@ test("single agent starts in the project checkout with the sandbox off by defaul
   await expect(on).toBeEnabled();
   await submit.click();
   await expect(panel.locator(".role-tab-header")).toBeVisible();
+  await expect(panel.locator(".worktree-sandbox-mark")).toHaveCount(0);
   expect(await agentStartCalls(page)).toEqual([
     { ...singleAgentStart, cwd: { kind: "project" } },
   ]);
@@ -1707,6 +1770,9 @@ test("single agent waits for a linked checkout before sending a sandboxed start"
   await expect(submit).toBeEnabled();
   await submit.click();
   await expect(panel.locator(".role-tab-header")).toBeVisible();
+  await expect(
+    panel.getByText("Worktree sandbox on", { exact: true }),
+  ).toBeVisible();
   expect(await agentStartCalls(page)).toEqual([
     {
       ...singleAgentStart,
@@ -1774,7 +1840,11 @@ for (const language of ["ru", "en"] as const) {
         expect(await agentStartCalls(page)).toEqual([]);
 
         if (width >= 1024) {
-          await expect(page.locator(".shell > .rail")).toBeVisible();
+          const rail = page.locator(".shell > .rail");
+          await expect(rail).toBeVisible();
+          await expect(
+            rail.locator(".project-item-counts .project-item-figure").first(),
+          ).toHaveText("1");
           await expect(
             page.locator(
               width === 1024 ? ".topbar-menu" : ".workspace > .sections",
@@ -1782,7 +1852,10 @@ for (const language of ["ru", "en"] as const) {
           ).toBeVisible();
         }
         await page.evaluate(() => document.fonts.ready);
-        await form.locator(".worktree-sandbox-field").scrollIntoViewIfNeeded();
+        const field = form.locator(".worktree-sandbox-field");
+        await field.scrollIntoViewIfNeeded();
+        await expect(field).toBeInViewport({ ratio: 1 });
+        await expect(sandbox).toBeInViewport({ ratio: 1 });
         await expect(message).toBeInViewport({ ratio: 1 });
         await expect(message).toHaveCSS("overflow-wrap", "normal");
         await expect(message).toHaveCSS("word-break", "normal");
@@ -1794,6 +1867,19 @@ for (const language of ["ru", "en"] as const) {
         expect(
           await form.evaluate((node) => node.scrollWidth <= node.clientWidth),
         ).toBe(true);
+        expect(
+          await field.evaluate((node) => node.scrollWidth <= node.clientWidth),
+        ).toBe(true);
+        if (width >= 1024) {
+          for (const selector of [".pane", ".pane .project-body"]) {
+            expect(
+              await page
+                .locator(selector)
+                .evaluate((node) => node.scrollWidth <= node.clientWidth),
+              selector,
+            ).toBe(true);
+          }
+        }
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth),
         ).toBeLessThanOrEqual(width);
