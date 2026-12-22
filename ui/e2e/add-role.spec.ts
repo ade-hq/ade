@@ -1,4 +1,10 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import type { Args } from "../src/ipc/wire";
 import type {
   Common_dialogue_read_result,
@@ -1665,9 +1671,22 @@ const sandboxReasons = {
   },
 };
 const linkedWorktreeHint = {
-  ru: "Выберите связанную рабочую копию для запуска в песочнице.",
-  en: "Choose a linked worktree to launch with the sandbox on.",
+  ru: "Песочница работает только в отдельном worktree. Выберите его в поле «Рабочая папка агента».",
+  en: "The sandbox works only in a separate worktree. Choose one in Agent working directory.",
 };
+const sandboxChoice = {
+  ru: { off: "Выключено", on: "Включено" },
+  en: { off: "Off", on: "On" },
+};
+
+/** Checks the sandbox field's items in its open list, then leaves the field. */
+async function whileOpen(sandbox: Locator, check: () => Promise<void>) {
+  await sandbox.click();
+  await check();
+  await sandbox.press("Escape");
+  await expect(sandbox).toHaveAttribute("aria-expanded", "false");
+  await sandbox.blur();
+}
 
 function agentStartCalls(page: Page) {
   return page.evaluate(
@@ -1714,12 +1733,18 @@ async function openSingleAgentSandbox(
   await expect(form).toBeVisible();
   await expect(sandbox).toBeVisible();
   await expect(sandbox).toBeEnabled();
-  await expect(sandbox).toHaveValue("off");
-  await expect(sandbox.locator('option[value="off"]')).toHaveText(
-    ru ? "Выключено" : "Off",
+  const choice = sandboxChoice[language];
+  await expect(sandbox).toHaveText(choice.off);
+  const items = form.locator(".worktree-sandbox-field").getByRole("option");
+  const on = items.and(
+    page.getByRole("option", { name: choice.on, exact: true }),
   );
-  const on = sandbox.locator('option[value="worktree"]');
-  await expect(on).toHaveText(ru ? "Включено" : "On");
+  await whileOpen(sandbox, async () => {
+    await expect(items).toHaveText([choice.off, choice.on]);
+    await expect(
+      items.and(page.getByRole("option", { selected: true })),
+    ).toHaveText(choice.off);
+  });
   await expect(checkout).toHaveText(
     ru ? "Основная папка проекта" : "Main project checkout",
   );
@@ -1737,10 +1762,14 @@ const singleAgentStart = {
 test("single agent starts in the project checkout with the sandbox off by default", async ({
   page,
 }) => {
-  const { panel, on, submit } = await openSingleAgentSandbox(page, "en", {
-    available: true,
-  });
-  await expect(on).toBeEnabled();
+  const { panel, sandbox, on, submit } = await openSingleAgentSandbox(
+    page,
+    "en",
+    {
+      available: true,
+    },
+  );
+  await whileOpen(sandbox, () => expect(on).toBeEnabled());
   await submit.click();
   await expect(panel.locator(".role-tab-header")).toBeVisible();
   await expect(panel.locator(".worktree-sandbox-mark")).toHaveCount(0);
@@ -1754,9 +1783,10 @@ test("single agent waits for a linked checkout before sending a sandboxed start"
 }) => {
   const { panel, form, sandbox, on, checkout, submit } =
     await openSingleAgentSandbox(page, "en", { available: true });
+  await sandbox.click();
   await expect(on).toBeEnabled();
-  await sandbox.selectOption("worktree");
-  await expect(sandbox).toHaveValue("worktree");
+  await on.click();
+  await expect(sandbox).toHaveText(sandboxChoice.en.on);
   const hint = linkedWorktreeHint.en;
   await expect(sandbox).toHaveAccessibleDescription(hint);
   await expect(form.getByText(hint, { exact: true })).toBeVisible();
@@ -1772,9 +1802,7 @@ test("single agent waits for a linked checkout before sending a sandboxed start"
   await expect(submit).toBeEnabled();
   await submit.click();
   await expect(panel.locator(".role-tab-header")).toBeVisible();
-  await expect(
-    panel.getByText("Worktree sandbox on", { exact: true }),
-  ).toBeVisible();
+  await expect(panel.getByText("Sandboxed", { exact: true })).toBeVisible();
   expect(await agentStartCalls(page)).toEqual([
     {
       ...singleAgentStart,
@@ -1792,7 +1820,7 @@ for (const language of ["ru", "en"] as const) {
   ] as const) {
     test(`single-agent sandbox shows ${reason} in ${language}`, async ({
       page,
-    }) => {
+    }, info) => {
       const { form, sandbox, on } = await openSingleAgentSandbox(
         page,
         language,
@@ -1801,11 +1829,24 @@ for (const language of ["ru", "en"] as const) {
           reason,
         },
       );
-      await expect(on).toBeDisabled();
+      await whileOpen(sandbox, () => expect(on).toBeDisabled());
       const hint = sandboxReasons[reason][language];
       await expect(sandbox).toHaveAccessibleDescription(hint);
       await expect(form.getByText(hint, { exact: true })).toBeVisible();
       expect(await agentStartCalls(page)).toEqual([]);
+      if (reason !== "bubblewrap_missing") return;
+      for (const width of [390, 1024, 1200, 1440]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 950,
+        });
+        await form.locator(".worktree-sandbox-field").scrollIntoViewIfNeeded();
+        await capture(
+          page,
+          info,
+          `ade-422-bubblewrap-missing-${language}-${width}`,
+        );
+      }
     });
   }
 
@@ -1829,12 +1870,13 @@ for (const language of ["ru", "en"] as const) {
           ? linkedWorktreeHint[language]
           : sandboxReasons[reason][language];
         if (available) {
+          await sandbox.click();
           await expect(on).toBeEnabled();
-          await sandbox.selectOption("worktree");
-          await expect(sandbox).toHaveValue("worktree");
+          await on.click();
+          await expect(sandbox).toHaveText(sandboxChoice[language].on);
           await expect(submit).toBeDisabled();
         } else {
-          await expect(on).toBeDisabled();
+          await whileOpen(sandbox, () => expect(on).toBeDisabled());
         }
         await expect(sandbox).toHaveAccessibleDescription(hint);
         const message = form.getByText(hint, { exact: true });

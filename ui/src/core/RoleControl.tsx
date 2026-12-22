@@ -13,6 +13,7 @@ import type {
 } from "../ipc/wire.generated";
 import { focusQuietly } from "../actions/arrival";
 import type { ControlActions } from "../data/projects-source";
+import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { useControlActions } from "./ApprovalRows";
@@ -22,18 +23,26 @@ import "./control.css";
 
 const text = strings.control.role;
 
+/**
+ * Whether the agent starts in its worktree's sandbox. Where the sandbox is
+ * unavailable the field looks muted and gives the reason under it, but it
+ * still opens: a role that has it on must be able to choose «Выключено».
+ */
 export function WorktreeSandboxField(props: {
   value: Common_SandboxMode;
   capability?: Session_SandboxAvailability["worktree"];
   busy?: boolean;
   linked?: boolean;
   fixedCheckout?: boolean;
+  /** Open the list at the field, as the other fields of a role's panel do. */
+  anchored?: boolean;
   change: (value: Common_SandboxMode) => void;
 }) {
   const words = strings.worktreeSandbox;
   const id = createUniqueId();
+  const available = () => props.capability?.available === true;
   const hint = () =>
-    !props.capability?.available
+    !available()
       ? (sandboxReason(props.capability?.reason) ?? words.unavailable)
       : props.value === "worktree" && props.linked === false
         ? props.fixedCheckout
@@ -41,26 +50,30 @@ export function WorktreeSandboxField(props: {
           : words.linked
         : undefined;
   return (
-    <div class="single-agent-field worktree-sandbox-field">
+    <div
+      class="single-agent-field worktree-sandbox-field"
+      data-unavailable={available() ? undefined : ""}
+    >
       <label for={id}>{words.label}</label>
-      <select
+      <Dropdown
         id={id}
+        label={words.label}
+        anchored={props.anchored}
         value={props.value}
         disabled={props.busy}
-        aria-describedby={hint() ? `${id}-hint` : undefined}
-        onChange={(event) =>
-          props.change(
-            event.currentTarget.value === "worktree" ? "worktree" : "off",
-          )
-        }
-      >
-        <option value="off">{words.off}</option>
-        <option value="worktree" disabled={!props.capability?.available}>
-          {words.worktree}
-        </option>
-      </select>
+        describedBy={hint() ? `${id}-hint` : undefined}
+        options={[
+          { value: "off", label: words.off },
+          {
+            value: "worktree",
+            label: words.worktree,
+            disabled: !available(),
+          },
+        ]}
+        onChange={props.change}
+      />
       <Show when={hint()}>
-        <span id={`${id}-hint`} class="muted">
+        <span id={`${id}-hint`} class="worktree-sandbox-hint">
           {hint()}
         </span>
       </Show>

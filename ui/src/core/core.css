@@ -1245,6 +1245,12 @@
   min-inline-size: 0;
 }
 
+/* In a row of fields a note under one of them, such as the model list's date,
+   leaves every label and control of the row on its line. */
+.single-agent-fields .single-agent-field {
+  align-content: start;
+}
+
 .single-agent-field > .dropdown {
   display: flex;
 }
@@ -1255,8 +1261,9 @@
 }
 
 .single-agent-start .single-agent-managed {
+  grid-column: 1 / -1;
   flex-wrap: nowrap;
-  align-self: end;
+  justify-self: start;
   justify-content: flex-start;
   min-block-size: var(--touch-target);
   gap: var(--space-2);

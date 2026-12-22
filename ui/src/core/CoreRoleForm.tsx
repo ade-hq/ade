@@ -198,8 +198,8 @@ export function CoreRoleForm(props: {
             <p id={confirmStopHintId}>{live.confirmStopHint}</p>
           </div>
         </Show>
-        <Show when={!resume()}>
-          <div class="single-agent-fields">
+        <div class="single-agent-fields">
+          <Show when={!resume()}>
             <div class="single-agent-field">
               <label for={clientId}>{text.client}</label>
               <Dropdown
@@ -248,40 +248,42 @@ export function CoreRoleForm(props: {
               }}
               onEffort={setEffort}
             />
-          </div>
-        </Show>
-        <WorktreeSandboxField
-          value={mode()}
-          busy={busy()}
-          capability={props.controls.worktreeSandbox()}
-          linked={linked()}
-          fixedCheckout={Boolean(resume())}
-          change={setSandbox}
-        />
-        <Show
-          when={
-            mode() === "worktree" &&
-            !resume() &&
-            props.controls.worktreeSandbox()?.available
-          }
-        >
-          <div class="single-agent-field">
-            <label for={folderId}>{strings.terminal.checkout}</label>
-            <Dropdown
-              id={folderId}
-              label={strings.terminal.checkout}
-              value={folder()}
-              disabled={busy()}
-              options={[
-                { value: "", label: strings.terminal.mainCheckout },
-                ...props.controls
-                  .worktrees()
-                  .map((tree) => ({ value: tree.id, label: tree.path })),
-              ]}
-              onChange={setFolder}
+          </Show>
+          <div class="worktree-sandbox-row">
+            <WorktreeSandboxField
+              value={mode()}
+              busy={busy()}
+              capability={props.controls.worktreeSandbox()}
+              linked={linked()}
+              fixedCheckout={Boolean(resume())}
+              change={setSandbox}
             />
+            <Show
+              when={
+                mode() === "worktree" &&
+                !resume() &&
+                props.controls.worktreeSandbox()?.available
+              }
+            >
+              <div class="single-agent-field">
+                <label for={folderId}>{strings.terminal.checkout}</label>
+                <Dropdown
+                  id={folderId}
+                  label={strings.terminal.checkout}
+                  value={folder()}
+                  disabled={busy()}
+                  options={[
+                    { value: "", label: strings.terminal.mainCheckout },
+                    ...props.controls
+                      .worktrees()
+                      .map((tree) => ({ value: tree.id, label: tree.path })),
+                  ]}
+                  onChange={setFolder}
+                />
+              </div>
+            </Show>
           </div>
-        </Show>
+        </div>
       </RoleForm>
       <Show when={!props.hideOperation}>
         <Show when={props.controls.action.running()}>
