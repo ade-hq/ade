@@ -276,7 +276,9 @@ function WaitingRow(props: {
         {agentShort(title())}
       </span>
       <span class="agent-row-identity">
-        <AgentRowName id={nameId} name={title()} />
+        <AgentRowName id={nameId} name={title()}>
+          <UnreadMail shown={props.role.unread_mail} />
+        </AgentRowName>
         <Show when={control()}>
           {(current) => <RoleControlLine control={current()} />}
         </Show>

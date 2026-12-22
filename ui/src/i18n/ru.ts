@@ -1276,6 +1276,8 @@ export const ru: typeof en = {
     dialogue: {
       composer: {
         enable: "Писать в диалоге",
+        enableHint:
+          "Сообщения команды будят агента, когда он запущен и свободен. Сжатие в простое в этом режиме не работает.",
         versionMismatch:
           "Эта версия Claude Code ещё не проверена для диалога. Пока пишите агенту в терминале.",
         preparing: "Готовим Claude Code для диалога…",
@@ -1295,6 +1297,8 @@ export const ru: typeof en = {
           start: "копия не запустилась",
         },
         prepareAgain: "Повторить",
+        otherClient:
+          "Писать в диалоге можно только с Claude Code. Выберите аккаунт Claude Code или запустите роль в терминале.",
         startsInTerminal:
           "Копия Claude Code для диалога не готова: агент запустится в терминале.",
         label: "Сообщение агенту",
@@ -1339,6 +1343,8 @@ export const ru: typeof en = {
       newBelow: "Новые сообщения",
       gap: "Показана часть диалога: новые сообщения не добавляются, пока вы не вернётесь к последним.",
       user: "Вы",
+      fromRole: (title: string) => `Сообщение от роли «${title}»`,
+      fromSession: (name: string) => `Сообщение из сессии «${name}»`,
       agent: "Агент",
       call: "Вызов",
       callFailed: "Вызов завершился ошибкой",

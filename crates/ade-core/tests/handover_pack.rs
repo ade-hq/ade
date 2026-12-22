@@ -136,6 +136,7 @@ impl Fixture {
             handover: None,
             control: None,
             recovery: None,
+            unread_mail: false,
         };
         Self {
             _temporary: temporary,

@@ -633,6 +633,41 @@ fn dispatcher_is_whoever_gave_the_caller_its_assignment() {
     });
 }
 
+#[test]
+fn a_role_that_never_started_shows_its_unread_mail() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let idle = seed_seated_role(&db, &project, "sleeper", "worker");
+        let read = json!({"project_id":project});
+        let marked = |response: &Value| {
+            response["result"]["roles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|role| role["id"] == idle)
+                .unwrap()["unread_mail"]
+                == true
+        };
+        assert!(!marked(
+            &owner.request("role.list", read.clone(), None).await
+        ));
+        send(
+            &core,
+            &pm,
+            &project,
+            json!({"kind":"role","role_id":idle}),
+            "Before the first start",
+        )
+        .unwrap();
+        assert!(marked(&owner.request("role.list", read, None).await));
+    });
+}
+
 /// A wait of `caller` that is open and not yet answered.
 fn begin(
     core: &Core,

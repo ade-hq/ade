@@ -4104,6 +4104,7 @@ export type Common_AdapterRole = {
   first_prompt_set?: boolean;
   handover?: Common_AdapterHandover;
   recovery?: Common_RoleRecovery;
+  unread_mail?: boolean;
 };
 
 export type Common_AdapterSessionMode = "new" | "resume";
@@ -4199,6 +4200,7 @@ export type Common_DialogueItem =
       n: Common_U32;
       at?: Common_Timestamp;
       role: "user" | "assistant";
+      from?: Common_DialogueSender;
       text: string;
       truncated: boolean;
     }
@@ -6329,6 +6331,19 @@ export type Common_AccountMoveLosses = (
 export type Common_AdapterUsageSource =
   "transcript" | "session_file" | "statusline" | "hook";
 
+export type Common_DialogueSender =
+  | {
+      kind: "role";
+      title: string;
+    }
+  | {
+      kind: "session";
+      session: Common_Slug;
+    }
+  | {
+      kind: "core";
+    };
+
 export type Common_RecoveryCause = "reboot" | "reset" | "crash";
 
 export type Common_AdapterHandoverTarget = {
@@ -7583,6 +7598,7 @@ export type Common_ControlTerms = {
   sandbox_by?: Common_SandboxAuthority;
   set?: Common_ControlSet;
   client?: Common_AccountClient;
+  managed?: boolean;
   account_id?: Common_Uuid7;
   account_kind?: Common_AccountKind;
   overage?: Common_AccountOverage;

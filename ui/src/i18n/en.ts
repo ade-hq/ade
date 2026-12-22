@@ -1280,6 +1280,8 @@ export const en = {
     dialogue: {
       composer: {
         enable: "Write in Dialogue",
+        enableHint:
+          "Team messages wake the agent when it is running and idle. Idle compaction does not work in this mode.",
         versionMismatch:
           "This Claude Code version has not been verified for Dialogue yet. For now, you can write to the agent in the terminal.",
         preparing: "Preparing Claude Code for Dialogue…",
@@ -1299,6 +1301,8 @@ export const en = {
           start: "the copy did not start",
         },
         prepareAgain: "Retry",
+        otherClient:
+          "Write in Dialogue works only with Claude Code. Choose a Claude Code account or start the role in the terminal.",
         startsInTerminal:
           "The Claude Code copy for Dialogue is not ready, so the agent starts in the terminal.",
         label: "Message to agent",
@@ -1343,6 +1347,8 @@ export const en = {
       newBelow: "New messages",
       gap: "Part of the dialogue is shown: new messages are not added until you return to the latest.",
       user: "You",
+      fromRole: (title: string) => `Message from ${title}`,
+      fromSession: (name: string) => `Message from session ${name}`,
       agent: "Agent",
       call: "Call",
       callFailed: "The call failed",

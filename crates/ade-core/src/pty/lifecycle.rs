@@ -118,6 +118,8 @@ struct Spawn {
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
     account_pick: Option<Arc<managed_plan::Pick>>,
+    /// Who wrote the launch prompt, when the person did not.
+    prompt_from: Option<crate::wire::tasks::TaskActor>,
 }
 
 impl Manager {
@@ -510,6 +512,7 @@ impl Manager {
                 handover: None,
                 recovery: None,
                 account_pick: None,
+                prompt_from: None,
             },
         )
     }
@@ -534,6 +537,7 @@ impl Manager {
             mut handover,
             recovery,
             account_pick,
+            prompt_from,
         }: Spawn,
     ) -> Result<JsonObject> {
         let signing_in = sign_in_account.is_some();
@@ -722,6 +726,9 @@ impl Manager {
                         )
                         .map_err(|_| internal())?;
                         queue.recover(transcript.as_ref().map(|record| record.path.as_path()));
+                        if let Some(prompt) = &plan.managed_prompt {
+                            queue.initial(prompt, prompt_from.clone());
+                        }
                         let (child, runtime) = Runtime::spawn(
                             &service.platform,
                             spec,
@@ -729,7 +736,7 @@ impl Manager {
                             session.into(),
                             path,
                             queue,
-                            plan.managed_prompt.as_deref(),
+                            None,
                         )
                         .map_err(spawn_failure)?;
                         managed_runtime = Some(runtime);

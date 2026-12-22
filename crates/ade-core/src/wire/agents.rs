@@ -261,6 +261,9 @@ pub struct AdapterRole {
     /// switch off and no recovery authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<RoleRecovery>,
+    /// Unread mail of a role that never started. Once it has a tab, the tab carries the mark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread_mail: bool,
 }
 
 impl AdapterRole {
@@ -667,6 +670,15 @@ wire_enum!(DialogueState {
 });
 wire_enum!(DialogueRole { User, Assistant });
 
+/// Who sent a user message that the person did not write (adapters.md 13.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DialogueSender {
+    Role { title: String },
+    Session { session: String },
+    Core,
+}
+
 /// One thing the agent CLI's own record says (adapters.md 13.1). `offset` is the
 /// byte offset of the record's line and `n` the item's index within that line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -678,6 +690,8 @@ pub enum DialogueItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<Timestamp>,
         role: DialogueRole,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<DialogueSender>,
         text: String,
         truncated: bool,
     },

@@ -34,6 +34,7 @@ pub(super) enum Write {
         worktree: Option<String>,
         client: AccountClient,
         launch: Launch,
+        dialogue: bool,
         task: Option<(String, tasks::Assignment)>,
     },
     Relaunch {
@@ -97,7 +98,7 @@ impl Write {
                         "--cause",
                         "--same-maker",
                     ],
-                    &["--main"],
+                    &["--main", "--dialogue"],
                 )?;
                 let key = options.one_name()?;
                 let worktree = options.value("--worktree").map(str::to_owned);
@@ -148,6 +149,7 @@ impl Write {
                     worktree,
                     client,
                     launch: Launch::parse(&options)?,
+                    dialogue: options.has("--dialogue"),
                     task,
                 })
             }
@@ -350,6 +352,7 @@ pub(super) async fn execute(
             worktree,
             client: vendor,
             launch,
+            dialogue,
             task,
         } => {
             let cwd = match worktree {
@@ -364,6 +367,9 @@ pub(super) async fn execute(
             });
             if let Some(set) = set.or(default_set) {
                 input["control"] = json!({"set":set});
+            }
+            if *dialogue {
+                input["managed"] = json!(true);
             }
             if let Some((key, assignment)) = task {
                 let task = tasks::get(client, project, Some(key)).await?;
@@ -724,6 +730,22 @@ async fn remove_unheld(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_takes_dialogue_only_when_asked_and_a_relaunch_never() {
+        let start = |flags: &[&str]| {
+            let mut words = vec!["dev", "--main", "--client", "claude_code"];
+            words.extend(["--task", "F-1", "--for", "work"]);
+            words.extend(flags);
+            match Write::parse("start", &words, &mut None) {
+                Ok(Write::Start { dialogue, .. }) => dialogue,
+                _ => panic!("the start did not parse"),
+            }
+        };
+        assert!(!start(&[]));
+        assert!(start(&["--dialogue"]));
+        assert!(Write::parse("relaunch", &["dev", "--new", "--dialogue"], &mut None).is_err());
+    }
 
     #[test]
     fn a_pending_return_stop_exits_with_status_five() {

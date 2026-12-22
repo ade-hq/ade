@@ -132,7 +132,12 @@ function StoppedCard(props: {
 }
 
 type ManagedLaunch =
-  | { op: "agent.start"; args: Args<"agent.start"> }
+  | {
+      op: "agent.start";
+      args: Args<"agent.start">;
+      /** What the form that started it does once the role runs. */
+      onSuccess?: (result: Result<"agent.start">) => void;
+    }
   | { op: "agent.relaunch"; args: Args<"agent.relaunch"> };
 
 type ManagedRefusal = {
@@ -261,7 +266,7 @@ export function createProjectTerminals(
         refusal.reason === "package_unavailable"
           ? () => {
               if (launch.op === "agent.start") {
-                mutateRole(launch.op, launch.args);
+                mutateRole(launch.op, launch.args, launch.onSuccess);
               } else {
                 mutateRole(launch.op, launch.args);
               }
@@ -269,7 +274,11 @@ export function createProjectTerminals(
           : undefined,
       run: () => {
         if (launch.op === "agent.start") {
-          mutateRole(launch.op, { ...launch.args, managed: false });
+          mutateRole(
+            launch.op,
+            { ...launch.args, managed: false },
+            launch.onSuccess,
+          );
         } else {
           mutateRole(
             launch.op,
@@ -334,7 +343,7 @@ export function createProjectTerminals(
     setAttemptedAgent(undefined);
     setManagedLaunch(undefined);
     if (op === "agent.start" && "role" in args && args.managed) {
-      setManagedLaunch({ op, args });
+      setManagedLaunch({ op, args, onSuccess });
     } else if (
       op === "agent.relaunch" &&
       "session" in args &&

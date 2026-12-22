@@ -1459,7 +1459,15 @@ impl Service {
                 .ok_or_else(|| not_found("role_tab", &args.terminal_id))?
                 .map_err(read_error);
         };
-        let mut result = crate::dialogue::read(&generation, args).map_err(read_error)?;
+        let senders = self
+            .pty
+            .dialogue_senders(self, &args.terminal_id, &generation)?;
+        let options = crate::dialogue::ReadOptions {
+            senders: Some(&senders),
+            ..Default::default()
+        };
+        let mut result =
+            crate::dialogue::read_with(&generation, args, options).map_err(read_error)?;
         if owner
             && result.client == AccountClient::Codex
             && result.reason == Some(DialogueUnavailable::SessionPending)

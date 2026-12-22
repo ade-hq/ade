@@ -4,12 +4,14 @@ import { ClientMark } from "../clients/ClientMark";
 import { CoreError, newOpId } from "../ipc/client";
 import type { Args } from "../ipc/wire";
 import type { Common_AccountClient } from "../ipc/wire.generated";
+import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { RoleForm } from "../team/RoleForm";
 import type { RoleMember } from "../team/roles";
 import { clientNames } from "../terminal/agents";
 import { WorktreeSandboxField } from "./RoleControl";
+import { ManagedLaunchNotice } from "./RoleTabHeader";
 import { ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
@@ -20,6 +22,14 @@ const clients: readonly Common_AccountClient[] = [
   "qwen_code",
   "antigravity",
 ];
+
+// The clients «Писать в диалоге» is offered for, as the core's
+// `check_launch_client` admits them. A client that gets the mode joins both.
+const dialogueClients: readonly Common_AccountClient[] = ["claude_code"];
+
+export function writesInDialogue(client: Common_AccountClient) {
+  return dialogueClients.includes(client);
+}
 
 export type RoleLaunchDefaults = {
   client: Common_AccountClient;
@@ -67,6 +77,7 @@ export function CoreRoleForm(props: {
   const [model, setModel] = createSignal(props.defaults?.model ?? "");
   const [effort, setEffort] = createSignal(props.defaults?.effort ?? "");
   const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
+  const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
   const folderId = createUniqueId();
   const mode = () =>
@@ -156,6 +167,9 @@ export function CoreRoleForm(props: {
                     ...(id ? { account_id: id } : {}),
                     ...(chosenModel ? { model: chosenModel } : {}),
                     ...(chosenEffort ? { effort: chosenEffort } : {}),
+                    ...(managed() && writesInDialogue(client())
+                      ? { managed: true }
+                      : {}),
                   }),
             },
             () => props.onClose(),
@@ -283,16 +297,32 @@ export function CoreRoleForm(props: {
               </div>
             </Show>
           </div>
+          <Show when={!resume() && writesInDialogue(client())}>
+            <SettingsSwitch
+              class="single-agent-managed"
+              label={strings.terminal.dialogue.composer.enable}
+              hint={strings.terminal.dialogue.composer.enableHint}
+              checked={managed()}
+              onChange={setManaged}
+              disabled={busy()}
+            />
+          </Show>
         </div>
       </RoleForm>
       <Show when={!props.hideOperation}>
-        <Show when={props.controls.action.running()}>
+        <ManagedLaunchNotice controls={props.controls} />
+        <Show
+          when={
+            props.controls.action.running() &&
+            !props.controls.managedPreparing()
+          }
+        >
           <Progress
             action={props.controls.action}
             what={strings.team.roster.live.starting}
           />
         </Show>
-        <Show when={props.controls.action.error()}>
+        <Show when={props.controls.operationError()}>
           {(error) => (
             <Show
               when={resume() && adoptionReason(error())}

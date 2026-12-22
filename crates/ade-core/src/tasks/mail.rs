@@ -331,7 +331,9 @@ pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> Tas
     }
 }
 
-pub(crate) fn role_unread_on_read(
+/// Whether a role has mail that no open wait is about to take. A stopped role's
+/// mail counts too: nothing wakes it, so the mark is how the owner learns of it.
+pub(crate) fn role_unread(
     service: &Service,
     store: &Store,
     role: &str,
@@ -339,7 +341,7 @@ pub(crate) fn role_unread_on_read(
     Ok(store
         .role_queued_mail(role)?
         .iter()
-        .any(|mail| reach(service, store, mail) == TaskMailDeliveryReach::OnRead))
+        .any(|mail| reach(service, store, mail) != TaskMailDeliveryReach::Waiting))
 }
 
 /// Publish a change of the task feature with the reach a message has now.

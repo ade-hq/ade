@@ -19,10 +19,11 @@ use crate::{
     supervisor::Service,
     wire::{
         agents::{
-            AccountClient, AdapterNote, AdapterVerification, DialogueTurnAction, DialogueTurnArgs,
-            DialogueTurnResult,
+            AccountClient, AdapterNote, AdapterVerification, DialogueSender, DialogueTurnAction,
+            DialogueTurnArgs, DialogueTurnResult,
         },
-        common::{ErrorCode, Principal},
+        common::{ErrorCode, Principal, PrincipalKind},
+        tasks::TaskActor,
     },
 };
 
@@ -66,6 +67,37 @@ pub(super) fn prepare_inherited(
     Ok(())
 }
 
+pub(super) fn writes_in_dialogue(generation: &crate::claude::Generation) -> bool {
+    generation
+        .binding
+        .notes
+        .contains(&AdapterNote::ManagedDialogue)
+}
+
+/// Who wrote a launch prompt, when the person did not. `own` is adehq's text: a handover or
+/// a recovery, like every launch that nobody asked for.
+pub(super) fn prompt_from(own: bool, asker: Option<&Principal>) -> Option<TaskActor> {
+    let Some(asker) = asker.filter(|_| !own) else {
+        return Some(TaskActor::Core);
+    };
+    match asker.kind {
+        PrincipalKind::Role | PrincipalKind::Duty => {
+            asker.role_id.clone().map(|role_id| TaskActor::Role {
+                role_id,
+                terminal_id: None,
+                generation: None,
+            })
+        }
+        PrincipalKind::Cli => asker
+            .session
+            .clone()
+            .map(|session| TaskActor::Cli { session }),
+        _ => None,
+    }
+}
+
+/// The one place that says which clients have the mode. Another client joins here and in the
+/// interface's `writesInDialogue`.
 pub(super) fn check_launch_client(client: AccountClient, replay: bool) -> Result<()> {
     if client != AccountClient::ClaudeCode || replay {
         return Err(managed_unsupported());
@@ -76,7 +108,7 @@ pub(super) fn check_launch_client(client: AccountClient, replay: bool) -> Result
 fn managed_unsupported() -> crate::wire::common::Error<ErrorCode> {
     error(
         ErrorCode::Unsupported,
-        "Managed dialogue requires Claude Code with hooks enabled",
+        "Write in Dialogue works only with Claude Code while its hooks are on. Start this role in the terminal instead.",
         false,
         json!({"what": "managed_dialogue"}),
     )
@@ -104,6 +136,58 @@ pub(super) fn prepare_launch(
 }
 
 impl Manager {
+    /// Who sent the messages of this session that the person did not write, by the id the
+    /// client's record gives them (adapters.md 13.6).
+    pub(crate) fn dialogue_senders(
+        &self,
+        service: &Service,
+        terminal: &str,
+        generation: &crate::claude::Generation,
+    ) -> Result<crate::dialogue::Senders> {
+        let mut senders = crate::dialogue::Senders::new();
+        let session = &generation.binding.session;
+        let Some(session) = session
+            .id
+            .as_deref()
+            .filter(|_| generation.binding.client == AccountClient::ClaudeCode)
+            .and_then(|id| Uuid::parse_str(id).ok())
+        else {
+            return Ok(senders);
+        };
+        let path = queue_path(service.platform.paths.as_ref(), terminal, session);
+        let queue = Queue::load(&path).map_err(|_| internal())?;
+        let shared = service.store_handle().ok_or_else(internal)?;
+        let store = shared.lock().expect("store poisoned");
+        for (id, mail, from) in queue.sent_by_others() {
+            let id = id.to_string();
+            let from = if mail {
+                store
+                    .mail(&id)
+                    .map_err(super::store_failure)?
+                    .map(|message| message.from)
+            } else {
+                from.cloned()
+            };
+            let role = match &from {
+                // A role removed since then keeps its name on what it sent.
+                Some(TaskActor::Role { role_id, .. }) => store
+                    .role_record(role_id, true)
+                    .map_err(super::store_failure)?,
+                _ => None,
+            };
+            senders.insert(
+                id,
+                match (from, role) {
+                    (_, Some(role)) => DialogueSender::Role { title: role.title },
+                    (Some(TaskActor::Cli { session }), _) => DialogueSender::Session { session },
+                    // The notice itself is adehq's, also when the person wrote the letter.
+                    _ => DialogueSender::Core,
+                },
+            );
+        }
+        Ok(senders)
+    }
+
     pub(crate) fn dialogue_turn(
         &self,
         service: &Service,
@@ -235,7 +319,7 @@ mod tests {
         wire::{
             accounts::{AccountKind, ResolvedBy},
             agents::ManagedTurnState,
-            common::{AuthScheme, PrincipalKind, Size},
+            common::{AuthScheme, Size},
             terminals::{InputArgs, Mode, Shell, State, Survivors},
         },
     };
@@ -306,6 +390,34 @@ mod tests {
             0,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_launch_prompt_names_its_author_unless_the_person_wrote_it() {
+        let asker = |kind| Principal {
+            role_id: Some("01a254bc-f780-7003-8003-5eed00000005".into()),
+            session: Some("night-lead".into()),
+            ..principal(kind, AuthScheme::Peer)
+        };
+        let role = Some(TaskActor::Role {
+            role_id: "01a254bc-f780-7003-8003-5eed00000005".into(),
+            terminal_id: None,
+            generation: None,
+        });
+        let session = Some(TaskActor::Cli {
+            session: "night-lead".into(),
+        });
+        for (kind, expected) in [
+            (PrincipalKind::Owner, None),
+            (PrincipalKind::Phone, None),
+            (PrincipalKind::Role, role.clone()),
+            (PrincipalKind::Duty, role),
+            (PrincipalKind::Cli, session),
+        ] {
+            assert_eq!(prompt_from(false, Some(&asker(kind))), expected);
+            assert_eq!(prompt_from(true, Some(&asker(kind))), Some(TaskActor::Core));
+        }
+        assert_eq!(prompt_from(false, None), Some(TaskActor::Core));
     }
 
     #[test]

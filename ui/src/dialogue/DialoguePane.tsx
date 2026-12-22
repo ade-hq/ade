@@ -18,12 +18,13 @@ import type {
   Common_CodexDialogueSetup,
   Common_dialogue_configure_codex_args,
 } from "../ipc/wire.generated";
+import { appName } from "../i18n/app-name";
 import { ChevronRight } from "../shell/icons";
 import { language, strings } from "../strings";
 import { createPhone } from "../team/TaskParts";
 import { AssistantReply } from "./AssistantReply";
 import { createDialogue } from "./reader";
-import type { Block, ToolBlock } from "./feed";
+import type { Block, MessageBlock, ToolBlock } from "./feed";
 import "./dialogue.css";
 
 const text = strings.terminal.dialogue;
@@ -520,6 +521,21 @@ function CodexSetup(props: {
   );
 }
 
+/** Whose words a message holds: never the person's when somebody else sent it. */
+function author(message: MessageBlock) {
+  if (message.role === "assistant") return text.agent;
+  switch (message.from?.kind) {
+    case "role":
+      return text.fromRole(message.from.title);
+    case "session":
+      return text.fromSession(message.from.session);
+    case "core":
+      return appName;
+    default:
+      return text.user;
+  }
+}
+
 function BlockView(props: { block: Block; phone: boolean }) {
   const block = props.block;
   return (
@@ -529,12 +545,10 @@ function BlockView(props: { block: Block; phone: boolean }) {
           <article
             class="dialogue-message"
             data-role={message().role}
-            aria-label={message().role === "user" ? text.user : text.agent}
+            aria-label={author(message())}
           >
             <header>
-              <strong>
-                {message().role === "user" ? text.user : text.agent}
-              </strong>
+              <strong>{author(message())}</strong>
               <time>{clock(message().at)}</time>
             </header>
             <Show
