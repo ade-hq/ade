@@ -1928,6 +1928,10 @@
   max-inline-size: 48rem;
 }
 
+.core-role-form > .managed-notice {
+  margin-block-start: var(--space-4);
+}
+
 .roster-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
