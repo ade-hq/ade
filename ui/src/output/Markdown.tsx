@@ -104,14 +104,14 @@ export function Markdown(props: {
   // Parsed again only when this text changes.
   const tokens = createMemo(() => parseMarkdown(props.body, props.truncated));
 
-  const link = (item: OutputAction, raw: string, cell = false) => {
-    const shown = <ReplyLink item={item} desktop={desktop} raw={raw} />;
-    if (!cell) return shown;
-    const long = /\S{21}/.test((webTarget(item.value) && item.label) || raw);
-    return (
-      <span class={long ? "markdown-long" : "markdown-word"}>{shown}</span>
-    );
-  };
+  const link = (item: OutputAction, raw: string, cell = false) => (
+    <ReplyLink
+      item={item}
+      desktop={desktop}
+      raw={raw}
+      words={cell ? cellWords : undefined}
+    />
+  );
 
   function inline(children: Token[] | undefined, cell = false): JSX.Element {
     return known(children).map((token) => inlineToken(token, cell));

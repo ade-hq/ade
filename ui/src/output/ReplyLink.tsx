@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Show, createSignal, createUniqueId, onCleanup } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { strings } from "../strings";
 import { onHost, webTarget, type OutputAction } from "./detect";
 
@@ -10,9 +11,12 @@ export function ReplyLink(props: {
   item: OutputAction;
   desktop: boolean;
   raw: string;
+  /** How the place it stands in shows its words; as they are without it. */
+  words?: (text: string) => JSX.Element;
 }) {
+  const words = (value: string) => props.words?.(value) ?? value;
   const url = webTarget(props.item.value);
-  if (!url) return <>{props.raw}</>;
+  if (!url) return <>{words(props.raw)}</>;
 
   const hostOnly = !props.desktop && onHost(url);
   const labelled =
@@ -69,7 +73,7 @@ export function ReplyLink(props: {
               tabindex={labelled ? 0 : undefined}
               aria-describedby={previewId}
             >
-              {props.item.label}
+              {words(props.item.label ?? "")}
             </span>
           }
         >
@@ -96,13 +100,13 @@ export function ReplyLink(props: {
               if (props.desktop) event.preventDefault();
             }}
           >
-            {props.item.label}
+            {words(props.item.label ?? "")}
           </a>
         </Show>
         <Show when={labelled}>
           {" "}
           <bdi class="dialogue-link-target" dir="ltr">
-            ({url.hostname})
+            {words(`(${url.hostname})`)}
           </bdi>
           <span
             id={previewId}
@@ -110,7 +114,7 @@ export function ReplyLink(props: {
             role="tooltip"
             dir="ltr"
           >
-            {url.href}
+            {words(url.href)}
           </span>
         </Show>
       </span>

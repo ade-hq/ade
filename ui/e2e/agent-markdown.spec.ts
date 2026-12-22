@@ -1107,6 +1107,45 @@ for (const [width, room] of [
     });
   });
 
+test("short links and code stay whole beside a long word in a narrow table", async ({
+  page,
+}, info) => {
+  const target = "https://destination.example/run";
+  const dialogue = await openDialogue(page, "ru", 1200, [
+    {
+      text: `| Путь | CI | PR | Код |\n| --- | --- | --- | --- |\n| ${longPath} | [CI](${target}) | [#12](${target}) | \`bun\` |`,
+    },
+  ]);
+  const table = dialogue.getByRole("region", {
+    name: copy.ru.table,
+    exact: true,
+  });
+  await expect(table.getByRole("cell").first()).toHaveText(longPath);
+  // The narrowest step, where the marked words may break.
+  await expect(table).toHaveAttribute("data-fit", "break");
+  await expect(table).not.toHaveAttribute("data-more-end");
+  expect(
+    await table.evaluate((box) => box.scrollWidth - box.clientWidth),
+  ).toBeLessThanOrEqual(0);
+  for (const short of [
+    table.getByRole("link", { name: "CI", exact: true }),
+    table.getByRole("link", { name: "#12", exact: true }),
+    table.locator("code"),
+  ]) {
+    await expect(short.locator(".markdown-word, .markdown-long")).toHaveCount(
+      0,
+    );
+    // An inline element has one box for each of its lines.
+    expect(
+      await short.evaluate((element) => element.getClientRects().length),
+    ).toBe(1);
+  }
+  expect(await brokenWords(table)).toEqual([]);
+  await shot(page, {
+    path: info.outputPath("ade-434-short-links-ru-1200.png"),
+  });
+});
+
 test("the check for broken words finds a short one and spares a long address", async ({
   page,
 }) => {
