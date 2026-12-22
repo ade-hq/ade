@@ -1017,7 +1017,7 @@ mod compaction {
     /// string that ends with the event and `compact`, as it always did; on Windows the exec form,
     /// with the whole argument list.
     fn is_compaction_hook(hook: &Value, event: &str) -> bool {
-        if cfg!(windows) {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
             hook["command"].is_string()
                 && hook["args"]
                     == serde_json::json!(["--ade-hook", "claude_hook", event, "compact"])

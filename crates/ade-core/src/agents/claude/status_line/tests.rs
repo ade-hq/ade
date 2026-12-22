@@ -197,16 +197,13 @@ fn a_short_path_counts_only_when_it_is_another_spelling_of_the_same_file() {
     let other = scratch.path().join("another-core");
     std::fs::write(&long, b"core").unwrap();
     std::fs::write(&other, b"core").unwrap();
-    // Another spelling of the same file (a link stands in for the short name): used.
-    #[cfg(unix)]
-    {
-        let short = scratch.path().join("ADECOR~1");
-        std::os::unix::fs::symlink(&long, &short).unwrap();
-        assert_eq!(
-            verified_short_path(&long, Some(short.clone())),
-            short.to_str().map(str::to_owned)
-        );
-    }
+    // Another spelling of the same file (`sub/..` stands in for a short name): used.
+    std::fs::create_dir(scratch.path().join("sub")).unwrap();
+    let spelled = scratch.path().join("sub").join("..").join("ade-core");
+    assert_eq!(
+        verified_short_path(&long, Some(spelled.clone())),
+        spelled.to_str().map(str::to_owned)
+    );
     // The long path again (a volume with no short names), however it is spelled: no short path.
     let again = long.to_str().unwrap().replace('/', "\\");
     assert_eq!(verified_short_path(&long, Some(long.clone())), None);
