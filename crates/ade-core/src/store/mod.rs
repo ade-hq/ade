@@ -19,6 +19,7 @@ mod census;
 mod claude;
 pub(crate) mod control;
 mod creations;
+pub mod daily;
 mod database;
 mod entities;
 mod handovers;
@@ -45,7 +46,8 @@ pub(crate) use operations::{TERMINAL_LIFETIME, USAGE_LIFETIME};
 pub(crate) use recovery::{
     Episode, EpisodeState, HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, held_limit,
 };
-pub use restoration::restore;
+pub(crate) use restoration::desktop_pending_daily;
+pub use restoration::{pending_daily_restore, restore, restore_daily};
 pub(crate) use usage::{
     AccountName, AccountScope, ClosedUsageTask, LaunchRow, LedgerFilter, LedgerRow,
     TaskModelEvidence, UsageCommit, UsageSink, WeightRow, weighted_sums,

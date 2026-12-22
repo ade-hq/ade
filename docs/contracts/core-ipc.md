@@ -1844,12 +1844,15 @@ Task ADE-139, 2026-12-12. `docs/contracts/tasks.md` gives the meaning of everyth
 
 ### 19.1 Feature and operations
 
+The additional feature `task_diff` requires both `agents` and `tasks`. It enables the read in tasks.md 1.3 with the scope of `task.get`, and the optional `mail.send` precondition in tasks.md 3.4 under the existing mail grants. Without it `task.diff` is `unknown_op` and `expected_task` is an invalid argument. The caller supplies only journal IDs and full commit IDs. The core accepts no path or revision expression.
+
 The feature name is `tasks` (2.7). A core enables it only on a connection that also negotiated `agents`; principals `owner`, `phone` (a paired device, by `phone-session` and by `remote-session`), `role` and `cli` may negotiate it, the last two as `docs/contracts/control.md` 3.1 says. A `pairing` connection may not. Without it the operations below stay `unknown_op` (2.6 step 2). The family is `tasks`; args and results are in tasks.md 7.2, and who may call each one in tasks.md 7.3.
 
 | Operations | Class | Target | Idempotency | Meaning |
 | --- | --- | --- | --- | --- |
 | `task.list`, `task.policy.get` | read | project | none needed | tasks.md 1, 5.6 |
 | `task.get`, `task.events`, `task.report` | read | task | none needed | tasks.md 1 |
+| `task.diff` | read | task | none needed | tasks.md 1.3, requires `task_diff` |
 | `task.create` | write | project | `op_id` | tasks.md 2.2 |
 | `task.update`, `task.dispatch`, `task.return`, `task.recall`, `task.close`, `task.reopen` | write | task | `op_id` | tasks.md 2 |
 | `task.comment`, `task.archive` | write | task | `op_id` | [Built-in task board](task-board.md) |

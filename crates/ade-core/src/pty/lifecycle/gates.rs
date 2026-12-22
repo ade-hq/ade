@@ -7,7 +7,11 @@ use std::{
     sync::{Condvar, Weak},
 };
 
-use crate::{accounts::gate, wire::agents::AccountClient};
+use crate::{
+    accounts::gate,
+    pty::same_codex_binding,
+    wire::agents::{AccountClient, AdapterSession},
+};
 
 use super::*;
 
@@ -26,6 +30,8 @@ const CLOCK_NAP: Duration = Duration::from_secs(60);
 pub(crate) struct GateClock {
     state: Mutex<Clock>,
     wake: Condvar,
+    #[cfg(test)]
+    queued_turns: Mutex<Option<Vec<GateScope>>>,
 }
 
 #[derive(Default)]
@@ -46,7 +52,33 @@ pub(crate) enum GateScope {
     Terminal(String),
     /// The end of a Codex turn in this tab: the account's limits are read
     /// first, within the reading interval, then its generations are checked.
-    Turn(String),
+    Turn(String, u64, AdapterSession),
+}
+
+struct TurnOrigin {
+    terminal: String,
+    generation: u64,
+    binding: AdapterSession,
+}
+
+impl TurnOrigin {
+    fn current(&self, manager: &Manager, store: &Store) -> Result<bool> {
+        if manager
+            .get(&self.terminal)
+            .and_then(|session| session.running())
+            .is_none_or(|process| process.generation != self.generation)
+        {
+            return Ok(false);
+        }
+        Ok(store
+            .terminal(&self.terminal)
+            .map_err(store_failure)?
+            .is_some_and(|row| row.state == State::Running && row.generation == self.generation)
+            && store
+                .claude_generation(&self.terminal, self.generation)
+                .map_err(store_failure)?
+                .is_some_and(|adapter| same_codex_binding(&self.binding, &adapter.binding.session)))
+    }
 }
 
 struct GateTarget {
@@ -86,7 +118,8 @@ impl GateTarget {
         match scope {
             GateScope::Account(id) => self.account == *id,
             GateScope::Project(id) => self.project == *id,
-            GateScope::Terminal(id) | GateScope::Turn(id) => terminal == id,
+            GateScope::Terminal(id) => terminal == id,
+            GateScope::Turn(id, generation, _) => terminal == id && self.generation == *generation,
         }
     }
 }
@@ -224,6 +257,13 @@ impl Manager {
     /// account's limits first. The thread enters the caller's runtime, where
     /// the stop's notification is sent from.
     pub(crate) fn check_gates(&self, service: &Arc<Service>, scope: GateScope) {
+        #[cfg(test)]
+        if matches!(scope, GateScope::Turn(..))
+            && let Some(queued) = self.gate_clock.queued_turns.lock().unwrap().as_mut()
+        {
+            queued.push(scope);
+            return;
+        }
         let worker = service.clone();
         let runtime = tokio::runtime::Handle::try_current().ok();
         let spawned = std::thread::Builder::new()
@@ -237,24 +277,84 @@ impl Manager {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_queue_turn_gates(&self) {
+        *self.gate_clock.queued_turns.lock().unwrap() = Some(Vec::new());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_take_turn_gates(&self) -> Vec<GateScope> {
+        std::mem::take(
+            self.gate_clock
+                .queued_turns
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_enforce_gate_scope(&self, service: &Arc<Service>, scope: GateScope) {
+        self.enforce_gates(service, scope);
+    }
+
     fn enforce_gates(&self, service: &Arc<Service>, scope: GateScope) {
         let Some(store) = service.store_handle() else {
             return;
         };
-        let scope = match scope {
-            GateScope::Turn(terminal) => match self.read_turn_limits(service, &store, &terminal) {
-                Ok(Some(account)) => GateScope::Account(account),
-                Ok(None) => GateScope::Terminal(terminal),
-                Err(_) => {
-                    service.trace("account.gate_check_failed");
-                    GateScope::Terminal(terminal)
+        let (scope, origin) = match scope {
+            GateScope::Turn(terminal, generation, binding) => {
+                let origin = TurnOrigin {
+                    terminal,
+                    generation,
+                    binding,
+                };
+                let account = match self.read_turn_limits(service, &store, &origin) {
+                    Ok(account) => account,
+                    Err(_) => {
+                        service.trace("account.gate_check_failed");
+                        None
+                    }
+                };
+                // The probe may have waited on its account or the external read.
+                // Keep the generation fence even when falling back to a tab.
+                let current = origin.current(self, &store.lock().expect("store poisoned"));
+                match current {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(_) => {
+                        service.trace("account.gate_check_failed");
+                        return;
+                    }
                 }
-            },
-            scope => scope,
+                let scope = account.map_or_else(
+                    || {
+                        GateScope::Turn(
+                            origin.terminal.clone(),
+                            origin.generation,
+                            origin.binding.clone(),
+                        )
+                    },
+                    GateScope::Account,
+                );
+                (scope, Some(origin))
+            }
+            scope => (scope, None),
         };
-        for session in self.all() {
+        let mut sessions = self.all();
+        if let Some(origin) = &origin
+            && let Some(index) = sessions
+                .iter()
+                .position(|session| session.id == origin.terminal)
+        {
+            // A stop of the originating role must not cut short its account sweep.
+            let last = sessions.len() - 1;
+            sessions.swap(index, last);
+        }
+        for session in sessions {
             if self
-                .enforce_gate(service, &store, &session, &scope)
+                .enforce_gate(service, &store, &session, &scope, origin.as_ref())
                 .is_err()
             {
                 service.trace("account.gate_check_failed");
@@ -270,15 +370,15 @@ impl Manager {
         &self,
         service: &Service,
         store: &SharedStore,
-        terminal: &str,
+        origin: &TurnOrigin,
     ) -> Result<Option<String>> {
-        let Some(process) = self.get(terminal).and_then(|session| session.running()) else {
-            return Ok(None);
-        };
         let account = {
             let store = store.lock().expect("store poisoned");
-            let Some(target) =
-                GateTarget::read(&store, terminal, process.generation).map_err(store_failure)?
+            if !origin.current(self, &store)? {
+                return Ok(None);
+            }
+            let Some(target) = GateTarget::read(&store, &origin.terminal, origin.generation)
+                .map_err(store_failure)?
             else {
                 return Ok(None);
             };
@@ -310,6 +410,7 @@ impl Manager {
         store: &SharedStore,
         session: &Arc<Session>,
         scope: &GateScope,
+        origin: Option<&TurnOrigin>,
     ) -> Result<()> {
         let Some(process) = session.running() else {
             return Ok(());
@@ -341,6 +442,11 @@ impl Manager {
             // so an edit of a limit or a project's settings lands either
             // before this check or after the stop (accounts.md 4.4).
             let mut store = store.lock().expect("store poisoned");
+            if let Some(origin) = origin
+                && !origin.current(self, &store)?
+            {
+                return Ok(());
+            }
             let Some(role) = store.role_id(&session.id).map_err(store_failure)? else {
                 return Ok(());
             };
@@ -395,7 +501,9 @@ impl Manager {
                         AccountClient::ClaudeCode => adapter
                             .as_ref()
                             .is_some_and(|adapter| adapter.confirmed_idle(last_write)),
-                        AccountClient::Codex => process.turn_ended(last_write),
+                        AccountClient::Codex => adapter.as_ref().is_some_and(|adapter| {
+                            process.turn_ended(last_write, &adapter.binding.session)
+                        }),
                         _ => false,
                     };
                     // A turn that runs keeps the tab busy: the stop waits until
@@ -455,7 +563,7 @@ impl Manager {
                 trace("clear", "account.gate_clear");
                 drop(_fence);
                 drop(_order);
-                self.failback(service, store, &target.account, session)?;
+                self.failback(service, store, &target, session, origin)?;
             }
             Decision::Unknown(reason) => trace(reason, "account.gate_unknown"),
             // The stop waits for the end of the turn and a quiet tab; the next
@@ -503,11 +611,15 @@ impl Manager {
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
-        account: &str,
+        checked: &GateTarget,
         session: &Session,
+        origin: Option<&TurnOrigin>,
     ) -> Result<()> {
         use crate::wire::accounts::{LimitVerdict, MoveState, parse_limit_timestamp};
-        let Some(process) = session.running().filter(|_| session.moving().is_none()) else {
+        let account = checked.account.as_str();
+        let Some(process) = session.running().filter(|process| {
+            process.generation == checked.generation && session.moving().is_none()
+        }) else {
             return Ok(());
         };
         let input = process.writer.last_write();
@@ -543,6 +655,11 @@ impl Manager {
         };
         let (project, source, generation, revision, reset, window, proved) = {
             let db = store.lock().expect("store poisoned");
+            if let Some(origin) = origin
+                && !origin.current(self, &db)?
+            {
+                return Ok(());
+            }
             let Some(target) = GateTarget::read(&db, &session.id, process.generation)
                 .map_err(store_failure)?
                 .filter(|target| target.account == account)
@@ -639,6 +756,11 @@ impl Manager {
             let _order = operations.lock().expect("role operations poisoned");
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let db = store.lock().expect("store poisoned");
+            if let Some(origin) = origin
+                && !origin.current(self, &db)?
+            {
+                return Ok(());
+            }
             let Some(adapter) = db
                 .claude_generation(&session.id, process.generation)
                 .map_err(store_failure)?

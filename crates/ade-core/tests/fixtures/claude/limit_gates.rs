@@ -1022,6 +1022,36 @@ fn a_turn_that_ends_right_after_its_input_stops_only_once_the_tab_is_quiet() {
 }
 
 #[test]
+fn a_completion_without_a_thread_leaves_a_reached_codex_gate_pending() {
+    let (mut fixture, gates, _, account) = codex_account(95);
+    let mut args = fixture.start_args();
+    args["client"] = json!("codex");
+    args["account_id"] = account.clone();
+    args["model"] = json!("gpt-5.2");
+    let started = ok(fixture.write("agent.start", args));
+    let terminal = &started["terminal"]["id"];
+    // This fake role has neither PTY writes nor output. The reached gate
+    // therefore has no quiet-period reason to defer an admitted turn.
+    fixture.report(
+        &started,
+        "codex_notify",
+        None,
+        json!({"type":"agent-turn-complete"}),
+    );
+    fixture.reading(&account, 95, unix_seconds() + 3_600);
+    fixture.ceiling(&account, json!(90));
+    let pending = gates.wait("account.gate_pending", terminal, 1);
+    assert_eq!(pending["reason"], "ceiling_reached");
+    assert_eq!(fixture.tab_state(&started), "running");
+    assert_eq!(gates.count("account.gate_stop"), 0);
+
+    fixture.codex_turn_end(&started);
+    let stop = gates.wait("account.gate_stop", terminal, 1);
+    assert_eq!(stop["reason"], "ceiling_reached");
+    fixture.wait_exited(&started);
+}
+
+#[test]
 fn a_file_picked_with_tab_then_sent_stops_the_idle_role_at_its_ceiling() {
     let (mut fixture, gates, _, account, started) = codex_role(95);
     let terminal = started["terminal"]["id"].clone();

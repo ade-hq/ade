@@ -944,6 +944,11 @@ export type Wire = {
       result: Common_task_get_result;
       idempotent: false;
     };
+    "task.diff": {
+      args: Common_task_diff_args;
+      result: Common_task_diff_result;
+      idempotent: false;
+    };
     "task.events": {
       args: Common_task_events_args;
       result: Common_task_events_result;
@@ -2854,6 +2859,22 @@ export type Common_task_get_result = {
   task: Common_TaskDetail;
 };
 
+export type Common_task_diff_args = {
+  task_id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  base: Common_CommitId;
+  head: Common_CommitId;
+};
+
+export type Common_task_diff_result = {
+  task_id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  base: Common_CommitId;
+  head: Common_CommitId;
+  files: Common_TaskDiffFile[];
+  truncated: boolean;
+};
+
 export type Common_task_events_args = {
   task_id: Common_Uuid7;
   before_n?: number;
@@ -3061,6 +3082,7 @@ export type Common_mail_send_args = {
   kind?: "note" | "question" | "answer";
   text: Common_TaskMailText;
   task_id?: Common_Uuid7;
+  expected_task?: Common_ExpectedTask;
   reply_to?: Common_Uuid7;
 };
 
@@ -5059,6 +5081,15 @@ export type Common_TaskDetail = {
   earlier_closes: Common_TaskClose[];
 } & Common_TaskSummary;
 
+export type Common_TaskDiffFile = {
+  status: "added" | "deleted" | "modified" | "renamed";
+  old_path: string | null;
+  new_path: string | null;
+  binary: boolean;
+  truncated: boolean;
+  lines: Common_TaskDiffLine[];
+};
+
 export type Common_TaskEvent = {
   n: number;
   task_id: Common_Uuid7;
@@ -5239,6 +5270,12 @@ export type Common_TaskMailTo =
     };
 
 export type Common_TaskMailText = string;
+
+export type Common_ExpectedTask = {
+  assignment_id: Common_Uuid7;
+  base: Common_CommitId;
+  head: Common_CommitId;
+};
 
 export type Common_TaskMail = {
   id: Common_Uuid7;
@@ -7000,6 +7037,13 @@ export type Common_TaskClose = {
   )[];
   by: Common_TaskActor;
   at: Common_Timestamp;
+};
+
+export type Common_TaskDiffLine = {
+  kind: "context" | "add" | "delete" | "hunk";
+  old_line: number | null;
+  new_line: number | null;
+  text: string;
 };
 
 export type Common_TaskPullRequestUrl = string;

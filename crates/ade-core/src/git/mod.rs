@@ -11,6 +11,7 @@ mod registry;
 mod remove;
 mod review;
 mod runner;
+mod task_diff;
 #[cfg(test)]
 mod tests;
 
@@ -43,10 +44,11 @@ pub use remove::remove_worktree;
 pub(crate) use remove::remove_worktree_with_approval;
 pub(crate) use review::{ProjectedTree, commit_tree, review_diff, transplant_tree};
 pub(crate) use runner::{
-    CommandResult, IsolatedReads, read_isolated, redact_url_userinfo, run_git_read_bounded,
-    sandbox_git,
+    CommandResult, ComparisonReads, IsolatedReads, read_isolated, redact_url_userinfo,
+    run_git_read_bounded, sandbox_git,
 };
 pub use runner::{GitOutput, GitRunner, refresh_git, run_git_read};
+pub(crate) use task_diff::Comparison;
 
 /// One record from Git's NUL-delimited worktree list (§4.4.2).
 #[derive(Debug, Clone, PartialEq, Eq)]

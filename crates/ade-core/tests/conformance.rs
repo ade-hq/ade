@@ -192,6 +192,9 @@ fn response(example: &Example) -> Value {
         "tasks.schema.json#/$defs/task_get_response" => {
             round_trip::<Success<tasks::TaskGetResult>>(example)
         }
+        "tasks.schema.json#/$defs/task_diff_response" => {
+            round_trip::<Success<tasks::TaskDiffResult>>(example)
+        }
         "tasks.schema.json#/$defs/task_events_response" => {
             round_trip::<Success<tasks::TaskEventsResult>>(example)
         }

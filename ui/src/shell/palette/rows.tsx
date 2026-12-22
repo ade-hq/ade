@@ -3,7 +3,7 @@
 // is its label alone; the target, detail and reason describe it. It is a
 // button, as the palette's options were before, so a script that presses a
 // button by its name still finds it.
-import { For, Show, createUniqueId } from "solid-js";
+import { For, Show, createMemo, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { shortcutLabel } from "../../actions/keys";
 import type { ActionId, Platform } from "../../actions/types";
@@ -77,6 +77,8 @@ const icons: Record<ActionId, () => JSX.Element> = {
   "palette.clearRecent": RestartIcon,
 };
 
+const runStopIcon = () => <RunStopIcon />;
+
 /**
  * A tab's or a section's own icon, as its tab bar and the rail draw it
  * (ADE-281), and the stop of a run that «Запустить» would end.
@@ -95,25 +97,37 @@ function placeIcon(row: Row): (() => JSX.Element) | undefined {
     row.state.kind === "ready" &&
     row.state.detail === strings.actions.details.runLive
   )
-    return () => <RunStopIcon />;
+    return runStopIcon;
   return undefined;
 }
 
 /** The label with the parts the query matched in bold. */
 function Marked(props: { row: Row }) {
-  const parts = () => {
-    const label = props.row.label;
-    const out: { text: string; strong: boolean }[] = [];
-    let at = 0;
-    for (const [start, end] of props.row.marks) {
-      if (start < at) continue;
-      if (start > at) out.push({ text: label.slice(at, start), strong: false });
-      out.push({ text: label.slice(start, end), strong: true });
-      at = end;
-    }
-    if (at < label.length) out.push({ text: label.slice(at), strong: false });
-    return out;
-  };
+  const parts = createMemo(
+    () => {
+      const { label, marks } = props.row;
+      const out: { text: string; strong: boolean }[] = [];
+      let at = 0;
+      for (const [start, end] of marks) {
+        if (start < at) continue;
+        if (start > at)
+          out.push({ text: label.slice(at, start), strong: false });
+        out.push({ text: label.slice(start, end), strong: true });
+        at = end;
+      }
+      if (at < label.length) out.push({ text: label.slice(at), strong: false });
+      return out;
+    },
+    {
+      // A press can land on a highlighted part inside the option.
+      equals: (previous, next) =>
+        previous.length === next.length &&
+        previous.every(
+          (part, at) =>
+            part.text === next[at]?.text && part.strong === next[at]?.strong,
+        ),
+    },
+  );
   return (
     <For each={parts()}>
       {(part) => (part.strong ? <strong>{part.text}</strong> : part.text)}
@@ -143,14 +157,11 @@ export function PaletteRow(props: {
     const state = props.row.state;
     return state.kind === "ready" ? (state.detail ?? "") : state.reason;
   };
-  const Icon = () => {
+  const icon = () => {
     const row = props.row;
-    if (row.client) return <ClientMark client={row.client} />;
-    if (row.kind === "more" || row.kind === "all") return <MoreIcon />;
-    if (row.kind === "note") return <InfoIcon />;
-    const draw =
-      placeIcon(row) ?? (row.id ? icons[row.id] : undefined) ?? GridIcon;
-    return draw();
+    if (row.kind === "more" || row.kind === "all") return MoreIcon;
+    if (row.kind === "note") return InfoIcon;
+    return placeIcon(row) ?? (row.id ? icons[row.id] : undefined) ?? GridIcon;
   };
   const described = () =>
     [props.row.chip ? chipId : "", line() ? lineId : ""]
@@ -175,7 +186,16 @@ export function PaletteRow(props: {
         }}
       >
         <span class="palette-mark" aria-hidden="true">
-          <Icon />
+          <Show
+            when={props.row.client}
+            fallback={
+              <Show when={icon()} keyed>
+                {(draw) => draw()}
+              </Show>
+            }
+          >
+            {(client) => <ClientMark client={client()} />}
+          </Show>
         </span>
         <span class="palette-text">
           <span class="palette-line">

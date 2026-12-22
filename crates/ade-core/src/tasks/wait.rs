@@ -57,9 +57,10 @@ struct State {
     main: HashMap<String, Main>,
     /// By mailbox: the waits beside it.
     side: HashMap<String, usize>,
-    /// By role id: its open waits, and when the last one ended.
+    /// By role id, including predecessor waits that have yet to finish.
     open: HashMap<String, usize>,
-    ended: HashMap<String, Millis>,
+    /// By role id, with at most one generation's quiet clock per role.
+    quiet: HashMap<String, GenerationWaits>,
     /// Waits whose answer was not sent yet, by ticket.
     owed: HashMap<u64, Answer>,
 }
@@ -69,6 +70,60 @@ struct Main {
     /// It takes every message, not only the notices of `tasks`.
     mail: bool,
     tasks: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct GenerationKey {
+    terminal: String,
+    generation: u64,
+}
+
+struct GenerationWaits {
+    key: GenerationKey,
+    open: usize,
+    last_end: Option<Millis>,
+}
+
+impl GenerationWaits {
+    fn new(key: &GenerationKey) -> Self {
+        Self {
+            key: key.clone(),
+            open: 0,
+            last_end: None,
+        }
+    }
+}
+
+struct TrackedRole {
+    id: String,
+    generation: Option<GenerationKey>,
+}
+
+impl TrackedRole {
+    fn of(store: &Store, caller: &Caller) -> Result<Option<Self>, TaskFault> {
+        let Caller::Role {
+            role_id,
+            terminal_id,
+            generation,
+            ..
+        } = caller
+        else {
+            return Ok(None);
+        };
+        // The authenticated call can reach registration after a relaunch.
+        // Only the currently linked generation can replace the quiet entry.
+        let current = store
+            .live_generation(role_id)
+            .map_err(|_| internal())?
+            .filter(|(terminal, active)| terminal == terminal_id && active == generation);
+        Ok(Some(Self {
+            id: role_id.clone(),
+            generation: current.map(|(terminal, generation)| GenerationKey {
+                terminal,
+                generation,
+            }),
+        }))
+    }
 }
 
 fn key(project: &str, holder: &TaskHolder) -> String {
@@ -98,13 +153,22 @@ impl Registry {
             })
     }
 
-    /// A generation with an open wait has not ended: it waits on purpose.
+    /// Reaping protects the whole role while any of its waits is open.
     pub(crate) fn open_for_role(&self, role: &str) -> bool {
         self.state().open.contains_key(role)
     }
 
-    pub(crate) fn last_end(&self, role: &str) -> Option<Millis> {
-        self.state().ended.get(role).copied()
+    pub(crate) fn quiet_activity(
+        &self,
+        role: &str,
+        terminal: &str,
+        generation: u64,
+    ) -> (bool, Option<Millis>) {
+        self.state()
+            .quiet
+            .get(role)
+            .filter(|waits| waits.key.terminal == terminal && waits.key.generation == generation)
+            .map_or((false, None), |waits| (waits.open != 0, waits.last_end))
     }
 
     /// An ordered stop answers every waiting call at once, from here: it
@@ -145,7 +209,7 @@ impl Registry {
     fn register(
         &self,
         mailbox: Option<String>,
-        role: Option<String>,
+        role: Option<TrackedRole>,
         main: Option<(bool, Vec<String>)>,
     ) -> Result<Place, TaskFault> {
         let mut state = self.state();
@@ -173,7 +237,7 @@ impl Registry {
             }
         }
         if let Some(role) = &place.role {
-            *state.open.entry(role.clone()).or_default() += 1;
+            state.start_role_wait(role);
         }
         drop(state);
         self.changed.notify_waiters();
@@ -184,7 +248,7 @@ impl Registry {
 /// A wait's entry in the registry.
 struct Place {
     mailbox: Option<String>,
-    role: Option<String>,
+    role: Option<TrackedRole>,
     main: Option<u64>,
 }
 
@@ -200,7 +264,7 @@ impl Registry {
         }
     }
 
-    fn leave(&self, place: &Place) {
+    fn leave(&self, place: &Place, clock: impl FnOnce() -> Millis) {
         let mut state = self.state();
         if let Some(mailbox) = &place.mailbox {
             match place.main {
@@ -220,19 +284,38 @@ impl Registry {
             }
         }
         if let Some(role) = &place.role {
-            state.end_role_wait(role);
+            state.end_role_wait(role, clock);
         }
     }
 }
 
 impl State {
-    fn end_role_wait(&mut self, role: &str) {
-        if let Some(open) = self.open.get_mut(role) {
+    fn start_role_wait(&mut self, role: &TrackedRole) {
+        *self.open.entry(role.id.clone()).or_default() += 1;
+        if let Some(key) = &role.generation {
+            let waits = self
+                .quiet
+                .entry(role.id.clone())
+                .or_insert_with(|| GenerationWaits::new(key));
+            if waits.key != *key {
+                *waits = GenerationWaits::new(key);
+            }
+            waits.open += 1;
+        }
+    }
+
+    fn end_role_wait(&mut self, role: &TrackedRole, clock: impl FnOnce() -> Millis) {
+        if let Some(open) = self.open.get_mut(&role.id) {
             *open -= 1;
             if *open == 0 {
-                self.open.remove(role);
+                self.open.remove(&role.id);
             }
-            self.ended.insert(role.to_owned(), now());
+        }
+        if let Some(waits) = self.quiet.get_mut(&role.id)
+            && role.generation.as_ref() == Some(&waits.key)
+        {
+            waits.open -= 1;
+            waits.last_end = Some(clock());
         }
     }
 }
@@ -240,30 +323,34 @@ impl State {
 /// Terminal and approval waits share the role's open-wait count with event waits.
 pub(crate) struct RoleWait {
     service: Arc<Service>,
-    role: String,
+    role: TrackedRole,
 }
 
 impl RoleWait {
     /// The caller holds the store lock so registration cannot cross a reap's rest fence.
-    pub(crate) fn track(service: &Arc<Service>, role: Option<&str>) -> Option<Self> {
-        let role = role?.to_owned();
-        *service
-            .mail
-            .waits
-            .state()
-            .open
-            .entry(role.clone())
-            .or_default() += 1;
-        Some(Self {
+    pub(crate) fn track(
+        service: &Arc<Service>,
+        store: &Store,
+        caller: &Caller,
+    ) -> Result<Option<Self>, TaskFault> {
+        let Some(role) = TrackedRole::of(store, caller)? else {
+            return Ok(None);
+        };
+        service.mail.waits.state().start_role_wait(&role);
+        Ok(Some(Self {
             service: service.clone(),
             role,
-        })
+        }))
     }
 }
 
 impl Drop for RoleWait {
     fn drop(&mut self) {
-        self.service.mail.waits.state().end_role_wait(&self.role);
+        self.service
+            .mail
+            .waits
+            .state()
+            .end_role_wait(&self.role, now);
     }
 }
 
@@ -285,8 +372,14 @@ pub(crate) struct EventWait {
 
 impl Drop for EventWait {
     fn drop(&mut self) {
-        if let Some(place) = &self.place {
-            self.service.mail.waits.leave(place);
+        self.leave(now);
+    }
+}
+
+impl EventWait {
+    pub(super) fn leave(&mut self, clock: impl FnOnce() -> Millis) {
+        if let Some(place) = self.place.take() {
+            self.service.mail.waits.leave(&place, clock);
         }
     }
 }
@@ -360,10 +453,7 @@ pub(crate) fn prepare(
         conditions.push((index as u64, condition));
     }
     let slot = service.pty.wait_slot()?;
-    let role = match caller {
-        Caller::Role { role_id, .. } => Some(role_id.clone()),
-        _ => None,
-    };
+    let role = TrackedRole::of(&store, caller)?;
     let place = service.mail.waits.register(
         reader
             .as_ref()

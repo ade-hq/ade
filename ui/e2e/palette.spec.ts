@@ -2,6 +2,7 @@
 // its reason, a project's actions, the phone's sheet, and its four states at
 // four widths in both languages for the PM's read.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { Result } from "../src/ipc/wire";
 import type {
@@ -98,6 +99,214 @@ async function wholeWords(page: Page) {
   );
   expect(split, "words broken across lines").toEqual([]);
 }
+
+test("a held Run option activates across an empty search reply (ADE-329)", async ({
+  page,
+}, testInfo) => {
+  const query = "Dev server";
+  const label = `Запустить: ${query}`;
+  const palette = racePalette(page);
+  const field = palette.getByRole("combobox");
+  const option = palette.getByRole("option", { name: label, exact: true });
+  const command = page.locator(
+    `[data-project-page="${raceProject.id}"] .run-tooltip [role="tooltip"]`,
+  );
+  const selectedTerminal = (id: string) =>
+    page.locator(`.project-terminals [role="tab"][data-terminal="${id}"]`);
+  const starts = () => page.evaluate(() => window.adePaletteRun.starts);
+  const intendedStart = [
+    { project_id: raceProject.id, revision: raceBinding.revision },
+  ];
+  const expectActiveOption = async () => {
+    await expect(option).toHaveAttribute("aria-selected", "true");
+    await expect(option).not.toHaveAttribute("aria-disabled", "true");
+    await expect(option.locator(".palette-chip")).toHaveText(raceProject.name);
+    await expect(field).toHaveAttribute(
+      "aria-activedescendant",
+      await option.evaluate((element) => element.id),
+    );
+    await expect(command).toHaveText(raceBinding.command);
+  };
+
+  let readEvidence: (() => Promise<object>) | undefined;
+  let failed = false;
+  const writeEvidence = async () => {
+    try {
+      const evidence = await readEvidence?.().catch(() => null);
+      await writeFile(
+        testInfo.outputPath("ade-329-palette-press.json"),
+        JSON.stringify(
+          { command: raceBinding.command, evidence: evidence ?? null },
+          null,
+          2,
+        ),
+      );
+    } catch (error) {
+      if (!failed) throw error;
+    }
+  };
+
+  try {
+    await addCoreBridge(page, runBridge, { ...raceBridge, holdSearch: query });
+    await ready(page, `/?project=${raceProject.id}&tab=terminals`);
+    const probe = await page.evaluateHandle(() => {
+      const identify = (row: Element | null) =>
+        row && {
+          id: row.id,
+          label: row.getAttribute("aria-label"),
+          project: row.querySelector(".palette-chip")?.textContent,
+        };
+      const asOption = (target: EventTarget | null) =>
+        target instanceof Element
+          ? target.closest('.command-palette [role="option"]')
+          : null;
+      let pressed: Element | null = null;
+      let releaseOption: Element | null = null;
+      let pressPoint: { x: number; y: number } | undefined;
+      let beforeUp: {
+        option: ReturnType<typeof identify>;
+        hit: ReturnType<typeof identify>;
+        pressedConnected: boolean;
+        sameAsPressed: boolean;
+        startCount: number;
+      } | null = null;
+      const events: {
+        type: string;
+        at: number;
+        trusted: boolean;
+        option: ReturnType<typeof identify>;
+        sameAsPressed: boolean;
+        sameAsReleaseOption: boolean;
+      }[] = [];
+      for (const type of [
+        "pointerdown",
+        "mousedown",
+        "pointerup",
+        "mouseup",
+        "click",
+      ] as const) {
+        document.addEventListener(
+          type,
+          (event) => {
+            const option = asOption(event.target);
+            if (type === "pointerdown") {
+              pressed = option;
+              pressPoint = { x: event.clientX, y: event.clientY };
+            }
+            events.push({
+              type,
+              at: performance.now(),
+              trusted: event.isTrusted,
+              option: identify(option),
+              sameAsPressed: option !== null && option === pressed,
+              sameAsReleaseOption: option !== null && option === releaseOption,
+            });
+          },
+          true,
+        );
+      }
+      return {
+        beforeUp(option: Element) {
+          releaseOption = option;
+          const hit =
+            pressPoint && document.elementFromPoint(pressPoint.x, pressPoint.y);
+          beforeUp = {
+            option: identify(option),
+            hit: identify(asOption(hit ?? null)),
+            pressedConnected: pressed?.isConnected ?? false,
+            sameAsPressed: option === pressed,
+            startCount: window.adePaletteRun.starts.length,
+          };
+        },
+        read() {
+          const { search, starts } = window.adePaletteRun;
+          return {
+            search: search && {
+              heldAt: search.heldAt,
+              releasedAt: search.releasedAt,
+            },
+            events,
+            beforeUp,
+            paletteOpen:
+              document.querySelector(".command-palette[open]") !== null,
+            startCount: starts.length,
+            starts,
+          };
+        },
+      };
+    });
+    const read = () => probe.evaluate((state) => state.read());
+    readEvidence = read;
+
+    await expect(selectedTerminal(raceShell.id)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await page.keyboard.press("Control+K");
+    await field.fill(query);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.adePaletteRun.search?.heldAt ?? null),
+      )
+      .not.toBeNull();
+    await option.hover();
+    await expectActiveOption();
+    await page.mouse.down();
+    expect((await read()).events).toContainEqual(
+      expect.objectContaining({
+        type: "pointerdown",
+        trusted: true,
+        option: expect.objectContaining({ label, project: raceProject.name }),
+      }),
+    );
+
+    await page.evaluate(async () => {
+      window.adePaletteRun.search?.release();
+      // The reply resolves the real search promise. Observe the following render.
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+    });
+    await expectActiveOption();
+    await option.evaluate((element, state) => state.beforeUp(element), probe);
+    const held = await read();
+    expect(held.search?.releasedAt).toEqual(expect.any(Number));
+    expect(held.beforeUp?.startCount).toBe(0);
+    await page.mouse.up();
+
+    await expect(palette).toBeHidden();
+    expect((await read()).events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "pointerup",
+          trusted: true,
+          sameAsReleaseOption: true,
+        }),
+        expect.objectContaining({
+          type: "click",
+          trusted: true,
+          sameAsReleaseOption: true,
+        }),
+      ]),
+    );
+    await expect.poll(starts).toEqual(intendedStart);
+    await expect(selectedTerminal(raceShell.id)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await answerStart(page);
+    await expect(selectedTerminal(runTerminal.id)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(await starts()).toEqual(intendedStart);
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    await writeEvidence();
+  }
+});
 
 test.describe("the palette's keys", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
@@ -462,6 +671,8 @@ type RunSetup = FixtureBuild & {
   live?: string[];
   /** The core holds its answers to `project.run.show` until `release()`. */
   held?: boolean;
+  /** Hold one search answer for this exact query. */
+  holdSearch?: string;
   terminals?: Common_Terminal[];
   /** A start waits for `answerStart()`, which opens the first terminal. */
   holdStarts?: boolean;
@@ -502,6 +713,11 @@ declare global {
       finish(projectId: string): void;
       /** The held answers go out, and the next ones at once. */
       release(): void;
+      search?: {
+        heldAt: number | null;
+        releasedAt: number | null;
+        release(): void;
+      };
       /** The held start succeeds: the core opened its terminal. */
       answerStart(): void;
       threadReads: number;
@@ -575,6 +791,7 @@ function runBridge(setup: RunSetup) {
   for (const projectId of setup.live ?? []) runs.set(projectId, going());
   let held = setup.held === true;
   const holding: (() => void)[] = [];
+  let answerSearch: (() => void) | undefined;
   const starting: (() => void)[] = [];
   const readingThread: ((refused: boolean) => void)[] = [];
   let threadAvailable = false;
@@ -625,6 +842,21 @@ function runBridge(setup: RunSetup) {
       held = false;
       for (const answer of holding.splice(0)) answer();
     },
+    ...(setup.holdSearch === undefined
+      ? {}
+      : {
+          search: {
+            heldAt: null,
+            releasedAt: null,
+            release() {
+              const search = window.adePaletteRun.search;
+              if (!search || !answerSearch) return;
+              search.releasedAt = performance.now();
+              answerSearch();
+              answerSearch = undefined;
+            },
+          },
+        }),
     answerStart() {
       for (const answer of starting.splice(0)) answer();
     },
@@ -830,13 +1062,24 @@ function runBridge(setup: RunSetup) {
             }
             break;
           }
-          case "search.query":
-            reply({
-              hits: setup.thread ? [setup.thread.hit] : [],
-              skipped: [],
-              truncated: [],
-            });
+          case "search.query": {
+            const answer = () =>
+              reply({
+                hits: setup.thread ? [setup.thread.hit] : [],
+                skipped: [],
+                truncated: [],
+              });
+            const search = window.adePaletteRun.search;
+            if (
+              search &&
+              search.heldAt === null &&
+              data.args.text === setup.holdSearch
+            ) {
+              search.heldAt = performance.now();
+              answerSearch = answer;
+            } else answer();
             break;
+          }
           case "project.run.show": {
             const answer = () =>
               reply({
@@ -1769,6 +2012,239 @@ async function step(palette: Locator, label: string, about: string) {
   await pick(palette, label, about);
 }
 
+/** Samples the RU 390 model step without adding calls between its actions. */
+function recordModelStep(page: Page) {
+  return page.evaluateHandle(() => {
+    const paletteSelector = "dialog.command-palette";
+    const optionSelector = '[role="option"]';
+    const listSelector = '[role="listbox"]';
+    const label = "Сменить модель…";
+    const watched = document.querySelector<HTMLDialogElement>(paletteSelector);
+    if (!watched) throw new Error("Palette recorder could not find the dialog");
+
+    const eventTypes = [
+      "pointerdown",
+      "pointerup",
+      "pointercancel",
+      "mousedown",
+      "mouseup",
+      "click",
+    ] as const;
+    const listeners = new AbortController();
+    const identityLimit = 256;
+    const identities = new WeakMap<Event | Node, number>();
+    let nextIdentity = 0;
+    let identityOverflow = false;
+    const identify = (object: Event | Node) => {
+      const known = identities.get(object);
+      if (known !== undefined) return known;
+      if (nextIdentity === identityLimit) {
+        identityOverflow = true;
+        return null;
+      }
+      identities.set(object, ++nextIdentity);
+      return nextIdentity;
+    };
+    const node = (element: Node | null) =>
+      element && { id: identify(element), connected: element.isConnected };
+
+    type Entry = { order: number; at: number; type: string };
+    type History = { dropped: number; entries: Entry[] };
+    const histories = new Map<string, History>();
+    let order = 0;
+    let samplingErrors = 0;
+    const append = <T extends object>(type: string, limit: number, data: T) => {
+      let history = histories.get(type);
+      if (!history) {
+        history = { dropped: 0, entries: [] };
+        histories.set(type, history);
+      }
+      if (history.entries.length === limit) {
+        history.entries.shift();
+        history.dropped++;
+      }
+      history.entries.push({
+        ...data,
+        order: ++order,
+        at: performance.now(),
+        type,
+      });
+    };
+    const observeSafely = (observe: () => void) => {
+      try {
+        observe();
+      } catch {
+        samplingErrors++;
+      }
+    };
+    const foundNote = (list: Element) => {
+      const note = list.querySelector(
+        '[data-group="found"] [data-kind="note"]',
+      );
+      if (!note) return "no-note";
+      switch (note.querySelector(".palette-reason")?.textContent) {
+        case "adehq не ответил на поиск. Попробуйте ещё раз.":
+          return "failed";
+        case "Нет связи с adehq.":
+          return "offline";
+        case "Эта версия adehq на компьютере не ищет задачи и почту.":
+          return "unsupported";
+      }
+      return note.getAttribute("aria-label") ===
+        "Поиск идёт по последним 5\u00a0000 задачам и сообщениям"
+        ? "limited"
+        : "unknown-note";
+    };
+
+    let previousState: string | undefined;
+    let dialogChanged = false;
+    const sample = (
+      source: "initial" | "input" | "mutation" | "event" | "final",
+    ) => {
+      const dialog = watched.isConnected
+        ? watched
+        : document.querySelector<HTMLDialogElement>(paletteSelector);
+      dialogChanged ||= dialog !== watched;
+      const list = dialog?.querySelector(listSelector) ?? null;
+      const field =
+        dialog?.querySelector<HTMLInputElement>('[role="combobox"]');
+      const options = list?.querySelectorAll(
+        `${optionSelector}[aria-label="${label}"]`,
+      );
+      let command: Element | null = null;
+      let target: Element | null = null;
+      for (const option of options ?? []) {
+        if (option.matches('[data-kind="step"]')) command ??= option;
+        if (
+          option.matches('[data-kind="action"]') &&
+          option.querySelector(".palette-chip")?.textContent ===
+            "Разработчик 2 · Платёжный шлюз"
+        )
+          target ??= option;
+      }
+      const state = {
+        dialog: node(dialog),
+        list: node(list),
+        open: dialog?.open ?? null,
+        step: dialog ? dialog.querySelector(".palette-crumbs") !== null : null,
+        query: !field
+          ? null
+          : field.value === ""
+            ? "empty"
+            : field.value === label
+              ? "command"
+              : "other",
+        command: node(command),
+        target: node(target),
+        found: list ? foundNote(list) : null,
+      };
+      const serialized = JSON.stringify(state);
+      if (source === "final" || serialized !== previousState) {
+        append("state", 32, { source, ...state });
+        previousState = serialized;
+      }
+    };
+
+    const observer = new MutationObserver(() =>
+      observeSafely(() => sample("mutation")),
+    );
+    const stop = () => {
+      observer.disconnect();
+      listeners.abort();
+    };
+    try {
+      observer.observe(watched, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ["open", "data-kind", "data-group", "aria-label"],
+      });
+      if (watched.parentNode)
+        observer.observe(watched.parentNode, { childList: true });
+      document.addEventListener(
+        "input",
+        (event) => {
+          if (event.target instanceof Node && watched.contains(event.target))
+            observeSafely(() => sample("input"));
+        },
+        { capture: true, passive: true, signal: listeners.signal },
+      );
+      for (const type of eventTypes) {
+        for (const phase of ["capture", "bubble"] as const) {
+          document.addEventListener(
+            type,
+            (event) => {
+              if (!event.isTrusted) return;
+              observeSafely(() => {
+                const path = event.composedPath();
+                const match = (selector: string) =>
+                  path.find(
+                    (item): item is Element =>
+                      item instanceof Element && item.matches(selector),
+                  ) ?? null;
+                const dialog = match(paletteSelector);
+                append(`${type}:${phase}`, 8, {
+                  event: identify(event),
+                  trusted: true,
+                  x: event.clientX,
+                  y: event.clientY,
+                  hit: node(event.target instanceof Node ? event.target : null),
+                  option: node(dialog && match(optionSelector)),
+                  list: node(dialog && match(listSelector)),
+                  dialog: node(dialog),
+                });
+                sample("event");
+              });
+            },
+            {
+              capture: phase === "capture",
+              passive: true,
+              signal: listeners.signal,
+            },
+          );
+        }
+      }
+      observeSafely(() => sample("initial"));
+    } catch (error) {
+      stop();
+      throw error;
+    }
+
+    return (collect: boolean) => {
+      stop();
+      if (!collect) return null;
+      observeSafely(() => sample("final"));
+      return {
+        entries: [...histories.values()]
+          .flatMap(({ entries }) => entries)
+          .sort((a, b) => a.order - b.order),
+        counts: Object.fromEntries(
+          [
+            ...eventTypes.flatMap((type) => [
+              `${type}:capture`,
+              `${type}:bubble`,
+            ]),
+            "state",
+          ].map((type) => {
+            const history = histories.get(type);
+            return [
+              type,
+              {
+                retained: history?.entries.length ?? 0,
+                dropped: history?.dropped ?? 0,
+              },
+            ];
+          }),
+        ),
+        samplingErrors,
+        identityOverflow,
+        dialogChanged,
+      };
+    };
+  });
+}
+
 /** The run fixture's record of `key`, once it has `count` items. */
 async function reached(
   page: Page,
@@ -2489,7 +2965,7 @@ for (const width of [390, 800]) {
     test.use({ locale: "ru-RU", viewport: { width, height: 700 } });
 
     for (const row of [...terminalArrivals, ...roleArrivals, ...taskArrivals])
-      test(row.name, async ({ page }) => {
+      test(row.name, async ({ page }, info) => {
         const at = "2026-12-18T02:00:00.000Z";
         // What «Недавние» keeps: found tasks and messages.
         if (row.kept)
@@ -2553,47 +3029,84 @@ for (const width of [390, 800]) {
         const before = await layout(page);
         expect(before.scroll).toBeGreaterThan(0);
 
-        await page.keyboard.press("Control+K");
-        await expect(palette.getByRole("combobox")).toBeFocused();
-        await row.choose(palette, page);
-        await expect(palette).toBeHidden();
-        const moved = row.keepAfterChoose ? await layout(page) : undefined;
-        // Where the browser left the focus after the owner's own click.
-        if (row.keepAfterChoose)
-          await page.evaluate(() =>
-            (document.activeElement ?? document.body).setAttribute(
-              "data-focus-kept",
-              "",
-            ),
-          );
-        await row.after?.(page);
-        await expect(page).toHaveURL(
-          new RegExp(`[?&]project=${row.to.project}(?:&|$)`),
-        );
-        if (row.to.tab === "overview")
-          await expect(page).not.toHaveURL(/[?&]tab=/);
-        else
-          await expect(page).toHaveURL(
-            new RegExp(`[?&]tab=${row.to.tab}(?:&|$)`),
-          );
-        if (row.keepAfterChoose) {
-          await frames(page);
-          expect(await layout(page)).toEqual(moved);
-          expect(
+        const observeModelStep =
+          width === 390 && row.name === "«Сменить модель…» (review B40)";
+        const recorder = observeModelStep
+          ? await recordModelStep(page).catch(() => null)
+          : null;
+        let failed = false;
+        try {
+          await page.keyboard.press("Control+K");
+          await expect(palette.getByRole("combobox")).toBeFocused();
+          await row.choose(palette, page);
+          await expect(palette).toBeHidden();
+          const moved = row.keepAfterChoose ? await layout(page) : undefined;
+          // Where the browser left the focus after the owner's own click.
+          if (row.keepAfterChoose)
             await page.evaluate(() =>
-              (document.activeElement ?? document.body).hasAttribute(
+              (document.activeElement ?? document.body).setAttribute(
                 "data-focus-kept",
+                "",
               ),
-            ),
-          ).toBe(true);
-          return;
+            );
+          await row.after?.(page);
+          await expect(page).toHaveURL(
+            new RegExp(`[?&]project=${row.to.project}(?:&|$)`),
+          );
+          if (row.to.tab === "overview")
+            await expect(page).not.toHaveURL(/[?&]tab=/);
+          else
+            await expect(page).toHaveURL(
+              new RegExp(`[?&]tab=${row.to.tab}(?:&|$)`),
+            );
+          if (row.keepAfterChoose) {
+            await frames(page);
+            expect(await layout(page)).toEqual(moved);
+            expect(
+              await page.evaluate(() =>
+                (document.activeElement ?? document.body).hasAttribute(
+                  "data-focus-kept",
+                ),
+              ),
+            ).toBe(true);
+            return;
+          }
+          const focus = row.focus ?? null;
+          const anywhere = row.ordinary === true;
+          await expect.poll(() => landed(page, focus, anywhere)).toBe(true);
+          await frames(page);
+          expect(await layout(page)).toEqual(kept ?? before);
+          expect(await landed(page, focus, anywhere)).toBe(true);
+        } catch (error) {
+          failed = true;
+          throw error;
+        } finally {
+          if (observeModelStep) {
+            // A closed page, expired test or failed artifact write must preserve
+            // the exercise's original result.
+            const evidence = await recorder
+              ?.evaluate((stop, collect) => stop(collect), failed)
+              .catch(() => null);
+            await recorder?.dispose().catch(() => {});
+            if (failed) {
+              try {
+                await writeFile(
+                  info.outputPath("ade-397-model-step.json"),
+                  JSON.stringify(
+                    {
+                      evidence: evidence ?? null,
+                      unavailable: evidence ? null : recorder ? "read" : "arm",
+                    },
+                    null,
+                    2,
+                  ),
+                );
+              } catch {
+                // Diagnostic only.
+              }
+            }
+          }
         }
-        const focus = row.focus ?? null;
-        const anywhere = row.ordinary === true;
-        await expect.poll(() => landed(page, focus, anywhere)).toBe(true);
-        await frames(page);
-        expect(await layout(page)).toEqual(kept ?? before);
-        expect(await landed(page, focus, anywhere)).toBe(true);
       });
   });
 }
@@ -2607,12 +3120,13 @@ const runTerminal = {
   state: "exited" as const,
   exit: raceShell.exit,
 };
+const raceBinding = runBinding(raceProject, "Dev server", raceAt, true);
 const raceBridge = {
   locale: "ru" as const,
   at: raceAt,
   projects: [raceProject],
   bindings: {
-    [raceProject.id]: runBinding(raceProject, "Dev server", raceAt, true),
+    [raceProject.id]: raceBinding,
   },
   terminals: [raceShell],
   holdStarts: true,

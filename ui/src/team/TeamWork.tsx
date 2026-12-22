@@ -19,6 +19,7 @@ import type { JSX } from "@solidjs/web";
 import { visits } from "../actions/hosts";
 import { isRendered } from "../format";
 import { LimitsCard } from "../overview/LimitsCard";
+import { TaskInspection } from "../overview/TaskChanges";
 import { strings } from "../strings";
 import { AgentView } from "./AgentView";
 import type { ProjectTeam } from "./project-team";
@@ -30,12 +31,14 @@ import type { TeamSession } from "./session";
 import { NewBoardTask } from "./BoardTaskForm";
 import { TaskBoard, type BoardFilters, type BoardLimits } from "./TaskBoard";
 import { TaskDetail } from "./TaskDetail";
+import type { TaskInspectionSlot } from "./task-actions";
 import type { MessageAsk } from "./TaskParts";
 import "./team.css";
 import "./board.css";
 import "./sprints.css";
 
 const text = strings.team;
+const taskInspection: TaskInspectionSlot = TaskInspection;
 
 export type TeamTab = Extract<ProjectTab, "tasks" | "agents">;
 const teamTabs: readonly TeamTab[] = ["tasks", "agents"];
@@ -273,6 +276,9 @@ function TabArea(props: {
             session={props.session}
             taskId={id}
             message={message()}
+            active={props.open}
+            single={props.single}
+            TaskInspection={taskInspection}
             backLabel={backLabel()}
             onBack={() => props.nav.back(props.tab)}
             onOpenAgent={openAgent}

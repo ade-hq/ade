@@ -4,6 +4,7 @@
 // The demo source implements it, and in the desktop window the core-backed
 // source (core-source.ts) does, with the core's actions on top.
 import { createContext } from "solid-js";
+import type { StoreStartup } from "../core/store-diagnostics";
 import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type {
@@ -320,8 +321,12 @@ export interface CoreActions {
   search(args: Args<"search.query">): Promise<Result<"search.query">>;
   /** One message of a team project, by its id; null when it is not there. */
   mail(projectId: string, id: string): Promise<Common_TaskMail | null>;
-  /** The core's state from its subscription, null before the first snapshot. */
+  /** The core's state on this connection, from startup status or the live subscription. */
   coreState(): CoreState | null;
+  /** The current core's startup status, independent of the projects subscription. */
+  startupStore(): StoreStartup | null;
+  /** A snapshot already received in this window, for the startup screen's project rail. */
+  cachedProjects(): readonly Project[] | null;
   retry(): void;
   /** The projects folder the core reads, once connected. */
   projectsRoot(): string | null;

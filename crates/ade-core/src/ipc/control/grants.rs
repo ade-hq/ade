@@ -103,6 +103,7 @@ const TABLE: &[Row] = &[
         ops: &[
             "task.list",
             "task.get",
+            "task.diff",
             "task.events",
             "task.report",
             "task.policy.get",
@@ -555,6 +556,10 @@ pub(in crate::ipc) fn scope(
                 .and_then(Value::as_str),
         ),
         Request::TaskGet(call) => task_in_project(store, &call.args.task, project)?,
+        Request::TaskDiff(call) => {
+            call.args.project_id == project
+                && task_id_in_project(store, &call.args.task_id, project)?
+        }
         Request::TaskReport(call) => store
             .task_report(&call.args.report_id)
             .map_err(|_| internal())?
@@ -890,6 +895,7 @@ fn feature_enabled(features: Features, op: &str) -> bool {
             || features.control)
         && (!crate::wire::usage::OPS.contains(&op) || features.usage)
         && (!crate::wire::tasks::OPS.contains(&op) || features.tasks)
+        && (op != crate::wire::tasks::DIFF_OP || features.task_diff)
         && (op != "agent.start with task" || features.tasks)
 }
 
@@ -1131,6 +1137,7 @@ pub(in crate::ipc) fn context(
                     | "worktree.remove"
                     | "task.list"
                     | "task.get"
+                    | "task.diff"
                     | "task.events"
                     | "task.report"
                     | "task.policy.get"

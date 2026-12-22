@@ -9,6 +9,7 @@ use std::{
 
 use crate::{
     homes::codex_process::{ProcessStamp, Recorded},
+    ipc::Caller,
     pty::GateScope,
     store::account_plan::{AccountOverflowEntry, AccountPlan, AccountPlanEntry},
     supervisor::timestamp,
@@ -203,6 +204,17 @@ fn fake_codex_with_probe(
     core: &Core,
     on_sign_in: impl Fn(&ProcCtx) + Send + Sync + 'static,
 ) -> mpsc::Receiver<Launch> {
+    fake_codex_with_requests(core, move |ctx, method| {
+        if method == "account/read" {
+            on_sign_in(ctx);
+        }
+    })
+}
+
+fn fake_codex_with_requests(
+    core: &Core,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
     let program = core.root.path().join("bin/codex");
     // The fake process table runs this program. Give the launcher a native shape
     // so the test can supply its observation of the spawned Codex process.
@@ -214,13 +226,12 @@ fn fake_codex_with_probe(
         } else if args == ["app-server"] {
             let mut buffer = Vec::new();
             while let Some(request) = protocol_line(&ctx, &mut buffer) {
-                let result = match request["method"].as_str() {
-                    Some("initialize") => json!({"userAgent":"fixture"}),
-                    Some("account/read") => {
-                        on_sign_in(&ctx);
-                        json!({"requiresOpenaiAuth":true,"account":{"type":"chatgpt","planType":"plus"}})
-                    }
-                    Some("account/rateLimits/read") => json!({"rateLimits":{"limitId":"codex","primary":{
+                let method = request["method"].as_str().unwrap_or_default();
+                on_request(&ctx, method);
+                let result = match method {
+                    "initialize" => json!({"userAgent":"fixture"}),
+                    "account/read" => json!({"requiresOpenaiAuth":true,"account":{"type":"chatgpt","planType":"plus"}}),
+                    "account/rateLimits/read" => json!({"rateLimits":{"limitId":"codex","primary":{
                         "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600,
                     }}}),
                     _ => continue,
@@ -1007,6 +1018,449 @@ async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: boo
         .await
         .expect("the Codex hook disconnects")
         .unwrap();
+}
+
+async fn start_codex(owner: &mut Client, project: &str, account: &Account, key: &str) -> Value {
+    ok(&owner
+        .mutation(
+            "agent.start",
+            json!({"project_id":project, "role":{"key":key,"title":key}, "client":"codex",
+                "account_id":account.id, "model":"gpt-6.2-sol", "effort":"high",
+                "cwd":{"kind":"project"}, "control":{"set":"worker"}, "prompt":"Fixture brief"}),
+            Uuid::now_v7(),
+        )
+        .await)
+    .clone()
+}
+
+async fn codex_wait(owner: &mut Client, terminal: &Value, conditions: Value) -> Value {
+    ok(&owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch":[{"terminal_id":terminal["id"],"generation":terminal["generation"]}],
+                "until":conditions,"wait_ms":0,
+            }),
+        )
+        .await)
+    .clone()
+}
+
+async fn codex_notify(owner: &mut Client, terminal: &Value, thread: &str) -> Value {
+    let payload = json!({"type":"agent-turn-complete","thread-id":thread,"turn-id":Uuid::now_v7()});
+    owner
+        .send(&json!({"t":"ntf","op":"adapter.report","args":{
+            "terminal_id":terminal["id"], "generation":terminal["generation"],
+            "source":"codex_notify","event":null,"payload":payload,
+            "truncated":false,"payload_bytes":payload.to_string().len(),
+        }}))
+        .await;
+    // The same connection awaits notification handling before reading this request.
+    codex_wait(owner, terminal, json!(["turn_ended", "brief_running"])).await
+}
+
+fn codex_native_event(core: &Core, terminal: &Value, launch: &Launch, event: &str, payload: Value) {
+    use crate::{agents::ReportOutcome, wire::agents::ReportArgs};
+    let host = ProcessStamp {
+        pid: launch.pid,
+        start: 1,
+    };
+    let report: ReportArgs = serde_json::from_value(json!({
+        "terminal_id":terminal["id"], "generation":terminal["generation"],
+        "source":"codex_hook", "event":event, "payload":payload,
+        "truncated":false, "payload_bytes":payload.to_string().len(),
+        "host":{"pid":host.pid,"start":host.start},
+    }))
+    .unwrap();
+    let service = core.service();
+    assert!(matches!(
+        service.pty.adapter_report(&service, &report, Some(host)),
+        ReportOutcome::Accepted
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_notify_uses_the_current_verified_thread_and_rechecks_return_stop() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let terminal = &started["terminal"];
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    prove_codex(&core, terminal, &launch, false).await;
+
+    let display = codex_wait(&mut owner, terminal, json!(["turn_ended"])).await;
+    assert_eq!(display["tabs"][0]["agent_state"], "waiting_input");
+    assert_eq!(display["met"][0]["condition"], "turn_ended");
+    assert!(display["tabs"][0]["at_rest"].is_null());
+
+    // Approval replaces WaitingInput, giving the callback an independent
+    // observation path and retaining a pending return during the retry.
+    codex_native_event(
+        &core,
+        terminal,
+        &launch,
+        "PermissionRequest",
+        json!({"session_id":launch.session}),
+    );
+    let conflict = codex_notify(&mut owner, terminal, "another-thread").await;
+    assert_eq!(conflict["tabs"][0]["agent_state"], "waiting_approval");
+    assert_eq!(conflict["met"], json!([]), "{conflict}");
+    let service = core.service();
+    let id = terminal["id"].as_str().unwrap();
+    let caller = Caller::Role {
+        role_id: started["role"]["id"].as_str().unwrap().into(),
+        terminal_id: id.into(),
+        generation: 1,
+        seat: crate::wire::control::ControlSet::Worker,
+    };
+    // Seed the durable action written by task.return. Intake, arming and
+    // both retries go through the production paths.
+    core.db().execute(
+        "INSERT INTO task_return_stops (terminal_id, generation, owner_input, observation) VALUES (?1, 1, 0, 0)",
+        [id],
+    ).unwrap();
+    service.pty.arm_return_stop(&service, &caller);
+    let matching = codex_notify(&mut owner, terminal, &launch.session).await;
+    assert_eq!(matching["met"].as_array().unwrap().len(), 2, "{matching}");
+    assert!(!service.pty.test_retry_return_stop(&service, id));
+    write_codex_rollout(&account, &launch);
+    wait("the bound rollout becomes resumable", || {
+        (adapter(&core, terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
+    let persisted = codex_wait(&mut owner, terminal, json!(["turn_ended"])).await;
+    assert_eq!(persisted["met"][0]["condition"], "turn_ended");
+
+    codex_native_event(
+        &core,
+        terminal,
+        &launch,
+        "SessionStart",
+        json!({
+            "session_id":"another-thread","source":"startup",
+        }),
+    );
+    assert_eq!(
+        adapter(&core, terminal).unwrap()["binding"]["session"]["verification"],
+        "unverified"
+    );
+    assert!(!service.pty.test_retry_return_stop(&service, id));
+    let unverified = codex_notify(&mut owner, terminal, &launch.session).await;
+    assert_eq!(unverified["tabs"][0]["agent_state"], "unknown");
+    assert!(
+        !unverified["met"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|met| met["condition"] == "turn_ended")
+    );
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+    assert!(move_states(&core, terminal).is_empty());
+    assert!(
+        service
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .return_stop(id, 1)
+            .unwrap()
+            .is_some()
+    );
+    let close = owner
+        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
+        .await;
+    let close = ok(&close);
+    assert_eq!(close["stopped"], json!([]), "{close}");
+    assert_eq!(close["failures"][0]["role_id"], started["role"]["id"]);
+    assert_eq!(close["failures"][0]["reason"], "not_idle");
+    assert_eq!(close["failures"][0]["interrupted"], false);
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_codex_resume_requires_its_expected_thread_without_promoting_the_turn() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let first = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &first);
+    prove_codex(&core, &started["terminal"], &first, false).await;
+    wait("the original Codex rollout is available for resume", || {
+        (adapter(&core, &started["terminal"])?["binding"]["session"]["resumable"] == true)
+            .then_some(())
+    })
+    .await;
+    let stopped = owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    let mut args = stop(&started);
+    args["session"] = json!("resume");
+    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let terminal = &ok(&response)["terminal"];
+    let resumed = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(terminal["id"], started["terminal"]["id"]);
+    assert_eq!(terminal["generation"], 2);
+    assert_eq!(resumed.session, first.session);
+    let binding = adapter(&core, terminal).unwrap();
+    assert_eq!(binding["binding"]["session"]["verification"], "pending");
+    assert_eq!(binding["binding"]["session"]["id"], first.session);
+    let conflict = codex_notify(&mut owner, terminal, "other-thread").await;
+    assert_eq!(conflict["met"], json!([]));
+    let matching = codex_notify(&mut owner, terminal, &resumed.session).await;
+    assert_eq!(matching["met"][0]["condition"], "turn_ended");
+    assert!(matching["tabs"][0]["at_rest"].is_null());
+
+    prove_codex(&core, terminal, &resumed, true).await;
+    codex_native_event(
+        &core,
+        terminal,
+        &resumed,
+        "PermissionRequest",
+        json!({"session_id":resumed.session}),
+    );
+    let observed = codex_wait(&mut owner, terminal, json!(["turn_ended"])).await;
+    assert_eq!(observed["tabs"][0]["agent_state"], "waiting_approval");
+    assert_eq!(observed["met"], json!([]), "{observed}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_turn_gate_does_not_check_a_replacement_before_or_after_a_read() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(AtomicBool::new(false));
+    let launches = fake_codex_with_requests(&core, {
+        let reads = reads.clone();
+        let release = release.clone();
+        move |ctx, method| {
+            if method == "account/rateLimits/read" && reads.fetch_add(1, Ordering::AcqRel) == 0 {
+                let deadline = Instant::now() + BOUND;
+                while !release.load(Ordering::Acquire) && Instant::now() < deadline {
+                    if ctx.sleep(Duration::from_millis(10)).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let service = core.service();
+    service.pty.test_queue_turn_gates();
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let _first = launches.recv_timeout(BOUND).unwrap();
+    let terminal = &started["terminal"];
+    assert_eq!(
+        codex_notify(&mut owner, terminal, "thread-a").await["met"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let mut queued = service.pty.test_take_turn_gates();
+    assert_eq!(queued.len(), 1);
+    let origin = queued.pop().unwrap();
+
+    let configure_ceiling = |value: Option<u8>| {
+        core.db()
+            .execute(
+                "UPDATE accounts SET limit_ceiling_percent=?1 WHERE id=?2",
+                params![value, account.id],
+            )
+            .unwrap();
+    };
+    configure_ceiling(Some(90));
+    core.db()
+        .execute(
+            "DELETE FROM account_readings WHERE account_id=?1",
+            [&account.id],
+        )
+        .unwrap();
+    let check = tokio::task::spawn_blocking({
+        let service = service.clone();
+        let origin = origin.clone();
+        move || service.pty.test_enforce_gate_scope(&service, origin)
+    });
+    wait("the old generation's rate-limit read entered", || {
+        (reads.load(Ordering::Acquire) == 1).then_some(())
+    })
+    .await;
+    configure_ceiling(None);
+    let stopped = owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    let mut args = stop(&started);
+    args["session"] = json!("new");
+    let replacement = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let current = &ok(&replacement)["terminal"];
+    let _next = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(current["id"], terminal["id"]);
+    assert_eq!(current["generation"], 2);
+    let observed = codex_notify(&mut owner, current, "thread-a").await;
+    assert_eq!(observed["met"][0]["condition"], "turn_ended");
+    let mut queued = service.pty.test_take_turn_gates();
+    assert_eq!(queued.len(), 1);
+    let current_turn = queued.pop().unwrap();
+    configure_ceiling(Some(90));
+    let clear = || {
+        core.trace
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| {
+                matches!(event.stage, Stage::Core("account.gate_clear"))
+                    && serde_json::from_str::<Value>(&event.tag)
+                        .is_ok_and(|tag| tag["terminal_id"] == current["id"])
+            })
+            .count()
+    };
+    let before = clear();
+    release.store(true, Ordering::Release);
+    tokio::time::timeout(BOUND, check).await.unwrap().unwrap();
+    assert_eq!(
+        clear(),
+        before,
+        "the completed read must not check the replacement"
+    );
+
+    // Replaying the queued scope now also covers staleness before account
+    // selection. The fallback must keep the same generation fence.
+    service.pty.test_enforce_gate_scope(&service, origin);
+    assert_eq!(clear(), before);
+    assert_eq!(reads.load(Ordering::Acquire), 1);
+    service.pty.test_enforce_gate_scope(&service, current_turn);
+    assert_eq!(clear(), before + 1);
+    assert!(terminal_generation(&core, current, 2).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_task_activity_counts_arrival_and_requires_verified_turn_evidence() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let claude = core.account(&mut owner).await;
+    let (pm, _) = core.launch(&mut owner, &project, &claude, "pm", "pm").await;
+    let (lead, lead_launch) = core
+        .launch(&mut owner, &project, &claude, "planner", "lead")
+        .await;
+    let (mut dispatcher, _) = core.capability(&lead_launch).await;
+    let service = core.service();
+    for (key, verified, matching, expected) in [
+        ("pending", false, true, "quiet"),
+        ("conflicting", true, false, "quiet"),
+        ("matching", true, true, "turn_report"),
+    ] {
+        let started = start_codex(&mut owner, &project, &account, key).await;
+        let terminal = &started["terminal"];
+        let id = terminal["id"].as_str().unwrap();
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        if verified {
+            prove_codex(&core, terminal, &launch, false).await;
+        } else {
+            wait("the pending adapter has completed startup", || {
+                (adapter(&core, terminal)?["binding"]["state"] == "unknown").then_some(())
+            })
+            .await;
+        }
+        let created = owner
+            .mutation(
+                "task.create",
+                json!({"project_id":project,"title":key,"kind":"routine"}),
+                Uuid::now_v7(),
+            )
+            .await;
+        let created = ok(&created);
+        assert_eq!(
+            created["task"]["holder"],
+            json!({
+                "holder":{"kind":"role", "role_id":pm["role"]["id"]},
+                "assignment_id":created["assignment_id"],
+                "purpose":"plan",
+            }),
+            "{key}"
+        );
+        let task = &created["task"]["id"];
+        ok(&owner.mutation(
+            "task.dispatch", json!({"task_id":task,"to":{"kind":"role","role_id":lead["role"]["id"]},"purpose":"lead"}), Uuid::now_v7()
+        ).await);
+        let dispatch = dispatcher.mutation(
+            "task.dispatch", json!({"task_id":task,"to":{"kind":"role","role_id":started["role"]["id"]},"purpose":"work"}), Uuid::now_v7()
+        ).await;
+        let assignment = &ok(&dispatch)["assignment_id"];
+        let before = service.pty.test_observe_task_turn(&service, id, now());
+        wait("the callback has a distinct arrival time", || {
+            (now() > before).then_some(())
+        })
+        .await;
+        let thread = if matching {
+            &launch.session
+        } else {
+            "another-thread"
+        };
+        codex_notify(&mut owner, terminal, thread).await;
+        let arrival = service.pty.test_observe_task_turn(&service, id, now());
+        assert!(arrival > before, "{key}");
+        let quiet = service.worker_ended_quiet_ms;
+        let read_assignment = || {
+            let store = service.store_handle().unwrap();
+            let list = store
+                .lock()
+                .unwrap()
+                .task_assignments(task.as_str().unwrap())
+                .unwrap();
+            let record = list
+                .into_iter()
+                .find(|record| record.id == assignment.as_str().unwrap())
+                .unwrap();
+            serde_json::to_value(record).unwrap()
+        };
+        service
+            .pty
+            .test_observe_task_turn(&service, id, arrival + quiet - 1);
+        assert!(read_assignment()["worker_ended"].is_null(), "{key}");
+        service
+            .pty
+            .test_observe_task_turn(&service, id, arrival + quiet);
+        let ended = read_assignment();
+        assert_eq!(ended["worker_ended"]["reason"], "turn_ended", "{ended}");
+        assert_eq!(ended["worker_ended"]["evidence"], expected, "{ended}");
+        assert_eq!(ended["state"], "open");
+        assert_eq!(ended["holder"]["role_id"], started["role"]["id"]);
+        assert!(ended["end"].is_null());
+        service
+            .pty
+            .test_observe_task_turn(&service, id, arrival + quiet + 1);
+        assert_eq!(read_assignment(), ended);
+        let events: i64 = core
+            .db()
+            .query_row(
+                "SELECT count(*) FROM task_events WHERE task_id=?1 AND kind='worker_ended'",
+                [task.as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(events, 1);
+        let notices: i64 = core.db().query_row(
+            "SELECT count(*) FROM messages WHERE task_id=?1 AND to_role_id=?2 AND json_extract(notice, '$.event')='worker_stopped'",
+            params![task.as_str().unwrap(), lead["role"]["id"].as_str().unwrap()], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(notices, 1);
+    }
 }
 
 fn finished_handover(core: &Core, started: &Value) -> Option<(String, i64)> {

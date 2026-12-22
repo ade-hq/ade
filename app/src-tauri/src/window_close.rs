@@ -1,9 +1,7 @@
-use std::{
-    sync::{Mutex, atomic::Ordering},
-    time::{Duration, Instant},
-};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-use tauri::{State, Window, ipc::Channel};
+use tauri::{Manager, State, Window, ipc::Channel};
 
 use crate::bridge::Bridge;
 
@@ -92,23 +90,24 @@ pub async fn window_finish_close(
         return window.destroy().map_err(|error| error.to_string());
     }
 
-    let platform = bridge.platform().map_err(|error| format!("{error:?}"))?;
-    // The UI's normal reconnect loop must not start a replacement as the old
-    // core's connection closes. A subsequent ADE process gets a fresh bridge.
-    bridge.closing_core.store(true, Ordering::Release);
-    let stopped = tauri::async_runtime::spawn_blocking(move || {
-        platform.lifetime.stop(ade_platform::DEFAULT_STOP_BUDGET)
+    let closing = bridge
+        .core_starts
+        .begin_close()
+        .map_err(|error| error.to_string())?;
+    let app = window.app_handle().clone();
+    let closing = tauri::async_runtime::spawn_blocking(move || {
+        let platform = app
+            .state::<Bridge>()
+            .platform()
+            .map_err(|error| format!("{error:?}"))?;
+        closing.stop(&platform).map_err(|error| error.to_string())?;
+        Ok::<_, String>(closing)
     })
-    .await;
-    let result = match stopped {
-        Ok(Ok(_)) => window.destroy().map_err(|error| error.to_string()),
-        Ok(Err(error)) => Err(error.to_string()),
-        Err(error) => Err(error.to_string()),
-    };
-    if result.is_err() {
-        bridge.closing_core.store(false, Ordering::Release);
-    }
-    result
+    .await
+    .map_err(|error| error.to_string())??;
+    window.destroy().map_err(|error| error.to_string())?;
+    closing.keep_closed();
+    Ok(())
 }
 
 #[cfg(test)]
