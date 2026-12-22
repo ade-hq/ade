@@ -94,7 +94,12 @@ impl CloseRequests {
     /// page was just asked and has not answered, since a second close would pass that page by.
     fn begin_quit(&self, now: Instant) -> bool {
         self.quitting.store(true, Ordering::Release);
-        !self.watcher().request.is_fresh(now)
+        let mut watcher = self.watcher();
+        let joins = watcher.request.is_fresh(now + QUIT_JOINS_REQUEST);
+        if !joins && matches!(watcher.request, CloseRequest::Awaiting(_)) {
+            watcher.request = CloseRequest::Idle;
+        }
+        !joins
     }
 
     /// Whether the app goes on without a window, given whether this OS lets it.
