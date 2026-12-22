@@ -23,7 +23,7 @@ use std::{
     collections::HashSet,
     ffi::OsStr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -1826,26 +1826,7 @@ fn update_adapter(
         );
         service.pty.publish_updated(service, &store, row)?;
     }
-    let last_input = process.writer.last_write();
-    let last_report = process
-        .last_task_report
-        .load(std::sync::atomic::Ordering::Acquire);
-
-    crate::tasks::ended::observe(
-        service,
-        &mut store,
-        &session.id,
-        &adapter,
-        &crate::tasks::ended::Activity {
-            latest: last_input
-                .max(session.ring.last_output())
-                .max(Some(last_report)),
-            confirmed_idle: adapter.confirmed_idle(last_input),
-            turn_report: process.turn_ended(last_input),
-            waiting: false,
-        },
-        now(),
-    )?;
+    observe_task_turn(service, &mut store, session, process, &adapter, now())?;
     let grown = process
         .dialogue
         .lock()
@@ -1869,6 +1850,53 @@ fn update_adapter(
         .claude_account(&session.id, process.generation)
         .map_err(store_failure)?
         .map(|binding| binding.account_id))
+}
+
+fn observe_task_turn(
+    service: &Service,
+    store: &mut Store,
+    session: &Session,
+    process: &Running,
+    adapter: &crate::claude::Generation,
+    at: i64,
+) -> Result<()> {
+    let last_input = process.writer.last_write();
+    let last_report = process.last_task_report.load(Ordering::Acquire);
+    crate::tasks::ended::observe(
+        service,
+        store,
+        &session.id,
+        adapter,
+        &crate::tasks::ended::Activity {
+            latest: last_input
+                .max(session.ring.last_output())
+                .max(Some(last_report)),
+            confirmed_idle: adapter.confirmed_idle(last_input),
+            turn_report: adapter.binding.session.verification
+                == crate::wire::agents::AdapterVerification::Verified
+                && process.turn_ended(last_input, &adapter.binding.session),
+            waiting: false,
+        },
+        at,
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+impl Manager {
+    pub(crate) fn test_observe_task_turn(&self, service: &Service, id: &str, at: i64) -> i64 {
+        let session = self.get(id).unwrap();
+        let _fence = session.lifecycle.lock().unwrap();
+        let process = session.running().unwrap();
+        let shared = service.store_handle().unwrap();
+        let mut store = shared.lock().unwrap();
+        let adapter = store
+            .claude_generation(id, process.generation)
+            .unwrap()
+            .unwrap();
+        observe_task_turn(service, &mut store, &session, &process, &adapter, at).unwrap();
+        process.last_task_report.load(Ordering::Acquire)
+    }
 }
 
 fn apply_settlements(

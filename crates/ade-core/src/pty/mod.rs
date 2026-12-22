@@ -45,7 +45,8 @@ use crate::{
     supervisor::{Service, check_trees, now, survivor_evidence, terminal_view},
     wire::{
         agents::{
-            AccountClient, AdapterNote, AdapterReportSource, AdapterVerification, ReportArgs,
+            AccountClient, AdapterNote, AdapterReportSource, AdapterSession, AdapterSessionMode,
+            AdapterVerification, ReportArgs,
         },
         common::{Error, ErrorCode, Principal, Size},
         envelope::Success,
@@ -123,12 +124,49 @@ struct Running {
     /// The length of the dialogue file as the adapter tick last saw it.
     dialogue: Mutex<crate::dialogue::Watch>,
     hand_session: Option<hand_session::Monitor>,
-    /// Codex: the tab's last input when the latest turn completion came,
-    /// `None` before any (accounts.md 4.4).
-    turn_end: Mutex<Option<(Option<i64>, i64)>>,
+    turn_end: Mutex<Option<CodexTurn>>,
     launch: Mutex<Option<launch_state::Launch>>,
     last_task_report: std::sync::atomic::AtomicI64,
     return_stop: Mutex<return_stop::Evidence>,
+}
+
+struct CodexTurn {
+    input: Option<i64>,
+    at: i64,
+    session: AdapterSession,
+}
+
+fn same_codex_binding(first: &AdapterSession, current: &AdapterSession) -> bool {
+    // Rollout discovery can change resumability independently of identity.
+    first.client == current.client
+        && first.id == current.id
+        && first.verification == current.verification
+        && first.bound_at == current.bound_at
+        && first.bound_by == current.bound_by
+}
+
+/// Attribute a legacy completion using the binding at intake. A pending
+/// launch can report a turn without proving which session is attached.
+fn codex_completion<'a>(
+    report: &ReportArgs,
+    adapter: &'a crate::claude::Generation,
+) -> Option<&'a AdapterSession> {
+    let thread = report
+        .payload
+        .get("thread-id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|thread| !thread.is_empty())?;
+    let binding = &adapter.binding;
+    let session = &binding.session;
+    let matches = match (session.verification, binding.session_mode) {
+        (AdapterVerification::Verified, _)
+        | (AdapterVerification::Pending, AdapterSessionMode::Resume) => {
+            session.id.as_deref() == Some(thread)
+        }
+        (AdapterVerification::Pending, AdapterSessionMode::New) => session.id.is_none(),
+        _ => false,
+    };
+    (binding.client == AccountClient::Codex && matches).then_some(session)
 }
 
 impl Running {
@@ -142,21 +180,33 @@ impl Running {
 
     /// A Codex `agent-turn-complete`: the turn ends after the tab's latest
     /// input so far.
-    fn end_turn(&self, at: i64) {
-        *self.turn_end.lock().expect("PTY turn poisoned") = Some((self.writer.last_write(), at));
+    fn end_turn(&self, at: i64, session: &AdapterSession) {
+        *self.turn_end.lock().expect("PTY turn poisoned") = Some(CodexTurn {
+            input: self.writer.last_write(),
+            at,
+            session: session.clone(),
+        });
     }
 
-    /// The turn ended and no input reached the tab since.
-    fn turn_ended(&self, last_write: Option<i64>) -> bool {
-        self.turn_ended_at(last_write).is_some()
+    fn turn_ended(&self, last_write: Option<i64>, session: &AdapterSession) -> bool {
+        self.turn_end
+            .lock()
+            .expect("PTY turn poisoned")
+            .as_ref()
+            .is_some_and(|turn| {
+                turn.input == last_write && same_codex_binding(&turn.session, session)
+            })
     }
 
+    // Terminal wait reads under the store lock that also guards invalidation
+    // on a native binding change.
     fn turn_ended_at(&self, last_write: Option<i64>) -> Option<i64> {
         self.turn_end
             .lock()
             .expect("PTY turn poisoned")
-            .filter(|(input, _)| *input == last_write)
-            .map(|(_, at)| at)
+            .as_ref()
+            .filter(|turn| turn.input == last_write)
+            .map(|turn| turn.at)
     }
 
     fn launch_evidence(&self, report: &ReportArgs, at: i64) {
@@ -254,6 +304,7 @@ impl Manager {
         let running = session.as_ref().and_then(|session| session.running());
         let agent = running.as_ref().and_then(|running| running.agent.as_ref());
         let mut gates = None;
+        let mut notify_owner = true;
         let role_report = {
             let mut store = store.lock().expect("store poisoned");
             let terminal = match store.terminal(id) {
@@ -303,23 +354,30 @@ impl Manager {
             {
                 return ReportOutcome::Accepted;
             }
-            // An admitted Codex report of a role binds its new session and shows approvals
-            // (homes.md 3.3).
-            if role_client.is_some()
-                && report.source.client() == AccountClient::Codex
-                && let Some(process) = &running
-            {
-                match store.claude_generation(&report.terminal_id, report.generation) {
-                    Ok(Some(mut state)) => {
-                        if crate::agents::codex_binding::observe(&mut state, report, now()) {
-                            if store.save_claude(&report.terminal_id, &state).is_err() {
-                                return ReportOutcome::StoreUnavailable;
-                            }
-                            process.adapter_dirty.store(true, Ordering::Release);
-                        }
+            let mut codex =
+                if role_client.is_some() && report.source.client() == AccountClient::Codex {
+                    match store.claude_generation(id, report.generation) {
+                        Ok(state) => state,
+                        Err(_) => return ReportOutcome::StoreUnavailable,
                     }
-                    Ok(None) => {}
-                    Err(_) => return ReportOutcome::StoreUnavailable,
+                } else {
+                    None
+                };
+            // The admitted native hook binds the session and shows approvals (homes.md 3.3).
+            if report.source == AdapterReportSource::CodexHook
+                && let Some(process) = &running
+                && let Some(state) = codex.as_mut()
+            {
+                let before = state.binding.session.clone();
+                if crate::agents::codex_binding::observe(state, report, now()) {
+                    if store.save_claude(id, state).is_err() {
+                        return ReportOutcome::StoreUnavailable;
+                    }
+                    if !same_codex_binding(&before, &state.binding.session) {
+                        *process.turn_end.lock().expect("PTY turn poisoned") = None;
+                        process.invalidate_codex_return_stop();
+                    }
+                    process.adapter_dirty.store(true, Ordering::Release);
                 }
             }
             // Reuse the completion report already used by the account gates.
@@ -336,29 +394,23 @@ impl Manager {
                     == Some("agent-turn-complete")
                 && let Some(process) = &running
             {
-                let at = now();
-                process.end_turn(at);
-                if let Ok(Some(adapter)) = store.claude_generation(id, report.generation) {
-                    let thread = report
-                        .payload
-                        .get("thread-id")
-                        .and_then(serde_json::Value::as_str);
-                    let binding = &adapter.binding.session;
-                    // A new launch can run with the legacy notifier alone. If
-                    // a session has been bound, require the report to name it.
-                    if thread.is_some()
-                        && binding.verification != AdapterVerification::Unverified
-                        && binding.id.as_deref().is_none_or(|id| thread == Some(id))
-                    {
-                        process.launch_evidence(report, at);
-                        if binding.verification == AdapterVerification::Verified
-                            && thread == binding.id.as_deref()
-                        {
-                            process.return_stop_report(report, &adapter);
-                        }
+                notify_owner = false;
+                if let Some(adapter) = &codex
+                    && let Some(binding) = codex_completion(report, adapter)
+                {
+                    let at = now();
+                    process.end_turn(at, binding);
+                    process.launch_evidence(report, at);
+                    if binding.verification == AdapterVerification::Verified {
+                        process.return_stop_report(report, adapter);
                     }
+                    notify_owner = true;
+                    gates = Some(GateScope::Turn(
+                        id.clone(),
+                        report.generation,
+                        binding.clone(),
+                    ));
                 }
-                gates = Some(GateScope::Turn(id.clone()));
             }
             if role_client.is_some()
                 && matches!(
@@ -385,7 +437,8 @@ impl Manager {
         if let Some(scope) = gates {
             self.check_gates(service, scope);
         }
-        if let Some(agent) = agent
+        if notify_owner
+            && let Some(agent) = agent
             && (role_report || agent.installed_client() == Some(report.source.client()))
             && let Some(session) = &session
         {
