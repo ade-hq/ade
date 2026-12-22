@@ -17,6 +17,8 @@ import { ListIcon, UnplugIcon } from "../shell/icons";
 import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
+import { copyText } from "./clipboard";
+import { agentPaste, terminalKey } from "./keys";
 import { terminalOutput, type TerminalOutputAction } from "./output";
 import { screenReaderMode } from "./preferences";
 import { suppressTerminalReplies } from "./queries";
@@ -95,6 +97,8 @@ export function TerminalView(props: {
   generation?: number;
   agent?: AgentProgram;
   role?: boolean;
+  /** An agent, not a shell or another program, reads the keys now. */
+  agentRuns?: boolean;
   client: CoreClient;
   label: string;
   focusRequested?: boolean;
@@ -242,16 +246,42 @@ export function TerminalView(props: {
     terminal.open(host);
     terminal.textarea?.setAttribute("aria-label", props.label);
     terminal.textarea?.setAttribute("aria-describedby", keyboardHelp);
+    // Ctrl+V in an agent's tab is a paste, but only of text (ADE-459).
+    let keyPastes = false;
+    function onPaste(event: ClipboardEvent) {
+      const fromKey = keyPastes;
+      keyPastes = false;
+      if (!props.agentRuns || event.clipboardData?.getData("text/plain"))
+        return;
+      // An empty paste says nothing. The agent takes a picture on its own key.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (fromKey) terminal.input(agentPaste, true);
+    }
+    host.addEventListener("paste", onPaste, true);
+    const platform = detectPlatform(navigator);
     terminal.attachCustomKeyEventHandler((event) => {
       if (
         event.type !== "keydown" ||
         event.isComposing ||
-        event.keyCode === 229 ||
-        !event.shiftKey ||
-        event.altKey ||
-        event.metaKey
+        event.keyCode === 229
       )
         return true;
+      const key = terminalKey(event, platform, Boolean(props.agentRuns));
+      if (key?.kind === "agent-paste") {
+        // xterm stays out, and the browser's own paste follows.
+        keyPastes = true;
+        return false;
+      }
+      if (key) {
+        event.preventDefault();
+        if (key.kind === "send") terminal.input(key.data, true);
+        else if (key.kind === "paste") document.execCommand("paste");
+        else if (terminal.hasSelection())
+          void copyText(terminal.getSelection());
+        return false;
+      }
+      if (!event.shiftKey || event.altKey || event.metaKey) return true;
 
       if (event.ctrlKey && event.key === "F6") {
         event.preventDefault();
@@ -266,9 +296,9 @@ export function TerminalView(props: {
         terminal.input("\x0b", true);
         return false;
       }
-      if (props.agent && !event.ctrlKey && event.key === "Enter") {
+      if (props.agentRuns && !event.ctrlKey && event.key === "Enter") {
         event.preventDefault();
-        // The agent TUIs bind Alt+Enter to a newline.
+        // The agent TUIs bind Alt+Enter to a newline. A shell keeps its Enter.
         terminal.input("\x1b\r", true);
         return false;
       }
@@ -514,6 +544,7 @@ export function TerminalView(props: {
       document.fonts.removeEventListener("loadingdone", onFontsLoaded);
       terminal.textarea?.removeEventListener("focus", onFocus);
       host.removeEventListener("pointerdown", onFocus, true);
+      host.removeEventListener("paste", onPaste, true);
       cancelAnimationFrame(resizeFrame);
       cancelAnimationFrame(actionsFrame);
       resizeObserver.disconnect();

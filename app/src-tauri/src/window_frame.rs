@@ -38,7 +38,12 @@ pub fn open(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         "Object.defineProperty(window, \"__ADE_DESKTOP__\", {{ value: Object.freeze({}) }});",
         serde_json::to_string(&facts)?
     );
-    let mut builder = WebviewWindowBuilder::from_config(app, config)?.initialization_script(script);
+    // The terminal pastes and copies from script here (ADE-459): WebKitGTK has no Ctrl+Shift+V
+    // outside a Latin layout. This window shows only the bundled interface; the consoles with
+    // vendor pages build their own windows and do not get this.
+    let mut builder = WebviewWindowBuilder::from_config(app, config)?
+        .initialization_script(script)
+        .enable_clipboard_access();
     if OWN_WINDOW_FRAME {
         builder = builder.decorations(false);
     }
