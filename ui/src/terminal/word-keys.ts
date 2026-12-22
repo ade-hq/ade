@@ -12,14 +12,13 @@ export function wordMove(
   platform: Platform,
 ): string | undefined {
   if (
-    platform !== "mac" ||
     !event.altKey ||
     event.ctrlKey ||
     event.metaKey ||
     event.shiftKey
   )
     return undefined;
-  if (event.key === "ArrowLeft") return "\x1bb";
+  if (event.key === "ArrowLeft") return "\x1b[1;3D";
   if (event.key === "ArrowRight") return "\x1bf";
   return undefined;
 }
