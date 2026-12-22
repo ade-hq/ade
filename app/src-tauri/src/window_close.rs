@@ -74,20 +74,16 @@ impl CloseRequests {
         } else {
             CloseRequest::Idle
         };
-        if !handled {
-            // The window stays, so the quit that asked for its close is over too.
-            self.quitting.store(false, Ordering::Release);
-        }
     }
 
     /// Whether the app goes on without a window, given whether this OS lets it.
     fn outlives_window(&self, outlives: bool) -> bool {
-        outlives && !self.quitting.load(Ordering::Acquire)
+        let answered = matches!(self.watcher().request, CloseRequest::Answered);
+        outlives && (!self.quitting.load(Ordering::Acquire) || answered)
     }
 
     /// Forgets the window that closed: the next one watches for its own close.
     fn reset(&self) {
-        *self.watcher() = Watcher::default();
         self.quitting.store(false, Ordering::Release);
     }
 }
