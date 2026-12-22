@@ -3869,6 +3869,15 @@ for (const language of ["ru", "en"] as const) {
             width,
             height: width === 390 ? 844 : 900,
           });
+          // WebKit's picture does not wait for the frame in which the bar measures itself.
+          await page.evaluate(
+            () =>
+              new Promise<void>((done) =>
+                requestAnimationFrame(() =>
+                  requestAnimationFrame(() => done()),
+                ),
+              ),
+          );
           await page.evaluate(() => document.fonts.ready);
           await shot(page, {
             path: info.outputPath(
