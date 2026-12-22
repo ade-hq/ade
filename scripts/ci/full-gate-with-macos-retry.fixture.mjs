@@ -138,6 +138,72 @@ for (const [runId, macOSId] of [
       assert.equal(selectUnassignedMacOS(planned, attempt), macOS, skippedName);
     }
   });
+
+  // The recorded runs predate the packaged job, so the sibling is added in memory.
+  const packaged = (change) => ({
+    ...jobs.find((job) => job.name === "Windows check and unit tests"),
+    id: 1,
+    name: "Packaged macOS app",
+    ...change,
+  });
+  // GitHub gives a job the plan skipped no runner and no steps.
+  const unassigned = { runner_id: null, runner_name: null, steps: [] };
+
+  test(`run ${runId}: retry when the plan skipped the packaged macOS app`, () => {
+    assert.equal(
+      selectUnassignedMacOS(
+        [...jobs, packaged({ conclusion: "skipped", ...unassigned })],
+        attempt,
+      ),
+      macOS,
+    );
+  });
+
+  test(`run ${runId}: keep the retry when the packaged macOS app succeeded`, () => {
+    assert.equal(
+      selectUnassignedMacOS(
+        [...jobs, packaged({ conclusion: "success" })],
+        attempt,
+      ),
+      macOS,
+    );
+  });
+
+  test(`run ${runId}: reject a skipped job with an unknown name`, () => {
+    for (const name of [
+      "Packaged macOS app 2",
+      "Packaged macOS app (arm64)",
+      "packaged macOS app",
+      "Packaged Windows app",
+      "Packaged app",
+    ]) {
+      assert.equal(
+        selectUnassignedMacOS(
+          [...jobs, packaged({ name, conclusion: "skipped", ...unassigned })],
+          attempt,
+        ),
+        undefined,
+        name,
+      );
+    }
+  });
+
+  test(`run ${runId}: reject a packaged macOS app that did not pass or skip`, () => {
+    for (const change of [
+      { conclusion: "failure" },
+      { conclusion: "cancelled" },
+      { conclusion: "timed_out" },
+      { conclusion: null },
+      { status: "in_progress", conclusion: null },
+      { status: "queued", conclusion: "skipped", ...unassigned },
+    ]) {
+      assert.equal(
+        selectUnassignedMacOS([...jobs, packaged(change)], attempt),
+        undefined,
+        JSON.stringify(change),
+      );
+    }
+  });
 }
 
 test("cancelled runs have no pass or test-failure result", () => {
