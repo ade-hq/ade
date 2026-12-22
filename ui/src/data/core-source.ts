@@ -235,6 +235,9 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   // before CT-1, which names nothing.
   const [controlOffer, setControlOffer] =
     createSignal<Common_ControlAvailability | null>(null);
+  // Whether the last welcome offered role control. A dropped connection says
+  // nothing about it, so only the next welcome changes it.
+  const [roleControl, setRoleControl] = createSignal(false);
   // A replacement can report a degraded store before it can serve subscriptions.
   let replacement:
     { own: string; settle: (failure: Error | null) => void } | undefined;
@@ -330,6 +333,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         });
         const build = connected.welcome.core.build ?? null;
         setCoreBuild(build);
+        setRoleControl(offersControl(connected));
         const status = await readStartup(connected);
         requireCurrent(connected);
         // A degraded replacement can serve its startup status. Project topics
@@ -536,8 +540,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       });
     },
     live: () => connection().state === "live",
-    roleControl: () =>
-      connection().state === "live" && !!client && offersControl(client),
+    roleControl,
     async outcome(opId) {
       return (await live().request("operation.get", { op_id: opId })).operation;
     },

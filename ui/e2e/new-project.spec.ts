@@ -2602,6 +2602,57 @@ test("a core without role control introduces no role, and the person's text stil
   ]);
 });
 
+test("a dropped connection on the way to the plan leaves the introductions as they were", async ({
+  page,
+}) => {
+  const { words, box, button, task } = await openAgentsStep(page, "ru", 1440);
+  const texts = words.introductions;
+  await expect(task("pm")).toHaveValue(texts.pm);
+  // The hint of an empty field, should it be drawn at any moment.
+  await page.evaluate((hint) => {
+    const seen = window as unknown as { ADE_EMPTIED: boolean };
+    seen.ADE_EMPTIED = false;
+    new MutationObserver(() => {
+      if (document.body.textContent?.includes(hint)) seen.ADE_EMPTIED = true;
+    }).observe(document.body, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  }, words.waitsForYou);
+  const comeBack = async () => {
+    const before = (await sent(page, "events.subscribe")).length;
+    await drop(page);
+    await expect
+      .poll(async () => (await sent(page, "events.subscribe")).length)
+      .toBeGreaterThan(before);
+  };
+  await comeBack();
+  await expect(task("pm")).toHaveValue(texts.pm);
+  await button(words.next).click();
+  await expect(plannedTask(box, /^Роль «ПМ»/)).toHaveCount(1);
+  await comeBack();
+  const planned = plannedTask(box, /^Роль «ПМ»/).locator("p");
+  await expect(planned).toHaveCount(1);
+  expect(await planned.textContent()).toBe(texts.pm);
+  await button(words.create).click();
+  await teamCreated(page);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { ADE_EMPTIED: boolean }).ADE_EMPTIED,
+    ),
+  ).toBe(false);
+  const asked = [
+    ...(await sent(page, "project.plan")),
+    ...(await sent(page, "project.create")),
+  ];
+  for (const { args } of asked)
+    expect(args).toMatchObject({
+      args: { roles: [{ prompt: texts.pm }, { prompt: texts.lead }] },
+    });
+  expect(await sent(page, "project.create")).toHaveLength(1);
+});
+
 test("a repeated creation sends the first messages under the same operation", async ({
   page,
 }) => {

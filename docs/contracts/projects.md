@@ -52,7 +52,7 @@ Each role of a team starts from an introduction, its first message: who the role
 - The text goes out as `roles[].prompt` and in no other way. The start of a role that starts now carries it, and a role that waits keeps it for its first start from the «Агенты» tab (section 5: `ade role start` brings a brief or a task in its place). A repeated or continued creation sends it once.
 - The text is in the interface's language at the time of the plan. `introduction()` in `ui/src/wizard/creation.ts` is the one place that chooses it; a language of the role's own belongs there.
 - Every command in the texts stands between backticks, and a unit test of `crates/ade-core/src/cli` runs each through the parser of `ade`, so a renamed command or flag fails it.
-- Where the core does not offer the feature `control` (control.md 3.3), it refuses every `ade` command, so no introduction is used: the field starts empty, nothing is sent unless the person types a text, and the choice between the worker's and the reviewer's text is not shown.
+- Where the core does not offer the feature `control` (control.md 3.3), it refuses every `ade` command, so no introduction is used: the field starts empty, nothing is sent unless the person types a text, and the choice between the worker's and the reviewer's text is not shown. The last `welcome` decides; a dropped connection changes nothing.
 - The single agent has no introduction. Neither has a role added after the creation.
 
 ## 2. Operations

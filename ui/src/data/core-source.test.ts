@@ -464,6 +464,47 @@ describe("core-backed projects source", () => {
     }
   });
 
+  it("keeps the last welcome's word on role control while the connection is down", async () => {
+    const core = new CoreHarness();
+    serve(core);
+    const welcomes = [["control"], ["control"], []].map((offered) => ({
+      ...fixtureWelcome,
+      features: ["create_project", ...offered],
+    }));
+    let release = () => {};
+    let attempts = 0;
+    const source = createCoreSource({
+      connect: () => core.connect(welcomes[attempts++]),
+      listRepositories: async () => [],
+      // The backoff lasts until the test lets the window connect again.
+      wait: () => new Promise<void>((resolve) => (release = resolve)),
+    });
+    const settled = (state: string) =>
+      vi.waitFor(() => expect(source.core.connection().state).toBe(state));
+    source.start();
+    try {
+      await source.listProjects();
+      await settled("live");
+      const creation = source.core.creation();
+      expect(creation?.roleControl()).toBe(true);
+      core.disconnect();
+      await settled("failed");
+      expect(creation?.roleControl()).toBe(true);
+      release();
+      await settled("live");
+      expect(creation?.roleControl()).toBe(true);
+      core.disconnect();
+      await settled("failed");
+      release();
+      await settled("live");
+      // Another core answered, without the feature.
+      expect(attempts).toBe(3);
+      expect(creation?.roleControl()).toBe(false);
+    } finally {
+      source.stop();
+    }
+  });
+
   it("shows a failed connection and connects again on retry", async () => {
     const core = new CoreHarness();
     serve(core);

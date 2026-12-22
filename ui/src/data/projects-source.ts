@@ -448,7 +448,10 @@ export interface CreationActions {
   dismiss(creationId: string): Promise<void>;
   /** The connection is up; it turns true again after a reconnect. */
   live(): boolean;
-  /** The core offers role control (control.md 3.3), so `ade` works in its tabs. */
+  /**
+   * The core offers role control (control.md 3.3), so `ade` works in its tabs:
+   * the last welcome's answer, kept while the connection is down.
+   */
   roleControl(): boolean;
   /** The stored outcome of an operation by its `op_id` (core-ipc 2.8). */
   outcome(opId: string): Promise<Result<"operation.get">["operation"]>;
