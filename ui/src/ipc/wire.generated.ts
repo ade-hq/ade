@@ -5085,6 +5085,7 @@ export type Common_TaskSummary = {
     covers: boolean;
   } | null;
   ci: "none" | "missing" | "running" | "passed" | "failed" | "unavailable";
+  ci_standing?: Common_TaskCiStanding;
   outcome: Common_TaskOutcome | null;
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
@@ -6904,6 +6905,14 @@ export type Common_TaskBoard = {
 
 export type Common_TaskPurpose = "plan" | "lead" | "work" | "review";
 
+export type Common_TaskCiStanding = {
+  state: "not_started" | "no_change" | "approval";
+  check: string;
+  since: Common_Timestamp;
+  url: string;
+  can_approve?: boolean;
+};
+
 export type Common_TaskActor =
   | {
       kind: "owner" | "core";
@@ -7150,6 +7159,7 @@ export type Common_TaskNotice = {
     | "withdrawn"
     | "worker_stopped"
     | "ci_final"
+    | "ci_stalled"
     | "reassigned"
     | "closed"
     | "mail_failed"
@@ -7159,6 +7169,10 @@ export type Common_TaskNotice = {
   assignment_id: Common_Uuid7 | null;
   receipt_id: Common_Uuid7 | null;
   result?: string;
+  run?: {
+    id: number;
+    attempt: number;
+  };
 };
 
 export type Common_TaskMailDelivery = {

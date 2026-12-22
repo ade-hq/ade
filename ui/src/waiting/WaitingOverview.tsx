@@ -14,6 +14,7 @@ import type { JSX } from "@solidjs/web";
 import { ApprovalRows, KeptConsents } from "../core/ApprovalRows";
 import { strings } from "../strings";
 import {
+  CiRow,
   MergeRow,
   MoveRow,
   PermissionRow,
@@ -144,6 +145,17 @@ export function WaitingOverview(props: {
                 <Rows rows={waiting().merges().rows} label={text.kinds.merges}>
                   {(row) => (
                     <MergeRow
+                      task={row()}
+                      project={nameOf(row().project_id)}
+                      open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "ci"}>
+                <Rows rows={waiting().ci().rows} label={text.kinds.ci}>
+                  {(row) => (
+                    <CiRow
                       task={row()}
                       project={nameOf(row().project_id)}
                       open={props.open}

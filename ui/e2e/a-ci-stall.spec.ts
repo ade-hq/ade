@@ -1,0 +1,98 @@
+// ADE-450: the task page names a check that stands still and a run that GitHub
+// holds for a person, and the overview lists both while only the owner can move
+// them. The file sorts first, so a run that stops at its time limit still has
+// its frames.
+import { expect, test, type Page } from "@playwright/test";
+import { shot } from "./support/core-build";
+import { addControlCore } from "./support/control-core";
+import {
+  ciWaits,
+  heldTask,
+  stalledTask,
+  watchedTask,
+} from "./support/waiting-core";
+
+const words = {
+  ru: {
+    kind: "Проверки ждут вас",
+    stalledRow: "проверка не началась, агенты не запущены",
+    heldRow: "прогон ждёт вашего одобрения",
+    stalled: "Проверка gate не началась.",
+    held: "GitHub ждёт вашего одобрения, чтобы запустить deploy.",
+    link: "Открыть на GitHub",
+  },
+  en: {
+    kind: "Checks that need you",
+    stalledRow: "a check has not started, no agent is running",
+    heldRow: "a run waits for your approval",
+    stalled: "The check gate has not started.",
+    held: "GitHub holds deploy until you approve it",
+    link: "Open on GitHub",
+  },
+};
+
+const row = (page: Page, id: string) => page.locator(`[data-waiting="${id}"]`);
+
+for (const width of [390, 1440])
+  for (const language of ["ru", "en"] as const) {
+    const text = words[language];
+    const at = `${language}-${String(width)}`;
+
+    test(`CI that waits for the owner, ${at}`, async ({ page }, info) => {
+      const frame = async (state: string) => {
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+        });
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(`ade-450-${state}-${at}.png`),
+          animations: "disabled",
+          fullPage: true,
+        });
+      };
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addControlCore(page, {
+        available: true,
+        sessions: [],
+        consents: [],
+        ...ciWaits(),
+      });
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      await page.goto("/?section=overview");
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      const list = page.locator('.waiting-kind[data-kind="ci"]');
+      await expect(list.getByRole("heading")).toContainText(text.kind);
+      await expect(list.locator("[data-waiting]")).toHaveCount(2);
+      await expect(row(page, stalledTask)).toContainText(text.stalledRow);
+      await expect(row(page, heldTask)).toContainText(text.heldRow);
+      await expect(page.locator('.waiting-page[aria-busy="true"]')).toHaveCount(
+        0,
+      );
+      // The author of the red task runs and was told of it.
+      await expect(row(page, watchedTask)).toHaveCount(0);
+      await frame("list");
+
+      for (const [state, id, said, run] of [
+        ["stall", stalledTask, text.stalled, 41],
+        ["approval", heldTask, text.held, 42],
+      ] as const) {
+        await row(page, id).getByRole("button").click();
+        const standing = page.locator("[data-standing]");
+        await expect(standing).toBeVisible();
+        await expect(standing).toContainText(said);
+        await expect(
+          standing.getByRole("link", { name: text.link, exact: true }),
+        ).toHaveAttribute(
+          "href",
+          `https://github.com/example/payments/actions/runs/${String(run)}`,
+        );
+        await frame(state);
+        await page.goto("/?section=overview");
+      }
+    });
+  }

@@ -4,7 +4,7 @@
 import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import type { CoreClient } from "../ipc/client";
-import { openProjectReads } from "./project-reads";
+import { ciAwaitsOwner, ciStuck, openProjectReads } from "./project-reads";
 import { createQueue } from "./reader";
 
 const projectId = "01a254bc-f780-7006-8006-5eed00000001";
@@ -216,6 +216,71 @@ test("after lost events a ready task is checked again, though it did not change"
   core.publish("events.lagged", { cursor: { epoch: "core", ev: 9 } });
   await expect.poll(verdict).toBe("waits");
   reads.close();
+});
+
+test("stuck CI names the author of the last work, and leaves with its cause", async () => {
+  const work = (id: string, role_id: string, purpose = "work") => ({
+    id,
+    purpose,
+    holder: { kind: "role", role_id },
+  });
+  const now: { ci: string; ci_standing?: object; assignments: object[] } = {
+    ci: "running",
+    ci_standing: { state: "not_started", check: "gate" },
+    assignments: [
+      work("a3", "reviewer", "review"),
+      work("a2", "second"),
+      work("a1", "first"),
+    ],
+  };
+  const task = () => ({
+    id: taskId,
+    project_id: projectId,
+    state: "open",
+    step: "lead",
+    head,
+    holder: null,
+    ...now,
+  });
+  const core = fakeCore({
+    "mail.list": () => ({ messages: [], next: null }),
+    "task.list": () => ({ tasks: [task()], next: null }),
+    "task.get": () => ({ task: task() }),
+  });
+  const reads = openProjectReads(
+    core.client,
+    projectId,
+    { proposals: false, tasks: true },
+    queues(),
+  );
+  const author = () => {
+    flush();
+    return reads.authors().get(taskId);
+  };
+  await expect.poll(author).toMatchObject({ state: "ready", roleId: "second" });
+  const stuck = () => (reads.tasks?.latest().rows ?? []).filter(ciStuck);
+  expect(stuck()).toHaveLength(1);
+
+  // Another change of the task asks for nothing.
+  const asked = core.asked.length;
+  core.publish("task.updated", { task: task(), event: null });
+  expect(core.asked).toHaveLength(asked);
+
+  delete now.ci_standing;
+  core.publish("task.updated", { task: task(), event: null });
+  await expect.poll(author).toBeUndefined();
+  expect(stuck()).toHaveLength(0);
+  reads.close();
+});
+
+test("only an approval this owner can give waits for the owner", () => {
+  const held = (can_approve?: boolean) =>
+    ciAwaitsOwner({
+      state: "open",
+      ci: "missing",
+      ci_standing: { state: "approval", can_approve },
+    } as unknown as Parameters<typeof ciAwaitsOwner>[0]);
+  expect([held(true), held(false), held()]).toEqual([true, false, false]);
 });
 
 test("65 projects stay within the core's limit of requests, and a closed one asks nothing", async () => {

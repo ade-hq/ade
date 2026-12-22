@@ -24,6 +24,7 @@ use crate::{
 use rusqlite::params;
 
 mod event_wait;
+mod stalls;
 
 pub(crate) const REPOSITORY: &str = "ade-hq/ade";
 const PROJECT: &str = "0194abde-d200-7000-8000-000000000001";

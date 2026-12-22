@@ -1,6 +1,7 @@
 // What one project keeps for the owner, read from the core without opening
 // the project: its open proposals, the questions put to the owner, and the
-// tasks at the step `merge` with what `merge.check` says of each. The topics
+// tasks at the step `merge` with what `merge.check` says of each, and the
+// authors of the tasks whose CI is red or stands still. The topics
 // `owner_pages` and `tasks` say when to read again.
 import { createSignal, type Accessor } from "solid-js";
 import type { CoreClient } from "../ipc/client";
@@ -11,7 +12,7 @@ import type {
 } from "../ipc/wire.generated";
 import { TaskActionBlocked } from "../team/task-actions";
 import { createTaskJournalActions } from "../team/task-actions-core";
-import { createReader, type Queue, type Reader } from "./reader";
+import { createReader, type Queue, type Read, type Reader } from "./reader";
 
 /** The most rows a page of each list may hold (the operations' schemas). */
 const PROPOSALS = 20;
@@ -25,6 +26,14 @@ interface Check {
   verdict: Verdict;
 }
 
+/** Who worked last on a task whose CI is red or stands still. */
+interface Author {
+  /** What of the task the author was asked for. */
+  of: string;
+  state: Read<unknown>["state"];
+  roleId: string | null;
+}
+
 export interface ProjectReads {
   projectId: string;
   /** Null where the core or the project's mode has no such list. */
@@ -32,6 +41,7 @@ export interface ProjectReads {
   questions: Reader<Common_TaskMail> | null;
   tasks: Reader<Common_TaskSummary> | null;
   checks: Accessor<ReadonlyMap<string, Check>>;
+  authors: Accessor<ReadonlyMap<string, Author>>;
   /** Reads what failed again. */
   retry(): void;
   close(): void;
@@ -49,6 +59,39 @@ export function awaitsMerge(task: Common_TaskSummary): boolean {
 
 function checkedPart(task: Common_TaskSummary): string {
   return JSON.stringify([task.head, task.ci, task.stacked_on, task.updated_at]);
+}
+
+/** CI somebody has to look at: it failed, or it stands still (tasks.md 5.3). */
+export function ciStuck(task: Common_TaskSummary): boolean {
+  return (
+    task.state === "open" &&
+    !task.board?.archived_at &&
+    (task.ci === "failed" ||
+      task.ci_standing?.state === "not_started" ||
+      task.ci_standing?.state === "no_change")
+  );
+}
+
+/** A run GitHub holds until this owner approves it. */
+export function ciAwaitsOwner(task: Common_TaskSummary): boolean {
+  return (
+    task.state === "open" &&
+    !task.board?.archived_at &&
+    task.ci_standing?.state === "approval" &&
+    task.ci_standing.can_approve === true
+  );
+}
+
+/** What of a task says whether its CI needs the owner; "" when it does not. */
+function ciPart(task: Common_TaskSummary): string {
+  return ciStuck(task) || ciAwaitsOwner(task)
+    ? JSON.stringify([
+        task.head,
+        task.ci,
+        task.ci_standing,
+        task.holder?.assignment_id,
+      ])
+    : "";
 }
 
 async function readPages<Row, Cursor>(
@@ -84,6 +127,13 @@ export function openProjectReads(
   const putChecks = (next: ReadonlyMap<string, Check>) => {
     latest = next;
     setChecks(() => next);
+  };
+
+  let latestAuthors: ReadonlyMap<string, Author> = new Map();
+  const [authors, setAuthors] = createSignal(latestAuthors);
+  const putAuthors = (next: ReadonlyMap<string, Author>) => {
+    latestAuthors = next;
+    setAuthors(() => next);
   };
 
   const proposals = offers.proposals
@@ -129,6 +179,7 @@ export function openProjectReads(
         });
         if (!closed) {
           checkMerges(rows, gap);
+          readAuthors(rows);
           gap = false;
         }
         return rows;
@@ -179,6 +230,49 @@ export function openProjectReads(
       });
     }
     putChecks(next);
+  }
+
+  /** Reads who worked last on each task with stuck CI that changed since. */
+  function readAuthors(rows: readonly Common_TaskSummary[]) {
+    const next = new Map<string, Author>();
+    for (const task of rows.filter(ciStuck)) {
+      const of = ciPart(task);
+      const before = latestAuthors.get(task.id);
+      if (before?.of === of && before.state !== "failed") {
+        next.set(task.id, before);
+        continue;
+      }
+      next.set(task.id, {
+        of,
+        state: "loading",
+        roleId: before?.roleId ?? null,
+      });
+      queues.checks(async () => {
+        if (closed || latestAuthors.get(task.id)?.of !== of) return;
+        let author: Author;
+        try {
+          const read = await client.request("task.get", {
+            task: { task_id: task.id },
+          });
+          const last = read.task.assignments
+            .filter(({ purpose }) => purpose === "work")
+            .reduce<(typeof read.task.assignments)[number] | undefined>(
+              (a, b) => (a && a.id > b.id ? a : b),
+              undefined,
+            );
+          author = {
+            of,
+            state: "ready",
+            roleId: last?.holder.kind === "role" ? last.holder.role_id : null,
+          };
+        } catch {
+          author = { of, state: "failed", roleId: null };
+        }
+        if (!closed && latestAuthors.get(task.id)?.of === of)
+          putAuthors(new Map(latestAuthors).set(task.id, author));
+      });
+    }
+    putAuthors(next);
   }
 
   const readers = [proposals, questions, tasks].filter(
@@ -251,7 +345,13 @@ export function openProjectReads(
       const known = rows.find((row) => row.id === task.id);
       // A task that closed may have moved the branch the others merge into.
       if (task.state === "closed") checkMerges(rows, true);
-      if (!known || awaitsMerge(known) || awaitsMerge(task)) tasks.refresh();
+      if (
+        !known ||
+        awaitsMerge(known) ||
+        awaitsMerge(task) ||
+        ciPart(known) !== ciPart(task)
+      )
+        tasks.refresh();
     }
   });
   subscribe();
@@ -262,6 +362,7 @@ export function openProjectReads(
     questions,
     tasks,
     checks,
+    authors,
     retry() {
       if (sub === undefined) {
         subscribe();
@@ -269,7 +370,10 @@ export function openProjectReads(
       }
       for (const reader of readers)
         if (reader.latest().state === "failed") reader.refresh();
-      if (tasks) checkMerges(tasks.latest().rows);
+      if (tasks) {
+        checkMerges(tasks.latest().rows);
+        readAuthors(tasks.latest().rows);
+      }
     },
     close() {
       closed = true;

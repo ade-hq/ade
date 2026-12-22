@@ -411,6 +411,23 @@ wire_enum!(TaskCiState {
     Unavailable
 });
 
+wire_enum!(TaskCiStandingState {
+    NotStarted,
+    NoChange,
+    Approval
+});
+
+/// What stands still in the CI of a head, or waits for a person (tasks.md 5.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskCiStanding {
+    pub state: TaskCiStandingState,
+    pub check: String,
+    pub since: Timestamp,
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_approve: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
     pub id: Uuid7,
@@ -442,6 +459,8 @@ pub struct TaskSummary {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub review: Option<TaskReviewSummary>,
     pub ci: TaskCiState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci_standing: Option<TaskCiStanding>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub outcome: Option<TaskOutcome>,
     pub created_at: Timestamp,
@@ -654,12 +673,19 @@ wire_enum!(TaskNoticeEvent {
     Withdrawn,
     WorkerStopped,
     CiFinal,
+    CiStalled,
     Reassigned,
     Closed,
     MailFailed,
     Recovered,
     RecoveryFailed
 });
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskNoticeRun {
+    pub id: u64,
+    pub attempt: u64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskNotice {
@@ -678,6 +704,8 @@ pub struct TaskNotice {
     pub receipt_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<TaskNoticeRun>,
 }
 
 wire_enum!(TaskMailDeliveryState {
