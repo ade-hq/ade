@@ -536,6 +536,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       });
     },
     live: () => connection().state === "live",
+    roleControl: () =>
+      connection().state === "live" && !!client && offersControl(client),
     async outcome(opId) {
       return (await live().request("operation.get", { op_id: opId })).operation;
     },

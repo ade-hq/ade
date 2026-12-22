@@ -126,12 +126,14 @@ function FirstTaskField(props: {
   kind: Introduced;
   /** The role's name when it starts with the creation and answers at once. */
   startsNow?: string;
+  /** The core offers role control; without it there is no introduction. */
+  control: boolean;
   prompt: string | null;
   onPrompt: (prompt: string) => void;
 }) {
   const id = createUniqueId();
   const hint = createUniqueId();
-  const message = () => props.prompt ?? introduction(props.kind);
+  const message = () => props.prompt ?? introduction(props.kind, props.control);
   const hintText = () => {
     if (!props.startsNow) return text.firstTaskHint;
     return message().trim()
@@ -165,6 +167,7 @@ function AgentRow(props: {
   now: boolean;
   /** Whose introduction it gets; the single agent has none. */
   introduction: Introduced | null;
+  control: boolean;
   pick: AgentPick;
   onPick: (patch: Partial<AgentPick>) => void;
   /** An added role can leave the team again. */
@@ -289,6 +292,7 @@ function AgentRow(props: {
             <FirstTaskField
               kind={kind()}
               startsNow={props.now ? props.name : undefined}
+              control={props.control}
               prompt={props.pick.prompt}
               onPrompt={(prompt) => props.onPick({ prompt })}
             />
@@ -308,6 +312,7 @@ function AddRoleForm(props: {
   titleId: string;
   /** The titles already in the team: a second one of a name is refused. */
   taken: readonly string[];
+  control: boolean;
   onAdd: (role: AddedRole) => void;
   onCancel: () => void;
 }) {
@@ -414,27 +419,31 @@ function AddRoleForm(props: {
             }}
           />
         </div>
-        <div class="single-agent-field">
-          <label for={ids.introduction}>{text.introduction}</label>
-          <Dropdown
-            id={ids.introduction}
-            label={text.introduction}
-            value={kind()}
-            describedBy={ids.introductionHint}
-            options={(["worker", "reviewer"] as const).map((value) => ({
-              value,
-              label: strings.control.sets[value],
-            }))}
-            onChange={(value) => {
-              setKind(value);
-              setPrompt(null);
-            }}
-          />
-          <p id={ids.introductionHint} class="role-hint">
-            {text.introductionHint}
-          </p>
-        </div>
-        <FirstTaskField kind={kind()} prompt={prompt()} onPrompt={setPrompt} />
+        <Show when={props.control}>
+          <div class="single-agent-field">
+            <label for={ids.introduction}>{text.introduction}</label>
+            <Dropdown
+              id={ids.introduction}
+              label={text.introduction}
+              value={kind()}
+              describedBy={ids.introductionHint}
+              options={(["worker", "reviewer"] as const).map((value) => ({
+                value,
+                label: strings.control.sets[value],
+              }))}
+              onChange={setKind}
+            />
+            <p id={ids.introductionHint} class="role-hint">
+              {text.introductionHint}
+            </p>
+          </div>
+        </Show>
+        <FirstTaskField
+          kind={kind()}
+          control={props.control}
+          prompt={prompt()}
+          onPrompt={setPrompt}
+        />
       </div>
       <Show when={checked() && error()}>
         {(message) => (
@@ -456,7 +465,11 @@ function AddRoleForm(props: {
 }
 
 /** The agents step on the real core: the mode, then each role that is made. */
-export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
+export function CoreAgentsStep(props: {
+  accounts: AccountActions | null;
+  /** The core offers role control (control.md 3.3). */
+  control: boolean;
+}) {
   const ids = {
     mode: createUniqueId(),
     modeLabel: createUniqueId(),
@@ -516,6 +529,7 @@ export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
               hint={member.hint}
               now={member.now}
               introduction={member.key === "agent" ? null : member.key}
+              control={props.control}
               pick={draft().agents[member.key]}
               onPick={(patch) => changeAgent(member.key, patch)}
               accounts={accounts()}
@@ -533,6 +547,7 @@ export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
                 hint={text.standing(text.reasons[role().reason])}
                 now={false}
                 introduction={role().introduction}
+                control={props.control}
                 pick={role().pick}
                 onPick={(patch) => changeAddedPick(index, patch)}
                 onRemove={() => {
@@ -568,6 +583,7 @@ export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
           <AddRoleForm
             titleId={ids.form}
             taken={titles()}
+            control={props.control}
             onAdd={(role) => {
               changeDraft({ added: [...draft().added, role] });
               setAdding(false);
@@ -892,12 +908,13 @@ export function CorePlanStep(props: {
     }
   }
 
+  const answers = () => draftArgs(draft(), props.creation.roleControl());
   // The plan follows the answers, or the continue under review.
   createEffect(
     () => {
       const shown = review();
       if (shown.kind === "new")
-        return bound() ? null : JSON.stringify({ args: draftArgs(draft()) });
+        return bound() ? null : JSON.stringify({ args: answers() });
       return JSON.stringify(
         shown.kind === "choose" && shown.accountId
           ? {
@@ -1027,7 +1044,7 @@ export function CorePlanStep(props: {
     const opId = newOpId();
     const plan = approved.plan;
     const plan_hash = approved.plan_hash;
-    const args = draftArgs(draft());
+    const args = answers();
     if (shown.kind === "new" && args.code.kind === "clone") {
       if (args.code.url !== plan.clone_url) return;
     }
@@ -1271,7 +1288,7 @@ export function CorePlanStep(props: {
       new Map(
         reviewing()
           ? []
-          : draftArgs(draft()).roles.flatMap((role) =>
+          : answers().roles.flatMap((role) =>
               role.prompt ? [[role.key, role.prompt] as const] : [],
             ),
       ),

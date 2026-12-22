@@ -33,13 +33,11 @@ const added = (
   pick: { ...newPick(), prompt },
 });
 
-const prompts = (patch: Partial<Draft>) =>
-  draftArgs({
-    ...emptyDraft,
-    title: "Shop",
-    folder: "shop",
-    ...patch,
-  }).roles.map((role) => role.prompt);
+const prompts = (patch: Partial<Draft>, control = true) =>
+  draftArgs(
+    { ...emptyDraft, title: "Shop", folder: "shop", ...patch },
+    control,
+  ).roles.map((role) => role.prompt);
 
 test("each kind of role gets its introduction in the interface's language", () => {
   for (const chosen of languages) {
@@ -60,18 +58,32 @@ test("a changed text replaces the introduction and an emptied one sends nothing"
     pm: { ...newPick(), prompt: " Only plan " },
     lead: { ...newPick(), prompt: " \n " },
   };
-  const { roles } = draftArgs({
-    ...emptyDraft,
-    agents,
-    added: [added("worker", "")],
-  });
+  const { roles } = draftArgs(
+    { ...emptyDraft, agents, added: [added("worker", "")] },
+    true,
+  );
   expect(roles[0]?.prompt).toBe("Only plan");
   expect(roles[1]).not.toHaveProperty("prompt");
   expect(roles[2]).not.toHaveProperty("prompt");
 });
 
+test("a core without role control gets only a text the person wrote", () => {
+  const all = [added("worker"), added("reviewer")];
+  expect(prompts({ added: all }, false)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  const agents = {
+    ...emptyDraft.agents,
+    pm: { ...newPick(), prompt: "Only plan" },
+  };
+  expect(prompts({ agents }, false)).toEqual(["Only plan", undefined]);
+});
+
 test("the single agent starts without a first message", () => {
-  const { roles } = draftArgs({ ...emptyDraft, mode: "single" });
+  const { roles } = draftArgs({ ...emptyDraft, mode: "single" }, true);
   expect(roles).toHaveLength(1);
   expect(roles[0]).not.toHaveProperty("prompt");
 });

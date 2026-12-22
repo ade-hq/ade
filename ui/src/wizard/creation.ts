@@ -104,20 +104,31 @@ export function addedKeys(added: readonly AddedRole[]): string[] {
 /**
  * The introduction a kind of role starts from (projects.md 1.1), in the
  * interface's language. A role with a language of its own would choose its
- * catalog here.
+ * catalog here. Without role control every `ade` command is refused, so there
+ * is no introduction.
  */
-export function introduction(kind: Introduced): string {
-  return strings.wizard.introductions[kind];
+export function introduction(kind: Introduced, control: boolean): string {
+  return control ? strings.wizard.introductions[kind] : "";
 }
 
 /** A role's first message: the person's own text, else the introduction. */
-function firstMessage(kind: Introduced, prompt: string | null) {
-  const message = (prompt ?? introduction(kind)).trim();
+function firstMessage(
+  kind: Introduced,
+  prompt: string | null,
+  control: boolean,
+) {
+  const message = (prompt ?? introduction(kind, control)).trim();
   return message ? { prompt: message } : {};
 }
 
-/** The answers as `project.plan` and `project.create` take them (projects.md 1). */
-export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
+/**
+ * The answers as `project.plan` and `project.create` take them (projects.md 1);
+ * `control` says whether the core offers role control.
+ */
+export function draftArgs(
+  draft: Draft,
+  control: boolean,
+): Common_ProjectCreateDraftArgs {
   const role = (key: AgentKey, title: string, start: "now" | "later") => {
     const pick = draft.agents[key];
     const model = pick.model.trim();
@@ -129,7 +140,7 @@ export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
       ...(pick.effort ? { effort: pick.effort } : {}),
       ...(pick.account ? { account_id: pick.account } : {}),
       start,
-      ...(key === "agent" ? {} : firstMessage(key, pick.prompt)),
+      ...(key === "agent" ? {} : firstMessage(key, pick.prompt, control)),
     };
   };
   const keys = addedKeys(draft.added);
@@ -144,7 +155,7 @@ export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
       ...(choice.pick.account ? { account_id: choice.pick.account } : {}),
       start: "later" as const,
       standing: { area: choice.area, reason: choice.reason },
-      ...firstMessage(choice.introduction, choice.pick.prompt),
+      ...firstMessage(choice.introduction, choice.pick.prompt, control),
     };
   });
   return {

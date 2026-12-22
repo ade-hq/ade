@@ -118,6 +118,8 @@ interface Scenario {
   moveAtRegister?: boolean;
   /** The `run`-th run of the steps waits at `step` until the test releases it. */
   holdAt?: { step: "repository" | "register" | "start"; run: number };
+  /** The core offers role control (control.md 3.3), so roles are introduced. */
+  control?: boolean;
 }
 
 type Setup = FixtureBuild & {
@@ -569,14 +571,14 @@ function coreBridge(setup: Setup) {
     creation: Common_ProjectCreation,
     plan: Common_ProjectCreatePlan,
   ) {
-    for (const role of plan.roles)
-      roles.push({
+    for (const planned of plan.roles) {
+      const role: Common_AdapterRole = {
         id: id("005"),
         project_id: creation.project_id ?? "",
-        key: role.key,
-        title: role.title,
-        client: role.client,
-        model: role.model ?? null,
+        key: planned.key,
+        title: planned.title,
+        client: planned.client,
+        model: planned.model ?? null,
         effort: null,
         worktree_id: null,
         terminal_id: null,
@@ -586,7 +588,10 @@ function coreBridge(setup: Setup) {
         created_at: stamp(),
         updated_at: stamp(),
         removed_at: null,
-      });
+      };
+      roles.push(role);
+      if (scenario.control) emit("role.added", { role });
+    }
   }
 
   function startRole(
@@ -660,6 +665,7 @@ function coreBridge(setup: Setup) {
     terminals.push(terminal);
     role.terminal_id = terminal.id;
     role.state = "running";
+    if (scenario.control) emit("role.updated", { role });
     project.summary.terminals.running += 1;
     emit("terminal.added", { terminal });
     emit("project.updated", { project });
@@ -1000,6 +1006,7 @@ function coreBridge(setup: Setup) {
                   "accounts",
                   "account_model_catalog",
                   "create_project",
+                  ...(scenario.control ? ["control"] : []),
                 ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
@@ -1115,7 +1122,8 @@ function coreBridge(setup: Setup) {
                 reply({
                   roles: roles.filter(
                     (role) =>
-                      role.project_id === frame.args.project_id &&
+                      (!frame.args.project_id ||
+                        role.project_id === frame.args.project_id) &&
                       role.removed_at === null,
                   ),
                 });
@@ -2283,6 +2291,8 @@ const roleWords = {
     approval: /Согласования с вами/,
     introduction: "Вводная",
     reviewer: "Ревьюер",
+    worker: "Исполнитель",
+    designLine: "Роль «Дизайн»",
     model: "Модель",
     task: "Первое задание",
     withTask: "с первым заданием",
@@ -2310,6 +2320,8 @@ const roleWords = {
     approval: /Your approval for/,
     introduction: "Introduction",
     reviewer: "Reviewer",
+    worker: "Worker",
+    designLine: "Role “Design”",
     model: "Model",
     task: "First assignment",
     withTask: "with a first task",
@@ -2333,7 +2345,7 @@ async function openAgentsStep(
     (value) => localStorage.setItem("ade.ui.language.v1", value),
     language,
   );
-  await openCore(page, width, scenario);
+  await openCore(page, width, { control: true, ...scenario });
   await start(page, language);
   const words = roleWords[language];
   const box = wizard(page, language);
@@ -2370,7 +2382,7 @@ async function fillRole(
 }
 
 /** The first message under a role's line of the plan. */
-function plannedTask(box: Locator, line: RegExp) {
+function plannedTask(box: Locator, line: RegExp | string) {
   return box
     .locator(".wizard-writes li")
     .filter({ hasText: line })
@@ -2505,6 +2517,91 @@ test("a changed first message is sent as it is and an emptied one is not sent", 
   expect(args?.roles[1]).not.toHaveProperty("prompt");
 });
 
+for (const [name, empty] of [
+  ["cleared", ""],
+  ["with only spaces", "   "],
+] as const) {
+  test(`a PM whose first message is ${name} starts at once without one`, async ({
+    page,
+  }) => {
+    const { words, box, button, task } = await openAgentsStep(page, "ru", 1440);
+    await button(words.setUp(words.pm)).click();
+    await task("pm").fill(empty);
+    await expect(task("pm")).toHaveValue(empty);
+    await button(words.next).click();
+    // The lead's text is on the plan, the PM's is not.
+    await expect(plannedTask(box, /^Роль «Разработка»/)).toHaveCount(1);
+    await expect(plannedTask(box, /^Роль «ПМ»/)).toHaveCount(0);
+    await button(words.create).click();
+    await teamCreated(page);
+    const [create] = await sent(page, "project.create");
+    const args = create?.args.args as Common_ProjectCreateDraftArgs | undefined;
+    expect(args?.roles[0]).toMatchObject({ key: "pm", start: "now" });
+    expect(args?.roles[0]).not.toHaveProperty("prompt");
+  });
+}
+
+test("the person's own text and a cleared field survive a change of the introduction", async ({
+  page,
+}) => {
+  const { words, button, form } = await openAgentsStep(page, "ru", 1440);
+  await button(words.add).click();
+  const field = form.getByLabel(words.task, { exact: true });
+  const kind = form.getByRole("combobox", { name: words.introduction });
+  const choose = async (name: string) => {
+    await kind.click();
+    await page.getByRole("option", { name, exact: true }).click();
+    await expect(kind).toHaveText(name);
+  };
+  // Untouched, the text follows the choice.
+  await choose(words.reviewer);
+  await expect(field).toHaveValue(words.introductions.reviewer);
+  await field.fill("Собери макет главной");
+  await choose(words.worker);
+  await expect(field).toHaveValue("Собери макет главной");
+  await field.fill("");
+  await choose(words.reviewer);
+  await expect(field).toHaveValue("");
+});
+
+test("a core without role control introduces no role, and the person's text still goes", async ({
+  page,
+}) => {
+  const { words, box, button, task, form } = await openAgentsStep(
+    page,
+    "ru",
+    1440,
+    { control: false },
+  );
+  await button(words.setUp(words.pm)).click();
+  await expect(task("pm")).toHaveValue("");
+  await expect(task("pm")).toHaveAccessibleDescription(words.waitsForYou);
+  await button(words.setUp(words.lead)).click();
+  await expect(task("lead")).toHaveValue("");
+  await button(words.add).click();
+  await expect(form.getByLabel(words.task, { exact: true })).toHaveValue("");
+  // Both introductions are empty, so there is nothing to choose.
+  await expect(
+    form.getByRole("combobox", { name: words.introduction }),
+  ).toHaveCount(0);
+  await fillRole(page, form, words);
+  await button(words.confirm).click();
+  await task("pm").fill("Осмотри проект и жди");
+  await expect(task("pm")).toHaveAccessibleDescription(words.usesLimit);
+  await button(words.next).click();
+  await expect(plannedTask(box, /^Роль «ПМ»/)).toHaveCount(1);
+  await expect(box.locator(".wizard-first-task")).toHaveCount(1);
+  await button(words.create).click();
+  await teamCreated(page);
+  const [create] = await sent(page, "project.create");
+  const args = create?.args.args as Common_ProjectCreateDraftArgs | undefined;
+  expect(args?.roles.map(({ key, prompt }) => [key, prompt])).toEqual([
+    ["pm", "Осмотри проект и жди"],
+    ["lead", undefined],
+    ["design", undefined],
+  ]);
+});
+
 test("a repeated creation sends the first messages under the same operation", async ({
   page,
 }) => {
@@ -2600,9 +2697,10 @@ for (const language of ["ru", "en"] as const) {
       await chooseReviewer(page, form, words);
       await expect(field).toHaveValue(words.introductions.reviewer);
       await frame("add-role", "reviewer");
+      const long = `${`${words.introductions.reviewer}\n\n`.repeat(8)}${"x".repeat(200)}`;
       if (width === 390) {
-        const long = `${words.introductions.reviewer}\n\n`.repeat(8);
-        await field.fill(`${long}${"x".repeat(200)}`);
+        await field.fill(long);
+        await expect(field).toHaveValue(long);
         await frame("add-role", "long");
       }
       await button(words.confirm).click();
@@ -2630,8 +2728,10 @@ for (const language of ["ru", "en"] as const) {
       expect(split, "words broken across lines").toEqual([]);
       await frame("plan", "pm");
       if (width === 390) {
-        await planned.last().locator("summary").click();
-        await expect(planned.last().locator("p")).toBeVisible();
+        const design = plannedTask(box, words.designLine);
+        await design.locator("summary").click();
+        await expect(design.locator("p")).toBeVisible();
+        expect(await design.locator("p").textContent()).toBe(long);
         await frame("plan", "long");
       }
     });

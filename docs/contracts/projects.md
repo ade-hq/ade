@@ -49,9 +49,10 @@ Each role of a team starts from an introduction, its first message: who the role
 - The PM gets the PM's text and the lead the lead's. For an added role the person picks the worker's or the reviewer's text. The pick chooses the text only: the role's control set stays the one its key gives it.
 - The agents step shows the text in «Первое задание», where the person can change or empty it. An emptied text sends no `prompt`, and the role starts with no first message. Beside the text of a role that starts with the creation, the step says that the role reads it at once and answers, which uses the account's limit; with the field emptied it says that the role waits for the person to write. The plan step shows each text that will be sent under its role; the plan itself holds only the `prompt_sha256`.
 - The PM's text asks for one first step: look at the project read-only, greet the owner, ask one question and wait. Before the owner answers, the PM is told to start no roles and to create or change nothing.
-- The text goes out as `roles[].prompt` and in no other way. The start of a role that starts now carries it, and a role that waits keeps it for its first start (section 5). A repeated or continued creation sends it once.
+- The text goes out as `roles[].prompt` and in no other way. The start of a role that starts now carries it, and a role that waits keeps it for its first start from the «Агенты» tab (section 5: `ade role start` brings a brief or a task in its place). A repeated or continued creation sends it once.
 - The text is in the interface's language at the time of the plan. `introduction()` in `ui/src/wizard/creation.ts` is the one place that chooses it; a language of the role's own belongs there.
 - Every command in the texts stands between backticks, and a unit test of `crates/ade-core/src/cli` runs each through the parser of `ade`, so a renamed command or flag fails it.
+- Where the core does not offer the feature `control` (control.md 3.3), it refuses every `ade` command, so no introduction is used: the field starts empty, nothing is sent unless the person types a text, and the choice between the worker's and the reviewer's text is not shown.
 - The single agent has no introduction. Neither has a role added after the creation.
 
 ## 2. Operations
