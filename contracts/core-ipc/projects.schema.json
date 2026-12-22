@@ -472,7 +472,31 @@
         },
         "started_at": { "type": "string", "format": "date-time" },
         "duration_seconds": { "type": ["integer", "null"], "minimum": 0 },
-        "jobs": { "type": "array", "items": { "$ref": "#/$defs/ci_job" } }
+        "manual": {
+          "description": "Started by hand. Counts for the headline only when the branch has no other runs.",
+          "const": true
+        },
+        "old": {
+          "description": "Started over 14 days ago for an earlier commit than the newest automatic run. Listed, never the headline.",
+          "const": true
+        },
+        "headline": {
+          "description": "On at most one run, the first: the one that stands for the project's CI. An older core sends it on none.",
+          "type": "object",
+          "required": ["same_state"],
+          "properties": {
+            "same_state": {
+              "description": "How many other workflows of the branch count and are in the same state.",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "jobs": {
+          "description": "Of the first run only.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/ci_job" }
+        }
       }
     },
     "ci_job": {
@@ -511,7 +535,7 @@
             "state": { "const": "ready" },
             "runs": {
               "type": "array",
-              "maxItems": 10,
+              "maxItems": 60,
               "items": { "$ref": "#/$defs/ci_run" }
             }
           }

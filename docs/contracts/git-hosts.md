@@ -45,7 +45,7 @@ and the exact-commit reader continue to share read spacing.
 | `HostAdapter::capability` | Binding, `Operation` | `Capability` |
 | `HostAdapter::connect` | Core platform, binding | `HostSession` or `HostError` |
 | `HostAdapter::run_web_link` | Binding, opaque run ID | Canonical web URL or `HostError` |
-| `HostSession::list_runs` | Binding, branch | Run summaries with opaque IDs or `HostError` |
+| `HostSession::list_runs` | Binding, branch | Run summaries with opaque run and workflow IDs and creation times, or `HostError` |
 | `HostSession::list_jobs` | Binding, opaque run ID | Job summaries or `HostError` |
 | `HostSession::read_commit_checks` | Binding, `CommitChecks` | Exact-commit evidence or `HostError` |
 

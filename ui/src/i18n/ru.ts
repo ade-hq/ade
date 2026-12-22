@@ -3416,7 +3416,6 @@ export const ru: typeof en = {
       stagesLabel: "Этапы прогона",
       jobsEmpty: "Список проверок пока пуст.",
       jobsUnavailable: "Сведения о проверках недоступны.",
-      headline: (branch: string, run: string) => `${branch} ${run}`,
       state: {
         queued: "в очереди",
         running: "идёт",
@@ -3451,6 +3450,11 @@ export const ru: typeof en = {
       took: (duration: string) => `за ${duration}`,
       moreLive: (count: number) =>
         `ещё ${counted(count, { one: "идёт", few: "идут", many: "идут", other: "идут" })}`,
+      manual: "запущен вручную",
+      old: "старый, не учитывается",
+      more: (count: number) => `ещё ${numbers.format(count)}`,
+      sameState: (count: number) =>
+        `ещё ${counted(count, { one: "прогон", few: "прогона", many: "прогонов", other: "прогона" })} в этом состоянии`,
       liveTitle: "Идут сейчас",
       allRuns: "Все прогоны",
     },
@@ -3550,7 +3554,7 @@ export const ru: typeof en = {
     },
     ciTab: {
       title: "Прогоны CI",
-      latest: "Последний прогон",
+      latest: "Состояние ветки",
       history: "Прогоны основной ветки",
       duration: (value: string | null) => value ?? "идёт",
     },
