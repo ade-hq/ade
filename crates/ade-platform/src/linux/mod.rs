@@ -19,6 +19,7 @@ use crate::{NativeContext, Platform, PlatformError};
 
 pub(crate) use machine::{covering_mount, inference_memory};
 pub(crate) use paths::{exchange_entries, repair_private_file};
+pub(crate) use process::{process_children, process_facts, process_program};
 
 pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
     let processes = process::supervisor(&ctx)?;

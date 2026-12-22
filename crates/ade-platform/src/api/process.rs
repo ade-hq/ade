@@ -1,6 +1,7 @@
 //! Process trees, containment and survivors (contract 1.5).
 
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -90,6 +91,68 @@ pub struct StopReport {
 /// (platform.md §1.5.2).
 pub const fn can_kill_recovery_survivors() -> bool {
     cfg!(any(target_os = "linux", target_os = "windows"))
+}
+
+/// What the OS shows about one process, from one read (1.5.4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ProcessFacts {
+    pub parent: u32,
+    /// In the unit of `ProcessIdentity::started`, so a caller can compare the two.
+    pub start: u64,
+}
+
+/// The parent and start time of any process of this user. `None` when it is gone or the OS does not
+/// show it, and always on Windows, which has no implementation yet. An ended process that its
+/// parent has not reaped still has its facts.
+pub fn process_facts(pid: u32) -> Option<ProcessFacts> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::process_facts(pid)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::process_facts(pid)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The executable a process runs, with links resolved by the kernel. `None` as for
+/// `process_facts`, and for an ended process.
+pub fn process_program(pid: u32) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::process_program(pid)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::process_program(pid)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The direct children of a process, in ascending order. Empty when they cannot be read.
+pub fn process_children(pid: u32) -> Vec<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::process_children(pid)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::process_children(pid)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        Vec::new()
+    }
 }
 
 pub trait ProcessSupervisor: Send + Sync {
@@ -218,5 +281,36 @@ mod recovery_tests {
             "linux" | "windows" => assert!(super::can_kill_recovery_survivors()),
             _ => assert!(!super::can_kill_recovery_survivors()),
         }
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod facts_tests {
+    use super::*;
+
+    #[test]
+    fn a_child_is_read_with_its_parent_start_and_program_until_it_is_reaped() {
+        let own = std::process::id();
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let facts = process_facts(pid);
+        let program = process_program(pid);
+        let children = process_children(own);
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let facts = facts.expect("facts of a live child");
+        assert_eq!(facts.parent, own);
+        assert!(facts.start >= process_facts(own).unwrap().start);
+        assert_eq!(program, std::fs::canonicalize("/bin/sleep").ok());
+        assert!(children.contains(&pid), "{children:?}");
+
+        assert_eq!(process_facts(pid), None);
+        assert_eq!(process_program(pid), None);
+        assert!(process_children(pid).is_empty());
+        assert!(!process_children(own).contains(&pid));
     }
 }
