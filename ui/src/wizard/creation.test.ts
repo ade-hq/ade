@@ -1,13 +1,26 @@
 // The first message of each role a creation makes (projects.md 1.1): a wrong
 // answer here starts a role that knows none of its commands, or sends a text
 // the person has changed or emptied.
+import { flush } from "solid-js";
 import { afterEach, expect, test } from "vitest";
-import { catalogs, language, languages, setLanguage } from "../strings";
+import {
+  catalogs,
+  language,
+  languages,
+  setLanguage,
+  type Language,
+} from "../strings";
 import { draftArgs, roleDetail } from "./creation";
 import { emptyDraft, newPick, type AddedRole, type Draft } from "./draft";
 
+/** Solid applies a write at its next flush; the window reaches it by itself. */
+function use(chosen: Language) {
+  setLanguage(chosen);
+  flush();
+}
+
 const before = language();
-afterEach(() => setLanguage(before));
+afterEach(() => use(before));
 
 const added = (
   introduction: AddedRole["introduction"],
@@ -30,7 +43,7 @@ const prompts = (patch: Partial<Draft>) =>
 
 test("each kind of role gets its introduction in the interface's language", () => {
   for (const chosen of languages) {
-    setLanguage(chosen);
+    use(chosen);
     const texts = catalogs[chosen].wizard.introductions;
     expect(prompts({ added: [added("worker"), added("reviewer")] })).toEqual([
       texts.pm,
@@ -71,7 +84,7 @@ test("the plan says which role starts with a first message", () => {
     account_id: null,
     start: "now",
   } as const;
-  setLanguage("en");
+  use("en");
   expect(roleDetail(role, [])).toBe(
     "Claude Code, default, by launch order, starts at once",
   );
