@@ -733,8 +733,21 @@ mod proof {
         path
     }
 
-    /// The profile files a PowerShell looks for, and whether each exists on this runner.
-    fn profile_files(program: &Path, deadline: Instant) -> String {
+    /// What the probe for the profile files of a PowerShell found.
+    #[derive(Debug, PartialEq)]
+    enum Profiles {
+        /// At least one profile file exists.
+        Found,
+        /// The probe finished and every file it looks for is absent.
+        Absent,
+        /// The probe timed out, failed to start, did not finish cleanly or its output was cut:
+        /// nothing is known about the profile files.
+        NotProven(String),
+    }
+
+    /// The profile files a PowerShell looks for, and whether each exists on this runner. The
+    /// whole output is judged first; only what is printed is shortened afterwards.
+    fn profile_files(program: &Path, deadline: Instant) -> (Profiles, String) {
         let script = "@($PROFILE.AllUsersAllHosts, $PROFILE.AllUsersCurrentHost, \
                       $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) | \
                       ForEach-Object { $_ + ' exists=' + (Test-Path -LiteralPath $_) }";
@@ -742,7 +755,35 @@ mod proof {
         command
             .args(["-NoProfile", "-NonInteractive", "-Command"])
             .arg(script);
-        flat(&run(command, PROBE_LIMIT.min(remaining(deadline))).stdout)
+        let outcome = run(command, PROBE_LIMIT.min(remaining(deadline)));
+        let shown = flat(&outcome.stdout);
+        let state = if let Some(error) = &outcome.spawn_error {
+            Profiles::NotProven(format!("the probe did not start: {error}"))
+        } else if outcome.timed_out || outcome.code != Some(0) {
+            Profiles::NotProven(format!(
+                "the probe did not finish cleanly (timed_out={}, exit={:?})",
+                outcome.timed_out, outcome.code
+            ))
+        } else {
+            let found = outcome
+                .stdout
+                .lines()
+                .filter(|line| line.trim_end().ends_with("exists=True"))
+                .count();
+            let absent = outcome
+                .stdout
+                .lines()
+                .filter(|line| line.trim_end().ends_with("exists=False"))
+                .count();
+            match (found, absent) {
+                (found, _) if found > 0 => Profiles::Found,
+                (0, 4) => Profiles::Absent,
+                _ => Profiles::NotProven(format!(
+                    "the probe printed {absent} absent and {found} found lines of the four it asks for"
+                )),
+            }
+        };
+        (state, shown)
     }
 
     fn bare_name_shells(profile: &Path, deadline: Instant) -> Vec<Shell> {
@@ -768,14 +809,19 @@ mod proof {
             let mut profile_note = "no PowerShell program on this runner".to_owned();
             match &program {
                 Some(program) => {
-                    let files = profile_files(program, deadline);
+                    let (state, files) = profile_files(program, deadline);
                     emit(&format!(
-                        "{MARK} PROFILE shell={name:?} program={program:?} files={files:?}"
+                        "{MARK} PROFILE shell={name:?} program={program:?} state={state:?} files={files:?}"
                     ));
-                    profile_note = if files.contains("exists=True") {
-                        "profile_files_found".to_owned()
-                    } else {
-                        "profile loading is on but no runner profile file was found".to_owned()
+                    profile_note = match state {
+                        Profiles::Found => "profile_files_found".to_owned(),
+                        Profiles::Absent => {
+                            "profile loading is on and no runner profile file exists (confirmed)"
+                                .to_owned()
+                        }
+                        Profiles::NotProven(reason) => {
+                            format!("profile probe not_proven: {reason}")
+                        }
                     };
                 }
                 None => emit(&format!(
@@ -888,6 +934,26 @@ mod proof {
         NotFound,
     }
 
+    /// What one row came to: the verdict, the short result word, the text for the SUMMARY lines,
+    /// and for a row that proved nothing, why.
+    struct Seen {
+        verdict: Verdict,
+        result: String,
+        summary: String,
+        reason: String,
+    }
+
+    impl Seen {
+        fn not_proven(reason: &str) -> Self {
+            Seen {
+                verdict: Verdict::NotProven,
+                result: "not_proven".to_owned(),
+                summary: "not_proven".to_owned(),
+                reason: reason.to_owned(),
+            }
+        }
+    }
+
     #[derive(Debug, PartialEq)]
     enum Verdict {
         /// The row completed and shows what its summary says.
@@ -984,7 +1050,7 @@ mod proof {
         empty: &Path,
         expect: Expect,
         deadline: Instant,
-    ) -> (Verdict, String) {
+    ) -> Seen {
         let Row {
             case,
             label,
@@ -1006,7 +1072,7 @@ mod proof {
         let Some(mut command) = command else {
             let text = line("not_proven", "reason=\"shell not found on this runner\"");
             emit(&text);
-            return (Verdict::NotProven, "not_proven".to_owned());
+            return Seen::not_proven("shell not found on this runner");
         };
         if left.is_zero() {
             let text = line(
@@ -1014,7 +1080,7 @@ mod proof {
                 "reason=\"the time budget of the run was used\"",
             );
             emit(&text);
-            return (Verdict::NotProven, "not_proven".to_owned());
+            return Seen::not_proven("the time budget of the run was used");
         }
         command.current_dir(empty);
         let outcome = run(command, RUN_LIMIT.min(left));
@@ -1024,7 +1090,7 @@ mod proof {
                 &format!("reason={:?}", format!("the shell did not start: {error}")),
             );
             emit(&text);
-            return (Verdict::NotProven, "not_proven".to_owned());
+            return Seen::not_proven(&format!("the shell did not start: {error}"));
         }
         let record = read_log(&stub.log);
         let starts = record.starts;
@@ -1045,7 +1111,7 @@ mod proof {
                 "the shell was interrupted before the row finished"
             };
             emit(&line("not_proven", &format!("reason={reason:?} {detail}")));
-            return (Verdict::NotProven, "not_proven".to_owned());
+            return Seen::not_proven(reason);
         }
         // A fixture profile row needs its profile to have run and edited PATH.
         if fixture && marker_value(&outcome.stdout, "FIXTURE=").as_deref() != Some("applied") {
@@ -1053,7 +1119,7 @@ mod proof {
                 "not_proven",
                 &format!("reason=\"the fixture profile was refused or did not run\" {detail}"),
             ));
-            return (Verdict::NotProven, "not_proven".to_owned());
+            return Seen::not_proven("the fixture profile was refused or did not run");
         }
         let resolves = matches!(expect, Expect::Start { resolves: true } | Expect::NotFound);
         let resolved = marker_value(&outcome.stdout, "RESOLVED=");
@@ -1062,7 +1128,7 @@ mod proof {
                 "not_proven",
                 &format!("reason=\"the shell did not report its lookup\" {detail}"),
             ));
-            return (Verdict::NotProven, "not_proven".to_owned());
+            return Seen::not_proven("the shell did not report its lookup");
         }
         let found = resolved.as_deref().filter(|value| *value != "none");
         let detail = format!(
@@ -1101,7 +1167,97 @@ mod proof {
             },
             &format!("result={summary} {detail}"),
         ));
-        (verdict, format!("{summary}(exit={exit})"))
+        Seen {
+            verdict,
+            result: summary.to_owned(),
+            summary: format!("{summary}(exit={exit})"),
+            reason: String::new(),
+        }
+    }
+
+    /// A row kept for the PROOF lines.
+    struct Rec {
+        way: u8,
+        shell: String,
+        mode: String,
+        stub: String,
+        verdict: Verdict,
+        result: String,
+        reason: String,
+    }
+
+    impl Rec {
+        fn of(way: u8, shell: &str, mode: &str, stub: &str, seen: &Seen) -> Self {
+            Rec {
+                way,
+                shell: shell.to_owned(),
+                mode: mode.to_owned(),
+                stub: stub.to_owned(),
+                verdict: match seen.verdict {
+                    Verdict::Observed => Verdict::Observed,
+                    Verdict::NotProven => Verdict::NotProven,
+                    Verdict::Failed => Verdict::Failed,
+                },
+                result: seen.result.clone(),
+                reason: seen.reason.clone(),
+            }
+        }
+    }
+
+    /// The shells of the PROOF lines.
+    const PROOF_SHELLS: [&str; 3] = [
+        "powershell.exe -NoProfile",
+        "pwsh.exe -NoProfile",
+        "git-bash -l -c",
+    ];
+
+    /// What the rows of one way in one shell prove: `proven`, `not_started` (every row finished and
+    /// some start did not happen), or `not_proven` (a row could not finish, or a control did not
+    /// hold). Way 3 is proven only when each row with the bin folder started the intended copy
+    /// and its matched row without the folder finished and found nothing.
+    fn proof(recs: &[Rec], way: u8, shell: &str) -> (&'static str, String) {
+        let rows: Vec<&Rec> = recs
+            .iter()
+            .filter(|rec| rec.way == way && rec.shell == shell)
+            .collect();
+        if rows.is_empty() {
+            return ("not_proven", "no row was made".to_owned());
+        }
+        if let Some(row) = rows.iter().find(|row| row.verdict != Verdict::Observed) {
+            let why = if row.verdict == Verdict::Failed {
+                format!(
+                    "a control did not hold: {} {} {}",
+                    row.mode, row.stub, row.result
+                )
+            } else {
+                row.reason.clone()
+            };
+            return ("not_proven", why);
+        }
+        let holds = |row: &Rec| {
+            if way == 3 && row.mode == "bin_not_on_path" {
+                row.result == "not_found"
+            } else {
+                row.result == "started"
+            }
+        };
+        if rows.iter().all(|row| holds(row)) {
+            let text = match way {
+                1 => "the plain forward-slash path started the stub",
+                2 => "the short path started the stub",
+                _ => {
+                    "the bare name started the intended copy with the bin folder and found nothing without it"
+                }
+            };
+            ("proven", text.to_owned())
+        } else {
+            let bad: Vec<String> = rows
+                .iter()
+                .filter(|row| !holds(row))
+                .map(|row| format!("{} {}={}", row.mode, row.stub, row.result))
+                .collect();
+            ("not_started", bad.join(", "))
+        }
     }
 
     /// The second part of the run. The PATH of a child is built as `cli_environment` builds it:
@@ -1130,7 +1286,7 @@ mod proof {
             let mut command = Command::new(&stub.path);
             command.args(["--ade-hook", "claude_statusline"]);
             let row = Row::direct(stub, &text);
-            let (verdict, summary) = observe(
+            let seen = observe(
                 &row,
                 Some(command),
                 &empty,
@@ -1138,8 +1294,8 @@ mod proof {
                 deadline,
             );
             let record = read_log(&stub.log);
-            let passed = verdict == Verdict::Observed
-                && summary == format!("started(exit={STUB_EXIT})")
+            let passed = seen.verdict == Verdict::Observed
+                && seen.summary == format!("started(exit={STUB_EXIT})")
                 && record.starts == 1;
             controls_passed.push((stub.label, passed));
         }
@@ -1159,6 +1315,7 @@ mod proof {
         let profile = fixture_profile(root);
         let shells = bare_name_shells(&profile, deadline);
         let mut tally = Tally::default();
+        let mut recs: Vec<Rec> = Vec::new();
 
         // Ways 1 and 2, in the three shells the PM named. Way 2 needs a long folder name with a
         // space, and a volume that keeps short names.
@@ -1218,12 +1375,13 @@ mod proof {
                 ),
             ];
             for (case, stub, program) in ways {
+                let way = if case.starts_with("step1") { 1 } else { 2 };
                 match program {
                     Ok(program) => {
                         let command_text = format!("{program} {STATUS_TAIL}");
                         let row = Row::new(case, shell, stub, "path_in_the_command", &command_text);
                         let command = shell.command(&row_text(shell.kind, &command_text));
-                        let (verdict, summary) = observe(
+                        let seen = observe(
                             &row,
                             command,
                             &empty,
@@ -1231,10 +1389,17 @@ mod proof {
                             deadline,
                         );
                         emit(&format!(
-                            "{MARK} SUMMARY case={case} shell={:?} {summary}",
-                            shell.label
+                            "{MARK} SUMMARY case={case} shell={:?} {}",
+                            shell.label, seen.summary
                         ));
-                        tally.add(&verdict, format!("{case} {}", shell.label));
+                        tally.add(&seen.verdict, format!("{case} {}", shell.label));
+                        recs.push(Rec::of(
+                            way,
+                            shell.label,
+                            "path_in_the_command",
+                            stub.label,
+                            &seen,
+                        ));
                     }
                     Err(reason) => {
                         emit(&format!(
@@ -1246,6 +1411,13 @@ mod proof {
                             shell.label
                         ));
                         tally.add(&Verdict::NotProven, String::new());
+                        recs.push(Rec::of(
+                            way,
+                            shell.label,
+                            "path_in_the_command",
+                            stub.label,
+                            &Seen::not_proven(reason),
+                        ));
                     }
                 }
             }
@@ -1276,12 +1448,13 @@ mod proof {
                     } else {
                         Expect::NotFound
                     };
-                    let (verdict, summary) = observe(&row, command, &empty, expect, deadline);
-                    parts.push(format!("{}={summary}", stub.label));
+                    let seen = observe(&row, command, &empty, expect, deadline);
+                    parts.push(format!("{}={}", stub.label, seen.summary));
                     tally.add(
-                        &verdict,
+                        &seen.verdict,
                         format!("step3_bare_name {} {mode} {}", shell.label, stub.label),
                     );
+                    recs.push(Rec::of(3, shell.label, mode, stub.label, &seen));
                 }
                 let label = shell.label;
                 let line = parts.join(" ");
@@ -1295,6 +1468,22 @@ mod proof {
                 ));
             }
         }
+        // One line for each way in each of the three shells the PM named, printed after every row.
+        let mut failures = Vec::new();
+        for way in [1u8, 2, 3] {
+            for shell in PROOF_SHELLS {
+                let (result, reason) = proof(&recs, way, shell);
+                emit(&format!(
+                    "{MARK} PROOF way={way} shell={shell:?} result={result} reason={reason:?}"
+                ));
+                // Way 1 is the form ADE writes first and run 51096173589 already started it in
+                // these shells: a completed row that did not start it fails the test. Ways 2 and 3
+                // are a decision, not a failure.
+                if way == 1 && result == "not_started" {
+                    failures.push(format!("way 1 did not start in {shell}: {reason}"));
+                }
+            }
+        }
         let seconds = started_at.elapsed().as_secs();
         emit(&format!(
             "{MARK} DONE planned={} observed={} not_proven={} failed={} seconds={seconds}",
@@ -1303,7 +1492,6 @@ mod proof {
             tally.not_proven,
             tally.failed.len()
         ));
-        let mut failures = Vec::new();
         for (label, passed) in controls_passed {
             if !passed {
                 failures.push(format!(
