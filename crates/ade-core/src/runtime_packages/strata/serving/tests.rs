@@ -7,7 +7,10 @@ use std::{
     time::Instant,
 };
 
-use ade_platform::{HostOs, PlatformConfig, host_os, native};
+use ade_platform::{
+    Environment, HostOs, LaunchSpec, PipedChild, PipedStdio, PlatformConfig, Signal,
+    can_kill_recovery_survivors, host_os, native,
+};
 use flate2::{Compression, write::GzEncoder};
 use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
@@ -202,6 +205,14 @@ fn fixture_request(
     let mut stream = BufReader::new(socket);
     let mut first = String::new();
     stream.read_line(&mut first)?;
+    if !first.is_empty() {
+        // Each request that reaches the server, so a test can prove that none did.
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(runtime.join("requests"))?
+            .write_all(first.as_bytes())?;
+    }
     let (mut authenticated, mut length) = (false, 0);
     loop {
         let mut header = String::new();
@@ -468,6 +479,60 @@ impl Fixture {
     }
 }
 
+/// What a core that ended without a stop leaves in the slot: the record of a tree whose server
+/// still runs.
+fn leave_a_recorded_server(fixture: &Fixture) -> (PipedChild, SocketAddr) {
+    let lost = fixture.root.path().join("lost host");
+    fs::create_dir(&lost).unwrap();
+    let mut env = Environment::new();
+    for (name, value) in std::env::vars_os() {
+        env.set(name, value);
+    }
+    env.set(FIXTURE_ARGS, SERVER);
+    env.set("STRATA_RUNTIME_DIR", lost.as_os_str());
+    env.set("STRATA_API_KEY", "lost");
+    let name = fixture_name();
+    let server = fixture
+        .serving
+        .processes
+        .spawn_piped(
+            &LaunchSpec {
+                program: std::env::current_exe().unwrap(),
+                args: ["--exact", name.as_str(), "--ignored"]
+                    .map(OsString::from)
+                    .into(),
+                cwd: lost.clone(),
+                env,
+                tag: format!("{RUNTIME_PREFIX}{}", Uuid::now_v7()),
+                sandbox: None,
+            },
+            PipedStdio {
+                stdin: false,
+                stdout: false,
+                stderr: false,
+            },
+        )
+        .unwrap();
+    let instance = lost.join("instance.json");
+    wait_until(|| read_json(&instance).is_some());
+    let published = read_json(&instance).unwrap();
+    let origin = published["api_url"].as_str().unwrap();
+    let tree = server.tree.record().unwrap();
+    fixture
+        .serving
+        .packages
+        .store
+        .lock_package_slot(RUNTIME)
+        .unwrap()
+        .save(
+            "process.json",
+            &json!({ "state": "recorded", "tree": tree }),
+        )
+        .unwrap();
+    let address = origin.strip_prefix("http://").unwrap().parse().unwrap();
+    (server, address)
+}
+
 fn wait_until(mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + BOUND;
     while !done() {
@@ -478,6 +543,14 @@ fn wait_until(mut done: impl FnMut() -> bool) {
 
 fn refuses(address: SocketAddr) -> bool {
     TcpStream::connect_timeout(&address, Duration::from_secs(3)).is_err()
+}
+
+/// How many requests the fixture server of this launch folder has read.
+fn requests(runtime: &Path) -> usize {
+    fs::read_to_string(runtime.join("requests"))
+        .unwrap_or_default()
+        .lines()
+        .count()
 }
 
 fn files(folder: &Path) -> Vec<PathBuf> {
@@ -576,6 +649,106 @@ async fn a_start_after_a_crash_ends_the_orphaned_server_first() {
     assert!(!refuses(fixture.address()));
     assert_ne!(fixture.runtime(), lost);
     assert!(!lost.exists());
+    fixture.serving.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_host_crash_telemetry_and_answers_fail_before_any_request() {
+    let mut fixture = Fixture::new().await;
+    let settings = fixture.settings("run.json", &json!({}));
+    fixture.serving.start(&settings).await.unwrap();
+    let (orphan, lost) = (fixture.address(), fixture.runtime());
+    fs::write(lost.join("crash"), b"").unwrap();
+    wait_until(|| matches!(fixture.serving.process(), ProcessState::Crashed { .. }));
+    let before = requests(&lost);
+
+    assert_eq!(
+        fixture.serving.telemetry().await,
+        Err(ServingError::NotServing)
+    );
+    let mut pieces = Vec::new();
+    let answer = fixture
+        .serving
+        .answer("hello", 16, |text| pieces.push(text.to_owned()))
+        .await;
+    assert_eq!(answer, Err(ServingError::NotServing));
+    assert!(pieces.is_empty());
+    assert_eq!(requests(&lost), before);
+    // The server is still there, so the refusal came from core.
+    assert!(!refuses(orphan));
+
+    fixture.serving.stop().unwrap();
+    fixture.serving.start(&settings).await.unwrap();
+    assert_eq!(fixture.serving.telemetry().await.unwrap().model, MODEL);
+    let seen = fixture.runtime().join("seen");
+    fixture
+        .serving
+        .answer("hello", 16, |text| {
+            pieces.push(text.to_owned());
+            fs::write(&seen, b"").unwrap();
+        })
+        .await
+        .unwrap();
+    assert_eq!(pieces, ["first ", "second"]);
+    fixture.serving.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_after_a_core_restart_without_proof_keeps_the_saved_profile() {
+    let mut fixture = Fixture::new().await;
+    let settings = fixture.settings("run.json", &json!({}));
+    fixture.serving.start(&settings).await.unwrap();
+    fixture.serving.stop().unwrap();
+    let refused: Result<(), ServingError> = Err(Failure::RecoveryRequired.into());
+
+    let saved = fixture.saved_profile();
+    let (server, address) = leave_a_recorded_server(&fixture);
+    let mut changed = settings.clone();
+    changed.parallel = Some(4);
+    let result = fixture.serving.start(&changed).await;
+    if can_kill_recovery_survivors() {
+        // The exact survivor ends by its identity, and the containment decides the proof.
+        assert!(server.tree.wait(BOUND).unwrap().is_some());
+        assert!(refuses(address));
+        if result.is_ok() {
+            assert_eq!(fixture.saved_profile()["overrides"]["parallel"], 4);
+            fixture.serving.stop().unwrap();
+        } else {
+            assert_eq!(result, refused);
+            assert_eq!(fixture.saved_profile(), saved);
+        }
+    } else {
+        // No kill by PID: the survivor refuses the start and keeps running.
+        assert_eq!(result, refused);
+        assert_eq!(fixture.saved_profile(), saved);
+        assert_eq!(fixture.serving.process(), ProcessState::Stopped);
+        assert_eq!(server.tree.try_wait().unwrap(), None);
+        assert!(!refuses(address));
+        server.tree.stop(Signal::Kill, BOUND).unwrap();
+    }
+
+    // A core that ended between its start marker and the record leaves no proof on any system.
+    let saved = fixture.saved_profile();
+    let boot = fixture.serving.processes.boot_id();
+    fixture
+        .serving
+        .packages
+        .store
+        .lock_package_slot(RUNTIME)
+        .unwrap()
+        .save(
+            "process.json",
+            &json!({ "state": "starting", "boot": boot.as_str() }),
+        )
+        .unwrap();
+    let mut other = settings;
+    other.parallel = Some(8);
+    assert_eq!(fixture.serving.start(&other).await, refused);
+    assert_eq!(fixture.saved_profile(), saved);
+    assert_eq!(fixture.serving.process(), ProcessState::Stopped);
+    fixture.serving.supervisor.reset_recovery(|| true).unwrap();
+    fixture.serving.start(&other).await.unwrap();
+    assert_eq!(fixture.saved_profile()["overrides"]["parallel"], 8);
     fixture.serving.stop().unwrap();
 }
 

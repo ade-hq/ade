@@ -260,6 +260,9 @@ impl StrataServing {
         }
         // Stops what a crashed host left behind and releases the slot.
         self.stop()?;
+        // After a core restart the recorded tree is settled before the profile changes, so a
+        // refusal keeps the saved profile (local-models.md "Stop and recovery").
+        self.supervisor.recover().await?;
 
         let package = self
             .packages
@@ -368,8 +371,17 @@ impl StrataServing {
         Ok(self.supervisor.stop()?)
     }
 
+    /// The attested launch, only while its host is alive and owned. A crashed host can leave its
+    /// server answering, and core sends that server nothing (local-models.md "Streamed answers").
+    fn live_launch(&self) -> Result<&Launch, ServingError> {
+        self.launch
+            .as_ref()
+            .filter(|_| self.supervisor.owns_live_root())
+            .ok_or(ServingError::NotServing)
+    }
+
     pub async fn telemetry(&self) -> Result<Telemetry, ServingError> {
-        let launch = self.launch.as_ref().ok_or(ServingError::NotServing)?;
+        let launch = self.live_launch()?;
         let reply = launch.service.telemetry().await?;
         Ok(Telemetry {
             backend: launch.backend.clone(),
@@ -390,8 +402,7 @@ impl StrataServing {
         max_tokens: u32,
         mut on_text: impl FnMut(&str),
     ) -> Result<(), ServingError> {
-        let launch = self.launch.as_ref().ok_or(ServingError::NotServing)?;
-        let service = &launch.service;
+        let service = &self.live_launch()?.service;
         let mut response = service
             .client
             .post(format!("{}/v1/chat/completions", service.origin))

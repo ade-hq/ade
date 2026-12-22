@@ -9,7 +9,7 @@ use std::{
 
 use ade_platform::{
     BootId, Environment, ExitStatus, LaunchSpec, PipedStdio, Platform, ProcessSupervisor,
-    ProcessTree, RecordedTree, Signal, Survivors, UnitState,
+    ProcessTree, RecordedTree, Signal, Survivors, UnitState, can_kill_recovery_survivors,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -104,6 +104,29 @@ impl Supervisor {
             };
         }
         self.state.clone()
+    }
+
+    /// Whether the owned root still runs. Unlike `status` it records nothing, so a caller that
+    /// only reads can ask while another call streams.
+    pub(super) fn owns_live_root(&self) -> bool {
+        !matches!(self.state, ProcessState::Failed { .. })
+            && self
+                .running
+                .as_ref()
+                .is_some_and(|running| matches!(running.tree.try_wait(), Ok(None)))
+    }
+
+    /// Settle what an earlier core recorded in the slot, without launching. An adapter calls it
+    /// before it changes its own state, so a refusal leaves that state as it was.
+    pub(super) async fn recover(&self) -> Result<(), Failure> {
+        if self.running.is_some() {
+            return Err(Failure::Busy);
+        }
+        let slot = self.store.lock(&self.runtime)?;
+        let processes = self.processes.clone();
+        tokio::task::spawn_blocking(move || reconcile(&slot, processes.as_ref()))
+            .await
+            .map_err(|_| Failure::Process)?
     }
 
     /// The adapter supplies fixed arguments, explicit environment and a readiness check for
@@ -374,7 +397,11 @@ fn reconcile(slot: &Slot, processes: &dyn ProcessSupervisor) -> Result<(), Failu
     };
     let record = [tree];
     let mut survivors = inspect(processes, &record)?;
-    if !survivors.related.is_empty() {
+    // macOS cannot fence PID reuse between the check and the kill, so a survivor there stays
+    // for the owner (platform.md 1.5.2).
+    if !survivors.related.is_empty()
+        || (!survivors.exact.is_empty() && !can_kill_recovery_survivors())
+    {
         return Err(Failure::RecoveryRequired);
     }
     for exact in &survivors.exact {
