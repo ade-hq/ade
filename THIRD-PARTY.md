@@ -40,7 +40,9 @@ Shipped with the web interface. The font files are in `ui/public/fonts/` with th
 | OpenAI Blossom mark (`ui/src/clients/marks/OAI_OpenAI-Blossom_White.svg`) | The vendor's brand terms, not an open licence; source, hash and terms in `ui/src/clients/marks/SOURCES.md`. OpenAI and Codex are trademarks of OpenAI | The vendor's own unmodified mark beside the name of Codex only |
 | solid-js, @solidjs/web, @solidjs/signals, seroval, seroval-plugins, csstype | MIT | The interface framework and its runtime |
 | @xterm/xterm, @xterm/addon-fit, @xterm/addon-webgl | MIT | The terminal view |
+| @xterm/addon-unicode11 0.9.0 | MIT, Copyright (c) 2019 The xterm.js authors | Two-cell widths of emoji in the terminal view |
 | @tauri-apps/api | Apache-2.0 OR MIT | Calls from the web interface into the desktop shell |
+| marked 18.4.4 | MIT, Copyright (c) 2018+ MarkedJS and 2011-2018 Christopher Jeffrey; the licence file also carries the BSD-style notice of the original Markdown (c) 2004 John Gruber | Parses the Markdown of agent texts into tokens, which the interface draws with its own elements |
 | jsqr | Apache-2.0 | See "iroh in the phone browser" below |
 
 The licences of these packages are in `third-party/ui-runtime.tsv`; the Rulesync packages are in `third-party/rulesync-closure.tsv`.

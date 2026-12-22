@@ -20,6 +20,7 @@ import { ChevronDown } from "../components/icons";
 import { ErrorMessage } from "../core/parts";
 import { CoreNotReady } from "../data/core-source";
 import { isRendered } from "../format";
+import { Markdown } from "../output/Markdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { Badge, RichText, type Tone } from "./parts";
@@ -555,6 +556,7 @@ function ReportButton(props: {
   const regionId = createUniqueId();
   const [shown, setShown] = createSignal(false);
   const [body, setBody] = createSignal<string | null | undefined>(undefined);
+  const phone = createPhone();
   const [failed, setFailed] = createSignal(false);
   const toggle = () => {
     const next = !shown();
@@ -590,7 +592,11 @@ function ReportButton(props: {
                 when={body()}
                 fallback={<p class="muted">{detail.reportGone}</p>}
               >
-                {(report) => <p class="review-report-text">{report()}</p>}
+                {(report) => (
+                  <div class="review-report-text">
+                    <Markdown body={report()} phone={phone()} heading={5} />
+                  </div>
+                )}
               </Show>
             </Show>
           </Show>

@@ -19,10 +19,10 @@ import type {
   Common_dialogue_configure_codex_args,
 } from "../ipc/wire.generated";
 import { appName } from "../i18n/app-name";
+import { Markdown } from "../output/Markdown";
 import { ChevronRight } from "../shell/icons";
 import { language, strings } from "../strings";
 import { createPhone } from "../team/TaskParts";
-import { AssistantReply } from "./AssistantReply";
 import { createDialogue } from "./reader";
 import type { Block, MessageBlock, ToolBlock } from "./feed";
 import "./dialogue.css";
@@ -555,10 +555,11 @@ function BlockView(props: { block: Block; phone: boolean }) {
               when={message().role === "assistant"}
               fallback={<p>{message().text}</p>}
             >
-              <AssistantReply
+              <Markdown
                 body={message().text}
                 truncated={message().truncated}
                 phone={props.phone}
+                heading={6}
               />
             </Show>
             <Show when={message().truncated}>

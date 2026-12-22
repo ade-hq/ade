@@ -1,30 +1,22 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import {
-  For,
-  Show,
-  createMemo,
-  createSignal,
-  createUniqueId,
-  onCleanup,
-} from "solid-js";
-import {
-  detectOutput,
-  onHost,
-  webTarget,
-  type OutputAction,
-} from "../output/detect";
-import { OutputRow } from "../output/OutputActions";
+import { invoke } from "@tauri-apps/api/core";
+import { Show, createSignal, createUniqueId, onCleanup } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { strings } from "../strings";
+import { onHost, webTarget, type OutputAction } from "./detect";
 
 const text = strings.terminal.output;
 
-function ReplyLink(props: {
+/** A link in an agent's text. A target that is not HTTP(S) stays its source. */
+export function ReplyLink(props: {
   item: OutputAction;
   desktop: boolean;
   raw: string;
+  /** How the place it stands in shows its words; as they are without it. */
+  words?: (text: string) => JSX.Element;
 }) {
+  const words = (value: string) => props.words?.(value) ?? value;
   const url = webTarget(props.item.value);
-  if (!url) return <>{props.raw}</>;
+  if (!url) return <>{words(props.raw)}</>;
 
   const hostOnly = !props.desktop && onHost(url);
   const labelled =
@@ -81,7 +73,7 @@ function ReplyLink(props: {
               tabindex={labelled ? 0 : undefined}
               aria-describedby={previewId}
             >
-              {props.item.label}
+              {words(props.item.label ?? "")}
             </span>
           }
         >
@@ -108,13 +100,13 @@ function ReplyLink(props: {
               if (props.desktop) event.preventDefault();
             }}
           >
-            {props.item.label}
+            {words(props.item.label ?? "")}
           </a>
         </Show>
         <Show when={labelled}>
           {" "}
           <bdi class="dialogue-link-target" dir="ltr">
-            ({url.hostname})
+            {words(`(${url.hostname})`)}
           </bdi>
           <span
             id={previewId}
@@ -122,7 +114,7 @@ function ReplyLink(props: {
             role="tooltip"
             dir="ltr"
           >
-            {url.href}
+            {words(url.href)}
           </span>
         </Show>
       </span>
@@ -134,58 +126,5 @@ function ReplyLink(props: {
         <Show when={failed()}>{text.openFailed}</Show>
       </span>
     </>
-  );
-}
-
-function replyParts(body: string, truncated: boolean) {
-  const parts: (string | OutputAction)[] = [];
-  let after = 0;
-  for (const item of detectOutput(body, { truncated, reply: true })) {
-    // The block supplies its own spacing around the fence.
-    const prose = body.slice(after, item.start);
-    parts.push(
-      item.kind === "link" ? prose : prose.replace(/\r?\n$/, ""),
-      item,
-    );
-    after = item.end;
-    if (item.kind !== "link") {
-      if (body[after] === "\r") after++;
-      if (body[after] === "\n") after++;
-    }
-  }
-  parts.push(body.slice(after));
-  return parts;
-}
-
-export function AssistantReply(props: {
-  body: string;
-  truncated: boolean;
-  phone: boolean;
-}) {
-  const parts = createMemo(() => replyParts(props.body, props.truncated));
-  const desktop = isTauri();
-  return (
-    <div class="dialogue-reply">
-      <For each={parts()}>
-        {(part) =>
-          typeof part === "string" ? (
-            part
-          ) : part.kind === "link" ? (
-            <ReplyLink
-              item={part}
-              desktop={desktop}
-              raw={props.body.slice(part.start, part.end)}
-            />
-          ) : (
-            <OutputRow
-              item={part}
-              inline
-              desktop={desktop}
-              phone={!desktop && props.phone}
-            />
-          )
-        }
-      </For>
-    </div>
   );
 }

@@ -340,49 +340,11 @@
   font-weight: 600;
 }
 
-.dialogue-message p,
-.dialogue-reply {
+.dialogue-message > p {
   margin: 0;
   font-size: var(--text-sm);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.dialogue-reply .output-row {
-  margin-block: var(--space-2);
-  white-space: normal;
-}
-
-.dialogue-reply a {
-  color: var(--accent-text);
-  text-decoration: underline;
-}
-
-.dialogue-link-target {
-  color: var(--text-muted);
-}
-
-.dialogue-link-preview {
-  -webkit-touch-callout: none;
-}
-
-.dialogue-link-url {
-  display: none;
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius);
-  background: var(--surface-raised);
-  color: var(--text);
-  font-size: var(--text-xs);
-}
-
-.dialogue-link-preview:focus-within .dialogue-link-url {
-  display: block;
-}
-
-@media (hover: hover) {
-  .dialogue-link-preview:hover .dialogue-link-url {
-    display: block;
-  }
 }
 
 .dialogue-tool {
