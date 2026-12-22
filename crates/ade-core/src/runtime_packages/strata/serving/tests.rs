@@ -123,6 +123,10 @@ fn fixture_management() -> ! {
     std::process::exit(0);
 }
 
+#[expect(
+    clippy::zombie_processes,
+    reason = "a crashed host leaves its server behind, which the test then proves is stopped"
+)]
 fn fixture_host(args: &[&str]) -> ! {
     let value = |flag: &str| {
         let index = args.iter().position(|arg| *arg == flag).unwrap();
