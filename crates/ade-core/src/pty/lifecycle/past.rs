@@ -458,6 +458,7 @@ impl Manager {
                 db,
                 receipt,
                 &StartArgs {
+                    sandbox: None,
                     project_id: project,
                     role: RoleName {
                         key: "agent".into(),

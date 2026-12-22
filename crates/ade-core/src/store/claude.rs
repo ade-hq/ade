@@ -75,6 +75,23 @@ impl PreparedLaunch {
 }
 
 impl Store {
+    pub(crate) fn generation_sandbox(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<crate::wire::agents::SandboxMode, StoreError> {
+        let value = self.connection.query_row(
+            "SELECT json_extract(launch, '$.sandbox') FROM generations WHERE terminal_id = ?1 AND n = ?2",
+            params![terminal, sqlite_integer(generation)?],
+            |row| row.get::<_, Option<String>>(0),
+        ).optional()?.flatten();
+        Ok(value
+            .as_deref()
+            .map(|mode| serde_json::from_value(serde_json::Value::from(mode)))
+            .transpose()?
+            .unwrap_or_default())
+    }
+
     pub fn claude_generation(
         &self,
         terminal: &str,

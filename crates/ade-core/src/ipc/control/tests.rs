@@ -921,3 +921,279 @@ async fn clients_without_control_receive_filtered_events_and_receipts() {
     assert!(role.is_object());
     assert!(role.get("control").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegated_role_sandbox_authority_is_target_scoped_and_cannot_change_self() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let (pm, process) = core
+        .launch(&mut owner, &project, &account, "pm", "pm")
+        .await;
+    let (child, _) = core
+        .launch(&mut owner, &project, &account, "worker", "worker")
+        .await;
+    let (mut caller, welcome) = core.capability(&process).await;
+    assert!(welcome["grants"].as_array().unwrap().iter().any(|grant| {
+        grant["ops"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("role.set_sandbox"))
+    }));
+    let preference =
+        |target: &Value, mode: &str| json!({"role_id":target["role"]["id"],"sandbox":mode});
+    reason(
+        &caller
+            .req("role.set_sandbox", preference(&pm, "worktree"))
+            .await,
+        "self",
+    );
+    reason(
+        &caller
+            .mutation(
+                "agent.start",
+                json!({"project_id":project,"role":{"key":"pm","title":"PM"},
+        "client":"claude_code","sandbox":"off"}),
+                Uuid::now_v7(),
+            )
+            .await,
+        "self",
+    );
+    assert_eq!(
+        ok(&caller
+            .req("role.set_sandbox", preference(&child, "worktree"))
+            .await)["role"]["sandbox"],
+        "worktree"
+    );
+    assert_eq!(
+        ok(&caller
+            .req("role.set_sandbox", preference(&child, "off"))
+            .await)["role"]["sandbox"],
+        "off"
+    );
+    ok(&caller
+        .req("role.set_sandbox", preference(&child, "worktree"))
+        .await);
+    ok(&owner
+        .req("role.set_sandbox", preference(&child, "worktree"))
+        .await);
+    reason(
+        &caller
+            .req("role.set_sandbox", preference(&child, "off"))
+            .await,
+        "sandbox_set_by_owner",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sandbox_grants_follow_the_delegated_set_and_start_scope() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account,"overage":"none"}),
+        )
+        .await);
+    let (pm, pm_process) = core
+        .launch(&mut owner, &project, &account, "pm", "pm")
+        .await;
+    let (lead, lead_process) = core
+        .launch(&mut owner, &project, &account, "lead", "lead")
+        .await;
+    let (duty, duty_process) = core
+        .launch(&mut owner, &project, &account, "duty", "duty")
+        .await;
+    let (owner_worker, _) = core
+        .launch(&mut owner, &project, &account, "owner-worker", "worker")
+        .await;
+    let (mut pm_client, _) = core.capability(&pm_process).await;
+    let (mut lead_client, _) = core.capability(&lead_process).await;
+    let (mut duty_client, _) = core.capability(&duty_process).await;
+    let (worker, _) = core
+        .launch(
+            &mut lead_client,
+            &project,
+            &account,
+            "lead-worker",
+            "worker",
+        )
+        .await;
+    let set = |target: &Value, mode: &str| json!({"role_id":target["role"]["id"],"sandbox":mode});
+
+    for target in [&lead, &duty] {
+        reason(
+            &pm_client
+                .req("role.set_sandbox", set(target, "worktree"))
+                .await,
+            "outside_scope",
+        );
+    }
+    reason(
+        &lead_client
+            .req("role.set_sandbox", set(&owner_worker, "worktree"))
+            .await,
+        "outside_scope",
+    );
+    ok(&lead_client
+        .req("role.set_sandbox", set(&worker, "worktree"))
+        .await);
+    ok(&pm_client
+        .req("role.set_sandbox", set(&worker, "worktree"))
+        .await);
+    reason(
+        &pm_client.req("role.set_sandbox", set(&worker, "off")).await,
+        "sandbox_set_by_other",
+    );
+    ok(&lead_client
+        .req("role.set_sandbox", set(&worker, "off"))
+        .await);
+    reason(
+        &duty_client
+            .mutation(
+                "agent.relaunch",
+                json!({
+                    "role_id":pm["role"]["id"], "expect_generation":1, "session":"resume",
+                    "recovery_revision":1, "sandbox":"off",
+                }),
+                Uuid::now_v7(),
+            )
+            .await,
+        "not_in_set",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paired_phone_can_use_the_sandbox_preference_and_launch_arguments() {
+    use std::net::{TcpListener, TcpStream};
+    use tungstenite::{
+        Message, client,
+        client::IntoClientRequest,
+        http::{HeaderValue, header},
+    };
+
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let (_, pm_process) = core
+        .launch(&mut owner, &project, &account, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&pm_process).await;
+
+    // The fixture binds the actual LAN listener to loopback.
+    let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = reservation.local_addr().unwrap();
+    drop(reservation);
+    let lan = owner
+        .req(
+            "lan.configure",
+            json!({"enabled":true,"port":address.port()}),
+        )
+        .await;
+    assert_eq!(ok(&lan)["state"], "listening");
+    let code = ok(&owner.req("lan.pairing_code", json!({})).await)["code"].clone();
+    let connect = |auth: Value| {
+        let stream = TcpStream::connect_timeout(&address, BOUND).unwrap();
+        stream.set_read_timeout(Some(BOUND)).unwrap();
+        stream.set_write_timeout(Some(BOUND)).unwrap();
+        let mut request = format!("ws://{address}/core")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_str(&format!("http://{address}")).unwrap(),
+        );
+        request.headers_mut().insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_static("ade-core.1"),
+        );
+        let mut socket = client(request, stream).expect("WebSocket upgrade").0;
+        let hello = json!({"t":"hello","protocol":{"versions":[1]},"client":{"name":"phone-fixture","version":"1"},"features":["agents","control"],"auth":auth});
+        socket
+            .send(Message::Text(hello.to_string().into()))
+            .unwrap();
+        let welcome: Value =
+            serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(welcome["t"], "welcome");
+        (socket, welcome)
+    };
+    let call = |socket: &mut tungstenite::WebSocket<TcpStream>, id, op, args, mutate| {
+        let mut request = json!({"t":"req","id":id,"op":op,"args":args});
+        if mutate {
+            request["op_id"] = json!(Uuid::now_v7());
+        }
+        socket
+            .send(Message::Text(request.to_string().into()))
+            .unwrap();
+        serde_json::from_str::<Value>(socket.read().unwrap().to_text().unwrap()).unwrap()
+    };
+
+    let (mut pairing, welcome) = connect(json!({"scheme":"phone-pairing"}));
+    assert_eq!(welcome["principal"]["kind"], "pairing");
+    let pair = call(
+        &mut pairing,
+        1,
+        "device.pair",
+        json!({"code":code,"name":"Fixture phone"}),
+        false,
+    );
+    let proof = pair["result"]["token"]
+        .as_str()
+        .expect("pairing produced a token");
+    let (mut phone, welcome) = connect(json!({"scheme":"phone-session","proof":proof}));
+    assert_eq!(welcome["principal"]["kind"], "phone");
+    let status = call(&mut phone, 1, "core.status", json!({}), false);
+    assert_eq!(
+        ok(&status)["sandbox"]["worktree"],
+        ok(&owner.req("core.status", json!({})).await)["sandbox"]["worktree"]
+    );
+
+    let start = call(
+        &mut phone,
+        2,
+        "agent.start",
+        json!({
+            "project_id":project,"role":{"key":"phone-worker","title":"Phone worker"},
+            "client":"claude_code","account_id":account,"sandbox":"off",
+        }),
+        true,
+    );
+    let first = ok(&start);
+    let role = &first["role"]["id"];
+    assert_eq!(first["terminal"]["agent"]["sandbox"], "off");
+    let set = call(
+        &mut phone,
+        3,
+        "role.set_sandbox",
+        json!({"role_id":role,"sandbox":"worktree"}),
+        false,
+    );
+    assert_eq!(ok(&set)["role"]["sandbox"], "worktree");
+    reason(
+        &pm.req("role.set_sandbox", json!({"role_id":role,"sandbox":"off"}))
+            .await,
+        "sandbox_set_by_owner",
+    );
+
+    let mut replace =
+        json!({"role_id":role,"expect_generation":1,"session":"new","sandbox":"worktree"});
+    let refused = call(&mut phone, 4, "agent.relaunch", replace.clone(), true);
+    assert_eq!(refused["error"]["admitted"], false);
+    assert_eq!(
+        refused["error"]["code"],
+        if ade_platform::host_os() == ade_platform::HostOs::Linux {
+            "spawn_failed"
+        } else {
+            "unsupported"
+        }
+    );
+    replace["sandbox"] = json!("off");
+    let relaunched = call(&mut phone, 5, "agent.relaunch", replace, true);
+    assert_eq!(ok(&relaunched)["role"]["sandbox"], "off");
+    assert_eq!(ok(&relaunched)["terminal"]["generation"], 2);
+    assert_eq!(ok(&relaunched)["terminal"]["agent"]["sandbox"], "off");
+}

@@ -9,6 +9,7 @@ import { strings } from "../strings";
 import { RoleForm } from "../team/RoleForm";
 import type { RoleMember } from "../team/roles";
 import { clientNames } from "../terminal/agents";
+import { WorktreeSandboxField } from "./RoleControl";
 import { ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
@@ -65,7 +66,23 @@ export function CoreRoleForm(props: {
   const [account, setAccount] = createSignal(props.defaults?.account_id ?? "");
   const [model, setModel] = createSignal(props.defaults?.model ?? "");
   const [effort, setEffort] = createSignal(props.defaults?.effort ?? "");
+  const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
+  const [folder, setFolder] = createSignal("");
+  const folderId = createUniqueId();
+  const mode = () =>
+    sandbox() ?? (props.single ? props.controls.savedSandbox("agent") : "off");
   const resume = () => props.defaults?.resume;
+  const linked = () => {
+    const source = resume();
+    const id = source
+      ? props.controls.terminals().find((tab) => tab.id === source.terminal_id)
+          ?.worktree_id
+      : folder();
+    return props.controls.worktrees().some((tree) => tree.id === id);
+  };
+  const sandboxBlocked = () =>
+    mode() === "worktree" &&
+    (!props.controls.worktreeSandbox()?.available || !linked());
   const startsFresh = () => resume()?.session_id === null;
   const submitLabel = () => {
     if (props.single)
@@ -114,6 +131,7 @@ export function CoreRoleForm(props: {
         busy={busy()}
         fixedName={props.single ? strings.terminal.role.title : undefined}
         submitLabel={submitLabel()}
+        submitDisabled={sandboxBlocked()}
         onCancel={props.onClose}
         onSubmit={({ area, name }) => {
           key ??= `role-${area}-${newOpId()}`;
@@ -128,10 +146,13 @@ export function CoreRoleForm(props: {
               project_id: props.controls.projectId(),
               role: { key: props.single ? "agent" : key, title: name },
               client: client(),
+              ...(sandbox() ? { sandbox: mode() } : {}),
               ...(source
                 ? { resume_from_session: { ...source, confirm_stop: true } }
                 : {
-                    cwd: { kind: "project" },
+                    cwd: folder()
+                      ? { kind: "worktree", worktree_id: folder() }
+                      : { kind: "project" },
                     ...(id ? { account_id: id } : {}),
                     ...(chosenModel ? { model: chosenModel } : {}),
                     ...(chosenEffort ? { effort: chosenEffort } : {}),
@@ -226,6 +247,38 @@ export function CoreRoleForm(props: {
                 setEffort("");
               }}
               onEffort={setEffort}
+            />
+          </div>
+        </Show>
+        <WorktreeSandboxField
+          value={mode()}
+          busy={busy()}
+          capability={props.controls.worktreeSandbox()}
+          linked={linked()}
+          fixedCheckout={Boolean(resume())}
+          change={setSandbox}
+        />
+        <Show
+          when={
+            mode() === "worktree" &&
+            !resume() &&
+            props.controls.worktreeSandbox()?.available
+          }
+        >
+          <div class="single-agent-field">
+            <label for={folderId}>{strings.terminal.checkout}</label>
+            <Dropdown
+              id={folderId}
+              label={strings.terminal.checkout}
+              value={folder()}
+              disabled={busy()}
+              options={[
+                { value: "", label: strings.terminal.mainCheckout },
+                ...props.controls
+                  .worktrees()
+                  .map((tree) => ({ value: tree.id, label: tree.path })),
+              ]}
+              onChange={setFolder}
             />
           </div>
         </Show>

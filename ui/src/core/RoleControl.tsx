@@ -8,16 +8,65 @@ import type {
   Common_ControlLaunch,
   Common_ControlRole,
   Common_ControlSet,
+  Common_SandboxMode,
+  Session_SandboxAvailability,
 } from "../ipc/wire.generated";
 import { focusQuietly } from "../actions/arrival";
 import type { ControlActions } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { useControlActions } from "./ApprovalRows";
+import { sandboxReason } from "./errors";
 import { ErrorMessage } from "./parts";
 import "./control.css";
 
 const text = strings.control.role;
+
+export function WorktreeSandboxField(props: {
+  value: Common_SandboxMode;
+  capability?: Session_SandboxAvailability["worktree"];
+  busy?: boolean;
+  linked?: boolean;
+  fixedCheckout?: boolean;
+  change: (value: Common_SandboxMode) => void;
+}) {
+  const words = strings.worktreeSandbox;
+  const id = createUniqueId();
+  const hint = () =>
+    !props.capability?.available
+      ? (sandboxReason(props.capability?.reason) ?? words.unavailable)
+      : props.value === "worktree" && props.linked === false
+        ? props.fixedCheckout
+          ? words.sessionCheckout
+          : words.linked
+        : undefined;
+  return (
+    <div class="single-agent-field worktree-sandbox-field">
+      <label for={id}>{words.label}</label>
+      <select
+        id={id}
+        value={props.value}
+        disabled={props.busy}
+        aria-describedby={hint() ? `${id}-hint` : undefined}
+        onChange={(event) =>
+          props.change(
+            event.currentTarget.value === "worktree" ? "worktree" : "off",
+          )
+        }
+      >
+        <option value="off">{words.off}</option>
+        <option value="worktree" disabled={!props.capability?.available}>
+          {words.worktree}
+        </option>
+      </select>
+      <Show when={hint()}>
+        <span id={`${id}-hint`} class="muted">
+          {hint()}
+        </span>
+      </Show>
+    </div>
+  );
+}
 
 /** The role's control fields, where the core offers role control. */
 export function useRoleControl(

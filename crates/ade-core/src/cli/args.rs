@@ -23,11 +23,12 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   project run show | clear | set --label TEXT --command COMMAND [--cwd main|worktree]
   role list | show ROLE
   role start KEY [--as SET] [--title TEXT] (--worktree WORKTREE | --main)
-    --client CLIENT [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT]
+    --client CLIENT [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] [--sandbox off|worktree]
     [--brief FILE] [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY]]
   role relaunch ROLE (--resume | --new) [--account LABEL_OR_ID] [--model MODEL]
-    [--effort EFFORT] [--brief FILE] [--wait-rest SECONDS]
+    [--effort EFFORT] [--sandbox off|worktree] [--brief FILE] [--wait-rest SECONDS]
   role stop ROLE [--generation N] | remove ROLE | keep ROLE [--until TIME | --off]
+  role set-sandbox ROLE off|worktree
   role reap [ROLE...] [--dry-run] [--remove-worktree]
   terminal list | read TAB [--lines N]
   terminal wait TAB... [--until CONDITION[,CONDITION...]] [--after TIME] [--timeout SECONDS]
@@ -269,7 +270,8 @@ impl Args {
             ["role", "show", role] if key(role) => Command::RoleShow((*role).into()),
             [
                 "role",
-                action @ ("start" | "relaunch" | "stop" | "remove" | "keep" | "reap"),
+                action @ ("start" | "relaunch" | "stop" | "remove" | "keep" | "reap"
+                | "set-sandbox"),
                 rest @ ..,
             ] => Command::RoleWrite(roles::Write::parse(action, rest, &mut until)?),
             ["terminal", "list"] => Command::TerminalList,

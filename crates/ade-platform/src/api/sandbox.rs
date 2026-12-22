@@ -17,8 +17,23 @@ pub trait Sandbox: Send + Sync {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SandboxCapability {
-    Bubblewrap { program: PathBuf, version: String },
-    None { reason: &'static str },
+    /// Used by injected test platforms. Native platforms never return this.
+    Simulated,
+    Bubblewrap {
+        program: PathBuf,
+        version: String,
+    },
+    None {
+        reason: &'static str,
+    },
+}
+
+pub fn worktree_sandbox_unavailable_reason() -> &'static str {
+    match crate::host_os() {
+        crate::HostOs::Linux => "sandbox_launcher_pending",
+        crate::HostOs::Windows => "sandbox_windows_unavailable",
+        crate::HostOs::Macos => "sandbox_macos_unavailable",
+    }
 }
 
 #[derive(Clone, Debug)]

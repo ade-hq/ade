@@ -51,6 +51,8 @@ import { strings } from "../strings";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import { keepsFollowing, moveSkipText, moveStepText } from "./moves";
 import { handoverErrorText, unfinished } from "./handover";
+import { WorktreeSandboxField } from "./RoleControl";
+import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
 import { ErrorMessage } from "./parts";
@@ -251,6 +253,8 @@ export function RoleTabHeader(props: {
       : undefined;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
+  const canSetSandbox = () =>
+    !props.sandbox && props.controls.worktreeSandbox() !== undefined;
   const roleSets = useRoleSets(() => props.controls.projectId());
   const canChangeSet = () => roleSets().some((set) => set !== control()?.set);
   const canEditCompaction = useRoleCompaction(
@@ -260,7 +264,7 @@ export function RoleTabHeader(props: {
   const launch = () => unverifiedLaunch(control(), props.terminal.generation);
   const [setForm, setSetForm] = createSignal(false);
   const [panel, setPanel] = createSignal<
-    "replace" | "move" | "recovery" | "compaction"
+    "replace" | "move" | "recovery" | "compaction" | "sandbox"
   >();
   const optionsOpen = () => panel() !== undefined;
   const replacing = () => panel() === "replace";
@@ -271,6 +275,8 @@ export function RoleTabHeader(props: {
         return strings.handover.title;
       case "move":
         return text.moveAction;
+      case "sandbox":
+        return strings.worktreeSandbox.label;
       case "compaction":
         return strings.control.role.compactionSettings;
       default:
@@ -755,6 +761,7 @@ export function RoleTabHeader(props: {
     }
     optionsAnchor = anchor;
     if (kind === "move") setMoveTo("");
+    if (kind === "replace") setReplacementSandbox(undefined);
     setPanel(kind);
     if (kind === "replace" || kind === "move") {
       props.controls.clearHandoverError(agent().role_id);
@@ -762,7 +769,30 @@ export function RoleTabHeader(props: {
     }
   };
   /** «Заменить»: the session continued, or a new one with the pack. */
+  const [replacementSandbox, setReplacementSandbox] = createSignal<
+    "off" | "worktree"
+  >();
+  const linkedCheckout = () =>
+    props.controls
+      .worktrees()
+      .some((tree) => tree.id === props.terminal.worktree_id);
+  const replaceSandboxBlock = () => {
+    if (props.sandbox) return undefined;
+    const mode =
+      replacementSandbox() ?? props.controls.savedSandbox(agent().role_id);
+    if (mode !== "worktree") return undefined;
+    const capability = props.controls.worktreeSandbox();
+    if (!capability?.available)
+      return (
+        sandboxReason(capability?.reason) ?? strings.worktreeSandbox.unavailable
+      );
+    if (!linkedCheckout()) return strings.worktreeSandbox.sessionCheckout;
+  };
   const replace = (request: HandoverSubmit) => {
+    const sandbox = replacementSandbox();
+    if (replaceSandboxBlock()) return;
+    if (!props.sandbox && sandbox)
+      request = { ...request, args: { ...request.args, sandbox } };
     const send = (at: RoleTarget) => {
       if (request.pack) {
         props.controls.runHandover(agent().role_id, "agent.relaunch", {
@@ -1236,6 +1266,17 @@ export function RoleTabHeader(props: {
                 ? strings.core.sandbox.client
                 : clientNames[agent().client]}
             </ClientName>
+            <Show
+              when={
+                !props.sandbox &&
+                props.terminal.state === "running" &&
+                agent().sandbox === "worktree"
+              }
+            >
+              <span class="worktree-sandbox-mark">
+                {strings.worktreeSandbox.mark}
+              </span>
+            </Show>
             <span
               class="role-tab-state"
               data-state={agent().state}
@@ -1370,6 +1411,7 @@ export function RoleTabHeader(props: {
               when={
                 menu()?.replace ||
                 menu()?.account ||
+                canSetSandbox() ||
                 (!props.sandbox && control())
               }
             >
@@ -1404,6 +1446,13 @@ export function RoleTabHeader(props: {
                         kind === "replace" ? replaceAccountId : undefined,
                       );
                     })}
+                  />
+                </Show>
+                <Show when={canSetSandbox()}>
+                  <RoleAction
+                    label={strings.worktreeSandbox.label}
+                    icon={<GearIcon />}
+                    run={closeThen(() => toggleOptions("sandbox"))}
                   />
                 </Show>
                 <Show when={!props.sandbox && control()}>
@@ -1501,6 +1550,16 @@ export function RoleTabHeader(props: {
                 />
               )}
             </Match>
+            <Match when={panel() === "sandbox"}>
+              <WorktreeSandboxField
+                value={props.controls.savedSandbox(agent().role_id)}
+                busy={props.controls.busy()}
+                capability={props.controls.worktreeSandbox()}
+                change={(mode) =>
+                  props.controls.setSandbox(agent().role_id, mode)
+                }
+              />
+            </Match>
             <Match when={panel() === "recovery"}>
               <RecoveryForm
                 roleId={agent().role_id}
@@ -1510,6 +1569,19 @@ export function RoleTabHeader(props: {
               />
             </Match>
             <Match when={replacing()}>
+              <Show when={!props.sandbox}>
+                <WorktreeSandboxField
+                  value={
+                    replacementSandbox() ??
+                    props.controls.savedSandbox(agent().role_id)
+                  }
+                  busy={props.controls.busy()}
+                  capability={props.controls.worktreeSandbox()}
+                  linked={linkedCheckout()}
+                  fixedCheckout
+                  change={setReplacementSandbox}
+                />
+              </Show>
               <HandoverPanel
                 terminal={props.terminal}
                 controls={props.controls}
@@ -1517,6 +1589,7 @@ export function RoleTabHeader(props: {
                 blocked={inPanel(
                   () =>
                     busyReason() ??
+                    replaceSandboxBlock() ??
                     (pending() ? strings.handover.asking : undefined),
                 )}
                 resumeReason={inPanel(resumeReason)}

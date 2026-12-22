@@ -547,3 +547,15 @@
     flex: 1 1 100%;
   }
 }
+
+.worktree-sandbox-field select {
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.worktree-sandbox-field .muted,
+.worktree-sandbox-mark {
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
+}

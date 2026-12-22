@@ -67,7 +67,7 @@ pub struct Terminal {
     pub position: u64,
     pub created_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub agent: Option<super::agents::AdapterBinding>,
+    pub agent: Option<TerminalAgent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hand_session: Option<HandSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,6 +81,23 @@ pub struct Terminal {
     pub return_stop_pending: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread_mail: bool,
+}
+
+/// Adapter state paired with the mode of this particular generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalAgent {
+    #[serde(flatten)]
+    pub binding: super::agents::AdapterBinding,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<super::agents::SandboxMode>,
+}
+
+impl std::ops::Deref for TerminalAgent {
+    type Target = super::agents::AdapterBinding;
+
+    fn deref(&self) -> &Self::Target {
+        &self.binding
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

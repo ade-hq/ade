@@ -88,6 +88,10 @@ const TABLE: &[Row] = &[
         cells: b"PT----?",
     },
     Row {
+        ops: &["role.set_sandbox"],
+        cells: b"PT-----",
+    },
+    Row {
         ops: &["agent.relaunch", "role.keep", "role.reap"],
         cells: b"PTP---?",
     },
@@ -247,6 +251,19 @@ pub(in crate::ipc) fn coarse(
         };
         return Err(refusal);
     }
+    let sandbox_target = match request {
+        Request::RoleSetSandbox(call) => Some(call.args.role_id.as_str()),
+        Request::AgentRelaunch(call) if call.args.sandbox.is_some() => {
+            Some(call.args.role_id.as_str())
+        }
+        _ => None,
+    };
+    if sandbox_target.is_some() && principal.role_id.as_deref() == sandbox_target {
+        return Err(denied(caller.seat(), op, "self"));
+    }
+    if matches!(request, Request::RoleSetSandbox(_)) && !control {
+        return Err(denied(caller.seat(), op, "capability_required"));
+    }
     match cell(caller.seat(), scoped_op(op, request)) {
         None => Err(denied(caller.seat(), op, "owner_only")),
         Some(b'-') if caller.seat().is_none() || op == "task.policy.set" => {
@@ -354,6 +371,11 @@ pub(crate) fn start_scope(
     if !matches!(scope, b'P' | b'T') {
         return Err(denied(principal.set, op, "not_in_set"));
     }
+    if args.sandbox.is_some()
+        && existing.is_some_and(|role| principal.role_id.as_deref() == Some(role.id.as_str()))
+    {
+        return Err(denied(principal.set, op, "self"));
+    }
     if scope == b'T'
         && (!matches!(set, ControlSet::Worker | ControlSet::Reviewer)
             || existing
@@ -431,6 +453,72 @@ pub(crate) fn check_role_mutation(
         return Err(denied(principal.set, op, "outside_scope"));
     }
     Err(denied(principal.set, op, "not_in_set"))
+}
+
+pub(crate) fn sandbox_preference(
+    store: &Store,
+    principal: &Principal,
+    op: &str,
+    role: &AdapterRole,
+    explicit: Option<crate::wire::agents::SandboxMode>,
+) -> Result<crate::wire::agents::SandboxPreference, Error<ErrorCode>> {
+    use crate::wire::agents::{SandboxAuthority, SandboxMode, SandboxPreference};
+
+    let saved = role.sandbox_preference();
+    let Some(mode) = explicit else {
+        return Ok(saved);
+    };
+    let principal = current_set(store, principal)?;
+    let refusal = |reason| denied(principal.set, op, reason);
+    let authority = match principal.kind {
+        PrincipalKind::Owner | PrincipalKind::Phone => SandboxAuthority::Owner,
+        PrincipalKind::Cli if principal.session.is_none() && op != "role.set_sandbox" => {
+            // The outside CLI launch always requires owner approval before admission.
+            SandboxAuthority::Owner
+        }
+        PrincipalKind::Role | PrincipalKind::Cli => {
+            if principal.role_id.as_deref() == Some(role.id.as_str()) {
+                return Err(refusal("self"));
+            }
+            let Some(scope @ (b'P' | b'T')) = cell(principal.set, "role.set_sandbox") else {
+                return Err(refusal("not_in_set"));
+            };
+            if !role.control.as_ref().is_some_and(|control| {
+                matches!(control.set, ControlSet::Worker | ControlSet::Reviewer)
+            }) || !role_in_scope(store, &principal, role, scope)?
+            {
+                return Err(refusal("outside_scope"));
+            }
+            if let Some(role_id) = principal.role_id.clone() {
+                SandboxAuthority::Role { role_id }
+            } else {
+                SandboxAuthority::Session {
+                    project_id: role.project_id.clone(),
+                    name: principal
+                        .session
+                        .clone()
+                        .ok_or_else(|| refusal("owner_only"))?,
+                }
+            }
+        }
+        _ => return Err(refusal("owner_only")),
+    };
+    if authority != SandboxAuthority::Owner && saved.mode == SandboxMode::Worktree {
+        if mode == SandboxMode::Worktree {
+            return Ok(saved);
+        }
+        if saved.by.as_ref() != Some(&authority) {
+            return Err(refusal(if saved.by == Some(SandboxAuthority::Owner) {
+                "sandbox_set_by_owner"
+            } else {
+                "sandbox_set_by_other"
+            }));
+        }
+    }
+    Ok(SandboxPreference {
+        mode,
+        by: (mode == SandboxMode::Worktree).then_some(authority),
+    })
 }
 
 pub(crate) fn current_set(
@@ -514,6 +602,7 @@ pub(in crate::ipc) fn scope(
         Request::AgentStop(_)
         | Request::RoleRemove(_)
         | Request::RoleKeep(_)
+        | Request::RoleSetSandbox(_)
         | Request::RoleRecoveryHistory(_) => role_target(
             store,
             principal,
@@ -890,7 +979,7 @@ fn feature_enabled(features: Features, op: &str) -> bool {
         && (!(op.starts_with("control.")
             || matches!(
                 op,
-                "role.keep" | "role.reap" | "terminal.read" | "terminal.wait"
+                "role.keep" | "role.reap" | "role.set_sandbox" | "terminal.read" | "terminal.wait"
             ))
             || features.control)
         && (!crate::wire::usage::OPS.contains(&op) || features.usage)
@@ -1133,6 +1222,7 @@ pub(in crate::ipc) fn context(
                     | "role.remove"
                     | "role.keep"
                     | "role.reap"
+                    | "role.set_sandbox"
                     | "worktree.create"
                     | "worktree.remove"
                     | "task.list"

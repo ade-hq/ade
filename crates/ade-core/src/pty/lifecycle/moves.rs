@@ -860,6 +860,10 @@ impl Manager {
                 )
                 .map_err(unsupported)?;
             }
+            let mode = store
+                .generation_sandbox(&row.id, row.generation)
+                .map_err(store_failure)?;
+            super::roles::sandbox_preflight(service, mode, &store, row.worktree_id.as_deref())?;
             let source = source.ok_or_else(|| unsupported("no_resume"))?;
             (
                 row,
@@ -1190,6 +1194,15 @@ impl Manager {
                 );
                 self.publish_updated(service, &store, current)?;
                 if managed_transition {
+                    let mode = store
+                        .generation_sandbox(&row.id, row.generation)
+                        .map_err(store_failure)?;
+                    super::roles::sandbox_preflight(
+                        service,
+                        mode,
+                        &store,
+                        row.worktree_id.as_deref(),
+                    )?;
                     let held =
                         process
                             .as_ref()
@@ -1512,9 +1525,11 @@ impl Run {
 
     fn forward(&mut self, held: bool) -> Step {
         if !self.stopped_source {
-            if self.relaunch.is_none() && !held {
-                self.wait_turn_end()?;
-            }
+            let _hold = if self.relaunch.is_none() && !held {
+                Some(self.wait_turn_end()?)
+            } else {
+                None
+            };
             self.stop()?;
         }
         let carried = self.prepare().map_err(rollback)?;
@@ -1585,7 +1600,7 @@ impl Run {
 
     /// `waiting_turn_end`: a session at the limit prompt has ended its turn.
     /// The step ends by holding the tab's input.
-    fn wait_turn_end(&mut self) -> Step {
+    fn wait_turn_end(&mut self) -> Step<relaunch::InputHold> {
         let deadline = Instant::now() + self.service.accounts.moves.turn_wait;
         loop {
             self.begin_step()?;
@@ -1642,9 +1657,9 @@ impl Run {
                     return Err(Exit::Failed(unsupported("not_idle")));
                 }
                 if idle_at_limit(&adapter, true, last_write, now()).is_ok()
-                    && process.writer.stop_if_unchanged(last_write)
+                    && process.writer.check_handover_idle(last_write, true)
                 {
-                    return Ok(());
+                    return Ok(relaunch::InputHold::new(process));
                 }
                 if self.automatic.is_some() {
                     return Err(Exit::Failed(unsupported("not_idle")));
@@ -1676,6 +1691,28 @@ impl Run {
             .expect("PTY lifecycle poisoned");
         self.begin_step()?;
         let started = Instant::now();
+        {
+            let db = self.store.lock().expect("store poisoned");
+            let mut role = live_role(&db, &self.record.role_key).map_err(Exit::Failed)?;
+            let row = role_terminal(&db, &role).map_err(Exit::Failed)?;
+            let mode = if let Some(relaunch) = &self.relaunch {
+                relaunch.preferences(&mut role, false);
+                let approval = relaunch
+                    .approval
+                    .as_ref()
+                    .ok_or_else(|| Exit::Failed(internal()))?;
+                approval
+                    .recheck(&self.service, &db, &role, &row)
+                    .map_err(Exit::Failed)?;
+                approval.sandbox(&db, &role).map_err(Exit::Failed)?.mode
+            } else {
+                db.generation_sandbox(&row.id, self.record.generation)
+                    .map_err(store_failure)
+                    .map_err(Exit::Failed)?
+            };
+            super::roles::sandbox_preflight(&self.service, mode, &db, row.worktree_id.as_deref())
+                .map_err(Exit::Failed)?;
+        }
         if let Some(pick) = &self.plan_pick
             && self.automatic.is_some()
         {
@@ -1805,7 +1842,7 @@ impl Run {
         };
         // The planning resolves the account through the store: it runs
         // without the store's lock held.
-        let (mut role, row, binding, project, location) = {
+        let (mut role, row, binding, project, location, source_sandbox) = {
             let store = self.store.lock().expect("store poisoned");
             let role = live_role(&store, &self.record.role_key).map_err(Exit::Failed)?;
             let row = role_terminal(&store, &role).map_err(Exit::Failed)?;
@@ -1822,7 +1859,11 @@ impl Run {
             let project = role_project_record(&store, &self.project).map_err(Exit::Failed)?;
             let location = role_location(&self.service, &store, &self.project, &role_cwd(&row))
                 .map_err(Exit::Failed)?;
-            (role, row, binding, project, location)
+            let source_sandbox = store
+                .generation_sandbox(&row.id, self.record.generation)
+                .map_err(store_failure)
+                .map_err(Exit::Failed)?;
+            (role, row, binding, project, location, source_sandbox)
         };
         let plan_pick = self.plan_pick.as_ref().filter(|_| !rollback);
         let saved_preferences = self
@@ -1881,11 +1922,12 @@ impl Run {
         launch.non_metered = !rollback;
         launch.move_preferences = saved_preferences;
         launch.account_pick = plan_pick.cloned();
+        launch.sandbox = source_sandbox;
         if !rollback {
             launch.approval = self
                 .relaunch
-                .as_mut()
-                .and_then(|launch| launch.approval.take());
+                .as_ref()
+                .and_then(|launch| launch.approval.clone());
         }
         let generation = launch.row.generation;
         self.manager()
@@ -2157,6 +2199,19 @@ impl Run {
             }
             changes.extend(departure.map(Change::PutDeparture));
             if let Some(relaunch) = &self.relaunch {
+                let sandbox = relaunch
+                    .approval
+                    .as_ref()
+                    .filter(|approval| approval.sandbox_override.is_some())
+                    .map(|approval| {
+                        approval.recheck(&self.service, &store, &role, &row)?;
+                        approval.sandbox(&store, &role)
+                    })
+                    .transpose()
+                    .map_err(Exit::Rollback)?;
+                if let Some(sandbox) = &sandbox {
+                    changes.push(Change::SetRoleSandbox(&role.id, sandbox, at));
+                }
                 changes.push(Change::PutRole(&role, at));
                 store
                     .complete_operation(

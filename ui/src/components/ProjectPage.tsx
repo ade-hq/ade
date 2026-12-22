@@ -470,6 +470,7 @@ export function ProjectPage(props: {
               <CoreRoster
                 controls={terminals}
                 roster={roster}
+                sandbox={props.project.sandbox}
                 adoption={roleAdoption}
                 onOpen={openTerminal}
                 adding={adding()}

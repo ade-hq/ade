@@ -441,6 +441,17 @@ pub(super) fn apply_changes(
                     params![project, lines],
                 )?;
             }
+            Change::SetRoleSandbox(id, sandbox, at) => {
+                connection.execute(
+                    "UPDATE roles SET sandbox = ?2, sandbox_by = ?3, updated_at = ?4 WHERE id = ?1",
+                    params![
+                        id,
+                        enum_text(sandbox.mode)?,
+                        to_optional_json(sandbox.by.as_ref())?,
+                        at
+                    ],
+                )?;
+            }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,
             Change::PutHandover(record) => super::handovers::put_handover(connection, record)?,
             Change::PutMove(record) => super::moves::put_move(connection, record)?,
@@ -464,6 +475,8 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
     let key: String = row.get("key")?;
     let set = optional_text(row, "seat")?.unwrap_or_else(|| ControlSet::for_owner_key(&key));
     Ok(AdapterRole {
+        sandbox: Some(from_text(row, "sandbox")?),
+        sandbox_by: optional_json(row, "sandbox_by")?,
         id: row.get("id")?,
         project_id: row.get("project_id")?,
         key,

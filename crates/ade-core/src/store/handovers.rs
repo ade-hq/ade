@@ -42,6 +42,10 @@ pub struct HandoverSide {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HandoverRequestRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sandbox: Option<crate::wire::agents::SandboxPreference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sandbox_saved: Option<crate::wire::agents::SandboxPreference>,
     pub from: HandoverSide,
     pub to: HandoverSide,
     pub note: AdapterHandoverNoteMode,
@@ -70,6 +74,8 @@ impl HandoverRequestRecord {
             confirm: request.confirm.unwrap_or(confirm),
             owner_note_set: request.owner_note.is_some(),
             explicit_account: false,
+            sandbox: None,
+            sandbox_saved: None,
         }
     }
 }
