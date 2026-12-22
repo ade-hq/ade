@@ -330,7 +330,7 @@ struct Repository {
 impl WorkflowRun {
     /// GitHub's branch filter also returns pull requests from a fork's branch
     /// of the same name. A deleted fork has no head repository.
-    fn from_fork(&self) -> bool {
+    fn is_from_fork(&self) -> bool {
         let id = |repository: &Option<Repository>| repository.as_ref()?.id;
         id(&self.repository).is_some_and(|own| id(&self.head_repository) != Some(own))
     }
@@ -357,7 +357,7 @@ fn map_runs(bytes: &[u8], branch: &str) -> Result<Vec<HostRun>, serde_json::Erro
     Ok(response
         .workflow_runs
         .into_iter()
-        .filter(|run| run.head_branch.as_deref() == Some(branch) && !run.from_fork())
+        .filter(|run| run.head_branch.as_deref() == Some(branch) && !run.is_from_fork())
         .filter_map(|run| {
             let status = ci_status(&run.status, run.conclusion.as_deref());
             let started = DateTime::parse_from_rfc3339(

@@ -477,7 +477,7 @@ fn ci_is_unavailable_when_the_run_list_fails_or_is_odd_or_too_large() {
 
     let body = json!({ "workflow_runs": [run(1, GATE, "success", HEAD, 1)] }).to_string();
     let limit = usize::try_from(test_support::RUNS_LIMIT).unwrap();
-    let padded = |size: usize| format!("{body:<size$}");
+    let padded = |size: usize| format!("{body}{}", " ".repeat(size - body.len()));
     assert!(matches!(
         read(runs_answer(padded(limit))),
         ProjectCi::Ready { .. }
