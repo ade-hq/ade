@@ -607,7 +607,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await capture("full-restore", ".restore-summary", { scroll: true });
   await capture(
     "full-approvals",
-    '.waiting-page .waiting-kind[data-kind="approvals"]',
+    '.waiting-kind[data-kind="approvals"] .approval-row',
     { scroll: true },
   );
   await openSettings("accounts");
