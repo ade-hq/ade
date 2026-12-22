@@ -80,14 +80,36 @@ test("compares a cache write only where the maker charges for it", async () => {
   expect(added.text).toContain("| 1.75 / 2 ");
 });
 
-test("uses the price in force on the day", async () => {
-  const before = await check(undefined, "2026-12-31");
-  expect(before.code).toBe(1);
-  expect(before.text).toContain("4 entries of rates.json compared: 1 differs.");
-  expect(before.text).toContain(
-    "| google | gemini-3.6-flash | 0.75 / 1.5 | 3.75 / 7.5 | 0.075 / 0.15 | - ",
+test("lists a price that our later entry has, without a failure", async () => {
+  const { code, text, error } = await check(undefined, "2026-12-31");
+  expect(code).toBe(0);
+  expect(error).toBeUndefined();
+  expect(text).toContain(
+    "4 entries of rates.json compared: 1 differs only until our known price change.",
   );
-  expect((await check(undefined, "2027-01-01")).code).toBe(0);
+  expect(text).toContain("Price known, ours changes to it on the date shown");
+  expect(text).toMatch(
+    /\| google \| gemini-3\.6-flash \| 0\.75 \/ 1\.5 \| 3\.75 \/ 7\.5 \| 0\.075 \/ 0\.15 \| - +\| 2027-01-01 +\|/,
+  );
+});
+
+test("fails when the later entry has another price, even one", async () => {
+  const { code, text, error } = await check((site) => {
+    model(site, "google", "gemini-3.6-flash").cost.output = 8;
+  }, "2026-12-31");
+  expect(code).toBe(1);
+  expect(error).toBe("1 model price differs from models.dev");
+  expect(text).toContain(
+    "| google | gemini-3.6-flash | 0.75 / 1.5 | 3.75 / 8 ",
+  );
+  expect(text).not.toContain("Price known");
+});
+
+test("does not list the model once the later entry is in force", async () => {
+  const { code, text } = await check(undefined, "2027-01-01");
+  expect(code).toBe(0);
+  expect(text).toContain("compared: no differences.");
+  expect(text).not.toContain("gemini-3.6-flash");
 });
 
 test("lists the models without a price, newest first, and counts the rest", async () => {

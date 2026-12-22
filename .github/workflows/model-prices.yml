@@ -2,11 +2,10 @@ name: model prices
 
 # Compares crates/ade-core/src/usage/rates.json with models.dev and reports the
 # differences in the job summary. It changes nothing and is not part of the
-# merge gate: a red run means that a price differs, or that models.dev could
-# not be read, and the summary says which.
+# merge gate: a red run means that a price differs and no later entry of ours
+# has it, or that models.dev could not be read, and the summary says which.
+# Started by hand only; a nightly schedule comes later.
 on:
-  schedule:
-    - cron: "43 4 * * *"
   workflow_dispatch:
 
 permissions:

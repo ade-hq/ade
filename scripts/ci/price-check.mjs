@@ -7,7 +7,10 @@
 // The date (UTC, today by default) selects our entries in force; models.dev
 // always gives its prices of now.
 //
-// Exit codes: 0, no price differs; 1, at least one does; 2, nothing was
+// An entry that differs only until a later entry of the same model, which has
+// exactly the prices of models.dev, is listed apart and is no failure.
+//
+// Exit codes: 0, no other price differs; 1, at least one does; 2, nothing was
 // compared, because the site or its format failed.
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -126,6 +129,7 @@ function table(rows) {
 function report(rates, site, day) {
   const entries = inForce(rates, day);
   const differences = [];
+  const announced = [];
   const absent = [];
   const unpriced = [];
   for (const [client, maker] of Object.entries(makers)) {
@@ -139,8 +143,22 @@ function report(rates, site, day) {
     absent.push(...missing.map((rate) => `${maker} ${rate.model}`));
     for (const rate of priced) {
       if (missing.includes(rate)) continue;
-      const cells = compare(rate, models[rate.model].cost);
-      if (cells) differences.push([maker, rate.model, ...cells]);
+      const { cost } = models[rate.model];
+      const cells = compare(rate, cost);
+      if (!cells) continue;
+      const row = [maker, rate.model, ...cells];
+      const next = rates
+        .filter(
+          (later) =>
+            later.client === client &&
+            later.model === rate.model &&
+            later.from > day &&
+            !compare(later, cost),
+        )
+        .map((later) => later.from)
+        .sort()[0];
+      if (next) announced.push([...row, next]);
+      else differences.push(row);
     }
 
     const known = new Set(priced.map((rate) => rate.model));
@@ -159,20 +177,32 @@ function report(rates, site, day) {
   }
 
   const compared = entries.length - absent.length;
+  const verdict = [];
+  if (differences.length)
+    verdict.push(count(differences.length, "differs", "differ"));
+  if (announced.length)
+    verdict.push(
+      `${count(announced.length, "differs", "differ")} only until our known price change`,
+    );
+  const head = ["Maker", "Model", ...columns.map(([, title]) => title)];
   const lines = [
     `# Model prices against models.dev, ${day}`,
     "",
-    `${count(compared, "entry", "entries")} of rates.json compared: ${differences.length ? count(differences.length, "differs", "differ") : "no differences"}.`,
+    `${count(compared, "entry", "entries")} of rates.json compared: ${verdict.join(", ") || "no differences"}.`,
   ];
   if (differences.length)
     lines.push(
       "",
       "USD per million tokens, ours / models.dev:",
       "",
-      ...table([
-        ["Maker", "Model", ...columns.map(([, title]) => title)],
-        ...differences,
-      ]),
+      ...table([head, ...differences]),
+    );
+  if (announced.length)
+    lines.push(
+      "",
+      "Price known, ours changes to it on the date shown (USD per million tokens, ours / models.dev):",
+      "",
+      ...table([[...head, "Ours changes on"], ...announced]),
     );
   if (absent.length)
     lines.push(
