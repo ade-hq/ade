@@ -3,7 +3,7 @@
 // the printable bytes of what the terminal sent.
 import { expect, test, type Page } from "@playwright/test";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
-import { addCoreBridge, type FixtureBuild } from "./support/core-build";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import { epoch, teamProject, terminals } from "./support/control-core";
 
 const switchName = "Option как Meta в терминале";
@@ -102,10 +102,20 @@ async function paletteRows(page: Page) {
 
 test("Option as Meta is offered in Settings and the palette on macOS", async ({
   page,
-}) => {
+}, info) => {
   await onMac(page);
   await page.goto("./?section=settings");
-  await expect(page.getByRole("switch", { name: switchName })).toBeVisible();
+  const option = page.getByRole("switch", { name: switchName });
+  for (const width of [390, 1024, 1200, 1440]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await option.scrollIntoViewIfNeeded();
+    await expect(option).toBeVisible();
+    await expect(option).toBeInViewport();
+    await shot(page, {
+      path: info.outputPath(`mac-2-settings-option-as-meta-${width}.png`),
+      animations: "disabled",
+    });
+  }
   await expect(await paletteRows(page)).toHaveCount(1);
 });
 
@@ -191,7 +201,11 @@ function metaBridge(
       last_backup: null,
       last_backup_missing: false,
     },
-    environment: { source: "inherited", warning: null, read_at: null },
+    environment: {
+      source: "inherited",
+      warning: null,
+      read_at: setup.shell.created_at,
+    },
     git: { available: true, version: null },
     projects_root: "/projects",
   };
