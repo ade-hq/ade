@@ -360,20 +360,15 @@
     margin: 0;
     inline-size: 100%;
     max-inline-size: 100%;
-    max-block-size: calc(
-      var(--palette-viewport, 100dvh) - env(safe-area-inset-top, 0px) -
-        var(--space-6)
-    );
-    border-inline: 0;
-    border-block-end: 0;
-    border-radius: var(--radius-card) var(--radius-card) 0 0;
-  }
-
-  .command-palette[data-phone] {
+    /* Keep the first rows in place as the search adds or removes results. */
     block-size: calc(
       var(--palette-viewport, 100dvh) - env(safe-area-inset-top, 0px) -
         var(--space-6)
     );
+    max-block-size: none;
+    border-inline: 0;
+    border-block-end: 0;
+    border-radius: var(--radius-card) var(--radius-card) 0 0;
   }
 
   .command-palette-body {
