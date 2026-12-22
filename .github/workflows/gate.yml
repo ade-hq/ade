@@ -146,6 +146,7 @@ jobs:
           node scripts/check-inventory.mjs
 
       - name: Prove the gate path map and required job results
+        if: always()
         run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,quick-evidence}.fixture.mjs
 
       - name: Install the Linux build libraries

@@ -27,7 +27,6 @@ export const diagnosticJobs = [
   "cross",
   "desktop-smoke",
   "desktop-core",
-  "desktop-macos",
   "history-and-dependencies",
   "native",
 ];
