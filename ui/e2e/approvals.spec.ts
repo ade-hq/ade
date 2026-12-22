@@ -1598,6 +1598,22 @@ for (const language of ["ru", "en"] as const) {
           await expect(page.locator(".workspace > .sections")).toBeVisible();
           await expect(page.locator(".shell > .rail")).toBeVisible();
         }
+        if (width === 390) {
+          const terminal = page.locator(
+            ".project-terminals .role-view-terminal:not([hidden])",
+          );
+          const toolbar = terminal.locator(
+            '.terminal-toolbar[data-state="error"]',
+          );
+          await expect(
+            terminal.locator('.terminal-screen[data-attachment="error"]'),
+          ).toBeVisible();
+          await expect(toolbar).toBeVisible();
+          await expect(toolbar.locator(".terminal-attach")).toBeVisible();
+          await expect(
+            toolbar.locator(".terminal-output-toggle"),
+          ).toBeVisible();
+        }
         await permissionFontsReady(page, width, "start");
         const frame = page.locator(".role-view");
         if (width === 390) beforeRead.startedMs = performance.now();
