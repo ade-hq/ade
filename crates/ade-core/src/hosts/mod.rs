@@ -123,6 +123,7 @@ trait HostAdapter: Send + Sync {
 }
 
 trait HostSession {
+    /// Newest first.
     fn list_runs(&self, binding: &ProjectBinding, branch: &str) -> Result<Vec<HostRun>, HostError>;
 
     fn list_jobs(&self, _binding: &ProjectBinding, _run_id: &str) -> Result<Vec<CiJob>, HostError> {
@@ -232,7 +233,9 @@ fn read_overview(
 /// few, newest first. With `headline`, the run in the worst state among the
 /// latest ones comes first and is marked, so the caller reads that run's jobs.
 fn branch_runs(mut runs: Vec<HostRun>, headline: bool, now: DateTime<Utc>) -> Vec<HostRun> {
-    runs.sort_by_key(|run| std::cmp::Reverse((run.created_at, run.summary.number)));
+    // One push starts several workflows in the same second, and their run numbers
+    // are counted apart: the stable sort keeps the host's order, newest first.
+    runs.sort_by_key(|run| std::cmp::Reverse(run.created_at));
     let newest = runs.iter().find(|run| !run.summary.manual).or(runs.first());
     let Some(head) = newest.map(|run| run.summary.head_sha.clone()) else {
         return runs;

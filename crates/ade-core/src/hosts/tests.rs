@@ -325,6 +325,24 @@ fn ci_headline_is_the_worst_latest_run_and_its_jobs_are_the_ones_read() {
             1,
         ),
         (
+            "equal states created in the same second, the higher number listed later",
+            vec![
+                run(17, PACKAGE, "success", HEAD, 1),
+                run(1688, GATE, "success", HEAD, 1),
+            ],
+            17,
+            1,
+        ),
+        (
+            "the newest commit among runs created in the same second",
+            vec![
+                run(17, PACKAGE, "success", HEAD, two_weeks + 1),
+                run(1688, GATE, "failure", EARLIER, two_weeks + 1),
+            ],
+            17,
+            0,
+        ),
+        (
             "a red run of the newest commit older than 14 days",
             vec![
                 run(2, NIGHT, "success", HEAD, two_weeks + 1),

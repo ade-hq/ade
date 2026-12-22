@@ -1,7 +1,7 @@
 // ADE-439: the CI card and tab head with the worst of the latest runs of each
 // workflow, which the core marks, and say when a run was cancelled, started by
-// hand or left out for its age.
-import { expect, test, type Page } from "@playwright/test";
+// hand or left out for its age. The team's Status page names the same run.
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import type { Projects_ci_run } from "../src/ipc/wire.generated";
@@ -102,6 +102,7 @@ async function open(
   language: Language,
   width: number,
   runs: Projects_ci_run[],
+  address = "",
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
   await page.addInitScript(
@@ -113,9 +114,26 @@ async function open(
     approvals: [],
     sessions: [],
     consents: [],
+    ownerPages: true,
     ci: { state: "ready", runs },
   });
-  await page.goto(`/?project=${teamId}`);
+  await page.goto(`/?project=${teamId}${address}`);
+  if (width >= 1024) await expect(page.locator("#projects")).toBeVisible();
+  if (width >= 1200) await expect(page.locator(".sections")).toBeVisible();
+}
+
+/** `name` is the frame's view, case and language. */
+async function capture(page: Page, info: TestInfo, name: string) {
+  const width = page.viewportSize()?.width ?? 0;
+  await page.evaluate(() => document.fonts.ready);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(width);
+  await shot(page, {
+    path: info.outputPath(`ade-439-${name}-${width}.png`),
+    animations: "disabled",
+    fullPage: true,
+  });
 }
 
 for (const language of ["ru", "en"] as const) {
@@ -129,25 +147,6 @@ for (const language of ["ru", "en"] as const) {
         if (!first?.headline) throw new Error("the case has no headline");
         const same = first.headline.same_state;
         await open(page, language, width, runs);
-        if (width >= 1024) {
-          await expect(page.locator("#projects")).toBeVisible();
-        }
-        if (width >= 1200) {
-          await expect(page.locator(".sections")).toBeVisible();
-        }
-        const capture = async (view: string) => {
-          await page.evaluate(() => document.fonts.ready);
-          expect(
-            await page.evaluate(() => document.documentElement.scrollWidth),
-          ).toBeLessThanOrEqual(width);
-          await shot(page, {
-            path: info.outputPath(
-              `ade-439-${view}-${name}-${language}-${width}.png`,
-            ),
-            animations: "disabled",
-            fullPage: true,
-          });
-        };
 
         const card = page.getByRole("region", { name: "CI", exact: true });
         await expect(card.locator(".ov-ci-title")).toContainText(
@@ -171,7 +170,7 @@ for (const language of ["ru", "en"] as const) {
         if (first.manual) await expect(meta).toContainText(text.ci.manual);
         else await expect(meta).not.toContainText(text.ci.manual);
         await card.scrollIntoViewIfNeeded();
-        await capture("overview");
+        await capture(page, info, `overview-${name}-${language}`);
 
         // The name gives way; the state and the count stay whole in the card.
         const room = await card.boundingBox();
@@ -212,8 +211,47 @@ for (const language of ["ru", "en"] as const) {
         await expect(rows.filter({ hasText: text.ci.old })).toHaveCount(
           runs.filter((item) => item.old).length,
         );
-        await capture("ci-tab");
+        await capture(page, info, `ci-tab-${name}-${language}`);
       });
     }
   }
+
+  for (const width of [390, 1440]) {
+    test(`CI without runs, ${language} ${width}`, async ({ page }, info) => {
+      const empty = text.ci.empty.ready;
+      await open(page, language, width, []);
+      const card = page.getByRole("region", { name: "CI", exact: true });
+      await expect(card).toContainText(empty.title);
+      await expect(card).toContainText(empty.detail);
+      await expect(card.locator(".ov-badge, .ov-ci-headline")).toHaveCount(0);
+      await expect(
+        card.getByRole("button", { name: "CI", exact: true }),
+      ).toHaveCount(0);
+      await card.scrollIntoViewIfNeeded();
+      await capture(page, info, `overview-no-runs-${language}`);
+
+      await page.goto(`/?project=${teamId}&tab=ci`);
+      const tab = page.getByRole("tabpanel", { name: "CI", exact: true });
+      await expect(tab).toContainText(empty.title);
+      await expect(tab).toContainText(empty.detail);
+      await expect(tab.locator(".ci-latest, .ci-history")).toHaveCount(0);
+      await capture(page, info, `ci-tab-no-runs-${language}`);
+    });
+  }
 }
+
+test("the Status page names the workflow of the CI headline", async ({
+  page,
+}, info) => {
+  // A red gate and a newer green night run.
+  const runs = cases.find((item) => item.name === "green-night-after-red-gate");
+  await open(page, "ru", 390, runs?.runs ?? [], "&tab=agents&team=status");
+  const card = page.locator(".owner-pages-status-grid > section").filter({
+    has: page.getByRole("heading", { name: ru.ownerPages.ci, exact: true }),
+  });
+  await expect(card.locator("p")).toHaveText([
+    "ADE gate",
+    ru.overview.ci.status.failed,
+  ]);
+  await capture(page, info, "status-green-night-after-red-gate-ru");
+});

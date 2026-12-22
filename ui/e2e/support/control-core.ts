@@ -521,6 +521,8 @@ export type ControlSetup = {
    * core commits. The core stays out of reach until `controlOnline`.
    */
   loseDecideReply?: boolean;
+  /** The core offers the owner's pages: «Агенты» has its sections. */
+  ownerPages?: boolean;
   /** The answer to `project.ci`; without it the core refuses the request. */
   ci?: Result<"project.ci">;
   /** Accounts whose spending past the plan changed after the requests came. */
@@ -767,9 +769,12 @@ function controlBridge(setup: BridgeSetup) {
     channel?.({ index: index++, message });
     channel = undefined;
   };
-  const features = setup.available
-    ? ["agents", "accounts", "control"]
-    : ["agents", "accounts"];
+  const features = [
+    "agents",
+    "accounts",
+    ...(setup.available ? ["control"] : []),
+    ...(setup.ownerPages ? ["owner_pages"] : []),
+  ];
 
   function answer(id: number, op: string, args: Record<string, unknown>) {
     if (
