@@ -14,7 +14,7 @@ const workflow = parse(
 );
 const fullRef = "refs/heads/full/queue-1/worker/task";
 const browser = ["browser-webkit", "browser-chromium"];
-const desktop = ["desktop-smoke", "desktop-core"];
+const desktop = ["desktop-smoke", "desktop-core", "desktop-macos"];
 const full = diagnosticJobs.filter((job) => job !== "cross");
 const core = ["crates/ade-core/src/lib.rs"];
 const ui = ["ui/e2e/projects.spec.ts"];
@@ -89,6 +89,46 @@ test("a planned job must pass and the combined cross checks must run", () => {
   assert.throws(() =>
     requireGateResults({ ...plan, combinedCross: "skipped" }, results),
   );
+});
+
+// The real aggregate on a full plan in which every job passed: only the result
+// of desktop-macos changes. It is set by name here, not read from
+// diagnosticJobs, so the aggregate must know the job for these to pass.
+const macosPlan = {
+  ...planFor(["ui/src/main.tsx"]),
+  combinedCross: "success",
+};
+const otherResults = resultsFor(macosPlan);
+delete otherResults["desktop-macos"];
+
+for (const [description, changed, got] of [
+  ["failed", { "desktop-macos": "failure" }, "failure"],
+  ["was skipped", { "desktop-macos": "skipped" }, "skipped"],
+  ["was cancelled", { "desktop-macos": "cancelled" }, "cancelled"],
+  ["has no result", {}, "missing"],
+]) {
+  test(`a planned desktop-macos that ${description} fails the gate`, () => {
+    assert.throws(
+      () => requireGateResults(macosPlan, { ...otherResults, ...changed }),
+      { message: `desktop-macos: expected success, got ${got}` },
+    );
+  });
+}
+
+test("a planned desktop-macos that passed leaves the gate green", () => {
+  requireGateResults(macosPlan, {
+    ...otherResults,
+    "desktop-macos": "success",
+  });
+});
+
+test("a desktop-macos skipped with the desktop jobs leaves the gate green", () => {
+  const plan = { ...planFor(ui), combinedCross: "success" };
+  for (const job of desktop) assert.ok(plan.plan.skipped[job]);
+  requireGateResults(plan, {
+    ...resultsFor(plan),
+    "desktop-macos": "skipped",
+  });
 });
 
 test("no prerequisites can be omitted from the aggregate", () => {
