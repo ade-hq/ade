@@ -1552,6 +1552,7 @@ export function RoleTabHeader(props: {
             </Match>
             <Match when={panel() === "sandbox"}>
               <WorktreeSandboxField
+                anchored
                 value={props.controls.savedSandbox(agent().role_id)}
                 busy={props.controls.busy()}
                 capability={props.controls.worktreeSandbox()}
@@ -1571,6 +1572,7 @@ export function RoleTabHeader(props: {
             <Match when={replacing()}>
               <Show when={!props.sandbox}>
                 <WorktreeSandboxField
+                  anchored
                   value={
                     replacementSandbox() ??
                     props.controls.savedSandbox(agent().role_id)

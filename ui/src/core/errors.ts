@@ -22,6 +22,8 @@ export function sandboxReason(reason: unknown) {
       return words.linked;
     case "bubblewrap_missing":
       return words.bubblewrap;
+    case "sandbox_setup_failed":
+      return words.setupFailed;
   }
 }
 

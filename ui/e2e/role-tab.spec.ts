@@ -3840,7 +3840,7 @@ for (const language of ["ru", "en"] as const) {
       const ru = language === "ru";
       const heading = ru ? "Добавить роль" : "Add role";
       const field = ru ? "Песочница рабочей копии" : "Worktree sandbox";
-      const mark = ru ? "Рабочая копия в песочнице" : "Worktree sandbox on";
+      const mark = ru ? "В песочнице" : "Sandboxed";
       const active: Common_Terminal = {
         ...terminal,
         state: "running",
@@ -3862,13 +3862,33 @@ for (const language of ["ru", "en"] as const) {
       await expect(
         page.locator(".agent-row .worktree-sandbox-mark"),
       ).toHaveText(mark);
+      if (available) {
+        // ADE-422: frames of the mark in the roster, back at 390 after them.
+        for (const width of [1024, 1200, 1440, 390]) {
+          await page.setViewportSize({
+            width,
+            height: width === 390 ? 844 : 900,
+          });
+          await page.evaluate(() => document.fonts.ready);
+          await shot(page, {
+            path: info.outputPath(
+              `ade-422-roster-mark-${language}-${width}.png`,
+            ),
+            animations: "disabled",
+          });
+        }
+      }
       await page.getByRole("button", { name: heading, exact: true }).click();
       const sandbox = page.getByRole("combobox", { name: field });
-      await expect(sandbox).toHaveValue("off");
-      const on = sandbox.locator("option[value=worktree]");
+      await expect(sandbox).toHaveText(ru ? "Выключено" : "Off");
+      const on = page.getByRole("option", {
+        name: ru ? "Включено" : "On",
+        exact: true,
+      });
+      await sandbox.click();
       if (available) {
         await expect(on).toBeEnabled();
-        await sandbox.selectOption("worktree");
+        await on.click();
         await expect(
           page.getByRole("button", {
             name: ru ? "Запустить" : "Start",
@@ -3877,6 +3897,8 @@ for (const language of ["ru", "en"] as const) {
         ).toBeDisabled();
       } else {
         await expect(on).toBeDisabled();
+        await sandbox.press("Escape");
+        await sandbox.blur();
         await expect(sandbox).toHaveAccessibleDescription(
           ru
             ? "Запуск в песочнице рабочей копии пока недоступен на Linux."
@@ -3906,8 +3928,12 @@ for (const language of ["ru", "en"] as const) {
         await sandbox.scrollIntoViewIfNeeded();
         await expect(sandbox).toBeInViewport();
         if (available) {
-          await expect(sandbox).toHaveValue("worktree");
+          await expect(sandbox).toHaveText(ru ? "Включено" : "On");
+          await sandbox.click();
           await expect(on).toBeEnabled();
+          await sandbox.press("Escape");
+          await expect(sandbox).toHaveAttribute("aria-expanded", "false");
+          await sandbox.blur();
         }
         await page.evaluate(() => document.fonts.ready);
         expect(

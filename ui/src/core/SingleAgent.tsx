@@ -1041,14 +1041,6 @@ export function StartForm(props: {
               );
               return (
                 <>
-                  <WorktreeSandboxField
-                    value={mode()}
-                    capability={props.controls.worktreeSandbox()}
-                    busy={busy()}
-                    linked={linked()}
-                    fixedCheckout={Boolean(past.selected())}
-                    change={setSandbox}
-                  />
                   <Show when={!past.selected()}>
                     <div class="single-agent-field">
                       <label for={ids.account}>{text.account}</label>
@@ -1087,6 +1079,40 @@ export function StartForm(props: {
               );
             }}
           </Show>
+          <div class="worktree-sandbox-row">
+            <WorktreeSandboxField
+              value={mode()}
+              capability={props.controls.worktreeSandbox()}
+              busy={busy()}
+              linked={linked()}
+              fixedCheckout={Boolean(past.selected())}
+              change={setSandbox}
+            />
+            <Show when={!past.selected()}>
+              {/* The worktrees arrive on their own; the field waits for them
+                alone. */}
+              <Loading fallback={null}>
+                <div class="single-agent-field">
+                  <label for={ids.folder}>{strings.terminal.checkout}</label>
+                  <Dropdown
+                    id={ids.folder}
+                    label={strings.terminal.checkout}
+                    name="folder"
+                    value={folder()}
+                    disabled={busy()}
+                    options={[
+                      { value: "", label: strings.terminal.mainCheckout },
+                      ...props.controls.worktrees().map((worktree) => ({
+                        value: worktree.id,
+                        label: worktree.path,
+                      })),
+                    ]}
+                    onChange={setFolder}
+                  />
+                </div>
+              </Loading>
+            </Show>
+          </div>
           <Show when={client() === "claude_code"}>
             <SettingsSwitch
               class="single-agent-managed"
@@ -1095,30 +1121,6 @@ export function StartForm(props: {
               onChange={setManaged}
               disabled={busy()}
             />
-          </Show>
-          <Show when={!past.selected()}>
-            {/* The worktrees arrive on their own; the field waits for them
-              alone. */}
-            <Loading fallback={null}>
-              <div class="single-agent-field">
-                <label for={ids.folder}>{strings.terminal.checkout}</label>
-                <Dropdown
-                  id={ids.folder}
-                  label={strings.terminal.checkout}
-                  name="folder"
-                  value={folder()}
-                  disabled={busy()}
-                  options={[
-                    { value: "", label: strings.terminal.mainCheckout },
-                    ...props.controls.worktrees().map((worktree) => ({
-                      value: worktree.id,
-                      label: worktree.path,
-                    })),
-                  ]}
-                  onChange={setFolder}
-                />
-              </div>
-            </Loading>
           </Show>
         </div>
         <PastSessions picker={past} disabled={busy()} />
