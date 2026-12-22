@@ -6,7 +6,10 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
+use serde_json::{Value, json};
+
 use crate::error::PlatformError;
+use crate::host::{HostOs, host_os};
 use crate::portable::names::ENV_DUMP_FLAG;
 use crate::types::{Environment, ExitStatus};
 
@@ -15,11 +18,36 @@ pub const BASE_ENVIRONMENT_BOUND: Duration = Duration::from_secs(10);
 
 /// Quote an argument in an agent hook's shell command.
 pub fn quote_hook_argument(value: &str) -> String {
-    if cfg!(windows) {
+    quote_hook_argument_for(host_os(), value)
+}
+
+/// `quote_hook_argument` for the shell of `os`: double quotes for Windows, single quotes for the
+/// POSIX shells.
+pub fn quote_hook_argument_for(os: HostOs, value: &str) -> String {
+    if os == HostOs::Windows {
         format!("\"{value}\"")
     } else {
         format!("'{}'", value.replace('\'', "'\\''"))
     }
+}
+
+/// One Claude Code hook entry that runs `forwarder` with `args`, as the platform `os` needs it.
+///
+/// Windows: the exec form, `{"type":"command","command":"<forwarder as is>","args":[...]}`. No
+/// shell starts, so a path with a space needs no quoting and neither PowerShell nor Git Bash
+/// matters (the shape Qwen Code's entries already have).
+///
+/// Linux and macOS: one string for the shell, `<quoted forwarder> <args separated by one space>`.
+pub fn hook_entry(os: HostOs, forwarder: &str, args: &[&str]) -> Value {
+    if os == HostOs::Windows {
+        return json!({ "type": "command", "command": forwarder, "args": args });
+    }
+    let mut command = quote_hook_argument_for(os, forwarder);
+    for arg in args {
+        command.push(' ');
+        command.push_str(arg);
+    }
+    json!({ "type": "command", "command": command })
 }
 
 /// Build a shell invocation for a configured agent hook command.
@@ -157,5 +185,53 @@ mod tests {
             (OsString::from("B"), OsString::from("x=y")),
         ];
         assert_eq!(encode_env_dump(vars.into_iter()), b"A=1\0B=x=y\0");
+    }
+
+    #[test]
+    fn a_windows_hook_entry_is_the_exec_form_and_never_quotes() {
+        let entry = hook_entry(
+            HostOs::Windows,
+            r"C:\Program Files\ade\ade-core.exe",
+            &["--ade-hook", "claude_hook", "SessionStart", "compact"],
+        );
+        assert_eq!(
+            entry,
+            json!({
+                "type": "command",
+                "command": r"C:\Program Files\ade\ade-core.exe",
+                "args": ["--ade-hook", "claude_hook", "SessionStart", "compact"],
+            })
+        );
+        assert!(entry.get("shell").is_none());
+    }
+
+    #[test]
+    fn a_posix_hook_entry_is_one_quoted_string() {
+        for os in [HostOs::Linux, HostOs::Macos] {
+            assert_eq!(
+                hook_entry(
+                    os,
+                    "/home/user/o'neil/ade core/ade-core",
+                    &["--ade-hook", "x", "Stop"]
+                ),
+                json!({
+                    "type": "command",
+                    "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook x Stop",
+                })
+            );
+            assert_eq!(
+                hook_entry(os, "/a", &[]),
+                json!({"type": "command", "command": "'/a'"})
+            );
+        }
+    }
+
+    #[test]
+    fn quoting_follows_the_platform_given_not_the_host() {
+        assert_eq!(
+            quote_hook_argument_for(HostOs::Windows, r"C:\a b\c"),
+            r#""C:\a b\c""#
+        );
+        assert_eq!(quote_hook_argument_for(HostOs::Linux, "a b"), "'a b'");
     }
 }

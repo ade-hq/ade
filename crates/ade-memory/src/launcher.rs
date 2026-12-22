@@ -255,10 +255,16 @@ pub fn install_link(data_dir: &Path, core: &Path, file_name: &str) -> io::Result
 
 /// The file name of the launcher under `<data>/bin/`.
 pub fn launcher_file_name() -> String {
+    exe_file_name(LAUNCHER_NAME)
+}
+
+/// The file name of a program of ADE under `<data>/bin/`: with `.exe` on Windows, where a program
+/// is found by its extension, and as is elsewhere.
+pub fn exe_file_name(stem: &str) -> String {
     if host_os() == HostOs::Windows {
-        format!("{LAUNCHER_NAME}.exe")
+        format!("{stem}.exe")
     } else {
-        LAUNCHER_NAME.to_owned()
+        stem.to_owned()
     }
 }
 

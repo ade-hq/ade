@@ -626,6 +626,8 @@ impl Manager {
                 {
                     prepare_folder_trust(service, plan, &mut spec, &directory, project.as_path())?;
                 }
+                // The child's environment is final here: settle how the status line names ADE.
+                plan.choose_status_line(&service.platform, &spec.env);
                 plan.write_settings(&service.platform, &directory)
                     .map_err(|_| {
                         error(

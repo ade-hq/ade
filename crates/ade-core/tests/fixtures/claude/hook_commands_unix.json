@@ -1,0 +1,547 @@
+{
+  "cases": [
+    {
+      "compaction": {
+        "hooks": {
+          "Notification": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook Notification",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PermissionRequest": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook PermissionRequest",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PostToolUse": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook PostToolUse",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PreCompact": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook PreCompact compact",
+                  "type": "command"
+                }
+              ],
+              "matcher": "auto|manual"
+            }
+          ],
+          "SessionEnd": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook SessionEnd",
+                  "type": "command"
+                }
+              ],
+              "matcher": "clear|resume|fork|background"
+            }
+          ],
+          "SessionStart": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook SessionStart",
+                  "type": "command"
+                }
+              ],
+              "matcher": "startup|resume|clear"
+            },
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook SessionStart compact",
+                  "type": "command"
+                }
+              ],
+              "matcher": "compact"
+            }
+          ],
+          "Stop": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook Stop",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "StopFailure": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook StopFailure",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "UserPromptSubmit": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook UserPromptSubmit",
+                  "type": "command"
+                }
+              ]
+            }
+          ]
+        },
+        "statusLine": {
+          "command": "'/opt/ade/ade-core' --ade-hook claude_statusline",
+          "type": "command"
+        }
+      },
+      "forwarder": "/opt/ade/ade-core",
+      "notification": {
+        "hooks": {
+          "Notification": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook Notification",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PermissionRequest": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook PermissionRequest",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PostToolUse": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook PostToolUse",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "Stop": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook Stop",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "StopFailure": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook StopFailure",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "UserPromptSubmit": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook UserPromptSubmit",
+                  "type": "command"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "owner_line": null,
+      "settings": {
+        "hooks": {
+          "Notification": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook Notification",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PermissionRequest": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook PermissionRequest",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PostToolUse": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook PostToolUse",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "SessionEnd": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook SessionEnd",
+                  "type": "command"
+                }
+              ],
+              "matcher": "clear|resume|fork|background"
+            }
+          ],
+          "SessionStart": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook SessionStart",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "Stop": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook Stop",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "StopFailure": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook StopFailure",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "UserPromptSubmit": [
+            {
+              "hooks": [
+                {
+                  "command": "'/opt/ade/ade-core' --ade-hook claude_hook UserPromptSubmit",
+                  "type": "command"
+                }
+              ]
+            }
+          ]
+        },
+        "statusLine": {
+          "command": "'/opt/ade/ade-core' --ade-hook claude_statusline",
+          "type": "command"
+        }
+      }
+    },
+    {
+      "compaction": {
+        "hooks": {
+          "Notification": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook Notification",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PermissionRequest": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook PermissionRequest",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PostToolUse": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook PostToolUse",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PreCompact": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook PreCompact compact",
+                  "type": "command"
+                }
+              ],
+              "matcher": "auto|manual"
+            }
+          ],
+          "SessionEnd": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook SessionEnd",
+                  "type": "command"
+                }
+              ],
+              "matcher": "clear|resume|fork|background"
+            }
+          ],
+          "SessionStart": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook SessionStart",
+                  "type": "command"
+                }
+              ],
+              "matcher": "startup|resume|clear"
+            },
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook SessionStart compact",
+                  "type": "command"
+                }
+              ],
+              "matcher": "compact"
+            }
+          ],
+          "Stop": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook Stop",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "StopFailure": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook StopFailure",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "UserPromptSubmit": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook UserPromptSubmit",
+                  "type": "command"
+                }
+              ]
+            }
+          ]
+        },
+        "statusLine": {
+          "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_statusline",
+          "padding": 2,
+          "refreshInterval": 7,
+          "type": "command"
+        }
+      },
+      "forwarder": "/home/user/o'neil/ade core/ade-core",
+      "notification": {
+        "hooks": {
+          "Notification": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook Notification",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PermissionRequest": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook PermissionRequest",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PostToolUse": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook PostToolUse",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "Stop": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook Stop",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "StopFailure": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook StopFailure",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "UserPromptSubmit": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook UserPromptSubmit",
+                  "type": "command"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "owner_line": {
+        "command": "echo owner",
+        "padding": 2,
+        "refreshInterval": 7
+      },
+      "settings": {
+        "hooks": {
+          "Notification": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook Notification",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PermissionRequest": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook PermissionRequest",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "PostToolUse": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook PostToolUse",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "SessionEnd": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook SessionEnd",
+                  "type": "command"
+                }
+              ],
+              "matcher": "clear|resume|fork|background"
+            }
+          ],
+          "SessionStart": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook SessionStart",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "Stop": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook Stop",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "StopFailure": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook StopFailure",
+                  "type": "command"
+                }
+              ]
+            }
+          ],
+          "UserPromptSubmit": [
+            {
+              "hooks": [
+                {
+                  "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_hook UserPromptSubmit",
+                  "type": "command"
+                }
+              ]
+            }
+          ]
+        },
+        "statusLine": {
+          "command": "'/home/user/o'\\''neil/ade core/ade-core' --ade-hook claude_statusline",
+          "padding": 2,
+          "refreshInterval": 7,
+          "type": "command"
+        }
+      }
+    }
+  ],
+  "comment": "ADE-423 reference: what the three Claude hook writers produce on Linux and macOS at base 890d318e. Written by hand from the code, not captured by a run (no test runs on the author's workstation); the Linux unit test hook_shape_tests compares the writers with it."
+}

@@ -1013,6 +1013,22 @@ mod compaction {
         serde_json::from_slice(&fs::read(&settings[1]).unwrap()).unwrap()
     }
 
+    /// The compaction hook of `event`. The shape comes from the platform: on Linux and macOS one
+    /// string that ends with the event and `compact`, as it always did; on Windows the exec form,
+    /// with the whole argument list.
+    fn is_compaction_hook(hook: &Value, event: &str) -> bool {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            hook["command"].is_string()
+                && hook["args"]
+                    == serde_json::json!(["--ade-hook", "claude_hook", event, "compact"])
+        } else {
+            hook["command"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("{event} compact"))
+        }
+    }
+
     fn assert_overlay(settings: &Value, enabled: bool) {
         let hooks = &settings["hooks"];
         let compact = hooks["SessionStart"]
@@ -1023,19 +1039,12 @@ mod compaction {
         assert_eq!(compact.is_some(), enabled);
         assert_eq!(hooks.get("PreCompact").is_some(), enabled);
         if let Some(compact) = compact {
-            assert!(
-                compact["hooks"][0]["command"]
-                    .as_str()
-                    .unwrap()
-                    .ends_with("SessionStart compact")
-            );
+            assert!(is_compaction_hook(&compact["hooks"][0], "SessionStart"));
             assert_eq!(hooks["PreCompact"][0]["matcher"], "auto|manual");
-            assert!(
-                hooks["PreCompact"][0]["hooks"][0]["command"]
-                    .as_str()
-                    .unwrap()
-                    .ends_with("PreCompact compact")
-            );
+            assert!(is_compaction_hook(
+                &hooks["PreCompact"][0]["hooks"][0],
+                "PreCompact"
+            ));
         }
     }
 

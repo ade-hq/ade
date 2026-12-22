@@ -47,6 +47,13 @@ path = "tests/windows/ipc_lifetime.rs"
 name = "windows_paths_shell_secrets"
 path = "tests/windows/paths_shell_secrets.rs"
 
+# ADE-414: evidence for the hook command under PowerShell and Git Bash. No libtest harness: the
+# test binary is also the stub forwarder, and its observation lines go straight to the job log.
+[[test]]
+name = "windows_hook_command"
+path = "tests/windows/hook_command.rs"
+harness = false
+
 [[test]]
 name = "macos_pty_process"
 path = "tests/macos/pty_process.rs"
