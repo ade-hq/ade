@@ -4180,3 +4180,111 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+// ADE-438: a long name beside the sandbox mark, in each place that shows both.
+for (const place of [
+  {
+    key: "roster",
+    mode: "team" as const,
+    tab: "agents",
+    box: ".agent-row",
+    name: ".agent-row-name",
+  },
+  {
+    key: "header",
+    mode: "team" as const,
+    tab: "terminals",
+    box: ".terminal-head",
+    name: ".terminal-tab.is-active .terminal-tab-name",
+  },
+  {
+    key: "single",
+    mode: "single" as const,
+    tab: "overview",
+    box: ".single-agent-card",
+    name: ".role-tab-title h5",
+  },
+]) {
+  for (const width of [390, 1024]) {
+    for (const language of ["ru", "en"] as const) {
+      test(`a long agent name leaves the sandbox mark whole, ${place.key} at ${width}px in ${language}`, async ({
+        page,
+      }, info) => {
+        const ru = language === "ru";
+        const title = ru
+          ? "Разработчик интерфейса и проверки доступности страниц оплаты для международных клиентов"
+          : "Interface and accessibility engineer for the payment pages of international customers";
+        const active: Common_Terminal = {
+          ...terminal,
+          title,
+          title_user: title,
+          state: "running",
+          exit: null,
+          agent: { ...terminal.agent!, state: "running", sandbox: "worktree" },
+        };
+        await page.addInitScript((locale) => {
+          localStorage.setItem("ade.ui.language.v1", locale);
+        }, language);
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+
+        await addCoreBridge(page, coreBridge, {
+          project: { ...project, agent_mode: place.mode },
+          terminal: active,
+          epoch,
+          at,
+          worktreeSandbox: true,
+        });
+        await page.goto(`/?project=${projectId}&tab=${place.tab}`);
+        const box = page.locator(place.box);
+        const mark = box.locator(".worktree-sandbox-mark");
+        await expect(mark).toHaveText(ru ? "В песочнице" : "Sandboxed");
+        await expect(box.locator(place.name)).toContainText(title);
+        await page.evaluate(() => document.fonts.ready);
+        await mark.scrollIntoViewIfNeeded();
+        await shot(page, {
+          path: info.outputPath(
+            `ade-438-long-name-${place.key}-${language}-${width}.png`,
+          ),
+          animations: "disabled",
+        });
+
+        const layout = await box.evaluate((element, nameSelector) => {
+          const lines = (node: Node) => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            return [...range.getClientRects()];
+          };
+          const mark = element.querySelector(".worktree-sandbox-mark")!;
+          const outer = element.getBoundingClientRect();
+          const own = mark.getBoundingClientRect();
+          const name = element
+            .querySelector(nameSelector)!
+            .getBoundingClientRect();
+          return {
+            markLines: lines(mark).length,
+            markCut: mark.scrollWidth > mark.clientWidth + 1,
+            markInside:
+              own.left >= outer.left - 1 && own.right <= outer.right + 1,
+            nameOverMark:
+              name.left < own.right - 1 &&
+              name.right > own.left + 1 &&
+              name.top < own.bottom - 1 &&
+              name.bottom > own.top + 1,
+          };
+        }, place.name);
+        expect(layout).toEqual({
+          markLines: 1,
+          markCut: false,
+          markInside: true,
+          nameOverMark: false,
+        });
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+      });
+    }
+  }
+}
