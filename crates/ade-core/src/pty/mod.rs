@@ -777,7 +777,7 @@ impl Manager {
     }
 
     fn live_handover(&self, role: &mut crate::wire::agents::AdapterRole) {
-        use crate::wire::agents::AdapterHandoverRunning;
+        use crate::wire::agents::{AdapterHandoverPhase, AdapterHandoverRunning};
         let (Some(view), Some(id)) = (&mut role.handover, &role.terminal_id) else {
             return;
         };
@@ -786,8 +786,14 @@ impl Manager {
             view.running,
             process.as_ref().map(|process| process.generation),
         ) {
-            // Whatever the row says: a handover can fail before it stops the agent.
-            (_, Some(n)) if n == view.from.generation => AdapterHandoverRunning::Outgoing,
+            // The row of a failed handover does not say whether it had stopped the agent.
+            (stored, Some(n))
+                if n == view.from.generation
+                    && (stored == AdapterHandoverRunning::Outgoing
+                        || view.phase == AdapterHandoverPhase::Failed) =>
+            {
+                AdapterHandoverRunning::Outgoing
+            }
             (AdapterHandoverRunning::Incoming, Some(n)) if Some(n) == view.to.generation => {
                 AdapterHandoverRunning::Incoming
             }
