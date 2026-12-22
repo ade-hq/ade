@@ -518,6 +518,8 @@ Where the facts come from. `ade-platform` reads the parent, the start time, the 
 
 A fact that cannot be read counts as not confirmed: the process ended between two reads, or it belongs to another user, whose start time macOS does not show. No N is recorded from it, and a report whose forwarder or hook host it concerns is not admitted.
 
+Whether N still runs, which an account move and recovery ask, is answered by its process id and start time too. The program is not asked again: Codex can update itself while it runs, and then the path of its program may have no answer.
+
 The hook host. Codex runs a hook command as `<shell> -c <command>` with the session's shell, and as `<shell> -lc <command>` only when the session has no shell of its own (read in the source of Codex 0.179.0). The shell is a child of the Codex process that fired the hook, in a new session, with a filtered snapshot of its environment [cx-src `command_runner.rs` `build_command`]. ADE's command begins with `exec` (3.2), so that shell replaces itself with the forwarder, and the forwarder's parent is the hook host. The forwarder sends the hook host's process id and start time with every report, and the core finds the hook host of the kernel's peer in the same way when it accepts the connection.
 
 Windows has no `exec`: the shell, PowerShell or `cmd.exe`, starts the forwarder as its child and waits for it. So there the way from the forwarder to the hook host is walked parent by parent, with these limits:

@@ -622,12 +622,14 @@ ADE-9b judges a tree its running instance still holds by `ProcessTree::unit()` a
 
 #### 1.5.4 Facts about one process
 
-Three free functions beside the traits read a process the caller did not start through this crate: the Codex process check (homes.md 3.3) uses them, and a check that walks from a socket peer up to a role's root process can.
+Four free functions beside the traits read a process the caller did not start through this crate: the Codex process check (homes.md 3.3) uses them, and a check that walks from a socket peer up to a role's root process can.
 
 ```rust
 /// Parent and start time from one read. `start` is in the unit of `ProcessIdentity::started` (1.3).
 pub struct ProcessFacts { pub parent: u32, pub start: u64 }
 pub fn process_facts(pid: u32) -> Option<ProcessFacts>;
+/// Whether the process with this id and start time still runs; an unreaped one that ended does not.
+pub fn process_runs(pid: u32, start: u64) -> bool;
 /// The executable the process runs, with links resolved.
 pub fn process_program(pid: u32) -> Option<PathBuf>;
 /// The direct children, in ascending order.

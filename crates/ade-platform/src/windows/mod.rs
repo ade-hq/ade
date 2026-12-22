@@ -20,7 +20,7 @@ mod shell;
 mod spawn;
 mod win;
 
-pub(crate) use process::{process_children, process_facts, process_program};
+pub(crate) use process::{process_children, process_facts, process_program, process_runs};
 
 use std::sync::Arc;
 

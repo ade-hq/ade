@@ -29,6 +29,11 @@ pub trait Procs {
     fn exe(&self, pid: u32) -> Option<PathBuf>;
     fn children(&self, pid: u32) -> Vec<u32>;
     fn start_time(&self, pid: u32) -> Option<u64>;
+    /// Whether that process still runs. Its program is not asked: Codex can replace its own file
+    /// while it runs.
+    fn runs(&self, process: ProcessStamp) -> bool {
+        self.start_time(process.pid) == Some(process.start)
+    }
 }
 
 /// The native executable X a program runs, by its shape.
@@ -299,6 +304,10 @@ impl Procs for ProcProcs {
 
     fn start_time(&self, pid: u32) -> Option<u64> {
         start_time(pid)
+    }
+
+    fn runs(&self, process: ProcessStamp) -> bool {
+        ade_platform::process_runs(process.pid, process.start)
     }
 }
 
@@ -1105,6 +1114,30 @@ mod tests {
         assert!(ProcProcs.children(recorded.pid).is_empty());
         assert_eq!(observe(&ProcProcs, recorded.pid, &shape(&program)), None);
         assert_eq!(answer(recorded, report), Admission::Dropped);
+    }
+
+    /// An update moves the running program away and deletes it where the system allows that.
+    #[test]
+    fn a_stand_in_codex_whose_program_was_replaced_still_runs() {
+        let (_dir, root) = stand_in_root();
+        let program = native_program(&root);
+        let codex = StandIn::start(
+            std::process::Command::new(&program),
+            "codex",
+            root.join("tab"),
+        );
+        let recorded = native(record_at_launch(codex.pid(), &program));
+        let _ = codex.report();
+        let old = root.join("old");
+        std::fs::rename(&program, &old).unwrap();
+        let _ = std::fs::remove_file(old);
+        assert!(ProcProcs.runs(recorded));
+        assert!(!ProcProcs.runs(ProcessStamp {
+            start: recorded.start - 1,
+            ..recorded
+        }));
+        drop(codex);
+        assert!(!ProcProcs.runs(recorded));
     }
 
     /// macOS can name the program by either path of the file, and both are the same program.

@@ -803,6 +803,11 @@ pub(crate) fn process_facts(pid: u32) -> Option<ProcessFacts> {
     Some(ProcessFacts { parent, start })
 }
 
+pub(crate) fn process_runs(pid: u32, start: u64) -> bool {
+    let process = open_live(pid).ok().flatten();
+    process.is_some_and(|process| creation_time(raw(&process)).is_ok_and(|at| at == start))
+}
+
 pub(crate) fn process_program(pid: u32) -> Option<PathBuf> {
     let process = open_live(pid).ok()??;
     let mut image = vec![0u16; 32_768];
@@ -909,10 +914,13 @@ mod tests {
         let facts = process_facts(pid);
         let program = process_program(pid);
         let children = process_children(me);
+        let live = facts.is_some_and(|facts| process_runs(pid, facts.start));
         child.kill().expect("end the child");
         child.wait().expect("reap the child");
 
+        assert!(live);
         let facts = facts.expect("facts of a live child");
+        assert!(!process_runs(pid, facts.start));
         assert_eq!(facts.parent, me);
         assert!(facts.start >= process_facts(me).expect("own facts").start);
         assert_eq!(program, std::fs::canonicalize(&ping).ok());
