@@ -425,6 +425,7 @@ const labels = {
     check: "Refresh merge check",
     approve: "Approve this revision",
     blockers: "The merge check has blockers.",
+    approvalReason: "the check has no result on this commit",
     view: "View changes",
     reviewed: "I reviewed these changes",
   },
@@ -436,6 +437,7 @@ const labels = {
     check: "Обновить проверку слияния",
     approve: "Одобрить эту ревизию",
     blockers: "Проверка выявила препятствия для слияния.",
+    approvalReason: "у проверки нет результата на этом коммите",
     view: "Посмотреть изменения",
     reviewed: "Я проверил изменения",
   },
@@ -662,6 +664,33 @@ for (const width of [390, 1024, 1200, 1440]) {
       expect(coveringChrome, "sticky chrome over the approval button").toEqual(
         [],
       );
+      const reason = merge.locator(".task-journal-approval-reason");
+      await expect(reason).toHaveText(text.approvalReason);
+      await expect(approve).toHaveAccessibleDescription(text.approvalReason);
+      await expect(reason).toBeInViewport({ ratio: 1 });
+      const reasonCoveringChrome = await reason.evaluate((element) => {
+        const reason = element.getBoundingClientRect();
+        return Array.from(
+          document.querySelectorAll(".app-header.topbar, .project-head-main"),
+        )
+          .filter((header) => {
+            const style = getComputedStyle(header);
+            const bounds = header.getBoundingClientRect();
+            return (
+              style.position === "sticky" &&
+              style.visibility === "visible" &&
+              bounds.left < reason.right &&
+              bounds.right > reason.left &&
+              bounds.top < reason.bottom &&
+              bounds.bottom > reason.top
+            );
+          })
+          .map((header) => header.className);
+      });
+      expect(
+        reasonCoveringChrome,
+        "sticky chrome over the approval reason",
+      ).toEqual([]);
       await expect(approve).toBeDisabled();
       await shot(page, {
         path: info.outputPath(`task-approval-control-${locale}-${width}.png`),
@@ -848,6 +877,10 @@ for (const moved of [false, true]) {
           merge.getByText(nextHead, { exact: true }).first(),
         ).toBeVisible();
         await expect(approve).toBeDisabled();
+        await expect(staleWarning).toBeHidden();
+        await expect(
+          merge.locator(".task-journal-approval-reason"),
+        ).toHaveCount(0);
         expect(await actionRequests(page)).toEqual([]);
       } else {
         await approve.click();
@@ -861,6 +894,9 @@ for (const moved of [false, true]) {
           merge.getByRole("button", { name: text.view }),
         ).toHaveCount(0);
         await expect(approve).toHaveCount(0);
+        await expect(
+          merge.locator(".task-journal-approval-reason"),
+        ).toHaveCount(0);
         expect(await actionRequests(page)).toEqual([
           expect.objectContaining({
             op: "merge.approve",
