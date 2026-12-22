@@ -46,7 +46,8 @@ const labels = {
     unread: "Непрочитанные сообщения",
     waiting: "Ждёт вас",
     on: "Включено",
-    fromLead: "Сообщение от роли «Лид»",
+    longLead: "Лид команды платежей, возвратов и сверки с банком",
+    from: (title: string) => `Сообщение от роли «${title}»`,
     you: "Вы",
     brief: "Сделай экран оплаты картой и приложи скриншоты.",
     asked: "Покажи сначала черновик.",
@@ -73,7 +74,8 @@ const labels = {
     unread: "Unread mail",
     waiting: "Waiting for you",
     on: "On",
-    fromLead: "Message from Lead",
+    longLead: "Lead of payments, refunds and bank reconciliation",
+    from: (title: string) => `Message from ${title}`,
     you: "You",
     brief: "Build the card payment screen and attach the screenshots.",
     asked: "Show me a draft first.",
@@ -180,10 +182,10 @@ for (const language of ["ru", "en"] as const) {
             ? page.getByRole("button", { name: text.menu, exact: true })
             : page.getByRole("navigation", { name: text.sections });
       if (width !== 390) await expect(landmark).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
-      await page.evaluate(() => document.fonts.ready);
       await shot(page, {
         path: info.outputPath(
           `ade-445-${view}-${name}-${language}-${String(width)}.png`,
@@ -344,7 +346,9 @@ for (const language of ["ru", "en"] as const) {
       });
 
       test("the dialogue signs what the lead sent", async ({ page }, info) => {
-        const from = { kind: "role", title: text.lead } as const;
+        // A long name shows how the signature wraps on a phone.
+        const title = width === 390 ? text.longLead : text.lead;
+        const from = { kind: "role", title } as const;
         const line = (offset: number, words: string) =>
           ({
             kind: "message",
@@ -377,7 +381,7 @@ for (const language of ["ru", "en"] as const) {
         );
         const log = page.locator(".role-view-dialogue").getByRole("log");
         await expect(
-          log.getByRole("article", { name: text.fromLead, exact: true }),
+          log.getByRole("article", { name: text.from(title), exact: true }),
         ).toHaveCount(2);
         const own = log.getByRole("article", { name: text.you, exact: true });
         await expect(own).toHaveCount(1);

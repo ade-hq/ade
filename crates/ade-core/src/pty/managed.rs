@@ -169,9 +169,10 @@ impl Manager {
                 from.cloned()
             };
             let role = match &from {
-                Some(TaskActor::Role { role_id, .. }) => {
-                    store.role(role_id).map_err(super::store_failure)?
-                }
+                // A role removed since then keeps its name on what it sent.
+                Some(TaskActor::Role { role_id, .. }) => store
+                    .role_record(role_id, true)
+                    .map_err(super::store_failure)?,
                 _ => None,
             };
             senders.insert(

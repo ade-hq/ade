@@ -1280,7 +1280,7 @@ export const en = {
       composer: {
         enable: "Write in Dialogue",
         enableHint:
-          "You write to the agent in Dialogue, and a new team message wakes it; idle compaction works only in an ordinary terminal.",
+          "A team message wakes the agent only while it runs and is idle, a stopped one just gets the unread mark; idle compaction works only in an ordinary terminal.",
         versionMismatch:
           "This Claude Code version has not been verified for Dialogue yet. For now, you can write to the agent in the terminal.",
         preparing: "Preparing Claude Code for Dialogue…",

@@ -150,7 +150,7 @@ async fn a_lead_starts_a_worker_in_dialogue_and_cannot_change_the_mode_later() {
     };
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
-    let (_, lead_process) = core
+    let (lead_role, lead_process) = core
         .launch(&mut owner, &pair.project, &pair.first.id, "lead", "lead")
         .await;
     let (mut lead, _) = core.capability(&lead_process).await;
@@ -171,16 +171,19 @@ async fn a_lead_starts_a_worker_in_dialogue_and_cannot_change_the_mode_later() {
         .claude_generation(terminal, 1)
         .unwrap()
         .unwrap();
-    let senders = service
-        .pty
-        .dialogue_senders(&service, terminal, &generation)
-        .unwrap();
-    assert_eq!(
-        senders.into_values().collect::<Vec<_>>(),
-        [DialogueSender::Role {
-            title: "lead".into()
-        }]
-    );
+    let assert_signed_by_the_lead = || {
+        let senders = service
+            .pty
+            .dialogue_senders(&service, terminal, &generation)
+            .unwrap();
+        assert_eq!(
+            senders.into_values().collect::<Vec<_>>(),
+            [DialogueSender::Role {
+                title: "lead".into()
+            }]
+        );
+    };
+    assert_signed_by_the_lead();
 
     let mut target = stop_role(&mut lead, &worker).await;
     for managed in [true, false] {
@@ -205,6 +208,12 @@ async fn a_lead_starts_a_worker_in_dialogue_and_cannot_change_the_mode_later() {
         .await;
     assert!(writes_in_dialogue(ok(&response)));
     assert_no_launch(&core);
+
+    // The lead keeps its name after it is removed.
+    stop_role(&mut owner, &lead_role).await;
+    let remove = json!({"role_id": lead_role["role"]["id"]});
+    ok(&owner.mutation("role.remove", remove, Uuid::now_v7()).await);
+    assert_signed_by_the_lead();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
