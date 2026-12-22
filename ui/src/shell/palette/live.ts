@@ -63,6 +63,7 @@ import {
 import { readRegistry } from "../../registry";
 import { foundOf } from "../../actions/registry";
 import { createRemoteSearch } from "./remote";
+import { isMacOS } from "../../terminal/word-keys";
 import type { WizardNav } from "../../wizard/wizard-nav";
 import { settingsHref, type Sections } from "../section-list";
 import { developerMode } from "../developer";
@@ -537,7 +538,8 @@ export function createPaletteContext(deps: {
           (!deps.developer.tools || deps.developer.shown)
         )
           return [];
-        if (setting.id === "terminal_option_as_meta" && deps.platform !== "mac")
+        // Mac-2: as in «Настройки», macOS only (platform.md 8).
+        if (setting.id === "terminal_option_as_meta" && !isMacOS(navigator))
           return [];
         return [
           {

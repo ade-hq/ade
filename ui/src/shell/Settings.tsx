@@ -12,7 +12,6 @@ import {
   type Accessor,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { detectPlatform } from "../actions/keys";
 import { AccountsSettings } from "../accounts/AccountsSettings";
 import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
@@ -42,6 +41,7 @@ import { isRendered } from "../format";
 import { LanSettings } from "../lan/LanSettings";
 import { language, strings } from "../strings";
 import { optionAsMeta, screenReaderMode } from "../terminal/preferences";
+import { isMacOS } from "../terminal/word-keys";
 import { developerMode } from "./developer";
 import { Dropdown } from "./Dropdown";
 import {
@@ -249,9 +249,10 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
         }
       />
     ),
-    // Only a Mac's keyboard has the key; elsewhere Alt always sends ESC.
+    // Only macOS has the choice (platform.md 8); elsewhere Alt always sends
+    // ESC, and an iPhone or an iPad gets no row.
     terminal_option_as_meta: () =>
-      detectPlatform(navigator) === "mac" && (
+      isMacOS(navigator) && (
         <SettingsSwitch
           class="terminal-option-as-meta"
           label={settingText("terminal_option_as_meta", "label")}
