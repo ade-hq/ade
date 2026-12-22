@@ -1354,6 +1354,7 @@ async fn codex_task_activity_counts_arrival_and_requires_verified_turn_evidence(
     let account = Account::create_codex(&mut owner, "codex-one").await;
     account.catalogue(&["gpt-6.2-sol"]);
     let claude = core.account(&mut owner).await;
+    let (pm, _) = core.launch(&mut owner, &project, &claude, "pm", "pm").await;
     let (lead, lead_launch) = core
         .launch(&mut owner, &project, &claude, "planner", "lead")
         .await;
@@ -1376,14 +1377,24 @@ async fn codex_task_activity_counts_arrival_and_requires_verified_turn_evidence(
             })
             .await;
         }
-        let task = owner
+        let created = owner
             .mutation(
                 "task.create",
                 json!({"project_id":project,"title":key,"kind":"routine"}),
                 Uuid::now_v7(),
             )
             .await;
-        let task = &ok(&task)["task"]["id"];
+        let created = ok(&created);
+        assert_eq!(
+            created["task"]["holder"],
+            json!({
+                "holder":{"kind":"role", "role_id":pm["role"]["id"]},
+                "assignment_id":created["assignment_id"],
+                "purpose":"plan",
+            }),
+            "{key}"
+        );
+        let task = &created["task"]["id"];
         ok(&owner.mutation(
             "task.dispatch", json!({"task_id":task,"to":{"kind":"role","role_id":lead["role"]["id"]},"purpose":"lead"}), Uuid::now_v7()
         ).await);
