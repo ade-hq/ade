@@ -94,14 +94,17 @@ export function ErrorMessage(props: {
   texts?: ErrorTexts;
   /**
    * The line in the user's words only, without the code and the core's own
-   * message under it (ADE-191: the handover's alerts).
+   * message under it.
    */
   lineOnly?: boolean;
+  /** What the refusal left as it was, on a line of its own. */
+  note?: string;
 }) {
   const described = () => describeError(props.error, props.plain, props.texts);
   return (
     <div class="core-error" role="alert">
       <p>{described().text}</p>
+      <Show when={props.note}>{(note) => <p>{note()}</p>}</Show>
       <Show when={!props.lineOnly && described().detail}>
         {(detail) => (
           <p class="core-error-detail" translate="no">

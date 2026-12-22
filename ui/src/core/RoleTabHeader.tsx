@@ -50,7 +50,7 @@ import { RecoveryForm } from "./RoleRecovery";
 import { strings } from "../strings";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import { keepsFollowing, moveSkipText, moveStepText } from "./moves";
-import { handoverErrorText, unfinished } from "./handover";
+import { handoverErrorText, runningLine, unfinished } from "./handover";
 import { WorktreeSandboxField } from "./RoleControl";
 import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
@@ -528,6 +528,22 @@ export function RoleTabHeader(props: {
       ? undefined
       : error;
   };
+  // The generation the last «Заменить» was meant for.
+  const [replaced, setReplaced] = createSignal<number>();
+  /**
+   * What runs after a refusal. The core refused before it admitted anything, so
+   * the tab it was asked about still says; a lost connection leaves it unknown.
+   */
+  const handoverErrorNote = () => {
+    if (
+      !(handoverError() instanceof CoreError) ||
+      !props.controls.client() ||
+      props.terminal.generation !== replaced()
+    )
+      return undefined;
+    if (props.terminal.state === "running") return runningLine("outgoing");
+    if (props.terminal.state === "exited") return runningLine("none");
+  };
   const busyReason = () =>
     !props.controls.client()
       ? text.disconnected
@@ -795,6 +811,7 @@ export function RoleTabHeader(props: {
       request = { ...request, args: { ...request.args, sandbox } };
     const send = (at: RoleTarget) => {
       if (request.pack) {
+        setReplaced(at.expect_generation);
         props.controls.runHandover(agent().role_id, "agent.relaunch", {
           ...request.args,
           ...at,
@@ -1760,7 +1777,11 @@ export function RoleTabHeader(props: {
       </Show>
       <Show when={handoverError()}>
         {(error) => (
-          <ErrorMessage error={error()} texts={handoverErrorText} lineOnly />
+          <ErrorMessage
+            error={error()}
+            texts={handoverErrorText}
+            note={handoverErrorNote()}
+          />
         )}
       </Show>
       <Show when={!optionsOpen()}>{confirmation()}</Show>

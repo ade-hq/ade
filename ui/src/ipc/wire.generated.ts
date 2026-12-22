@@ -6310,6 +6310,8 @@ export type Common_AdapterHandoverFailure = {
   code: string;
   phase: Common_AdapterHandoverPhase;
   what?: string;
+  reason?: string;
+  message?: string;
 };
 
 export type Common_AdapterHandoverRunning = "outgoing" | "none" | "incoming";

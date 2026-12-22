@@ -786,9 +786,8 @@ impl Manager {
             view.running,
             process.as_ref().map(|process| process.generation),
         ) {
-            (AdapterHandoverRunning::Outgoing, Some(n)) if n == view.from.generation => {
-                AdapterHandoverRunning::Outgoing
-            }
+            // Whatever the row says: a handover can fail before it stops the agent.
+            (_, Some(n)) if n == view.from.generation => AdapterHandoverRunning::Outgoing,
             (AdapterHandoverRunning::Incoming, Some(n)) if Some(n) == view.to.generation => {
                 AdapterHandoverRunning::Incoming
             }
