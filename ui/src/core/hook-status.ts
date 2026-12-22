@@ -21,7 +21,11 @@ export const HOOK_REPORT_BOUND_MS = 30_000;
 export type HookStatusKind =
   /** The terminal is not running, or has no agent this rule covers. */
   | "none"
-  /** A report matched the launch (`session.verification` is `verified`). */
+  /**
+   * The session is confirmed (`session.verification` is `verified`). For
+   * Codex the binding can be verified from the rollout file, so this does not
+   * show that a hook report arrived.
+   */
   | "reported"
   /** A report arrived but not for this launch's session (`session_unverified`). */
   | "reported_unmatched"

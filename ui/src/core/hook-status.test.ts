@@ -248,26 +248,52 @@ test("a state_since after now (clock skew) is waiting", () => {
   );
 });
 
+test("a role carrying both unsupported_version and hooks_disabled is too_old", () => {
+  for (const client of ["claude_code", "qwen_code"] as const) {
+    expect(
+      hookStatus(
+        input({ client, notes: ["hooks_disabled", "unsupported_version"] }),
+      ),
+    ).toEqual({ kind: "too_old", place: "problem" });
+    expect(
+      hookStatus(
+        input({ client, notes: ["unsupported_version", "hooks_disabled"] }),
+      ),
+    ).toEqual({ kind: "too_old", place: "problem" });
+  }
+});
+
+test("a verified Codex role without problem notes is reported, tooltip only", () => {
+  const boundAt = "2026-12-22T14:59:40.000Z";
+  expect(
+    hookStatus(input({ client: "codex", verification: "verified", boundAt })),
+  ).toEqual({ kind: "reported", place: "tooltip", reportedAt: boundAt });
+  expect(
+    hookStatus(input({ client: "codex", verification: "verified" })),
+  ).toEqual({ kind: "reported", place: "tooltip" });
+});
+
 test("only the six problem kinds may reach the header line and the roster chip", () => {
+  // Rows in the order of the table in adapters.md 6.1.
   const cases: Array<[Role, string, string]> = [
-    [{ notes: ["hooks_disabled"] }, "off", "problem"],
+    [{ terminal: "exited" }, "none", "none"],
     [{ notes: ["unsupported_version"] }, "too_old", "problem"],
-    [{ client: "codex", notes: ["hooks_pending"] }, "not_approved", "problem"],
+    [{ notes: ["hooks_disabled"] }, "off", "problem"],
     [
       { client: "codex", notes: ["launch_shape", "hooks_pending"] },
       "not_recognised",
       "problem",
     ],
-    [{ notes: ["hooks_pending"] }, "silent", "problem"],
+    [{ client: "codex", notes: ["hooks_pending"] }, "not_approved", "problem"],
     [
       { verification: "unverified", notes: ["session_unverified"] },
       "reported_unmatched",
       "problem",
     ],
     [{ verification: "verified" }, "reported", "tooltip"],
-    [{ stateSince: since(1) }, "waiting", "none"],
     [{ client: "codex" }, "waits_first_message", "none"],
-    [{ terminal: "exited" }, "none", "none"],
+    [{ stateSince: since(1) }, "waiting", "none"],
+    [{ notes: ["hooks_pending"] }, "silent", "problem"],
   ];
   for (const [role, expectedKind, place] of cases) {
     expect(hookStatus(input(role))).toMatchObject({
