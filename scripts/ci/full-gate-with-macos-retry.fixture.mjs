@@ -146,11 +146,13 @@ for (const [runId, macOSId] of [
     name: "Packaged macOS app",
     ...change,
   });
+  // GitHub gives a job the plan skipped no runner and no steps.
+  const unassigned = { runner_id: null, runner_name: null, steps: [] };
 
   test(`run ${runId}: retry when the plan skipped the packaged macOS app`, () => {
     assert.equal(
       selectUnassignedMacOS(
-        [...jobs, packaged({ conclusion: "skipped" })],
+        [...jobs, packaged({ conclusion: "skipped", ...unassigned })],
         attempt,
       ),
       macOS,
@@ -177,7 +179,7 @@ for (const [runId, macOSId] of [
     ]) {
       assert.equal(
         selectUnassignedMacOS(
-          [...jobs, packaged({ name, conclusion: "skipped" })],
+          [...jobs, packaged({ name, conclusion: "skipped", ...unassigned })],
           attempt,
         ),
         undefined,
@@ -193,7 +195,7 @@ for (const [runId, macOSId] of [
       { conclusion: "timed_out" },
       { conclusion: null },
       { status: "in_progress", conclusion: null },
-      { status: "queued", conclusion: "skipped" },
+      { status: "queued", conclusion: "skipped", ...unassigned },
     ]) {
       assert.equal(
         selectUnassignedMacOS([...jobs, packaged(change)], attempt),
