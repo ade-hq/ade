@@ -808,7 +808,7 @@ mod tests {
         install_v27(&connection).unwrap();
         configure_connection(&connection).unwrap();
         insert_migration_rows(&connection);
-        let version = if let Some(history) = history {
+        let version: u64 = if let Some(history) = history {
             install_v28(&connection).unwrap();
             connection
                 .execute("UPDATE projects SET terminal_history_lines = ?1", [history])
@@ -818,7 +818,7 @@ mod tests {
             27
         };
         connection
-            .pragma_update(None, "user_version", version)
+            .pragma_update(None, "user_version", i64::try_from(version).unwrap())
             .unwrap();
         assert_migration_schema(&connection, version);
         migration_rows(&connection)
@@ -841,9 +841,10 @@ mod tests {
     }
 
     fn assert_migration_schema(connection: &Connection, version: u64) {
-        let actual: u64 = connection
+        let actual: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
+        let actual = u64::try_from(actual).unwrap();
         assert_eq!(actual, version);
         let columns: (bool, bool, bool) = connection
             .query_row(
@@ -889,16 +890,27 @@ mod tests {
     }
 
     fn assert_migration_backups(store: &Store, expected: &[(u64, u64)]) -> Vec<PathBuf> {
-        let records = store
+        let records: Vec<_> = store
             .connection
             .prepare("SELECT path, from_version, to_version FROM backups ORDER BY rowid")
             .unwrap()
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
             })
             .unwrap()
-            .collect::<rusqlite::Result<Vec<(String, u64, u64)>>>()
-            .unwrap();
+            .map(|record| {
+                let (name, from, to) = record.unwrap();
+                (
+                    name,
+                    u64::try_from(from).unwrap(),
+                    u64::try_from(to).unwrap(),
+                )
+            })
+            .collect();
         let pairs: Vec<_> = records.iter().map(|(_, from, to)| (*from, *to)).collect();
         assert_eq!(pairs, expected);
         let directory = store.path.with_file_name(BACKUPS);
