@@ -362,6 +362,12 @@ impl Manager {
                     .approvals
                     .check(service, &store, &approval.request, terms.clone())?;
             LaunchApproval::require_planned_account(&terms, launch.account.as_ref())?;
+            sandbox_preflight(
+                service,
+                terms.subject.terms.sandbox.unwrap_or_default(),
+                &store,
+                launch.row.worktree_id.as_deref(),
+            )?;
             source.recheck(self, service, &store, &launch, scan)?;
             if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(result);

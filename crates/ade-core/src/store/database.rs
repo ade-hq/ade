@@ -16,7 +16,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 28;
+pub(super) const SCHEMA_VERSION: u64 = 29;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -294,6 +294,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v26(&transaction)?;
     install_v27(&transaction)?;
     install_v28(&transaction)?;
+    install_v29(&transaction)?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
@@ -399,6 +400,7 @@ fn migrate_transaction(
         25 => install_v26(&transaction)?,
         26 => install_v27(&transaction)?,
         27 => install_v28(&transaction)?,
+        28 => install_v29(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -601,6 +603,14 @@ fn install_v27(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v28(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v28.sql"))?;
+    Ok(())
+}
+
+fn install_v29(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(
+        "ALTER TABLE roles ADD COLUMN sandbox TEXT NOT NULL DEFAULT 'off' CHECK (sandbox IN ('off', 'worktree'));
+         ALTER TABLE roles ADD COLUMN sandbox_by TEXT;",
+    )?;
     Ok(())
 }
 
@@ -854,7 +864,13 @@ mod tests {
             let mut rows = rows(&legacy, table);
             if table == "roles" {
                 for row in &mut rows {
-                    row.extend([Value::Integer(0), Value::Null, Value::Null]);
+                    row.extend([
+                        Value::Integer(0),
+                        Value::Null,
+                        Value::Null,
+                        Value::Text("off".into()),
+                        Value::Null,
+                    ]);
                 }
             }
             if table == "project_accounts" {
@@ -1024,7 +1040,7 @@ mod tests {
 
         let guard = platform.lifetime.acquire_instance().unwrap();
         let mut store = Store::open(paths, &guard).unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(28));
+        assert_eq!(store.status().unwrap().schema_version, Some(29));
         let backup: String = store
             .connection
             .query_row(

@@ -7,6 +7,24 @@ import { strings } from "../strings";
 
 const text = strings.core;
 
+export function sandboxReason(reason: unknown) {
+  const words = strings.worktreeSandbox;
+  switch (reason) {
+    case "sandbox_launcher_pending":
+      return words.linux;
+    case "sandbox_windows_unavailable":
+      return words.windows;
+    case "sandbox_macos_unavailable":
+      return words.macos;
+    case "sandbox_platform_unavailable":
+      return words.platform;
+    case "sandbox_linked_worktree_required":
+      return words.linked;
+    case "bubblewrap_missing":
+      return words.bubblewrap;
+  }
+}
+
 export interface ErrorText {
   /** The Russian line. */
   text: string;
@@ -44,6 +62,7 @@ export function describeError(
     error instanceof CoreError ? error.payload.details : {};
   const byCode = (code: string) =>
     texts?.(code, details) ??
+    sandboxReason(details.platform_code ?? details.what) ??
     unusableText(code, details) ??
     text.errors[code] ??
     (plain ? text.unexpected : text.unknownError(code));

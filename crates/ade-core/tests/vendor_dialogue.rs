@@ -337,6 +337,8 @@ fn build_pack(root: &Path, generation: &Generation) -> Pack {
     let (platform, _) = fake::platform(FakeConfig::new(root.join("platform"))).unwrap();
     let runner = GitRunner::new(Arc::new(platform), Arc::new(Mutex::new(UnitKind::Unknown)));
     let role = AdapterRole {
+        sandbox: None,
+        sandbox_by: None,
         id: "fixture-role".into(),
         project_id: "fixture-project".into(),
         key: "worker".into(),

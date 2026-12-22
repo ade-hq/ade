@@ -214,6 +214,22 @@ export const ru: typeof en = {
   },
 
   /** The desktop window's real source: the core's connection, actions and errors. */
+  worktreeSandbox: {
+    label: "Песочница рабочей копии",
+    off: "Выключено",
+    worktree: "Включено",
+    mark: "Рабочая копия в песочнице",
+    unavailable: "Песочница рабочей копии требует новой версии ядра.",
+    platform: "Песочница рабочей копии недоступна на этой платформе.",
+    linux: "Запуск в песочнице рабочей копии пока недоступен на Linux.",
+    windows: "Песочница рабочей копии пока недоступна на Windows.",
+    macos: "Песочница рабочей копии пока недоступна на macOS.",
+    linked: "Выберите связанную рабочую копию для запуска в песочнице.",
+    sessionCheckout:
+      "У этой сессии нет готовой связанной рабочей копии. Для продолжения выберите «Выключено».",
+    bubblewrap:
+      "Для запуска в песочнице нужен Bubblewrap (bwrap). Установите Bubblewrap или выключите песочницу.",
+  },
   core: {
     connecting: "Подключаемся к ядру adehq…",
     failed: (seconds: number) =>

@@ -174,6 +174,9 @@ impl Manager {
             launch.preferences(&mut role, false);
             let mut approval = LaunchApproval {
                 request: ApprovalRequest::for_receipt(&launch.receipt.request, approval_id),
+                principal: launch.receipt.request.principal.clone(),
+                op: launch.receipt.request.op.clone(),
+                sandbox_override: args.sandbox,
                 selection: Some(ResolveArgs {
                     client: src.binding.client,
                     account_id: Some(target.into()),
@@ -191,17 +194,22 @@ impl Manager {
                 return Err(refusal);
             }
             let terms = approval.terms(&db, &role, &src.row)?;
-            let checked = service
-                .approvals
-                .check(service, &db, &approval.request, terms)?;
+            let checked =
+                service
+                    .approvals
+                    .check(service, &db, &approval.request, terms.clone())?;
+            super::super::roles::sandbox_preflight(
+                service,
+                terms.subject.terms.sandbox.unwrap_or_default(),
+                &db,
+                src.row.worktree_id.as_deref(),
+            )?;
             if let Some(result) = launch.receipt.admit(&mut db, &phase, &[])? {
                 return Ok(result);
             }
             service.approvals.consume(service, &checked);
-            if approval_id.is_some() {
-                approval.checked = Some(checked);
-                launch.approval = Some(approval);
-            }
+            approval.checked = Some(checked);
+            launch.approval = Some(approval);
             publish_receipt(service, &db, &launch.receipt)?;
             launch
         };

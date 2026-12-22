@@ -2221,6 +2221,20 @@
         "lease_held", "usage_unreadable", "managed_dialogue"
       ]
     },
+    "SandboxMode": { "enum": ["off", "worktree"] },
+    "SandboxAuthority": {
+      "oneOf": [
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "owner" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "role_id"], "properties": { "kind": { "const": "role" }, "role_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "project_id", "name"], "properties": { "kind": { "const": "session" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "name": { "$ref": "#/$defs/Slug" } }, "additionalProperties": false }
+      ]
+    },
+    "role_set_sandbox_args": {
+      "type": "object",
+      "required": ["role_id", "sandbox"],
+      "properties": { "role_id": { "$ref": "#/$defs/Uuid7" }, "sandbox": { "$ref": "#/$defs/SandboxMode" } },
+      "additionalProperties": false
+    },
     "AdapterBinding": {
       "description": "Terminal.agent: present exactly when the terminal is a role tab (adapters.md 1.1). The tab's account is in Terminal.accounts (accounts.md).",
       "type": "object",
@@ -2229,6 +2243,7 @@
         "notes"
       ],
       "properties": {
+        "sandbox": { "$ref": "#/$defs/SandboxMode" },
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "client": { "$ref": "#/$defs/AccountClient" },
         "session_mode": { "$ref": "#/$defs/AdapterSessionMode" },
@@ -2276,6 +2291,7 @@
         "removed_at"
       ],
       "properties": {
+        "sandbox": { "$ref": "#/$defs/SandboxMode" },
         "control": {"$ref":"#/$defs/ControlRole"},
         "id": { "$ref": "#/$defs/Uuid7" },
         "project_id": { "$ref": "#/$defs/Uuid7" },
@@ -2928,6 +2944,7 @@
       "type": "object",
       "required": ["project_id", "role", "client"],
       "properties": {
+        "sandbox": { "$ref": "#/$defs/SandboxMode" },
         "managed": { "type": "boolean" },
         "control": {"$ref":"#/$defs/ControlStart"},
         "task": { "$ref": "#/$defs/task_assign_args" },
@@ -2971,6 +2988,7 @@
       "type": "object",
       "required": ["role_id", "expect_generation", "session"],
       "properties": {
+        "sandbox": { "$ref": "#/$defs/SandboxMode" },
         "managed": { "type": "boolean" },
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "expect_generation": { "type": "integer", "minimum": 1 },
@@ -5179,7 +5197,7 @@
     "ControlApprovalReason": {"enum":["api_account","overage_account","standing_role","external_worktree","ignored_files","cli_write","cli_session"]},
     "ControlRequester": {"oneOf":[{"type":"object","required":["kind","role_id","key","title"],"properties":{"kind":{"const":"role"},"role_id":{"$ref":"#/$defs/Uuid7"},"key":{"$ref":"#/$defs/Slug"},"title":{"type":"string"}},"additionalProperties":false},{"type":"object","required":["kind"],"properties":{"kind":{"const":"cli"},"session":{"$ref":"#/$defs/Slug"}},"additionalProperties":false}]},
     "ControlReceiptRequester": {"oneOf":[{"type":"object","required":["kind","role_id"],"properties":{"kind":{"const":"role"},"role_id":{"$ref":"#/$defs/Uuid7"}},"additionalProperties":false},{"type":"object","required":["kind","name","project_id"],"properties":{"kind":{"const":"session"},"name":{"$ref":"#/$defs/Slug"},"project_id":{"$ref":"#/$defs/Uuid7"}},"additionalProperties":false},{"type":"object","required":["kind"],"properties":{"kind":{"const":"outside"}},"additionalProperties":false}]},
-    "ControlTerms": {"type":"object","required":[],"properties":{"set":{"$ref":"#/$defs/ControlSet"},"client":{"$ref":"#/$defs/AccountClient"},"account_id":{"$ref":"#/$defs/Uuid7"},"account_kind":{"$ref":"#/$defs/AccountKind"},"overage":{"$ref":"#/$defs/AccountOverage"},"model":{"oneOf":[{"type":"string"},{"type":"null"}]},"effort":{"oneOf":[{"type":"string"},{"type":"null"}]},"worktree_id":{"$ref":"#/$defs/Uuid7"},"ignored_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"session_name":{"$ref":"#/$defs/Slug"}},"additionalProperties":false},
+    "ControlTerms": {"type":"object","required":[],"properties":{"sandbox":{"$ref":"#/$defs/SandboxMode"},"sandbox_by":{"$ref":"#/$defs/SandboxAuthority"},"set":{"$ref":"#/$defs/ControlSet"},"client":{"$ref":"#/$defs/AccountClient"},"account_id":{"$ref":"#/$defs/Uuid7"},"account_kind":{"$ref":"#/$defs/AccountKind"},"overage":{"$ref":"#/$defs/AccountOverage"},"model":{"oneOf":[{"type":"string"},{"type":"null"}]},"effort":{"oneOf":[{"type":"string"},{"type":"null"}]},"worktree_id":{"$ref":"#/$defs/Uuid7"},"ignored_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"session_name":{"$ref":"#/$defs/Slug"}},"additionalProperties":false},
     "ControlIgnored": {"type":"object","required":["count","groups","truncated"],"properties":{"count":{"type":"integer","minimum":0,"maximum":9007199254740991},"groups":{"type":"array","items":{"type":"object","required":["path","files"],"properties":{"path":{"type":"string"},"files":{"type":"integer","minimum":0,"maximum":9007199254740991}},"additionalProperties":false},"maxItems":100},"truncated":{"type":"boolean"}},"additionalProperties":false},
     "ControlApprovalSubject": {"type":"object","required":["terms"],"properties":{"terms":{"$ref":"#/$defs/ControlTerms"},"role_key":{"$ref":"#/$defs/Slug"},"role_title":{"type":"string"},"account_label":{"type":"string"},"worktree_path":{"$ref":"#/$defs/DisplayPath"},"branch":{"type":"string"},"ignored":{"$ref":"#/$defs/ControlIgnored"},"session_expires_at":{"$ref":"#/$defs/Timestamp"},"replaces":{"type":"object","required":["created_at","open_tasks"],"properties":{"created_at":{"$ref":"#/$defs/Timestamp"},"open_tasks":{"type":"integer","minimum":0,"maximum":9007199254740991}},"additionalProperties":false},"text":{"type":"string","maxLength":2000},"text_truncated":{"type":"boolean"}},"additionalProperties":false},
     "ControlApproval": {"type":"object","required":["id","project_id","requester","op","reasons","subject","state","created_at","expires_at","decided_at"],"properties":{"id":{"$ref":"#/$defs/Uuid7"},"project_id":{"oneOf":[{"$ref":"#/$defs/Uuid7"},{"type":"null"}]},"requester":{"$ref":"#/$defs/ControlRequester"},"op":{"$ref":"#/$defs/OpNameSyntax"},"reasons":{"type":"array","items":{"$ref":"#/$defs/ControlApprovalReason"},"minItems":1,"uniqueItems":true},"subject":{"$ref":"#/$defs/ControlApprovalSubject"},"state":{"enum":["pending","approved","denied","used","expired"]},"created_at":{"$ref":"#/$defs/Timestamp"},"expires_at":{"$ref":"#/$defs/Timestamp"},"decided_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]}},"additionalProperties":false},
@@ -5224,7 +5242,7 @@
     "control_terminal_wait_result": {"type":"object","required":["met","tabs","as_of"],"properties":{"met":{"type":"array","items":{"$ref":"#/$defs/ControlMet"}},"tabs":{"type":"array","items":{"$ref":"#/$defs/ControlTab"}},"as_of":{"$ref":"#/$defs/Timestamp"}},"additionalProperties":false},
     "control_approval_updated_data": {"type":"object","required":["approval"],"properties":{"approval":{"$ref":"#/$defs/ControlApproval"}},"additionalProperties":false},
     "control_session_updated_data": {"type":"object","required":["session","ended"],"properties":{"session":{"$ref":"#/$defs/ControlSession"},"ended":{"type":"boolean"}},"additionalProperties":false},
-    "ControlPermissionReason": {"enum":["not_in_set","outside_scope","self","owner_only","capability_required","ui_confirmation_required"]},
+    "ControlPermissionReason": {"enum":["not_in_set","outside_scope","self","owner_only","capability_required","ui_confirmation_required","sandbox_set_by_owner","sandbox_set_by_other"]},
     "ControlAuthenticationReason": {"enum":["capability_unknown","capability_required","session_unknown","peer_gone","control_unavailable"]},
     "ControlApprovalInvalidReason": {"enum":["pending","denied","expired","used","mismatch","terms_changed","unknown"]},
     "ControlNotIdleReason": {"enum":["working","draft_possible","needs_owner","no_source"]},

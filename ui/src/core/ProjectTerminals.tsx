@@ -579,6 +579,18 @@ export function createProjectTerminals(
     handoverError: (roleId: string) => handoverWork().get(roleId)?.error,
     clearHandoverError: (roleId: string) => setWork(roleId, undefined),
     restoredRoles: core.restoredRoles,
+    worktreeSandbox: () => core.worktreeSandbox?.(),
+    savedSandbox: (key: string) =>
+      liveRoles()?.find((role) => role.key === key || role.id === key)
+        ?.sandbox ?? "off",
+    setSandbox(roleId: string, sandbox: Args<"role.set_sandbox">["sandbox"]) {
+      const connected = client();
+      if (!connected || busy()) return;
+      setActivity("changingRole");
+      void action.run(() =>
+        connected.request("role.set_sandbox", { role_id: roleId, sandbox }),
+      );
+    },
     worktrees,
     worktreeId,
     setWorktree,

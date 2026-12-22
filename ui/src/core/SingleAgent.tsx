@@ -6,6 +6,7 @@
 // beside what waits for you, and the agent's limits beside CI. The agent's
 // terminal, as every other, is on «Терминалы»; «Диалог» opens its tab there with
 // the dialogue in view (ADE-83).
+import { WorktreeSandboxField } from "./RoleControl";
 import {
   For,
   Loading,
@@ -863,6 +864,16 @@ export function StartForm(props: {
   );
   const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
+  const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
+  const mode = () => sandbox() ?? props.controls.savedSandbox("agent");
+  const linked = () => {
+    const source = past.selected();
+    const id = source ? source.worktree_id : folder();
+    return props.controls.worktrees().some((tree) => tree.id === id);
+  };
+  const sandboxBlocked = () =>
+    mode() === "worktree" &&
+    (!props.controls.worktreeSandbox()?.available || !linked());
   const ids = {
     title: createUniqueId(),
     lead: createUniqueId(),
@@ -929,7 +940,7 @@ export function StartForm(props: {
         aria-describedby={ids.lead}
         onSubmit={(event) => {
           event.preventDefault();
-          if (past.loading() || busy() || blocked()) return;
+          if (past.loading() || busy() || blocked() || sandboxBlocked()) return;
           const values = new FormData(event.currentTarget);
           const resume = past.resume();
           const account = resume
@@ -951,6 +962,7 @@ export function StartForm(props: {
                     : strings.terminal.role.title,
               },
               client: selected,
+              ...(sandbox() ? { sandbox: mode() } : {}),
               ...(selected === "claude_code" && managed()
                 ? { managed: true }
                 : {}),
@@ -1029,6 +1041,14 @@ export function StartForm(props: {
               );
               return (
                 <>
+                  <WorktreeSandboxField
+                    value={mode()}
+                    capability={props.controls.worktreeSandbox()}
+                    busy={busy()}
+                    linked={linked()}
+                    fixedCheckout={Boolean(past.selected())}
+                    change={setSandbox}
+                  />
                   <Show when={!past.selected()}>
                     <div class="single-agent-field">
                       <label for={ids.account}>{text.account}</label>
@@ -1106,7 +1126,7 @@ export function StartForm(props: {
           <button
             type="submit"
             class="primary"
-            disabled={busy() || Boolean(blocked())}
+            disabled={busy() || Boolean(blocked()) || sandboxBlocked()}
             aria-disabled={past.loading() ? "true" : undefined}
             aria-busy={past.loading() ? "true" : undefined}
             aria-describedby={blocked() ? ids.reason : undefined}

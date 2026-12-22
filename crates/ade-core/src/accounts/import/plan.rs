@@ -1053,6 +1053,8 @@ impl Roles<'_, '_> {
         let project_id = view.project_id.clone().expect("matched project");
         let at = timestamp(self.at);
         let mut row = existing.cloned().unwrap_or_else(|| AdapterRole {
+            sandbox: None,
+            sandbox_by: None,
             id: self.ids[index].clone(),
             project_id,
             key: view.key.clone(),

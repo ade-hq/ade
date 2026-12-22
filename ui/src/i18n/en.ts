@@ -209,6 +209,22 @@ export const en = {
   },
 
   /** The desktop window's real source: the core's connection, actions and errors. */
+  worktreeSandbox: {
+    label: "Worktree sandbox",
+    off: "Off",
+    worktree: "On",
+    mark: "Worktree sandbox on",
+    unavailable: "Worktree sandboxing requires a newer core.",
+    platform: "Worktree sandboxing is unavailable on this platform.",
+    linux: "The worktree sandbox launcher is not available on Linux yet.",
+    windows: "Worktree sandboxing is not available on Windows yet.",
+    macos: "Worktree sandboxing is not available on macOS yet.",
+    linked: "Choose a linked worktree to launch with the sandbox on.",
+    sessionCheckout:
+      "This session has no ready linked worktree. Choose Off to continue here.",
+    bubblewrap:
+      "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
+  },
   core: {
     connecting: "Connecting to the adehq core…",
     failed: (seconds: number) =>

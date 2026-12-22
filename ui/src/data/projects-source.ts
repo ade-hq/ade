@@ -314,6 +314,9 @@ export type RestartState =
  * rejects with the core's error; `progress` follows the action's operation.
  */
 export interface CoreActions {
+  worktreeSandbox?():
+    | import("../ipc/wire.generated").Session_SandboxAvailability["worktree"]
+    | undefined;
   connection(): CoreConnection;
   localModels(): Promise<Result<"local_models.get">>;
   localModelsAction(

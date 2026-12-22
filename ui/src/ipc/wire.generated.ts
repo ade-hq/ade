@@ -586,6 +586,11 @@ export type Wire = {
       result: Common_CodexDialogueSetup;
       idempotent: false;
     };
+    "role.set_sandbox": {
+      args: Common_role_set_sandbox_args;
+      result: Common_control_role_set_control_result;
+      idempotent: false;
+    };
     "role.list": {
       args: Common_adapter_role_list_args;
       result: Common_adapter_role_list_result;
@@ -1495,6 +1500,7 @@ export type Session_status_result = {
   projects_root: Common_AbsPath;
   skip_folder_trust?: boolean;
   limits: Session_Limits;
+  sandbox?: Session_SandboxAvailability;
   close_behavior?: Session_CloseBehavior;
   restore_summary?: Session_RestoreEntry[];
   control?: Common_ControlAvailability;
@@ -1951,6 +1957,7 @@ export type Remote_Offer = {
 export type Remote_Secret = string;
 
 export type Common_adapter_start_args = {
+  sandbox?: Common_SandboxMode;
   managed?: boolean;
   control?: Common_ControlStart;
   task?: Common_task_assign_args;
@@ -1982,6 +1989,7 @@ export type Common_adapter_start_result = {
 };
 
 export type Common_adapter_relaunch_args = {
+  sandbox?: Common_SandboxMode;
   managed?: boolean;
   role_id: Common_Uuid7;
   expect_generation: number;
@@ -2094,6 +2102,15 @@ export type Common_CodexDialogueSetup = {
   hook_revision?: string;
   launcher?: string;
   launcher_selected?: boolean;
+};
+
+export type Common_role_set_sandbox_args = {
+  role_id: Common_Uuid7;
+  sandbox: Common_SandboxMode;
+};
+
+export type Common_control_role_set_control_result = {
+  role: Common_AdapterRole;
 };
 
 export type Common_adapter_role_list_args = {
@@ -2764,10 +2781,6 @@ export type Common_control_role_set_control_args = {
   idle_compaction?: boolean;
   restart_path?: string;
   corrections_path?: string;
-};
-
-export type Common_control_role_set_control_result = {
-  role: Common_AdapterRole;
 };
 
 export type Common_control_role_keep_args =
@@ -3684,6 +3697,13 @@ export type Session_Limits = {
   hello_timeout_ms: number;
 };
 
+export type Session_SandboxAvailability = {
+  worktree: {
+    available: boolean;
+    reason?: string;
+  };
+};
+
 export type Session_RestoreEntry = {
   role_id: Common_Uuid7;
   project_id: Common_Uuid7;
@@ -3807,6 +3827,7 @@ export type Common_AccountBinding = {
 };
 
 export type Common_AdapterBinding = {
+  sandbox?: Common_SandboxMode;
   role_id: Common_Uuid7;
   client: Common_AccountClient;
   session_mode: Common_AdapterSessionMode;
@@ -4025,6 +4046,8 @@ export type Common_SizeArgs = Common_Size;
 
 export type Remote_EndpointId = string;
 
+export type Common_SandboxMode = "off" | "worktree";
+
 export type Common_ControlStart = {
   set: Common_ControlSet;
 };
@@ -4053,6 +4076,7 @@ export type Common_AdapterEffort = string;
 export type Common_AdapterPrompt = string;
 
 export type Common_AdapterRole = {
+  sandbox?: Common_SandboxMode;
   control?: Common_ControlRole;
   id: Common_Uuid7;
   project_id: Common_Uuid7;
@@ -7547,6 +7571,8 @@ export type Local_models_catalogue_file = {
 };
 
 export type Common_ControlTerms = {
+  sandbox?: Common_SandboxMode;
+  sandbox_by?: Common_SandboxAuthority;
   set?: Common_ControlSet;
   client?: Common_AccountClient;
   account_id?: Common_Uuid7;
@@ -7760,6 +7786,20 @@ export type Common_UsageForecast =
       uncertainty: "approximate" | "variable";
     };
 
+export type Common_SandboxAuthority =
+  | {
+      kind: "owner";
+    }
+  | {
+      kind: "role";
+      role_id: Common_Uuid7;
+    }
+  | {
+      kind: "session";
+      project_id: Common_Uuid7;
+      name: Common_Slug;
+    };
+
 export type Common_SprintTaskOutcome =
   | {
       kind: "done";
@@ -7848,7 +7888,9 @@ export type Common_ControlPermissionReason =
   | "self"
   | "owner_only"
   | "capability_required"
-  | "ui_confirmation_required";
+  | "ui_confirmation_required"
+  | "sandbox_set_by_owner"
+  | "sandbox_set_by_other";
 
 export type Common_ControlAuthenticationReason =
   | "capability_unknown"
