@@ -402,7 +402,7 @@ fn rejects_bad_profiles_and_stale_previews_and_rolls_back() {
     for (source, reason) in [
         (
             format!(r#"{{"{PRIVATE_MARKER}":"{PRIVATE_MARKER}"}}"#),
-            "unknown_field",
+            "required_field",
         ),
         (
             r#"{"version":2,"accounts":[]}"#.into(),
@@ -434,6 +434,27 @@ fn rejects_bad_profiles_and_stale_previews_and_rolls_back() {
         assert_eq!(reply["error"]["details"]["reason"], reason, "{reply}");
         assert!(!reply.to_string().contains(PRIVATE_MARKER));
     }
+    let mut unknown: Value = serde_json::from_slice(&initial).unwrap();
+    unknown["futureSetting"] = json!(PRIVATE_MARKER);
+    fs::write(&fixture.accounts, unknown.to_string()).unwrap();
+    let accepted = fixture.preview(fixture.choices());
+    assert_eq!(accepted["ready"], true, "{accepted}");
+    assert!(
+        accepted["not_imported"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("accounts.json/futureSetting"))
+    );
+    assert!(
+        !accepted["without_effect"]
+            .to_string()
+            .contains("futureSetting")
+    );
+    assert!(
+        !fs::read_to_string(&fixture.trace)
+            .unwrap()
+            .contains(PRIVATE_MARKER)
+    );
     fs::write(&fixture.accounts, &initial).unwrap();
     let plan = fixture.preview(fixture.choices());
     let mut changed = initial.clone();
@@ -465,6 +486,166 @@ fn rejects_bad_profiles_and_stale_previews_and_rolls_back() {
     db.execute_batch("DROP TRIGGER fixture_rollback").unwrap();
     assert_eq!(fixture.confirm(&plan)["ok"], true);
     assert_eq!(fixture.counts(), (1, 1, 3, 3, 1));
+}
+
+#[test]
+fn imports_the_documented_shape_and_names_what_it_leaves_out() {
+    let mut fixture = Fixture::new();
+    fs::write(
+        &fixture.accounts,
+        json!({
+            "ownerPolicy": {"fable": false, "maxEffort": {"default": "high"}, "note": PRIVATE_MARKER},
+            "burstMax": 6,
+            "limits": {"journalBytes": 1048576},
+            "wtClean": {"otherTeams": false},
+            "claudeSwitchAtPct": 98,
+            "claudeReserveStays": ["critical"],
+            "newWorkerRoomPct": 2,
+            "claudePointer": PRIVATE_MARKER,
+            "alertRoutes": {"info": ["never-run-source-command"], "needs-pm": [PRIVATE_MARKER]},
+            "accounts": [
+                {"id": "work", "client": "codex", "codexHome": fixture.home,
+                 "usageConfigDir": PRIVATE_MARKER, "credits": {"weeklyMax": 10},
+                 "priceUsd": 200, "oneShot": false},
+                {"id": "metered", "client": "openai-api", "api": {
+                    "keyFile": PRIVATE_MARKER, "budgetUsd": 10, "cycleEnd": "", "paused": null,
+                    "projectCaps": {PRIVATE_MARKER: 5},
+                    "billing": {"keyFile": PRIVATE_MARKER, "grantUsd": 10}
+                }}
+            ],
+            "projects": [
+                {"root": fixture.project, "name": "Fixture", "accounts": ["work"], "overflow": "auto"},
+                {"name": "*", "accounts": ["work"]}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        &fixture.compact,
+        json!({
+            "focus": PRIVATE_MARKER,
+            "sessions": [{
+                "role": "Fixture PM seat", "project": fixture.project, "sessionId": FIRST_SESSION,
+                "client": "codex", "account": "work", "model": PRIVATE_MARKER, "effort": "high",
+                "read": [fixture.read_path]
+            }],
+            "projects": [{"root": fixture.project, "decisions": false, "workers": false}],
+            "duty": {"workspace": PRIVATE_MARKER, "restoreWaitMin": 8, "notes": PRIVATE_MARKER,
+                     "rolesWorkspaces": {PRIVATE_MARKER: PRIVATE_MARKER}},
+            "watch": {"pmTell": true}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut args = fixture.args();
+    args["choices"] = json!({
+        "holds_reviewed": true,
+        "accounts": [{"kind": "subscription", "overage": "none", "reviewed": true}],
+        "pins": [{"apply": true}],
+        "roles": [{"key": "pm", "account": "source:0"}],
+    });
+    let plan = fixture.preview(args);
+    assert_eq!(plan["ready"], true, "{plan}");
+    assert!(!plan.to_string().contains(PRIVATE_MARKER));
+    let rules = plan["without_effect"].as_array().unwrap();
+    assert_eq!(
+        plan["without_effect"],
+        json!([
+            "accounts.json/accounts[]/api",
+            "accounts.json/accounts[]/api/billing",
+            "accounts.json/accounts[]/credits",
+            "accounts.json/accounts[]/oneShot",
+            "accounts.json/accounts[]/priceUsd",
+            "accounts.json/burstMax",
+            "accounts.json/claudeReserveStays",
+            "accounts.json/limits",
+            "accounts.json/newWorkerRoomPct",
+            "accounts.json/ownerPolicy",
+            "accounts.json/projects[]/overflow",
+            "accounts.json/wtClean",
+        ])
+    );
+    let left_out = plan["not_imported"].as_array().unwrap();
+    assert!(rules.iter().all(|rule| left_out.contains(rule)));
+    let ordinary: Vec<_> = left_out
+        .iter()
+        .filter(|field| !rules.contains(field))
+        .collect();
+    assert_eq!(
+        json!(ordinary),
+        json!([
+            "accounts.json/accounts[]/usageConfigDir",
+            "accounts.json/alertRoutes",
+            "accounts.json/alertRoutes/needs-pm",
+            "accounts.json/claudePointer",
+            "compact.json/duty",
+            "compact.json/duty/restoreWaitMin",
+            "compact.json/focus",
+            "compact.json/projects[]/decisions",
+            "compact.json/projects[]/workers",
+            "compact.json/sessions[]/account",
+            "compact.json/sessions[]/client",
+            "compact.json/sessions[]/model",
+            "compact.json/watch",
+        ])
+    );
+    assert_eq!(fixture.counts(), (0, 0, 0, 0, 0));
+    let confirmed = fixture.confirm(&plan);
+    assert_eq!(
+        confirmed["result"],
+        json!({"accounts": 1, "pins": 1, "roles": 1})
+    );
+    assert!(!confirmed.to_string().contains(PRIVATE_MARKER));
+    let roles = fixture.request("role.list", json!({"project_id": fixture.project_id}));
+    assert!(!roles.to_string().contains(PRIVATE_MARKER));
+    assert_eq!(roles["result"]["roles"][0]["model"], Value::Null);
+    assert_eq!(fixture.invocations.load(Ordering::SeqCst), 0);
+    assert!(
+        !fs::read_to_string(&fixture.trace)
+            .unwrap()
+            .contains(PRIVATE_MARKER)
+    );
+}
+
+#[test]
+fn unknown_fields_do_not_hide_a_damaged_file() {
+    let mut fixture = Fixture::new();
+    for (source, field, reason) in [
+        (
+            r#"{"futureSetting":"MARKER","accounts":[{"id":"one","client":"codex","reservePct":"MARKER"}]}"#,
+            "/accounts/0/reservePct",
+            "expected_number",
+        ),
+        (
+            r#"{"accounts":[{"futureSetting":"MARKER","client":"codex"}]}"#,
+            "/accounts/0/id",
+            "required_field",
+        ),
+        (
+            r#"{"futureSetting":{"MARKER":"MARKER"},"projects":[]}"#,
+            "/accounts",
+            "required_field",
+        ),
+        (
+            r#"{"futureSetting":{"MARKER":"MARKER""#,
+            "",
+            "malformed_json",
+        ),
+    ] {
+        fs::write(&fixture.accounts, source.replace("MARKER", PRIVATE_MARKER)).unwrap();
+        let reply = fixture.request("account.import.preview", fixture.args());
+        assert_eq!(
+            reply["error"]["details"],
+            json!({"file": "accounts.json", "field": field, "reason": reason}),
+            "{reply}"
+        );
+        assert!(!reply.to_string().contains(PRIVATE_MARKER));
+        assert!(!reply.to_string().contains(&lossy(&fixture.accounts)));
+    }
+    let trace = fs::read_to_string(&fixture.trace).unwrap();
+    assert!(!trace.contains(PRIVATE_MARKER));
+    assert!(!trace.contains(&lossy(&fixture.accounts)));
 }
 
 #[test]

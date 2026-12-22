@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
+import { pickPolicySetting, settingText } from "../core/settings-registry";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
@@ -189,6 +190,24 @@ function disposition(key: string): string {
 
 function percentage(value: number | null | undefined): string {
   return value == null ? text.keep : `${value}%`;
+}
+
+/** A field of the source files, as its file and place. */
+function FieldPath(props: { path: string }) {
+  return (
+    <code>
+      <For each={props.path.split("/")}>
+        {(segment, index) => (
+          <>
+            <Show when={index() > 0}>
+              /<wbr />
+            </Show>
+            {segment}
+          </>
+        )}
+      </For>
+    </code>
+  );
 }
 
 type Pin = Preview["pins"][number];
@@ -383,6 +402,9 @@ export function AccountImport(props: { actions: AccountActions }) {
     () =>
       new Map(preview()?.accounts.map((row) => [row.source_id, row] as const)),
   );
+  const rules = () => preview()?.without_effect ?? [];
+  const skipped = () =>
+    preview()?.not_imported.filter((field) => !rules().includes(field)) ?? [];
   const accountLabel = (source: string) =>
     accountsBySource().get(source)?.label || source;
   const [receipt, setReceipt] = createSignal<Receipt>();
@@ -648,25 +670,47 @@ export function AccountImport(props: { actions: AccountActions }) {
                     >
                       <p>{text.homePolicy}</p>
                       <p>{text.deferred}</p>
-                      <Show when={result().not_imported.length > 0}>
-                        <details>
-                          <summary>{text.notImported}</summary>
+                      <Show when={rules().length > 0}>
+                        <section
+                          class="accounts-warning import-fields"
+                          aria-labelledby={`${title}-rules`}
+                        >
+                          <strong id={`${title}-rules`}>
+                            {text.withoutEffect}
+                          </strong>
+                          <p>{text.withoutEffectHelp}</p>
                           <ul>
-                            <For each={result().not_imported}>
+                            <For each={rules()}>
                               {(field) => (
                                 <li>
-                                  <code>
-                                    <For each={field.split("/")}>
-                                      {(segment, index) => (
-                                        <>
-                                          <Show when={index() > 0}>
-                                            /<wbr />
-                                          </Show>
-                                          {segment}
-                                        </>
+                                  <FieldPath path={field} />
+                                  <Show
+                                    when={field === "accounts.json/burstMax"}
+                                  >
+                                    <p>
+                                      {text.burstPlace(
+                                        settingText(pickPolicySetting, "label"),
+                                        strings.core.pickPolicy.advanced,
                                       )}
-                                    </For>
-                                  </code>
+                                    </p>
+                                  </Show>
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </section>
+                      </Show>
+                      <Show when={skipped().length > 0}>
+                        <details class="import-fields">
+                          <summary>
+                            <span>{text.notImported}</span>{" "}
+                            <span class="muted">{skipped().length}</span>
+                          </summary>
+                          <ul>
+                            <For each={skipped()}>
+                              {(field) => (
+                                <li>
+                                  <FieldPath path={field} />
                                 </li>
                               )}
                             </For>

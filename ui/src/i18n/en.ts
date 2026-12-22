@@ -4485,6 +4485,10 @@ export const en = {
       deferred:
         "API budgets, routing weights, credit rules, recovery and compaction are deferred. Imported sessions remain pending. The import starts no clients.",
       notImported: "Not imported",
+      withoutEffect: `These rules have no effect in ${appName}`,
+      withoutEffectHelp: `The files set budgets, limits or prohibitions that ${appName} does not apply. Set the ones you need before you switch.`,
+      burstPlace: (section: string, json: string) =>
+        `${appName} limits new sessions per account: Settings → ${section} → “${json}”, burst_max in account_rules.`,
       refreshed: "Preview refreshed. Choices for unchanged rows were kept.",
       removed: (rows: string) => `Removed from the preview: ${rows}`,
       rowChanged: "New or changed since the previous preview. Review this row.",
@@ -4614,7 +4618,6 @@ export const en = {
           "Choose the regular file with this exact name.",
         file_too_large: "The file exceeds the import size limit.",
         malformed_json: "Invalid JSON.",
-        unknown_field: "Unrecognized field.",
         unsupported_version: "This source version is unsupported.",
         duplicate_key: "Duplicate key.",
         duplicate_id: "Empty or duplicate source ID.",

@@ -2237,6 +2237,7 @@ export type Accounts_import_preview_result = {
     name: string;
   }[];
   not_imported: string[];
+  without_effect?: string[];
   account_options: {
     selection: string;
     label: string;
