@@ -605,7 +605,15 @@ impl Manager {
                 project,
                 &mut spec,
                 seq,
-                role.is_some(),
+                (
+                    role.is_some(),
+                    role.as_ref().is_some_and(|plan| {
+                        plan.generation
+                            .binding
+                            .notes
+                            .contains(&crate::wire::agents::AdapterNote::ManagedDialogue)
+                    }),
+                ),
             )
         });
 
@@ -1949,6 +1957,11 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 if adapter_tick {
                     super::hand_session::tick(&service, &store, &session, &process);
                     let permission = super::managed::tick(&service, &store, &session, &process);
+                    if permission == Some(crate::agents::managed::Permission::Asked)
+                        && let Some(agent) = &process.agent
+                    {
+                        agent.permission_asked(&service);
+                    }
                     match update_adapter(&service, &store, &session, &process, permission) {
                         // New usage moves the project's share (accounts.md 4.4).
                         Ok(Some(account)) => service.pty.usage_committed(&account),

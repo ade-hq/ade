@@ -2,7 +2,14 @@
 // by kind and oldest first within a kind. A list that could not be read says
 // so where its rows would stand, and then the page never says that nothing
 // waits.
-import { For, Match, Show, Switch, createUniqueId } from "solid-js";
+import {
+  For,
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createUniqueId,
+} from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { KeptConsents } from "../core/ApprovalRows";
 import { ApprovalsOverview } from "../core/ApprovalsOverview";
@@ -34,11 +41,20 @@ export function WaitingOverview(props: {
   const nameOf = (projectId: string | null) =>
     (projectId && waiting().projectName(projectId)) ||
     strings.control.waiting.noProject;
+  const ids = () =>
+    waitingKinds.flatMap((kind) => waiting()[kind]().rows.map(rowId));
   const noteFocus = keepFocus(
     () => page,
-    () => waitingKinds.flatMap((kind) => waiting()[kind]().rows.map(rowId)),
+    ids,
     () => document.getElementById("section-title"),
   );
+  createEffect(ids, (shownIds) => {
+    const id = waiting().arrival(shownIds);
+    const row = id && page?.querySelector(`[data-waiting="${CSS.escape(id)}"]`);
+    if (!row) return;
+    row.querySelector("button")?.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "start" });
+  });
   const shown = () =>
     waitingKinds.filter((kind) => {
       const { rows, failed } = waiting()[kind]();

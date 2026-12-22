@@ -1572,7 +1572,7 @@ The views exist on demo data and keep their layout. A core-backed `TeamSource` r
 
 The owner can answer, write to a role, close, reopen and recall a task, and change the policy. Tasks are created by the PM: the owner says in the PM's chat what is wanted, as today, so there is no form for it (O-5).
 
-A notice to the owner's desktop or Telegram for a question uses core-ipc 4.9 with the reason `question` and the project and the agent's name. The text of the question is not in it.
+A notice to the owner's desktop or Telegram for a question uses core-ipc 4.9 with the reason `question` and the project and the agent's name. The text of the question is not in it, and its link opens the question in Overview.
 
 New strings, in `ru.ts` and `en.ts`. The names are proposals for the card's screenshots:
 

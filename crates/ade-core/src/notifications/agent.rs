@@ -9,7 +9,7 @@ use std::{
 use ade_platform::{LaunchSpec, quote_hook_argument};
 use serde_json::json;
 
-use super::{Episode, Message, Reason, Signal};
+use super::{Asks, Episode, Message, Reason, Signal};
 use crate::{
     lan::records,
     store::TerminalRecord,
@@ -57,6 +57,8 @@ pub(crate) struct Agent {
     terminal: String,
     client: AccountClient,
     hook: Option<InstalledHook>,
+    /// The core holds the permission requests of a managed dialogue and announces each itself.
+    dialogue: bool,
     activity: Mutex<Activity>,
 }
 
@@ -95,7 +97,7 @@ impl Agent {
         project_name: String,
         spec: &mut LaunchSpec,
         head: u64,
-        role_tab: bool,
+        (role_tab, dialogue): (bool, bool),
     ) -> Option<Self> {
         let client = Client::from_program(Path::new(&spec.program))?;
         let project_id = row.project_id.clone()?;
@@ -114,6 +116,7 @@ impl Agent {
             terminal,
             client: client.account_client(),
             hook,
+            dialogue,
             activity: Mutex::new(Activity {
                 episode: Episode::default(),
                 head,
@@ -154,6 +157,16 @@ impl Agent {
         );
     }
 
+    /// A new permission request waits in the role's managed dialogue (adapters.md 13.6).
+    pub(crate) fn permission_asked(&self, service: &Arc<Service>) {
+        service.notifications.owner_asked(
+            service,
+            Asks::Permission,
+            (&self.project_name, &self.name),
+            &self.terminal,
+        );
+    }
+
     pub(crate) fn installed_client(&self) -> Option<AccountClient> {
         self.hook.as_ref().map(|_| self.client)
     }
@@ -179,7 +192,9 @@ impl Agent {
     }
 
     fn record(&self, service: &Arc<Service>, episode: &mut Episode, signal: Signal) {
-        if let Some(reason) = episode.record(signal) {
+        if let Some(reason) = episode.record(signal)
+            && !(self.dialogue && reason == Reason::Approval)
+        {
             service.platform.trace.emit(
                 &self.terminal,
                 None,

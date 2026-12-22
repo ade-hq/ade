@@ -57,6 +57,25 @@ fn terminal_link_carries_project_id_and_terminal_in_its_query() {
     assert!(!url.fragment().unwrap().contains("&c="));
 }
 
+#[test]
+fn waiting_link_opens_the_row_in_the_overview() {
+    let scratch = tempfile::tempdir().unwrap();
+    let remote = super::Remote::open(scratch.path());
+    let row = uuid::Uuid::now_v7().to_string();
+    assert_eq!(remote.waiting_link(&row), None);
+    remote.lock().key = Some(iroh::SecretKey::from_bytes(&[7; 32]));
+    let url = url::Url::parse(&remote.waiting_link(&row).unwrap()).unwrap();
+    let query: Vec<_> = url.query_pairs().into_owned().collect();
+    assert_eq!(
+        query,
+        [
+            ("section".to_owned(), "overview".to_owned()),
+            ("waiting".to_owned(), row),
+        ]
+    );
+    assert!(!url.fragment().unwrap().contains("&c="));
+}
+
 fn secret(value: &str) -> PairArgs {
     PairArgs {
         secret: Some(value.into()),

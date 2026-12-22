@@ -173,6 +173,22 @@ for (const width of widths) {
       await frame(page, info, "list-empty");
     });
 
+    test(`the row a notice opens, ${at}`, async ({ page }, info) => {
+      await open(page, everythingWaits(), {
+        width,
+        language,
+        url: `/?section=overview&waiting=${newQuestion}`,
+      });
+      await expect(row(page, newQuestion).getByRole("textbox")).toBeVisible();
+      await expect(
+        row(page, newQuestion).getByRole("button").first(),
+      ).toBeFocused();
+      await expect(row(page, newQuestion)).toBeInViewport();
+      // The address lets go of the row, so a reload does not open it again.
+      expect(new URL(page.url()).searchParams.has("waiting")).toBe(false);
+      await frame(page, info, "list-from-notice");
+    });
+
     test(`a proposal in a project with one agent, ${at}`, async ({
       page,
     }, info) => {

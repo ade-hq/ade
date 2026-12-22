@@ -1,6 +1,6 @@
 use super::{Client, Core, FEATURES, Launch, ok, read_proof, reason};
 use crate::{store::Change, wire::agents::AdapterAgentMode};
-use ade_platform::fake::FakeContainment;
+use ade_platform::{Stage, fake::FakeContainment};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -118,6 +118,64 @@ async fn only_the_owner_answers_and_only_the_asking_role_resubmits() {
     );
     let result = write(&mut pm, "proposal.submit", next).await;
     assert_eq!(ok(&result)["proposal"]["current_round"]["number"], 2);
+}
+
+#[tokio::test]
+async fn each_proposal_round_is_announced_once_in_the_chosen_language() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut desktop = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut desktop).await;
+    let (_, pm) = core
+        .launch(&mut desktop, &project, &account, "pm", "pm")
+        .await;
+    drop(desktop);
+    let mut desktop = connect(&core, None).await;
+    let mut pm = connect(&core, Some(&pm)).await;
+    let announced = || {
+        let trace = core.trace.0.lock().unwrap();
+        trace
+            .iter()
+            .filter(|event| event.stage == Stage::Core("notifications.owner_proposal"))
+            .count()
+    };
+
+    let request = Uuid::now_v7();
+    let submitted = pm
+        .mutation("proposal.submit", proposal(&project), request)
+        .await;
+    let id = ok(&submitted)["proposal"]["id"].clone();
+    assert_eq!(announced(), 1);
+    // The answer was lost on the way and the same request comes again.
+    let repeated = pm
+        .mutation("proposal.submit", proposal(&project), request)
+        .await;
+    assert_eq!(ok(&repeated)["proposal"]["id"], id);
+    assert_eq!(announced(), 1);
+
+    let answer = json!({
+        "project_id":project,"proposal_id":id,"round":1,
+        "expected_verdict_revision":0,"option_id":"revise","words":"Shorten it"
+    });
+    ok(&write(&mut desktop, "proposal.verdict", answer).await);
+    assert_eq!(announced(), 1);
+    let mut next = proposal(&project);
+    next.as_object_mut().unwrap().remove("title");
+    next.as_object_mut().unwrap().remove("area");
+    next["proposal_id"] = id;
+    next["expected_round"] = json!(1);
+    next["expected_verdict_revision"] = json!(1);
+    ok(&write(&mut pm, "proposal.submit", next).await);
+    assert_eq!(announced(), 2);
+
+    // The core learns the language from the setting the window saves.
+    let service = core.service();
+    assert_eq!(service.chosen_language(), None);
+    for (value, chosen) in [("ru", Some("ru")), ("system", None)] {
+        let args = json!({"id":"language","value":value});
+        ok(&desktop.req("settings.set", args).await);
+        assert_eq!(service.chosen_language().as_deref(), chosen);
+    }
 }
 
 #[tokio::test]

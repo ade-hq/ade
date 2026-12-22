@@ -57,6 +57,19 @@ export interface WaitingRows<T> {
   failed: readonly (string | null)[];
 }
 
+/**
+ * The row a notice names in the address it opens (core-ipc.md 4.9). It is
+ * taken out at once: a reload or a later link must not open the row again.
+ */
+function takeNamedRow(): string | undefined {
+  const url = new URL(location.href);
+  const id = url.searchParams.get("waiting");
+  if (id === null) return undefined;
+  url.searchParams.delete("waiting");
+  history.replaceState(history.state, "", url);
+  return id || undefined;
+}
+
 /** Oldest first; ids settle the order of equal times. */
 function oldestFirst<T extends { id: string }>(
   rows: readonly T[],
@@ -251,7 +264,10 @@ export function createWaiting(source: ProjectsSource) {
   // project before deciding, and a verdict whose reply was lost is retried.
   const drafts = new Map<string, Draft>();
   const answers = new Map<string, string>();
-  const [opened, setOpened] = createSignal<ReadonlySet<string>>(new Set());
+  let named = takeNamedRow();
+  const [opened, setOpened] = createSignal<ReadonlySet<string>>(
+    new Set(named ? [named] : []),
+  );
   const [verdicts, setVerdicts] = createSignal<
     ReadonlyMap<string, VerdictOperation>
   >(new Map());
@@ -328,6 +344,13 @@ export function createWaiting(source: ProjectsSource) {
         else next.delete(id);
         return next;
       });
+    },
+    /** The row a notice opened, once, when its list has it. */
+    arrival(ids: readonly string[]): string | undefined {
+      if (!named || !ids.includes(named)) return undefined;
+      const id = named;
+      named = undefined;
+      return id;
     },
     drafts,
     answers,

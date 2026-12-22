@@ -272,13 +272,23 @@ impl Remote {
 
     /// A paired browser can open this terminal using its existing phone key.
     pub(crate) fn terminal_link(&self, terminal: &str, project_id: &str) -> Option<String> {
+        self.link_to(&[
+            ("project", project_id),
+            ("tab", "worktree"),
+            ("terminal", terminal),
+        ])
+    }
+
+    /// The same for a row of the list of what waits for the owner over all projects.
+    pub(crate) fn waiting_link(&self, row: &str) -> Option<String> {
+        self.link_to(&[("section", "overview"), ("waiting", row)])
+    }
+
+    fn link_to(&self, query: &[(&str, &str)]) -> Option<String> {
         let inner = self.lock();
         let key = inner.key.as_ref()?;
         let mut url = Url::parse(&self.settings.app_origin).ok()?;
-        url.query_pairs_mut()
-            .append_pair("project", project_id)
-            .append_pair("tab", "worktree")
-            .append_pair("terminal", terminal);
+        url.query_pairs_mut().extend_pairs(query);
         url.set_fragment(Some(&format!(
             "v=1&n={}&r={}",
             key.public(),
