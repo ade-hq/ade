@@ -2286,6 +2286,11 @@ const roleWords = {
     model: "Модель",
     task: "Первое задание",
     withTask: "с первым заданием",
+    usesLimit:
+      "ПМ прочитает этот текст сразу после создания проекта и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.",
+    waitsForYou: "ПМ запустится без сообщения и будет ждать, пока вы напишете.",
+    waitingHint:
+      "Роль получит этот текст первым сообщением. Его можно изменить, дополнить заданием или очистить, тогда сообщения не будет.",
   },
   en: {
     introductions: english,
@@ -2308,6 +2313,11 @@ const roleWords = {
     model: "Model",
     task: "First assignment",
     withTask: "with a first task",
+    usesLimit:
+      "The PM reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.",
+    waitsForYou: "The PM starts without a message and waits for you to write.",
+    waitingHint:
+      "The role gets this text as its first message. You can edit it, add an assignment or clear it to send nothing.",
   },
 } as const;
 type RoleLanguage = keyof typeof roleWords;
@@ -2432,6 +2442,34 @@ test("each kind of role gets its introduction, seen before the start", async ({
   expect(await sent(page, "agent.start")).toEqual([]);
 });
 
+for (const language of ["ru", "en"] as const) {
+  test(`only a role that starts at once says that its first message uses the limit, in ${language}`, async ({
+    page,
+  }) => {
+    const { words, button, task, form } = await openAgentsStep(
+      page,
+      language,
+      1440,
+    );
+    await button(words.setUp(words.pm)).click();
+    await expect(task("pm")).toHaveAccessibleDescription(words.usesLimit);
+    // Cleared, or only blank: nothing is sent, so nothing is used.
+    for (const empty of ["", " \n "]) {
+      await task("pm").fill(empty);
+      await expect(task("pm")).toHaveAccessibleDescription(words.waitsForYou);
+    }
+    await task("pm").fill("Plan");
+    await expect(task("pm")).toHaveAccessibleDescription(words.usesLimit);
+    // The lead and an added role wait, so their hint names no limit.
+    await button(words.setUp(words.lead)).click();
+    await expect(task("lead")).toHaveAccessibleDescription(words.waitingHint);
+    await button(words.add).click();
+    await expect(
+      form.getByLabel(words.task, { exact: true }),
+    ).toHaveAccessibleDescription(words.waitingHint);
+  });
+}
+
 test("a changed first message is sent as it is and an emptied one is not sent", async ({
   page,
 }) => {
@@ -2537,7 +2575,14 @@ for (const language of ["ru", "en"] as const) {
           .locator(`[data-agent="${agent}"]`)
           .getByRole("combobox", { name: words.model, exact: true });
       await expect(model("pm")).toContainText("Claude Opus 5.5");
+      const pmHint = box.getByText(words.usesLimit, { exact: true });
+      await expect(pmHint).toBeVisible();
       await frame("agents", "pm");
+      await task("pm").fill("");
+      await expect(pmHint).toHaveCount(0);
+      await frame("agents", "pm-emptied");
+      await task("pm").fill(words.introductions.pm);
+      await expect(pmHint).toBeVisible();
       await button(words.setUp(words.pm)).click();
       await button(words.setUp(words.lead)).click();
       await expect(task("lead")).toHaveValue(words.introductions.lead);

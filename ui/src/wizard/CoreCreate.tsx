@@ -124,11 +124,20 @@ const maxFirstMessage = 16_000;
 /** A role's first message: its introduction until the person changes it. */
 function FirstTaskField(props: {
   kind: Introduced;
+  /** The role's name when it starts with the creation and answers at once. */
+  startsNow?: string;
   prompt: string | null;
   onPrompt: (prompt: string) => void;
 }) {
   const id = createUniqueId();
   const hint = createUniqueId();
+  const message = () => props.prompt ?? introduction(props.kind);
+  const hintText = () => {
+    if (!props.startsNow) return text.firstTaskHint;
+    return message().trim()
+      ? text.firstTaskNow(props.startsNow)
+      : text.firstTaskNone(props.startsNow);
+  };
   return (
     <div class="single-agent-field wizard-first-task-field">
       <label for={id}>{strings.team.roleForm.instruction}</label>
@@ -138,11 +147,11 @@ function FirstTaskField(props: {
         rows="10"
         maxlength={maxFirstMessage}
         aria-describedby={hint}
-        value={props.prompt ?? introduction(props.kind)}
+        value={message()}
         onInput={(event) => props.onPrompt(event.currentTarget.value)}
       />
       <p id={hint} class="role-hint">
-        {text.firstTaskHint}
+        {hintText()}
       </p>
     </div>
   );
@@ -279,6 +288,7 @@ function AgentRow(props: {
           {(kind) => (
             <FirstTaskField
               kind={kind()}
+              startsNow={props.now ? props.name : undefined}
               prompt={props.pick.prompt}
               onPrompt={(prompt) => props.onPick({ prompt })}
             />

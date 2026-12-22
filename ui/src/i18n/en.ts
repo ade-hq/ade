@@ -3125,6 +3125,10 @@ export const en = {
         "It only chooses the text below. The role keeps the same rights.",
       firstTaskHint:
         "The role gets this text as its first message. You can edit it, add an assignment or clear it to send nothing.",
+      firstTaskNow: (name: string) =>
+        `The ${name} reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.`,
+      firstTaskNone: (name: string) =>
+        `The ${name} starts without a message and waits for you to write.`,
       repository: {
         branch: (branch: string, head: string) =>
           `Repository: branch ${branch}, commit ${head}`,
