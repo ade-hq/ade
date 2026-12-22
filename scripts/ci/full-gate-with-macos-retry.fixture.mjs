@@ -115,7 +115,7 @@ for (const [runId, macOSId] of [
       ["Desktop real-core e2e", "Desktop real-core e2e (${{ matrix.suite }})"],
       [
         "Browser e2e (WebKit)",
-        "Browser e2e (WebKit)${{ (((matrix.shard != 'all') && format(' shard {0}/3', matrix.shard)) || '') }}",
+        "Browser e2e (WebKit)${{ (((matrix.shard != 'all') && format(' shard {0}/4', matrix.shard)) || '') }}",
       ],
       [
         "Browser e2e (Chromium)",
@@ -137,6 +137,48 @@ for (const [runId, macOSId] of [
       );
       assert.equal(selectUnassignedMacOS(planned, attempt), macOS, skippedName);
     }
+  });
+
+  const skippedBrowser = (name) =>
+    selectUnassignedMacOS(
+      [
+        ...jobs,
+        {
+          ...jobs.find((job) => job.name === "Windows check and unit tests"),
+          id: 1,
+          name,
+          conclusion: "skipped",
+        },
+      ],
+      attempt,
+    );
+
+  test(`run ${runId}: retry when the plan skipped any browser shard`, () => {
+    for (const [engine, shards] of [
+      ["WebKit", ["1/4", "2/4", "3/4", "4/4"]],
+      ["Chromium", ["1/3", "2/3", "3/3"]],
+    ])
+      for (const shard of shards) {
+        const name = `Browser e2e (${engine}) shard ${shard}`;
+        assert.equal(skippedBrowser(name), macOS, name);
+      }
+  });
+
+  test(`run ${runId}: reject a skipped browser shard with a wrong number or total`, () => {
+    const unexpanded = (engine, total) =>
+      `Browser e2e (${engine})\${{ (((matrix.shard != 'all') && format(' shard {0}/${total}', matrix.shard)) || '') }}`;
+    for (const name of [
+      "Browser e2e (WebKit) shard 4/3",
+      "Browser e2e (WebKit) shard 3/3",
+      "Browser e2e (WebKit) shard 5/4",
+      "Browser e2e (WebKit) shard 0/4",
+      "Browser e2e (Chromium) shard 4/3",
+      "Browser e2e (Chromium) shard 4/4",
+      "Browser e2e (Chromium) shard 1/4",
+      unexpanded("WebKit", 3),
+      unexpanded("Chromium", 4),
+    ])
+      assert.equal(skippedBrowser(name), undefined, name);
   });
 
   // The recorded runs predate the packaged job, so the sibling is added in memory.

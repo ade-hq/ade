@@ -4,6 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { browserShards, shardNumbers } from "./browser-shards.mjs";
 import { fullGateBranch } from "./full-gate-ref.mjs";
 
 const repo = "repos/ade-hq/ade";
@@ -11,14 +12,24 @@ const workflow = ".github/workflows/gate.yml";
 const acquisitionFailure =
   "The job was not acquired by Runner of type hosted even after multiple attempts";
 const jobsThePlanMaySkip =
-  /^(?:Check Windows and macOS targets|Browser e2e \((?:WebKit|Chromium)\) shard [123]\/3|Build phone wasm and run phone e2e|Desktop smoke|Packaged macOS app|Desktop real-core e2e \((?:scenarios|display)\)|Unit tests(?: \(loopback and desktop\))?)$/;
+  /^(?:Check Windows and macOS targets|Build phone wasm and run phone e2e|Desktop smoke|Packaged macOS app|Desktop real-core e2e \((?:scenarios|display)\)|Unit tests(?: \(loopback and desktop\))?)$/;
+const engineNames = { webkit: "WebKit", chromium: "Chromium" };
+const browserEngines = Object.keys(browserShards);
+const browserShardNames = new Set(
+  browserEngines.flatMap((engine) =>
+    shardNumbers(engine).map(
+      (shard) =>
+        `Browser e2e (${engineNames[engine]}) shard ${shard}/${browserShards[engine]}`,
+    ),
+  ),
+);
 // GitHub uses the unexpanded job names when the job's if skips its matrix.
 const skippedMatrixNames = new Set([
   "matrix.name",
   "Desktop real-core e2e (${{ matrix.suite }})",
-  ...["WebKit", "Chromium"].map(
+  ...browserEngines.map(
     (engine) =>
-      `Browser e2e (${engine})\${{ (((matrix.shard != 'all') && format(' shard {0}/3', matrix.shard)) || '') }}`,
+      `Browser e2e (${engineNames[engine]})\${{ (((matrix.shard != 'all') && format(' shard {0}/${browserShards[engine]}', matrix.shard)) || '') }}`,
   ),
 ]);
 
@@ -72,6 +83,7 @@ export function selectUnassignedMacOS(jobs, run) {
           // The dependent gate still checks whether each of these skips was planned.
           (job.conclusion === "skipped" &&
             (jobsThePlanMaySkip.test(job.name) ||
+              browserShardNames.has(job.name) ||
               skippedMatrixNames.has(job.name))))),
   )
     ? macOS

@@ -37,6 +37,11 @@ on:
           - desktop-macos
           - history-and-dependencies
           - native
+      shard:
+        description: One shard of a browser job, or the whole job
+        type: choice
+        default: all
+        options: [all, "1", "2", "3", "4"]
 
 permissions:
   contents: read
@@ -44,13 +49,15 @@ permissions:
 concurrency:
   # One active run in each of four queues. The launcher assigns a stable
   # queue to the work branch and replaces only runs for that branch.
-  # Nightly and legacy full refs use queue 0; main and diagnostics are separate.
+  # Nightly and legacy full refs use queue 0; main and diagnostics are separate,
+  # and so is each shard of a manual browser run.
   group: >-
     ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/queue-1/') && 'ade-full-gates-1' ||
     github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/queue-2/') && 'ade-full-gates-2' ||
     github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/queue-3/') && 'ade-full-gates-3' ||
     (github.event_name == 'schedule' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/'))) && 'ade-full-gates-0' ||
-    format('ade-gate-{0}-{1}-{2}', github.event_name, github.ref, inputs.job || 'all') }}
+    format('ade-gate-{0}-{1}-{2}', github.event_name, github.ref, inputs.job || 'all') }}${{
+    inputs.shard && inputs.shard != 'all' && format('-shard-{0}', inputs.shard) || '' }}
   queue: max
 
 # Every Rust job builds from scratch, so incremental state is not kept, and
@@ -76,6 +83,7 @@ jobs:
       lane: ${{ steps.lane.outputs.lane }}
       green-run: ${{ steps.lane.outputs.green-run }}
       job: ${{ steps.lane.outputs.job }}
+      shards: ${{ steps.lane.outputs.shards }}
       job-plan: ${{ steps.lane.outputs.job-plan }}
       skip-browser: ${{ steps.lane.outputs.skip-browser }}
       skip-phone: ${{ steps.lane.outputs.skip-phone }}
@@ -109,6 +117,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           DIAGNOSTIC_JOB: ${{ inputs.job }}
+          DIAGNOSTIC_SHARD: ${{ inputs.shard }}
           BEFORE: ${{ github.event.before }}
         run: node scripts/ci/lane.mjs >> "$GITHUB_OUTPUT"
 
@@ -169,8 +178,10 @@ jobs:
           bun run build
           cargo check --locked --workspace --all-targets
 
+  # scripts/ci/browser-shards.mjs says how many shards each engine has, and
+  # scripts/check-policy.mjs holds the numbers below to it.
   browser-webkit:
-    name: Browser e2e (WebKit)${{ matrix.shard != 'all' && format(' shard {0}/3', matrix.shard) || '' }}
+    name: Browser e2e (WebKit)${{ matrix.shard != 'all' && format(' shard {0}/4', matrix.shard) || '' }}
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
@@ -179,12 +190,13 @@ jobs:
       needs.plan.outputs.job == 'browser-webkit')
     runs-on: ubuntu-24.04
     timeout-minutes: 21
-    strategy: &browser-strategy
+    strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.lane == 'full' && '["1","2","3"]' || '["all"]') }}
+        shard: ${{ fromJSON(needs.plan.outputs.lane == 'full' && '["1","2","3","4"]' || needs.plan.outputs.shards) }}
     env:
       PLAYWRIGHT_PROJECT: webkit
+      ADE_BROWSER_SHARD_TOTAL: "4"
       # The pinned Playwright container, as on the maintainers' machines, under Docker here.
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -222,7 +234,7 @@ jobs:
             args+=('/(projects|(concept|research)-[^/]+)\.spec\.ts$')
           fi
           if [[ $ADE_BROWSER_SHARD != all ]]; then
-            args+=("--shard=$ADE_BROWSER_SHARD/3")
+            args+=("--shard=$ADE_BROWSER_SHARD/$ADE_BROWSER_SHARD_TOTAL")
           fi
           bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${args[@]}"
 
@@ -230,7 +242,7 @@ jobs:
         if: always()
         uses: &upload-browser-artifact actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-browser-${{ env.PLAYWRIGHT_PROJECT }}${{ matrix.shard != 'all' && format('-{0}', matrix.shard) || '' }}-attempt-${{ github.run_attempt }}
+          name: ade-browser-${{ env.PLAYWRIGHT_PROJECT }}${{ matrix.shard != 'all' && format('-{0}-of-{1}', matrix.shard, env.ADE_BROWSER_SHARD_TOTAL) || '' }}-attempt-${{ github.run_attempt }}
           path: |
             artifacts/
             !artifacts/browser-selection.json
@@ -241,7 +253,7 @@ jobs:
         if: matrix.shard != 'all'
         uses: *upload-browser-artifact
         with:
-          name: ade-shard-selection-${{ env.PLAYWRIGHT_PROJECT }}-${{ matrix.shard }}
+          name: ade-shard-selection-${{ env.PLAYWRIGHT_PROJECT }}-${{ matrix.shard }}-of-${{ env.ADE_BROWSER_SHARD_TOTAL }}
           path: artifacts/browser-selection.json
           if-no-files-found: error
           retention-days: 7
@@ -258,9 +270,13 @@ jobs:
       needs.plan.outputs.job == 'browser-chromium')
     runs-on: ubuntu-24.04
     timeout-minutes: 17
-    strategy: *browser-strategy
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.lane == 'full' && '["1","2","3"]' || needs.plan.outputs.shards) }}
     env:
       PLAYWRIGHT_PROJECT: chromium
+      ADE_BROWSER_SHARD_TOTAL: "3"
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"

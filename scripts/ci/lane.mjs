@@ -2,6 +2,7 @@
 // Selects the jobs for gate.yml and quick.yml and writes to GITHUB_OUTPUT.
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { browserShards, shardNumbers } from "./browser-shards.mjs";
 import { workBranchFromFull } from "./full-gate-ref.mjs";
 import { findReusableQuickRun } from "./quick-evidence.mjs";
 
@@ -33,6 +34,7 @@ export const diagnosticJobs = [
 ];
 
 const browserJobs = ["browser-webkit", "browser-chromium"];
+const engineOf = (job) => job.replace(/^browser-/, "");
 const desktopJobs = ["desktop-smoke", "desktop-core", "desktop-macos"];
 const commonJobs = ["unit", "check", "native", "history-and-dependencies"];
 
@@ -204,8 +206,21 @@ function taskLabels(branch) {
   return labels;
 }
 
+// A manual run takes a whole job or one shard of a browser job.
+function requireShardOfJob(job, shard) {
+  if (shard === "all") return;
+  if (!browserJobs.includes(job))
+    throw new Error(
+      `Shard ${shard} does not fit job ${job}: only ${browserJobs.join(" and ")} have shards`,
+    );
+  if (!shardNumbers(engineOf(job)).includes(shard))
+    throw new Error(
+      `Shard ${shard} does not fit job ${job}: it has shards 1 to ${browserShards[engineOf(job)]}`,
+    );
+}
+
 export function chooseLane(
-  { event, ref, job },
+  { event, ref, job, shard = "all" },
   { greenRun, mainChanges, workChanges, labels },
 ) {
   switch (event) {
@@ -214,7 +229,8 @@ export function chooseLane(
     case "workflow_dispatch":
       if (!diagnosticJobs.includes(job))
         throw new Error("Select one diagnostic job from gate.yml");
-      return { lane: "dispatch", job };
+      requireShardOfJob(job, shard);
+      return { lane: "dispatch", job, shard };
     case "push":
       break;
     default:
@@ -265,6 +281,7 @@ if (
     event: process.env.EVENT,
     ref: process.env.GITHUB_REF || "",
     job: process.env.DIAGNOSTIC_JOB,
+    shard: process.env.DIAGNOSTIC_SHARD,
   };
   const result = chooseLane(options, {
     greenRun: greenElsewhere,
@@ -272,7 +289,7 @@ if (
     workChanges: branchChanges,
     labels: taskLabels,
   });
-  const { lane, green = "", job = "" } = result;
+  const { lane, green = "", job = "", shard = "all" } = result;
   const workBranch = workBranchFromFull(
     options.ref.replace(/^refs\/heads\//, ""),
   );
@@ -293,6 +310,8 @@ if (
   const plan = gateJobPlan(options, { ...result, quickRun });
   const { skipped } = plan;
   console.log(`lane=${lane}\ngreen-run=${green}\njob=${job}`);
+  // The browser matrix outside the full lane; the full lane runs every shard.
+  console.log(`shards=${JSON.stringify([shard])}`);
   console.log(`job-plan=${JSON.stringify(plan)}`);
   console.log(`skip-browser=${Boolean(skipped["browser-webkit"])}`);
   console.log(`skip-phone=${Boolean(skipped.phone)}`);
