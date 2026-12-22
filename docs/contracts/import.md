@@ -148,7 +148,7 @@ the role's preference for that client. See [Control §4.1](control.md#41-fields-
 | <code>sessions[].project</code> | String | If set, resolve through a single <code>projects[].root</code> and the same canonical live ADE project match as pins. A missing field needs an explicit project selection. |
 | <code>sessions[].sessionId</code> | String | Required unique full vendor session ID. Store as a pending resume candidate tied to the role, chosen client, and account in new core-only import metadata. The current native session field carries a binding and verification status, and native Resume requires a verified binding and a transcript in the selected home. C1 leaves the active session and history alone. Adoption of that candidate belongs to R6 or a separate owner-confirmed resume card, including same-ID proof and one active holder. `crates/ade-core/src/wire/agents.rs:123`, `crates/ade-core/src/pty/lifecycle/roles.rs:1842` |
 | <code>sessions[].read[]</code> (path string or object with <code>path</code> and optional <code>note</code>) | Array of strings or objects. Object members <code>path</code> and <code>note</code> are strings. | Save the ordered absolute paths in core-only import metadata for R6 and R7. Paths are inert until a later native recovery or compaction action applies its own read approvals and limits. Drop descriptions in `note`. |
-| <code>sessions[].language</code> | String | Save a role language preference in import metadata. The role record has no language field. Apply the preference when a later role-context card adds native language handling. It has no effect on ADE's interface locale. `crates/ade-core/src/wire/agents.rs:175` |
+| <code>sessions[].language</code> | String or null | Save the value in import metadata, as before, and also copy a recognised value into the role's answer language (control.md 4.1) when the role has none. The spellings that are recognised, the warning for any other, and the rules for a repeat import are in **Answer language** below. It has no effect on ADE's interface locale. `crates/ade-core/src/wire/agents.rs:175` |
 | <code>sessions[].effort</code> | String | Suggest the native saved role effort after client/model validation. If the owner has yet to choose a model that supports it, defer the source effort with a warning and leave the native setting alone. `crates/ade-core/src/wire/agents.rs:175` |
 | <code>sessions[].minTokens</code>, <code>autocompactWindow</code>, top-level <code>minTokens</code>, <code>cacheAgeFromMin</code>, <code>cacheAgeToMin</code> | Number each | Skip. [R7](control.md#74-idle-compaction-and-reread-r7) follows the client's native settings. |
 | <code>projects</code>, <code>projects[].root</code> | Array of objects for <code>projects</code>, string for <code>root</code>. | Optional project lookup list. Each root used in a session must resolve to one row. Other project rows never create ADE projects. |
@@ -171,11 +171,31 @@ insertion. Realistic event: a project-qualified PM or lead title becomes a longe
 the worker set, losing its grants. `crates/ade-core/src/wire/control.rs:133`,
 `crates/ade-core/src/store/creations.rs:254`
 
+**Answer language.** The router writes the language of a role as free text. After trimming spaces and ignoring case, ADE recognises these spellings and no others:
+
+| Value of `sessions[].language` | Answer language |
+| --- | --- |
+| `ru`, `russian`, `русский` | `ru` |
+| `en`, `english` | `en` |
+| `null`, absent, or an empty string | unset, no warning |
+
+The router writes the full English name of the language, for example `Russian`, so that spelling must be recognised. Each further spelling is one more row of the table and nothing else.
+
+- A value that is not in the table gives a preview warning on that role, named by its schema path and role and never by the value (as the other field errors here). It changes no profile: the role is created with no answer language, or, for a reused role, keeps the language it has. An unknown spelling never blocks the import, never makes a row a conflict and never changes another field.
+- The language is copied only when the role has no answer language when the import commits. A role that already has one keeps it, on first import and on a repeat, so a language the owner chose after the import survives a second import of the same file. Equality is judged per field: a recognised value equal to the role's language writes nothing to the profile, even when the source spelling changed (`Russian` to `ru`). The saved import text is not a profile field and follows the file as written, so a changed spelling is stored as the file has it. The row as a whole is judged by the rules below, with one exception that the next bullet states.
+- The role's source revision still includes the `language` text, so a change of the file makes an old preview stale (**Source recheck**). The saved text stays in `account_import_roles.language`, stored as the file wrote it, as evidence; nothing reads it at launch.
+- A reuse that is otherwise equal still gets the language. The role matches as reuse (same client and set, no conflict), its saved text, source revision and pending metadata equal the file, so the importer would write nothing, its client is not OpenCode, the value is recognised and the role has no answer language. This happens when the file was imported before native role profiles existed and the same file is imported again. The confirmation then writes one thing, the role's profile row, and no other row, import metadata, timestamp or additional receipt. It comes after the checks that already apply, which stay as they are: a conflict, a changed input (**Source recheck**) or a changed destination row (**Destination recheck**) stops it as they stop any row. A second confirmation finds the language set and writes nothing.
+- The copy sets the role's profile (control.md 4.1) and writes one row if the value is recognised. The language copy never sets a permission, and the file holds none. The delivery is staged as the profile is (control.md 12.3):
+  - ADE-417 normalizes, saves and reports the language only. The preview and the result carry the language and no permission, the store's permission column is neither read nor written, and a role that the import creates has `default`, because the file names no permission.
+  - ADE-418 adds the permission to the preview and to the result, as what a role has or would get. Until the next stage that is `default` for a created role and the saved value for a reused one.
+  - ADE-419 adds the copy of the app-wide setting: a role that this import creates takes `permission` from the app-wide setting for new roles (control.md 4.1) at the moment of the commit, as every other role creation does. A reused role keeps the permission it has: the setting is not read for it, and the profile-only update above writes the language alone. The preview shows the value it read. Only the owner changes that setting, and the import does not freeze it, so if the owner changes it while a preview is open, the roles get the new value. The result lists, for each role, the permission and language it got, so the owner reads what was applied and not what was previewed.
+- The language applies from the role's next start, whichever client the owner confirms. ADE never sets a language or `full` on an OpenCode role, which does not apply them until OpenCode is qualified on a real client (control.md 4.1), so the preview says "not available for this client yet" and the language is not saved in the role's profile. The original text stays in the import data (`account_import_roles.language`). Eligibility is judged against the client the owner confirms for the role. A role that the import creates on OpenCode has no language and `default`, at every stage above and whatever the app-wide setting is. A reused OpenCode role that already carries saved values keeps them, and the import changes nothing on it.
+
 Match existing roles by the resolved project and approved key. Preview a same-client, same-set match
 as reuse. A client or set mismatch, an occupied role or a different native binding or pending session
 on the match is a conflict. Resolve it outside C1 or skip it. For an ordinary standing role the owner
 can also choose a different valid key. Matching imported settings return an unchanged row even if the
-role has since started. Realistic event: the project already has a PM added through ADE and that role
+role has since started, apart from the profile-only language update above. Realistic event: the project already has a PM added through ADE and that role
 is running or bound to a different session.
 
 ## Preview, confirmation and retries
@@ -209,7 +229,8 @@ is running or bound to a different session.
    confirmation of a now-stale plan requires a new preview. Realistic event: the owner double-clicks
    Confirm or confirms in two windows. A fresh preview reuses the same canonical account and project
    identities and the same project/key pair. If the proposed records and import metadata are equal to
-   the saved values, confirmation writes nothing, including timestamps and an additional receipt.
+   the saved values, confirmation writes nothing, including timestamps and an additional receipt,
+   except the profile-only update of an unset answer language (**Answer language**).
    Realistic event: the owner opens the import a second time to check whether the first attempt saved.
 
 ## Implementation acceptance
@@ -217,6 +238,17 @@ is running or bound to a different session.
 - Import one synthetic fixture pair using the source profiles above. Show the matched and
   proposed accounts, ordered pins, explicit quota choices, and stopped role records. Verify
   that session candidates, language and ordered read paths survive a core restart.
+- Cover the answer language: `Russian`, `ru`, `English` and `en` give the role `ru` or `en`; `null`
+  and an absent value give none and no warning; an unknown spelling gives a warning with no
+  value in it, an import that goes through and no change to the role's profile, also on a reused
+  role that has a language; a role that already has a language keeps it on a repeat import, and a
+  changed spelling of the same language writes nothing to the profile, and the saved import text
+  follows the file as written; an otherwise equal reuse of a role with no language, imported again
+  after the feature ships, gets the language in its profile and no other write, a conflict or a
+  stale preview stops it, and OpenCode gets none; the result names the language each role got
+  (ADE-417). From ADE-418 the preview and the result name the permission too, `default` for a
+  created role until ADE-419 and then the app-wide setting at the commit, and `default` for a role
+  created on OpenCode.
 - Cover a legacy pair with absent optional settings. Refuse changed versions, unknown types, duplicate
   keys and IDs, and malformed nested fields. Verify the paid results are deferred and active native
   settings are protected. Check that field errors contain no input values.
