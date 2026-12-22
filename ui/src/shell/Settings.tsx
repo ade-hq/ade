@@ -250,7 +250,7 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
     ),
     // Only a Mac's keyboard has the key; elsewhere Alt always sends ESC.
     terminal_option_as_meta: () =>
-      detectPlatform(navigator) !== undefined && (
+      detectPlatform(navigator) === "mac" && (
         <SettingsSwitch
           class="terminal-option-as-meta"
           label={settingText("terminal_option_as_meta", "label")}
