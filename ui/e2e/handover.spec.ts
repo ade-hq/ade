@@ -1975,7 +1975,6 @@ const refusalWords = {
     steps: {
       waiting_idle: "Ждём паузы агента…",
       stopping: "Останавливаем агента…",
-      starting: "Запускаем Claude Code…",
     },
   },
   en: {
@@ -1999,7 +1998,6 @@ const refusalWords = {
     steps: {
       waiting_idle: "Waiting for the agent to pause…",
       stopping: "Stopping the agent…",
-      starting: "Starting Claude Code…",
     },
   },
 };
@@ -2153,33 +2151,29 @@ for (const language of ["ru", "en"] as const) {
         },
       });
       await expect(line).toHaveText(words.steps.stopping);
-      if (!before) {
-        await stepTo(page, roleId, {
-          handover: {
-            phase: "starting",
-            phase_started_at: later(2),
-            running: "none",
-          },
-          terminal: { state: "exited", exit: exited.exit },
-          agent: { state: "ended" },
-        });
-        await expect(line).toHaveText(words.steps.starting);
-      }
 
       // The failed record arrives before the operation's own answer, so the
-      // lines come from the live update alone.
+      // lines come from the live update alone. After the stop the same update
+      // is the first to say that nothing runs.
       await stepTo(page, roleId, {
         handover: {
           phase: "failed",
-          phase_started_at: later(3),
-          ended_at: later(3),
+          phase_started_at: later(2),
+          ended_at: later(2),
           failure: {
             code: "spawn_failed",
             phase: before ? "stopping" : "starting",
             reason: refused.reason,
             message: refused.message,
           },
+          running: before ? "outgoing" : "none",
         },
+        ...(before
+          ? {}
+          : {
+              terminal: { state: "exited", exit: exited.exit },
+              agent: { state: "ended" },
+            }),
       });
       const lines = [
         before ? words.stopping : words.starting,
