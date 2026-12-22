@@ -579,7 +579,7 @@ pub struct ReportArgs {
     pub host: Option<ReportHost>,
 }
 
-/// A process by id and start time (`/proc/<pid>/stat` field 22).
+/// A process by id and start time (`ade_platform::ProcessFacts::start`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportHost {

@@ -237,6 +237,36 @@ impl ProcStat {
     }
 }
 
+pub(crate) fn process_facts(pid: u32) -> Option<crate::ProcessFacts> {
+    let stat = ProcStat::read(pid).ok()?;
+    Some(crate::ProcessFacts {
+        parent: stat.parent,
+        start: stat.start,
+    })
+}
+
+pub(crate) fn process_program(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+pub(crate) fn process_children(pid: u32) -> Vec<u32> {
+    let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
+        return Vec::new();
+    };
+    let mut children: Vec<u32> = tasks
+        .filter_map(Result::ok)
+        .filter_map(|task| fs::read_to_string(task.path().join("children")).ok())
+        .flat_map(|line| {
+            line.split_whitespace()
+                .filter_map(|pid| pid.parse().ok())
+                .collect::<Vec<u32>>()
+        })
+        .collect();
+    children.sort_unstable();
+    children.dedup();
+    children
+}
+
 fn gone(error: &io::Error) -> bool {
     error.kind() == ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
