@@ -1697,6 +1697,12 @@
           }
         }
       }
-    }
+    },
+    {"name": "own skills get takes no account", "ref": "accounts.schema.json#/$defs/own_skills_get_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.get", "args": {"account_id": "019c0000-0000-7000-8000-000000000001"}}},
+    {"name": "own skills folder state is known", "ref": "accounts.schema.json#/$defs/own_skills_get_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"available": true, "on": true, "folder": "/fixture/orchard", "folder_state": "new", "can_go_back": true, "skills": 1, "rules": 1, "accounts": [{"account_id": "019c0000-0000-7000-8000-000000000001", "label": "fixture", "client": "codex", "state": "waiting", "agents": [{"name": "fixture agent", "project": "fixture"}, {"name": null, "project": null}], "outside": false, "projection": {"state": "waiting", "reason": "client_running", "paths": []}}]}}},
+    {"name": "own skills preview takes a path", "ref": "accounts.schema.json#/$defs/own_skills_preview_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.preview", "args": {"folder": 7}}},
+    {"name": "own skills left out needs a known reason", "ref": "accounts.schema.json#/$defs/own_skills_preview_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"folder": "/fixture/orchard", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "items": [{"kind": "skill", "name": "marker", "change": "changed", "files": [{"path": "SKILL.md", "change": "changed"}], "everywhere": null, "dropped": ["model"], "only": null}, {"kind": "rule", "name": "fruit.md", "change": "added", "files": [], "everywhere": "codex", "dropped": [], "only": "claude_code"}], "left_out": [{"item": "a", "why": "because", "detail": null}], "needs_download": true}}},
+    {"name": "own skills set needs a known action", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "replace"}}},
+    {"name": "own skills set answers with the whole state", "ref": "accounts.schema.json#/$defs/own_skills_set_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"on": false}}}
   ]
 }

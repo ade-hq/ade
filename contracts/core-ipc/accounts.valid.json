@@ -2406,6 +2406,12 @@
           }
         }
       }
-    }
+    },
+    {"name": "own skills get request", "ref": "accounts.schema.json#/$defs/own_skills_get_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.get", "args": {}}},
+    {"name": "own skills with an account that waits", "ref": "accounts.schema.json#/$defs/own_skills_get_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"available": true, "on": true, "folder": "/fixture/orchard", "folder_state": "changed", "can_go_back": true, "skills": 1, "rules": 1, "accounts": [{"account_id": "019c0000-0000-7000-8000-000000000001", "label": "fixture", "client": "codex", "state": "waiting", "agents": [{"name": "fixture agent", "project": "fixture"}, {"name": null, "project": null}], "outside": false, "projection": {"state": "waiting", "reason": "client_running", "paths": []}}]}}},
+    {"name": "own skills preview of a named folder", "ref": "accounts.schema.json#/$defs/own_skills_preview_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.preview", "args": {"folder": "/fixture/orchard"}}},
+    {"name": "own skills difference with what is left out", "ref": "accounts.schema.json#/$defs/own_skills_preview_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"folder": "/fixture/orchard", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "items": [{"kind": "skill", "name": "marker", "change": "changed", "files": [{"path": "SKILL.md", "change": "changed"}], "everywhere": null, "dropped": ["model"], "only": null}, {"kind": "rule", "name": "fruit.md", "change": "added", "files": [], "everywhere": "codex", "dropped": [], "only": "claude_code"}], "left_out": [{"item": "skills/press", "why": "credential", "detail": ".env"}, {"item": "hooks.jsonc", "why": "hooks", "detail": null}], "needs_download": true}}},
+    {"name": "own skills applied by the content shown", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "apply", "folder": "/fixture/orchard", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+    {"name": "own skills after they were switched off", "ref": "accounts.schema.json#/$defs/own_skills_set_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"available": true, "on": false, "folder": "/fixture/orchard", "folder_state": null, "can_go_back": true, "skills": 0, "rules": 0, "accounts": []}}}
   ]
 }

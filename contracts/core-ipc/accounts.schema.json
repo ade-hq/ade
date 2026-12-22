@@ -861,6 +861,69 @@
         }
       }
     },
+    "own_skills_get_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.own_skills.get"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_own_skills_get_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "own_skills_get_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_own_skills_result"
+        }
+      }
+    },
+    "own_skills_preview_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.own_skills.preview"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_own_skills_preview_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "own_skills_preview_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_own_skills_preview_result"
+        }
+      }
+    },
+    "own_skills_set_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.own_skills.set"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_own_skills_set_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "own_skills_set_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_own_skills_result"
+        }
+      }
+    },
     "generator_get_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {
