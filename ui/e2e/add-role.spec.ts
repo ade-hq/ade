@@ -446,8 +446,10 @@ function bridge(
           client: args.client,
           terminal_id: terminalId,
           model: source?.hand_session?.model ?? args.model ?? null,
-          ...(worktree ? { worktree_id: worktree.id } : {}),
-          ...(sandbox ? { sandbox } : {}),
+          ...(worktree
+            ? { worktree_id: worktree.location === "main" ? null : worktree.id }
+            : {}),
+          ...(capability && args.sandbox ? { sandbox: args.sandbox } : {}),
         };
         const terminal: Common_Terminal = {
           ...existing,
