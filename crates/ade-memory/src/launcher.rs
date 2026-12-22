@@ -19,7 +19,9 @@ use std::{
     process::ExitCode,
 };
 
-use ade_platform::{HostOs, host_os, link_executable, replace_process};
+use ade_platform::{
+    HostOs, copy_executable, host_os, link_executable, refresh_copy, replace_process,
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -236,11 +238,16 @@ pub fn install_launcher(data_dir: &Path, core: &Path) -> io::Result<PathBuf> {
 }
 
 /// Make `<data>/bin/<file_name>` a link to the core binary: the one way every per-launch program of
-/// ADE (`ade-memory`, `ade-mcp`) gets a path an entry can name.
+/// ADE (`ade-memory`, `ade-mcp`, `ade`) gets a path an entry can name. On Windows it is a copy, kept
+/// current by [`refresh_copy`]: one that an agent runs stays as it is and is no error.
 pub fn install_link(data_dir: &Path, core: &Path, file_name: &str) -> io::Result<PathBuf> {
     let bin = data_dir.join("bin");
-    std::fs::create_dir_all(&bin)?;
     let link = bin.join(file_name);
+    if host_os() == HostOs::Windows {
+        refresh_copy(core, &link, copy_executable)?;
+        return Ok(link);
+    }
+    std::fs::create_dir_all(&bin)?;
     if std::fs::read_link(&link).is_ok_and(|target| target == core) {
         return Ok(link);
     }

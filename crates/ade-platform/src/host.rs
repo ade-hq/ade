@@ -4,7 +4,10 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +146,45 @@ fn stage_copy(target: &Path, staging: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Keep `launcher`, a copy of the program `core`, current: the one rule for every launcher that is a
+/// copy, as all of ADE's are on Windows. `replace(core, launcher)` puts the copy in place
+/// ([`copy_executable`]).
+///
+/// A missing copy is made, and only that can fail. A copy that already is `core` is not written
+/// again. An older one is replaced; while a process runs it Windows refuses that, so it stays,
+/// still starts, and the next call tries again.
+pub fn refresh_copy(
+    core: &Path,
+    launcher: &Path,
+    replace: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    // Launches at once share the launchers, and Windows refuses one of two renames at a time.
+    static REFRESH: Mutex<()> = Mutex::new(());
+    let _refresh = REFRESH.lock().unwrap_or_else(PoisonError::into_inner);
+    if !launcher.is_file() {
+        if let Some(folder) = launcher.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        return replace(core, launcher);
+    }
+    if !same_program(launcher, core) {
+        let _ = replace(core, launcher);
+    }
+    Ok(())
+}
+
+/// Whether the copy `launcher` already is the program `core`: the same size and modification time
+/// ([`copy_executable`] gives the copy the time of its source).
+pub fn same_program(launcher: &Path, core: &Path) -> bool {
+    let (Ok(launcher), Ok(core)) = (fs::metadata(launcher), fs::metadata(core)) else {
+        return false;
+    };
+    let (Ok(launcher_time), Ok(core_time)) = (launcher.modified(), core.modified()) else {
+        return false;
+    };
+    launcher.is_file() && launcher.len() == core.len() && launcher_time == core_time
+}
+
 /// The 8.3 short form of an existing path, on Windows where the volume keeps short names. Where it
 /// keeps none, the answer is the path as given, so the caller checks what comes back. `None` on
 /// Linux and macOS, and when the path does not exist or the call fails.
@@ -272,6 +314,100 @@ mod tests {
         // A source that is gone fails the same way.
         assert!(copy_executable(&dir.join("missing"), &dir.join("other.exe")).is_err());
         assert_eq!(names(&dir), ["ade-hook.exe", "core"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_launcher_copy_is_created_with_its_folder() {
+        let dir = scratch("refresh-missing");
+        let core = program(&dir, "core", b"the core", 1_000_000);
+        let launcher = dir.join("bin").join("ade-memory.exe");
+        refresh_copy(&core, &launcher, copy_executable).unwrap();
+        assert_eq!(fs::read(&launcher).unwrap(), b"the core");
+        assert!(same_program(&launcher, &core));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_outdated_launcher_copy_is_replaced() {
+        let dir = scratch("refresh-outdated");
+        let core = program(&dir, "core", b"the newer core", 2_000_000);
+        let launcher = program(&dir, "ade-memory.exe", b"old", 1_000_000);
+        refresh_copy(&core, &launcher, copy_executable).unwrap();
+        assert_eq!(fs::read(&launcher).unwrap(), b"the newer core");
+        assert_eq!(names(&dir), ["ade-memory.exe", "core"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_current_launcher_copy_is_not_written_again() {
+        let dir = scratch("refresh-current");
+        let core = program(&dir, "core", b"the core", 1_000_000);
+        let launcher = dir.join("ade-memory.exe");
+        refresh_copy(&core, &launcher, copy_executable).unwrap();
+        refresh_copy(&core, &launcher, |_, _| {
+            panic!("a current copy was written")
+        })
+        .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    const HOLD: &str = "ADE_TEST_HOLD_LAUNCHER_COPY";
+
+    /// The program of the next case: it runs until its input closes, 60 seconds at most. An
+    /// ordinary run of the tests returns at once.
+    #[cfg(windows)]
+    #[test]
+    fn stand_in() {
+        if std::env::var_os(HOLD).is_none() {
+            return;
+        }
+        let (closed, input) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            let _ = closed.send(());
+        });
+        let _ = input.recv_timeout(Duration::from_secs(60));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_launcher_copy_in_use_is_kept_and_replaced_once_it_is_free() {
+        use std::{process::Stdio, time::Instant};
+
+        let dir = scratch("refresh-in-use");
+        let own = std::env::current_exe().unwrap();
+        let core = program(&dir, "core", b"the newer core", 2_000_000);
+        let launcher = dir.join("ade-memory.exe");
+        refresh_copy(&own, &launcher, copy_executable).unwrap();
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let mut running = std::process::Command::new(&launcher)
+            .args(["--exact", &format!("{module}::stand_in")])
+            .env(HOLD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let refused = copy_executable(&core, &launcher).is_err();
+        let refreshed = refresh_copy(&core, &launcher, copy_executable);
+        let kept = same_program(&launcher, &own);
+        let alive = running.try_wait().unwrap().is_none();
+        let left = names(&dir);
+        let _ = running.kill();
+        running.wait().unwrap();
+
+        assert!(refused, "the running program did not hold its file");
+        refreshed.unwrap();
+        assert!(kept && alive);
+        assert_eq!(left, ["ade-memory.exe", "core"]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !same_program(&launcher, &core) {
+            assert!(Instant::now() < deadline, "the free copy was not replaced");
+            refresh_copy(&core, &launcher, copy_executable).unwrap();
+            thread::sleep(Duration::from_millis(50));
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

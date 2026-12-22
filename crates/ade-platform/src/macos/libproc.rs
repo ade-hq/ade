@@ -134,6 +134,10 @@ pub(crate) fn process_facts(pid: u32) -> Option<ProcessFacts> {
     })
 }
 
+pub(crate) fn process_runs(pid: u32, start: u64) -> bool {
+    ProcInfo::read(pid).is_ok_and(|info| info.alive && info.started == u128::from(start))
+}
+
 pub(crate) fn process_program(pid: u32) -> Option<PathBuf> {
     ProcInfo::read(pid)
         .ok()

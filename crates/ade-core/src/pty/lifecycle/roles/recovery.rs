@@ -851,10 +851,7 @@ impl Manager {
             Some(Recorded::Native(native)) => *native,
             Some(Recorded::LaunchShape) | None => return None,
         };
-        let processes = service.codex_processes();
-        if processes.start_time(native.pid) != Some(native.start)
-            || processes.exe(native.pid).is_none()
-        {
+        if !service.codex_processes().runs(native) {
             return Some(false);
         }
         super::super::moves::codex_shared_session(service, id)

@@ -275,7 +275,8 @@ impl Decoder {
 
 pub(crate) enum Authentication {
     /// The local endpoint, with the parent of the kernel's peer process, read at accept time while
-    /// the peer runs (a hook forwarder's parent is the process that ran the hook, homes.md 3.3).
+    /// the peer runs (a hook forwarder's parent is the process that ran the hook, homes.md 3.3). On
+    /// Windows, where a shell stays between the two, it is the process that started that shell.
     LocalPeer {
         pid: Option<u32>,
         parent: Option<crate::homes::codex_process::ProcessStamp>,

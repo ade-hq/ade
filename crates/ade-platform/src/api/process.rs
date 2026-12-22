@@ -93,7 +93,7 @@ pub const fn can_kill_recovery_survivors() -> bool {
     cfg!(any(target_os = "linux", target_os = "windows"))
 }
 
-/// What the OS shows about one process, from one read (1.5.4).
+/// What the OS shows about one process; both values belong to the same process (1.5.4).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ProcessFacts {
     pub parent: u32,
@@ -102,8 +102,9 @@ pub struct ProcessFacts {
 }
 
 /// The parent and start time of any process of this user. `None` when it is gone or the OS does not
-/// show it, and always on Windows, which has no implementation yet. An ended process that its
-/// parent has not reaped still has its facts.
+/// show it. On Linux and macOS an ended process that its parent has not reaped still has its facts.
+/// On Windows the parent may have ended long ago and its id may name another process by now, one
+/// that started after `pid` did.
 pub fn process_facts(pid: u32) -> Option<ProcessFacts> {
     #[cfg(target_os = "linux")]
     {
@@ -113,15 +114,31 @@ pub fn process_facts(pid: u32) -> Option<ProcessFacts> {
     {
         crate::macos::process_facts(pid)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
     {
-        let _ = pid;
-        None
+        crate::windows::process_facts(pid)
     }
 }
 
-/// The executable a process runs, with links resolved by the kernel. `None` as for
-/// `process_facts`, and for an ended process.
+/// Whether the process with this id and start time still runs, whatever became of its program file.
+/// One that has ended does not, even while its parent has not reaped it.
+pub fn process_runs(pid: u32, start: u64) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::process_runs(pid, start)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::process_runs(pid, start)
+    }
+    #[cfg(windows)]
+    {
+        crate::windows::process_runs(pid, start)
+    }
+}
+
+/// The executable a process runs, with links resolved. `None` as for `process_facts`, and for an
+/// ended process.
 pub fn process_program(pid: u32) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
@@ -131,10 +148,9 @@ pub fn process_program(pid: u32) -> Option<PathBuf> {
     {
         crate::macos::process_program(pid)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
     {
-        let _ = pid;
-        None
+        crate::windows::process_program(pid)
     }
 }
 
@@ -162,10 +178,9 @@ pub fn process_children(pid: u32) -> Vec<u32> {
     {
         crate::macos::process_children(pid)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
     {
-        let _ = pid;
-        Vec::new()
+        crate::windows::process_children(pid)
     }
 }
 
@@ -326,5 +341,31 @@ mod facts_tests {
         assert_eq!(process_program(pid), None);
         assert!(process_children(pid).is_empty());
         assert!(!process_children(own).contains(&pid));
+    }
+
+    #[test]
+    fn an_ended_child_no_longer_runs_before_it_is_reaped() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let start = process_facts(pid).expect("facts of a live child").start;
+        let live = process_runs(pid, start);
+        let reused = process_runs(pid, start - 1);
+        child.kill().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while process_runs(pid, start) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ended = !process_runs(pid, start);
+        let facts = process_facts(pid);
+        child.wait().unwrap();
+
+        assert!(live);
+        assert!(!reused);
+        assert!(ended);
+        assert_eq!(facts.map(|facts| facts.start), Some(start));
+        assert!(!process_runs(pid, start));
     }
 }

@@ -2093,14 +2093,11 @@ impl Run {
             _ => return Err(invalid()),
         }
         let native = match running.codex_native.get() {
-            Some(Recorded::Native(native)) => native,
+            Some(Recorded::Native(native)) => *native,
             Some(Recorded::LaunchShape) => return Err(invalid()),
             None => return Ok(false),
         };
-        let processes = self.service.codex_processes();
-        if processes.start_time(native.pid) != Some(native.start)
-            || processes.exe(native.pid).is_none()
-        {
+        if !self.service.codex_processes().runs(native) {
             return Err(invalid());
         }
         codex_shared_session(&self.service, id)

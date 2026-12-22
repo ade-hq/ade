@@ -50,13 +50,58 @@ pub fn hook_entry(os: HostOs, forwarder: &str, args: &[&str]) -> Value {
     json!({ "type": "command", "command": command })
 }
 
+/// Whether a path written with forward slashes needs no quotes in PowerShell, `cmd.exe` and Git
+/// Bash: only ASCII letters and digits and `: / . _ - ~`, nothing a shell reads as an operator.
+pub fn is_plain_hook_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '_' | '-' | '~'))
+}
+
+/// The string that starts `program` with `args` as a Codex hook on Windows (homes.md 3.2), where
+/// PowerShell runs it and `cmd.exe` is the fallback. A plain path goes without quotes and with
+/// forward slashes, which both start. Any other path needs PowerShell's call operator, and a
+/// backtick before each `$` and backtick, which PowerShell would expand inside the quotes.
+pub fn windows_shell_hook_command(program: &str, args: &[&str]) -> String {
+    let slashes = program.replace('\\', "/");
+    let mut command = if is_plain_hook_path(&slashes) {
+        slashes
+    } else {
+        let literal = program.replace('`', "``").replace('$', "`$");
+        format!("& {}", quote_hook_argument_for(HostOs::Windows, &literal))
+    };
+    for arg in args {
+        command.push(' ');
+        command.push_str(arg);
+    }
+    command
+}
+
+/// `command` as `cmd.exe /S /C` needs it. `/S` takes the first and the last quote off the line, so
+/// one outer pair goes around the whole command and its own quotes stay. A command that starts with
+/// two quotes and ends with one brings that pair itself and is passed on as it is.
+#[cfg(any(windows, test))]
+fn in_outer_quotes(command: OsString) -> OsString {
+    let bytes = command.as_encoded_bytes();
+    if bytes.starts_with(b"\"\"") && bytes.ends_with(b"\"") {
+        return command;
+    }
+    let mut line = OsString::from("\"");
+    line.push(command);
+    line.push("\"");
+    line
+}
+
 /// Build a shell invocation for a configured agent hook command.
 pub fn hook_shell_command(command: OsString) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         let mut shell = Command::new("cmd.exe");
-        shell.args(["/D", "/S", "/C"]).raw_arg(command);
+        shell
+            .args(["/D", "/S", "/C"])
+            .raw_arg(in_outer_quotes(command));
         shell
     }
     #[cfg(not(windows))]
@@ -223,6 +268,58 @@ mod tests {
                 hook_entry(os, "/a", &[]),
                 json!({"type": "command", "command": "'/a'"})
             );
+        }
+    }
+
+    #[test]
+    fn a_windows_codex_hook_quotes_only_a_path_that_is_not_plain() {
+        let args = ["--ade-hook", "codex_hook", "SessionStart"];
+        for (program, start) in [
+            (
+                r"D:\data\ade\bin\ade-hook.exe",
+                "D:/data/ade/bin/ade-hook.exe",
+            ),
+            (r"D:\RUNNER~1\a_b-c.d.exe", "D:/RUNNER~1/a_b-c.d.exe"),
+            (
+                r"D:\with a space\ade\bin\ade-hook.exe",
+                r#"& "D:\with a space\ade\bin\ade-hook.exe""#,
+            ),
+            (r"C:\R&D\ade-hook.exe", r#"& "C:\R&D\ade-hook.exe""#),
+            (
+                r"D:\$team\a`b\ade-hook.exe",
+                r#"& "D:\`$team\a``b\ade-hook.exe""#,
+            ),
+            (
+                "C:\\Jos\u{e9}\\ade-hook.exe",
+                "& \"C:\\Jos\u{e9}\\ade-hook.exe\"",
+            ),
+        ] {
+            assert_eq!(
+                windows_shell_hook_command(program, &args),
+                format!("{start} --ade-hook codex_hook SessionStart")
+            );
+        }
+        assert!(!is_plain_hook_path(""));
+    }
+
+    #[test]
+    fn a_command_for_cmd_has_exactly_one_outer_pair_of_quotes() {
+        for (command, line) in [
+            ("echo hi", r#""echo hi""#),
+            (
+                r#""C:\Program Files\x.exe" --a "b c""#,
+                r#"""C:\Program Files\x.exe" --a "b c"""#,
+            ),
+            (
+                r#""C:\Program Files\x.exe""#,
+                r#"""C:\Program Files\x.exe"""#,
+            ),
+            (
+                r#"""C:\Program Files\x.exe" --a""#,
+                r#"""C:\Program Files\x.exe" --a""#,
+            ),
+        ] {
+            assert_eq!(in_outer_quotes(command.into()), OsString::from(line));
         }
     }
 

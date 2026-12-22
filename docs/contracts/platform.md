@@ -559,7 +559,7 @@ pub enum KillOutcome { Killed, AlreadyGone, NotSameProcess }
 
 The core starts Git and every other child through `spawn_piped` or `PtySystem::spawn`, never through `std::process::Command` directly. On Windows a console program started by a GUI-subsystem core opens a console window unless it gets `CREATE_NO_WINDOW` ([process creation flags](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags)), and that flag is OS code. A piped Windows child inherits exactly its three pipe ends: `bInheritHandles = TRUE` with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` naming those handles and nothing else ([UpdateProcThreadAttribute](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)). The listed handles must be inheritable, so the platform sets `HANDLE_FLAG_INHERIT` on them only while it holds its spawn lock around that one call (section 0); a concurrent spawn of another child cannot pick them up.
 
-Windows command lines: the platform quotes `args` by the Microsoft C runtime rules (`src/portable/win_cmdline.rs`, unit-tested on Linux). A `.cmd` or `.bat` program is parsed by `cmd.exe`, whose rules differ; the platform runs it as `<system directory>\cmd.exe /d /s /c "<line>"`, with the system directory from `GetSystemDirectoryW` rather than `%ComSpec%`, which the child's environment could point elsewhere ([GetSystemDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemdirectoryw)). Each argument is quoted when it is empty, ends in a backslash or holds anything but letters, digits and `#$*+-./:?@\_` (non-ASCII letters included), with trailing backslashes doubled inside the quotes as for the C runtime. An argument, or a program path, holding `"`, `%`, `!`, a carriage return or a line feed returns `InvalidInput`, because `cmd.exe` expands `%` and, with delayed expansion, `!` even inside quotes, and a quote or a line break would end the argument early. Running batch files through `cmd.exe` with their own quoting, and refusing what cannot be quoted, follows the fix Rust's standard library made in 1.77.2 after CVE-2024-24576 ([Rust security advisory](https://blog.rust-lang.org/2024/04/09/cve-2024-24576/)). npm installs agent CLIs as `.cmd` shims, so S2 will take this path.
+Windows command lines: the platform quotes `args` by the Microsoft C runtime rules (`src/portable/win_cmdline.rs`, unit-tested on Linux). A `.cmd` or `.bat` program is parsed by `cmd.exe`, whose rules differ; the platform runs it as `<system directory>\cmd.exe /d /s /c "<line>"`, with the system directory from `GetSystemDirectoryW` rather than `%ComSpec%`, which the child's environment could point elsewhere ([GetSystemDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemdirectoryw)). Each argument is quoted when it is empty, ends in a backslash or holds anything but letters, digits and `#$*+-./:?@\_` (non-ASCII letters included), with trailing backslashes doubled inside the quotes as for the C runtime. An argument, or a program path, holding `"`, `%`, `!`, a carriage return or a line feed returns `InvalidInput`, because `cmd.exe` expands `%` and, with delayed expansion, `!` even inside quotes, and a quote or a line break would end the argument early. Running batch files through `cmd.exe` with their own quoting, and refusing what cannot be quoted, follows the fix Rust's standard library made in 1.77.2 after CVE-2024-24576 ([Rust security advisory](https://blog.rust-lang.org/2024/04/09/cve-2024-24576/)). npm installs agent CLIs as `.cmd` shims, so S2 will take this path. A command line the owner configured, such as a chained status line, runs through `hook_shell_command` in the same shape, `cmd.exe /D /S /C "<command>"`: `/S` takes off the outer pair only, so a quoted program path with a space stays whole. A command that already starts with two quotes and ends with one is passed on as it is.
 
 Reaping has one owner per tree: a waiter on the tree's control thread. Linux polls a pidfd and then reaps that pid with `waitid`; Windows waits on the process handle; macOS waits with `kqueue` (`EVFILT_PROC`, `NOTE_EXIT`) and then `waitpid` on that pid. The waiter records the status once; `try_wait`, `wait`, `stop`, `close` and `record` read the recorded value, so concurrent calls never race to reap. When the root exits before the platform escalates, its own status is kept in `StopReport::root`, whatever the platform does to other members afterwards.
 
@@ -622,21 +622,24 @@ ADE-9b judges a tree its running instance still holds by `ProcessTree::unit()` a
 
 #### 1.5.4 Facts about one process
 
-Three free functions beside the traits read a process the caller did not start through this crate: the Codex process check (homes.md 3.3) uses them, and a check that walks from a socket peer up to a role's root process can.
+Four free functions beside the traits read a process the caller did not start through this crate: the Codex process check (homes.md 3.3) uses them, and a check that walks from a socket peer up to a role's root process can.
 
 ```rust
-/// Parent and start time from one read. `start` is in the unit of `ProcessIdentity::started` (1.3).
+/// Parent and start time of the same process. `start` is in the unit of `ProcessIdentity::started` (1.3).
 pub struct ProcessFacts { pub parent: u32, pub start: u64 }
 pub fn process_facts(pid: u32) -> Option<ProcessFacts>;
-/// The executable the process runs, with links resolved by the kernel.
+/// Whether the process with this id and start time still runs; an unreaped one that ended does not.
+pub fn process_runs(pid: u32, start: u64) -> bool;
+/// The executable the process runs, with links resolved.
 pub fn process_program(pid: u32) -> Option<PathBuf>;
 /// The direct children, in ascending order.
 pub fn process_children(pid: u32) -> Vec<u32>;
 ```
 
-- Linux reads `/proc/<pid>`. macOS calls `proc_pidinfo(PROC_PIDTBSDINFO)`, `proc_pidpath` and `proc_listchildpids`. Windows answers `None` and no children until it has an implementation.
+- Linux reads `/proc/<pid>`. macOS calls `proc_pidinfo(PROC_PIDTBSDINFO)`, `proc_pidpath` and `proc_listchildpids`. On both, the parent and the start time come from one read. Windows takes them in two reads while it holds the process open, so that its id cannot be reused meanwhile: it uses `GetProcessTimes`, `QueryFullProcessImageNameW` and the parent ids of a `CreateToolhelp32Snapshot`; the program is the path `std::fs::canonicalize` gives, with its `\\?\` prefix.
 - `None` means that nothing was learned: the process is gone, or it belongs to another user and the OS does not show it. A caller treats that as "not confirmed". There is no error to handle and no panic.
-- An ended process that its parent has not reaped keeps its facts and has no program.
+- On Linux and macOS an ended process that its parent has not reaped keeps its facts and has no program. On Windows an ended process has neither, even while someone holds a handle to it.
+- A Windows process keeps its parent's id after the parent has ended, and the id can be reused. `process_children` leaves out a process that started before the parent asked about; a caller that walks up compares the start times itself (homes.md 3.3).
 - Each call is one look. A caller that joins the facts of two calls reads the start time again after the second one and compares.
 
 ### 1.6 Signals: from the wire to the OS (decision 5)

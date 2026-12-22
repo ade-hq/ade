@@ -245,6 +245,10 @@ pub(crate) fn process_facts(pid: u32) -> Option<crate::ProcessFacts> {
     })
 }
 
+pub(crate) fn process_runs(pid: u32, start: u64) -> bool {
+    ProcStat::read(pid).is_ok_and(|stat| stat.alive && stat.start == start)
+}
+
 pub(crate) fn process_program(pid: u32) -> Option<PathBuf> {
     fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
