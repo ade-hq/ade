@@ -102,8 +102,9 @@ pub struct ProcessFacts {
 }
 
 /// The parent and start time of any process of this user. `None` when it is gone or the OS does not
-/// show it, and always on Windows, which has no implementation yet. An ended process that its
-/// parent has not reaped still has its facts.
+/// show it. On Linux and macOS an ended process that its parent has not reaped still has its facts.
+/// On Windows the parent may have ended long ago and its id may name another process by now, one
+/// that started after `pid` did.
 pub fn process_facts(pid: u32) -> Option<ProcessFacts> {
     #[cfg(target_os = "linux")]
     {
@@ -113,15 +114,14 @@ pub fn process_facts(pid: u32) -> Option<ProcessFacts> {
     {
         crate::macos::process_facts(pid)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
     {
-        let _ = pid;
-        None
+        crate::windows::process_facts(pid)
     }
 }
 
-/// The executable a process runs, with links resolved by the kernel. `None` as for
-/// `process_facts`, and for an ended process.
+/// The executable a process runs, with links resolved. `None` as for `process_facts`, and for an
+/// ended process.
 pub fn process_program(pid: u32) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
@@ -131,10 +131,9 @@ pub fn process_program(pid: u32) -> Option<PathBuf> {
     {
         crate::macos::process_program(pid)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
     {
-        let _ = pid;
-        None
+        crate::windows::process_program(pid)
     }
 }
 
@@ -162,10 +161,9 @@ pub fn process_children(pid: u32) -> Vec<u32> {
     {
         crate::macos::process_children(pid)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
     {
-        let _ = pid;
-        Vec::new()
+        crate::windows::process_children(pid)
     }
 }
 

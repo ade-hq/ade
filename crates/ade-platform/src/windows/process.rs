@@ -2,9 +2,12 @@
 //! that owns the process handle, and identity by pid plus creation time.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::OwnedHandle;
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,6 +16,9 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE,
 };
 use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, INFINITE,
@@ -29,8 +35,9 @@ use super::win::{check, is_code, owned, raw, signaled};
 use crate::api::process::{KILL_WAIT, MEMBERS_BOUND, SUPERVISOR_BOUND};
 use crate::{
     BootId, Containment, ExactSurvivor, ExitStatus, KillOutcome, LaunchSpec, Members,
-    NativeContext, PipedChild, PipedStdio, PlatformError, ProcessIdentity, ProcessSupervisor,
-    ProcessTree, RecordedTree, Signal, Stage, StopReport, Survivors, Trace, UnitState, UserId,
+    NativeContext, PipedChild, PipedStdio, PlatformError, ProcessFacts, ProcessIdentity,
+    ProcessSupervisor, ProcessTree, RecordedTree, Signal, Stage, StopReport, Survivors, Trace,
+    UnitState, UserId,
 };
 
 const POLL: Duration = Duration::from_millis(10);
@@ -751,19 +758,91 @@ fn matches_console_host_image(process: HANDLE) -> Option<bool> {
     }
 }
 
-/// The identity of `pid` while it runs; None once it has ended or no such process exists.
+/// `pid` while it runs; None once it has ended or no such process exists.
 /// A process ADE may not open belongs to another account, so it is none of ADE's.
-pub(super) fn live_identity(pid: u32) -> io::Result<Option<ProcessIdentity>> {
-    let process = match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
-        Ok(Some(process)) => process,
-        Ok(None) => return Ok(None),
-        Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if signaled(raw(&process)) {
-        return Ok(None);
+fn open_live(pid: u32) -> io::Result<Option<OwnedHandle>> {
+    match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
+        Ok(process) => Ok(process.filter(|process| !signaled(raw(process)))),
+        Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => Ok(None),
+        Err(error) => Err(error),
     }
-    Ok(Some(identity(pid, creation_time(raw(&process))?)))
+}
+
+/// The identity of `pid` while it runs, as `open_live` finds it.
+pub(super) fn live_identity(pid: u32) -> io::Result<Option<ProcessIdentity>> {
+    match open_live(pid)? {
+        Some(process) => Ok(Some(identity(pid, creation_time(raw(&process))?))),
+        None => Ok(None),
+    }
+}
+
+/// Every process of the machine with the id of the process that started it.
+fn parent_ids() -> io::Result<Vec<(u32, u32)>> {
+    // SAFETY: a snapshot of the process list takes no process id; the result is checked.
+    let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = Vec::new();
+    // SAFETY: a snapshot this function owns and an entry that holds its own size.
+    let mut more = unsafe { Process32FirstW(raw(&snapshot), &mut entry) };
+    while more != 0 {
+        found.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(raw(&snapshot), &mut entry) };
+    }
+    Ok(found)
+}
+
+pub(crate) fn process_facts(pid: u32) -> Option<ProcessFacts> {
+    // While the handle is open the id cannot be reused, so the snapshot shows the same process.
+    let process = open_live(pid).ok()??;
+    let start = creation_time(raw(&process)).ok()?;
+    let (_, parent) = parent_ids().ok()?.into_iter().find(|&(id, _)| id == pid)?;
+    Some(ProcessFacts { parent, start })
+}
+
+pub(crate) fn process_program(pid: u32) -> Option<PathBuf> {
+    let process = open_live(pid).ok()??;
+    let mut image = vec![0u16; 32_768];
+    let mut len = image.len() as u32;
+    // SAFETY: a process handle with limited query access; the buffer holds `len` units.
+    check(unsafe {
+        QueryFullProcessImageNameW(
+            raw(&process),
+            PROCESS_NAME_WIN32,
+            image.as_mut_ptr(),
+            &mut len,
+        )
+    })
+    .ok()?;
+    std::fs::canonicalize(OsString::from_wide(&image[..len as usize])).ok()
+}
+
+/// A process keeps its parent's id after the parent has ended. So a process that names `pid` and
+/// started before it is a child of an earlier process with that id.
+pub(crate) fn process_children(pid: u32) -> Vec<u32> {
+    let read = || {
+        let parent = open_live(pid).ok()??;
+        let started = creation_time(raw(&parent)).ok()?;
+        let mut children: Vec<u32> = parent_ids()
+            .ok()?
+            .into_iter()
+            .filter(|&(id, of)| of == pid && id != pid)
+            .map(|(id, _)| id)
+            .filter(|&id| {
+                open_live(id)
+                    .ok()
+                    .flatten()
+                    .and_then(|child| creation_time(raw(&child)).ok())
+                    .is_some_and(|child| child >= started)
+            })
+            .collect();
+        children.sort_unstable();
+        Some(children)
+    };
+    read().unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -809,6 +888,40 @@ mod tests {
         job.terminate(1).expect("end the job");
         child.wait().expect("reap the child");
         assert_eq!(member_identity(job.raw(), pid).expect("query"), None);
+    }
+
+    /// The facts of 1.5.4 on a child that this test keeps a handle to: they are there while it
+    /// runs and gone once it has ended.
+    #[test]
+    fn a_child_is_read_with_its_parent_start_and_program_until_it_ends() {
+        let ping = spawn::system_file("ping.exe").expect("the system directory");
+        let ping = OsString::from_wide(&ping);
+        // SAFETY: no arguments.
+        let me = unsafe { GetCurrentProcessId() };
+        let mut child = Command::new(&ping)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start a child");
+        let pid = child.id();
+        let facts = process_facts(pid);
+        let program = process_program(pid);
+        let children = process_children(me);
+        child.kill().expect("end the child");
+        child.wait().expect("reap the child");
+
+        let facts = facts.expect("facts of a live child");
+        assert_eq!(facts.parent, me);
+        assert!(facts.start >= process_facts(me).expect("own facts").start);
+        assert_eq!(program, std::fs::canonicalize(&ping).ok());
+        assert!(children.contains(&pid), "{children:?}");
+
+        assert_eq!(process_facts(pid), None);
+        assert_eq!(process_program(pid), None);
+        assert!(process_children(pid).is_empty());
+        assert!(!process_children(me).contains(&pid));
     }
 
     /// A console program started as `spawn_piped` starts it (`CREATE_NO_WINDOW`, in its job from
