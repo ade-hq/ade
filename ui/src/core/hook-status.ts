@@ -29,7 +29,10 @@ export type HookStatusKind =
   | "reported"
   /** A report arrived but not for this launch's session (`session_unverified`). */
   | "reported_unmatched"
-  /** The client's settings turn hooks off (`hooks_disabled`). */
+  /**
+   * ADE did not install its hooks for this launch (`hooks_disabled`): the client's settings turn
+   * hooks off or, for Qwen Code, ADE could not use its settings files. The note does not say which.
+   */
   | "off"
   /** The client is below the version that has hooks (`unsupported_version`). */
   | "too_old"

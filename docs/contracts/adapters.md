@@ -396,7 +396,7 @@ The notes above say that hooks are off, too old or not yet seen, and the UI turn
 | --- | --- | --- |
 | `none` | The terminal is not `running`, has no agent, or the client is OpenCode. | nothing |
 | `too_old` | Note `unsupported_version`. | problem |
-| `off` | Note `hooks_disabled` (Claude Code, Qwen Code). | problem |
+| `off` | Note `hooks_disabled` (Claude Code, Qwen Code): ADE did not install its hooks for this launch. For Qwen Code the note is the same when its settings turn hooks off and when ADE could not use its settings files, so a text must not claim that the settings turned them off. | problem |
 | `not_recognised` | Codex, note `launch_shape`. | problem |
 | `not_approved` | Codex, note `hooks_pending` without `launch_shape`. | problem |
 | `reported_unmatched` | Note `session_unverified`: a report arrived for another session. | problem |
