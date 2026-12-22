@@ -329,6 +329,7 @@ mod tests {
         collections::{BTreeMap, BTreeSet},
         ffi::{OsStr, OsString},
         fs,
+        io::Write,
         process::Command,
     };
 
@@ -440,6 +441,27 @@ mod tests {
         snapshot
     }
 
+    fn hosted_helper_required() -> bool {
+        let actions = std::env::var_os("GITHUB_ACTIONS");
+        let runner = std::env::var_os("RUNNER_ENVIRONMENT");
+        let github_actions = actions.as_deref() == Some(OsStr::new("true"));
+        let ci = std::env::var_os("CI").as_deref() == Some(OsStr::new("true"));
+        // Use independent job metadata so a missing indicator cannot turn a hosted proof into
+        // an offline run.
+        let github_job = github_actions
+            || std::env::var_os("GITHUB_RUN_ID").is_some()
+            || (ci && (runner.is_some() || std::env::var_os("RUNNER_OS").is_some()));
+        if !github_job {
+            return false;
+        }
+        assert!(github_actions, "ORCH-7 requires GITHUB_ACTIONS=true");
+        assert!(
+            runner.as_deref() == Some(OsStr::new("github-hosted")),
+            "ORCH-7 requires RUNNER_ENVIRONMENT=github-hosted"
+        );
+        true
+    }
+
     struct OrchardSource {
         case: &'static str,
         helper: &'static [u8],
@@ -470,6 +492,7 @@ mod tests {
             tree: &Path,
             home: &Path,
             manifest: &Manifest,
+            phase: &str,
         ) {
             let agents = fs::read_to_string(home.join("AGENTS.md")).unwrap();
             assert_eq!(agents.matches(self.case).count(), 1);
@@ -536,9 +559,7 @@ mod tests {
                 ctx.paths.file_id(&source).unwrap(),
                 ctx.paths.file_id(&installed).unwrap()
             );
-            if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
-                && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
-            {
+            if hosted_helper_required() {
                 let output = Command::new(installed)
                     .current_dir(skill)
                     .env_clear()
@@ -547,6 +568,7 @@ mod tests {
                 assert!(output.status.success(), "{}", output.status);
                 assert_eq!(output.stdout, self.stdout);
                 assert!(output.stderr.is_empty());
+                writeln!(std::io::stdout().lock(), "ORCH-7 phase={phase} match=true").unwrap();
             }
         }
     }
@@ -796,7 +818,7 @@ mod tests {
         let (applied_a, manifest_a) = project(Action::Apply);
         assert!(manifest_a.n > default.n);
         assert_inputs(&a_files);
-        a.assert_projected(&ctx, &tree, &home, &manifest_a);
+        a.assert_projected(&ctx, &tree, &home, &manifest_a, "initial-a");
         let live_a = files(&home);
 
         b.write(&tree);
@@ -809,7 +831,7 @@ mod tests {
         assert!(manifest_b.n > manifest_a.n);
         assert_ne!(manifest_b.revision, manifest_a.revision);
         assert_inputs(&b_files);
-        b.assert_projected(&ctx, &tree, &home, &manifest_b);
+        b.assert_projected(&ctx, &tree, &home, &manifest_b, "b");
         let live_b = files(&home);
 
         assert_refused(
@@ -842,6 +864,6 @@ mod tests {
         );
         assert_eq!(files(&home), live_a);
         assert_inputs(&a_files);
-        a.assert_projected(&ctx, &tree, &home, &restored);
+        a.assert_projected(&ctx, &tree, &home, &restored, "restored-a");
     }
 }
