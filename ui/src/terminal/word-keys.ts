@@ -11,12 +11,7 @@ export function wordMove(
   event: KeyLike,
   platform: Platform,
 ): string | undefined {
-  if (
-    !event.altKey ||
-    event.ctrlKey ||
-    event.metaKey ||
-    event.shiftKey
-  )
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
     return undefined;
   if (event.key === "ArrowLeft") return "\x1b[1;3D";
   if (event.key === "ArrowRight") return "\x1bf";
