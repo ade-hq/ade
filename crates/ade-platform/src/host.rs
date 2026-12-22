@@ -4,6 +4,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +107,7 @@ pub fn link_executable(target: &Path, link: &Path) -> std::io::Result<()> {
 }
 
 /// Copy the program `target` to `link` so that nobody who starts `link` ever finds half a program.
-/// The bytes go to a hidden sibling first, which takes the modification time of `target` (the
+/// The bytes go to a hidden sibling of its own (named for this call) first, which takes the modification time of `target` (the
 /// copy's check against the core compares size and that time); then one rename puts it in place of
 /// `link`, so `link` is the old file or the whole new one. When `link` cannot be replaced (on
 /// Windows a program that runs holds its file), the error comes back, `link` is untouched and the
@@ -115,10 +116,14 @@ pub fn copy_executable(target: &Path, link: &Path) -> std::io::Result<()> {
     let name = link
         .file_name()
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    // One staging name per call: two copies of one launcher at once (the installers of a launch
+    // do not share a lock) must not consume each other's file.
+    static COPIES: AtomicU64 = AtomicU64::new(0);
     let staging = link.with_file_name(format!(
-        ".{}.{}.new",
+        ".{}.{}.{}.new",
         name.to_string_lossy(),
-        std::process::id()
+        std::process::id(),
+        COPIES.fetch_add(1, Ordering::Relaxed)
     ));
     let result = stage_copy(target, &staging).and_then(|()| fs::rename(&staging, link));
     if result.is_err() {
@@ -195,7 +200,11 @@ pub fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, SystemTime};
+    use std::{
+        sync::Barrier,
+        thread,
+        time::{Duration, SystemTime},
+    };
 
     use super::*;
 
@@ -263,6 +272,42 @@ mod tests {
         // A source that is gone fails the same way.
         assert!(copy_executable(&dir.join("missing"), &dir.join("other.exe")).is_err());
         assert_eq!(names(&dir), ["ade-hook.exe", "core"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copies_of_one_launcher_at_once_do_not_consume_each_others_staging_file() {
+        let dir = scratch("copy-race");
+        let source = program(&dir, "core", b"the core", 2_000_000);
+        let link = dir.join("ade-hook.exe");
+        for _ in 0..20 {
+            let barrier = Barrier::new(8);
+            let results: Vec<std::io::Result<()>> = thread::scope(|scope| {
+                let copies: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            copy_executable(&source, &link)
+                        })
+                    })
+                    .collect();
+                copies
+                    .into_iter()
+                    .map(|copy| copy.join().unwrap())
+                    .collect()
+            });
+            if cfg!(windows) {
+                // Windows refuses a rename onto a file another call has open at that moment; the
+                // other calls still publish a whole program.
+                assert!(results.iter().any(|result| result.is_ok()));
+            } else {
+                for result in &results {
+                    result.as_ref().unwrap();
+                }
+            }
+            assert_eq!(fs::read(&link).unwrap(), b"the core");
+            assert_eq!(names(&dir), ["ade-hook.exe", "core"]);
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

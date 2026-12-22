@@ -102,7 +102,8 @@ pub const LAUNCHERS: [&str; 2] = ["ade-hook", "ade-mcp"];
 /// One exception, on Windows only, where a launcher is a copy of the core and not a link to it: a
 /// copy that is not the current core (see [`same_program`]) is replaced, so an update of ADE does
 /// not leave the old program behind for ever. A running hook may hold the copy open; then the old
-/// one stays for this launch, nothing fails, and the next launch tries again.
+/// one stays for this launch, nothing fails, and the next launch tries again. The first copy, when
+/// none is there, is made the same way (`copy_executable`), without removing anything first.
 pub(crate) fn ensure_stable_launcher(data: &Path, core: &Path, name: &str) -> std::io::Result<()> {
     ensure_launcher(host_os(), data, core, name, ade_platform::copy_executable)
 }
@@ -122,6 +123,12 @@ fn ensure_launcher(
         .expect("stable launcher install lock poisoned");
     let launcher = data.join("bin").join(name);
     if !launcher.is_file() {
+        if os == HostOs::Windows {
+            // The first copy goes in the way a refresh does: staged and renamed in place, with
+            // nothing removed first, so no start finds the name gone or half a program.
+            std::fs::create_dir_all(data.join("bin"))?;
+            return replace(core, &launcher);
+        }
         return ade_memory::launcher::install_link(data, core, name).map(|_| ());
     }
     if os == HostOs::Windows && !same_program(&launcher, core) {

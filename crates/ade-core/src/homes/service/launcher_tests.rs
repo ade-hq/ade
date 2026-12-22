@@ -102,19 +102,36 @@ fn linux_and_macos_leave_a_launcher_that_already_leads_to_a_program() {
 }
 
 #[test]
-fn a_missing_launcher_is_made_on_every_platform() {
+fn a_missing_launcher_is_made_on_every_platform_and_on_windows_by_the_staged_copy() {
     for os in [HostOs::Linux, HostOs::Macos, HostOs::Windows] {
         let scratch = tempfile::tempdir().unwrap();
         let data = scratch.path().join("data");
         let core = scratch.path().join("core");
         program(&core, b"core", 1_000_000);
-        ensure_launcher(os, &data, &core, "ade-hook", |_, _| {
-            panic!("nothing to replace: the launcher is not there")
+        let staged = Cell::new(0);
+        ensure_launcher(os, &data, &core, "ade-hook", |from, to| {
+            staged.set(staged.get() + 1);
+            ade_platform::copy_executable(from, to)
         })
         .unwrap();
         assert_eq!(
             fs::read(data.join("bin").join("ade-hook")).unwrap(),
             b"core"
         );
+        // Only Windows copies; elsewhere the launcher is a link and the replace step is not used.
+        assert_eq!(staged.get(), usize::from(os == HostOs::Windows), "{os:?}");
     }
+}
+
+#[test]
+fn a_first_windows_copy_that_cannot_be_made_is_an_error_and_leaves_nothing_behind() {
+    let scratch = tempfile::tempdir().unwrap();
+    let data = scratch.path().join("data");
+    let core = scratch.path().join("core");
+    program(&core, b"core", 1_000_000);
+    let refused = ensure_launcher(HostOs::Windows, &data, &core, "ade-hook.exe", |_, _| {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    });
+    assert!(refused.is_err());
+    assert!(!data.join("bin").join("ade-hook.exe").exists());
 }
