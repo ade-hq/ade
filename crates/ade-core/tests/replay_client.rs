@@ -85,6 +85,12 @@ impl PtySystem for ReplayPty {
         let mut settings_json: Value =
             serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
         let replace_forwarder = |hook: &mut Value| {
+            if hook.get("args").is_some() {
+                // The exec form (Windows): the entry names the forwarder alone.
+                assert_eq!(hook["command"], test_exe.to_str().unwrap());
+                hook["command"] = json!(FORWARDER);
+                return;
+            }
             let command = hook["command"].as_str().unwrap();
             let args = command.strip_prefix(&from).unwrap();
             hook["command"] = json!(format!("{to}{args}"));

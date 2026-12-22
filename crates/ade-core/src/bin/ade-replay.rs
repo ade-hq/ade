@@ -452,7 +452,9 @@ impl Replay {
 
 struct Hooks {
     forwarder: PathBuf,
-    quoted: String,
+    /// The quoted forwarder of the shell-string shape (Linux and macOS). `None` for the Windows
+    /// exec form, where each hook entry names the forwarder and its `args` itself.
+    quoted: Option<String>,
     settings: Value,
     templates: Value,
 }
@@ -460,22 +462,32 @@ struct Hooks {
 impl Hooks {
     fn load(path: &Path) -> io::Result<Self> {
         let settings: Value = serde_json::from_slice(&fs::read(path)?)?;
-        let quoted = settings["statusLine"]["command"]
-            .as_str()
-            .and_then(|line| line.strip_suffix(" --ade-hook claude_statusline"))
-            .ok_or_else(|| invalid("settings lack the ADE status line command"))?;
-        let program = quoted
-            .strip_prefix('\'')
-            .and_then(|path| path.strip_suffix('\''))
-            .map(|path| path.replace("'\\''", "'"))
-            .or_else(|| {
-                quoted
-                    .strip_prefix('"')
-                    .and_then(|path| path.strip_suffix('"'))
-                    .map(str::to_owned)
-            })
-            .filter(|path| quote_hook_argument(path) == quoted)
-            .ok_or_else(|| invalid("invalid ADE hook executable quoting"))?;
+        // Exec form (Windows): a hook entry has `args`, and its `command` is the forwarder's path.
+        let sample = &settings["hooks"]["Stop"][0]["hooks"][0];
+        let (program, quoted) = if sample["args"].is_array() {
+            let program = sample["command"]
+                .as_str()
+                .ok_or_else(|| invalid("invalid ADE hook executable"))?;
+            (program.to_owned(), None)
+        } else {
+            let quoted = settings["statusLine"]["command"]
+                .as_str()
+                .and_then(|line| line.strip_suffix(" --ade-hook claude_statusline"))
+                .ok_or_else(|| invalid("settings lack the ADE status line command"))?;
+            let program = quoted
+                .strip_prefix('\'')
+                .and_then(|path| path.strip_suffix('\''))
+                .map(|path| path.replace("'\\''", "'"))
+                .or_else(|| {
+                    quoted
+                        .strip_prefix('"')
+                        .and_then(|path| path.strip_suffix('"'))
+                        .map(str::to_owned)
+                })
+                .filter(|path| quote_hook_argument(path) == quoted)
+                .ok_or_else(|| invalid("invalid ADE hook executable quoting"))?;
+            (program, Some(quoted.to_owned()))
+        };
         let forwarder = PathBuf::from(program);
         if !forwarder.is_absolute()
             || !matches!(
@@ -487,15 +499,37 @@ impl Hooks {
         }
         Ok(Self {
             forwarder,
-            quoted: quoted.into(),
+            quoted,
             settings,
             templates: serde_json::from_str(HOOKS)?,
         })
     }
 
+    /// Whether `command` is the entry ADE registers for `args`. A hook entry of the exec form
+    /// names the forwarder and the whole argument list. The status line has no `args` field: its
+    /// one string must end with `suffix`, and on Windows its start is whatever name ADE chose for
+    /// the forwarder (the bare name, a path with forward slashes or a short path).
+    fn registered(&self, command: &Value, suffix: &str, args: &[&str]) -> bool {
+        if command["type"] != "command" {
+            return false;
+        }
+        let Some(quoted) = &self.quoted else {
+            return if command["args"].is_array() {
+                let mut expected = vec!["--ade-hook"];
+                expected.extend_from_slice(args);
+                command["command"].as_str() == self.forwarder.to_str()
+                    && command["args"] == json!(expected)
+            } else {
+                command["command"]
+                    .as_str()
+                    .is_some_and(|line| line.len() > suffix.len() && line.ends_with(suffix))
+            };
+        };
+        command["command"] == format!("{quoted}{suffix}")
+    }
+
     fn send(&self, command: &Value, suffix: &str, args: &[&str], payload: Value) -> io::Result<()> {
-        if command["type"] != "command" || command["command"] != format!("{}{suffix}", self.quoted)
-        {
+        if !self.registered(command, suffix, args) {
             return Err(invalid(format!("missing ADE hook: {}", args.join(" "))));
         }
         let body = serde_json::to_vec(&payload)?;

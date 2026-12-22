@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{LaunchSpec, quote_hook_argument};
+use ade_platform::{HostOs, LaunchSpec, hook_entry, host_os};
 use serde_json::json;
 
 use super::{Episode, Message, Reason, Signal};
@@ -200,6 +200,28 @@ impl Agent {
     }
 }
 
+/// The `hooks` of the `--settings` file for a Claude Code tab: one entry per event, written as
+/// the platform `os` needs it (`ade_platform::hook_entry`).
+pub(crate) fn claude_hooks(
+    os: HostOs,
+    executable: &str,
+) -> serde_json::Map<String, serde_json::Value> {
+    [
+        "UserPromptSubmit",
+        "PostToolUse",
+        "PermissionRequest",
+        "Stop",
+        "StopFailure",
+        "Notification",
+    ]
+    .into_iter()
+    .map(|event| {
+        let hook = hook_entry(os, executable, &["--ade-hook", "claude_hook", event]);
+        (event.to_owned(), json!([{ "hooks": [hook] }]))
+    })
+    .collect()
+}
+
 fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Option<InstalledHook> {
     let executable = std::env::current_exe().ok()?;
     let executable = executable.to_str()?;
@@ -215,27 +237,7 @@ fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Opt
             {
                 return None;
             }
-            let events = [
-                "UserPromptSubmit",
-                "PostToolUse",
-                "PermissionRequest",
-                "Stop",
-                "StopFailure",
-                "Notification",
-            ];
-            let hooks = events
-                .into_iter()
-                .map(|event| {
-                    let command = format!(
-                        "{} --ade-hook claude_hook {event}",
-                        quote_hook_argument(executable)
-                    );
-                    (
-                        event.to_owned(),
-                        json!([{ "hooks": [{ "type": "command", "command": command }] }]),
-                    )
-                })
-                .collect::<serde_json::Map<_, _>>();
+            let hooks = claude_hooks(host_os(), executable);
             let dir = service.platform.paths.dirs().runtime.join("agent-hooks");
             service.platform.paths.ensure_private_dir(&dir).ok()?;
             let settings = dir.join(format!("{}.json", uuid::Uuid::now_v7()));

@@ -1013,6 +1013,22 @@ mod compaction {
         serde_json::from_slice(&fs::read(&settings[1]).unwrap()).unwrap()
     }
 
+    /// The hook ends with these words: the end of its command string, or on Windows, where the
+    /// entry is in exec form, the end of its `args`.
+    fn ends_with_words(hook: &Value, words: &[&str]) -> bool {
+        match hook["args"].as_array() {
+            Some(args) => args
+                .iter()
+                .rev()
+                .zip(words.iter().rev())
+                .all(|(a, w)| a == w),
+            None => hook["command"]
+                .as_str()
+                .unwrap()
+                .ends_with(&words.join(" ")),
+        }
+    }
+
     fn assert_overlay(settings: &Value, enabled: bool) {
         let hooks = &settings["hooks"];
         let compact = hooks["SessionStart"]
@@ -1023,19 +1039,15 @@ mod compaction {
         assert_eq!(compact.is_some(), enabled);
         assert_eq!(hooks.get("PreCompact").is_some(), enabled);
         if let Some(compact) = compact {
-            assert!(
-                compact["hooks"][0]["command"]
-                    .as_str()
-                    .unwrap()
-                    .ends_with("SessionStart compact")
-            );
+            assert!(ends_with_words(
+                &compact["hooks"][0],
+                &["SessionStart", "compact"]
+            ));
             assert_eq!(hooks["PreCompact"][0]["matcher"], "auto|manual");
-            assert!(
-                hooks["PreCompact"][0]["hooks"][0]["command"]
-                    .as_str()
-                    .unwrap()
-                    .ends_with("PreCompact compact")
-            );
+            assert!(ends_with_words(
+                &hooks["PreCompact"][0]["hooks"][0],
+                &["PreCompact", "compact"]
+            ));
         }
     }
 

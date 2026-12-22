@@ -8,7 +8,8 @@ use std::{
 };
 
 use ade_platform::{
-    Environment, ExitStatus, LaunchSpec, PipedStdio, Platform, Signal, Stage, quote_hook_argument,
+    Environment, ExitStatus, HostOs, LaunchSpec, PipedStdio, Platform, Signal, Stage, hook_entry,
+    host_os, quote_hook_argument_for,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -450,7 +451,7 @@ impl LaunchPlan {
             let settings_path = generation_dir.join(SETTINGS_FILE);
             args.extend(["--settings".into(), utf8(&settings_path)?.into()]);
             state = AdapterState::Starting;
-            Some(settings(utf8(forwarder)?, owner_line))
+            Some(settings(host_os(), utf8(forwarder)?, owner_line))
         };
         let mut recorded_args = args.clone();
         if let Some(prompt) = prompt {
@@ -555,22 +556,7 @@ impl LaunchPlan {
         let Some(settings) = &mut self.settings else {
             return Ok(());
         };
-        let command = format!(
-            "{} --ade-hook claude_hook",
-            quote_hook_argument(utf8(forwarder)?)
-        );
-        settings["hooks"]["SessionStart"][0]["matcher"] = json!("startup|resume|clear");
-        let compact_start = json!({
-            "matcher": "compact",
-            "hooks": [{"type": "command", "command": format!("{command} SessionStart compact")}]
-        });
-        if let Some(groups) = settings["hooks"]["SessionStart"].as_array_mut() {
-            groups.push(compact_start);
-        }
-        settings["hooks"]["PreCompact"] = json!([{
-            "matcher": "auto|manual",
-            "hooks": [{"type": "command", "command": format!("{command} PreCompact compact")}]
-        }]);
+        add_compaction_hooks(settings, host_os(), utf8(forwarder)?);
         self.generation.compaction_hooks = true;
         Ok(())
     }
@@ -658,13 +644,30 @@ pub(crate) fn version_at_least(value: &str, minimum: (u32, u32, u32)) -> bool {
     (major, minor, patch) >= minimum
 }
 
-fn settings(forwarder: &str, owner_line: Option<&Value>) -> Value {
-    let command = quote_hook_argument(forwarder);
+/// The synchronous compaction hooks, added to the launch overlay of `settings`.
+fn add_compaction_hooks(settings: &mut Value, os: HostOs, forwarder: &str) {
+    let hook = |event: &str| {
+        hook_entry(
+            os,
+            forwarder,
+            &["--ade-hook", "claude_hook", event, "compact"],
+        )
+    };
+    settings["hooks"]["SessionStart"][0]["matcher"] = json!("startup|resume|clear");
+    let compact_start = json!({"matcher": "compact", "hooks": [hook("SessionStart")]});
+    if let Some(groups) = settings["hooks"]["SessionStart"].as_array_mut() {
+        groups.push(compact_start);
+    }
+    settings["hooks"]["PreCompact"] =
+        json!([{"matcher": "auto|manual", "hooks": [hook("PreCompact")]}]);
+}
+
+fn settings(os: HostOs, forwarder: &str, owner_line: Option<&Value>) -> Value {
     let hooks = EVENTS
         .iter()
         .map(|event| {
-            let hook = format!("{command} --ade-hook claude_hook {event}");
-            let mut group = json!({ "hooks": [{ "type": "command", "command": hook }] });
+            let hook = hook_entry(os, forwarder, &["--ade-hook", "claude_hook", *event]);
+            let mut group = json!({ "hooks": [hook] });
             // Process exits are settled by the PTY. These reasons switch sessions
             // within the same process and still need ordered reports.
             if *event == "SessionEnd" {
@@ -673,8 +676,13 @@ fn settings(forwarder: &str, owner_line: Option<&Value>) -> Value {
             ((*event).into(), json!([group]))
         })
         .collect::<Map<_, _>>();
-    let mut line =
-        json!({ "type": "command", "command": format!("{command} --ade-hook claude_statusline") });
+    let mut line = json!({
+        "type": "command",
+        "command": format!(
+            "{} --ade-hook claude_statusline",
+            quote_hook_argument_for(os, forwarder)
+        ),
+    });
     for field in ["padding", "refreshInterval"] {
         if let Some(value) = owner_line.and_then(|line| line.get(field)) {
             line[field] = value.clone();
@@ -730,3 +738,6 @@ fn utf8(path: &Path) -> io::Result<&str> {
         )
     })
 }
+
+#[cfg(test)]
+mod hook_shape_tests;

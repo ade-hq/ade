@@ -1,6 +1,9 @@
 //! Owner notifications follow recorded state for a live agent generation.
 
 mod agent;
+/// The writer of a Claude tab's hooks, for the reference test of its Linux and macOS output.
+#[cfg(test)]
+pub(crate) use agent::claude_hooks;
 mod telegram;
 #[cfg(test)]
 mod tests;
