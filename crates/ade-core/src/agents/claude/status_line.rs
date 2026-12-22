@@ -17,7 +17,7 @@
 //!
 //! Linux and macOS keep the quoted string they always had.
 
-use std::{ffi::OsStr, fs, io, path::Path};
+use std::{ffi::OsStr, io, path::Path};
 
 use ade_platform::{
     Environment, HostOs, Platform, Stage, host_os, quote_hook_argument_for, short_path,
@@ -25,7 +25,7 @@ use ade_platform::{
 use serde_json::json;
 
 use super::LaunchPlan;
-use crate::wire::agents::AccountClient;
+use crate::{homes::service::ensure_stable_launcher, wire::agents::AccountClient};
 
 /// The launcher's stem under `<data>/bin/`. Codex's hook entries name `<data>/bin/ade-hook`
 /// with no extension (homes.md 3.2); this launcher is the one with the extension Windows needs
@@ -135,31 +135,15 @@ pub(super) fn status_line(os: HostOs, forwarder: &str, facts: &Facts) -> StatusL
     StatusLine::OwnerKept
 }
 
-/// Whether `link` already is the program `core`: the same size and modification time (a copy on
-/// Windows keeps both; a link on Linux and macOS is the file itself).
-fn same_program(link: &Path, core: &Path) -> bool {
-    let (Ok(link), Ok(core)) = (fs::metadata(link), fs::metadata(core)) else {
-        return false;
-    };
-    let (Ok(link_time), Ok(core_time)) = (link.modified(), core.modified()) else {
-        return false;
-    };
-    link.is_file() && link.len() == core.len() && link_time == core_time
-}
-
 /// Makes `<data>/bin/ade-hook.exe` (Windows; `ade-hook` elsewhere) the current core binary, the
 /// way `ade-memory`'s launcher is made (`ade_memory::launcher`), and returns its file name. On
-/// Windows that is a copy, so no administrator right is needed. A copy that a running status
-/// line holds open cannot be replaced there; the one in place still starts, so it stays.
+/// Windows that is a copy, so no administrator right is needed. It is the copy Codex's entries
+/// name without the extension, kept current by the same function (`ensure_stable_launcher`): a
+/// copy of an older core is replaced, and one that a running status line holds open stays for
+/// this launch, so a launch never fails for it while a program is there.
 fn ensure_hook_launcher(data: &Path, core: &Path) -> io::Result<String> {
     let name = ade_memory::launcher::exe_file_name(HOOK_LAUNCHER);
-    let link = data.join("bin").join(&name);
-    if !same_program(&link, core)
-        && let Err(error) = ade_memory::launcher::install_link(data, core, &name)
-        && !link.is_file()
-    {
-        return Err(error);
-    }
+    ensure_stable_launcher(data, core, &name)?;
     Ok(name)
 }
 

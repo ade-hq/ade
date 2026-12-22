@@ -101,8 +101,41 @@ pub fn link_executable(target: &Path, link: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        fs::copy(target, link).map(|_| ())
+        copy_executable(target, link)
     }
+}
+
+/// Copy the program `target` to `link` so that nobody who starts `link` ever finds half a program.
+/// The bytes go to a hidden sibling first, which takes the modification time of `target` (the
+/// copy's check against the core compares size and that time); then one rename puts it in place of
+/// `link`, so `link` is the old file or the whole new one. When `link` cannot be replaced (on
+/// Windows a program that runs holds its file), the error comes back, `link` is untouched and the
+/// sibling is gone.
+pub fn copy_executable(target: &Path, link: &Path) -> std::io::Result<()> {
+    let name = link
+        .file_name()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let staging = link.with_file_name(format!(
+        ".{}.{}.new",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let result = stage_copy(target, &staging).and_then(|()| fs::rename(&staging, link));
+    if result.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    result
+}
+
+fn stage_copy(target: &Path, staging: &Path) -> std::io::Result<()> {
+    fs::copy(target, staging)?;
+    let modified = fs::metadata(target)?.modified()?;
+    // Windows' own copy keeps the time already; setting it makes the check independent of that.
+    // The copy is whole either way, so a refusal here is not an error.
+    if let Ok(file) = fs::File::options().write(true).open(staging) {
+        let _ = file.set_modified(modified);
+    }
+    Ok(())
 }
 
 /// The 8.3 short form of an existing path, on Windows where the volume keeps short names. Where it
@@ -157,5 +190,79 @@ pub fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
     {
         let _ = path;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ade-host-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn program(dir: &Path, name: &str, bytes: &[u8], age: u64) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(age))
+            .unwrap();
+        path
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_copied_program_keeps_the_modification_time_of_its_source() {
+        let dir = scratch("copy-time");
+        let source = program(&dir, "core", b"core bytes", 1_000_000);
+        let link = dir.join("ade-hook.exe");
+        copy_executable(&source, &link).unwrap();
+        assert_eq!(fs::read(&link).unwrap(), b"core bytes");
+        assert_eq!(
+            fs::metadata(&link).unwrap().modified().unwrap(),
+            fs::metadata(&source).unwrap().modified().unwrap()
+        );
+        assert_eq!(names(&dir), ["ade-hook.exe", "core"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_replaces_the_old_program_whole_and_leaves_nothing_beside_it() {
+        let dir = scratch("copy-replace");
+        let source = program(&dir, "core", b"the newer core", 2_000_000);
+        let link = program(&dir, "ade-hook.exe", b"old", 1_000_000);
+        copy_executable(&source, &link).unwrap();
+        assert_eq!(fs::read(&link).unwrap(), b"the newer core");
+        assert_eq!(names(&dir), ["ade-hook.exe", "core"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_that_cannot_land_leaves_the_place_as_it_was_and_no_stray_file() {
+        let dir = scratch("copy-refused");
+        let source = program(&dir, "core", b"the newer core", 2_000_000);
+        // A directory cannot be replaced by a file, on any platform: the rename is refused.
+        let link = dir.join("ade-hook.exe");
+        fs::create_dir(&link).unwrap();
+        assert!(copy_executable(&source, &link).is_err());
+        assert!(link.is_dir());
+        assert_eq!(names(&dir), ["ade-hook.exe", "core"]);
+        // A source that is gone fails the same way.
+        assert!(copy_executable(&dir.join("missing"), &dir.join("other.exe")).is_err());
+        assert_eq!(names(&dir), ["ade-hook.exe", "core"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

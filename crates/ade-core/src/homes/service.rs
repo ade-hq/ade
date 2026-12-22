@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use ade_platform::{Paths, Platform};
+use ade_platform::{HostOs, Paths, Platform, host_os};
 
 use super::{
     Client, ProjectionError, Reason, Roots, StdFs,
@@ -98,15 +98,49 @@ pub const LAUNCHERS: [&str; 2] = ["ade-hook", "ade-mcp"];
 
 /// Leave live launchers in place and repair dangling links. A role launch and a projection may
 /// both ask for the same launcher, so keep the existence check and repair together.
+///
+/// One exception, on Windows only, where a launcher is a copy of the core and not a link to it: a
+/// copy that is not the current core (see [`same_program`]) is replaced, so an update of ADE does
+/// not leave the old program behind for ever. A running hook may hold the copy open; then the old
+/// one stays for this launch, nothing fails, and the next launch tries again.
 pub(crate) fn ensure_stable_launcher(data: &Path, core: &Path, name: &str) -> std::io::Result<()> {
+    ensure_launcher(host_os(), data, core, name, ade_platform::copy_executable)
+}
+
+/// [`ensure_stable_launcher`] for the platform `os`, with the step that puts the current core in
+/// place of a copy given as `replace(core, launcher)`, so a test on Linux covers the Windows rule.
+fn ensure_launcher(
+    os: HostOs,
+    data: &Path,
+    core: &Path,
+    name: &str,
+    replace: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _install = INSTALL
         .lock()
         .expect("stable launcher install lock poisoned");
-    if data.join("bin").join(name).is_file() {
-        return Ok(());
+    let launcher = data.join("bin").join(name);
+    if !launcher.is_file() {
+        return ade_memory::launcher::install_link(data, core, name).map(|_| ());
     }
-    ade_memory::launcher::install_link(data, core, name).map(|_| ())
+    if os == HostOs::Windows && !same_program(&launcher, core) {
+        // A refusal (a running hook holds the file) leaves the old copy, which still starts.
+        let _ = replace(core, &launcher);
+    }
+    Ok(())
+}
+
+/// Whether the copy `launcher` already is the program `core`: the same size and modification time
+/// (`copy_executable` gives the copy the time of its source).
+pub(crate) fn same_program(launcher: &Path, core: &Path) -> bool {
+    let (Ok(launcher), Ok(core)) = (std::fs::metadata(launcher), std::fs::metadata(core)) else {
+        return false;
+    };
+    let (Ok(launcher_time), Ok(core_time)) = (launcher.modified(), core.modified()) else {
+        return false;
+    };
+    launcher.is_file() && launcher.len() == core.len() && launcher_time == core_time
 }
 
 /// Makes every launcher a projected Codex entry names, as links under `<data>/bin` to the core
@@ -322,6 +356,9 @@ fn run_with_owner_trees(
         Action::Resolve(pause, choice) => projector.resolve(pause, choice).map(Outcome::Resolved),
     }
 }
+
+#[cfg(test)]
+mod launcher_tests;
 
 #[cfg(test)]
 mod tests {

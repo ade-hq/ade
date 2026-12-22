@@ -190,28 +190,12 @@ fn the_hook_launcher_is_made_once_and_named_for_the_host() {
     let scratch = tempfile::tempdir().unwrap();
     let data = scratch.path().join("data");
     let core = scratch.path().join("ade-core-binary");
-    fs::write(&core, b"core").unwrap();
+    std::fs::write(&core, b"core").unwrap();
     let name = ensure_hook_launcher(&data, &core).unwrap();
     assert_eq!(name, ade_memory::launcher::exe_file_name(HOOK_LAUNCHER));
     let launcher = data.join("bin").join(&name);
     assert!(launcher.is_file());
-    assert_eq!(fs::read(&launcher).unwrap(), b"core");
-    // A second launch finds it current and leaves it.
-    assert!(same_program(&launcher, &core));
+    assert_eq!(std::fs::read(&launcher).unwrap(), b"core");
+    // A second launch finds it there and still names it.
     assert_eq!(ensure_hook_launcher(&data, &core).unwrap(), name);
-}
-
-#[test]
-fn a_launcher_of_an_older_core_is_replaced() {
-    let scratch = tempfile::tempdir().unwrap();
-    let data = scratch.path().join("data");
-    let old = scratch.path().join("old-core");
-    let new = scratch.path().join("new-core");
-    fs::write(&old, b"old").unwrap();
-    fs::write(&new, b"newer core").unwrap();
-    let name = ensure_hook_launcher(&data, &old).unwrap();
-    let launcher = data.join("bin").join(&name);
-    assert!(!same_program(&launcher, &new));
-    ensure_hook_launcher(&data, &new).unwrap();
-    assert_eq!(fs::read(&launcher).unwrap(), b"newer core");
 }
