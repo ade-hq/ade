@@ -35,6 +35,7 @@ import {
   PlayIcon,
   StopIcon,
 } from "../shell/icons";
+import { aboveKeyboard } from "../shell/keyboard";
 import { placeUnder } from "../shell/MoreMenu";
 import {
   LaunchNotice,
@@ -636,9 +637,9 @@ export function RoleTabHeader(props: {
   };
   const noTargetReason = () => {
     if (moveTargets().length) return undefined;
-    if (originBars(accounts(), currentAccount())) return text.moveOnlyCreated;
-    return signInBars(accounts(), currentAccount())
-      ? text.moveSignedOut
+    if (signInBars(accounts(), currentAccount())) return text.moveSignedOut;
+    return originBars(accounts(), currentAccount())
+      ? text.moveOnlyCreated
       : text.moveNoTarget;
   };
   // The move of this role, read again until it settles. One read that fails
@@ -910,6 +911,25 @@ export function RoleTabHeader(props: {
     optionsOpen,
     () => optionsAnchor,
     () => optionsPanel,
+  );
+  // The keyboard shortens the replacement's fields: the one being typed in
+  // comes back into view.
+  createEffect(replacing, (open) =>
+    open
+      ? aboveKeyboard(
+          () => optionsPanel,
+          () => {
+            const field = document.activeElement;
+            if (
+              optionsPanel?.contains(field) &&
+              field?.matches(
+                'textarea, input:not([type="radio"], [type="checkbox"])',
+              )
+            )
+              field.scrollIntoView({ block: "nearest" });
+          },
+        )
+      : undefined,
   );
 
   createEffect(optionsOpen, (open) => {

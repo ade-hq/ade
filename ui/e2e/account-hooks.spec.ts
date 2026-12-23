@@ -664,15 +664,17 @@ for (const language of ["ru", "en"] as const) {
         ).toHaveCount(0);
       });
 
-      test("with only such accounts left the move names the reason", async ({
-        page,
-      }) => {
-        const { change } = await openMenu(page, [
-          codex(keyAccount, text.current, "created"),
-          codex(adoptedTarget, text.adopted, "adopted"),
-        ]);
-        await expect(change).toHaveAccessibleDescription(text.onlyCreated);
-      });
+      for (const state of ["signed_in", "signed_out"] as const)
+        test(`with only such accounts left, ${state}, the move names the reason`, async ({
+          page,
+        }) => {
+          const adopted = codex(adoptedTarget, text.adopted, "adopted");
+          const { change } = await openMenu(page, [
+            codex(keyAccount, text.current, "created"),
+            { ...adopted, sign_in: { ...adopted.sign_in, state } },
+          ]);
+          await expect(change).toHaveAccessibleDescription(text.onlyCreated);
+        });
 
       // ADE-482: the line under the item is in view, whole and heard once.
       for (const [name, state, said] of [
@@ -685,6 +687,8 @@ for (const language of ["ru", "en"] as const) {
           const target = codex(createdTarget, text.created, "created");
           const { header, change } = await openMenu(page, [
             codex(keyAccount, text.current, "created"),
+            // Its origin bars this one; the sign-in is the reason to name.
+            codex(adoptedTarget, text.adopted, "adopted"),
             { ...target, sign_in: { ...target.sign_in, state } },
           ]);
           const menu = header.locator(".role-tab-menu");

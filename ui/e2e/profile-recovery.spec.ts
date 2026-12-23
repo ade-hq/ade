@@ -1064,6 +1064,62 @@ for (const language of ["en", "ru"] as const) {
     expect(backend.writes()).toEqual([]);
   });
 
+  test(`${language} phone replacement stays above the keyboard while a note is typed`, async ({
+    page,
+  }, info) => {
+    await fixture(page);
+    const { form, header } = await open(page, language, 390);
+    const sheet = header.getByRole("dialog", { name: text.form });
+    await form.getByRole("radio", { name: text.fresh }).check();
+    const noteField = form.getByRole("textbox", { name: text.note });
+    await noteField.click();
+    // A phone's keyboard shortens what is in view, not the layout.
+    const keyboard = (height: number, offsetTop: number) =>
+      page.evaluate(
+        ({ height, offsetTop }) => {
+          const viewport = window.visualViewport!;
+          for (const [name, value] of Object.entries({ height, offsetTop }))
+            Object.defineProperty(viewport, name, {
+              configurable: true,
+              get: () => value,
+            });
+          viewport.dispatchEvent(new Event("resize"));
+        },
+        { height, offsetTop },
+      );
+    for (const offsetTop of [0, 40]) {
+      await keyboard(508, offsetTop);
+      const top = (await sheet.boundingBox())!.y;
+      expect(top).toBeGreaterThanOrEqual(offsetTop);
+      for (const target of [
+        form.getByRole("heading", { name: text.form }),
+        noteField,
+        form.getByRole("button", { name: text.replace, exact: true }),
+        form.getByRole("button", { name: text.cancelReplace, exact: true }),
+      ]) {
+        await expect(target).toBeInViewport({ ratio: 1 });
+        const box = (await target.boundingBox())!;
+        expect(box.y).toBeGreaterThanOrEqual(offsetTop);
+        expect(box.y + box.height).toBeLessThanOrEqual(offsetTop + 508);
+      }
+      await expectClearOfFooter(noteField);
+    }
+    await noteField.pressSequentially("Keep");
+    await expect(noteField).toBeFocused();
+    await shot(page, {
+      path: info.outputPath(`ade-478-panel-keyboard-${language}-390.png`),
+      animations: "disabled",
+    });
+    await keyboard(844, 0);
+    await expect
+      .poll(async () => {
+        const box = (await sheet.boundingBox())!;
+        return Math.abs(box.y + box.height - 844);
+      })
+      .toBeLessThan(1);
+    await expect(noteField).toHaveValue("Keep");
+  });
+
   test(`${language} phone running replacement keeps confirmation actions reachable`, async ({
     page,
   }) => {

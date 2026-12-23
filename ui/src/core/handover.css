@@ -386,12 +386,16 @@
 }
 
 @media (max-width: 43.99rem) {
-  /* A sheet on the window's bottom edge, as high as its form and at most as
-     the window. The place that placeUnder writes is for wider windows. */
+  /* A sheet on the window's bottom edge or above the phone's keyboard, as
+     high as its form and at most as what is in view. The place that
+     placeUnder writes is for wider windows. */
   .role-options-popover[data-wide]:has(> .handover-panel) {
     --handover-sheet-top: max(var(--space-2), env(safe-area-inset-top, 0px));
-    inset: auto env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px) !important;
-    max-block-size: calc(100dvh - var(--handover-sheet-top)) !important;
+    inset: auto env(safe-area-inset-right, 0px) var(--sheet-keyboard, 0px)
+      env(safe-area-inset-left, 0px) !important;
+    max-block-size: calc(
+      var(--sheet-viewport, 100dvh) - var(--handover-sheet-top)
+    ) !important;
     inline-size: auto;
     padding-block-end: env(safe-area-inset-bottom, 0px);
   }
@@ -430,7 +434,7 @@
 
 @media (max-width: 43.99rem) and (max-height: 38rem) {
   .role-options-popover[data-wide]:has(> .handover-panel) {
-    block-size: calc(100dvh - var(--handover-sheet-top));
+    block-size: calc(var(--sheet-viewport, 100dvh) - var(--handover-sheet-top));
   }
 }
 
