@@ -265,9 +265,9 @@ A relaunch with a new session and its preview follow the same rules.
 
 ### An overloaded model
 
-Contract of ADE-505, not built yet. A provider can refuse a request because the model has no
-capacity at that moment. That is no limit of the account: Claude Code's documentation says that
-such a refusal [does not count against the quota](https://code.claude.com/docs/en/errors#api-error-repeated-529-overloaded-errors),
+A provider can refuse a request because the model has no capacity at that moment. That is no limit
+of the account: Claude Code's documentation says that such a refusal
+[does not count against the quota](https://code.claude.com/docs/en/errors#api-error-repeated-529-overloaded-errors),
 concerns all users and is tracked per model. The core remembers it for a while and starts new work
 on another model. Event: a lead starts five workers one after another while the model is
 overloaded, and each of them stands with a failed first turn.
@@ -324,7 +324,7 @@ session goes on.
 | --- | --- |
 | a start that ADE routes: a worker, a reviewer, a role without a session to resume | the tuple has the blocker `capacity_block` with its end. The next option of the usual order is taken: another model or, with Codex only, the same model at a lower effort where the kind lists it |
 | an exact `override` | refused with the same blocker, as by any other gate |
-| a start for which the caller names the client and model | not refused. The form tells a person about the overload before the press |
+| a start for which the caller names the client and model | not refused. The form tells a person about the overload before the press: the preview of a new session on that model has the reason `capacity_block` and `retry_at` beside the account it would take |
 | a restart, a resume by hand, a window's restore | goes on with its model |
 | a move at a limit | a session that can be carried goes to the same model on another account, since a transient overload is no reason to lose its history, and the move itself starts no turn. A move that needs a new session is a start |
 | a failback | is not begun and keeps its one chance. The first idle look after the end takes it |
@@ -360,8 +360,8 @@ does not count, and a wait for the end is computed again at each tick and is nev
 minutes. Event: a computer with two systems starts with its clock some hours ahead and then corrects
 it. A clock that jumps ahead ends the block early, which costs one failed turn at most.
 
-**Words.** No line says when the overload will be over, because nobody knows;
-it names the next try.
+**Words.** The core gives the reasons and the times; the lines are not on the screens yet (ADE-560).
+No line says when the overload will be over, because nobody knows; it names the next try.
 
 | Place | Russian | English |
 | --- | --- | --- |
