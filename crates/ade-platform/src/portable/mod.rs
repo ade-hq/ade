@@ -1,6 +1,7 @@
 //! Pure algorithms that serve one OS but contain no `cfg`, so their unit tests run on Linux on
 //! every change (contract, section 0).
 
+pub mod core_task;
 pub mod env;
 pub mod locale;
 pub mod names;
