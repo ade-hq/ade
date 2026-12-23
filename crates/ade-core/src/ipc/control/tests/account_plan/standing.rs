@@ -6,6 +6,7 @@ use super::{
 };
 
 mod restart;
+mod stopped_work;
 
 const PROVED: &str = "recovery.limit_reset_proved";
 const STANDS: &str = "recovery.stands_after_reset";
