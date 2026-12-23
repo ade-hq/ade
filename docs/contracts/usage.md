@@ -471,7 +471,29 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "ends_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
       "ends_by": { "description": "reset: resets_at; length: read_at plus the window's length, inferred; none: no known end.", "enum": ["reset", "length", "none"] },
       "state": { "enum": ["current", "reset", "ended"] },
-      "forecast": { "$ref": "#/$defs/UsageForecast" }
+      "forecast": { "$ref": "#/$defs/UsageForecast" },
+      "room_percent": { "description": "Percentage points left for a new worker (usage.md 2.8). Absent without a percent or a current window.", "type": "number", "minimum": 0, "maximum": 100 }
+    }
+  },
+  "UsagePace": {
+    "description": "Whether an account slows down for new starts near its limits, and why it does now (usage.md 2.8). until: with full only, when the slowdown comes back by itself.",
+    "type": "object",
+    "required": ["mode", "reasons"],
+    "properties": {
+      "mode": { "enum": ["slowed", "full"] },
+      "until": { "$ref": "#/$defs/Timestamp" },
+      "reasons": { "description": "Empty when nothing holds yet, and with full.", "type": "array", "items": { "$ref": "#/$defs/UsagePaceReason" } }
+    }
+  },
+  "UsagePaceReason": {
+    "type": "object",
+    "required": ["reason", "window", "used_percent", "until"],
+    "properties": {
+      "reason": { "enum": ["no_room", "reserve_reached", "new_worker_room", "high_risk_margin", "claude_week_spare", "weekly_pace"] },
+      "window": { "type": "string", "minLength": 1, "maxLength": 64 },
+      "used_percent": { "description": "100 for a window the vendor reports as reached.", "type": "number", "minimum": 0, "maximum": 100 },
+      "until": { "description": "The reset of the window; null when unknown.", "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+      "runs_out_at": { "description": "weekly_pace only: when new starts end at this rate.", "$ref": "#/$defs/Timestamp" }
     }
   },
   "UsageLimitsReading": {
@@ -547,7 +569,8 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "qwen_console_why": { "description": "Why the console has no monthly reading when the row shows the stored CLI quota error.", "$ref": "common.schema.json#/$defs/UsageNoneWhy" },
       "ceiling": { "$ref": "#/$defs/UsageLimitShare" },
       "projects": { "description": "Every live related project; no cap (usage.md 5.9).", "type": "array", "items": { "$ref": "#/$defs/UsageLimitsProject" } },
-      "metered": {"type":"boolean"}
+      "metered": {"type":"boolean"},
+      "pace": { "description": "On subscriptions only.", "$ref": "#/$defs/UsagePace" }
     }
   },
   "usage_limits_args": {

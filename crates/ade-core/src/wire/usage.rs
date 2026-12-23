@@ -82,6 +82,15 @@ wire_enum!(UsageForecastVerdict {
     RunsOutBeforeReset,
     NotEnoughData
 });
+wire_enum!(UsagePaceMode { Slowed, Full });
+wire_enum!(UsagePaceReasonCode {
+    NoRoom,
+    ReserveReached,
+    NewWorkerRoom,
+    HighRiskMargin,
+    ClaudeWeekSpare,
+    WeeklyPace
+});
 wire_enum!(UsageForecastUncertainty {
     Approximate,
     Variable
@@ -180,6 +189,28 @@ pub struct UsageLimitWindow {
     pub state: UsageWindowState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forecast: Option<UsageForecast>,
+    /// Percentage points left for a new worker (usage.md 2.8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_percent: Option<Number>,
+}
+
+/// Whether an account slows down near its limits, and why it does now (usage.md 2.8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsagePace {
+    pub mode: UsagePaceMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
+    pub reasons: Vec<UsagePaceReason>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsagePaceReason {
+    pub reason: UsagePaceReasonCode,
+    pub window: String,
+    pub used_percent: Number,
+    pub until: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_out_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +301,9 @@ pub struct UsageLimitsAccount {
     pub qwen_console_why: Option<UsageNoneWhy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ceiling: Option<UsageLimitShare>,
+    /// On subscriptions only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace: Option<UsagePace>,
     pub projects: Vec<UsageLimitsProject>,
 }
 
