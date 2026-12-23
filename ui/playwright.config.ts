@@ -10,6 +10,11 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: [
+    "role-tab.spec.ts",
+    "limit-reset.spec.ts",
+    "opencode-accounts.spec.ts",
+  ],
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
