@@ -12,6 +12,8 @@ import {
   onSettled,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
+import { HooksQuestion } from "../clients/HooksQuestion";
+import { createModelOptions } from "../clients/ModelPicker";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientModel } from "../team/session";
 import type {
@@ -32,6 +34,7 @@ import {
   useRoleControl,
 } from "./RoleControl";
 import { roleStateLabel, UnreadMail } from "./RoleTabHeader";
+import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.team;
@@ -152,6 +155,12 @@ function RoleRow(props: {
             shown={props.terminal.unread_mail}
             count={props.terminal.unread_mail_count}
           />
+          <HookStatusChip
+            terminal={props.terminal}
+            launchNoticeShown={
+              unverifiedLaunch(control(), props.terminal.generation) !== null
+            }
+          />
         </AgentRowName>
         <Show when={control()}>
           {(current) => <RoleControlLine control={current()} id={controlId} />}
@@ -214,7 +223,12 @@ function RosterLaunch(props: {
   const control = useRoleControl(() => props.roleId);
   const words = strings.control.role;
   return (
-    <Show when={unverifiedLaunch(control(), props.terminal.generation)}>
+    <Show
+      when={
+        !explainsLaunch(props.terminal) &&
+        unverifiedLaunch(control(), props.terminal.generation)
+      }
+    >
       <div class="roster-launch" data-launch="unverified">
         <span class="agent-row-launch" role="status">
           {words.unverified}
@@ -338,6 +352,23 @@ function WaitingRow(props: {
       </Show>
     </div>
   );
+}
+
+/** The row starts at one press, with no form to say what Codex will ask. */
+function WaitingRowQuestion(props: {
+  controls: ProjectTerminalActions;
+  role: Common_AdapterRole;
+}) {
+  const options = createModelOptions(props.controls.accounts, () =>
+    props.role.client === "codex"
+      ? {
+          client: props.role.client,
+          project_id: props.controls.projectId(),
+          role_id: props.role.id,
+        }
+      : undefined,
+  );
+  return <HooksQuestion live={options} />;
 }
 
 /**
@@ -602,6 +633,7 @@ export function CoreRoster(props: {
               {(item) => (
                 <li class="roster-item">
                   <WaitingRow controls={props.controls} role={item()} />
+                  <WaitingRowQuestion controls={props.controls} role={item()} />
                 </li>
               )}
             </For>

@@ -173,6 +173,7 @@ impl Service {
         result.default_model = None;
         result.models.clear();
         result.refresh_throttled = None;
+        result.codex_hooks_question = None;
         Ok(result)
     }
 }

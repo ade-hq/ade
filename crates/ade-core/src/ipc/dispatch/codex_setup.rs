@@ -60,6 +60,7 @@ impl Service {
         let (generation, managed) = self.dialogue_generation(&args.terminal_id, true)?;
         if generation.binding.client != AccountClient::Codex
             || generation.binding.session.verification != AdapterVerification::Pending
+            || !generation.profile.current()
         {
             return Err(setup_changed());
         }

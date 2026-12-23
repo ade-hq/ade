@@ -387,6 +387,24 @@ pub(super) fn active_route(
     Ok((selected_kind, review))
 }
 
+/// The plan's accounts an unattended change of account passes over: the new session would stop at
+/// Codex's question, or run unseen, with nobody there.
+pub(super) fn needing_person(
+    service: &Service,
+    db: &SharedStore,
+    plan: &EffectiveAccountPlan,
+) -> Result<Vec<String>> {
+    let mut accounts = Vec::new();
+    {
+        let store = db.lock().expect("store poisoned");
+        for (id, _) in crate::accounts::gate::managed::entries(&plan.plan) {
+            accounts.extend(store.account(id).map_err(store_failure)?);
+        }
+    }
+    accounts.retain(|row| service.codex_needs_person(row));
+    Ok(accounts.into_iter().map(|row| row.account.id).collect())
+}
+
 pub(super) fn move_skips(
     error: &super::Failure,
     excluded: &BTreeSet<String>,

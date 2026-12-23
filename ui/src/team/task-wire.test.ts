@@ -4,7 +4,7 @@ import type {
   Common_TaskCiRequirement,
   Common_TaskDetail,
 } from "../ipc/wire.generated";
-import { checksOf } from "./task-wire";
+import { checksOf, summaryTask } from "./task-wire";
 
 // ADE-171 review B2 (rounds 1 and 2): «Проверки» says what the core says of
 // the head. Each required job is listed by the receipt the core decides by,
@@ -184,6 +184,20 @@ describe("checksOf", () => {
     expect(checks?.status).toBe("running");
     expect(checks?.required).toBeUndefined();
     expect(checks?.items.map((item) => item.name)).toEqual(["e2e", "gate"]);
+  });
+
+  test("a check that stands still is kept on the row beside the CI state", () => {
+    const keys = { key: () => null };
+    const standing = {
+      state: "not_started",
+      check: "gate",
+      since: at,
+      url: "https://github.com/example/shop/actions/runs/1",
+    } as const;
+    const summary = detail("running", []);
+    const task = summaryTask({ ...summary, ci_standing: standing }, keys);
+    expect([task.ci, task.ciStanding]).toEqual(["running", standing]);
+    expect(summaryTask(summary, keys).ciStanding).toBeNull();
   });
 
   test("a project that needs no checks has no checks part", () => {

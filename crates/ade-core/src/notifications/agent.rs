@@ -27,10 +27,9 @@ enum Client {
 
 impl Client {
     fn from_program(program: &Path) -> Option<Self> {
-        let name = program.file_name()?.to_str()?.to_ascii_lowercase();
-        match name.strip_suffix(".exe").unwrap_or(&name) {
-            "claude" => Some(Self::Claude),
-            "codex" => Some(Self::Codex),
+        match AccountClient::from_program(program)? {
+            AccountClient::ClaudeCode => Some(Self::Claude),
+            AccountClient::Codex => Some(Self::Codex),
             _ => None,
         }
     }

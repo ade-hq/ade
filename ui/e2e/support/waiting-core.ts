@@ -37,6 +37,9 @@ export const oldQuestion = uuid(20);
 export const newQuestion = uuid(21);
 export const readyTask = uuid(30);
 export const pendingTask = uuid(31);
+export const stalledTask = uuid(32);
+export const heldTask = uuid(33);
+export const watchedTask = uuid(34);
 
 /** Longer than a phone's screen is wide, so its rows wrap. */
 export const longProject =
@@ -188,6 +191,21 @@ function mergeCheck(id: string, ready: boolean): Common_TaskMergeCheck {
   };
 }
 
+/** A task whose checks stand as `ci` says. */
+const ciTask = (
+  id: string,
+  key: string,
+  title: string,
+  ci: Pick<Common_TaskDetail, "ci" | "ci_standing" | "ci_told">,
+): Common_TaskDetail => ({
+  ...mergeTask(id, key, title),
+  step: "lead",
+  ...ci,
+});
+
+const runLink = (id: number) =>
+  `https://github.com/example/payments/actions/runs/${String(id)}`;
+
 /** The single project's agent writes in the dialogue and asks to run a command. */
 const asking = (terminal: Common_Terminal): Common_Terminal =>
   terminal.id === agentTerminal && terminal.agent
@@ -338,5 +356,50 @@ export const besideOtherTabs = () => {
     ...others,
     ...setup.waiting.terminals.map((item) => ({ ...item, position: 1 })),
   ];
+  return setup;
+};
+
+/**
+ * CI nobody looks at: a check that stands still, written by a role that does
+ * not run, and a run that this owner can approve. The third task is red, and
+ * its author runs, so it waits for the author.
+ */
+export const ciWaits = () => {
+  const setup = nothingWaits();
+  setup.waiting.tasks = [
+    ciTask(stalledTask, "PAY-9", "Возврат на закрытую карту", {
+      ci: "running",
+      ci_told: [leadRole],
+      ci_standing: {
+        state: "not_started",
+        check: "gate",
+        since: ago(95),
+        url: runLink(41),
+      },
+    }),
+    ciTask(heldTask, "PAY-10", "Выгрузка сверки в банк", {
+      ci: "missing",
+      ci_standing: {
+        state: "approval",
+        check: "deploy",
+        since: ago(40),
+        url: runLink(42),
+        can_approve: true,
+      },
+    }),
+    ciTask(watchedTask, "PAY-11", "Округление комиссии", {
+      ci: "failed",
+      ci_told: [workerRole, leadRole],
+    }),
+  ];
+  return setup;
+};
+
+/** GitHub stopped answering after the check was found to stand still. */
+export const stallUnanswered = () => {
+  const setup = ciWaits();
+  setup.waiting.tasks = setup.waiting.tasks
+    .filter(({ id }) => id === stalledTask)
+    .map((task) => ({ ...task, ci: "unavailable" }));
   return setup;
 };

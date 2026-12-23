@@ -1,7 +1,8 @@
 // Everything that waits for the owner, over all projects (docs/contracts/
 // tasks.md 9.2, control.md section 10): open proposals, questions,
-// permission requests of roles that run in «Писать в диалоге», pending
-// approvals, account moves that are blocked, and changes ready to merge.
+// permission requests of running agents, in the dialogue or in the terminal,
+// pending approvals, account moves that are blocked, changes ready to merge,
+// and CI that no agent is there to look at.
 // «Обзор» lists it, the left panel counts it, and a single-agent project
 // shows its own proposals from it.
 //
@@ -34,6 +35,7 @@ import type { Draft, VerdictOperation } from "../team/ProposalCard";
 import { offersTasks } from "../team/core-team-source";
 import {
   awaitsMerge,
+  ciAwaitsOwner,
   openProjectReads,
   type ProjectReads,
 } from "./project-reads";
@@ -46,6 +48,7 @@ export const waitingKinds = [
   "approvals",
   "moves",
   "merges",
+  "ci",
 ] as const;
 export type WaitingKind = (typeof waitingKinds)[number];
 
@@ -57,17 +60,22 @@ export interface WaitingRows<T> {
   failed: readonly (string | null)[];
 }
 
+/** The row a notice names in its address, a query as here (core-ipc.md 4.9). */
+export function rowOf(query: string): string | undefined {
+  return new URLSearchParams(query).get("waiting") || undefined;
+}
+
 /**
- * The row a notice names in the address it opens (core-ipc.md 4.9). It is
- * taken out at once: a reload or a later link must not open the row again.
+ * The row in the page's own address. It is taken out at once: a reload or a
+ * later link must not open the row again.
  */
 function takeNamedRow(): string | undefined {
   const url = new URL(location.href);
-  const id = url.searchParams.get("waiting");
-  if (id === null) return undefined;
+  if (!url.searchParams.has("waiting")) return undefined;
+  const id = rowOf(url.search);
   url.searchParams.delete("waiting");
   history.replaceState(history.state, "", url);
-  return id || undefined;
+  return id;
 }
 
 /** Oldest first; ids settle the order of equal times. */
@@ -82,14 +90,16 @@ function oldestFirst<T extends { id: string }>(
   });
 }
 
-/**
- * The role's dialogue asks for a permission (adapters.md 13.6). A role in a
- * raw terminal asks there, and only the terminal can answer.
- */
+/** The agent asks for a permission, whatever its client and its mode. */
 const asksPermission = (terminal: Common_Terminal) =>
-  terminal.state === "running" &&
-  terminal.agent?.state === "waiting_approval" &&
-  terminal.agent.notes.includes("managed_dialogue");
+  terminal.state === "running" && terminal.agent?.state === "waiting_approval";
+
+/**
+ * Whether the request is answered in place, as in the role's dialogue
+ * (adapters.md 13.6). A raw terminal asks there, and only it can answer.
+ */
+export const answeredInDialogue = (terminal: Common_Terminal) =>
+  terminal.agent?.notes.includes("managed_dialogue") ?? false;
 
 /** Since when a row waits. */
 export const waitsSince = {
@@ -102,6 +112,7 @@ export const waitsSince = {
     row.account_move_blocked?.created_at ?? row.created_at,
   // The core keeps no time of its own for the passing check.
   merges: (row: Common_TaskSummary) => row.updated_at,
+  ci: (row: Common_TaskSummary) => row.ci_standing?.since ?? row.updated_at,
 };
 
 export function createWaiting(source: ProjectsSource) {
@@ -192,6 +203,12 @@ export function createWaiting(source: ProjectsSource) {
     failed: [],
   });
 
+  const runs = (projectId: string, roleId: string) =>
+    (core?.terminals(projectId) ?? []).some(
+      ({ agent, state }) =>
+        agent?.role_id === roleId &&
+        (state === "running" || state === "starting"),
+    );
   /** One kind over all projects, each project's list as it was last read. */
   function gather<T extends { id: string }>(
     pick: (reads: ProjectReads) => Read<T> | undefined,
@@ -258,16 +275,53 @@ export function createWaiting(source: ProjectsSource) {
         };
       }, waitsSince.merges),
     ),
+    // An agent that runs was told of it and is asked first.
+    ci: createMemo(() =>
+      gather((feed) => {
+        const read = feed.tasks?.read();
+        return (
+          read && {
+            // The list itself says under «Готово к слиянию» that it failed.
+            state: read.state === "failed" ? "ready" : read.state,
+            rows: read.rows.filter((task) =>
+              ciAwaitsOwner(task, (roleId) => runs(feed.projectId, roleId)),
+            ),
+          }
+        );
+      }, waitsSince.ci),
+    ),
   } satisfies Record<WaitingKind, () => WaitingRows<{ id: string }>>;
 
   // Answers being written outlive the row's page: the owner may look at a
   // project before deciding, and a verdict whose reply was lost is retried.
   const drafts = new Map<string, Draft>();
   const answers = new Map<string, string>();
-  let named = takeNamedRow();
+  const first = takeNamedRow();
+  const [named, setNamed] = createSignal(first);
+  /**
+   * The owner's next press or key lets the row go: it comes late, or never
+   * when it is answered, and a later request can carry the same id.
+   */
+  const untilInput = (id: string) => {
+    const forget = () => {
+      window.removeEventListener("pointerdown", forget, true);
+      window.removeEventListener("keydown", forget, true);
+      setNamed((now) => (now === id ? undefined : now));
+    };
+    window.addEventListener("pointerdown", forget, true);
+    window.addEventListener("keydown", forget, true);
+  };
+  if (first) untilInput(first);
   const [opened, setOpened] = createSignal<ReadonlySet<string>>(
-    new Set(named ? [named] : []),
+    new Set(first ? [first] : []),
   );
+  const setOpen = (id: string, open: boolean) =>
+    setOpened((known) => {
+      const next = new Set(known);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
   const [verdicts, setVerdicts] = createSignal<
     ReadonlyMap<string, VerdictOperation>
   >(new Map());
@@ -341,20 +395,20 @@ export function createWaiting(source: ProjectsSource) {
     },
     /** Whether the row's own panel is open; it stays so over a reconnect. */
     isOpen: (id: string) => opened().has(id),
-    setOpen(id: string, open: boolean) {
-      setOpened((known) => {
-        const next = new Set(known);
-        if (open) next.add(id);
-        else next.delete(id);
-        return next;
-      });
-    },
-    /** The row a notice opened, once, when its list has it. */
+    setOpen,
+    /** The row a notice opened, while its list has it and until `arrived`. */
     arrival(ids: readonly string[]): string | undefined {
-      if (!named || !ids.includes(named)) return undefined;
-      const id = named;
-      named = undefined;
-      return id;
+      const id = named();
+      return id && ids.includes(id) ? id : undefined;
+    },
+    arrived: () => setNamed(undefined),
+    /** A notice pressed while the window is open (core-ipc.md 4.9). */
+    openRow(address: string) {
+      const id = rowOf(address);
+      if (!id) return;
+      setOpen(id, true);
+      setNamed(id);
+      untilInput(id);
     },
     drafts,
     answers,

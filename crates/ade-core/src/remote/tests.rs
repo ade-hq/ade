@@ -76,6 +76,18 @@ fn waiting_link_opens_the_row_in_the_overview() {
     assert!(!url.fragment().unwrap().contains("&c="));
 }
 
+#[test]
+fn the_window_and_a_paired_browser_get_one_address_of_a_row() {
+    let scratch = tempfile::tempdir().unwrap();
+    let remote = super::Remote::open(scratch.path());
+    let row = uuid::Uuid::now_v7().to_string();
+    let address = super::waiting_address(&row);
+    assert_eq!(address, format!("?section=overview&waiting={row}"));
+    remote.lock().key = Some(iroh::SecretKey::from_bytes(&[7; 32]));
+    let url = url::Url::parse(&remote.waiting_link(&row).unwrap()).unwrap();
+    assert_eq!(format!("?{}", url.query().unwrap()), address);
+}
+
 fn secret(value: &str) -> PairArgs {
     PairArgs {
         secret: Some(value.into()),

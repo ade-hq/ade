@@ -46,6 +46,7 @@ use crate::{
 const MAX_MODELS: usize = 512;
 const STALE_MS: i64 = 300_000;
 const MIN_ATTEMPT: Duration = Duration::from_secs(30);
+pub(super) const CODEX_VERSION_BUDGET: Duration = Duration::from_secs(10);
 
 #[derive(Clone, PartialEq, Eq)]
 struct Snapshot {
@@ -754,11 +755,16 @@ impl Service {
             AccountClient::QwenCode => self.qwen_model_catalog(args, &row, cwd, None)?,
             _ => self.model_catalog_local(&row),
         };
+        // It can wait for a version check, so the selection is checked after it.
+        let mut asks = self.codex_question_ahead(&row, probe);
         if !self.catalogue_still_selected(args, &row)? {
             default = None;
             catalogue = Catalogue::local(Err(Why::AuthRequired), false);
+            asks = false;
         }
-        Ok(self.model_catalog_result(args.client, Some(&row), default, catalogue))
+        let mut result = self.model_catalog_result(args.client, Some(&row), default, catalogue);
+        result.codex_hooks_question = asks.then_some(true);
+        Ok(result)
     }
 
     pub(crate) fn refresh_model_catalog(
@@ -1043,6 +1049,7 @@ impl Service {
                 error: catalogue.error,
             }),
             refresh_throttled: catalogue.throttled.then_some(true),
+            codex_hooks_question: None,
         }
     }
 

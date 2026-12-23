@@ -17,6 +17,7 @@ impl Service {
         for row in &mut options.models {
             row.display_name = None;
         }
+        options.codex_hooks_question = None;
         Ok(options)
     }
 }

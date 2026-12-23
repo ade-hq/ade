@@ -351,10 +351,39 @@ pub(crate) fn scoped_role_setup(
     setup
 }
 
+/// The approval of the launch hook that confirms a session. The other two add approvals and the
+/// phone hint, so a session is seen without them.
+pub(crate) fn scoped_session_start_approved(fs: &dyn HomeFs, home: &Path) -> bool {
+    scoped_approvals_recorded(fs, home, [EVENTS[0].2])
+}
+
+/// Codex opens its hook review at the start while any launch hook has no saved hash. A hook that
+/// was switched off keeps its hash and is not asked about again.
+pub(crate) fn scoped_review_pending(fs: &dyn HomeFs, home: &Path) -> bool {
+    !scoped_records(
+        fs,
+        home,
+        EVENTS
+            .map(|(_, _, label)| label)
+            .into_iter()
+            .chain([PROMPT_CONTEXT_TRUST_LABEL]),
+        trusted_hash_recorded,
+    )
+}
+
 fn scoped_approvals_recorded<'a>(
     fs: &dyn HomeFs,
     home: &Path,
     labels: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    scoped_records(fs, home, labels, approval_recorded)
+}
+
+fn scoped_records<'a>(
+    fs: &dyn HomeFs,
+    home: &Path,
+    labels: impl IntoIterator<Item = &'a str>,
+    recorded: fn(&toml::Table, &str) -> bool,
 ) -> bool {
     // Matches config_toml_source_path and synthetic_layer_path in Codex's hook discovery.
     let source = if host_os() == HostOs::Windows {
@@ -368,7 +397,7 @@ fn scoped_approvals_recorded<'a>(
         .is_some_and(|table| {
             labels
                 .into_iter()
-                .all(|label| approval_recorded(&table, &format!("{source}:{label}:0:0")))
+                .all(|label| recorded(&table, &format!("{source}:{label}:0:0")))
         })
 }
 
@@ -384,17 +413,22 @@ fn read_config(fs: &dyn HomeFs, canonical_home: &Path) -> Option<toml::Table> {
 }
 
 fn approval_recorded(table: &toml::Table, key: &str) -> bool {
-    let state = table
-        .get("hooks")
-        .and_then(|hooks| hooks.get("state"))
-        .and_then(|state| state.get(key));
-    state.is_some_and(|entry| {
-        entry
-            .get("trusted_hash")
-            .and_then(toml::Value::as_str)
-            .is_some()
-            && entry.get("enabled").and_then(toml::Value::as_bool) != Some(false)
-    })
+    trusted_hash_recorded(table, key)
+        && hook_state(table, key)
+            .and_then(|entry| entry.get("enabled"))
+            .and_then(toml::Value::as_bool)
+            != Some(false)
+}
+
+fn trusted_hash_recorded(table: &toml::Table, key: &str) -> bool {
+    hook_state(table, key)
+        .and_then(|entry| entry.get("trusted_hash"))
+        .and_then(toml::Value::as_str)
+        .is_some()
+}
+
+fn hook_state<'a>(table: &'a toml::Table, key: &str) -> Option<&'a toml::Value> {
+    table.get("hooks")?.get("state")?.get(key)
 }
 
 /// Describe the selected home without asking Codex to discover hooks or changing any files.

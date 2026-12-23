@@ -24,6 +24,7 @@ use crate::{Platform, PlatformError};
 pub mod fixture;
 mod ipc;
 mod lifetime;
+pub mod notices;
 mod paths;
 mod process;
 mod program;
@@ -329,6 +330,7 @@ impl FakeHandle {
             sandbox: Arc::new(crate::api::sandbox::NoSandbox {
                 reason: "the fakes model S1: no sandbox (contract section 7)",
             }),
+            desktop: Arc::new(crate::DesktopLink::new(Some("fake"))),
             trace: inst.trace.clone(),
         }
     }

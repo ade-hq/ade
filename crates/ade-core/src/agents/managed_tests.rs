@@ -526,3 +526,338 @@ fn uncertain_vendor_write_holds_the_queue_until_reconciled() {
     runtime.tick(None, false).unwrap();
     assert_eq!(output.try_recv().unwrap()["uuid"], id(2).to_string());
 }
+
+fn asks(runtime: &mut Runtime, request: &str, tool: &str, input: &Value) {
+    runtime
+        .frame(&json!({
+            "type": "control_request", "request_id": request,
+            "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}
+        }))
+        .unwrap();
+}
+
+fn shown(runtime: &mut Runtime) -> ManagedApprovalView {
+    runtime
+        .action(&DialogueTurnAction::Status { id: None })
+        .unwrap()
+        .approval
+        .unwrap()
+}
+
+fn decide(request: &str, allow: bool) -> DialogueTurnAction {
+    DialogueTurnAction::Decide {
+        request_id: request.into(),
+        allow,
+    }
+}
+
+fn allow(request: &str, input_bytes: usize, answers: Option<Value>) -> DialogueTurnAction {
+    DialogueTurnAction::Allow {
+        request_id: request.into(),
+        input_bytes,
+        answers: answers.map(|answers| serde_json::from_value(answers).unwrap()),
+    }
+}
+
+/// A `Write` whose JSON text has exactly `bytes` bytes, its text made of `letter`.
+fn write_of(bytes: usize, letter: char) -> Value {
+    let input = |content: String| json!({"content": content, "file_path": "notes.md"});
+    let room = bytes - input(String::new()).to_string().len();
+    let mut content = letter.to_string().repeat(room / letter.len_utf8());
+    content.push_str(&"a".repeat(room % letter.len_utf8()));
+    let input = input(content);
+    assert_eq!(input.to_string().len(), bytes);
+    input
+}
+
+/// Reads the waiting request as a page does.
+fn read_whole(runtime: &mut Runtime, request: &str) -> (String, usize) {
+    let (mut text, mut offset, mut parts) = (String::new(), 0, 0);
+    loop {
+        let part = runtime
+            .action(&DialogueTurnAction::Input {
+                request_id: request.into(),
+                offset,
+            })
+            .unwrap()
+            .input_part
+            .unwrap();
+        assert_eq!((part.request_id.as_str(), part.offset), (request, offset));
+        assert!(part.text.len() <= PART_BYTES);
+        text.push_str(&part.text);
+        parts += 1;
+        match part.next {
+            Some(next) => offset = next,
+            None => return (text, parts),
+        }
+    }
+}
+
+#[test]
+fn a_request_within_the_shown_size_is_allowed_as_it_stands() {
+    let root = tempfile::tempdir().unwrap();
+    for letter in ['a', 'ж'] {
+        let (mut runtime, output, _frames) = fixture(root.path());
+        let input = write_of(16_384, letter);
+        asks(&mut runtime, "whole", "Write", &input);
+        let view = shown(&mut runtime);
+        assert!(view.can_allow);
+        assert_eq!(view.input, input.to_string());
+        assert_eq!(view.input_bytes, Some(16_384));
+        assert!(view.fields.is_none() && view.allow_after.is_none());
+        runtime.action(&decide("whole", true)).unwrap();
+        assert_eq!(
+            output.try_recv().unwrap()["response"]["response"]["updatedInput"],
+            input
+        );
+    }
+}
+
+#[test]
+fn a_larger_request_is_allowed_only_by_a_reader_that_holds_all_of_it() {
+    let root = tempfile::tempdir().unwrap();
+    // One byte over; as many Cyrillic characters as the limit has bytes; the last size kept.
+    for (bytes, letter) in [
+        (16_385, 'a'),
+        (16_385, 'ж'),
+        (2 * 16_384, 'ж'),
+        (MAX_INPUT_BYTES, 'ж'),
+    ] {
+        let (mut runtime, output, _frames) = fixture(root.path());
+        let input = write_of(bytes, letter);
+        asks(&mut runtime, "large", "Write", &input);
+        let view = shown(&mut runtime);
+        assert!(!view.can_allow);
+        assert_eq!(view.allow_after, Some(ManagedAllowAfter::Whole));
+        assert_eq!(view.input_bytes, Some(bytes));
+        assert!((SHOWN_BYTES - 1..=SHOWN_BYTES).contains(&view.input.len()));
+        if bytes == SHOWN_BYTES + 1 {
+            // Only the closing brace is cut, so the start still names the file.
+            assert_eq!(format!("{}}}", view.input), input.to_string());
+        } else {
+            // The cut text ends before the path, so the field comes beside it.
+            assert!(!view.input.contains("notes.md"));
+        }
+        let fields = view.fields.unwrap();
+        assert_eq!(fields[0].name, "content");
+        assert!(fields[0].text.len() <= FIELD_BYTES);
+        assert_eq!(fields[0].bytes, input["content"].as_str().unwrap().len());
+        assert_eq!(fields[1].text, "notes.md");
+
+        for early in [
+            decide("large", true),
+            allow("large", 0, None),
+            allow("large", SHOWN_BYTES, None),
+            allow("large", bytes - 1, None),
+        ] {
+            let refused = runtime.action(&early);
+            assert_eq!(
+                refused.err().unwrap().details["reason"],
+                "approval_requires_input"
+            );
+        }
+        assert!(output.try_recv().is_err());
+
+        let (text, parts) = read_whole(&mut runtime, "large");
+        assert_eq!(text, input.to_string());
+        assert!(parts >= bytes.div_ceil(PART_BYTES));
+        runtime.action(&allow("large", bytes, None)).unwrap();
+        assert_eq!(
+            output.try_recv().unwrap()["response"]["response"]["updatedInput"],
+            input
+        );
+    }
+}
+
+#[test]
+fn a_request_over_the_upper_limit_is_shown_by_its_start_and_only_denied() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    asks(
+        &mut runtime,
+        "huge",
+        "Write",
+        &write_of(MAX_INPUT_BYTES + 1, 'a'),
+    );
+    let view = shown(&mut runtime);
+    assert!(!view.can_allow && view.allow_after.is_none());
+    assert_eq!(view.input_bytes, Some(MAX_INPUT_BYTES + 1));
+    assert_eq!(view.fields.unwrap()[1].text, "notes.md");
+    let kept = runtime.transport.approvals.front().unwrap();
+    assert!(kept.input.is_null() && kept.text.len() <= SHOWN_BYTES);
+    let read = runtime.action(&DialogueTurnAction::Input {
+        request_id: "huge".into(),
+        offset: 0,
+    });
+    assert_eq!(read.err().unwrap().details["reason"], "approval_too_large");
+    assert!(
+        runtime
+            .action(&allow("huge", MAX_INPUT_BYTES + 1, None))
+            .is_err()
+    );
+    runtime.action(&decide("huge", false)).unwrap();
+    assert_eq!(
+        output.try_recv().unwrap()["response"]["response"]["behavior"],
+        "deny"
+    );
+}
+
+#[test]
+fn a_part_belongs_to_the_waiting_request_and_begins_at_a_character() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    asks(&mut runtime, "first", "Write", &write_of(40_000, 'ж'));
+    asks(&mut runtime, "second", "Write", &write_of(20_000, 'ж'));
+    let read = |runtime: &mut Runtime, request: &str, offset| {
+        runtime.action(&DialogueTurnAction::Input {
+            request_id: request.into(),
+            offset,
+        })
+    };
+    // The name and its quotes are ASCII, then come letters of two bytes.
+    let inside = "{\"content\":\"".len() + 1;
+    for offset in [inside, 40_000, usize::MAX] {
+        let refused = read(&mut runtime, "first", offset).err().unwrap();
+        assert_eq!(refused.details["pointer"], "/args/action/offset");
+    }
+    assert!(read(&mut runtime, "first", inside - 1).is_ok());
+    assert!(read(&mut runtime, "second", 0).is_err());
+
+    // Answered while another window still reads it, then withdrawn by the client.
+    runtime.action(&decide("first", false)).unwrap();
+    output.try_recv().unwrap();
+    for gone in [
+        read(&mut runtime, "first", inside - 1),
+        runtime.action(&allow("first", 40_000, None)),
+    ] {
+        assert_eq!(gone.err().unwrap().details["reason"], "approval_changed");
+    }
+    assert!(read(&mut runtime, "second", 0).is_ok());
+    runtime
+        .frame(&json!({"type": "control_cancel_request", "request_id": "second"}))
+        .unwrap();
+    for gone in [
+        read(&mut runtime, "second", 0),
+        runtime.action(&allow("second", 20_000, None)),
+    ] {
+        assert_eq!(gone.err().unwrap().details["reason"], "approval_changed");
+    }
+    assert!(output.try_recv().is_err());
+}
+
+fn questions() -> Value {
+    json!({"questions": [
+        {"question": "Which format?", "header": "Format", "multiSelect": false, "options": [
+            {"label": "Summary", "description": "Short"},
+            {"label": "Detailed", "description": "Long"}]},
+        {"question": "Which sections?", "header": "Sections", "multiSelect": true, "options": [
+            {"label": "Introduction", "description": ""},
+            {"label": "Method", "description": ""},
+            {"label": "Conclusion", "description": ""}]},
+    ], "metadata": {"source": "remember"}})
+}
+
+#[test]
+fn answers_to_the_agents_questions_go_back_as_its_labels() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    let asked_bytes = questions().to_string().len();
+    for (given, first, second) in [
+        (
+            json!([{"choices": [1]}, {"choices": [0]}]),
+            "Detailed",
+            "Introduction",
+        ),
+        (
+            json!([{"choices": [0]}, {"choices": [2, 0]}]),
+            "Summary",
+            "Introduction, Conclusion",
+        ),
+        (
+            json!([{"choices": [], "own": " A table "}, {"choices": [1], "own": "Sources"}]),
+            "A table",
+            "Method, Sources",
+        ),
+    ] {
+        asks(&mut runtime, "asked", QUESTION_TOOL, &questions());
+        let view = shown(&mut runtime);
+        assert!(!view.can_allow);
+        assert_eq!(view.allow_after, Some(ManagedAllowAfter::Answers));
+        runtime
+            .action(&allow("asked", asked_bytes, Some(given)))
+            .unwrap();
+        let sent = output.try_recv().unwrap();
+        assert_eq!(sent["response"]["request_id"], "asked");
+        assert_eq!(
+            sent["response"]["response"],
+            json!({"behavior": "allow", "updatedInput": {
+                "questions": questions()["questions"],
+                "answers": {"Which format?": first, "Which sections?": second},
+            }})
+        );
+    }
+}
+
+#[test]
+fn an_answer_that_does_not_fit_its_question_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    asks(&mut runtime, "asked", QUESTION_TOOL, &questions());
+    let asked_bytes = questions().to_string().len();
+    let fits = json!({"choices": [0]});
+    for (given, pointer) in [
+        (json!([]), "/args/action/answers"),
+        (json!([fits]), "/args/action/answers"),
+        (json!([{"choices": []}, fits]), "/args/action/answers/0"),
+        (json!([{"choices": [0, 1]}, fits]), "/args/action/answers/0"),
+        (
+            json!([{"choices": [0], "own": "And"}, fits]),
+            "/args/action/answers/0",
+        ),
+        (
+            json!([{"choices": [], "own": " \n"}, fits]),
+            "/args/action/answers/0",
+        ),
+        (json!([fits, {"choices": [3]}]), "/args/action/answers/1"),
+        (json!([fits, {"choices": [1, 1]}]), "/args/action/answers/1"),
+        (
+            json!([fits, {"choices": [], "own": "я".repeat(OWN_ANSWER_CHARS + 1)}]),
+            "/args/action/answers/1",
+        ),
+    ] {
+        let refused = runtime.action(&allow("asked", asked_bytes, Some(given)));
+        assert_eq!(refused.err().unwrap().details["pointer"], pointer);
+    }
+    for bare in [decide("asked", true), allow("asked", asked_bytes, None)] {
+        assert_eq!(
+            runtime.action(&bare).err().unwrap().details["reason"],
+            "approval_requires_input"
+        );
+    }
+    assert!(output.try_recv().is_err());
+    runtime.action(&decide("asked", false)).unwrap();
+    output.try_recv().unwrap();
+
+    // Answers to a request that asks nothing, and questions that cannot be told apart.
+    asks(&mut runtime, "read", "Read", &json!({"file_path": "a.md"}));
+    assert!(
+        runtime
+            .action(&allow("read", 20, Some(json!([fits]))))
+            .is_err()
+    );
+    runtime.action(&decide("read", true)).unwrap();
+    output.try_recv().unwrap();
+    let twice = &questions()["questions"][0];
+    for unreadable in [json!([]), json!([twice, twice]), json!("Which format?")] {
+        asks(
+            &mut runtime,
+            "odd",
+            QUESTION_TOOL,
+            &json!({"questions": unreadable}),
+        );
+        let view = shown(&mut runtime);
+        assert!(!view.can_allow && view.allow_after.is_none());
+        runtime.action(&decide("odd", false)).unwrap();
+        output.try_recv().unwrap();
+    }
+}

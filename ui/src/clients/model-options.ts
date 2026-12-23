@@ -71,8 +71,15 @@ function request(
 }
 
 function catalogueSnapshot(options: Options): string {
-  const { catalog, default_model, models, efforts } = options;
-  return JSON.stringify([catalog, default_model, models, efforts]);
+  const { catalog, default_model, models, efforts, codex_hooks_question } =
+    options;
+  return JSON.stringify([
+    catalog,
+    default_model,
+    models,
+    efforts,
+    codex_hooks_question,
+  ]);
 }
 
 function transientRefreshFailure(error: unknown): boolean {
@@ -119,8 +126,9 @@ function resolutionKey(actions: CatalogueActions, scope: Scope): string {
 function verified(result: Options, accountId?: string): Options {
   const list = result.catalog;
   if (!list) return result;
+  const otherAccount = Boolean(accountId && list.account_id !== accountId);
   if (
-    (accountId && list.account_id !== accountId) ||
+    otherAccount ||
     list.error === "auth_required" ||
     list.error === "access_denied"
   ) {
@@ -128,6 +136,10 @@ function verified(result: Options, accountId?: string): Options {
       default_model: null,
       models: [],
       efforts: [],
+      // The core answers this apart from the list, which can miss a sign-in.
+      ...(!otherAccount && result.codex_hooks_question
+        ? { codex_hooks_question: true as const }
+        : {}),
       catalog: {
         ...list,
         source: null,

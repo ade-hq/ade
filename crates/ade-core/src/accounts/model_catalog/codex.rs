@@ -10,7 +10,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
 use ade_platform::{
@@ -21,16 +21,15 @@ use chrono::{DateTime, Datelike, Utc};
 use serde_json::Value;
 
 use super::{
-    AccountBinding, AccountClient, AccountKind, AccountRecord, Catalogue, CatalogueFiles,
-    HomeLocation, LaunchDirectory, ResolveArgs, Result, Service, SignInState, Snapshot, Source,
-    Why, label, model, model_id, now, parse_rows, watch_absence, watch_file,
+    AccountBinding, AccountClient, AccountKind, AccountRecord, CODEX_VERSION_BUDGET, Catalogue,
+    CatalogueFiles, HomeLocation, LaunchDirectory, ResolveArgs, Result, Service, SignInState,
+    Snapshot, Source, Why, label, model, model_id, now, parse_rows, watch_absence, watch_file,
 };
 use crate::accounts::{billing_route, detection, models::valid_effort, versions};
 
 const CLIENT: AccountClient = AccountClient::Codex;
 const CACHE_FILE: &str = "models_cache.json";
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
-const VERSION_BUDGET: Duration = Duration::from_secs(10);
 
 type Local<T> = std::result::Result<T, Why>;
 type SourceRead<T> = std::result::Result<T, ReadFailure>;
@@ -568,7 +567,7 @@ fn read_sources(
                 return Err(Why::Unsupported);
             }
             service.catalogue_access(row)?;
-            versions::verified(service, CLIENT, &env, VERSION_BUDGET).ok_or(Why::Unsupported)
+            versions::verified(service, CLIENT, &env, CODEX_VERSION_BUDGET).ok_or(Why::Unsupported)
         })?;
         service.catalogue_access(row)?;
         watch_file(Some(evidence), paths, &path, true)?;

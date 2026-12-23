@@ -32,6 +32,7 @@ import {
   agentPrograms,
   agents,
   clientNames,
+  runningAgent,
   terminalAgent,
   terminalClient,
   terminalName,
@@ -803,6 +804,10 @@ export function ProjectTerminals(props: {
   const wide = createWide();
   const roleViews = ["terminal", "dialogue"] as const;
   const isRole = () => Boolean(terminal()?.agent);
+  const agentRuns = () => {
+    const current = terminal();
+    return current !== undefined && runningAgent(current) !== undefined;
+  };
   const detected = () => {
     const current = terminal();
     return current && !current.agent ? terminalClient(current) : undefined;
@@ -1060,6 +1065,17 @@ export function ProjectTerminals(props: {
       : undefined;
   };
 
+  /** The Dialogue in view asks for the Codex setup, not only for a message. */
+  const codexNoticeShown = (terminalId: string) => {
+    const current = dialogueBlock();
+    return (
+      dialogueShown() &&
+      current?.terminalId === terminalId &&
+      current.block !== "missed" &&
+      current.block !== "unavailable"
+    );
+  };
+
   /** The selected role's header; on the tabs' line outside the sandbox. */
   const roleHeader = () => (
     <Show when={terminal()?.agent && terminal()?.id} keyed>
@@ -1073,6 +1089,7 @@ export function ProjectTerminals(props: {
             folded={!props.sandbox}
             launchers={props.sandbox ? undefined : newBar()}
             notice={headerNotice(id)}
+            codexNoticeShown={codexNoticeShown(id)}
             accountPlan={accountPlan}
             onDialog={props.sandbox || managed() ? undefined : showDialogue}
             stoppedStartMount={
@@ -1470,6 +1487,7 @@ export function ProjectTerminals(props: {
                       generation={current().generation}
                       agent={current().agent}
                       role={isRole()}
+                      agentRuns={agentRuns()}
                       label={text.screen}
                       focusRequested={shellToFocus() === current().id}
                       onFocusHandled={() => setShellToFocus(undefined)}

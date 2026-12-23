@@ -100,11 +100,7 @@ impl LaunchAccount {
             let (program, version) = Self::qualified_opencode(platform, cwd, &scoped)?;
             (program, Some(version))
         } else {
-            // Kept Codex accounts use launch-scoped hooks on supported clients.
-            let probe = client.launch_version_probe
-                || (args.client == AccountClient::Codex
-                    && account.projection != crate::wire::accounts::Projection::Ade);
-            Self::program(service, args.client, cwd, env, probe)?
+            Self::program(service, args.client, cwd, env, client.launch_version_probe)?
         };
         Ok(Self {
             account_id: resolution.binding.account_id,
@@ -128,14 +124,7 @@ impl LaunchAccount {
             .then(|| service.preferred_codex_launcher())
             .flatten();
         let program = preferred
-            .map_or_else(
-                || {
-                    platform
-                        .shells
-                        .resolve_program(OsStr::new(client.program()), env)
-                },
-                Ok,
-            )
+            .map_or_else(|| crate::clients::start::find(platform, client, env), Ok)
             .map_err(|_| client_not_installed(client))?;
 
         let version = probe
@@ -217,6 +206,7 @@ pub(super) fn detect_version(
         tag: "role-client-version".into(),
         sandbox: None,
     };
+    let spec = crate::clients::start::expand(platform, &spec).ok()?;
     let child = platform
         .processes
         .spawn_piped(

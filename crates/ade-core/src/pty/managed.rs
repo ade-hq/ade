@@ -231,7 +231,10 @@ impl Manager {
                 .expect("managed transport poisoned")
                 .as_mut()
         {
-            if !matches!(args.action, DialogueTurnAction::Status { .. }) {
+            if !matches!(
+                args.action,
+                DialogueTurnAction::Status { .. } | DialogueTurnAction::Input { .. }
+            ) {
                 session.refuse_moving()?;
                 if process.writer.handover_held() {
                     return Err(super::input::handover_conflict());

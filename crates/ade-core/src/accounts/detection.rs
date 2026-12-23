@@ -8,11 +8,11 @@ use std::{
     time::Duration,
 };
 
-use ade_platform::{Environment, HostOs, LaunchSpec, Platform, host_os, is_runnable_file};
+use ade_platform::{Environment, LaunchSpec, Platform, is_runnable_file};
 
 use super::{generator as ownership, scan};
 use crate::{
-    clients::WindowsInstall,
+    clients::start,
     store::AccountRecord,
     supervisor::{now, timestamp},
     wire::accounts::{
@@ -32,42 +32,23 @@ pub(super) fn program(
     client: AccountClient,
     env: &Environment,
 ) -> Option<PathBuf> {
+    find(platform, client, env).ok()
+}
+
+/// `Err` holds the file that was found but cannot start, if there is one.
+fn find(
+    platform: &Platform,
+    client: AccountClient,
+    env: &Environment,
+) -> Result<PathBuf, Option<PathBuf>> {
     if !client.definition().launch_available {
-        return None;
+        return Err(None);
     }
-    platform
-        .shells
-        .resolve_program(OsStr::new(client.program()), env)
-        .ok()
-        .or_else(|| default_location(client, platform.paths.home(), env))
-}
-
-/// Where the vendor's own script puts the program (ADE-88 section 5).
-fn default_locations(client: AccountClient, home: &Path, env: &Environment) -> Vec<PathBuf> {
-    if host_os() != HostOs::Windows {
-        return vec![home.join(".local").join("bin").join(client.program())];
-    }
-    let (root, parts) = match client.definition().windows_install {
-        WindowsInstall::UserHome(parts) => (Some(home.to_owned()), parts),
-        WindowsInstall::LocalAppData(parts) => (
-            env.get(OsStr::new("LOCALAPPDATA"))
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute()),
-            parts,
-        ),
-    };
-    root.map(|mut path| {
-        path.extend(parts);
-        path
+    start::find(platform, client, env).or_else(|unusable| {
+        start::vendor_place(client, platform.paths.home(), env)
+            .filter(|path| is_runnable_file(path))
+            .ok_or(unusable)
     })
-    .into_iter()
-    .collect()
-}
-
-fn default_location(client: AccountClient, home: &Path, env: &Environment) -> Option<PathBuf> {
-    default_locations(client, home, env)
-        .into_iter()
-        .find(|path| is_runnable_file(path))
 }
 
 pub(super) fn detect(
@@ -133,16 +114,22 @@ pub(super) fn detect(
                     ));
                 }
             }
-            let program = program(platform, client, env);
-            let missing = program.is_none();
-            let version = program
+            let found = find(platform, client, env);
+            let missing = found.is_err();
+            let version = found
                 .as_deref()
+                .ok()
                 .filter(|_| client != AccountClient::OpenCode2)
                 .and_then(|program| read_version(client, program));
             AccountClientInfo {
                 client,
-                installed: program.is_some(),
-                program: program.map(|path| path.to_string_lossy().into_owned()),
+                installed: !missing,
+                // Set without `installed` for a client that is there and cannot start (2.1).
+                program: match found {
+                    Ok(path) => Some(path),
+                    Err(unusable) => unusable,
+                }
+                .map(|path| path.to_string_lossy().into_owned()),
                 version,
                 home_variable: client.home_variable().map(str::to_owned),
                 home_variables: None,

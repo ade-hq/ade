@@ -1141,6 +1141,9 @@ export const ru: typeof en = {
       dash: "—",
       default: "По умолчанию",
       limitReached: "Достигнут",
+      /** Always after its label «Лимит». */
+      limitUnknown: "неизвестен",
+      limitUnread: `Лимит неизвестен: ${appName} не смог подключить к Claude Code свою строку состояния, а данные о лимите приходят через неё.`,
       lost: "Прерван",
       starting: "Агент запускается.",
       stopped: "Агент уже остановлен.",
@@ -1181,7 +1184,7 @@ export const ru: typeof en = {
       moveWaiting:
         "Сессия сама продолжит работу после сброса лимита. Чтобы перенести её, отмените ожидание клавишей Esc в терминале: продолжение тогда не сработает.",
       moveNoTarget: "Нет другого аккаунта без доплаты за превышение лимита.",
-      moveCodexTrustPending: `Откройте Codex в целевом аккаунте, подтвердите хуки ${appName} через /hooks и повторите перенос.`,
+      moveCodexTrustPending: `Перенести сессию пока нельзя: в том аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента, подтвердите доверие хукам, когда Codex спросит, и повторите перенос. Если Codex не спросит, обновите его до версии 0.178 или новее либо включите хуки через /hooks.`,
       moveSkipped: {
         home: "Папка этого аккаунта недоступна.",
         signed_out: "В этом аккаунте не выполнен вход.",
@@ -1194,6 +1197,7 @@ export const ru: typeof en = {
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
         billing_route_unknown: "Не удалось подтвердить оплату по подписке.",
+        codex_trust_pending: `В этом аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента и подтвердите хуки, когда Codex спросит.`,
         unavailable: "Этот аккаунт недоступен для переноса.",
       } as Partial<Record<string, string>>,
       moving: "Пока идёт перенос, ввод в терминал закрыт.",
@@ -1216,6 +1220,30 @@ export const ru: typeof en = {
       idle: "Простаивает",
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Ждёт первого сообщения",
+      /** ADE-413: сначала последствие, потом причина, потом что сделать. */
+      hookStatus: {
+        chip: "Работа не видна",
+        reported: (time: string | null) =>
+          time ? `Сессия подтверждена ${at(time)}` : "Сессия подтверждена",
+        offInSettings: `${appName} не видит, чем занят агент: в настройках Claude Code выключены хуки. Включите их и перезапустите агента.`,
+        off: (client: string) =>
+          `${appName} не видит, чем занят агент: ${client} работает без хуков ${appName}. Проверьте настройки ${client} и перезапустите агента.`,
+        tooOld: (client: string) =>
+          `${appName} не видит, чем занят агент: версия ${client} слишком старая или не определена. Обновите ${client} и перезапустите агента.`,
+        beforeStart: `При запуске Codex спросит о хуках ${appName}: подтвердите доверие, и ${appName} будет видеть, чем занят агент и когда он ждёт вас.`,
+        asks: `Агент ждёт вашего ответа: Codex спрашивает, доверять ли хукам ${appName}. Ответьте во вкладке агента: через хуки ${appName} видит, чем занят агент.`,
+        asksShort: `Ответить Codex о хуках ${appName}`,
+        notApproved: `${appName} не видит, чем занят агент: Codex не подтвердил хуки ${appName}. Введите /hooks в терминале агента, включите хуки и подтвердите доверие. Если сообщение уже отправлено, начните после этого новую сессию. Если хуков ${appName} нет в списке, обновите Codex до версии 0.178 или новее и перезапустите агента.`,
+        notRecognised: `${appName} не видит, чем занят агент: не удалось узнать, какой Codex запущен. Установите Codex с официального сайта или через npm и перезапустите агента.`,
+        unmatched: `${appName} не видит, чем занят агент: тот сообщает о другой сессии, а не о запущенной из ${appName}. Перезапустите агента с новой сессией.`,
+        silent: `${appName} не видит, чем занят агент: сообщений от него пока нет. Проверьте его вкладку.`,
+        causes: "Возможные причины",
+        causeList: (client: string) => [
+          "Агент ждёт ответа в диалоге доверия к папке.",
+          `Отчётам мешают правила организации или настройки ${client}, которые ${appName} не может прочитать.`,
+          "Не запустилась команда, через которую агент сообщает о работе.",
+        ],
+      },
       blocked: {
         missing: "Нет хуков Codex",
         approval_needed: "Хуки не подтверждены",
@@ -1427,9 +1455,37 @@ export const ru: typeof en = {
         requestLess: "Свернуть запрос",
         emptyText: "пустой текст",
         onlySpaces: "только пробелы и переносы строк",
+        showWhole: "Показать целиком",
+        requestSize: (size: string) => `Размер запроса: ${size}`,
+        startOf: (size: string) => `Показано только начало, всего ${size}`,
+        loadingWhole: (done: string, all: string) =>
+          `Загружаем запрос: ${done} из ${all}`,
+        wholeFailed:
+          "Не удалось загрузить запрос целиком. Нажмите «Показать целиком», чтобы продолжить.",
+        requestEnded: "Этот запрос уже закрыт.",
+        openFirst: "Чтобы разрешить запрос, сначала откройте его целиком.",
+        outsideSandbox: "Команда выполнится вне песочницы Claude Code.",
+        onlyBlanks: "только пробельные символы",
+        blankCount: {
+          space: (sign: string, count: number) => `${sign} пробелов: ${count}`,
+          tab: (sign: string, count: number) => `${sign} табуляций: ${count}`,
+          line: (sign: string, count: number) =>
+            `${sign} переносов строки: ${count}`,
+          return: (sign: string, count: number) =>
+            `${sign} возвратов каретки: ${count}`,
+          other: (sign: string, count: number) =>
+            `${sign} других невидимых знаков: ${count}`,
+        },
+        severalChoices: "Можно выбрать несколько вариантов.",
+        ownAnswer: "Свой ответ",
+        ownAnswerTo: (question: string) => `Свой ответ на вопрос «${question}»`,
+        answerAll:
+          "Ответьте на каждый вопрос: выберите вариант или напишите свой ответ.",
+        answer: "Ответить",
         cannotAllow: {
           cut: "Запрос слишком большой и показан не полностью, поэтому разрешить его здесь нельзя.",
           large: "Запрос слишком большой, поэтому разрешить его здесь нельзя.",
+          limit: `Запрос больше 1 МБ, поэтому разрешить его здесь нельзя. Отклоните его и попросите агента сделать это по частям.`,
           question:
             "На вопрос агента здесь ответить нельзя: отклоните запрос и напишите ответ сообщением в диалоге, агент получит его после текущего хода.",
         },
@@ -1510,6 +1566,14 @@ export const ru: typeof en = {
       },
     },
     inputError: "Терминал не принял ввод или изменение размера.",
+    /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
+    programCopy: {
+      offer: "Программа в терминале хочет скопировать текст.",
+      copied: "Скопировано",
+      failed: "Не удалось скопировать: браузер не разрешил.",
+      tooLarge:
+        "Программа хотела скопировать больше 1 МБ. Текст не скопирован.",
+    },
   },
 
   projects: {
@@ -1667,6 +1731,7 @@ export const ru: typeof en = {
       approvals: "Разрешения: действия в adehq",
       moves: "Остановленные переносы",
       merges: "Готово к слиянию",
+      ci: "Проверки ждут вас",
     },
     /** Said where the kind's rows would stand. */
     failed: {
@@ -1684,9 +1749,20 @@ export const ru: typeof en = {
     loading: "Проверяем, что ждёт вас…",
     away: "Ждём подключения к ядру adehq.",
     asksPermission: (role: string) => `${role}: нужно ваше разрешение`,
+    asksAnswer: (role: string) => `${role} ждёт вашего ответа`,
+    asksAboutHooks: (role: string) =>
+      `${role}: Codex спрашивает о хуках ${appName}`,
+    answerInTerminal: "Ответьте в терминале",
     openDialogue: "Открыть диалог",
     requestUnread: "Не удалось прочитать запрос агента.",
     openTask: "Открыть задачу",
+    /** Why a task's checks need the owner. */
+    ciNeeds: {
+      failed: "проверки не прошли, ни автор, ни ПМ не запущены",
+      not_started: "проверка не началась, ни автор, ни ПМ не запущены",
+      no_change: "проверка стоит без изменений, ни автор, ни ПМ не запущены",
+      approval: "прогон ждёт вашего одобрения",
+    },
     /** The count in the left panel, as it is read out. */
     count: (count: number) => `Ждёт вас: ${count}`,
     countFailed: (count: number) =>
@@ -2441,6 +2517,23 @@ export const ru: typeof en = {
         failed: "не прошли",
         unavailable: "GitHub не отвечает",
       } satisfies Record<NonNullable<Task["ci"]>, string>,
+      /** Beside the CI state while a check stands still (tasks.md 5.3). */
+      standing: {
+        short: {
+          not_started: "не началась",
+          no_change: "без изменений",
+          approval: "ждёт одобрения",
+        } satisfies Record<NonNullable<Task["ciStanding"]>["state"], string>,
+        not_started: (check: string, at: string) =>
+          `Проверка ${check} не началась. Последнее изменение: ${at}.`,
+        no_change: (check: string, at: string) =>
+          `Проверка ${check} началась, но стоит без изменений. Последнее изменение: ${at}.`,
+        approval: (check: string, at: string, yours: boolean) =>
+          yours
+            ? `GitHub ждёт вашего одобрения, чтобы запустить ${check}. Последнее изменение: ${at}.`
+            : `GitHub ждёт одобрения человека, чтобы запустить ${check}. Последнее изменение: ${at}.`,
+        open: "Открыть на GitHub",
+      },
       mergeItems: "Условия слияния",
       mergeWhole: "Условия для всего слияния",
       memberItems: (key: string) => `Условия задачи ${key}`,
@@ -2764,6 +2857,8 @@ export const ru: typeof en = {
       handStarted: "Запущен вручную",
       makeAgent: "Сделать агентом",
       startNewAgent: "Запустить нового агента",
+      makeAgentReason:
+        "Не нашли диалог этого агента в обычном терминале. Продолжить его не получится.",
       makeAgentAlternative: "Можно начать новую сессию с этим клиентом.",
       adoptionHint: "Терминал остановится, а агент проекта продолжит диалог.",
       adoptionFreshHint:

@@ -1979,6 +1979,32 @@ mod tests {
     }
 
     #[test]
+    fn only_codex_own_record_says_that_its_question_about_hooks_is_open() {
+        let size = crate::wire::common::Size { cols: 40, rows: 8 };
+        let mut screen = Screen::new(size, DEFAULT_HISTORY);
+        let mut head = 0;
+        for (output, open) in [
+            // The dialog's words on the screen prove nothing: an agent can print them.
+            ("Hooks need review", None),
+            (
+                "\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x1b\\",
+                None,
+            ),
+            ("\x1b]7501;state=blocked:app=codex:kind=perm", None),
+            ("ission:id=startup/hooks\x1b\\", Some(true)),
+            ("\x1b]7501;state=clear:id=startup/trust\x1b\\", Some(true)),
+            ("\x1b]7501;state=idle:app=codex\x1b\\", Some(true)),
+            ("\x1b]7501;state=clear:id=startup/hooks\x1b\\", Some(false)),
+        ] {
+            head += output.len() as u64;
+            screen.render(0, head, output.as_bytes(), size);
+            assert_eq!(screen.codex_hook_review(), open, "{output:?}");
+        }
+        screen.new_generation(head, size);
+        assert_eq!(screen.codex_hook_review(), None);
+    }
+
+    #[test]
     fn the_default_reattach_restores_exactly_the_history_the_core_keeps() {
         reattach_restores_exactly(DEFAULT_HISTORY);
     }
