@@ -18,8 +18,9 @@ use std::process::{Command, Stdio};
 use std::ptr::null;
 use std::time::{Duration, Instant};
 
-use ade_platform::portable::core_task::RegisteredTask;
+use ade_platform::portable::core_task::{self, RegisteredTask};
 use ade_platform::portable::names::{STOP_EVENT_PREFIX, WINDOWS_TEST_TASK_PREFIX};
+use ade_platform::portable::win_cmdline;
 use ade_platform::{
     Autostart, EndpointAddress, HANDSHAKE_BOUND, IfCoreRunning, Installed, InstancePhase, PREAMBLE,
     PeerRejection, Platform, PlatformConfig, PlatformError, StartWait, Started, Stopped,
@@ -258,6 +259,54 @@ impl Task {
             .map(|output| RegisteredTask::read(&output))
     }
 
+    /// What the task runs, as Task Scheduler itself has it. The answer comes as numbers, because
+    /// the console's code page loses Cyrillic letters.
+    fn command(&self) -> String {
+        const ASK: &str = "$ErrorActionPreference = 'Stop'; \
+            $service = New-Object -ComObject Schedule.Service; $service.Connect(); \
+            $task = $service.GetFolder('\\').GetTask($env:ADE_LIFETIME_TASK); \
+            $run = $task.Definition.Actions | ForEach-Object { $_.Path + ' ' + $_.Arguments }; \
+            [int[]][char[]]($run -join '|')";
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ASK])
+            .env("ADE_LIFETIME_TASK", &self.task)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run Windows PowerShell");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "read the task: {errors}");
+        let units: Vec<u16> = String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .map(|unit| unit.parse().expect("a code unit"))
+            .collect();
+        String::from_utf16(&units).expect("the command is text")
+    }
+
+    /// The task starts `core` for this run's instance, and its source says the same.
+    fn assert_starts(&self, core: &Path) {
+        let Side::Native(config) = &self.env.side else {
+            unreachable!("the rows here are native")
+        };
+        let root = config.root_override.as_ref().expect("a test root");
+        let root = root.to_str().expect("a text path");
+        let mut args = vec!["--service", "--root", root, "--suffix", suffix(&self.env)];
+        if config.paths_override.is_some() {
+            args.push("--test-paths");
+        }
+        let args: Vec<Vec<u16>> = args
+            .iter()
+            .map(|arg| arg.encode_utf16().collect())
+            .collect();
+        let args: Vec<&[u16]> = args.iter().map(Vec::as_slice).collect();
+        let args = String::from_utf16(&win_cmdline::arguments(&args)).expect("text arguments");
+        let core = core.to_str().expect("a text path");
+        let core = core.strip_prefix(r"\\?\").unwrap_or(core);
+        let task = self.registered().expect("the task");
+        assert_eq!(task.source, Some(core_task::source(core, &args)));
+        assert_eq!(self.command(), format!("{core} {args}"));
+    }
+
     /// The fixture under a folder of its own, as an installed core.
     fn core_in(&self, folder: &str) -> PathBuf {
         let folder = self.env.dir.join(folder);
@@ -361,18 +410,20 @@ fn windows_task_follows_an_update() {
         ] {
             assert!(text.contains(setting), "{setting} in {text}");
         }
+        task.assert_starts(&old);
         let first = task.registered().expect("the task");
-        assert!(!first.login_trigger && first.source.is_some(), "{first:?}");
+        assert!(!first.login_trigger, "{first:?}");
 
         assert_eq!(task.set_autostart(true), Autostart::On);
         assert!(task.registered().expect("the task").at_login);
         task.install(&new);
+        task.assert_starts(&new);
         let moved = task.registered().expect("the task");
-        assert_ne!(moved.source, first.source, "the task names the new core");
         assert!(moved.at_login, "the update kept start at login");
 
         assert_eq!(task.set_autostart(false), Autostart::Off);
         task.install(&old);
+        task.assert_starts(&old);
         assert_eq!(
             task.registered(),
             Some(first),
@@ -510,7 +561,10 @@ fn windows_core_outlives_the_job_that_started_it() {
         task.install(&task.core_in("Ядро после обновления"));
         assert_eq!(task.core_pid(), Some(pid), "changing the task leaves it");
         let lifetime = &task.env.platform.lifetime;
+        // Seen just before, so that the empty answer after it means the task is gone.
+        assert!(task.registered().is_some(), "the task is there");
         lifetime.uninstall().expect("uninstall");
+        assert_eq!(task.registered(), None, "uninstall deleted the task");
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(task.core_pid(), Some(pid), "deleting the task leaves it");
         assert_eq!(lifetime.stop(WAIT).expect("stop"), Stopped::Graceful);
