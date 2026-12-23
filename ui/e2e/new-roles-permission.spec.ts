@@ -358,7 +358,8 @@ for (const language of ["ru", "en"] as const) {
       await expect(mark).toHaveCount(0);
     });
 
-    test("the form sends another choice, and OpenCode opens as the client", async ({
+    // The form does not offer OpenCode; its value is in role-permission.test.ts.
+    test("the form keeps the setting for another client and sends another choice", async ({
       page,
     }) => {
       await open(page, `/?project=${teamId}&tab=agents`, {
@@ -376,16 +377,17 @@ for (const language of ["ru", "en"] as const) {
       });
       await expect(field.getByRole("combobox")).toHaveText(text.full);
       await client.click();
-      await form.getByRole("option", { name: /^OpenCode/ }).click();
-      await expect(field.getByRole("combobox")).toHaveText(text.client);
-      await client.click();
-      await form.getByRole("option", { name: /^Claude Code/ }).click();
+      await form.getByRole("option", { name: "Codex", exact: true }).click();
+      await expect(client).toHaveText("Codex");
       await expect(field.getByRole("combobox")).toHaveText(text.full);
       await choose(field, text.client);
       await form.getByRole("button", { name: text.start, exact: true }).click();
       await expect(form).toBeHidden();
       expect(await sent(page, "agent.start")).toEqual([
-        expect.objectContaining({ profile: { permission: "default" } }),
+        expect.objectContaining({
+          client: "codex",
+          profile: { permission: "default" },
+        }),
       ]);
     });
 
