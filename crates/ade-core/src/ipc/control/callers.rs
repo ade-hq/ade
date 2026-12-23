@@ -391,10 +391,15 @@ pub(in crate::ipc) fn local(
     if service.status_data().core.state == crate::wire::common::CoreState::Starting {
         binding.starting_peer = Some(pid);
     }
-    if let Some((key, role_id, project_id)) = service
+    let role = service
         .control_roles
-        .authenticated_role(pid, scheme, proof)?
-    {
+        .authenticated_role(pid, scheme, proof)?;
+    // Control 3.3: the answers above are about the process that connected only if that process
+    // still holds the pid. A pid that another process holds now proves nothing.
+    if !service.platform.ipc.same_peer_process(pid) {
+        return Err(unauthenticated(Reason::PeerGone));
+    }
+    if let Some((key, role_id, project_id)) = role {
         let store = service
             .store_handle()
             .ok_or_else(|| unauthenticated(Reason::CapabilityUnknown))?;
