@@ -1304,7 +1304,7 @@ CREATE TABLE backups (
   path TEXT PRIMARY KEY,              -- final name in backups/ (6.4)
   from_version INTEGER NOT NULL,
   to_version INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL         -- when the update run started, the same for all its steps (6.4)
 ) STRICT;
 PRAGMA user_version = 1;
 ```
@@ -1324,7 +1324,19 @@ The schema version is `PRAGMA user_version`, an integer SQLite keeps in the file
    The platform orders the rest: it settles temporary files an earlier run left, writes under a temporary name in the same directory, flushes the file (`sync_file`, which is `F_FULLFSYNC` on macOS), verifies it, and publishes it with `durable_rename`. A migration step starts only when `publish_backup` returned Ok. On `Backup`, `Conflict`, `Unsupported` or any other error there is no new backup under `final`, the step does not run, the database is untouched, the store is `migration_failed` and the core degraded. On `NotDurable` the backup exists under `final` but its name may not survive a power loss; the platform keeps it, the step does not run either, and the next start makes a new backup under a new name. A file system without a no-replace rename or a file flush gives `Unsupported`: the state directory has to be on a local file system that supports them (6.1).
 2. Migrate: one `BEGIN IMMEDIATE` transaction, which takes the write lock at once ([transactions](https://sqlite.org/lang_transaction.html)), ending with `PRAGMA foreign_key_check` returning no rows and `PRAGMA user_version = v+1`, then `COMMIT`. The same transaction inserts the backup's row into `backups`, so a later start can tell whether the newest recorded backup still exists: `store.last_backup` names it and `store.last_backup_missing` is true when its file is gone, which the UI shows (platform.md 4.9: on Windows a backup's final name is not documented as durable). `PRAGMA foreign_keys` is a no-op inside a transaction, so a step that rebuilds a table turns it off before `BEGIN` and back on after `COMMIT`. A failed step rolls back; the store is `migration_failed` and `store.last_backup` names the backup.
 
-A two-step upgrade leaves two backups. The five newest are kept, and never one made in the current run.
+Every step has its own backup and its own commit, so an update over six steps leaves six backups. All rows one run writes to `backups` carry the time that run started in `created_at`; the time in a file name is the moment of that backup. Ordered by `from_version`, neighbouring rows with the same `created_at` are one update, and the first of them names the backup the update began with, the only one the version before the update can open. Rows from builds before this rule carry the time of their own step, so each of them counts as an update of one step.
+
+Which backups stay:
+
+- After an update, finished or failed, every backup a finished step recorded stays, with the backup of the step that failed and those in `unconfirmed`.
+- When the core next starts on a store that is already at its version, the backups the two latest updates began with stay, and the newest recorded one. Where the file an update began with is gone, the oldest one left of that update stays in its place. So the backup an update began with goes at the earliest when a later update has gone through and the core has started again after it. Two updates and not one, because nothing in the store says whether an update stopped part way and went on at a later start: the second start is then an update of its own, and the version before is in the first backup of the start before it.
+- Of the other backups, those stay that are among the five newest files and fit, together with the ones above, into 1 GiB (`BACKUPS_TO_KEEP` and `BACKUP_BYTES_TO_KEEP` in `store/database.rs`). The oldest go first.
+
+A start without an update therefore leaves at most eight files, normally six or seven. They take 1 GiB at most, or the size of the up to three that always stay when those alone are larger. While an update runs, one file per step comes on top until that next start. Only names of the form `ade-v<v>-<UTC time>.sqlite3` in `backups/` are counted and removed: a copy made by hand under another name or in another folder, `daily-backups/` and the `restore-…` folders of 6.5 are left alone.
+
+When a step fails, for example the fourth of six, the first three stay committed: the store is at the version after the third, `migration_failed`, and holds the rows of the first three backups. The fourth backup exists as a file without a row. Each further start repeats the fourth step with a new backup, and the limits above remove the older repeats. The way back to the version before the update is the first backup, through 6.5; a start of a build that can do the fourth step goes on from there. A power loss leaves the same: the step it hit is rolled back by SQLite, the finished ones stand, a backup without its final name is settled by `publish_backup`, and the next start goes on with the step that was hit.
+
+One case is outside the rule: an update that stops part way twice, each time after at least one more finished step. It counts as three updates, and the first start on the finished version may remove the backup it began with.
 
 ### 6.5 Restore
 

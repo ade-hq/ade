@@ -1,6 +1,7 @@
 //! Opening, migration, and backup retention (core IPC §6).
 
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -22,6 +23,10 @@ pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
 const BACKUPS: &str = "backups";
 const BACKUPS_TO_KEEP: usize = 5;
+/// The latest update may have needed a second start to finish, and its first copy then belongs to
+/// the start before.
+const UPDATES_TO_KEEP: usize = 2;
+const BACKUP_BYTES_TO_KEEP: u64 = 1 << 30;
 const BACKUP_TIME: &str = "%Y%m%dT%H%M%S%.9fZ";
 
 impl Store {
@@ -174,49 +179,74 @@ fn open(
             restoration::repair_file_mode(paths, &path);
         }
     }
-    let mut made_this_run = Vec::new();
+    let mut kept = Vec::new();
     let connection = match version {
         None => initialize(paths, path)?,
+        Some(SCHEMA_VERSION) => {
+            let connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            configure_connection(&connection)?;
+            enable_wal(&connection)?;
+            // The core starts again on the version of the last update, so older updates let go.
+            kept = update_starts(&recorded_backups(&connection, &backups)?)?;
+            connection
+        }
         Some(version) => {
             let mut connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             configure_connection(&connection)?;
-            if version == SCHEMA_VERSION {
-                enable_wal(&connection)?;
-            } else {
-                for from_version in version..SCHEMA_VERSION {
-                    status.state = StoreState::MigrationFailed;
-                    match migrate(
-                        paths,
-                        &mut connection,
-                        &backups,
-                        from_version,
-                        status,
-                        unconfirmed,
-                    ) {
-                        Ok(backup) => made_this_run.push(backup),
-                        Err(error) => {
-                            if let Some(current) = &status.last_backup {
-                                made_this_run.push(PathBuf::from(current));
-                            }
-                            // Keep the migration error if pruning also fails.
-                            let _ = prune_backups(&backups, &made_this_run, unconfirmed);
-                            return Err(error);
-                        }
-                    }
-                    status.schema_version = Some(from_version + 1);
+            let steps = version..SCHEMA_VERSION;
+            let updated = update(paths, &mut connection, &backups, steps, status, unconfirmed);
+            // Until the core starts on the new version, every copy a finished step recorded stays.
+            let recorded = recorded_backups(&connection, &backups);
+            if let Err(error) = updated {
+                // Keep the migration error if pruning also fails.
+                if let Ok(recorded) = recorded {
+                    kept.extend(recorded.into_iter().map(|(_, path)| path));
+                    kept.extend(status.last_backup.as_ref().map(PathBuf::from));
+                    kept.extend_from_slice(unconfirmed);
+                    let _ = prune_backups(&backups, &kept, BACKUP_BYTES_TO_KEEP);
                 }
+                return Err(error);
             }
+            kept.extend(recorded?.into_iter().map(|(_, path)| path));
             connection
         }
     };
     status.state = StoreState::Unavailable;
     let last_backup = latest_backup(&connection, &backups)?;
-    prune_backups(&backups, &made_this_run, unconfirmed)?;
+    kept.extend(last_backup.clone());
+    kept.extend_from_slice(unconfirmed);
+    prune_backups(&backups, &kept, BACKUP_BYTES_TO_KEEP)?;
     if let Some(last_backup) = last_backup {
         status.last_backup_missing = !file_exists(&last_backup)?;
         status.last_backup = Some(last_backup.to_string_lossy().into_owned());
     }
     Ok(connection)
+}
+
+/// Takes the store through `steps`, each with its own copy and transaction. The rows of one run
+/// share its start time in `created_at`, which tells a later start where the update began (§6.4).
+fn update(
+    paths: &dyn Paths,
+    connection: &mut Connection,
+    backups: &Path,
+    steps: Range<u64>,
+    status: &mut StoreInfo,
+    unconfirmed: &mut Vec<PathBuf>,
+) -> Result<(), StoreError> {
+    let started_at = Utc::now().timestamp_millis();
+    for version in steps {
+        status.state = StoreState::MigrationFailed;
+        migrate(
+            paths,
+            connection,
+            backups,
+            (version, started_at),
+            status,
+            unconfirmed,
+        )?;
+        status.schema_version = Some(version + 1);
+    }
+    Ok(())
 }
 
 fn inspect(path: &Path) -> Result<Option<(i64, u64, bool)>, StoreError> {
@@ -311,10 +341,10 @@ fn migrate(
     paths: &dyn Paths,
     connection: &mut Connection,
     backups: &Path,
-    version: u64,
+    (version, started_at): (u64, i64),
     status: &mut StoreInfo,
     unconfirmed: &mut Vec<PathBuf>,
-) -> Result<PathBuf, StoreError> {
+) -> Result<(), StoreError> {
     let now = Utc::now();
     let final_path = (0..8)
         .map(|offset| {
@@ -362,12 +392,11 @@ fn migrate(
     if rebuild {
         connection.pragma_update(None, "foreign_keys", false)?;
     }
-    let result = migrate_transaction(connection, version, &final_path, now.timestamp_millis());
+    let result = migrate_transaction(connection, version, &final_path, started_at);
     if rebuild {
         connection.pragma_update(None, "foreign_keys", true)?;
     }
-    result?;
-    Ok(final_path)
+    result
 }
 
 fn migrate_transaction(
@@ -731,11 +760,41 @@ fn latest_backup(connection: &Connection, backups: &Path) -> Result<Option<PathB
     .transpose()
 }
 
-fn prune_backups(
-    directory: &Path,
-    made_this_run: &[PathBuf],
-    unconfirmed: &[PathBuf],
-) -> Result<(), StoreError> {
+/// The recorded copies in the order of their steps, each with the start time of its update.
+fn recorded_backups(
+    connection: &Connection,
+    backups: &Path,
+) -> Result<Vec<(i64, PathBuf)>, StoreError> {
+    let mut statement =
+        connection.prepare("SELECT created_at, path FROM backups ORDER BY from_version")?;
+    let recorded = statement.query_map([], |row| {
+        Ok((row.get(0)?, backups.join(row.get::<_, String>(1)?)))
+    })?;
+    Ok(recorded.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The copies the latest updates began with. Where that file is gone, the oldest one left of the
+/// same update stands in for it.
+fn update_starts(recorded: &[(i64, PathBuf)]) -> Result<Vec<PathBuf>, StoreError> {
+    let mut starts = Vec::new();
+    for update in recorded
+        .chunk_by(|(left, _), (right, _)| left == right)
+        .rev()
+        .take(UPDATES_TO_KEEP)
+    {
+        for (_, path) in update {
+            if file_exists(path)? {
+                starts.push(path.clone());
+                break;
+            }
+        }
+    }
+    Ok(starts)
+}
+
+/// Removes the oldest copies beyond the five newest or beyond `byte_limit`. The copies in `kept`
+/// stay and count towards both.
+fn prune_backups(directory: &Path, kept: &[PathBuf], byte_limit: u64) -> Result<(), StoreError> {
     let mut backups = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -755,12 +814,26 @@ fn prune_backups(
             continue;
         }
         if let Ok(time) = NaiveDateTime::parse_from_str(timestamp, BACKUP_TIME) {
-            backups.push((time, entry.path()));
+            let path = entry.path();
+            let stays = kept.contains(&path);
+            backups.push((time, path, stays, entry.metadata()?.len()));
         }
     }
     backups.sort_unstable_by(|left, right| right.cmp(left));
-    for (_, path) in backups.into_iter().skip(BACKUPS_TO_KEEP) {
-        if !made_this_run.contains(&path) && !unconfirmed.contains(&path) {
+    let kept_bytes = backups
+        .iter()
+        .filter(|backup| backup.2)
+        .map(|backup| backup.3);
+    let mut room = byte_limit.saturating_sub(kept_bytes.sum());
+    for (index, (_, path, stays, bytes)) in backups.into_iter().enumerate() {
+        if stays {
+            continue;
+        }
+        if index < BACKUPS_TO_KEEP && bytes <= room {
+            room -= bytes;
+        } else {
+            // What is older than a removed copy goes too.
+            room = 0;
             remove_if_exists(&path)?;
         }
     }
@@ -1116,21 +1189,12 @@ mod tests {
             assert_migration_snapshot(&backups[2], 30, &v29_rows);
             backups
         };
-        // A person who updates over six steps really loses the oldest backup at the next open,
-        // which keeps five (core-ipc.md 6.4). Until that is repaired, the restore needs this copy.
-        let kept = root.path().join(backups[0].file_name().unwrap());
-        fs::copy(&backups[0], &kept).unwrap();
         {
             let guard = platform.lifetime.acquire_instance().unwrap();
             let store = Store::open(paths, &guard).unwrap();
             assert_sandbox_migration_defaults(&store, history);
             assert_eq!(migration_rows(&store.connection), v31_rows);
-            let left: Vec<_> = backups
-                .iter()
-                .map(|backup| file_exists(backup).unwrap())
-                .collect();
-            assert_eq!(left, [false, true, true, true, true, true]);
-            for (backup, version) in backups[1..].iter().zip(29..) {
+            for (backup, version) in backups.iter().zip(28..) {
                 assert_eq!(
                     verify_backup(backup, Some(version)).unwrap(),
                     Verdict::Valid
@@ -1145,7 +1209,7 @@ mod tests {
         crate::store::restore(
             paths,
             platform.lifetime.as_ref(),
-            &kept,
+            &backups[0],
             Duration::from_millis(50),
         )
         .unwrap();
@@ -1376,7 +1440,7 @@ mod tests {
         let steps: Vec<_> = (from..34).map(|version| (version, version + 1)).collect();
         let before = retirement(&[("original", 0), ("removed", 0)]);
         let after = retirement(&[("original", 1), ("removed", 0), ("replacement", 0)]);
-        // Every backup of the run is restored once, each in a store of its own.
+        // Every backup the next open leaves is restored once, each in a store of its own.
         for chosen in 0..steps.len() {
             let root = tempfile::tempdir().unwrap();
             let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
@@ -1435,19 +1499,21 @@ mod tests {
             replace_profile(&mut store.connection, &["replacement"]).unwrap();
             drop(store);
 
-            // The next open keeps only the five newest backups (core-ipc.md 6.4).
-            let kept = root.path().join(backups[chosen].file_name().unwrap());
-            fs::copy(&backups[chosen], &kept).unwrap();
             let reopened = Store::open(paths, &guard).unwrap();
             assert_upgraded(&reopened, &after);
             assert_second_live_account_refused(&reopened.connection);
             drop(reopened);
             drop(guard);
+            // The next open keeps the first backup and the five newest (core-ipc.md 6.4).
+            if chosen > 0 && steps.len() - chosen > BACKUPS_TO_KEEP {
+                assert!(!file_exists(&backups[chosen]).unwrap());
+                continue;
+            }
 
             let archive = restoration::restore(
                 paths,
                 platform.lifetime.as_ref(),
-                &kept,
+                &backups[chosen],
                 Duration::from_secs(1),
             )
             .unwrap();
@@ -1474,6 +1540,238 @@ mod tests {
             assert_upgraded(&upgraded, &before);
             assert_second_live_account_refused(&upgraded.connection);
         }
+    }
+
+    /// Copies in the backups folder, oldest first by the version they hold.
+    fn kept_backups(paths: &dyn Paths) -> Vec<(u64, PathBuf)> {
+        let mut kept: Vec<_> = fs::read_dir(paths.dirs().state.join(BACKUPS))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (backup_version(&path).unwrap(), path))
+            .collect();
+        kept.sort();
+        kept
+    }
+
+    fn kept_versions(paths: &dyn Paths) -> Vec<u64> {
+        let kept = kept_backups(paths);
+        kept.into_iter().map(|(version, _)| version).collect()
+    }
+
+    /// What a build that knows no schema after `to` does with the store it finds.
+    fn update_to(paths: &dyn Paths, to: u64) -> Connection {
+        let state = &paths.dirs().state;
+        let backups = state.join(BACKUPS);
+        paths.ensure_private_dir(&backups).unwrap();
+        let path = state.join(DATABASE);
+        let from = inspect(&path).unwrap().unwrap().1;
+        let mut connection = connect(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        configure_connection(&connection).unwrap();
+        let mut status = StoreInfo {
+            state: StoreState::Unavailable,
+            schema_version: Some(from),
+            path: path.to_string_lossy().into_owned(),
+            last_backup: None,
+            last_backup_missing: false,
+        };
+        update(
+            paths,
+            &mut connection,
+            &backups,
+            from..to,
+            &mut status,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        connection
+    }
+
+    fn restore_first_backup(platform: &ade_platform::Platform, version: u64) {
+        let paths = platform.paths.as_ref();
+        let (_, first) = kept_backups(paths)
+            .into_iter()
+            .find(|(kept, _)| *kept == version)
+            .unwrap();
+        restoration::restore(
+            paths,
+            platform.lifetime.as_ref(),
+            &first,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_copy_an_update_began_with_outlives_later_starts_and_restores() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let old = table_rows(&populated_profile_store(paths, 27));
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        drop(Store::open(paths, &guard).unwrap());
+        assert_eq!(kept_versions(paths), (27..34).collect::<Vec<_>>());
+        for _ in 0..2 {
+            let store = Store::open(paths, &guard).unwrap();
+            assert!(!store.status().unwrap().last_backup_missing);
+            assert_eq!(kept_versions(paths), [27, 29, 30, 31, 32, 33]);
+        }
+        drop(guard);
+
+        restore_first_backup(&platform, 27);
+        assert_stored_rows(&paths.dirs().state.join(DATABASE), 27, &old);
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_table_rows(&store.connection, 34, &old);
+    }
+
+    /// The store on disk after the second update is also what a power loss between two steps
+    /// leaves: finished steps with their rows, and nothing that says the update was not done.
+    #[test]
+    fn an_older_update_lets_go_of_its_copy_once_the_core_starts_on_the_next() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        drop(empty_profile_store(paths, 20));
+        drop(update_to(paths, 22));
+        drop(update_to(paths, 27));
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        drop(Store::open(paths, &guard).unwrap());
+        assert_eq!(kept_versions(paths), (20..34).collect::<Vec<_>>());
+        for _ in 0..2 {
+            drop(Store::open(paths, &guard).unwrap());
+            assert_eq!(kept_versions(paths), [22, 27, 29, 30, 31, 32, 33]);
+        }
+        drop(guard);
+        restore_first_backup(&platform, 27);
+        assert_eq!(
+            inspect(&paths.dirs().state.join(DATABASE)).unwrap(),
+            Some((APPLICATION_ID, 27, true))
+        );
+    }
+
+    #[test]
+    fn a_failed_step_keeps_the_copy_the_update_began_with() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let db = paths.dirs().state.join(DATABASE);
+        let old = {
+            let connection = populated_profile_store(paths, 28);
+            // The fourth of the six steps creates this table.
+            connection
+                .execute_batch("CREATE TABLE role_profiles (role_id TEXT) STRICT;")
+                .unwrap();
+            table_rows(&connection)
+        };
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        for start in 1..=7_usize {
+            let Err(StoreError::Open { status, .. }) = Store::open(paths, &guard) else {
+                panic!("step 32 must refuse this store");
+            };
+            assert_eq!(status.state, StoreState::MigrationFailed);
+            assert_eq!(status.schema_version, Some(31));
+            let failed = PathBuf::from(status.last_backup.unwrap());
+            assert_eq!(verify_backup(&failed, Some(31)).unwrap(), Verdict::Valid);
+            let mut expected = vec![28, 29, 30];
+            expected.resize(3 + start.min(BACKUPS_TO_KEEP), 31);
+            assert_eq!(kept_versions(paths), expected);
+        }
+        connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .unwrap()
+            .execute_batch("DROP TABLE role_profiles;")
+            .unwrap();
+        drop(Store::open(paths, &guard).unwrap());
+        for _ in 0..2 {
+            drop(Store::open(paths, &guard).unwrap());
+            assert_eq!(kept_versions(paths), [28, 31, 31, 31, 32, 33]);
+        }
+        drop(guard);
+        restore_first_backup(&platform, 28);
+        let restored = connect(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        for (sql, rows) in &old {
+            assert_eq!(&sorted_rows(&restored, sql), rows, "{sql}");
+        }
+    }
+
+    #[test]
+    fn an_update_of_one_step_keeps_its_copy_behind_five_newer_files() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let old = table_rows(&empty_profile_store(paths, 33));
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        let copy = assert_migration_backups(&store, &[(33, 34)]).remove(0);
+        drop(store);
+        for day in 1..=6 {
+            let name = format!("ade-v33-999901{day:02}T000000.000000000Z.sqlite3");
+            fs::copy(&copy, copy.with_file_name(name)).unwrap();
+        }
+        for _ in 0..2 {
+            drop(Store::open(paths, &guard).unwrap());
+            assert_eq!(kept_versions(paths), [33; 6]);
+            assert_stored_rows(&copy, 33, &old);
+        }
+    }
+
+    #[test]
+    fn a_store_without_its_first_copy_keeps_the_oldest_one_left() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        drop(empty_profile_store(paths, 27));
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        drop(Store::open(paths, &guard).unwrap());
+        fs::remove_file(&kept_backups(paths)[0].1).unwrap();
+        for _ in 0..2 {
+            let store = Store::open(paths, &guard).unwrap();
+            assert!(!store.status().unwrap().last_backup_missing);
+            assert_eq!(kept_versions(paths), [28, 29, 30, 31, 32, 33]);
+        }
+        drop(guard);
+
+        // Earlier builds gave every step its own time and may have removed the first copies.
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        drop(empty_profile_store(paths, 20));
+        update_to(paths, 27)
+            .execute(
+                "UPDATE backups SET created_at = created_at - 100 + from_version",
+                [],
+            )
+            .unwrap();
+        for (_, path) in &kept_backups(paths)[..2] {
+            fs::remove_file(path).unwrap();
+        }
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        drop(Store::open(paths, &guard).unwrap());
+        assert_eq!(kept_versions(paths), (22..34).collect::<Vec<_>>());
+        drop(Store::open(paths, &guard).unwrap());
+        assert_eq!(kept_versions(paths), [26, 27, 29, 30, 31, 32, 33]);
+    }
+
+    #[test]
+    fn copies_beyond_the_disk_limit_go_oldest_first() {
+        let root = tempfile::tempdir().unwrap();
+        let copies: Vec<_> = (1..=5)
+            .map(|day| {
+                let name = format!("ade-v{day}-202601{day:02}T000000.000000000Z.sqlite3");
+                let path = root.path().join(name);
+                fs::write(&path, [0_u8; 10]).unwrap();
+                path
+            })
+            .collect();
+        let by_hand = root.path().join("before-the-move.sqlite3");
+        fs::write(&by_hand, [0_u8; 100]).unwrap();
+        let left = || -> Vec<bool> { copies.iter().map(|path| path.exists()).collect() };
+        prune_backups(root.path(), &copies[..1], 50).unwrap();
+        assert_eq!(left(), [true; 5]);
+        prune_backups(root.path(), &copies[..1], 39).unwrap();
+        assert_eq!(left(), [true, false, false, true, true]);
+        prune_backups(root.path(), &copies[..1], 5).unwrap();
+        assert_eq!(left(), [true, false, false, false, false]);
+        assert!(by_hand.exists());
     }
 
     #[test]
