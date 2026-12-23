@@ -178,7 +178,7 @@ fn codex(start: &Start<'_>) -> Option<ClientPrompts> {
     };
     match text("approvals_reviewer") {
         Some("user") => Some(Asks),
-        Some("auto_review") if !reviewer_switch(&own) => Some(Reviews),
+        Some("auto_review") => Some(Reviews),
         Some(_) => None,
         None if !workspace => Some(Asks),
         None => (!reviewer_switch(&own) && start.since((0, 180, 0))).then_some(Reviews),

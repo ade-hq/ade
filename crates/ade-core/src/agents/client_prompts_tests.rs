@@ -273,12 +273,13 @@ fn codex_answers_by_its_policy_sandbox_and_reviewer() {
             &[(CONFIG, "[features]\nguardian_approval = false")],
             Unknown,
         ),
+        // The switch counts only where no reviewer is named.
         (
             &[(
                 CONFIG,
                 "approvals_reviewer = 'auto_review'\n[features]\nguardian_approval = false",
             )],
-            Unknown,
+            Reviews,
         ),
         // A project's file counts only in a trusted folder.
         (
