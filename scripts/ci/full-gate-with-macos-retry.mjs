@@ -10,6 +10,7 @@ import {
   engineNames,
 } from "./browser-shards.mjs";
 import { fullGateBranch } from "./full-gate-ref.mjs";
+import { macOSJobNames } from "./native-jobs.mjs";
 
 const repo = "repos/ade-hq/ade";
 const workflow = ".github/workflows/gate.yml";
@@ -33,7 +34,7 @@ function isUnassignedMacOS(job, run) {
   return (
     Number.isSafeInteger(job.id) &&
     job.id > 0 &&
-    job.name === "macOS check and unit tests" &&
+    macOSJobNames.includes(job.name) &&
     job.labels?.length === 1 &&
     job.labels[0] === "macos-15" &&
     job.run_id === run.id &&

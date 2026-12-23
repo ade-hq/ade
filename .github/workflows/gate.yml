@@ -37,6 +37,8 @@ on:
           - desktop-macos
           - history-and-dependencies
           - native
+          - native-macos
+          - native-macos-loopback
       shard:
         description: One shard of a browser job, or the whole job
         type: choice
@@ -688,31 +690,22 @@ jobs:
   # Windows and macOS run the OS-dependent part of the check (types, the web
   # build, Clippy for their own target) and the unit tests natively. The rest of
   # the check reads only the tree and runs once, on Linux.
+  # macOS has two jobs, so that its tests run side by side; scripts/ci/native-jobs.mjs says what
+  # each runs. A manual run of `native` takes all three.
   native:
-    name: ${{ matrix.name }} check and unit tests
+    name: Windows check and unit tests
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
       needs.plan.outputs.lane == 'full' ||
       needs.plan.outputs.job == 'native')
-    strategy:
-      # Each platform reports in the same run, whichever fails first.
-      fail-fast: false
-      matrix:
-        include:
-          - name: Windows
-            os: windows-2025
-            # Report-only unit tests until ADE-49 lands (the store tests' file locks on Windows).
-            required: false
-          - name: macOS
-            os: macos-15
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.name == 'macOS' && 60 || 40 }}
-    defaults:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults: &native-defaults
       run:
         shell: bash
     steps:
-      # Keep LF endings on Windows, as Prettier and rustfmt expect.
+      &native-steps # Keep LF endings on Windows, as Prettier and rustfmt expect.
       - name: Keep line endings
         run: git config --global core.autocrlf false
       - *checkout
@@ -722,105 +715,87 @@ jobs:
       - *install
       - *save-bun
       - *restore-cargo
-      - name: Set up the macOS compiler cache
-        if: matrix.name == 'macOS' && runner.arch == 'ARM64'
-        id: sccache
-        run: |
-          release=sccache-v0.21.0-aarch64-apple-darwin
-          archive="$RUNNER_TEMP/$release.tar.gz"
-          digest=64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1
-          if curl --fail --silent --show-error --location --retry 2 --max-time 30 \
-              --output "$archive" "https://github.com/mozilla/sccache/releases/download/v0.21.0/$release.tar.gz" &&
-            printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 --check &&
-            tar -xzf "$archive" -C "$RUNNER_TEMP" "$release/sccache"; then
-            {
-              printf 'RUSTC_WRAPPER=%s\n' "$RUNNER_TEMP/$release/sccache"
-              printf 'SCCACHE_DIR=%s\n' "$RUNNER_TEMP/ade-sccache"
-              printf 'SCCACHE_CACHE_SIZE=512M\nSCCACHE_IGNORE_SERVER_IO_ERROR=1\n'
-            } >> "$GITHUB_ENV"
-            printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
-          else
-            echo '::warning::macOS compiler cache setup unavailable. Using rustc directly.'
-          fi
-      # Without an entry of this commit: the newest one with the same toolchain
-      # and lock file, then with the same toolchain, so that a changed lock file
-      # does not start empty. The last fallback is the key's form before its hash
-      # was split; remove it once main has an entry under the new name.
-      - name: Restore macOS compiler outputs
-        if: steps.sccache.outputs.enabled == 'true'
-        id: macos-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ade-sccache
-          key: sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-            sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
       - name: Check types and build web assets
         run: |
           bun run types
           bun run build
       - name: Run Clippy for the native target
+        if: env.MACOS_PART != 'workspace'
         run: bun run lint:rust
       # ADE-276: the Windows platform's own tests (process, PTY, IPC, paths) block the job, while
       # the workspace run below stays report-only until ADE-49. --no-fail-fast runs every test
       # binary of the crate before the step fails, so one failure does not hide the others.
       - name: Run the Windows platform tests
-        if: matrix.name == 'Windows'
+        if: runner.os == 'Windows'
         timeout-minutes: 8
         run: cargo test --locked -p ade-platform --no-fail-fast
+      # Only here may tests fail without failing the job, until ADE-49 lands (the store tests' file
+      # locks on Windows); types, the web build and Clippy stay blocking.
       - name: Run unit tests
         id: unit-tests
-        timeout-minutes: ${{ matrix.name == 'macOS' && 52 || 22 }}
-        # Only a row with required: false (ADE-49 above) lets its unit tests fail without
-        # failing the job; types, the web build and Clippy stay blocking. toJSON tells an explicit
-        # false from a missing field, which `==` would count as false too.
-        continue-on-error: ${{ toJSON(matrix.required) == 'false' }}
-        env:
-          NATIVE_OS: ${{ matrix.name }}
+        if: runner.os == 'Windows'
+        timeout-minutes: 22
+        continue-on-error: true
+        run: bun run test
+      # Check types and build web assets already wrote ui/dist on this runner.
+      - name: Run the workspace and desktop tests on macOS
+        if: env.MACOS_PART == 'workspace'
+        timeout-minutes: 40
         run: |
-          if [[ $NATIVE_OS != macOS ]]; then
-            bun run test
-            exit
-          fi
-          # Check types and build web assets already wrote ui/dist on this runner.
           time bun run test:ui
           result=0
           time bun run test:rust --no-fail-fast || result=1
-          time bun run test:rust:loopback --no-fail-fast || result=1
           time bun run test:rust:desktop-e2e --no-fail-fast || result=1
           exit "$result"
-      # The job stays green on a report-only row, so its red tests are printed here.
-      - name: Report the unit tests
+      - name: Run the loopback tests on macOS
+        if: env.MACOS_PART == 'loopback'
+        timeout-minutes: 40
+        run: time bun run test:rust:loopback --no-fail-fast
+      # The job stays green on red Windows tests, so they are printed here.
+      - name: Report the Windows unit tests
+        if: runner.os == 'Windows'
         env:
-          ROW: ${{ matrix.name }}
           OUTCOME: ${{ steps.unit-tests.outcome }}
         run: |
-          echo "$ROW unit tests: $OUTCOME"
+          echo "Windows unit tests: $OUTCOME"
           if [[ $OUTCOME != success ]]; then
-            echo "::warning title=$ROW unit tests::$OUTCOME (report-only until its task lands)"
+            echo "::warning title=Windows unit tests::$OUTCOME (report-only until its task lands)"
           fi
-      - name: Report macOS compiler cache statistics
-        if: ${{ !cancelled() && steps.sccache.outputs.enabled == 'true' }}
-        run: |
-          if ! "$RUSTC_WRAPPER" --show-stats; then
-            echo '::warning::macOS compiler cache statistics unavailable.'
-          fi
-      # An entry is about 510 MB of the repository's 10 GB, and an entry saved
-      # from a branch or a full/ ref serves only that ref.
-      - name: Save macOS compiler outputs from main
-        if: >-
-          github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
-          steps.sccache.outputs.enabled == 'true' && steps.macos-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ade-sccache
-          key: ${{ steps.macos-cache.outputs.cache-primary-key }}
+      # One of the two macOS jobs saves it for both.
       - name: Save the Cargo download cache from main
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: env.MACOS_PART != 'loopback' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *cargo-cache
+
+  native-macos:
+    name: macOS check and unit tests
+    needs: plan
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.job == 'native' ||
+      needs.plan.outputs.job == 'native-macos')
+    runs-on: macos-15
+    timeout-minutes: 47
+    env:
+      MACOS_PART: workspace
+    defaults: *native-defaults
+    steps: *native-steps
+
+  native-macos-loopback:
+    name: macOS Clippy and loopback tests
+    needs: plan
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.job == 'native' ||
+      needs.plan.outputs.job == 'native-macos-loopback')
+    runs-on: macos-15
+    timeout-minutes: 47
+    env:
+      MACOS_PART: loopback
+    defaults: *native-defaults
+    steps: *native-steps
 
   gate:
     # A skipped check can satisfy branch protection. Only the counted push
@@ -840,6 +815,8 @@ jobs:
         desktop-macos,
         history-and-dependencies,
         native,
+        native-macos,
+        native-macos-loopback,
       ]
     if: >-
       ${{ always() && github.repository == 'ade-hq/ade' &&
