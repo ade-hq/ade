@@ -426,6 +426,101 @@ async fn the_same_session_goes_on_by_the_plan_when_its_account_has_no_room() {
     assert_eq!(person_choice(&core, &role.started), None);
 }
 
+/// A reading above the move bound that has not reached the vendor's limit, as the reader stores it.
+pub(super) fn nearly_used(core: &Core, account: &Account, percent: u8, reset: i64) {
+    account.reading(core, percent, reset);
+    let changed = core
+        .db()
+        .execute(
+            "UPDATE account_readings SET reading=json_set(reading, '$.verdict', 'full')
+             WHERE account_id=?1",
+            [&account.id],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+/// Event: a person presses to go on in the same session while its account is at 99%.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_session_leaves_its_account_at_the_start_bound() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    // Between the two bounds the session stays, though the other account has more room.
+    nearly_used(&core, &pair.first, 94, now() + HOUR);
+    let shown = role.preview(&core, &pair.project, "resume").await;
+    assert_eq!(shown["next"]["account_id"], pair.first.id, "{shown}");
+
+    nearly_used(&core, &pair.first, 99, now() + HOUR);
+    let shown = role.preview(&core, &pair.project, "resume").await;
+    assert_eq!(shown["next"]["account_id"], pair.second.id, "{shown}");
+    let args = role.args(
+        1,
+        json!({"session":"resume", "expect_account_id":pair.second.id}),
+    );
+    let pressed =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let launch = last_launch(&core);
+    assert_resume(&launch, &pair.second, &role.launch);
+    let current = json!({"id":role.terminal()["id"], "generation":2});
+    let _proof = verified_claude(&core, &current, &launch, true).await;
+    assert_account(ok(&pressed.await.unwrap()), &pair.second);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_session_with_no_room_anywhere_is_told_why_and_until_when() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    let (soon, later) = (now() + HOUR, now() + 2 * HOUR);
+    nearly_used(&core, &pair.second, 99, later);
+    let same = || json!({"session":"resume"});
+
+    nearly_used(&core, &pair.first, 99, soon);
+    let shown = role.preview(&core, &pair.project, "resume").await;
+    assert!(shown["next"].is_null(), "{shown}");
+    assert_eq!(shown["reason"], "no_room", "{shown}");
+    assert_eq!(shown["retry_at"], timestamp(soon), "{shown}");
+    let refused = role.relaunch(&mut owner, 1, same()).await;
+    let said = no_account(&refused, &[&pair.first, &pair.second]);
+    assert_eq!(said, [json!(["no_room"]), json!(["no_room"])], "{refused}");
+    let details = &refused["error"]["details"];
+    assert_eq!(details["retry_at"], timestamp(soon), "{refused}");
+    role.assert_untouched(&core, 1);
+
+    // The vendor's own limit is named the same way.
+    pair.first.reading(&core, 100, soon);
+    let refused = role.relaunch(&mut owner, 1, same()).await;
+    let said = no_account(&refused, &[&pair.first]);
+    assert_eq!(said, [json!(["vendor_limit_reached"])], "{refused}");
+    let details = &refused["error"]["details"];
+    assert_eq!(details["retry_at"], timestamp(soon), "{refused}");
+    role.assert_untouched(&core, 1);
+}
+
+/// The person's own choice is not replaced because of the bound: only the vendor's limit, a hold
+/// or a share refuses it, and with that reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_account_keeps_the_same_session_at_99_percent() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let second = &pair.second;
+    let role = Working::start(&core, &mut owner, &pair.project, Some(second), second).await;
+    nearly_used(&core, second, 99, now() + HOUR);
+    let same = json!({"session":"resume", "expect_account_id":second.id});
+    let response = role.relaunch(&mut owner, 1, same).await;
+    assert_account(ok(&response), second);
+    assert_resume(&last_launch(&core), second, &role.launch);
+    assert_eq!(person_choice(&core, &role.started), Some(second.id.clone()));
+}
+
 /// Event: the first account is used up, and the settings of the only other one forbid the full
 /// access that the same press asks for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

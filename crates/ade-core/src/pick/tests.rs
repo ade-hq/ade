@@ -2161,3 +2161,241 @@ fn a_review_needs_an_open_task_an_offered_subject_and_a_round() {
         ]
     );
 }
+
+// The two bounds of room, and the pace of an account.
+
+/// Ordinary work goes to one Claude Code model alone.
+fn claude_only(setup: &mut Setup) {
+    setup.table(
+        "implementation",
+        json!([option("claude_code", OPUS, 4, Some("high"))]),
+    );
+}
+
+/// One Claude subscription in the plan and no room percent saved.
+fn alone(setup: &mut Setup, weekly: f64) {
+    claude_only(setup);
+    setup.snapshot.room_percent = Room::default();
+    setup.snapshot.accounts.retain(|item| item.id == CLAUDE_1);
+    setup.used(CLAUDE_1, weekly, 10.0);
+}
+
+/// Two Claude subscriptions, with these weeks used and no room percent saved.
+fn weeks(setup: &mut Setup, first: f64, second: f64) {
+    claude_only(setup);
+    setup.snapshot.room_percent = Room::default();
+    setup.used(CLAUDE_1, first, 10.0);
+    setup.used(CLAUDE_2, second, 10.0);
+}
+
+const OPUS_1: &str = "claude-opus-5-5 claude-1";
+const OPUS_2: &str = "claude-opus-5-5 claude-2";
+
+/// The account, the reason, the window, its use and the end.
+type Slowed<'a> = (&'a str, SlowReason, &'a str, Option<f64>, Option<i64>);
+
+fn slowed(decision: &Decision) -> Option<Slowed<'_>> {
+    let slowed = decision.slowed_from.as_ref()?;
+    Some((
+        label(&slowed.account_id),
+        slowed.reason,
+        slowed.window.as_str(),
+        slowed.used_percent,
+        slowed.until,
+    ))
+}
+
+#[test]
+fn a_start_goes_on_to_98_and_a_move_to_90_when_nothing_is_saved() {
+    use Kind::Implementation;
+    check(rows! {
+        "an ordinary start at 94%", Implementation, |s| alone(s, 94.0) => OPUS_1;
+        "a start right below the bound", Implementation, |s| alone(s, 97.9) => OPUS_1;
+        "nothing starts at exactly 98%", Implementation, |s| alone(s, 98.0) => REFUSED;
+        "the short window counts too", Implementation, |s| {
+            alone(s, 10.0); s.used(CLAUDE_1, 10.0, 98.0);
+        } => REFUSED;
+        "high risk at 94%", Implementation, |s| {
+            alone(s, 94.0); s.request.risk = Some(Risk::High);
+        } => REFUSED;
+        "high risk below 90%", Implementation, |s| {
+            alone(s, 89.9); s.request.risk = Some(Risk::High);
+        } => OPUS_1;
+        "a move at exactly 90%", Implementation, |s| {
+            alone(s, 90.0); s.request.purpose = Purpose::Move;
+        } => OPUS_1;
+        "a move above 90%", Implementation, |s| {
+            alone(s, 90.1); s.request.purpose = Purpose::Move;
+        } => REFUSED;
+    });
+}
+
+#[test]
+fn a_saved_room_percent_is_both_bounds_with_the_bound_inside() {
+    use Kind::Implementation;
+    fn saved(setup: &mut Setup, percent: u8, weekly: f64, purpose: Purpose) {
+        alone(setup, weekly);
+        setup.snapshot.room_percent = Room(Some(percent));
+        setup.request.purpose = purpose;
+    }
+    check(rows! {
+        "a start at a saved 90", Implementation, |s| saved(s, 90, 90.0, Purpose::Start) => OPUS_1;
+        "a start above a saved 90", Implementation, |s| saved(s, 90, 90.1, Purpose::Start) => REFUSED;
+        "a start at a saved 98", Implementation, |s| saved(s, 98, 98.0, Purpose::Start) => OPUS_1;
+        "a start at a saved 100", Implementation, |s| saved(s, 100, 99.9, Purpose::Start) => OPUS_1;
+        "a move at a saved 95", Implementation, |s| saved(s, 95, 95.0, Purpose::Move) => OPUS_1;
+        "a move above a saved 95", Implementation, |s| saved(s, 95, 95.1, Purpose::Move) => REFUSED;
+        "a move above a saved 70", Implementation, |s| saved(s, 70, 70.1, Purpose::Move) => REFUSED;
+        "high risk keeps its own margin", Implementation, |s| {
+            saved(s, 100, 90.0, Purpose::Start); s.request.risk = Some(Risk::High);
+        } => REFUSED;
+    });
+}
+
+#[test]
+fn a_nearly_used_claude_week_gives_way_to_one_under_half() {
+    use Kind::Implementation;
+    check(rows! {
+        "another one under 50%", Implementation, |s| weeks(s, 94.0, 49.9) => OPUS_2;
+        "from exactly 90%", Implementation, |s| weeks(s, 90.0, 10.0) => OPUS_2;
+        "below 90%", Implementation, |s| weeks(s, 89.9, 10.0) => OPUS_1;
+        "another one at 50%", Implementation, |s| weeks(s, 94.0, 50.0) => OPUS_1;
+        "another one on hold", Implementation, |s| {
+            weeks(s, 94.0, 10.0); s.hold(&[CLAUDE_2]);
+        } => OPUS_1;
+        "another one of the overflow pool", Implementation, |s| {
+            weeks(s, 94.0, 10.0); s.account(CLAUDE_2).pool = Pool::Overflow;
+        } => OPUS_1;
+        "a nearly used short window is not the week", Implementation, |s| {
+            weeks(s, 10.0, 10.0); s.used(CLAUDE_1, 10.0, 94.0);
+        } => OPUS_1;
+        "a role with a saved binding", Implementation, |s| {
+            weeks(s, 94.0, 10.0); s.request.intent = Intent::New { unbound_worker: false };
+        } => OPUS_1;
+        "two Codex accounts keep the plan's order", Implementation, |s| {
+            s.snapshot.room_percent = Room::default(); s.used(CODEX_1, 94.0, 10.0);
+        } => SOL_1;
+    });
+
+    let mut setup = Setup::new(Implementation);
+    weeks(&mut setup, 94.0, 10.0);
+    let decision = setup.decide();
+    let first = (decision.candidates.iter())
+        .find(|item| item.account_id.as_deref() == Some(CLAUDE_1))
+        .unwrap();
+    assert!(first.eligible(), "it stays behind the other one");
+    let spare = WeekSpare {
+        used_percent: 94.0,
+        other_account_id: CLAUDE_2.into(),
+        other_used_percent: 10.0,
+    };
+    assert_eq!(first.week_spare, Some(spare));
+    assert_eq!(
+        slowed(&decision),
+        Some((
+            "claude-1",
+            SlowReason::ClaudeWeekSpare,
+            "seven_day",
+            Some(94.0),
+            Some(WEEK_RESET)
+        ))
+    );
+}
+
+#[test]
+fn a_barely_used_week_is_projected_only_two_days_ahead() {
+    use Kind::Implementation;
+    /// Both accounts, at this use now and six hours ago. The week resets in 72 hours.
+    fn pace(setup: &mut Setup, now: f64, before: f64) {
+        for id in [CODEX_1, CODEX_2] {
+            setup.used(id, now, 10.0);
+            setup.history(id, &[(6, before)]);
+        }
+    }
+    check(rows! {
+        "9% with the stop 54 hours away", Implementation, |s| pace(s, 9.0, 0.0) => SOL_1;
+        "9% with the stop 34 hours away", Implementation, |s| {
+            pace(s, 9.0, 0.0);
+            for id in [CODEX_1, CODEX_2] { s.rule(id, json!({"reserve_pct": 40})); }
+        } => NEON;
+        "10% with the stop 53 hours away", Implementation, |s| pace(s, 10.0, 1.0) => NEON;
+    });
+}
+
+#[test]
+fn a_decision_names_the_candidate_that_slowing_down_put_aside() {
+    use Kind::{Critical, Implementation};
+    type SlowCase = (
+        &'static str,
+        Kind,
+        fn(&mut Setup),
+        &'static str,
+        Option<Slowed<'static>>,
+    );
+    const WEEK: &str = "seven_day";
+    let cases: &[SlowCase] = rows! {
+        "nothing slowed", Implementation, |_| () => SOL_1, None;
+        "no room", Implementation, |s| {
+            s.snapshot.room_percent = Room::default(); s.used(CODEX_1, 98.0, 10.0);
+        } => SOL_2, Some(("codex-1", SlowReason::NoRoom, WEEK, Some(98.0), Some(WEEK_RESET)));
+        "the window that opens last", Implementation, |s| {
+            s.snapshot.room_percent = Room::default(); s.used(CODEX_1, 98.5, 99.0);
+        } => SOL_2, Some(("codex-1", SlowReason::NoRoom, WEEK, Some(98.5), Some(WEEK_RESET)));
+        "a window without a known reset", Implementation, |s| {
+            s.used(CODEX_1, 95.0, 10.0); s.week(CODEX_1).resets_at = None;
+        } => SOL_2, Some(("codex-1", SlowReason::NoRoom, WEEK, Some(95.0), None));
+        "the vendor's limit is no slowdown", Implementation,
+            |s| s.used(CODEX_1, 100.0, 10.0) => SOL_2, None;
+        "a hold is no slowdown", Implementation, |s| {
+            s.used(CODEX_1, 95.0, 10.0); s.hold(&[CODEX_1]);
+        } => SOL_2, None;
+        "the reserve", Implementation, |s| {
+            s.used(CODEX_1, 70.0, 10.0); s.rule(CODEX_1, json!({"reserve_pct": 40}));
+        } => SOL_2,
+            Some(("codex-1", SlowReason::ReserveReached, WEEK, Some(70.0), Some(WEEK_RESET)));
+        "the room for new workers", Implementation, |s| {
+            s.used(CODEX_1, 80.0, 10.0); s.rule(CODEX_1, json!({"new_worker_room_pct": 30}));
+        } => SOL_2,
+            Some(("codex-1", SlowReason::NewWorkerRoom, WEEK, Some(80.0), Some(WEEK_RESET)));
+        "the only account refuses important work", Implementation, |s| {
+            alone(s, 94.0); s.request.risk = Some(Risk::High);
+        } => REFUSED,
+            Some(("claude-1", SlowReason::HighRiskMargin, WEEK, Some(94.0), Some(WEEK_RESET)));
+        "the pace of the week", Implementation, |s| {
+            for id in [CODEX_1, CODEX_2] { s.used(id, 40.0, 10.0); s.history(id, &[(6, 22.0)]); }
+        } => NEON,
+            Some(("codex-1", SlowReason::WeeklyPace, WEEK, Some(40.0), Some(WEEK_RESET)));
+        "the Claude reserve", Critical, |s| {
+            s.used(CLAUDE_1, 60.0, 10.0); s.history(CLAUDE_1, &[(13, 20.0)]);
+            s.used(CLAUDE_2, 95.0, 10.0);
+        } => SOL_1,
+            Some(("claude-1", SlowReason::ClaudeReserve, WEEK, Some(60.0), Some(WEEK_RESET)));
+    };
+    for (name, kind, edit, expected, reason) in cases {
+        let mut setup = Setup::new(*kind);
+        edit(&mut setup);
+        let decision = setup.decide();
+        assert_eq!(outcome(&decision), *expected, "{name}");
+        assert_eq!(slowed(&decision), *reason, "{name}");
+    }
+}
+
+/// The vendor reported a window that the reading had to leave out, and the one it kept is above
+/// the move bound: the stored verdict says full, and only the mark says the rest is unknown.
+#[test]
+fn a_reading_that_left_out_a_window_starts_nothing() {
+    let mut setup = Setup::new(Kind::Implementation);
+    alone(&mut setup, 94.0);
+    let reading = setup.account(CLAUDE_1).reading.as_mut().unwrap();
+    assert_eq!(reading.verdict, LimitVerdict::Full);
+    reading.incomplete = true;
+    let decision = setup.decide();
+    assert_eq!(outcome(&decision), REFUSED);
+    assert_eq!(reasons(&decision, OPUS, CLAUDE_1), ["limits_unknown"]);
+
+    // A window without room is reason enough, and its reset is known.
+    setup.week(CLAUDE_1).used_percent = serde_json::Number::from_f64(98.0);
+    let decision = setup.decide();
+    assert_eq!(reasons(&decision, OPUS, CLAUDE_1), ["no_room"]);
+    assert_eq!(retry_at(&decision), Some(WEEK_RESET));
+}

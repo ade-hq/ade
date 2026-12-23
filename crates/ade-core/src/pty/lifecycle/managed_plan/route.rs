@@ -553,8 +553,13 @@ impl Press {
                     if !carried {
                         return Err(cause);
                     }
-                    own = Some(cause)
-                        .filter(|cause| cause.details.get("reason") == Some(&json!(NO_ROOM)));
+                    own = Some(cause).filter(|cause| {
+                        let reason = cause
+                            .details
+                            .get("reason")
+                            .and_then(|reason| reason.as_str());
+                        matches!(reason, Some(NO_ROOM | "vendor_limit_reached"))
+                    });
                 }
                 Err(cause) => return Err(cause),
             }
@@ -662,7 +667,8 @@ fn with_own_account(cause: &mut super::super::Failure, own: &super::super::Failu
         return;
     }
     let account = own.details.get("account_id").cloned().unwrap_or_default();
-    let until = own.details.get("until").cloned().unwrap_or_default();
+    let reason = own.details.get("reason").cloned().unwrap_or_default();
+    let until = json!(until_of(&own.details));
     let items = (cause.details.get_mut("candidates")).and_then(serde_json::Value::as_array_mut);
     let mut others = false;
     for item in items.into_iter().flatten() {
@@ -672,7 +678,7 @@ fn with_own_account(cause: &mut super::super::Failure, own: &super::super::Failu
             .as_array()
             .is_some_and(|reasons| reasons.iter().any(|reason| reason == EXCLUDED))
         {
-            item["reasons"] = json!([NO_ROOM]);
+            item["reasons"] = json!([reason]);
             item["until"] = until.clone();
         }
     }

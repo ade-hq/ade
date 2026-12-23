@@ -334,6 +334,61 @@ async fn a_limit_with_the_other_account_on_hold_leaves_the_role_waiting_with_the
     assert!(row["account_move_blocked"].is_null(), "{row}");
 }
 
+/// Event: an agent stops at its limit while the only other account is at 94%. A new start may
+/// still use that one, and a session with its whole history may not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_with_the_other_account_near_its_own_leaves_the_role_waiting_with_the_time() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let response = start(&mut owner, &pair.project, "worker").await;
+    let started = ok(&response);
+    let launch = last_launch(&core);
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &launch, false).await;
+    idle(&core, &mut peer, terminal, &launch).await;
+    let until = now() + 2 * HOUR;
+    super::choice::nearly_used(&core, &pair.second, 94, until);
+    pair.first.reading(&core, 100, now() + HOUR);
+    check_gates(&core, &pair.project);
+
+    let blocked = blocked_tab(&mut owner, &pair.project, terminal).await;
+    let skipped = json!({
+        "account_id":pair.second.id, "reason":"slowed", "until":timestamp(until),
+    });
+    let all = blocked["account_move_blocked"]["skipped"]
+        .as_array()
+        .unwrap();
+    assert!(all.contains(&skipped), "{blocked}");
+    assert_no_launch(&core);
+
+    let response = start(&mut owner, &pair.project, "another").await;
+    assert_account(ok(&response), &pair.second);
+    assert_home(&last_launch(&core), &pair.second);
+}
+
+/// Event: a start is asked for while every account of the plan is at 98% or more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_that_only_slowing_down_refuses_names_the_account_and_the_time() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let until = now() + HOUR;
+    super::choice::nearly_used(&core, &pair.first, 98, until);
+    super::choice::nearly_used(&core, &pair.second, 99, until + HOUR);
+    let refused = start(&mut owner, &pair.project, "worker").await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    let details = &refused["error"]["details"];
+    assert_eq!(details["retry_at"], timestamp(until), "{refused}");
+    let slowed = &details["slowed_from"];
+    assert_eq!(slowed["account_id"], pair.first.id, "{refused}");
+    assert_eq!(slowed["reason"], "no_room", "{refused}");
+    assert_eq!(slowed["window"], "five_hour", "{refused}");
+    assert_eq!(slowed["used_percent"], 98.0, "{refused}");
+    assert_eq!(slowed["until"], timestamp(until), "{refused}");
+    assert_no_launch(&core);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recovery_waits_for_a_held_account_and_resumes_when_the_hold_is_lifted() {
     let mut core = Core::start_fixture(
