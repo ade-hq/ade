@@ -122,7 +122,8 @@ wire_enum!(AdapterNote {
     UsageUnreadable,
     ManagedDialogue,
     StatuslineUnavailable,
-    LanguageNotApplied
+    LanguageNotApplied,
+    EndedUnreported
 });
 wire_enum!(AdapterErrorCode {
     RoleRunning,

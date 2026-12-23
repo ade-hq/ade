@@ -6764,7 +6764,8 @@ export type Common_AdapterNote =
   | "usage_unreadable"
   | "managed_dialogue"
   | "statusline_unavailable"
-  | "language_not_applied";
+  | "language_not_applied"
+  | "ended_unreported";
 
 export type Common_AccountGateStop = {
   gate:
