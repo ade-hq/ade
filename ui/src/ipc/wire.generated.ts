@@ -2927,6 +2927,7 @@ export type Local_models_action =
   | {
       action: "engine";
       engine: Local_models_serving_engine;
+      backend: Local_models_engine_backend;
       command: Local_models_engine_command;
     };
 
@@ -5275,11 +5276,15 @@ export type Local_models_engine = {
   gpu: "none" | "verification_pending" | "verified";
   refusal: Local_models_engine_refusal | null;
   placement?: Local_models_engine_placement;
+  progress?: Local_models_managed_install;
+  failure?: Local_models_managed_failure;
+  transition?: "starting" | "stopping" | "rolling_back";
+  model?: string;
 };
 
 export type Local_models_device = {
   id: string;
-  backend: "cuda" | "hip" | "metal" | "rocm" | "vulkan" | "unknown";
+  backends: Local_models_engine_backend[];
   name: string;
   total_bytes: number;
   available_bytes: number | null;
@@ -5317,6 +5322,9 @@ export type Local_models_llama_command =
     };
 
 export type Local_models_serving_engine = "strata" | "vllm";
+
+export type Local_models_engine_backend =
+  "cpu" | "cuda13" | "hip" | "metal" | "rocm" | "vulkan";
 
 export type Local_models_engine_command =
   | {
@@ -7302,9 +7310,6 @@ export type Local_models_engine_id =
 export type Local_models_engine_platform =
   "linux-x86_64" | "linux-arm64" | "macos-arm64" | "windows-x86_64";
 
-export type Local_models_engine_backend =
-  "cpu" | "cuda13" | "hip" | "metal" | "rocm" | "vulkan";
-
 export type Local_models_engine_refusal = {
   code:
     | "no_adapter"
@@ -8141,9 +8146,10 @@ export type Local_models_catalogue_file = {
 export type Local_models_placement_refusal = {
   code:
     | "unknown_device"
-    | "mixed_backends"
+    | "backend_unsupported"
     | "tensor_parallel_unsupported"
     | "device_count"
+    | "no_cpu_path"
     | "shards";
 };
 

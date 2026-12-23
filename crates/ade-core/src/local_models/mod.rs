@@ -218,13 +218,16 @@ impl Registry {
         disk: &Arc<dyn MachineLoadSource>,
         action: &Action,
     ) -> Result<View, Error<ErrorCode>> {
-        if let Action::Engine { engine, .. } = action {
+        if let Action::Engine {
+            engine, backend, ..
+        } = action
+        {
             // No serving engine has an adapter yet, so nothing is changed (local-engines.md 4).
             return Err(ipc::error(
                 ErrorCode::Unsupported,
                 "This local engine is not available yet",
                 false,
-                json!({"what": "local_engine", "engine": engine}),
+                json!({"what": "local_engine", "engine": engine, "backend": backend}),
             ));
         }
         let _command = self.commands.try_lock().map_err(|_| busy())?;

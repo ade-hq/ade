@@ -20,6 +20,8 @@ pub enum Action {
     /// Refused with `unsupported` until the adapter of that engine exists (local-engines.md 4).
     Engine {
         engine: ServingEngine,
+        /// The row: Strata on Windows has a `hip` and a `cuda13` row.
+        backend: EngineBackend,
         command: EngineCommand,
     },
     Pull {
@@ -357,18 +359,26 @@ pub struct Engine {
     pub refusal: Option<EngineRefusal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<EnginePlacement>,
+    /// The running or last install of this row's build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::runtime_packages::InstallProgress>,
+    /// Why the last failed command of this row failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::runtime_packages::Failure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<EngineTransition>,
+    /// The catalogue name of the model that runs or starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
-/// The native stack of a card.
+/// The command in progress on a row, as for the managed runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum DeviceBackend {
-    Cuda,
-    Hip,
-    Metal,
-    Rocm,
-    Vulkan,
-    Unknown,
+pub enum EngineTransition {
+    Starting,
+    Stopping,
+    RollingBack,
 }
 
 /// A GPU the host reports (local-engines.md 2.2). `id` stays the same across restarts.
@@ -376,7 +386,8 @@ pub enum DeviceBackend {
 #[serde(deny_unknown_fields)]
 pub struct Device {
     pub id: String,
-    pub backend: DeviceBackend,
+    /// The backends the card can run; empty when the platform cannot tell.
+    pub backends: Vec<EngineBackend>,
     pub name: String,
     pub total_bytes: u64,
     pub available_bytes: Option<u64>,
@@ -403,9 +414,12 @@ pub struct EnginePlacement {
 #[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PlacementRefusal {
     UnknownDevice,
-    MixedBackends,
+    /// A chosen device does not list the backend of the row.
+    BackendUnsupported,
     TensorParallelUnsupported,
     DeviceCount,
+    /// An empty device list on a row without a CPU path.
+    NoCpuPath,
     Shards,
 }
 
