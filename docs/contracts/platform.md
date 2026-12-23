@@ -1521,18 +1521,20 @@ Someone can open ADE in the moment between that check and the copy. NSIS skips a
 | 1 | the person cancelled |
 | 2 | given up: the core did not stop or a program is in use, and nothing was changed. NSIS ends with 2 also when it breaks off during the copy, for example on a full disk or when the person chooses "Abort" for a file in use, and then files may have changed |
 | 3 | not fully installed: a program was in use during the copy |
-| 4 | without questions (`/S`, `/P`) only: agents or commands work, or the core did not say. Nothing was stopped or changed |
+| 4 | without questions (`/S`, `/P`) only: agents or commands work or may work, or the core did not say. Nothing was stopped or changed |
 
-**Who works is asked first (ADE-446, not built yet)**, in an install over a running ADE and in a removal, while the window is still open. The core that the installer carries asks the running one: `ade-core --installer working` connects as the window does, sends `core.working` (core-ipc.md 4.11) and ends within 15 s. Exit 0 prints `<agents> <other>`, the role tabs that work and the other tabs and steps; `0 0` also when no core runs or it is `degraded`. Exit 1: the core did not answer or does not know the question.
+**Who works is asked first (ADE-446, not built yet)**, in an install over a running ADE and in a removal, while the window is still open. The core that the installer carries asks the running one: `ade-core --installer working` connects as the window does, sends `core.working` (core-ipc.md 4.11) and ends within 15 s. Exit 0 prints `<agents> <unknown> <other>`: the role tabs that work, those that are `unknown`, and the other tabs and steps; `0 0 0` also when no core runs or it is `degraded`. Exit 1: the core did not answer or does not know the question.
 
-With `0 0` the installer goes on without a word. Otherwise it shows a box, and the agents work on while it stands. It is Windows' own box with Cancel, Try Again and Continue ([MessageBox](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messagebox)), called through NSIS' System plugin, because [NSIS' command](https://nsis.sourceforge.io/Reference/MessageBox) does not list that kind. Try Again, the default, asks the core anew and goes on when all have finished; Cancel ends with exit code 1.
+With `0 0 0` the installer goes on without a word. Otherwise it shows a box, and the agents work on while it stands. It is Windows' own box with Cancel, Try Again and Continue ([MessageBox](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messagebox)), called through NSIS' System plugin, because [NSIS' command](https://nsis.sourceforge.io/Reference/MessageBox) does not list that kind. The box has the lines whose number is not 0, then what happens. Try Again, the default, asks the core anew and goes on when all have finished; Cancel ends with exit code 1.
 
 | Case | Russian | English |
 | --- | --- | --- |
-| Update | «Сейчас работают агенты: {n}. Если продолжить, их работа прервётся. Когда вы снова откроете adehq, сами продолжат только агенты с включённым восстановлением.» | "Agents at work now: {n}. If you continue, their work will be cut off. When you open adehq again, only agents with recovery turned on go on by themselves." |
-| Removal | «Сейчас работают агенты: {n}. Если продолжить, их работа прервётся, а adehq будет удалён.» | "Agents at work now: {n}. If you continue, their work will be cut off and adehq will be removed." |
+| At work | «Сейчас работают агенты: {n}.» | "Agents at work now: {n}." |
+| `unknown` | «Возможно, ещё работают: {n}.» | "May still be working: {n}." |
 | Other work | «Прервутся и другие действия: {n}.» | "Other actions will be cut off too: {n}." |
-| Unknown | «Не удалось узнать, работают ли агенты. Если продолжить, их работа может прерваться.» | "It is not known whether agents are working. If you continue, their work may be cut off." |
+| Update | «Если продолжить, работа агентов и их фоновые команды прервутся. Когда вы снова откроете adehq, сами продолжат только агенты с включённым восстановлением.» | "If you continue, the agents' work and their background commands will be cut off. When you open adehq again, only agents with recovery turned on go on by themselves." |
+| Removal | «Если продолжить, работа агентов и их фоновые команды прервутся, а adehq будет удалён.» | "If you continue, the agents' work and their background commands will be cut off, and adehq will be removed." |
+| No answer | «Не удалось узнать, работают ли агенты. Если продолжить, их работа может прерваться.» | "It is not known whether agents are working. If you continue, their work may be cut off." |
 | Last line | «Повторить: подождать и проверить снова. Продолжить: прервать. Отмена: ничего не менять.» | "Try Again: wait and check again. Continue: cut off. Cancel: change nothing." |
 
 An update then stops the core with the verb `stop-for-update`, which sends `core.prepare_update {if_quiet: false}` first and stops the core also when that fails; the roles come back when ADE is next opened. A removal keeps `stop`. The uninstaller that the installer runs counts as an update. A silent install has no switch that cuts agents off.

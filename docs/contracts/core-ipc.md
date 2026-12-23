@@ -974,7 +974,7 @@ The feature `core_update` adds two operations, for the local owner only. With a 
 
 | Operation | Args | Result |
 | --- | --- | --- |
-| `core.working` (read) | `{}` | `{tabs, steps}`. `tabs` has every live terminal: `{terminal_id, project_id, role_id, title, works, since, after}`, all but the first and `title` nullable. `steps` counts the core's own running operations, moves, handovers, installations and imports. |
+| `core.working` (read) | `{}` | `{tabs, steps}`. `tabs` has every live terminal: `{terminal_id, project_id, role_id, title, works, since, ends_unseen, after}`; `project_id`, `role_id`, `works`, `since` and `after` are nullable. `ends_unseen` is true when `works` is `unknown` or will become so at the turn's end, as with Codex. `steps` counts the core's own running operations, moves, handovers, installations and imports. |
 | `core.prepare_update` (control, by value) | `{if_quiet}` | `{}`. Saves which roles come back, for a stop that begins within 60 s; stops nothing. With `if_quiet: true` it answers `conflict` (`reason: "working"`) when anything works. |
 
 **What works.** The core derives `works` at each read, as it does `waits` (waiting.md). The first that holds:
@@ -982,37 +982,55 @@ The feature `core_update` adds two operations, for the local owner only. With a 
 | `works` | Holds when |
 | --- | --- |
 | `permission`, `question` | the tab waits for the person with an open request (`permission`, `hooks_question`, `question` in waiting.md): the turn is open |
-| `turn` | the adapter is `running` or a dialogue has a queued message; in `starting` and `unknown`, when the terminal had input or output in the last 60 s |
-| `limit` | the adapter is `at_limit`, unless recovery after a limit reset is on for the role: the live process may go on at the reset, a stopped one does not |
-| `wait` | the turn has ended with an `event.wait` open, unless recovery after a restart is on for the role: nothing else wakes it |
+| `turn` | the adapter is `running`, or a dialogue has a queued message |
+| `limit` | the adapter is `at_limit`: the live process may go on by itself at the reset, a stopped one does not |
+| `wait` | the turn has ended with an `event.wait` open |
+| `background` | the turn has ended, and the client said that commands, subagents or monitors of its own still run |
+| `wakeup` | the turn has ended, and the client named a scheduled wake-up of the session |
+| `command` | a tab without a role runs something in the foreground besides its shell, an agent started by hand included |
+| `unknown` | ADE cannot tell: the adapter is `starting` or `unknown`, the client does not say whether background work goes on, or the platform does not say whether a command runs |
 | `typing` | the person typed in the tab in the last 60 s |
-| `command` | a tab without a role runs something in the foreground besides its shell, an agent started by hand included; where the platform cannot tell, input or output in the last 60 s |
 
-A finished turn and a shell at its prompt do not work. A command that an agent left in the background after its turn is not seen, as in tasks.md 2.4. `command` needs `PtyControl::foreground_command() -> Option<bool>`: the terminal's foreground process group against the shell's on Linux and macOS, a process in the job besides the shell and `conhost.exe` on Windows.
+So `unknown` counts as work, however long the terminal is silent: a build or a test prints nothing for minutes. Only a finished turn without background work, and a shell at its prompt, do not work.
+
+Background work is read from the generation's last `Stop`, when no turn began after it:
+
+| Client | Says it |
+| --- | --- |
+| Claude Code | yes: `background_tasks` and `session_crons` ([Stop input](https://code.claude.com/docs/en/hooks#stop-input)), since [2.1.145](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md), below ADE's minimum |
+| Antigravity CLI | yes: `fullyIdle: false` ([hooks](https://antigravity.google/docs/hooks)). It names no wake-ups |
+| Codex 0.180.0 | no: its `Stop` [has no such field](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/hooks/src/schema.rs#L621-L637), and the rollout [does not keep](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/rollout/src/policy.rs#L189-L244) the start of a command that still runs |
+| Qwen Code 0.29.9 | no: its `background_tasks` [lists subagents only](https://github.com/QwenLM/qwen-code/blob/v0.29.9/packages/core/src/hooks/hookEventHandler.ts#L284-L297), not shell commands |
+| Any other | no |
+
+It is `unknown` too when a turn ended without a `Stop` (an error, Escape), or when the report was truncated or lacks the lists. A role that has had no turn since its launch has none: a resume restarts no background command.
+
+`command` needs `PtyControl::foreground_command() -> Option<bool>`: the terminal's foreground process group against the shell's on Linux and macOS, a process in the job besides the shell and `conhost.exe` on Windows. `None` gives `unknown`.
 
 **What becomes of a role** is `after`:
 
 | `after` | Roles | How |
 | --- | --- | --- |
-| `goes_on` | at work or with an `event.wait` open, Claude Code or Codex, with ADE's recovery on for this end (a restart, or a limit reset at a limit) | recovery.md: same session and tab, with the line that tells it to go on. Account, room and sign-in are checked then |
-| `returns` | any other whose session can be resumed | same session and tab, no message. One that was at work stands until the person writes; the restore summary of 4.10 names it |
+| `goes_on` | any `works` but `unknown` and `typing`, Claude Code or Codex, with ADE's recovery on for this end (a restart, or a limit reset at a limit) | recovery.md: same session and tab, with the line that tells it to go on. Account, room and sign-in are checked then |
+| `returns` | any other whose session can be resumed | same session and tab, no message. One that was or may have been at work stands until the person writes; the restore summary of 4.10 names it |
 | `stays` | no resumable session, an outside launcher's role, or old processes that cannot be proved gone: macOS, and Linux without a user manager (platform.md 1.5.1) | the person restarts it |
 
-`core.prepare_update` puts the `returns` roles in the restore list of 4.10. Unlike a window close it interrupts nothing, and 1.5 still records the drain of the others, so no role comes back twice. An open `event.wait` is saved with the ended generation. Both are fields of stored JSON: no schema step.
+`core.prepare_update` puts the `returns` roles in the restore list of 4.10. Unlike a window close it interrupts nothing, and 1.5 still records the drain of the others, so no role comes back twice. An open `event.wait`, background work and wake-ups are saved with the ended generation, since the turn's end alone would look like finished work to recovery. All are fields of stored JSON: no schema step.
 
-**The window** asks `core.working` every 5 s while an update is pending. When nothing has worked for 60 s, `steps` is 0 and no role `stays`, it sends `core.prepare_update {if_quiet: true}` and restarts the core. The minute covers a handover of work between agents. The notice stands where the one of another build stands today, across the full width under the top bar; at 390 px the text, the rows and the buttons stand under each other.
+**The window** asks `core.working` every 5 s while an update is pending. When no tab has had a `works` value for 60 s, `steps` is 0 and no role `stays`, it sends `core.prepare_update {if_quiet: true}` and restarts the core. The minute covers a handover of work between agents. The notice stands where the one of another build stands today, across the full width under the top bar; at 390 px the text, the rows and the buttons stand under each other.
 
 | Moment | Russian | English |
 | --- | --- | --- |
-| Something works | «Обновление adehq готово. Установим, когда закончат: {n}.» | "An adehq update is ready. It will be installed when these finish: {n}." |
-| Three rows, then "{n} more"; a press opens the tab | «{роль}, {проект}: работает / ждёт вашего ответа / у лимита / ждёт сообщений / вы печатаете», «{вкладка}: выполняется команда», «ещё {n}» | "{role}, {project}: working / waiting for your answer / at its limit / waiting for messages / you are typing", "{tab}: a command is running" |
+| Something works, and nothing has `ends_unseen` | «Обновление adehq готово. Установим, когда закончат: {n}.» | "An adehq update is ready. It will be installed when these finish: {n}." |
+| Something has `ends_unseen` | «Обновление adehq готово. Само оно не начнётся: adehq не увидит, что эти агенты и вкладки закончили: {n}.» | "An adehq update is ready. It will not begin by itself: adehq cannot see when these agents and tabs finish: {n}." |
+| Three rows, then "{n} more"; a press opens the tab | «{роль}, {проект}: работает / ждёт вашего ответа / у лимита / ждёт сообщений / работает в фоне / ждёт назначенного времени / возможно, ещё работает / вы печатаете», «{вкладка}: выполняется команда / возможно, ещё работает», «ещё {n}» | "{role}, {project}: working / waiting for your answer / at its limit / waiting for messages / working in the background / waiting for a set time / may still be working / you are typing", "{tab}: a command is running / may still be working" |
 | Nothing works | «Все закончили. adehq обновится через минуту, открытые терминалы закроются.» | "Everyone has finished. adehq will update in a minute, and open terminals will close." |
 | A role `stays` | «Само обновление не начнётся: этих агентов потом придётся запустить вручную: {n}.» | "The update will not begin by itself: you will have to start these agents by hand afterwards: {n}." |
 | Buttons | «Обновить сейчас», «Позже» | "Update now", "Later" |
-| "Update now" while something works; only the parts that have names | «Обновление прервёт работу: {n}. Продолжат сами: … Откроются и будут ждать вашего сообщения: … Придётся запустить вручную: … Команды прервутся: …», «Прервать и обновить», «Отмена» | "The update will cut off work: {n}. Will go on by themselves: … Will reopen and wait for your message: … You will have to start by hand: … Commands cut off: …", "Cut off and update", "Cancel" |
+| "Update now" while something works; only the parts that have names | «Обновление прервёт работу: {n}. Возможно, ещё работают: … Фоновые команды агентов завершатся. Продолжат сами: … Откроются и будут ждать вашего сообщения: … Придётся запустить вручную: … Команды прервутся: …», «Прервать и обновить», «Отмена» | "The update will cut off work: {n}. May still be working: … Background commands of the agents will end. Will go on by themselves: … Will reopen and wait for your message: … You will have to start by hand: … Commands cut off: …", "Cut off and update", "Cancel" |
 | New files beside an open old window | «Установлена новая версия adehq. Закройте окно и откройте снова.» | "A new version of adehq is installed. Close the window and open it again." |
 
-"Update now" ends a turn where it is: the unfinished answer and an open question are lost, the conversation before them is kept. "Later" holds for 24 hours or until the window is opened again. For the last row the window reads its sibling's build again when it gets the focus, and says whether closing keeps the agents running, by the close setting of 4.10.
+"Update now" ends a turn where it is: the unfinished answer, an open question and background commands are lost, the conversation before them is kept. The question names background commands whenever a role is open. "Later" holds for 24 hours or until the window is opened again. For the last row the window reads its sibling's build again when it gets the focus, and says whether closing keeps the agents running, by the close setting of 4.10.
 
 **Terminals that outlive the core** are not designed here. So as not to stand in their way, clients learn who is cut off and what comes back only from `works` and `after`, and nothing else assumes that a new core means new processes. A later card compares a small holder of our own with [shpool](https://github.com/shell-pool/shpool), WezTerm's multiplexer server, VS Code's pty host and, on Linux, systemd's [file descriptor store](https://systemd.io/FILE_DESCRIPTOR_STORE). Windows decides, since it needs a holder for the pseudoconsole and the job.
 
