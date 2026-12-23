@@ -93,6 +93,11 @@ jobs:
         if: steps.lane.outputs.lane == 'quick'
         run: node --test scripts/ci/fixtures/whisper.fixture.mjs
 
+      # real-engines.yml runs only on full/** and by hand.
+      - name: Prove when the real model engines run and what their red says
+        if: steps.lane.outputs.lane == 'quick'
+        run: node --test scripts/ci/fixtures/real-engines.fixture.mjs
+
       - name: Format, lint, types and the policy checks
         if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
         run: |
