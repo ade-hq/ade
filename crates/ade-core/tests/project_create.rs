@@ -577,7 +577,7 @@ fn clone_setup(server: &HttpsGit, askpass: Option<&Path>) -> Setup {
 #[test]
 fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     const PREVIOUS: u32 = 13;
-    const CURRENT: u32 = 30;
+    const CURRENT: u32 = 31;
     let root = tempfile::tempdir().unwrap();
     let (platform, _) =
         ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();
