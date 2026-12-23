@@ -1,6 +1,4 @@
-use super::{
-    BOUND, Client, Core, FEATURES, Launch, SAFE_CLAUDE_MANAGED_SETTINGS, ok, read_proof, reason,
-};
+use super::{BOUND, Client, Core, FEATURES, Launch, ok, read_proof, reason};
 use rusqlite::params;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -58,7 +56,7 @@ async fn subscribe(client: &mut Client) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_pin_is_shown_and_named_only_where_the_feature_was_negotiated() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let core = Core::start_with_claude_managed_settings(r#"{"disableAllHooks":false}"#);
     let mut owner = core.owner().await;
     let project = core.project("team");
     let account = core.account(&mut owner).await;
