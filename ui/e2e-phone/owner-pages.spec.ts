@@ -6,6 +6,7 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { expectColumns } from "../e2e/support/columns";
 
 const fixture = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
   origin: string;
@@ -51,19 +52,6 @@ async function openProject(page: Page) {
     .locator("#projects .project-item")
     .filter({ has: page.getByText(fixture.projectName, { exact: true }) })
     .click({ timeout: 20_000 });
-}
-
-async function desktopRails(page: Page) {
-  await page.addStyleTag({
-    content: `
-    @media (min-width: 1024px) and (max-width: 1199px) {
-      .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-      .sections { grid-row: 2; grid-column: 1; display: flex; }
-      .shell { grid-row: 2; grid-column: 2; }
-      .topbar-menu { display: none; }
-    }
-  `,
-  });
 }
 
 async function shots(
@@ -121,12 +109,11 @@ async function shots(
         `Release · Release PM · ${text[lang].round} 1 · ${date}`,
       );
     }
-    await desktopRails(page);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     for (const width of [390, 1024, 1200, 1440]) {
       await page.setViewportSize({ width, height: 980 });
       if (width !== 390) {
-        await expect(page.locator(".sections")).toBeVisible();
+        await expectColumns(page);
         await expect(page.locator(".rail .project-list")).toBeVisible();
       }
       await expect(view).toBeVisible();

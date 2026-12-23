@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 function coreBridge(setup: FixtureBuild) {
@@ -159,21 +160,6 @@ function coreBridge(setup: FixtureBuild) {
   });
 }
 
-async function showDesktopRail(page: Page, width: number) {
-  // Exercise the desktop layout at the width where ADE normally uses a drawer.
-  if (width === 1024) {
-    await page.addStyleTag({
-      content: `
-        .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-        .sections { grid-row: 2; grid-column: 1; display: flex; }
-        .shell { grid-row: 2; grid-column: 2; }
-        .topbar-menu { display: none; }
-      `,
-    });
-  }
-  if (width > 390) await expect(page.locator(".sections")).toBeVisible();
-}
-
 for (const width of [390, 1024, 1200, 1440]) {
   test(`OpenCode 2 is listed with account setup held at ${width}px`, async ({
     page,
@@ -181,7 +167,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await addCoreBridge(page, coreBridge, {});
     await page.goto("/?section=settings&settings=accounts");
-    await showDesktopRail(page, width);
+    await expectColumns(page);
     const card = page.locator(
       'section.accounts-client[data-client="open_code2"]',
     );
@@ -205,7 +191,7 @@ for (const width of [390, 1024, 1200, 1440]) {
   }, info) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/?project=demo-lotos&tab=agents");
-    await showDesktopRail(page, width);
+    await expectColumns(page);
     await expect(
       page.getByRole("tab", { name: "Агенты", exact: true }),
     ).toBeVisible();
@@ -229,6 +215,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     ).toHaveCount(0);
     await client.press("Escape");
     await expect(choices).toBeHidden();
+    await expectColumns(page);
     await shot(page, {
       path: info.outputPath(`opencode-role-form-${width}.png`),
     });

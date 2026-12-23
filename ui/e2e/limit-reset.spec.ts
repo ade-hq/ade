@@ -3,6 +3,7 @@
 // line where the client can take one.
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
+import { expectColumns } from "./support/columns";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
@@ -104,24 +105,13 @@ for (const width of [390, 1024, 1200, 1440] as const)
       );
       await page.goto(url);
       await expect(page.locator("[data-ui-ready]")).toBeVisible();
-      if (width === 1024)
-        // The desktop frames have the left rail open, which this width folds.
-        await page.addStyleTag({
-          content: `
-          .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-          .sections { grid-row: 2; grid-column: 1; display: flex; }
-          .shell { grid-row: 2; grid-column: 2; }
-          .topbar-menu { display: none; }
-        `,
-        });
     };
     const frame = async (page: Page, info: TestInfo, name: string) => {
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
-      if (width !== 390)
-        await expect(page.locator(".workspace > .sections")).toBeVisible();
+      await expectColumns(page);
       await shot(page, {
         path: info.outputPath(`ade-484-${name}-${at}.png`),
         animations: "disabled",

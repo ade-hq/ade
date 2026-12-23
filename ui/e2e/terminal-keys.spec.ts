@@ -6,6 +6,7 @@ import type {
   Common_CodexDialogueSetup,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   accounts,
@@ -855,16 +856,6 @@ for (const width of [390, 1024, 1200, 1440])
       page,
     }, info) => {
       await open(page, role, { width, locale, clipboard: "press" });
-      if (width === 1024)
-        // The owner's layout: both rails open at the narrower width.
-        await page.addStyleTag({
-          content: `
-            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-            .sections { grid-row: 2; grid-column: 1; display: flex; }
-            .shell { grid-row: 2; grid-column: 2; }
-            .topbar-menu { display: none; }
-          `,
-        });
       const box = notice(page);
       const screen = page.locator(".project-terminals .terminal-screen");
       const grid = async () => ({
@@ -958,6 +949,7 @@ for (const width of [390, 1024, 1200, 1440])
               .map((part) => part.textContent),
           ),
         ).toEqual([]);
+        await expectColumns(page);
         await shot(page, {
           path: info.outputPath(`copy-${kind}-${width}-${locale}.png`),
         });

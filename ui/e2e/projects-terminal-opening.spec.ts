@@ -6,6 +6,7 @@ import type {
   Common_dialogue_read_result,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   accounts,
@@ -387,25 +388,14 @@ async function open(page: Page, tab: "agents" | "terminals", locale = "ru") {
   });
   await page.goto(`/?project=${teamProject.id}&tab=${tab}`);
   await expect(page.locator(".project-head")).toBeVisible();
-  if (page.viewportSize()?.width === 1024) {
-    // Exercise the owner layout with both rails visible at the narrower width.
-    await page.addStyleTag({
-      content: `
-        .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-        .sections { grid-row: 2; grid-column: 1; display: flex; }
-        .shell { grid-row: 2; grid-column: 2; }
-        .topbar-menu { display: none; }
-      `,
-    });
-  }
-  if ((page.viewportSize()?.width ?? 0) >= 1024) {
-    await expect(page.locator(".workspace > .sections")).toBeVisible();
+  await expectColumns(page);
+  if ((page.viewportSize()?.width ?? 0) >= 1024)
     await expect(page.locator(".shell > .rail")).toBeVisible();
-  }
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
 async function capture(page: Page, info: TestInfo, name: string) {
+  await expectColumns(page);
   const layout = await page.evaluate(
     ({ projectTabs, terminalScreen }) => {
       const box = (selector: string) => {
