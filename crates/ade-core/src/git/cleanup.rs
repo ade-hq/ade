@@ -1,7 +1,7 @@
 //! Which task folders may go, what keeps the others, and the person's pin (§4.4.9).
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -544,11 +544,15 @@ fn saved(read: &CheckoutRead<'_>, cut_off: Option<&CutOff>) -> Result<(Index, Gi
     if let Some(cut_off) = cut_off.filter(|cut_off| !cut_off.mended) {
         // Tracked files that are only gone are the work of Git's own removal.
         status.modified -= status.absent;
-        let (known, new): (Vec<_>, Vec<_>) = std::mem::take(&mut status.untracked)
-            .into_iter()
-            .partition(|path| cut_off.let_go(path));
-        status.untracked = new;
-        status.ignored.extend(known);
+        // Only rules that the finish brings back can explain these. A folder that Git ignored by a
+        // file of its own stays, and the list says so before the removal has to.
+        if !status.untracked.is_empty() && lost_rules(read)? {
+            let (known, new): (Vec<_>, Vec<_>) = std::mem::take(&mut status.untracked)
+                .into_iter()
+                .partition(|path| cut_off.let_go(path));
+            status.untracked = new;
+            status.ignored.extend(known);
+        }
     }
     if status.modified != 0 || !status.untracked.is_empty() {
         return Err(keeps_all(
@@ -557,6 +561,16 @@ fn saved(read: &CheckoutRead<'_>, cut_off: Option<&CutOff>) -> Result<(Index, Gi
         ));
     }
     Ok((index, status))
+}
+
+/// Whether a `.gitignore` that Git tracks is missing.
+fn lost_rules(read: &CheckoutRead<'_>) -> Result<bool, Kept> {
+    let missing = read
+        .missing()
+        .map_err(|_| unread(FolderReason::Uncommitted))?;
+    Ok(missing
+        .iter()
+        .any(|name| Path::new(name).file_name() == Some(OsStr::new(".gitignore"))))
 }
 
 /// Row 17: the build folders that go with the checkout, unless another ignored file keeps it.

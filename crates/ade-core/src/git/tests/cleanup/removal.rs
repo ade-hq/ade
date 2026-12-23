@@ -532,6 +532,38 @@ fn a_new_file_that_no_rule_ignores_any_more_keeps_a_recorded_build_folder() {
     case.goes(&folder);
 }
 
+/// Nothing brings back the untracked `.gitignore` by which a build folder ignored itself, so the
+/// list does not offer what the removal would refuse.
+#[test]
+fn a_build_folder_that_lost_its_own_ignore_file_is_not_offered() {
+    let Some(case) = case() else {
+        return;
+    };
+    let folder = case.done("own-rules");
+    // As `python -m venv` makes it.
+    let venv = folder.path.join(".venv");
+    write(&venv.join(".gitignore"), "*\n");
+    write(&venv.join("pyvenv.cfg"), "home = /usr/bin\n");
+    write(&venv.join("bin/tool"), "made\n");
+    case.git_does("rm tracked.txt .venv/.gitignore", 255);
+    let failure = case.remove_by_list(&folder).unwrap_err();
+    assert_eq!(failure.details["build_folders"], json!([".venv"]));
+    case.git_as_always();
+
+    let details = json!({"modified": 0, "untracked": 2});
+    case.keeps_all(&folder, FolderReason::Uncommitted, details.clone());
+    let failure = case.remove_by_list(&folder).unwrap_err();
+    assert_eq!(failure.code, "worktree_kept");
+    assert_eq!(
+        Value::Object(failure.details),
+        with_reason(FolderReason::Uncommitted, details)
+    );
+    assert!(venv.join("bin/tool").is_file());
+
+    fs::remove_dir_all(&venv).unwrap();
+    case.goes(&folder);
+}
+
 /// The finish put the file back, so its absence at the last check is not Git's work.
 #[test]
 fn a_tracked_file_deleted_after_the_finish_keeps_the_folder() {
