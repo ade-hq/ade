@@ -16,10 +16,14 @@ use super::launch::detect_version;
 
 const QUALIFIED_VERSION: &str = include_str!("../../../runtime/claude-managed-version.txt");
 
+/// The qualified platform dependency of this machine (adapters.md 13.6). Windows has none.
 fn pin() -> Option<NpmPackage<'static>> {
     let native = match (host_os(), std::env::consts::ARCH) {
         (HostOs::Linux, "x86_64") => "@anthropic-ai/claude-code-linux-x64",
         (HostOs::Linux, "aarch64") => "@anthropic-ai/claude-code-linux-arm64",
+        // Mac-3: qualified for macOS on both architectures.
+        (HostOs::Macos, "x86_64") => "@anthropic-ai/claude-code-darwin-x64",
+        (HostOs::Macos, "aarch64") => "@anthropic-ai/claude-code-darwin-arm64",
         _ => return None,
     };
     Some(NpmPackage {
