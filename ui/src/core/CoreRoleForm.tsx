@@ -192,6 +192,7 @@ export function CoreRoleForm(props: {
   // The press sends the account the form showed; the core refuses a changed one.
   const shownAccounts = press.hold(accounts);
   const shownExpected = press.hold(expected);
+  const shownPaused = press.hold(() => isPaused(launch.preview()));
   // A session taken over keeps its account; its models are not chosen here.
   const options = heldModelOptions(
     createModelOptions(props.controls.accounts, () =>
@@ -249,6 +250,8 @@ export function CoreRoleForm(props: {
           key ??= `role-${area}-${newOpId()}`;
           const source = resume();
           if (source && !confirmed()) return;
+          // A pause that came during the press is drawn after it.
+          if (isPaused(launch.preview()) && !shownPaused()) return;
           const id = selectedAccount(shownAccounts());
           const chosenModel = model().trim();
           const chosenEffort = effort();
@@ -359,7 +362,7 @@ export function CoreRoleForm(props: {
                 onChange={setAccount}
               />
               {/* The plan's item says it itself. */}
-              <Show when={selectedAccount() && isPaused(launch.preview())}>
+              <Show when={selectedAccount() && shownPaused()}>
                 <small class="handover-why">
                   {strings.accounts.plan.paused}
                 </small>

@@ -613,6 +613,8 @@ export function HandoverPanel(props: {
   const shownLaunch = press.hold(launch.preview);
   const send = () => {
     if (submitWhy()) return;
+    // A pause that came during the press is drawn after it.
+    if (isPaused(launch.preview()) && !isPaused(shownLaunch())) return;
     const wait = running()
       ? { wait_ms: chosenWhen() === "wait" ? WAIT_MS : 0 }
       : {};

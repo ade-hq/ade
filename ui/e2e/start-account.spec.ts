@@ -1420,3 +1420,116 @@ for (const width of [390, 1440])
     }
     expect(await view.changed()).toEqual([]);
   });
+
+// ADE-567: a person may start in a paused project on the account they picked, so
+// a pause that comes during the press has to stop that press and be seen first.
+for (const width of [390, 1440]) {
+  test(`A new role pressed as the core answers sends nothing before the pause is seen, ${width}`, async ({
+    page,
+  }, info) => {
+    const claude: Common_Account = {
+      ...account("Claude 1", 6),
+      client: "claude_code",
+    };
+    await addLateAnswers(page);
+    const view = await open(
+      page,
+      "ru",
+      width,
+      { previews: byPlan, accounts: [own, planned, chosen, claude] },
+      "agents",
+    );
+    const { roleForm, roster } = catalogs.ru.team;
+    await page.getByRole("button", { name: roster.add, exact: true }).click();
+    const form = page.getByRole("form", { name: roleForm.title });
+    await form
+      .getByRole("radio", { name: roleForm.areas.design, exact: true })
+      .check();
+    const field = form.getByRole("combobox", {
+      name: catalogs.ru.terminal.single.account,
+      exact: true,
+    });
+    await expect(field).toContainText(view.words.byPlan(planned.label));
+    await field.click();
+    await page.getByRole("option", { name: claude.label }).click();
+    await expect(field).toContainText(claude.label);
+    await pressAsPaused(
+      page,
+      view,
+      form.getByRole("button", { name: roster.live.startShort, exact: true }),
+      form.getByText(catalogs.ru.accounts.plan.paused, { exact: true }),
+      paused.new,
+      (name) => info.outputPath(`ade-567-paused-role-${name}-ru-${width}.png`),
+    );
+    expect(await view.changes()).toMatchObject([
+      { op: "agent.start", args: { account_id: claude.id } },
+    ]);
+  });
+
+  // A running agent gets a question first; a stopped one is replaced at once.
+  test(`A replacement pressed as the core answers sends nothing before the pause is seen, ${width}`, async ({
+    page,
+  }, info) => {
+    await addLateAnswers(page);
+    const view = await open(
+      page,
+      "ru",
+      width,
+      { previews: byPlan },
+      "terminals",
+      false,
+    );
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    const field = page.getByRole("combobox", {
+      name: view.handover.account,
+      exact: true,
+    });
+    await expect(field).toContainText(view.words.byPlan(own.label));
+    await field.click();
+    await page.getByRole("option", { name: chosen.label }).click();
+    await expect(field).toContainText(chosen.label);
+    await pressAsPaused(
+      page,
+      view,
+      page.getByRole("button", { name: view.handover.submit, exact: true }),
+      page.locator(".handover-why", {
+        hasText: catalogs.ru.accounts.plan.paused,
+      }),
+      paused.resume,
+      (name) =>
+        info.outputPath(`ade-567-paused-replace-${name}-ru-${width}.png`),
+    );
+    expect(await view.changes()).toMatchObject([
+      { op: "agent.relaunch", args: { account_id: chosen.id } },
+    ]);
+  });
+}
+
+/** The project is paused as the button is down; the next press goes through. */
+async function pressAsPaused(
+  page: Page,
+  view: Awaited<ReturnType<typeof open>>,
+  button: Locator,
+  pause: Locator,
+  late: Preview,
+  picture: (name: string) => string,
+) {
+  const op = "account.plan.preview";
+  await answerWith(page, op, late);
+  await holdAnswers(page, op);
+  await publishEvent(page, "account.updated", 2, { account: planned });
+  await answerIsLate(page);
+  await expect(pause).toHaveCount(0);
+  const moved = await pressThroughAnswer(page, button, () =>
+    shot(page, { path: picture("pressed") }).then(() => undefined),
+  );
+  await expect(pause).toBeVisible();
+  await shot(page, { path: picture("released") });
+  expect(await view.changed()).toEqual([]);
+  expect(moved).toBeLessThan(1);
+  await button.click();
+  await expect.poll(view.changed).toHaveLength(1);
+}
