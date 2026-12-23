@@ -1705,6 +1705,8 @@ impl Pick<'_> {
             }
             if ranked.len() == before {
                 let mut item = row.item.clone();
+                // Only an account's own list says which models there are, and none was read.
+                (item.blockers).retain(|blocker| blocker.reason != "model_unsupported");
                 item.blockers.push(Blocker::never("no_account_in_plan"));
                 unplaced.push(item);
             }
