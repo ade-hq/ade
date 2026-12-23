@@ -130,6 +130,8 @@ fn each_wait_and_a_finished_turn_have_words_in_both_languages() {
 
 #[test]
 fn a_reset_the_agent_did_not_use_has_words_of_its_own() {
+    use crate::wire::terminals::WaitReason;
+    use waiting::Language::{English, Russian};
     let asks = Asks::from(WaitReason::LimitReset);
     assert_eq!(
         asks.words(English),
