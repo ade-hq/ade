@@ -114,6 +114,7 @@ impl Stop {
             reason: self.reason,
             evidence: self.evidence,
             at: timestamp(at),
+            since: (self.evidence == TaskWorkerEndedEvidence::Quiet).then(|| timestamp(self.since)),
             wait: self.wait.clone(),
             until: self.until.clone(),
             goes_on: self.goes_on.then_some(true),

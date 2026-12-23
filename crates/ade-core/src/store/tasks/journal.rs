@@ -740,6 +740,7 @@ fn exited(at: Millis, goes_on: bool) -> TaskWorkerEnded {
         reason: TaskWorkerEndedReason::Exited,
         evidence: TaskWorkerEndedEvidence::ProcessExit,
         at: timestamp(at),
+        since: None,
         wait: None,
         until: None,
         goes_on: goes_on.then_some(true),

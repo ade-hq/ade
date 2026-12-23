@@ -213,6 +213,9 @@ pub struct TaskWorkerEnded {
     pub reason: TaskWorkerEndedReason,
     pub evidence: TaskWorkerEndedEvidence,
     pub at: Timestamp,
+    /// `quiet`: the last sign of work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
     /// The id of the tab's wait it stands on (waiting.md 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<String>,

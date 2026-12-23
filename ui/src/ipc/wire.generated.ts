@@ -7830,6 +7830,7 @@ export type Common_TaskWorkerEnded = {
     | "adapter_state"
     | "turn_error";
   at: Common_Timestamp;
+  since?: Common_Timestamp;
   wait?: string;
   until?: Common_Timestamp;
   goes_on?: boolean;

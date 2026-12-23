@@ -815,7 +815,8 @@ async fn a_worker_without_any_sign_is_told_as_silent_and_not_as_stopped() {
     assert!(work.rows(&core).is_empty());
     worker.looks(&core, due);
     worker.looks(&core, due + 60 * MINUTE);
-    let record = json!({"reason": "turn_ended", "evidence": "quiet", "at": timestamp(due)});
+    let record = json!({"reason": "turn_ended", "evidence": "quiet", "at": timestamp(due),
+        "since": timestamp(last)});
     let key = &work.key;
     let notice = format!(
         "{key}: no sign of work from worker. It has shown no sign of work for 5 minutes. Whether \
