@@ -1413,10 +1413,13 @@ export const en = {
         billing_route_unknown: "Subscription billing could not be verified.",
         codex_trust_pending: `Codex has not approved ${appName}'s hooks in this account. Start an agent in it and trust the hooks when Codex asks.`,
         account_held: "This account is on hold.",
+        slowed: "This account is close to its limit, and the rest is kept.",
         unavailable: "This account is unavailable for the move.",
       } as Partial<Record<string, string>>,
       moveSkippedHeld: (until: string) =>
         `This account is on hold until ${moment(until)}.`,
+      moveSkippedSlowed: (until: string) =>
+        `This account is close to its limit, and the rest is kept until ${moment(until)}.`,
       moving: "Input to the terminal is closed while the move runs.",
       moveStep: {
         waiting_turn_end: "Moving: waiting for the end of the turn",
