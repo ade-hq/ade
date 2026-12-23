@@ -4656,6 +4656,25 @@ export const ru: typeof en = {
       noCurrentWindow: "окна сброшены, новых данных нет",
       unknown: "нет данных",
       qwenShare: "доля не считается: у квоты Qwen Code нет начала окна",
+      pace: {
+        slowed: "Замедлен",
+        room: (percent: string) => `Новым агентам осталось ${percent}`,
+        noRoom: "Новым агентам места нет",
+        until: (time: string | null) =>
+          time ? `до ${moment(time)}` : "до сброса лимита",
+        no_room: (window: string, used: string, until: string) =>
+          `${window}: занято ${used}. Новые агенты здесь не запускаются ${until}.`,
+        reserve_reached: (window: string, used: string, until: string) =>
+          `${window}: занято ${used}, остальное вы оставили в запас. Новые агенты здесь не запускаются ${until}.`,
+        new_worker_room: (window: string, used: string, until: string) =>
+          `${window}: занято ${used}, остаток оставлен начатой работе. Новые агенты здесь не запускаются ${until}.`,
+        high_risk_margin: (window: string, used: string, until: string) =>
+          `${window}: занято ${used}. Важные задачи здесь не начинаются ${until}: лимита может не хватить, чтобы их закончить.`,
+        claude_week_spare: (used: string, until: string) =>
+          `Неделя: занято ${used}. Если на другом аккаунте Claude занято меньше ${percentOf(50)}, новые агенты ${until} сначала берут его.`,
+        weekly_pace: (end: string, reset: string) =>
+          `При таком расходе недельный лимит кончится ${at(end)}, раньше сброса ${moment(reset)}. Новые агенты сначала берут другую подходящую модель, если она есть.`,
+      },
       until: (time: string) => `до ${moment(time)}`,
     },
     spend: {

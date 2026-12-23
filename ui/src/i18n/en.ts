@@ -4634,6 +4634,25 @@ export const en = {
       noCurrentWindow: "windows have reset, no new data",
       unknown: "no data",
       qwenShare: "share not counted: the Qwen Code quota has no window start",
+      pace: {
+        slowed: "Slowed down",
+        room: (percent: string) => `${percent} left for new agents`,
+        noRoom: "No room for new agents",
+        until: (time: string | null) =>
+          time ? `until ${moment(time)}` : "until the limit resets",
+        no_room: (window: string, used: string, until: string) =>
+          `${window}: ${used} used. New agents do not start here ${until}.`,
+        reserve_reached: (window: string, used: string, until: string) =>
+          `${window}: ${used} used, and you keep the rest in reserve. New agents do not start here ${until}.`,
+        new_worker_room: (window: string, used: string, until: string) =>
+          `${window}: ${used} used, and the rest is kept for work already started. New agents do not start here ${until}.`,
+        high_risk_margin: (window: string, used: string, until: string) =>
+          `${window}: ${used} used. Important tasks do not start here ${until}: the limit may not be enough to finish them.`,
+        claude_week_spare: (used: string, until: string) =>
+          `Week: ${used} used. If another Claude account has used less than ${percentOf(50)}, new agents take that one first ${until}.`,
+        weekly_pace: (end: string, reset: string) =>
+          `At this rate the weekly limit runs out ${at(end)}, before its reset ${at(reset)}. New agents take another suitable model first if there is one.`,
+      },
       until: (time: string) => `until ${moment(time)}`,
     },
     spend: {

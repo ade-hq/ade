@@ -24,6 +24,7 @@ import {
   priceShort,
   priceText,
   rateTexts,
+  roomText,
   sharedStarts,
   windowView,
   type Equivalent,
@@ -322,9 +323,13 @@ export function WindowValue(props: {
   window: LimitWindow;
   muted?: boolean;
   detail?: boolean;
+  /** Another line of the detail says when this window runs out. */
+  paced?: boolean;
 }) {
   const view = () => windowView(props.window);
-  const forecast = () => (props.detail ? props.window.forecast : undefined);
+  const forecast = () =>
+    props.detail && !props.paced ? props.window.forecast : undefined;
+  const room = () => (props.detail ? roomText(props.window) : null);
   const unreportedPercent = () =>
     forecast()?.verdict === "not_enough_data" &&
     props.window.used_percent === null &&
@@ -349,6 +354,13 @@ export function WindowValue(props: {
       </Show>
       <Show when={said().length > 0}>
         <span class="usage-window-text">{text.list(said())}</span>
+      </Show>
+      <Show when={room()}>
+        {(said) => (
+          <span class="usage-window-room" data-room>
+            {said()}
+          </span>
+        )}
       </Show>
       <Forecast
         forecast={forecast()}
