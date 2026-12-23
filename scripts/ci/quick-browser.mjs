@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+// Chooses the browser spec files that a branch's quick run starts: those under
+// ui/e2e that are new or changed against the merge base with main. Writes the
+// matrix of quick.yml's `browser` job to GITHUB_OUTPUT and what was chosen, and
+// what was not, to the run's summary.
+import { execFileSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const engines = { webkit: "WebKit", chromium: "Chromium" };
+export const mostJobs = 3;
+
+// The split goes by the number of cases, which a new file has too, unlike a time
+// from an earlier run. Playwright keeps a file on one worker, so a job lasts as
+// long as its busiest worker. The seconds are those of the dearest large file on
+// the slowest runner of a full run; the limit is that of the job's test step.
+const workers = 4;
+const secondsPerCase = { webkit: 6, chromium: 2.7 };
+const stepSeconds = 9 * 60;
+
+/** Sorts the changed paths of ui/e2e into specs to run and other files. */
+export function chooseFiles(changes) {
+  const specs = [];
+  const helpers = [];
+  for (const { status, path } of changes) {
+    if (!path.startsWith("ui/e2e/")) continue;
+    if (!path.endsWith(".spec.ts")) helpers.push(path);
+    else if (status !== "D") specs.push(path);
+  }
+  return { specs: specs.sort(), helpers: helpers.sort() };
+}
+
+/** The cases of a job's busiest worker: each free worker takes the next file. */
+function longestWorker(files) {
+  const load = Array(workers).fill(0);
+  for (const { cases } of files.toSorted((a, b) => (a.path < b.path ? -1 : 1)))
+    load[load.indexOf(Math.min(...load))] += cases;
+  return Math.max(...load);
+}
+
+/**
+ * Splits files over as few jobs as fit the limit. A file larger than the limit
+ * is still tried, in a job where nothing else makes it longer. `left` holds what
+ * does not fit into the last allowed job.
+ */
+export function splitFiles(files, engine) {
+  const limit = Math.floor(stepSeconds / secondsPerCase[engine]);
+  const order = files.toSorted(
+    (a, b) => b.cases - a.cases || (a.path < b.path ? -1 : 1),
+  );
+  for (let count = 1; ; count++) {
+    const jobs = Array.from({ length: count }, () => []);
+    const left = [];
+    for (const file of order) {
+      const [best] = jobs
+        .map((job) => ({ job, length: longestWorker([...job, file]) }))
+        .filter(
+          ({ job, length }) =>
+            !job.length || length <= Math.max(limit, longestWorker(job)),
+        )
+        .sort((a, b) => a.length - b.length || a.job.length - b.job.length);
+      if (best) best.job.push(file);
+      else left.push(file);
+    }
+    if (!left.length || count === mostJobs)
+      return { jobs: jobs.filter((job) => job.length), left };
+  }
+}
+
+/** The matrix rows of the `browser` job, and what each engine leaves out. */
+export function planJobs(files) {
+  const rows = [];
+  const left = {};
+  for (const [engine, title] of Object.entries(engines)) {
+    const split = splitFiles(files, engine);
+    for (const [index, job] of split.jobs.entries()) {
+      const several = split.jobs.length > 1;
+      rows.push({
+        engine,
+        name: several
+          ? `${title}, part ${index + 1} of ${split.jobs.length}`
+          : title,
+        part: several ? `-${index + 1}` : "",
+        files: job
+          .map(({ path }) => path)
+          .sort()
+          .join(" "),
+      });
+    }
+    left[engine] = split.left.map(({ path }) => path).sort();
+  }
+  return { rows, left };
+}
+
+/** The number of cases of each file in the report of `playwright test --list`. */
+export function countCases(report, specs) {
+  const count = (suite) =>
+    (suite.specs?.length ?? 0) +
+    (suite.suites ?? []).reduce((sum, inner) => sum + count(inner), 0);
+  return specs.map((path) => {
+    const cases = report.suites
+      .filter(({ file }) => `ui/e2e/${file}` === path)
+      .reduce((sum, suite) => sum + count(suite), 0);
+    if (!cases) throw new Error(`Playwright lists no case in ${path}`);
+    return { path, cases };
+  });
+}
+
+export function summary({ files, helpers, rows, left }) {
+  const list = (paths) => paths.map((path) => `- \`${path}\``);
+  const lines = ["### Changed browser files", ""];
+  if (rows.length) {
+    lines.push("| Job | Files | Cases |", "| --- | --- | --- |");
+    for (const row of rows) {
+      const paths = row.files.split(" ");
+      const cases = files
+        .filter(({ path }) => paths.includes(path))
+        .reduce((sum, file) => sum + file.cases, 0);
+      lines.push(
+        `| ${row.name} | ${paths.map((path) => `\`${path}\``).join("<br>")} | ${cases} |`,
+      );
+    }
+  } else lines.push("No spec file under `ui/e2e` is new or changed.");
+  for (const [engine, paths] of Object.entries(left))
+    if (paths.length)
+      lines.push(
+        "",
+        `**Not run in ${engines[engine]}**: these do not fit into ${mostJobs} jobs, and only the full run starts them.`,
+        "",
+        ...list(paths),
+      );
+  if (helpers.length)
+    lines.push(
+      "",
+      "**Changed helpers**: the spec files that use them were not looked for and not run; the full run shows them.",
+      "",
+      ...list(helpers),
+    );
+  return `${lines.join("\n")}\n`;
+}
+
+function changesAgainstMain() {
+  const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
+  const base = git("merge-base", "origin/main", "HEAD").trim();
+  const fields = git(
+    "diff",
+    "--name-status",
+    "--no-renames",
+    "-z",
+    base,
+    "HEAD",
+    "--",
+    "ui/e2e",
+  ).split("\0");
+  const changes = [];
+  for (let index = 0; index + 1 < fields.length; index += 2)
+    changes.push({ status: fields[index], path: fields[index + 1] });
+  return changes;
+}
+
+// Lists the cases through the suite's own entry; a list starts no browser.
+function listCases(specs) {
+  return JSON.parse(
+    execFileSync(
+      "bun",
+      [
+        "run",
+        "--silent",
+        "e2e:browser",
+        "--list",
+        "--reporter=json",
+        "--project=chromium",
+        ...specs,
+      ],
+      {
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "inherit"],
+      },
+    ),
+  );
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  const { specs, helpers } = chooseFiles(changesAgainstMain());
+  const files = specs.length ? countCases(listCases(specs), specs) : [];
+  const { rows, left } = planJobs(files);
+  const text = summary({ files, helpers, rows, left });
+  console.log(text);
+  for (const [engine, paths] of Object.entries(left))
+    if (paths.length)
+      console.log(
+        `::warning::Not run in ${engines[engine]}: ${paths.join(", ")}`,
+      );
+  if (process.env.GITHUB_STEP_SUMMARY)
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
+  if (process.env.GITHUB_OUTPUT)
+    appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      `browser=${rows.length > 0}\nbrowser-jobs=${JSON.stringify(rows)}\n`,
+    );
+}

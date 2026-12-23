@@ -1901,3 +1901,4 @@ test("shows a failed policy load and opens the editor for retry", async ({
   await expect(editor.getByRole("alert")).toHaveCount(0);
   await expect(disclosure).toHaveJSProperty("open", true);
 });
+// Probe.

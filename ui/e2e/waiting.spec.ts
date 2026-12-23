@@ -1189,3 +1189,4 @@ test("a project opened by its address stays after a reload and leads to the proj
   await expect(page.locator(".rail")).toBeVisible();
   expect(await historyLength(page)).toBe(length);
 });
+// Probe.

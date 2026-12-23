@@ -3127,3 +3127,4 @@ test("a team chosen after the single agent leaves its introduction behind", asyn
   expect(roles.map((role) => role.key)).toEqual(["pm", "lead"]);
   for (const role of roles) expect(role).not.toHaveProperty("introduction");
 });
+// Probe.
