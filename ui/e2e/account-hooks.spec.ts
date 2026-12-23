@@ -32,6 +32,13 @@ import {
   workerTerminal,
   type ControlSetup,
 } from "./support/control-core";
+import {
+  addLateAnswers,
+  answerIsLate,
+  holdAnswers,
+  pressThroughAnswer,
+  sentTimes,
+} from "./support/late-answer";
 
 const approvedAccount = "01a254bc-f780-7004-8004-5eed00000474";
 
@@ -749,4 +756,68 @@ for (const language of ["ru", "en"] as const) {
       }
     });
   }
+}
+
+// ADE-567: the core's answer that comes while the start is pressed waits for
+// the release, so the button stays under the finger and the press starts it.
+for (const width of [390, 1440]) {
+  test.describe(`a start pressed as the core answers, ${String(width)}px`, () => {
+    test.use({ viewport: { width, height: width === 390 ? 844 : 950 } });
+    const text = labels.ru;
+
+    const pressStart = async (
+      page: Page,
+      info: TestInfo,
+      form: Locator,
+      name: string,
+    ) => {
+      const frame = async (moment: string) => {
+        await shot(page, {
+          path: info.outputPath(
+            `ade-567-${name}-${moment}-ru-${String(width)}.png`,
+          ),
+          animations: "disabled",
+        });
+      };
+      const sentence = form.locator(".hooks-question");
+      await choose(page, form, text.client, "Codex");
+      await holdAnswers(page, "account.model_options");
+      await choose(page, form, text.account, text.asking);
+      await answerIsLate(page);
+      await expect(sentence).toHaveCount(0);
+      const moved = await pressThroughAnswer(
+        page,
+        form.locator('button[type="submit"]'),
+        () => frame("pressed"),
+      );
+      await expect(sentence).toHaveText(text.question);
+      await frame("released");
+      expect(moved).toBeLessThan(1);
+      await expect.poll(() => sentTimes(page, "agent.start")).toBe(1);
+    };
+
+    test("a new role", async ({ page }, info) => {
+      await addLateAnswers(page);
+      await open(page, "ru", `/?project=${teamId}&tab=agents`);
+      const panel = page.getByRole("tabpanel", { name: text.agents });
+      await panel.getByRole("button", { name: text.add, exact: true }).click();
+      const form = panel.getByRole("form", { name: text.add });
+      await form.getByRole("textbox").first().fill("Codex");
+      await pressStart(page, info, form, "role-form");
+    });
+
+    test("the project's agent", async ({ page }, info) => {
+      await addLateAnswers(page);
+      await open(page, "ru", `/?project=${singleId}`, {
+        terminals: [],
+        roles: roles.filter((item) => item.id !== agentRole),
+      });
+      await page
+        .locator(".single-agent")
+        .getByRole("button", { name: text.openStart, exact: true })
+        .click();
+      const form = page.locator(".single-agent-start");
+      await pressStart(page, info, form, "agent-form");
+    });
+  });
 }
