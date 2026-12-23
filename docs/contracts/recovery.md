@@ -105,7 +105,7 @@ A role that is still running at its limit has no qualifying end, so it has no ep
 
 ## A role that stands at its limit (ADE-484)
 
-The process is alive and a used-up limit cut its turn. If it still stands after the reset, the core gives it the same line in a dialogue and offers the person a restart in a terminal. Not built yet.
+The process is alive and a used-up limit cut its turn. If it still stands after the reset, the core gives it the same line in a dialogue, where the person allowed that, and offers a restart in a terminal. Not built yet.
 
 ### What each client does by itself
 
@@ -122,11 +122,13 @@ Only Claude Code has a dialogue of adehq's.
 
 ### When the core acts
 
-Only for a role with the authority `ade`, the switch "After limit reset" on and a verified binding, on a subscription without overage. This is checked again right before the line or the restart.
+Steps 1 to 3 are for every role that stands at its limit, with the recovery switch or without it. Otherwise Limits, the choice of an account and the wait would go on saying that the limit is used up after it has reset.
 
 1. At the limit the core reads the account. The latest reset of the reached windows is the one it waits for. Without a reached window, as after a short 429, or without a date, there is nothing to prove.
-2. From that time it reads again, with the probe delays below. A reading taken after the reset that shows room, with clear gates, is the proof. A later date moves the wait.
+2. From that time it reads again, with the probe delays below. A reading taken after the reset that shows room is the proof. A later date moves the wait.
 3. 60 seconds after the proof the agent still stands if the same generation is in the same `at_limit`, with no turn, move, handover or open request since. In a dialogue the transport is also idle, with nothing queued and no uncertain turn. The 60 seconds are those that waiting.md gives Claude Code.
+
+The switch decides only whether adehq writes to the agent by itself. The line in a dialogue needs the authority `ade` and the switch "After limit reset" on. Without them the role gets the wait `limit_reset` and, in a terminal, the same button, which the person presses. The line and the restart both need a verified binding, a subscription without overage and clear ceiling and share gates, checked right before each.
 
 Today a live role on a Claude account blocks the probe of that account, so a standing role would hide its own reset. accounts.md 4.3 allows the probe here. Claude Code on Windows has no probe and Qwen Code no reading that shows room, so nothing is proved there and the `limit` wait stays.
 
@@ -138,11 +140,11 @@ A second line needs a reset later than `due_at` of the last `sent` row. If the c
 
 ### Terminal: an offer
 
-Nothing is typed. In Claude Code and Codex the person can restart the session with the line as its first message. The offer stands in the role tab's header, in place of the line about the used-up limit; the row in Overview opens it. Antigravity CLI has no way in, so it gets the text up to "agent" and no button.
+Nothing is typed. In Claude Code and Codex the person can restart the session with the line as its first message. The offer stands in the role tab's header, in place of the line about the used-up limit; the row in Overview opens it. Antigravity CLI has no way in, so its line ends at "Write to it." and has no button. A restart without the person is a later card.
 
 | Place | Russian | English |
 | --- | --- | --- |
-| Header | «Лимит аккаунта {account} сброшен. Напишите агенту или перезапустите сессию с сообщением.» | "The limit of account {account} has reset. Write to the agent or restart the session with a message." |
+| Header | «Лимит аккаунта {account} сброшен, но агент ещё не продолжил. Напишите ему или нажмите «Перезапустить и продолжить».» | "The limit of account {account} has reset, but the agent has not gone on yet. Write to it or press “Restart and go on”." |
 | Button | «Перезапустить и продолжить» | "Restart and go on" |
 | Price, to confirm | «Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.» | "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost." |
 
@@ -150,7 +152,7 @@ The button calls `agent.relaunch` with `session: "resume"` and a new optional fi
 
 ### Otherwise the person waits
 
-`limit_reset` (waiting.md) stands in a terminal from step 3 on, and in a dialogue when the line was held back for a reason that makes the person wait, or did not arrive. New on the wire are this wait and `go_on`. The store stays at schema 32: the core keeps the awaited reset in memory, since no standing role outlives it.
+`limit_reset` (waiting.md) stands in a terminal from step 3 on, and in a dialogue from there on when the switch does not allow the line, or when the line was held back for a reason that makes the person wait, or did not arrive. New on the wire are this wait and `go_on`. The store stays at schema 32: the core keeps the awaited reset in memory, since no standing role outlives it.
 
 ## Account eligibility and wakeups
 
