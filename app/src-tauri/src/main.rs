@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_menu;
 mod bridge;
 #[cfg(not(feature = "e2e"))]
 mod daily_backup;
@@ -107,6 +108,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         window_frame::window_action,
         window_frame::window_maximized,
         opens::window_watch_opens,
+        app_menu::window_watch_menu,
     ]
 }
 
@@ -129,6 +131,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         window_frame::window_action,
         window_frame::window_maximized,
         opens::window_watch_opens,
+        app_menu::window_watch_menu,
         e2e::e2e_log,
         e2e::e2e_finish,
         e2e::e2e_hidden_webview,
@@ -170,6 +173,7 @@ fn main() {
         .manage(Bridge::new(platform_config()))
         .manage(qwen_console::Consoles::default())
         .manage(opens::Opens::default())
+        .manage(app_menu::MenuActions::default())
         .invoke_handler(handlers())
         .setup(move |app| {
             if opens::serve(app.handle(), started_on) {
@@ -188,12 +192,17 @@ fn main() {
             if let Err(error) = window_frame::open_waiting(app.handle()) {
                 failed_start::end(error.as_ref());
             }
+            // Without it the menu Tauri gives macOS stays, and its Quit, Hide and Edit still work.
+            let _ = app_menu::install(app.handle());
             qwen_console::start(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| match event {
             WindowEvent::Destroyed => {
                 window.state::<Bridge>().close_label(window.label());
+                if window.label() == "main" {
+                    window.state::<app_menu::MenuActions>().window_destroyed();
+                }
                 qwen_console::window_destroyed(window);
             }
             #[cfg(not(feature = "e2e"))]
