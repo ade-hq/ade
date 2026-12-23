@@ -58,11 +58,13 @@ values, with the task's review purpose always determining a review.
 ### The two bounds of room
 
 How full a window may be depends on what the account is chosen for. A new start may use more of it
-than a move, because a move brings a session with its whole history and has to last there.
+than a move, because a move brings a session with its whole history and has to last there. A session
+that returns to its own account uses the start bound too, since work already started goes on: a
+restart at night must not leave an agent standing at 93%. The move bound is for another account.
 
 | | Start bound | Move bound |
 | --- | --- | --- |
-| Applies to | a first or new session of a worker or a standing role, a continuation, an override, a retry other than `limit`, and what is shown before such a start: the plan's preview for a role that does not run, the form's account, the import's preview, the room in Limits and the last-room check of a hold | the target of a move by hand or by itself, failback, recovery and its successor, a restored window, a retry after `limit`, the return of a task to an account that stopped it at its limit, and the plan's preview for a running role |
+| Applies to | a first or new session of a worker or a standing role, a continuation, an override, a retry other than `limit`, the return of the same session to its own account by recovery or in a restored window, and what is shown before such a start: the plan's preview for a role that does not run, the form's account, the import's preview, the room in Limits and the last-room check of a hold | the target of a move by hand or by itself, a failback, a recovery's successor, a retry after `limit`, the return of a task to an account that stopped it at its limit, and the plan's preview for a running role |
 | Default, nothing saved | 98 | 90 |
 | The bound itself, by default | outside: at exactly 98% nothing starts | inside: exactly 90% still has room, above it there is none |
 | A saved `limit_room_percent` | that value, and the bound itself is inside | the same |
@@ -73,11 +75,14 @@ configuration without the key has two different bounds. The core never writes th
 configuration, so an absent key stays absent.
 
 The high-risk margin does not depend on either bound: at or above 90% no high-risk work starts,
-whatever is saved. The account's reserve, new worker room and ceiling narrow both.
+whatever is saved. The account's reserve, new worker room and ceiling narrow both. A session that
+returns to its own account is not chosen anew, so of these only the ceiling and the project's share
+apply to it.
 
 The request to the evaluator says which bound applies. The intent alone does not show it, because a
 failback ranks with the intent `new`, as the start of a standing role does. The stored verdict of a
-reading (Accounts §4.2) uses the move bound.
+reading (Accounts §4.2) uses the move bound, so whatever goes by the start bound compares the
+reading's windows and does not ask for the verdict `room`.
 
 ### The pace of an account
 
