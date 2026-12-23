@@ -316,40 +316,66 @@
       }
     },
     {
-      "name": "Engine that cannot run on this system",
-      "ref": "local_models.schema.json#/$defs/engine",
+      "name": "View with an engine that cannot run here, a CPU request and unified memory",
+      "ref": "local_models.schema.json#/$defs/view",
       "message": {
-        "engine": "vllm",
-        "platform": "windows-x86_64",
-        "backend": null,
-        "install": "not_installed",
+        "runtime": "ollama",
+        "state": "unsupported",
         "version": null,
-        "process": "stopped",
-        "cpu_fallback": false,
-        "gpu": "none",
-        "refusal": {
-          "code": "unsupported_system"
-        }
-      }
-    },
-    {
-      "name": "Unified memory of an Apple GPU",
-      "ref": "local_models.schema.json#/$defs/device",
-      "message": {
-        "id": "apple-gpu",
-        "backend": "metal",
-        "name": "Apple M4 Pro",
-        "total_bytes": 51539607552,
-        "available_bytes": null,
-        "unified": true
-      }
-    },
-    {
-      "name": "CPU placement",
-      "ref": "local_models.schema.json#/$defs/placement",
-      "message": {
-        "devices": [],
-        "tensor_parallel": null
+        "models": [],
+        "ram_available_bytes": null,
+        "vram_available_bytes": null,
+        "catalogue": [],
+        "engines": [
+          {
+            "engine": "vllm",
+            "platform": "windows-x86_64",
+            "backend": null,
+            "install": "not_installed",
+            "version": null,
+            "process": "stopped",
+            "cpu_fallback": false,
+            "gpu": "none",
+            "refusal": {
+              "code": "unsupported_system"
+            }
+          },
+          {
+            "engine": "strata",
+            "platform": "windows-x86_64",
+            "backend": "hip",
+            "install": "not_installed",
+            "version": null,
+            "process": "stopped",
+            "cpu_fallback": false,
+            "gpu": "verification_pending",
+            "refusal": {
+              "code": "no_adapter"
+            },
+            "placement": {
+              "requested": {
+                "devices": [],
+                "tensor_parallel": null
+              },
+              "effective": null,
+              "refusal": {
+                "code": "tensor_parallel_unsupported"
+              }
+            }
+          }
+        ],
+        "devices": [
+          {
+            "id": "apple-gpu",
+            "backend": "metal",
+            "name": "Apple M4 Pro",
+            "total_bytes": 51539607552,
+            "available_bytes": null,
+            "unified": true
+          }
+        ],
+        "job": null,
+        "problem": null
       }
     }
   ]
