@@ -123,6 +123,10 @@ impl Manager {
                 service.trace("recovery.limit_look_failed");
             }
         }
+        #[cfg(test)]
+        self.standing
+            .looks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn look_at_limit(&self, service: &Service, store: &SharedStore, role: &AtLimit) -> Result<()> {
@@ -489,5 +493,20 @@ impl Manager {
             }
         }
         Ok(reset.at)
+    }
+}
+
+/// What the cases read and move instead of waiting for a clock.
+#[cfg(test)]
+impl Manager {
+    pub(crate) fn limit_looks(&self) -> u64 {
+        self.standing
+            .looks
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn age_reset_proofs(&self, by: i64) {
+        let mut roles = self.standing.roles.lock().expect("standing roles poisoned");
+        roles.values_mut().for_each(|one| one.age_proof(by));
     }
 }

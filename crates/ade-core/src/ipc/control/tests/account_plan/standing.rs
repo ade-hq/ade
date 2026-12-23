@@ -72,17 +72,24 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
                         .unwrap()[1]
                         .clone();
+                    let input_bytes = Arc::new(AtomicUsize::new(0));
                     send.send(Launch {
                         pid: ctx.pid(),
                         env: ctx.environment().clone(),
                         session,
                         args,
-                        input_bytes: Default::default(),
+                        input_bytes: input_bytes.clone(),
                     })
                     .unwrap();
-                    while let Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) =
-                        ctx.next_event(true, BOUND)
-                    {}
+                    while let Ok(event) = ctx.next_event(true, BOUND) {
+                        match event {
+                            Event::Input(bytes) => {
+                                input_bytes.fetch_add(bytes.len(), Ordering::Relaxed);
+                            }
+                            Event::Tick | Event::Resize(_) => {}
+                            Event::Eof | Event::Signal(_) => break,
+                        }
+                    }
                 }
             }
         }),
@@ -189,9 +196,28 @@ fn traced(core: &Core, stage: &'static str) -> usize {
         .count()
 }
 
-/// The core looks once a second.
-async fn two_looks() {
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+/// Two more passes over the standing roles. The second began after this call, so it has seen
+/// whatever the case wrote before.
+async fn two_looks(core: &Core) {
+    let service = core.service();
+    let seen = service.pty.limit_looks();
+    wait("two looks at the standing roles", || {
+        (service.pty.limit_looks() >= seen + 2).then_some(())
+    })
+    .await;
+}
+
+/// The reset the core waits for with this role, and whether the role stands after it.
+fn awaited(core: &Core, role: &Role) -> Option<(i64, bool)> {
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let generation = role.terminal["generation"].as_u64().unwrap();
+    let reset = core.service().pty.asked(terminal, generation).reset?;
+    Some((reset.at, reset.stands))
+}
+
+/// Not one byte was typed into the agent.
+fn untyped(role: &Role) {
+    assert_eq!(role.launch.input_bytes.load(Ordering::Relaxed), 0);
 }
 
 async fn fixture() -> (Core, Arc<Vendor>, Client, Pair) {
@@ -230,8 +256,8 @@ async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_w
     two_hours_ago(&core, &pair, &[&watched, &plain], now() + 3000);
     let before = stored(&core, &pair.first);
     if !has_a_probe() {
-        two_looks().await;
-        two_looks().await;
+        two_looks(&core).await;
+        two_looks(&core).await;
         assert_eq!((vendor.asked(), traced(&core, PROVED)), (0, 0));
         assert_eq!(stored(&core, &pair.first), before);
         return;
@@ -261,13 +287,14 @@ async fn old_figures_and_a_failed_reading_prove_nothing_and_the_last_reading_sta
     two_hours_ago(&core, &pair, &[&role], reset);
     let before = stored(&core, &pair.first);
     wait("the failed reading", || (vendor.asked() >= 1).then_some(())).await;
-    two_looks().await;
+    two_looks(&core).await;
     assert_eq!(stored(&core, &pair.first), before);
 
     // Read anew, with the same window as before the reset.
     for used in [100, 40] {
         five_hour(&core, &pair.first, (used, reset), now());
-        two_looks().await;
+        two_looks(&core).await;
+        assert_eq!(awaited(&core, &role), Some((reset, false)), "{used}%");
         assert_eq!(traced(&core, PROVED), 0, "{used}%");
     }
 }
@@ -286,9 +313,9 @@ async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
         (vendor.asked() >= 1).then_some(())
     })
     .await;
-    two_looks().await;
+    two_looks(&core).await;
     let after = (2, now() + 300 * MINUTE);
-    five_hour(&core, &pair.first, after, now() - MINUTE + 6000);
+    five_hour(&core, &pair.first, after, now());
     wait("the proof for both roles", || {
         (traced(&core, PROVED) == 2).then_some(())
     })
@@ -300,12 +327,17 @@ async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
         (goes_on.state(&core) == "running").then_some(())
     })
     .await;
+    two_looks(&core).await;
+    assert_eq!(traced(&core, STANDS), 0, "the minute is not over");
+    core.service().pty.age_reset_proofs(MINUTE);
     wait("the second look", || {
         (traced(&core, STANDS) > 0).then_some(())
     })
     .await;
-    two_looks().await;
+    two_looks(&core).await;
     assert_eq!(traced(&core, STANDS), 1);
+    assert_eq!(awaited(&core, &stays), Some((reset, true)));
+    assert_eq!(awaited(&core, &goes_on), None);
 }
 
 /// Claude Code in adehq's dialogue: what it was told, and whether it answers.
@@ -405,13 +437,14 @@ impl Dialogue {
     }
 }
 
-/// The person allows adehq to bring this role back, or takes that back.
-async fn allow(owner: &mut Client, role: &Role, on: bool, revision: u64) {
+/// Who may bring this role back, and after which stops.
+async fn allow(owner: &mut Client, role: &Role, authority: &str, after: &[&str], revision: u64) {
     ok(&owner
         .req(
             "role.recovery.set",
-            json!({"role_id": role.id, "on_reboot": on, "on_reset": on, "on_crash": on,
-                   "authority": "ade", "expect_revision": revision}),
+            json!({"role_id": role.id, "on_reboot": after.contains(&"reboot"),
+                   "on_reset": after.contains(&"reset"), "on_crash": after.contains(&"crash"),
+                   "authority": authority, "expect_revision": revision}),
         )
         .await);
 }
@@ -421,7 +454,8 @@ async fn allow(owner: &mut Client, role: &Role, on: bool, revision: u64) {
 async fn has_room_after(core: &Core, pair: &Pair, role: &Role, reset: i64) {
     let stood = traced(core, STANDS);
     two_hours_ago(core, pair, &[role], reset);
-    two_looks().await;
+    two_looks(core).await;
+    assert_eq!(awaited(core, role), Some((reset, false)));
     let after = (2, now() + 300 * MINUTE);
     five_hour(core, &pair.first, after, now() - MINUTE - 1000);
     wait("the second look", || {
@@ -466,7 +500,7 @@ async fn a_dialogue_gets_one_line_for_a_reset_and_another_for_the_next_window() 
         return;
     };
     let role = dialogue.limited(&core, &mut owner, &pair).await;
-    allow(&mut owner, &role, true, 0).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
     let reset = now() - 30 * MINUTE;
     has_room_after(&core, &pair, &role, reset).await;
     decided(&core, &role, &["sent", "delivered"]).await;
@@ -481,7 +515,7 @@ async fn a_dialogue_gets_one_line_for_a_reset_and_another_for_the_next_window() 
     // It came to the same limit again: this reset had its line.
     has_room_after(&core, &pair, &role, reset).await;
     decided(&core, &role, &["sent", "delivered", "already_sent"]).await;
-    two_looks().await;
+    two_looks(&core).await;
     assert_eq!(dialogue.told(), 1);
 
     has_room_after(&core, &pair, &role, reset + 10 * MINUTE).await;
@@ -499,14 +533,28 @@ async fn a_dialogue_gets_no_line_without_the_switch_or_once_it_is_turned_off() {
     };
     let role = dialogue.limited(&core, &mut owner, &pair).await;
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
-    two_looks().await;
+    waits_for(&mut owner, &pair, &role, "limit_reset").await;
     assert_eq!(dialogue.told(), 0);
 
-    allow(&mut owner, &role, true, 0).await;
-    allow(&mut owner, &role, false, 1).await;
-    has_room_after(&core, &pair, &role, now() - 20 * MINUTE).await;
-    two_looks().await;
-    assert_eq!(dialogue.told(), 0);
+    // The other switches do not stand for this one, and somebody else's authority is not adehq's.
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    core.launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
+        .await;
+    let all = &["reset", "reboot", "crash"][..];
+    let others = [
+        ("ade", &["reboot", "crash"][..]),
+        ("duty", all),
+        ("none", all),
+    ];
+    for (revision, (authority, after)) in (1..).zip(others) {
+        allow(&mut owner, &role, authority, after, revision).await;
+        let reset = now() - 20 * MINUTE;
+        has_room_after(&core, &pair, &role, reset).await;
+        waits_for(&mut owner, &pair, &role, "limit_reset").await;
+        two_looks(&core).await;
+        assert_eq!(awaited(&core, &role), Some((reset, true)), "{authority}");
+        assert_eq!(dialogue.told(), 0, "{authority} {after:?}");
+    }
     assert!(lines(&core, &role).is_empty());
 }
 
@@ -518,7 +566,7 @@ async fn a_line_that_was_on_its_way_when_the_core_stopped_is_not_sent_again() {
         return;
     };
     let role = dialogue.limited(&core, &mut owner, &pair).await;
-    allow(&mut owner, &role, true, 0).await;
+    allow(&mut owner, &role, "ade", &["reset", "reboot"], 0).await;
     dialogue.deaf.store(true, Ordering::SeqCst);
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
     decided(&core, &role, &["sent"]).await;
@@ -540,7 +588,7 @@ async fn a_line_that_was_on_its_way_when_the_core_stopped_is_not_sent_again() {
         peer,
     };
     decided(&core, &role, &["sent", "unconfirmed"]).await;
-    two_looks().await;
+    two_looks(&core).await;
     assert_eq!(dialogue.told(), 1);
 }
 
@@ -625,8 +673,9 @@ async fn a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_sa
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
     let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
     super::wait("the notice", || (traced(&core, NOTICE) > 0).then_some(())).await;
-    two_looks().await;
+    two_looks(&core).await;
     assert_eq!(traced(&core, NOTICE), 1, "one wait, one notice");
+    untyped(&role);
 
     // A press on a button that stands for an earlier limit.
     let stale = owner
@@ -664,6 +713,22 @@ async fn a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_sa
     fs::write(&path, format!("{before}{said}\n")).unwrap();
     decided(&core, &role, &["sent", "delivered"]).await;
     assert!(waits(&mut owner, &pair, &role).await.is_null());
+}
+
+/// The switch lets adehq write into a dialogue, and never into a terminal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_with_the_switch_gets_the_same_offer_and_nothing_typed() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    two_looks(&core).await;
+    untyped(&role);
+    untouched(&core, &mut owner, &pair, &role, &wait).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -711,7 +776,7 @@ async fn the_line_of_a_restart_that_shows_up_nowhere_becomes_a_wait_of_its_own()
     let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
     let (mut role, _line) = pressed(&core, &mut owner, role, &wait).await;
     // Its time begins with the proof of the session.
-    two_looks().await;
+    two_looks(&core).await;
     assert_eq!(reasons(&core, &role), ["sent"]);
     role.peer = verified_claude(&core, &role.terminal, &role.launch, true).await;
     decided(&core, &role, &["sent", "unconfirmed"]).await;
@@ -742,13 +807,13 @@ async fn a_hold_keeps_the_line_back_until_it_is_over() {
         return;
     };
     let role = dialogue.limited(&core, &mut owner, &pair).await;
-    allow(&mut owner, &role, true, 0).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
     hold(&core, &pair.project, &pair.first).await;
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
     decided(&core, &role, &["account"]).await;
     waits_for(&mut owner, &pair, &role, "limit_reset").await;
     // It is decided once, not at every look.
-    two_looks().await;
+    two_looks(&core).await;
     assert_eq!(reasons(&core, &role), ["account"]);
     assert_eq!(dialogue.told(), 0);
 

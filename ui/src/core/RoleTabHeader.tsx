@@ -332,6 +332,7 @@ export function RoleTabHeader(props: {
   /** The account the move dialog names; empty names its first target. */
   const [moveTo, setMoveTo] = createSignal("");
   const moveToId = createUniqueId();
+  const confirmNoteId = createUniqueId();
   // ADE-58 N2: an action that stops a working agent asks first. The question
   // stays bound to the role and generation it was asked about: if another
   // connection restarted the agent meanwhile, «Да» sends nothing (B1).
@@ -725,8 +726,9 @@ export function RoleTabHeader(props: {
     const { waits } = props.terminal;
     return waits?.reason === "limit_reset" ? waits : undefined;
   };
-  /** The clients the core can restart with its line; a dialogue is written to. */
+  /** What «Resume» needs, in a client that takes the line; a dialogue is written to. */
   const canGoOn = () =>
+    sessionReason() === undefined &&
     (agent().client === "claude_code" || agent().client === "codex") &&
     !agent().notes.includes("managed_dialogue");
   /** Bound to the wait it was pressed for: the core refuses it once that is over. */
@@ -1209,7 +1211,7 @@ export function RoleTabHeader(props: {
             else setPending(undefined);
           }}
         >
-          <p>
+          <p id={confirmNoteId}>
             {action().warning ??
               (action().label === text.stopNow
                 ? text.returnStopWarning
@@ -1219,6 +1221,7 @@ export function RoleTabHeader(props: {
             type="button"
             class="danger"
             ref={(element) => (confirmButton = element)}
+            aria-describedby={confirmNoteId}
             disabled={Boolean(busyReason())}
             onClick={() => confirm(action())}
           >

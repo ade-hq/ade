@@ -57,6 +57,7 @@ const waitId = "limit_reset:1:1796720400000";
 function stands(
   id = workerTerminal,
   own: Partial<NonNullable<Common_Terminal["agent"]>> = {},
+  resumable = true,
 ): Common_Terminal {
   const source = terminals.find((item) => item.id === id)!;
   return {
@@ -66,6 +67,11 @@ function stands(
       ...source.agent!,
       state: "at_limit",
       state_since: ago(90),
+      session: {
+        ...source.agent!.session,
+        verification: "verified",
+        resumable,
+      },
       ...own,
     },
   };
@@ -176,6 +182,8 @@ for (const width of [390, 1024, 1200, 1440] as const)
       await expect(question.locator("p")).toHaveText(text.price);
       const yes = question.getByRole("button", { name: text.yes });
       await expect(yes).toBeFocused();
+      // Whoever hears the button only hears what is lost.
+      await expect(yes).toHaveAccessibleDescription(text.price);
       await frame(page, info, "price");
       expect(await restarts(page)).toHaveLength(0);
       await yes.dblclick();
@@ -230,5 +238,23 @@ for (const width of [390, 1024, 1200, 1440] as const)
       );
       await expect(offer(page).locator("p")).toHaveText(text.write);
       await expect(offer(page).getByRole("button")).toHaveCount(0);
+    });
+
+    test(`a session that cannot be resumed is written to, ${at}`, async ({
+      page,
+    }, info) => {
+      await open(page, "/?section=overview", [
+        stands(workerTerminal, { client: "codex" }, false),
+      ]);
+      await openTab(page);
+      await expect(offer(page).locator("p")).toHaveText(text.write);
+      await expect(offer(page).getByRole("button")).toHaveCount(0);
+      await frame(page, info, "not-resumable");
+      // The offer comes with the session.
+      await publishTerminal(page, stands(workerTerminal, { client: "codex" }));
+      await expect(offer(page).locator("p")).toHaveText(text.line);
+      await expect(
+        offer(page).getByRole("button", { name: text.button }),
+      ).toBeVisible();
     });
   }
