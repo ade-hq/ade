@@ -606,6 +606,8 @@ export function HandoverPanel(props: {
       return text.estimating;
     return undefined;
   };
+  // The press sends the account the form showed; the core refuses a changed one.
+  const shownLaunch = press.hold(launch.preview);
   const send = () => {
     if (submitWhy()) return;
     const wait = running()
@@ -618,12 +620,13 @@ export function HandoverPanel(props: {
           effort: effort() || null,
         };
     const owner = ownerNote().trim();
-    const next = launch.preview()?.next?.account_id;
+    const shown = shownLaunch() ?? launch.preview();
+    const next = shown?.next?.account_id;
     const planAccount = picked()
       ? { account_id: picked() }
       : picked() === "" && planned()
         ? { by_plan: true, ...(next ? { expect_account_id: next } : {}) }
-        : shownArgs(launch.preview());
+        : shownArgs(shown);
     const args: HandoverSubmit["args"] = fresh()
       ? {
           session: "new",

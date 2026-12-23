@@ -1,6 +1,15 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import {
+  addLateAnswers,
+  answerIsLate,
+  answerWith,
+  holdAnswers,
+  pressThroughAnswer,
+  releaseAnswers,
+  sentTimes,
+} from "./support/late-answer";
 import type {
   Common_Account,
   Common_AccountProjectSettings,
@@ -2666,6 +2675,163 @@ test.describe("account move", () => {
       notes: [],
     },
   };
+
+  // ADE-567: a role restored at its limit moves without a question, so a press
+  // sends nothing until the person has seen what the core says of the charge.
+  const restored: Common_Terminal = {
+    ...terminal,
+    survivors: "none",
+    restore_limit: { resets_at: waiting },
+    agent: {
+      ...terminal.agent!,
+      session: { ...terminal.agent!.session, resumable: true },
+      notes: [],
+    },
+  };
+  const third: Common_Account = {
+    ...second,
+    id: "01a254bc-f780-7007-8007-5eed00000007",
+    label: "Третья подписка",
+  };
+  const movePreview = "account.move.preview";
+
+  /** The move form of a restored role, with no charge on its first target. */
+  const openRestoredMove = async (
+    page: Page,
+    width: number,
+    accounts: Common_Account[],
+  ) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await addLateAnswers(page);
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: restored,
+      epoch,
+      at,
+      accounts,
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    await answerWith(page, movePreview, { billing_route_verified: true });
+    await page
+      .locator(".role-tab-limit")
+      .getByRole("button", { name: "Сменить аккаунт", exact: true })
+      .click();
+    const form = page.getByRole("form", {
+      name: "Перенести на другой аккаунт",
+    });
+    const picker = form.getByRole("combobox", { name: "Аккаунт" });
+    const warning = form.getByText(/Перенос может повлечь расходы на API/);
+    await expect(picker).toHaveText(second.label);
+    await expect.poll(() => sentTimes(page, movePreview)).toBeGreaterThan(0);
+    await expect(warning).toHaveCount(0);
+    await answerWith(page, movePreview, { billing_route_verified: false });
+    await holdAnswers(page, movePreview);
+    return {
+      picker,
+      warning,
+      move: form.getByRole("button", { name: "Перенести", exact: true }),
+      /** The moves the core was asked for, once one went through. */
+      moves: async (target: Common_Account) => {
+        await expect(
+          page.getByText(`Сессия перенесена на «${target.label}».`),
+        ).toBeVisible({ timeout: 5000 });
+        return page.evaluate(
+          () =>
+            (window as unknown as { ADE_ROLE_REQUESTS: unknown[] })
+              .ADE_ROLE_REQUESTS,
+        );
+      },
+    };
+  };
+
+  for (const width of [390, 1440]) {
+    test(`a move pressed as the core answers sends nothing before its billing warning is seen, ${width}px`, async ({
+      page,
+    }, info) => {
+      const { warning, move, moves } = await openRestoredMove(page, width, [
+        subscription,
+        second,
+      ]);
+      await page.evaluate((next) => {
+        const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+          terminal: Common_Terminal,
+        ) => void;
+        update(next);
+      }, restored);
+      await answerIsLate(page);
+      const moved = await pressThroughAnswer(page, move, async () => {
+        await expect(warning).toHaveCount(0);
+        await shot(page, {
+          path: info.outputPath(`ade-567-move-pressed-ru-${width}.png`),
+        });
+      });
+      await expect(warning).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`ade-567-move-released-ru-${width}.png`),
+      });
+      expect(await sentTimes(page, "account.move")).toBe(0);
+      expect(moved).toBeLessThan(1);
+
+      await move.click();
+      expect(await moves(second)).toEqual([
+        {
+          terminal_id: terminalId,
+          expect_generation: 1,
+          to_account_id: second.id,
+        },
+      ]);
+    });
+  }
+
+  for (const [by, width] of [
+    ["mouse", 390],
+    ["mouse", 1440],
+    ["keyboard", 1440],
+  ] as const) {
+    test(`a move pressed before the core answers about a target picked by ${by} sends nothing, ${width}px`, async ({
+      page,
+    }, info) => {
+      const { picker, warning, move, moves } = await openRestoredMove(
+        page,
+        width,
+        [subscription, second, third],
+      );
+      if (by === "mouse") {
+        await picker.click();
+        await page.getByRole("option", { name: third.label }).click();
+        await answerIsLate(page);
+        await move.click();
+      } else {
+        await picker.press("ArrowDown");
+        await picker.press("ArrowDown");
+        await picker.press("Enter");
+        await answerIsLate(page);
+        await move.press("Enter");
+      }
+      await shot(page, {
+        path: info.outputPath(`ade-567-target-early-${by}-ru-${width}.png`),
+      });
+      expect(await sentTimes(page, "account.move")).toBe(0);
+
+      await releaseAnswers(page);
+      await expect(picker).toHaveText(third.label);
+      await expect(warning).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`ade-567-target-answered-${by}-ru-${width}.png`),
+      });
+      expect(await sentTimes(page, "account.move")).toBe(0);
+      await move.click();
+      expect(await moves(third)).toEqual([
+        {
+          terminal_id: terminalId,
+          expect_generation: 1,
+          to_account_id: third.id,
+        },
+      ]);
+    });
+  }
 
   for (const width of [390, 1440]) {
     test(`a terminal update keeps the open effort list at ${width}px`, async ({

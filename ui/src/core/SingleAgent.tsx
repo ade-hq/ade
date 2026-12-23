@@ -1015,6 +1015,8 @@ export function StartForm(props: {
     selection()?.managed
       ? (changedAccount(props.controls.operationError()) ?? selection()?.id)
       : undefined;
+  // The press sends the account the form showed; the core refuses a changed one.
+  const shownPlanned = press.hold(plannedAccount);
   const launchOrder = () => {
     if (selection()?.managed) {
       const words = strings.core.launchAccount;
@@ -1077,6 +1079,7 @@ export function StartForm(props: {
           const effort = String(values.get("effort") ?? "");
           const folder = String(values.get("folder") ?? "");
           const selected = client();
+          const expected = shownPlanned() ?? plannedAccount();
           props.controls.mutateRole(
             "agent.start",
             {
@@ -1106,8 +1109,8 @@ export function StartForm(props: {
                   }),
               ...(account
                 ? { account_id: account }
-                : !resume && plannedAccount()
-                  ? { expect_account_id: plannedAccount() }
+                : !resume && expected
+                  ? { expect_account_id: expected }
                   : {}),
               ...(model ? { model } : {}),
               ...(effort ? { effort } : {}),

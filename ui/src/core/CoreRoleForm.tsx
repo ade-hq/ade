@@ -148,8 +148,8 @@ export function CoreRoleForm(props: {
     (props.controls.accounts()?.list() ?? []).filter(
       (entry) => entry.client === client(),
     );
-  const selectedAccount = () =>
-    accounts().find((entry) => entry.id === account())?.id ?? "";
+  const selectedAccount = (listed = accounts()) =>
+    listed.find((entry) => entry.id === account())?.id ?? "";
   const busy = () => props.controls.busy();
   // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
   const planMode = usePlanMode({
@@ -188,6 +188,9 @@ export function CoreRoleForm(props: {
     return shown ? { expect_account_id: shown } : {};
   };
   const press = createPress();
+  // The press sends the account the form showed; the core refuses a changed one.
+  const shownAccounts = press.hold(accounts);
+  const shownExpected = press.hold(expected);
   // A session taken over keeps its account; its models are not chosen here.
   const options = heldModelOptions(
     createModelOptions(props.controls.accounts, () =>
@@ -245,7 +248,7 @@ export function CoreRoleForm(props: {
           key ??= `role-${area}-${newOpId()}`;
           const source = resume();
           if (source && !confirmed()) return;
-          const id = selectedAccount();
+          const id = selectedAccount(shownAccounts());
           const chosenModel = model().trim();
           const chosenEffort = effort();
           pressed = true;
@@ -266,7 +269,9 @@ export function CoreRoleForm(props: {
                     cwd: folder()
                       ? { kind: "worktree", worktree_id: folder() }
                       : { kind: "project" },
-                    ...(id ? { account_id: id } : expected()),
+                    ...(id
+                      ? { account_id: id }
+                      : { ...expected(), ...shownExpected() }),
                     ...(chosenModel ? { model: chosenModel } : {}),
                     ...(chosenEffort ? { effort: chosenEffort } : {}),
                     ...(managed() && writesInDialogue(client())

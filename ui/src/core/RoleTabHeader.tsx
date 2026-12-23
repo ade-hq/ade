@@ -6,6 +6,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  latest,
   onSettled,
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
@@ -430,32 +431,31 @@ export function RoleTabHeader(props: {
   // ADE-96: the choice stays among the targets offered now; until one is
   // chosen, and when the chosen one leaves the list, the first is named, as
   // the native select it replaced named its first option.
-  const moveChoice = () => {
-    const targets = moveTargets();
-    return targets.some((account) => account.id === moveTo())
+  const moveChoice = (targets = moveTargets()) =>
+    targets.some((account) => account.id === moveTo())
       ? moveTo()
       : (targets[0]?.id ?? "");
-  };
   const moveGeneration = createMemo(() => props.terminal.generation);
   const movePreview = createMemo(async () => {
     if (!moving()) return null;
     const client = props.controls.client();
     const account = moveChoice();
     if (!client || !account) return null;
-    return client
+    const answer = await client
       .request("account.move.preview", {
         terminal_id: props.terminal.id,
         expect_generation: moveGeneration(),
         to_account_id: account,
       })
       .catch(() => null);
+    return { to: account, verified: answer?.billing_route_verified === true };
   });
   // The move form's notices, over its button.
   const press = createPress();
   const losesLine = press.hold(() => props.terminal.unsent_line);
-  const billingUnverified = press.hold(
-    () => movePreview()?.billing_route_verified !== true,
-  );
+  const moveUnverified = () => !movePreview()?.verified;
+  const billingUnverified = press.hold(moveUnverified);
+  const shownMoveTargets = press.hold(() => (moving() ? moveTargets() : []));
   // The account as the core last published it, with its ceiling's state.
   const liveAccount = () =>
     props.controls
@@ -2168,8 +2168,18 @@ export function RoleTabHeader(props: {
                 }}
                 onSubmit={(event) => {
                   event.preventDefault();
-                  const to = moveChoice();
-                  if (!to) return;
+                  const to = moveChoice(shownMoveTargets());
+                  // Nothing is sent until the core has answered about the
+                  // target picked: a read gives the earlier answer till then.
+                  if (
+                    !to ||
+                    latest(moveTo) !== moveTo() ||
+                    movePreview()?.to !== to
+                  )
+                    return;
+                  // A warning that came during the press is drawn after it,
+                  // and the next press sends the move.
+                  if (moveUnverified() && !billingUnverified()) return;
                   setFailedReads(0);
                   guarded(text.moveApply, (at) =>
                     props.controls.moveAccount(
