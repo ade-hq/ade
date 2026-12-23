@@ -373,3 +373,131 @@ test("a window started on a late row leaves the focus to the owner's typing", as
   await expect(reply).toBeFocused();
   await expect(reply).toHaveValue("Печать");
 });
+
+/** The page's lines about its notice channel, and the errors nothing caught. */
+function watchFailures(page: Page) {
+  const lines: string[] = [];
+  const uncaught: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error" && message.text().includes("notice channel"))
+      lines.push(message.text());
+  });
+  page.on("pageerror", (error) => uncaught.push(error.message));
+  return { lines, uncaught };
+}
+
+/** Chooses an editor in the project's header and opens the project in it. */
+async function openInIde(page: Page) {
+  await page.locator(".project-head-ide").click();
+  const dialog = page.locator(".editor-dialog");
+  await dialog.getByRole("combobox").click();
+  await dialog.getByRole("option", { name: "Visual Studio Code" }).click();
+  await dialog.getByRole("button", { name: "Открыть в IDE" }).click();
+  await expect(dialog).toHaveCount(0);
+}
+
+const windowCalls = (page: Page) =>
+  page.evaluate(() => (window as unknown as { ADE_CALLS: string[] }).ADE_CALLS);
+
+test("a refused notice channel leaves the window working and one line in the log", async ({
+  page,
+}) => {
+  const { lines, uncaught } = watchFailures(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await addControlCore(page, {
+    available: true,
+    sessions: [],
+    consents: [],
+    ...everythingWaits(),
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "ru");
+    const calls: string[] = [];
+    Object.assign(window, {
+      ADE_CALLS: calls,
+      __ADE_DESKTOP__: {
+        locale: "ru-RU",
+        ownFrame: true,
+        editorSupported: true,
+      },
+    });
+    const bridge = (
+      window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke(command: string, args: unknown): Promise<unknown>;
+        };
+      }
+    ).__TAURI_INTERNALS__;
+    const { invoke } = bridge;
+    bridge.invoke = async (command, args) => {
+      if (command === "window_watch_opens")
+        throw new Error("refused by the fixture");
+      if (command === "window_maximized") return false;
+      if (command === "editor_options")
+        return [{ id: "code", label: "Visual Studio Code" }];
+      if (command === "open_editor")
+        calls.push(`editor ${(args as { id: string }).id}`);
+      if (command === "window_action")
+        calls.push(`window ${(args as { action: string }).action}`);
+      return invoke(command, args);
+    };
+  });
+  await page.goto(`/?project=${teamId}`);
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+  await expect.poll(() => lines.length).toBe(1);
+  await openInIde(page);
+  await page
+    .locator(".window-controls")
+    .getByRole("button", { name: "Свернуть", exact: true })
+    .click();
+  await expect
+    .poll(() => windowCalls(page))
+    .toEqual(["editor code", "window minimize"]);
+  // The core's own channel still works: the list is there and a row opens.
+  await page
+    .locator(".workspace > .sections")
+    .getByRole("link", { name: "Обзор", exact: true })
+    .click();
+  await opener(page, newQuestion).click();
+  await expect(opener(page, newQuestion)).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  expect(lines).toHaveLength(1);
+  expect(uncaught).toEqual([]);
+});
+
+test("a notice channel that cannot be made leaves the window working and one line in the log", async ({
+  page,
+}) => {
+  const { lines, uncaught } = watchFailures(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "ru");
+    const calls: string[] = [];
+    // No `transformCallback`: `new Channel` throws.
+    Object.assign(window, {
+      ADE_CALLS: calls,
+      isTauri: true,
+      __ADE_DESKTOP__: {
+        locale: "ru-RU",
+        ownFrame: true,
+        editorSupported: true,
+      },
+      __TAURI_INTERNALS__: {
+        async invoke(command: string, args: { id: string }) {
+          if (command === "editor_options")
+            return [{ id: "code", label: "Visual Studio Code" }];
+          if (command === "open_editor") calls.push(`editor ${args.id}`);
+          if (command === "window_maximized") return false;
+          return null;
+        },
+      },
+    });
+  });
+  await page.goto("/?data=demo&project=demo-lotos&tab=overview");
+  await openInIde(page);
+  await expect.poll(() => windowCalls(page)).toEqual(["editor code"]);
+  expect(lines).toHaveLength(1);
+  expect(uncaught).toEqual([]);
+});

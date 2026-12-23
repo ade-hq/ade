@@ -265,6 +265,17 @@
   const rowMeta = (key) =>
     text(taskRow(key)?.querySelector(".board-card-state"));
 
+  /** As `live`, for a window started on a row: «Обзор» has no project list. */
+  async function liveOnRow() {
+    await until(
+      "the core connection",
+      () =>
+        shown(document.querySelector(".waiting-page")) &&
+        !document.querySelector("[data-core]"),
+      30_000,
+    );
+  }
+
   // ADE-452: the task core's own notices, pressed as the desktop reports a
   // press. Whether the desktop then lets the window forward is not shown
   // here: this display has one window and no other in front of it.
@@ -293,6 +304,7 @@
         if (other?.getAttribute("aria-expanded") !== "false")
           throw new Error("the other question is not there closed");
       });
+      await shot("notice-start");
       return;
     }
     // An agent's own notices have no row and offer no press.
@@ -3947,7 +3959,8 @@
     await log(
       `window ${window.innerWidth}x${window.innerHeight} navigator.language=${navigator.language}`,
     );
-    await live();
+    if (globalThis.ADE_E2E_NOTICES === "start") await liveOnRow();
+    else await live();
     if (messagesRun)
       await check("WebKit's own language is English (LC_CTYPE)", () => {
         if (!navigator.language.startsWith("en"))

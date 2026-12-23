@@ -423,7 +423,7 @@ impl Service {
                             "The login-shell probe exited unsuccessfully"
                         }
                         ade_platform::EnvWarning::ProbeOutputMissing => {
-                            "The login-shell probe did not return an environment"
+                            "The user's environment could not be read"
                         }
                         ade_platform::EnvWarning::ProbeNoise { .. } => {
                             "The login-shell profile wrote output"

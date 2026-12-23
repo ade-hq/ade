@@ -32,13 +32,28 @@ describe("first-run checks", () => {
     expect(foundPrograms([broken])).toEqual([
       { client: "codex", path, starts: false },
     ]);
-    expect(clientResult([broken])).toBe("missing");
     expect(foundPrograms([{ ...broken, program: null }])).toEqual([]);
     for (const copy of Object.values(setupCopy)) {
       expect(copy.clientCannotStart).toMatch(
         /node\.exe --version.*Node\.js.*npm/,
       );
     }
+  });
+
+  it("tells a client that cannot start from one that is not there", () => {
+    const starts = { installed: true, program: "C:\\npm\\codex.cmd" };
+    const broken = { ...starts, installed: false };
+    const absent = { installed: false, program: null };
+    expect(clientResult([absent])).toBe("missing");
+    expect(clientResult([absent, broken])).toBe("cannotStart");
+    expect(clientResult([starts])).toBe("ready");
+    expect(clientResult([broken, starts])).toBe("ready");
+    // A client ADE cannot launch does not decide for those it can.
+    expect(clientResult([absent, { ...broken, launch_available: false }])).toBe(
+      "missing",
+    );
+    expect(setupCopy.ru.state.cannotStart).toBe("Не запускается");
+    expect(setupCopy.en.state.cannotStart).toBe("Does not start");
   });
 
   it("requires an all-scope grant for the specific host read", () => {

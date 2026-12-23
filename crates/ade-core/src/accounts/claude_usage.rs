@@ -54,7 +54,8 @@ pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     let managed = Path::new(match host_os() {
         HostOs::Linux => "/etc/claude-code",
         HostOs::Macos => "/Library/Application Support/ClaudeCode",
-        // The native Windows process layer has no piped child support yet.
+        // Not built: where Windows keeps the managed settings is not looked up, and the probe's
+        // short environment has no SystemRoot.
         HostOs::Windows => return Some(UsageNoneWhy::ClaudePlatformUnsupported),
     });
     let home = row.canonical.as_path();
