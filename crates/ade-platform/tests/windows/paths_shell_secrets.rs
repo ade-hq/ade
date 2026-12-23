@@ -1,8 +1,8 @@
-//! Native Windows paths rows (card W3's paths half; contract 4, 9.3, 10), with the descriptors the
+//! Native Windows paths and shell rows (card W3; contract 4, 5, 9.3, 10), with the descriptors the
 //! platform sets read back from the OS.
 //!
-//! Shells and the secret store stay with the rest of W3: on Windows they still return
-//! `Unsupported` (contract 5, 6, "Windows"), so their groups are not mounted here.
+//! The secret store stays with the rest of W3: on Windows it still returns `Unsupported` (contract
+//! 6, "Windows"), so its group is not mounted here.
 #![cfg(target_os = "windows")]
 
 #[path = "../contract/mod.rs"]
@@ -17,17 +17,19 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::process::Command;
 
-use ade_platform::UserId;
+use ade_platform::{EnvSource, ShellKind, UserId};
 use suite::harness::{Env, bounded, native_own_paths};
 use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
 use windows_sys::Win32::Security::{CONTAINER_INHERIT_ACE, OBJECT_INHERIT_ACE};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL,
 };
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_EXPAND_SZ, RegDeleteKeyValueW, RegSetKeyValueW,
+};
 
 crate::paths_tests!(crate::suite::harness::native_own_paths);
-// The search is the one part of the shells that Windows has so far.
-crate::contract_group!(shell, crate::suite::harness::native_own_paths, shell: shell_resolve_program);
+crate::shell_tests!(crate::suite::harness::native_own_paths);
 
 fn user(env: &Env) -> String {
     match env.platform.processes.current_user() {
@@ -248,5 +250,140 @@ fn windows_flush_and_free_space() {
             load.read(&env.dir).is_err(),
             "machine load stays unsupported"
         );
+    });
+}
+
+/// One value of the user's `Environment` key, gone again when the test ends or fails.
+struct UserVariable(Vec<u16>);
+
+impl UserVariable {
+    fn set(name: &str, value: &str) -> Self {
+        let name = wide(name);
+        let value = wide(value);
+        // SAFETY: NUL-terminated names, and a value whose size is given in bytes.
+        let code = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                wide("Environment").as_ptr(),
+                name.as_ptr(),
+                REG_EXPAND_SZ,
+                value.as_ptr().cast(),
+                std::mem::size_of_val(&value[..]) as u32,
+            )
+        };
+        assert_eq!(code, 0, "write a user variable");
+        Self(name)
+    }
+}
+
+impl Drop for UserVariable {
+    fn drop(&mut self) {
+        // SAFETY: NUL-terminated names.
+        unsafe {
+            RegDeleteKeyValueW(
+                HKEY_CURRENT_USER,
+                wide("Environment").as_ptr(),
+                self.0.as_ptr(),
+            )
+        };
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
+/// 5.3: every call reads the profile anew, so what an installer has just added is there without a
+/// refresh, and nothing of this process's own environment comes along. The row writes a variable of
+/// its own instead of a PATH entry, because a killed run must not leave the user's PATH changed.
+#[test]
+fn windows_env_registry_refresh() {
+    bounded("windows_env_registry_refresh", || {
+        let env = native_own_paths("windows_env_registry_refresh");
+        let name = format!("AdeEnvRefresh{}", std::process::id());
+        let read = || {
+            let base = env
+                .platform
+                .shells
+                .base_environment(false)
+                .expect("base environment");
+            assert_eq!(base.source, EnvSource::UserProfileBlock);
+            assert!(base.warnings.is_empty(), "{:?}", base.warnings);
+            base.env
+        };
+        let before = read();
+        for expected in [
+            "Path",
+            "SystemRoot",
+            "ComSpec",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+        ] {
+            assert!(before.get(expected.as_ref()).is_some(), "{expected}");
+        }
+        assert!(before.get(name.as_ref()).is_none());
+        // Cargo sets it for this process alone.
+        assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+        assert!(before.get("CARGO_PKG_NAME".as_ref()).is_none());
+
+        let variable = UserVariable::set(&name, r"%SystemRoot%\Папка a=b");
+        let root = before.get("SystemRoot".as_ref()).expect("SystemRoot");
+        let mut expected = root.to_owned();
+        expected.push(r"\Папка a=b");
+        assert_eq!(read().get(name.as_ref()), Some(expected.as_os_str()));
+        drop(variable);
+        assert!(read().get(name.as_ref()).is_none());
+    });
+}
+
+/// 5.2: every shell in the list is there and starts in the base environment, PowerShell comes
+/// first, and Git Bash is Git's own and not WSL's `bash.exe`.
+#[test]
+fn windows_shells_start() {
+    bounded("windows_shells_start", || {
+        let env = native_own_paths("windows_shells_start");
+        let shells = env.platform.shells.available().expect("shells");
+        let kinds: Vec<&ShellKind> = shells.iter().map(|shell| &shell.kind).collect();
+        assert!(kinds.contains(&&ShellKind::WindowsPowerShell), "{kinds:?}");
+        assert!(kinds.contains(&&ShellKind::Cmd), "{kinds:?}");
+        assert!(
+            matches!(kinds[0], ShellKind::Pwsh | ShellKind::WindowsPowerShell),
+            "{kinds:?}"
+        );
+        let files = std::env::var_os("ProgramFiles").expect("ProgramFiles");
+        for (kind, file) in [
+            (ShellKind::Pwsh, r"PowerShell\7\pwsh.exe"),
+            (ShellKind::GitBash, r"Git\bin\bash.exe"),
+        ] {
+            if Path::new(&files).join(file).is_file() {
+                assert!(kinds.contains(&&kind), "{kind:?} is installed: {kinds:?}");
+            }
+        }
+        let base = env
+            .platform
+            .shells
+            .base_environment(false)
+            .expect("base environment");
+        for shell in &shells {
+            assert!(shell.program.is_file(), "{shell:?}");
+            let args: &[&str] = match shell.kind {
+                ShellKind::Cmd => &["/D", "/C", "exit 7"],
+                ShellKind::GitBash => &["-c", "[ -n \"$MSYSTEM\" ] && exit 7"],
+                _ => &[
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "exit 7",
+                ],
+            };
+            let status = Command::new(&shell.program)
+                .args(args)
+                .env_clear()
+                .envs(base.env.iter())
+                .status()
+                .expect("start the shell");
+            assert_eq!(status.code(), Some(7), "{shell:?}");
+        }
     });
 }

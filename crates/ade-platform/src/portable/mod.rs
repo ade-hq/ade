@@ -7,3 +7,4 @@ pub mod names;
 pub mod paths;
 pub mod win_cmdline;
 pub mod win_search;
+pub mod win_shells;
