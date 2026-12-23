@@ -436,6 +436,7 @@ One stated exception, for a move by hand to a Qwen Code account (an accepted exc
 ### 4.3 When ADE reads
 
 - Continuously for running Claude sessions through the status line. Without a running ADE session, Claude uses the `get_usage` control request and the qualified `/usage` fallback on demand (4.1). Codex accounts are read only by the probe of 1.5; ADE keeps no app-server open, so it does not receive `account/rateLimits/updated`.
+- For every role that stands at its limit, with the recovery switch or without it (recovery.md, ADE-484, not built yet): at the limit and from its reset on. For Claude this is the idle probe of 4.1, allowed beside a live session while none on the account has reported limits since then.
 - On `account.read_limits` and when the accounts screen or the project's limits block opens, at most once per `reading_min_interval_ms` (config, default 60,000) per account.
 - For a move: the source account's reading when the limit prompt is seen (5.2) and every candidate target's reading right before choosing it (5.3), each fresh within `limit_fresh_ms`.
 - At the end of each Codex role turn (4.4), when a ceiling or a project share applies to the generation's account, by the same path and with the same minimum interval.
