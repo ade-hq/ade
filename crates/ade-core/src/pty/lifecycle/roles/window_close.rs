@@ -470,17 +470,9 @@ fn waiting_limit(
         match limits.start_verdict(account.account.limits.as_ref(), now()) {
             LimitVerdict::Room => return Ok(None),
             LimitVerdict::Full => {
-                let reset = account.account.limits.and_then(|reading| {
-                    reading
-                        .windows
-                        .into_iter()
-                        .filter(|window| {
-                            limits.closed(window) && future(window.resets_at.as_deref())
-                        })
-                        .filter_map(|window| window.resets_at)
-                        .max()
-                });
-                return Ok(Some(reset));
+                let reading = account.account.limits.as_ref();
+                let reset = reading.and_then(|reading| limits.closed_until(reading));
+                return Ok(Some(reset.map(timestamp)));
             }
             _ => {}
         }

@@ -1265,8 +1265,16 @@ impl Pick<'_> {
 
     /// The candidate that would be chosen if nothing slowed down, by the same rules otherwise.
     fn unslowed(&self, ranked: &[(Rank, Candidate)]) -> Option<Rank> {
+        // A reading that left out a window keeps its account out whatever slows down.
+        let whole = |item: &Candidate| {
+            let mut accounts = self.snapshot.accounts.iter();
+            accounts
+                .find(|account| Some(&account.id) == item.account_id.as_ref())
+                .and_then(|account| account.reading.as_ref())
+                .is_none_or(|reading| !reading.incomplete)
+        };
         let could = |item: &Candidate| {
-            (item.blockers.iter()).all(|blocker| SlowReason::blocks(blocker.reason))
+            (item.blockers.iter()).all(|blocker| SlowReason::blocks(blocker.reason)) && whole(item)
         };
         let primary = (ranked.iter()).any(|(key, item)| key.pool == Pool::Primary && could(item));
         (ranked.iter())

@@ -1066,9 +1066,17 @@ fn a_session_waits_for_the_reset_at_98_percent() {
         let view = fixture.role_view(&role);
         (view["recovery"]["waiting"] == "limit").then_some(view)
     });
-    let next = waiting["recovery"]["next_check_at"].as_str().unwrap();
-    let next = chrono::DateTime::parse_from_rfc3339(next).unwrap();
-    assert_eq!(next.timestamp_millis(), resets_at.timestamp_millis());
+    let time = |value: &Value| {
+        let time = chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap()).unwrap();
+        time.timestamp_millis()
+    };
+    // The wait is for the reset, and the account is looked at again before it.
+    assert!(time(&waiting["recovery"]["next_check_at"]) <= resets_at.timestamp_millis());
+    let history = fixture.recovery_history(&role);
+    let wait = history.iter().find(|entry| entry["kind"] == "waiting");
+    let wait = wait.unwrap();
+    assert_eq!(wait["reason"], "limit", "{wait}");
+    assert_eq!(time(&wait["due_at"]), resets_at.timestamp_millis());
     assert_eq!(fixture.listed()[0]["generation"], 1);
 }
 

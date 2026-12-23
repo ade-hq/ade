@@ -2399,3 +2399,20 @@ fn a_reading_that_left_out_a_window_starts_nothing() {
     assert_eq!(reasons(&decision, OPUS, CLAUDE_1), ["no_room"]);
     assert_eq!(retry_at(&decision), Some(WEEK_RESET));
 }
+
+/// Without the bound the window that was left out would still keep the first account out.
+#[test]
+fn an_account_with_a_window_left_out_was_not_put_aside_by_slowing_down() {
+    let mut setup = Setup::new(Kind::Implementation);
+    weeks(&mut setup, 98.0, 60.0);
+    let decision = setup.decide();
+    assert_eq!(outcome(&decision), OPUS_2);
+    assert_eq!(slowed(&decision).map(|slowed| slowed.0), Some("claude-1"));
+
+    let reading = setup.account(CLAUDE_1).reading.as_mut().unwrap();
+    reading.incomplete = true;
+    let decision = setup.decide();
+    assert_eq!(outcome(&decision), OPUS_2);
+    assert_eq!(reasons(&decision, OPUS, CLAUDE_1), ["no_room"]);
+    assert_eq!(slowed(&decision), None);
+}

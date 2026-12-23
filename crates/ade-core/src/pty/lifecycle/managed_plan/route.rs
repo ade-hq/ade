@@ -13,7 +13,7 @@ use crate::{
     accounts::{self, gate, moves::TargetRequest},
     store::Change,
     wire::{
-        accounts::{AccountBinding, ResolvedBy},
+        accounts::{AccountBinding, ResolvedBy, parse_limit_timestamp},
         agents::{AdapterSessionMode, RelaunchArgs},
         common::{Principal, PrincipalKind},
         projects::ProjectOrigin,
@@ -553,13 +553,7 @@ impl Press {
                     if !carried {
                         return Err(cause);
                     }
-                    own = Some(cause).filter(|cause| {
-                        let reason = cause
-                            .details
-                            .get("reason")
-                            .and_then(|reason| reason.as_str());
-                        matches!(reason, Some(NO_ROOM | "vendor_limit_reached"))
-                    });
+                    own = no_room_there(&source.account_id, &cause);
                 }
                 Err(cause) => return Err(cause),
             }
@@ -593,15 +587,11 @@ impl Press {
                 Scan {
                     excluded: excluded.clone(),
                     refresh: !preview,
+                    own: own.clone(),
                 },
             ) {
                 Ok(pick) => pick,
-                Err(mut cause) => {
-                    if let Some(own) = &own {
-                        with_own_account(&mut cause, own);
-                    }
-                    return Err(forbidden.unwrap_or(cause));
-                }
+                Err(cause) => return Err(forbidden.unwrap_or(cause)),
             };
             let id = pick.selected.account_id.clone();
             if let Some(source) = &self.source {
@@ -613,6 +603,9 @@ impl Press {
                             Err(cause) => {
                                 if cause.code == ErrorCode::Unsupported {
                                     forbidden = Some(cause);
+                                }
+                                if let Some(own) = &mut own {
+                                    own.other_unknown = true;
                                 }
                                 false
                             }
@@ -660,37 +653,15 @@ impl Press {
     }
 }
 
-/// No other account can take the session. Its own one has no room either, and the refusal says so:
-/// the plan's choice left it out before it could name the reason.
-fn with_own_account(cause: &mut super::super::Failure, own: &super::super::Failure) {
-    if cause.code != ErrorCode::NoAccount {
-        return;
-    }
-    let account = own.details.get("account_id").cloned().unwrap_or_default();
-    let reason = own.details.get("reason").cloned().unwrap_or_default();
-    let until = json!(until_of(&own.details));
-    let items = (cause.details.get_mut("candidates")).and_then(serde_json::Value::as_array_mut);
-    let mut others = false;
-    for item in items.into_iter().flatten() {
-        if item["account_id"] != account {
-            others |= item["account_id"].is_string();
-        } else if item["reasons"]
-            .as_array()
-            .is_some_and(|reasons| reasons.iter().any(|reason| reason == EXCLUDED))
-        {
-            item["reasons"] = json!([reason]);
-            item["until"] = until.clone();
-        }
-    }
-    // The first of the two times, and none where one is unknown: it could come sooner.
-    let first = match (cause.details.get("retry_at"), &until) {
-        (Some(serde_json::Value::String(other)), serde_json::Value::String(own)) => {
-            json!(other.min(own))
-        }
-        (_, own) if !others => own.clone(),
-        _ => serde_json::Value::Null,
-    };
-    cause.details.insert("retry_at".into(), first);
+/// The session's own account, when it is the lack of room that keeps the session from it.
+fn no_room_there(account: &str, cause: &super::super::Failure) -> Option<OwnAccount> {
+    let reason = cause.details.get("reason")?.as_str()?;
+    matches!(reason, NO_ROOM | "vendor_limit_reached").then(|| OwnAccount {
+        id: account.into(),
+        reason: reason.into(),
+        until: until_of(&cause.details).and_then(|until| parse_limit_timestamp(&until)),
+        other_unknown: false,
+    })
 }
 
 /// A request for one model, whether or not the project's table lists it: the plan picks only the
@@ -751,6 +722,7 @@ pub(in crate::pty::lifecycle) fn again(
     let scan = Scan {
         excluded,
         refresh: true,
+        own: None,
     };
     choose_with(service, db, plan, request, review, cwd, scan).map(Some)
 }

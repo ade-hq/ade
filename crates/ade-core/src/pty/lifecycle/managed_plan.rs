@@ -264,7 +264,7 @@ impl Pick {
                 .map_err(store_failure)?
                 .ok_or_else(changed),
             pick::Outcome::Selected(_) => Err(changed()),
-            pick::Outcome::Refused { .. } => Err(no_room(&decision)),
+            pick::Outcome::Refused { .. } => Err(no_room(&decision, None)),
         }
     }
 
@@ -688,6 +688,7 @@ pub(super) fn choose(
     let scan = Scan {
         excluded,
         refresh: true,
+        own: None,
     };
     choose_with(service, db, plan, request, review, cwd, scan)
 }
@@ -699,8 +700,9 @@ fn choose_with(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    scan: Scan,
+    mut scan: Scan,
 ) -> Result<Pick> {
+    let own = scan.own.take();
     let (policy, criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
     let store = db.lock().expect("store poisoned");
     if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
@@ -718,13 +720,43 @@ fn choose_with(
                 policy: decision.policy,
             })
         }
-        pick::Outcome::Refused { .. } => Err(no_room(&decision)),
+        pick::Outcome::Refused { .. } => Err(no_room(&decision, own.as_ref())),
     }
 }
 
 struct Scan {
     excluded: BTreeSet<String>,
     refresh: bool,
+    own: Option<OwnAccount>,
+}
+
+/// The session's own account, which has no room. The choice of another one leaves it out, so a
+/// refusal takes its reason and its time from here.
+#[derive(Clone)]
+struct OwnAccount {
+    id: String,
+    reason: String,
+    until: Option<i64>,
+    /// Another account was turned down after it was chosen, and nobody knows until when.
+    other_unknown: bool,
+}
+
+impl OwnAccount {
+    /// The first time the session could go on: here, or on an account of the refused choice. An
+    /// account that could be free at an unknown time could come sooner, so then there is none.
+    /// One that never can take the session does not count.
+    fn first(&self, candidates: &[Candidate], retry_at: Option<i64>) -> Option<i64> {
+        let unknown = |item: &Candidate| {
+            let mut lifts = item.blockers.iter().map(|blocker| blocker.lifts);
+            !lifts.clone().any(|lifts| lifts == pick::Lifts::Never)
+                && lifts.any(|lifts| lifts == pick::Lifts::Unknown)
+        };
+        if self.other_unknown || candidates.iter().any(unknown) {
+            return None;
+        }
+        self.until
+            .map(|own| retry_at.map_or(own, |other| other.min(own)))
+    }
 }
 
 fn model_support(
@@ -945,10 +977,11 @@ pub(super) fn held_since_choice(cause: &super::Failure) -> bool {
         && cause.details.contains_key("until")
 }
 
-fn no_room(decision: &Decision) -> super::Failure {
+fn no_room(decision: &Decision, own: Option<&OwnAccount>) -> super::Failure {
     let pick::Outcome::Refused { code, retry_at } = decision.outcome else {
         return changed();
     };
+    let retry_at = own.map_or(retry_at, |own| own.first(&decision.candidates, retry_at));
     let reasons: Vec<_> = decision
         .candidates
         .iter()
@@ -962,6 +995,10 @@ fn no_room(decision: &Decision) -> super::Failure {
             });
             if let Some(until) = held_until(&item.blockers).or_else(|| slowed_end(&item.blockers)) {
                 row["until"] = json!(until);
+            }
+            if let Some(own) = own.filter(|own| item.account_id.as_ref() == Some(&own.id)) {
+                row["reasons"] = json!([own.reason]);
+                row["until"] = json!(own.until.map(crate::supervisor::timestamp));
             }
             row
         })
@@ -1076,6 +1113,7 @@ pub(crate) fn preview(
     let scan = Scan {
         excluded: active_id.into_iter().map(str::to_owned).collect(),
         refresh: false,
+        own: None,
     };
     let (policy, criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
     let store = db.lock().expect("store poisoned");
@@ -1304,6 +1342,7 @@ pub(super) fn start_hint(
         Scan {
             excluded: BTreeSet::new(),
             refresh: false,
+            own: None,
         },
     )?;
     let store = db.lock().expect("store poisoned");

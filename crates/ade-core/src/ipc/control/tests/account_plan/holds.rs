@@ -334,19 +334,30 @@ async fn a_limit_with_the_other_account_on_hold_leaves_the_role_waiting_with_the
     assert!(row["account_move_blocked"].is_null(), "{row}");
 }
 
-/// Event: an agent stops at its limit while the only other account is at 94%. A new start may
-/// still use that one, and a session with its whole history may not.
+/// Event: an agent stops at its limit while one other account is at 94% and the last one is on
+/// hold. A new start may still use the one at 94%, and a session with its whole history may not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limit_with_the_other_account_near_its_own_leaves_the_role_waiting_with_the_time() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    let third =
+        Account::register(&core, &mut owner, "third", AccountClient::ClaudeCode, false).await;
+    third.reading(&core, 20, now() + HOUR);
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None), (&third, None)],
+        &[],
+        true,
+    );
     let response = start(&mut owner, &pair.project, "worker").await;
     let started = ok(&response);
     let launch = last_launch(&core);
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &launch, false).await;
     idle(&core, &mut peer, terminal, &launch).await;
+    let held = hold(&core, &pair.project, &third).await;
     let until = now() + 2 * HOUR;
     super::choice::nearly_used(&core, &pair.second, 94, until);
     pair.first.reading(&core, 100, now() + HOUR);
@@ -360,6 +371,7 @@ async fn a_limit_with_the_other_account_near_its_own_leaves_the_role_waiting_wit
         .as_array()
         .unwrap();
     assert!(all.contains(&skipped), "{blocked}");
+    assert_skipped(&blocked, &third, &held);
     assert_no_launch(&core);
 
     let response = start(&mut owner, &pair.project, "another").await;

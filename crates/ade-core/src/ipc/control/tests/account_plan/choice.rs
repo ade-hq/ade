@@ -504,6 +504,47 @@ async fn the_same_session_with_no_room_anywhere_is_told_why_and_until_when() {
     role.assert_untouched(&core, 1);
 }
 
+/// Event: the session's account is at 99% and the only other one may cost money, so it never
+/// takes the session. Then the person is told when their own account is free again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_that_never_takes_the_session_hides_no_time() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    let soon = now() + HOUR;
+    nearly_used(&core, &pair.first, 99, soon);
+    let overage = |overage: &str| json!({"account_id":pair.second.id, "overage":overage});
+    ok(&owner.req("account.update", overage("possible")).await);
+    let same = || json!({"session":"resume"});
+    let refused = role.relaunch(&mut owner, 1, same()).await;
+    let said = no_account(&refused, &[&pair.first, &pair.second]);
+    assert_eq!(said[0], json!(["no_room"]), "{refused}");
+    let never = said[1].as_array().unwrap();
+    assert!(never.contains(&json!("metered")), "{refused}");
+    let details = &refused["error"]["details"];
+    assert_eq!(details["retry_at"], timestamp(soon), "{refused}");
+
+    // One that is full until nobody knows when could be free sooner.
+    ok(&owner.req("account.update", overage("none")).await);
+    nearly_used(&core, &pair.second, 99, soon);
+    core.db()
+        .execute(
+            "UPDATE account_readings SET reading=json_set(reading, '$.windows[0].resets_at', null)
+             WHERE account_id=?1",
+            [&pair.second.id],
+        )
+        .unwrap();
+    let refused = role.relaunch(&mut owner, 1, same()).await;
+    let said = no_account(&refused, &[&pair.first, &pair.second]);
+    assert_eq!(said, [json!(["no_room"]), json!(["no_room"])], "{refused}");
+    let details = &refused["error"]["details"];
+    assert!(details["retry_at"].is_null(), "{refused}");
+    role.assert_untouched(&core, 1);
+}
+
 /// The person's own choice is not replaced because of the bound: only the vendor's limit, a hold
 /// or a share refuses it, and with that reason.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
