@@ -7,6 +7,7 @@ const HOUR: i64 = 3_600_000;
 const PROMPT: &str = "Fix the login page before the release";
 
 /// A decision as the history tells it: its record and its events, oldest first.
+#[derive(Debug, PartialEq)]
 struct Kept {
     decision: Value,
     events: Vec<Value>,
@@ -79,6 +80,9 @@ fn relaunch_args(started: &Value, extra: &Value) -> Value {
 
 /// A role the plan started on its first account, with a verified and idle session.
 async fn working(core: &Core, owner: &mut Client, pair: &Pair) -> (Value, Launch, Client) {
+    // The idle report starts a gate check of its own, and a late one would meet the reading that
+    // the case writes next. The cases check the gates themselves.
+    core.service().pty.test_queue_turn_gates();
     let response = start(owner, &pair.project, "worker").await;
     let started = ok(&response).clone();
     assert_account(&started, &pair.first);
@@ -157,9 +161,7 @@ async fn a_start_is_kept_once_with_its_reason_over_a_repeat_and_a_restart() {
     core.restart();
     let mut owner = core.owner().await;
     let again = history(&mut owner, &pair.project).await;
-    assert_eq!(again.len(), 1);
-    assert_eq!(again[0].decision, kept[0].decision);
-    assert_eq!(again[0].events, kept[0].events);
+    assert_eq!(again, kept);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -169,8 +171,9 @@ async fn a_start_on_an_account_the_person_named_has_no_record() {
     let pair = Pair::claude(&core, &mut owner, false).await;
     let mut args = start_args(&pair.project);
     args["account_id"] = json!(pair.second.id);
-    ok(&owner.mutation("agent.start", args, Uuid::now_v7()).await);
-    last_launch(&core);
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_account(ok(&response), &pair.second);
+    assert_home(&last_launch(&core), &pair.second);
     assert!(history(&mut owner, &pair.project).await.is_empty());
 }
 
@@ -279,10 +282,8 @@ async fn a_core_lost_between_admission_and_start_leaves_an_interrupted_decision(
         panic!("the recovery ended as {state:?} after {last:?}");
     }
 
+    // The start of the next core settles it, before anybody asks again.
     let mut owner = core.owner().await;
-    let response = owner.mutation("agent.start", args, op).await;
-    assert_eq!(response["error"]["code"], "interrupted", "{response}");
-    assert_no_launch(&core);
     let kept = history(&mut owner, &pair.project).await;
     let [start] = kept.as_slice() else {
         panic!("one decision for one start, got {}", kept.len());
@@ -291,6 +292,12 @@ async fn a_core_lost_between_admission_and_start_leaves_an_interrupted_decision(
     assert_eq!(start.states(), ["admitted", "interrupted"]);
     assert_eq!(start.last()["generation"], 1);
     assert_eq!(start.last()["reason"], "core_crash");
+    assert_eq!(start.decision["op_id"], json!(op));
+
+    let response = owner.mutation("agent.start", args, op).await;
+    assert_eq!(response["error"]["code"], "interrupted", "{response}");
+    assert_no_launch(&core);
+    assert_eq!(history(&mut owner, &pair.project).await, kept);
 }
 
 /// Event: the account is put on hold right after the start was admitted.
@@ -300,11 +307,11 @@ async fn a_hold_between_admission_and_start_is_kept_as_a_refusal_with_its_reason
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let launch_lock = core.service().before_launch(&pair.first.id);
-    let project = pair.project.clone();
+    let (op, args) = (Uuid::now_v7(), start_args(&pair.project));
     let starting;
     {
         let launching = launch_lock.lock().unwrap();
-        starting = tokio::spawn(async move { start(&mut owner, &project, "worker").await });
+        starting = tokio::spawn(async move { owner.mutation("agent.start", args, op).await });
         wait_blocking("the admitted start", || {
             let count: i64 = core
                 .db()
@@ -322,6 +329,7 @@ async fn a_hold_between_admission_and_start_is_kept_as_a_refusal_with_its_reason
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].states(), ["admitted", "refused"]);
     assert_eq!(kept[0].last()["reason"], "pick_state_changed");
+    assert_eq!(kept[0].decision["op_id"], json!(op));
 }
 
 /// Event: a person stops an agent before its session was verified. Such a decision has to settle:
@@ -331,7 +339,9 @@ async fn an_agent_that_ends_before_its_session_is_verified_settles_its_decision(
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
-    let response = start(&mut owner, &pair.project, "worker").await;
+    let op = Uuid::now_v7();
+    let args = start_args(&pair.project);
+    let response = owner.mutation("agent.start", args, op).await;
     let started = ok(&response);
     last_launch(&core);
     let stopped = owner
@@ -342,6 +352,7 @@ async fn an_agent_that_ends_before_its_session_is_verified_settles_its_decision(
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].states(), ["admitted", "spawned", "interrupted"]);
     assert_eq!(kept[0].last()["reason"], "closed");
+    assert_eq!(kept[0].decision["op_id"], json!(op));
     assert_eq!(kept[0].last()["generation"], 1);
 }
 
@@ -449,17 +460,42 @@ async fn a_move_at_a_limit_prompt_is_kept_as_the_cores_own_under_the_id_of_the_m
     assert_eq!(assert_moved(&core, moved, &pair.second, 1), "limit_prompt");
 }
 
+/// The window that the role left the account on ends now. The limit holds for an hour until this
+/// is called, so a slow machine cannot reach the reset before the move away is made.
+fn end_window(core: &Core, account: &Account, started: &Value) {
+    let reset = now() - 1_000;
+    account.reading(core, 20, reset + FIVE_HOURS);
+    let mut db = core.db();
+    let stored = db.transaction().unwrap();
+    let left = stored
+        .execute(
+            "UPDATE account_departures SET until = ?3 WHERE role_key = ?1 AND account_id = ?2",
+            params![started["role"]["id"].as_str(), account.id, reset],
+        )
+        .unwrap();
+    let stopped = stored
+        .execute(
+            "UPDATE generations
+             SET launch = json_replace(launch, '$.adapter.binding.gate_stop.resets_at', ?2)
+             WHERE terminal_id = ?1 AND n = 1
+               AND json_type(launch, '$.adapter.binding.gate_stop.resets_at') = 'text'",
+            params![started["terminal"]["id"].as_str(), timestamp(reset)],
+        )
+        .unwrap();
+    assert_eq!((left, stopped), (1, 1));
+    stored.commit().unwrap();
+}
+
 /// Event: the preferred account's window resets at night and the core brings the agent back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_return_to_the_preferred_account_is_a_decision_of_its_own() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
-    let reset = now() + 5_000;
     // This helper names the account of the first start, so that start has no record.
-    let (started, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let (started, second, mut peer) = move_at_gate(&core, &mut owner, &pair, now() + HOUR).await;
     let current = json!({"id":started["terminal"]["id"], "generation":2});
-    reset_window(&core, &pair.first, reset).await;
+    end_window(&core, &pair.first, &started);
     observe_clear(&core, &pair).await;
     // The idle report can start the return before its own state is seen here.
     report_idle(&mut peer, &current, &second).await;
@@ -583,7 +619,8 @@ async fn a_cancelled_replacement_settles_without_a_generation() {
         &started,
         &json!({"handover":{"note":"skip", "confirm":true}}),
     );
-    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let op = Uuid::now_v7();
+    let response = owner.mutation("agent.relaunch", args, op).await;
     let cancel = json!({"role_id":started["role"]["id"], "action":"cancel",
         "handover_id":ok(&response)["handover"]["id"]});
     let response = owner
@@ -594,6 +631,8 @@ async fn a_cancelled_replacement_settles_without_a_generation() {
     assert_eq!(kept.len(), 2);
     assert_eq!(kept[1].states(), ["admitted", "interrupted"]);
     assert_eq!(kept[1].last()["reason"], "cancelled");
+    // The request that asked for the replacement, not the one that cancelled it.
+    assert_eq!(kept[1].decision["op_id"], json!(op));
     // The next start gets this number, so the reason must not pass for its own.
     assert!(kept[1].last()["generation"].is_null());
     assert_no_launch(&core);
@@ -623,6 +662,15 @@ async fn a_recovery_on_another_account_is_kept_as_the_cores_own() {
     assert_eq!(kept.len(), 2);
     kept[1].assert_selected(&pair.second);
     assert_eq!(kept[1].decision["actor"], json!({"kind":"core"}));
+    let attempt: String = core
+        .db()
+        .query_row(
+            "SELECT op_id FROM recovery_history WHERE kind = 'attempt' AND to_generation = 2",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept[1].decision["op_id"], attempt);
     assert_eq!(kept[1].states(), ["admitted", "spawned", "verified"]);
     assert!(kept[1].events.iter().all(|event| event["generation"] == 2));
 }

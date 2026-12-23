@@ -989,8 +989,15 @@ impl Flow<'_> {
             let db = self.store.lock().expect("store poisoned");
             let role = live_role(&db, &self.row.role_id)?;
             let cwd = role_terminal(&db, &role)?.cwd_canonical;
-            let op = Uuid::parse_str(&self.row.op_id).map_err(|_| internal())?;
-            let decision = db.pick_decision_for_op(op).map_err(store_failure)?;
+            let kept = |id: &str| {
+                let op = Uuid::parse_str(id).map_err(|_| internal())?;
+                db.pick_decision_for_op(op).map_err(store_failure)
+            };
+            // One that nobody asked for has its own id, as in the store's `follow_handover`.
+            let decision = match kept(&self.row.id)? {
+                None => kept(&self.row.op_id)?,
+                own => own,
+            };
             (role, cwd, decision)
         };
         self.pick = managed_plan::route::again(
