@@ -21,6 +21,7 @@ import {
 } from "../data/projects-source";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { ChevronRight } from "../shell/icons";
+import { keepPlace } from "../shell/list-place";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { clientNames } from "../terminal/agents";
@@ -239,6 +240,7 @@ export function ProjectWithoutRoles(props: {
             onTerminals={() => {
               const url = new URL(overview(), location.href);
               url.searchParams.set("tab", "terminals");
+              keepPlace();
               history.pushState(null, "", url);
               window.dispatchEvent(new PopStateEvent("popstate"));
             }}

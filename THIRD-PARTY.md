@@ -27,6 +27,16 @@ The machine-readable inventory is `third-party/inventory.json`, and the notices 
 
 The Rust crates compiled into the binaries are listed with their licences in `third-party/rust-crates.tsv` (every registry crate of `Cargo.lock`; the list also holds build-only crates). Their licences are enforced by `cargo deny`.
 
+## In the Windows installer
+
+`scripts/bundle-windows.ps1` builds the installer with the Tauri CLI, which downloads these three. Their code is in the installer or the uninstaller, not in ADE's programs. The CLI's version decides the first two versions, so the inventory rows name it, and a new CLI fails the check until they are read again.
+
+| Component | Licence | Use |
+| --- | --- | --- |
+| NSIS 3.13 | [zlib/libpng; the bzip2 licence for its bzip2 module; CPL-1.0 for its LZMA module](https://github.com/NSIS-Dev/nsis/blob/v313/COPYING), whose authors expressly permit linking other code to it without the CPL reaching that code. Copyright (C) 1999-2026 Contributors. ADE changes none of it; the source is at https://github.com/NSIS-Dev/nsis/tree/v313 | The installer and uninstaller programs and their plugins, compressed with LZMA |
+| nsis_tauri_utils 0.6.1 | [MIT](https://github.com/tauri-apps/nsis-tauri-utils/blob/nsis_tauri_utils-v0.6.1/LICENSE_MIT) or [Apache-2.0](https://github.com/tauri-apps/nsis-tauri-utils/blob/nsis_tauri_utils-v0.6.1/LICENSE_APACHE-2.0), Copyright (c) 2019 - 2022 Tauri Programme within The Commons Conservancy | Tauri's NSIS plugin: compares versions and starts the window as the person |
+| Microsoft Edge WebView2 Runtime bootstrapper | [Microsoft's licence terms](https://developer.microsoft.com/microsoft-edge/api/eula/webview2), not an open licence; section 2 permits distributing it with an application, and Microsoft documents [packaging it with an installer](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) | Microsoft's own unmodified program, always its newest version; it runs only on a computer without WebView2 and downloads the runtime from Microsoft |
+
 ## Frontend
 
 Shipped with the web interface. The font files are in `ui/public/fonts/` with their licence files. The check also covers every image and font imported from `ui/src`.

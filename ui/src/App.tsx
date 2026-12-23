@@ -44,6 +44,7 @@ import { TeamSourceContext } from "./team/team-source";
 import { NoticeProvider } from "./shell/notice";
 import { SectionPage } from "./shell/SectionPage";
 import { SectionsDrawer, SectionsRail } from "./shell/Sections";
+import { keepPlace, returnToPlace } from "./shell/list-place";
 import { createSections, type Section } from "./shell/section-list";
 import { TopBar } from "./shell/TopBar";
 import "./shell/shell.css";
@@ -401,6 +402,7 @@ export function App(props: {
   };
   watchDesktopOpens((address) =>
     clearPage(() => {
+      if (sections.section() !== "overview") keepPlace();
       sections.open("overview");
       // The section takes the focus as it opens; the row comes after it.
       onSettled(() => waiting.openRow(address));
@@ -491,6 +493,7 @@ export function App(props: {
     () => sections.section(),
     (section, previous) => {
       if (previous === undefined || section === previous) return;
+      if (returnToPlace()) return;
       // The section's own title, or the Projects heading on the way back;
       // on the palette's way to a project's tab, without a scroll.
       const target =

@@ -494,6 +494,51 @@
       ]
     },
     {
+      "id": "nsis",
+      "name": "NSIS",
+      "version": "3.13",
+      "licence": "Zlib AND bzip2-1.0.6 AND CPL-1.0",
+      "delivery": "embedded",
+      "mention": "NSIS 3.13",
+      "locks": [
+        {
+          "ecosystem": "npm",
+          "name": "@tauri-apps/cli",
+          "version": "2.13.0"
+        }
+      ]
+    },
+    {
+      "id": "nsis-tauri-utils",
+      "name": "nsis_tauri_utils",
+      "version": "0.6.1",
+      "licence": "MIT OR Apache-2.0",
+      "delivery": "embedded",
+      "mention": "nsis_tauri_utils 0.6.1",
+      "locks": [
+        {
+          "ecosystem": "npm",
+          "name": "@tauri-apps/cli",
+          "version": "2.13.0"
+        }
+      ]
+    },
+    {
+      "id": "webview2-bootstrapper",
+      "name": "Microsoft Edge WebView2 Runtime bootstrapper",
+      "version": "",
+      "licence": "Microsoft Software License Terms, Microsoft Edge WebView2 Runtime",
+      "delivery": "embedded",
+      "mention": "WebView2 Runtime bootstrapper",
+      "locks": [
+        {
+          "ecosystem": "npm",
+          "name": "@tauri-apps/cli",
+          "version": "2.13.0"
+        }
+      ]
+    },
+    {
       "id": "piper",
       "name": "Piper",
       "version": "",

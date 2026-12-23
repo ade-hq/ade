@@ -298,6 +298,8 @@ export function createWaiting(source: ProjectsSource) {
   const answers = new Map<string, string>();
   const first = takeNamedRow();
   const [named, setNamed] = createSignal(first);
+  // The row the last notice opened, told from the other open ones.
+  const [marked, setMarked] = createSignal(first);
   /**
    * The owner's next press or key lets the row go: it comes late, or never
    * when it is answered, and a later request can carry the same id.
@@ -311,7 +313,70 @@ export function createWaiting(source: ProjectsSource) {
     window.addEventListener("pointerdown", forget, true);
     window.addEventListener("keydown", forget, true);
   };
-  if (first) untilInput(first);
+  let unmark: (() => void) | undefined;
+  /** Since when the row waits, where a notice can open it. */
+  const noticedSince = (id: string): string | undefined => {
+    const find = <T extends { id: string }>(
+      rows: readonly T[],
+      at: (row: T) => string,
+    ) => rows.filter((row) => row.id === id).map(at)[0];
+    return (
+      find(kinds.proposals().rows, waitsSince.proposals) ??
+      find(kinds.questions().rows, waitsSince.questions) ??
+      find(kinds.permissions().rows, waitsSince.permissions) ??
+      find(kinds.approvals().rows, waitsSince.approvals)
+    );
+  };
+  // What the marked row asks. A row that is not there, as in a list still
+  // being read, says nothing; the same id with another request does.
+  let asked: { since?: string; request?: string } = {};
+  const nowAsks = (id: string, now: typeof asked) => {
+    if (marked() !== id) return;
+    const before = asked;
+    asked = { ...before, ...now };
+    if (
+      (before.since && before.since !== asked.since) ||
+      (before.request && before.request !== asked.request)
+    )
+      unmark?.();
+  };
+  createEffect(
+    () => {
+      const id = marked();
+      return { id, since: id && noticedSince(id) };
+    },
+    ({ id, since }) => {
+      if (id && since) nowAsks(id, { since });
+    },
+  );
+  /**
+   * The mark stays while the owner reads or answers in the row itself. It
+   * goes on the click and not on the press before it: the row can get
+   * shorter, and what the owner presses must not move from under them.
+   */
+  const untilElsewhere = (id: string) => {
+    unmark?.();
+    const onInput = ({ target }: Event) => {
+      const row =
+        target instanceof Element
+          ? target.closest<HTMLElement>("[data-waiting]")
+          : null;
+      if (row?.dataset.waiting !== id) unmark?.();
+    };
+    window.addEventListener("click", onInput, true);
+    // After Tab the key comes up on the element it led to.
+    window.addEventListener("keyup", onInput, true);
+    unmark = () => {
+      unmark = undefined;
+      window.removeEventListener("click", onInput, true);
+      window.removeEventListener("keyup", onInput, true);
+      setMarked(undefined);
+    };
+  };
+  if (first) {
+    untilInput(first);
+    untilElsewhere(first);
+  }
   const [opened, setOpened] = createSignal<ReadonlySet<string>>(
     new Set(first ? [first] : []),
   );
@@ -402,6 +467,15 @@ export function createWaiting(source: ProjectsSource) {
       return id && ids.includes(id) ? id : undefined;
     },
     arrived: () => setNamed(undefined),
+    /** The row the last notice opened, until the owner goes on from it. */
+    isMarked: (id: string) => marked() === id,
+    /** The owner has left the list. */
+    unmark: () => unmark?.(),
+    /**
+     * The request a row shows. In a dialogue the next one can take the place
+     * of the one answered while the agent waits on (adapters.md 13.6).
+     */
+    showsRequest: (id: string, request: string) => nowAsks(id, { request }),
     /** A notice pressed while the window is open (core-ipc.md 4.9). */
     openRow(address: string) {
       const id = rowOf(address);
@@ -409,6 +483,9 @@ export function createWaiting(source: ProjectsSource) {
       setOpen(id, true);
       setNamed(id);
       untilInput(id);
+      untilElsewhere(id);
+      asked = { since: noticedSince(id) };
+      setMarked(id);
     },
     drafts,
     answers,

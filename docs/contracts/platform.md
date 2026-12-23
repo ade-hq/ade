@@ -870,6 +870,10 @@ pub trait CoreLifetime: Send + Sync {
     /// instance has ended. Blocking, bounded by budget + 3 s. Never signals a process whose identity
     /// differs from the record.
     fn stop(&self, budget: Duration) -> Result<Stopped, PlatformError>;
+    /// `stop(budget)` that never forces, for an installer, which leaves everything as it is when the
+    /// core does not end: Timeout after `budget`, Conflict at once when the core cannot hear the
+    /// request. A core that was asked may still end later. Windows only so far; Unsupported elsewhere.
+    fn stop_in_order(&self, budget: Duration) -> Result<Stopped, PlatformError>;
     /// For offline maintenance such as a restore: `stop(budget)`, then take the instance lock for the
     /// caller, retrying for up to START_BOUND while the OS releases the old holder's lock. Conflict if
     /// another core took the lock first. While the guard lives, no core can start.
@@ -959,6 +963,8 @@ Windows today: the cells above are built (`src/windows/lifetime.rs`, `schtasks.r
 - The core listens for its stop event and its session window before it publishes its record, and keeps the event until it has shut down, so a second `stop()` in a slow shutdown waits as the first does. When another user holds the event's name, `stop()` ends the core at once, because nothing could tell it to stop. `WM_ENDSESSION` returns only after the ordered stop, but Windows decides how long it waits for that.
 - `status()` reports `Detached` for every live core: Task Scheduler starts a core and does not supervise it.
 - The console window that Task Scheduler or the `Run` key opens for the core is left as soon as the core has the lock, and only when no other program shares it, so a core started by hand in a terminal keeps that terminal.
+- A console program that the window or the core starts in the background gets no console window: `spawn_piped` and `schtasks` set `CREATE_NO_WINDOW` themselves, and code that uses `std::process::Command` calls `without_console` (`src/host.rs`), which does nothing on Linux and macOS. Programs that ADE's hooks and launchers start inside an agent's own process share that agent's console and need no flag. An editor the user picks is started as it is, because a terminal editor needs its console.
+- An installer puts the window and the core on a machine, updates them and removes them (9.4). It is unsigned, and no automatic update exists.
 
 The Linux unit, written by `install()` with the core's absolute path:
 
@@ -1392,7 +1398,7 @@ The engine differences that touch this contract or every screen:
 
 ## 9. Checks per OS without GitHub-hosted runners
 
-Superseded for CI: checks now run in `ade-hq/ade` on GitHub-hosted runners only. Ubuntu 24.04 runs the whole gate, including LX-win and LX-mac below; Windows Server 2025 and macOS 15 run Clippy, the types, the web build and the unit tests natively (`.github/workflows/gate.yml`). The machine plan below is the earlier self-hosted one and stays as the record of what each OS needs; W4's installer smoke has not been built.
+Superseded for CI: checks now run in `ade-hq/ade` on GitHub-hosted runners only. Ubuntu 24.04 runs the whole gate, including LX-win and LX-mac below; Windows Server 2025 and macOS 15 run Clippy, the types, the web build and the unit tests natively (`.github/workflows/gate.yml`). The machine plan below is the earlier self-hosted one and stays as the record of what each OS needs; the installer and its check are built (9.4) and have no job there yet; W4's ten-pane smoke has not been built.
 
 ### 9.1 Machines
 
@@ -1492,7 +1498,42 @@ Not built yet from this table's Windows plan: `windows/piped_no_console` (the fl
 
 Not checked in S1 on any system: a real login, logout and reboot (S7 and S9 acceptance), a signed or per-machine package, updates, and GPU frame pacing (a workstation measurement under a named exception). On Windows nothing runs until WV exists; on macOS nothing runs until a Mac exists.
 
-### 9.4 The Windows app smoke (W4)
+### 9.4 The Windows installer, and the app smoke (W4)
+
+`scripts/bundle-windows.ps1` builds one unsigned installer, `ADE-windows-x64-setup.exe`, that holds the window and the core. It is Tauri's NSIS bundle with Tauri's own template; what Tauri does not know of, the core, its task and the person's data, is in `app/src-tauri/platform/windows/installer-hooks.nsh`. The hooks decide when and what to tell the person, and `ade-core --installer <verb>` (`crates/ade-core/src/installer.rs`) does the work through `CoreLifetime`, so the installer has no second way to stop or register a core.
+
+| | |
+| --- | --- |
+| Configuration | `app/src-tauri/tauri.nsis.conf.json`, passed only by that script. It is not named `tauri.windows.conf.json`, which Tauri would merge into every Windows build |
+| Folder | `%LOCALAPPDATA%\adehq`, for the current user, without administrator rights; `/D=<folder>` picks another in a silent install. `ade-core.exe` lies beside `ade-desktop.exe`, where `bundled_exe` looks. The data is apart, in `%LOCALAPPDATA%\ADE` (4) |
+| C runtime | linked into both programs, so neither needs Visual C++'s package |
+| WebView2 | Windows 11 has it, and Windows 10 since 2018. Where it is missing, the installer runs Microsoft's bootstrapper, which it carries (2 MB) and which needs the internet. Tauri's default would fetch the bootstrapper with NSIS' downloader, which has no TLS |
+| Languages | English and Russian, after Windows' own language |
+
+Installing over a running ADE goes in this order: close the window, which would start the core again; stop the core with `stop_in_order`, asked by the new core, so an older one need not know how; check that both programs can be replaced; replace them; `install()` with the new path, which keeps start at login as it was. A core that does not end within 45 s, or a program that stays in use, ends the installer with a message, in a silent install with exit code 2, before anything has changed, except that the window is closed. The core is never terminated. An install into another folder then removes the three programs from the old one.
+
+Someone can open ADE in the moment between that check and the copy. NSIS skips a file in use: a silent install by itself and without a word, one with a window when the person chooses "Ignore". So before `install()` and before anything is removed from an old folder, the installer asks both installed programs for their build (`--version`) and compares it with that of the core it carries. When one differs it says that ADE is not fully installed, because a program was in use, and to close ADE and run the installer again, and ends with exit code 3; the task and the login entry stay as they were. The window cannot say this itself: it sees a core of another build, but beside an old core its advice is to open ADE again, which changes nothing.
+
+| Exit code of the installer | |
+| --- | --- |
+| 0 | installed |
+| 1 | the person cancelled |
+| 2 | given up: the core did not stop or a program is in use, and nothing was changed. NSIS ends with 2 also when it breaks off during the copy, for example on a full disk or when the person chooses "Abort" for a file in use, and then files may have changed |
+| 3 | not fully installed: a program was in use during the copy |
+
+The installer starts nothing by itself in a silent install; the core runs again with the window or at the next login. When a person lets the installer remove the old version first, the uninstaller leaves a mark under `HKCU\Software\DXVSI\adehq` that start at login was on, and the installer turns it on again.
+
+Removal closes the window, stops the core in the same way, removes the task and the login entry and deletes the programs. The data stays unless the person ticks "Delete the application data" in Tauri's uninstaller (`/DELETEAPPDATA` in a silent one). The core deletes it and not the script, because NSIS' recursive delete goes through a junction into the folder behind it.
+
+When `ade-core.exe` is missing or cannot run, for example because an antivirus took the unsigned program away, the programs still go, but nothing can remove what the core registered or wrote. The uninstaller then says what stays and where: the task in Task Scheduler, in the folder ADE, and, when the person asked for the data to go, `%LOCALAPPDATA%\ADE`; and that installing ADE again and then removing it clears both. It says nothing in an update, or when the installer runs it, since the task is then registered anew. A silent removal writes its texts to the console of the process that started it. An uninstaller started in the usual way goes on in a copy of itself whose starter has already ended, so its texts are lost there; a script that wants them, or the exit code, starts a copy with `_?=<folder>` ([NSIS, Error Levels](https://github.com/NSIS-Dev/nsis/blob/v313/Docs/src/usefulinfos.but)).
+
+ADE's own entries in Windows Credential Manager are part of that data. They go only when the person asks for the data to go, each by its exact name, `ADE/<id>` (6.3); an entry of another program stays, whatever its name resembles. This is not built: the Windows secret store is a stub that keeps nothing, and ADE-470 adds the removal and its check together with the store. The one place for it is the `Verb::DeleteData` arm of `run` in `crates/ade-core/src/installer.rs`, before the folders are deleted, while ADE's records can still say which entries are its own.
+
+The installer is unsigned. A browser may say that the file is not commonly downloaded, and Windows SmartScreen shows "Windows protected your PC" with an unknown publisher for a downloaded copy; the person has to choose "More info" and then "Run anyway" ([SmartScreen](https://learn.microsoft.com/en-us/windows/security/operating-system-security/virus-and-threat-protection/microsoft-defender-smartscreen/)). Where a policy or Smart App Control allows only signed or known programs, it does not run at all ([Smart App Control](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/overview)).
+
+`scripts/ci/windows/installer-check.ps1` builds the installer on a GitHub-hosted machine and takes it through install, start, an update over the running core, a core that does not stop, a program in use during the copy, a move to another folder and removal, with the core in place, missing and damaged, each step with a time limit and one line. It runs once as a standard account it makes, whose name and so whose profile folder has a space and Cyrillic letters, with the core alone, and once as the runner's own account with the window. The task has to be there after the first install, before the check registers anything itself. An exit code of 0 from the old core is its proof of an ordered stop, since `TerminateProcess` leaves 1. It does not see console windows, the installer's pages, a sign-in, SmartScreen or a machine without WebView2.
+
+The rest of this section is W4's plan, which is not built. Its test package and staging script are not needed any more for the core, which the installer above carries; the smoke still needs the fixture.
 
 The Windows acceptance is ADE-9d's criterion (decision 15): on WV, within 45 s, ten generators start, ten panes show output and paint, all report ready, and the app exits cleanly. W4's smoke:
 
@@ -1508,7 +1549,7 @@ What the installed app needs, and who provides it (decision 15's acceptance runs
 | Need | Owner | What |
 | --- | --- | --- |
 | Locating the core and the fixture | P0 | `Paths::bundled_exe(name)`: the file `name` (with `.exe` on Windows) in the directory of `std::env::current_exe()`, portable code. The desktop shell's `install` and `start` calls take the core's path from it; the smoke takes the fixture's path from it and passes it to the core as the pane's program |
-| No sidecar in the default config | P0 | The default `app/src-tauri/tauri.conf.json` declares no `externalBin`. The tree ADE-9a built pins tauri-build 2.8.0 and calls it from `app/src-tauri/build.rs`; its build script copies every `bundle.externalBin` entry into the target directory on every build, whatever `bundle.active` says ([tauri-build 2.8.0, `lib.rs`](https://github.com/tauri-apps/tauri/blob/tauri-build-v2.8.0/crates/tauri-build/src/lib.rs), `copy_binaries` and its call in `try_build`), and a missing file stops the build with `ResourcePathNotFound` from the locked tauri-utils 2.11.0, the version at that tag ([`resources.rs`](https://github.com/tauri-apps/tauri/blob/tauri-build-v2.8.0/crates/tauri-utils/src/resources.rs)). `bun run gate` on a fresh checkout of `main` runs that script with nothing staged: workspace clippy and `cargo test`, `scripts/check-targets.sh` for the Windows and macOS targets, and `scripts/desktop-smoke.sh`. So a declaration exists only in an overlay passed with `tauri build --config` after explicit staging; the build script merges such an overlay from `TAURI_CONFIG` (same file, `try_build`). S1 has one overlay, W4's below; the shipping package with the core is S9's. P0's other change to the default config, `bundle > macOS > files`, is read by the bundler only: that build script copies macOS frameworks, not `files` |
+| No sidecar in the default config | P0 | The default `app/src-tauri/tauri.conf.json` declares no `externalBin`. The tree ADE-9a built pins tauri-build 2.8.0 and calls it from `app/src-tauri/build.rs`; its build script copies every `bundle.externalBin` entry into the target directory on every build, whatever `bundle.active` says ([tauri-build 2.8.0, `lib.rs`](https://github.com/tauri-apps/tauri/blob/tauri-build-v2.8.0/crates/tauri-build/src/lib.rs), `copy_binaries` and its call in `try_build`), and a missing file stops the build with `ResourcePathNotFound` from the locked tauri-utils 2.11.0, the version at that tag ([`resources.rs`](https://github.com/tauri-apps/tauri/blob/tauri-build-v2.8.0/crates/tauri-utils/src/resources.rs)). `bun run gate` on a fresh checkout of `main` runs that script with nothing staged: workspace clippy and `cargo test`, `scripts/check-targets.sh` for the Windows and macOS targets, and `scripts/desktop-smoke.sh`. So a declaration exists only in an overlay passed with `tauri build --config` after explicit staging; the build script merges such an overlay from `TAURI_CONFIG` (same file, `try_build`). The Windows overlay with the core is `tauri.nsis.conf.json` above; W4's below would add the fixture. P0's other change to the default config, `bundle > macOS > files`, is read by the bundler only: that build script copies macOS frameworks, not `files` |
 | The core beside the app in the ordinary desktop lane | desktop shell card | `bundled_exe("ade-core")` finds the core because the lane builds both packages in one `cargo build` (`-p ade-desktop -p ade-core`), which puts both executables in `target/<profile>/` ([Cargo build cache](https://doc.rust-lang.org/cargo/reference/build-cache.html)). The card changes `scripts/desktop-smoke.sh` (the gate's desktop lane) and `build:desktop` in `package.json`, which build `-p ade-desktop` alone on `main`, in the same change that makes the app start the core; until then nothing in the gate looks for the core |
 | Test package | W4 | `app/src-tauri/tauri.smoke.conf.json`, merged only by the smoke with `tauri build --config` ([Tauri CLI](https://v2.tauri.app/reference/cli/)): `bundle.active` true, `targets` `["nsis"]`, and `externalBin` with both `binaries/ade-core` and `binaries/ade-platform-fixture`. The boundary is that file: nothing outside the smoke passes it |
 | Staging | W4 | `scripts/ci/windows/stage-binaries.ps1`: builds `ade-core` and `ade-platform-fixture` for `x86_64-pc-windows-msvc` and copies them to `app/src-tauri/binaries/<name>-x86_64-pc-windows-msvc.exe`, the `-<target triple>` name Tauri requires for each declared binary ([sidecar](https://v2.tauri.app/develop/sidecar/)), before `tauri build` with the overlay. Its first check after install lists the install directory and fails with that listing unless both executables sit beside the app's; the sidecar page does not say where the bundler puts them |
