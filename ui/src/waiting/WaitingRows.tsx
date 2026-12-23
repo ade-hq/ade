@@ -291,7 +291,13 @@ function DialoguePermission(props: PermissionProps) {
             <ManagedRequest
               client={client()}
               terminal={props.terminal}
-              onRequest={question.heard}
+              onRequest={(request) => {
+                question.heard(request);
+                props.waiting.showsRequest(
+                  props.terminal.id,
+                  request.request_id,
+                );
+              }}
             />
           )}
         </Show>

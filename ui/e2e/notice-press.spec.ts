@@ -5,7 +5,9 @@ import { expect, test, type Page } from "@playwright/test";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
+  agentTerminal,
   controlRequests,
+  publishTerminal,
   teamId,
   waitingCore,
 } from "./support/control-core";
@@ -618,4 +620,39 @@ test("an approval that a notice opened has the mark too", async ({ page }) => {
   await expect(opener(page, id)).toBeFocused();
   await expect(marks(page)).toHaveCount(1);
   await expect(opener(page, id)).toContainText("Из уведомления");
+});
+
+test("the mark goes with its request, not with a list still being read", async ({
+  page,
+}) => {
+  const setup = everythingWaits();
+  const terminal = setup.waiting.terminals.find(
+    ({ id }) => id === agentTerminal,
+  )!;
+  const asks = (state_since: string) => ({
+    ...terminal,
+    agent: { ...terminal.agent!, state_since },
+  });
+  // A window started on the notice has the mark before its lists are read.
+  await open(page, setup, `/?section=overview&waiting=${agentTerminal}`);
+  const asked = row(page, agentTerminal);
+  const command = asked.locator(".managed-approval pre");
+  await expect(command).toContainText("npm run build");
+  await expect(page.locator('.waiting-page[aria-busy="true"]')).toHaveCount(0);
+  await expect(asked).toHaveAttribute("data-from-notice", "");
+
+  // The next request takes the place of the one answered elsewhere.
+  await waitingCore(page, "next", agentTerminal);
+  await expect(command).toContainText("npm test");
+  await expect(marks(page)).toHaveCount(0);
+
+  // Its own notice marks it; it goes, and the agent asks again later.
+  await press(page, agentTerminal);
+  await expect(asked).toHaveAttribute("data-from-notice", "");
+  await waitingCore(page, "answer", agentTerminal);
+  await expect(asked).toHaveCount(0);
+  await waitingCore(page, "next", agentTerminal);
+  await publishTerminal(page, asks(new Date().toISOString()));
+  await expect(asked).toBeVisible();
+  await expect(marks(page)).toHaveCount(0);
 });

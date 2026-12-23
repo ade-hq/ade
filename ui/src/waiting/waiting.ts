@@ -314,6 +314,41 @@ export function createWaiting(source: ProjectsSource) {
     window.addEventListener("keydown", forget, true);
   };
   let unmark: (() => void) | undefined;
+  /** Since when the row waits, where a notice can open it. */
+  const noticedSince = (id: string): string | undefined => {
+    const find = <T extends { id: string }>(
+      rows: readonly T[],
+      at: (row: T) => string,
+    ) => rows.filter((row) => row.id === id).map(at)[0];
+    return (
+      find(kinds.proposals().rows, waitsSince.proposals) ??
+      find(kinds.questions().rows, waitsSince.questions) ??
+      find(kinds.permissions().rows, waitsSince.permissions) ??
+      find(kinds.approvals().rows, waitsSince.approvals)
+    );
+  };
+  // What the marked row asks. A row that is not there, as in a list still
+  // being read, says nothing; the same id with another request does.
+  let asked: { since?: string; request?: string } = {};
+  const nowAsks = (id: string, now: typeof asked) => {
+    if (marked() !== id) return;
+    const before = asked;
+    asked = { ...before, ...now };
+    if (
+      (before.since && before.since !== asked.since) ||
+      (before.request && before.request !== asked.request)
+    )
+      unmark?.();
+  };
+  createEffect(
+    () => {
+      const id = marked();
+      return { id, since: id && noticedSince(id) };
+    },
+    ({ id, since }) => {
+      if (id && since) nowAsks(id, { since });
+    },
+  );
   /**
    * The mark stays while the owner reads or answers in the row itself. It
    * goes on the click and not on the press before it: the row can get
@@ -436,6 +471,11 @@ export function createWaiting(source: ProjectsSource) {
     isMarked: (id: string) => marked() === id,
     /** The owner has left the list. */
     unmark: () => unmark?.(),
+    /**
+     * The request a row shows. In a dialogue the next one can take the place
+     * of the one answered while the agent waits on (adapters.md 13.6).
+     */
+    showsRequest: (id: string, request: string) => nowAsks(id, { request }),
     /** A notice pressed while the window is open (core-ipc.md 4.9). */
     openRow(address: string) {
       const id = rowOf(address);
@@ -444,6 +484,7 @@ export function createWaiting(source: ProjectsSource) {
       setNamed(id);
       untilInput(id);
       untilElsewhere(id);
+      asked = { since: noticedSince(id) };
       setMarked(id);
     },
     drafts,
