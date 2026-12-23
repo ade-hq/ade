@@ -1239,7 +1239,7 @@ export function StartForm(props: {
                 createModelOptions(props.controls.accounts, () =>
                   props.open && !props.collapsed
                     ? {
-                        ...(byPlan() && shownPlanned()
+                        ...(Boolean(0)
                           ? {
                               client: startClient(),
                               account_id: shownPlanned(),
