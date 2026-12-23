@@ -1636,6 +1636,9 @@ async function openPlanForm(
         exact: true,
       }),
     lines: form.locator(".handover-why"),
+    /** Said below the button of a press that started nothing. */
+    note: (words: string) =>
+      page.getByRole("status").filter({ hasText: words }),
     warning: form.locator(".role-permission-warning"),
     chooseFullAccess: () => pick(access, words.rolePermission.full),
     dialogue: form.getByRole("switch", {
@@ -1815,7 +1818,7 @@ for (const kind of ["new role", "project agent"] as const) {
   for (const unseen of ["no room", "a failed answer"] as const)
     test(`Full access starts nothing on an account nobody saw after ${unseen}, ${kind}`, async ({
       page,
-    }) => {
+    }, info) => {
       const noRoom = unseen === "no room";
       const form = await openPlanForm(page, kind, "ru", {
         previews: noRoom ? { ...byPlan, new: preview(null, "start") } : byPlan,
@@ -1828,12 +1831,37 @@ for (const kind of ["new role", "project agent"] as const) {
       await expect(form.warning).not.toContainText(codexNote);
       await expect(start).toBeEnabled();
 
+      // Still no account: the press is not silent, it says why where it was made.
+      const none = view.words.byPlanNone;
+      const note = form.note(
+        noRoom ? none : ru.terminal.single.limitsUnavailable,
+      );
+      await expect(note).toHaveCount(0);
+      await start.click();
+      await expect(note).toBeInViewport();
+      expect(await view.changed()).toEqual([]);
+      const state = unseen.replaceAll(" ", "-");
+      await shot(page, {
+        path: info.outputPath(`ade-567-${state}-${file}-ru-390.png`),
+      });
+      if (noRoom) {
+        // Another account answers it, and the way back to the plan is no press.
+        await form.pick(form.account, claude.label);
+        await expect(note).toHaveCount(0);
+        await form.pick(form.account, none);
+        await expect(form.model).toBeDisabled();
+        await expect(note).toHaveCount(0);
+        await start.click();
+        await expect(note).toBeInViewport();
+      }
+
       // The plan can name an account by now, and nothing has told the form.
       if (noRoom) await answerWith(page, planOp, byPlan.new);
       else await view.nameAccounts();
       await start.click();
       expect(await view.changed()).toEqual([]);
       await expect(form.line("Codex", "GPT-5.6")).toBeVisible();
+      await expect(note).toHaveCount(0);
       await expect(form.warning).toContainText(codexNote);
       expect(await view.changed()).toEqual([]);
 

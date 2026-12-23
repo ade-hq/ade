@@ -42,14 +42,16 @@ import {
   accountName,
   changedAccount,
   createLaunchPreview,
+  createUnnamedPress,
   isPaused,
   planClient,
   planItem,
   planPick,
   shownAccount,
+  unnamedReason,
 } from "./launch-account";
 import { StartError } from "./StartError";
-import { Progress } from "./parts";
+import { PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 // Match the clients the core can launch as managed roles.
@@ -199,6 +201,18 @@ export function CoreRoleForm(props: {
   const shownAccounts = press.hold(accounts);
   const shownPlanAccount = press.hold(planAccount);
   const shownPaused = press.hold(() => isPaused(launch.preview()));
+  const unnamed = createUnnamedPress(
+    () =>
+      planMode() !== "none" &&
+      !resume() &&
+      !selectedAccount() &&
+      !planAccount(),
+  );
+  const unnamedWhy = press.hold(() =>
+    unnamed.waiting() && !naming()
+      ? unnamedReason(launch.preview())
+      : undefined,
+  );
   /** On the plan's item the plan sets the client, the model and the effort. */
   const byPlan = press.hold(() => planned() && !resume() && !selectedAccount());
   /** The client a press starts, which the rest of the form follows. */
@@ -289,6 +303,7 @@ export function CoreRoleForm(props: {
           // The plan may give an account by now, with a client nobody saw: this press only asks.
           if (!source && !id && planMode() !== "none" && !expected) {
             setAsked((times) => times + 1);
+            unnamed.made();
             return;
           }
           const chosenModel = byPlan() ? "" : model().trim();
@@ -504,6 +519,9 @@ export function CoreRoleForm(props: {
           </Show>
         </div>
       </RoleForm>
+      <Show when={unnamedWhy()}>
+        {(why) => <PressNote presses={asked()}>{why()}</PressNote>}
+      </Show>
       <Show when={!props.hideOperation}>
         <ManagedLaunchNotice controls={props.controls} />
         <Show
