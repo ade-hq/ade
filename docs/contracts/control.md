@@ -180,13 +180,20 @@ Core-ipc's other half stays: the secret is not in the environment. Event: an age
 
 ### 3.3 A role tab cannot be the owner by accident
 
-Where role control is offered. The sets of section 4 mean something only if the core can tell a role's processes from the owner's. It can when every role tab has its own cgroup (section 0, "Containment"). A core without a delegated cgroup, and a core on Windows or macOS until their stage, does not offer the feature `control`:
+Where role control is offered. The sets of section 4 mean something only if the core can tell a role's processes from the owner's. On Linux it can when every role tab has its own cgroup (section 0, "Containment"). On macOS every role tab is its own session (platform 1.5), and the core can tell when its start-up test of the audit token passes (below, "On macOS"). A core without a delegated cgroup, a core on macOS whose start-up test fails, and a core on Windows until its stage, do not offer the feature `control`:
 
 - `welcome.features` leaves it out, no capability is written, and ADE otherwise works as it does without this contract: the owner starts and stops roles in the window. The R7 request `adapter.compaction_context` is unavailable and the compaction hook returns empty output.
 - `role-capability` and `cli-approval` get `unauthenticated` with `reason: "control_unavailable"` and `cause: "no_containment"` or `"platform"`.
 - `core.status` carries `control: {available, cause?}`, and the window shows the cause in words (section 10). The trace has it once at start-up.
 
 Event: ADE runs in a container without a systemd user manager. The worker's set would be printed on the screen while every program in its tab was still the owner. Nothing new isolates such a tab; the offer is withdrawn.
+
+On macOS. Mac-3 (#37). The endpoint reads the peer from the socket's audit token, `LOCAL_PEERTOKEN` ([un.h](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/un.h)): its pid and its pid version. A new process gets a new pid version, and every exec changes it ([kern_fork.c](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_fork.c), [kern_exec.c](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_exec.c) `p_idversion`). The endpoint keeps the token of every open connection.
+
+- `ProcessTree::contains(pid)` on macOS: inside when the process, or one of its parents, is the tab's first process or a process of its session (`getsid`), and every process on that line started no earlier than the first process. Each step reads `proc_pidinfo`. A parent that started after its child is a pid that was reused during the walk: the answer is `None`. The walk ends with `false` at a process that started before the tab or at `launchd`.
+- After the walk, `LocalIpc::same_peer_process(pid)` compares the pid version of every open connection from that pid with the version of the process that holds the pid now (`task_name_for_pid` and `TASK_AUDIT_TOKEN`). A different version, or no process, gives `unauthenticated` with `reason: "peer_gone"`. A process that has the token's version now held the pid during the whole walk, so the walk's answer is about the process that connected. Event: a process in a role tab opens a connection, hands it to a child and exits, and a process outside the tab gets its pid before the child sends `hello`.
+- At start-up the core reads its own audit token through `task_name_for_pid`. If that fails, control is not offered, with `cause: "platform"`. Event: a system where the call is refused would refuse every local connection, the window's included.
+- Linux and Windows answer `true` to `same_peer_process`; 3.6 says what that leaves. Platform tests on the hosted macOS job: a child that left the session while its parent in the tab runs is inside, the test process is not, and a connection whose process has exited is not the same process.
 
 Who is inside a role tab. Where control is offered, the core looks up the peer process of every local connection before it decides the principal: `ProcessTree::contains(pid) -> Option<bool>`, a new method of the platform that reads `/proc/<pid>/cgroup` ([cgroups(7)](https://man7.org/linux/man-pages/man7/cgroups.7.html)), which the platform already does to find members (`linux/cgroup.rs` `contains`). It asks every role generation whose end is not proven.
 
@@ -218,8 +225,8 @@ Event: an agent of another program on the same machine runs an `ade` command it 
 | Sets (4.3) | A worker follows a general instruction to "start helpers" or "clean up" and starts agents or removes a colleague's worktree. Text in a public issue tells an agent to run `ade role stop`. | a table |
 | Capability per generation (3.2) | A background process of a replaced agent keeps acting for the role. | one file per launch |
 | Path in the environment, secret in the file (3.2) | An environment dump lands in a public report. | none |
-| No fallback to the owner (2.2, 3.3) | A client drops the variables, or a refused agent tries the socket without them, with or without `auth`. | one `/proc` read per live role tab when a program connects |
-| Role control only with a cgroup per role tab (3.3) | ADE in a container: the sets would be shown and not hold. | one test at start-up |
+| No fallback to the owner (2.2, 3.3) | A client drops the variables, or a refused agent tries the socket without them, with or without `auth`. | one `/proc` read per live role tab when a program connects; on macOS one `proc_pidinfo` per parent of the peer and one audit token |
+| Role control only with a cgroup per role tab, or on macOS a working audit token (3.3) | ADE in a container: the sets would be shown and not hold. | one test at start-up |
 | Approval or session for callers outside (3.4) | Another program's agent changes a project in ADE. | one tap, or one per week |
 | Owner's approval (5.1) | An agent spends money, adds a standing role, or deletes a folder outside ADE's layout. | one tap when it happens |
 
@@ -230,7 +237,10 @@ Event: an agent of another program on the same machine runs an `ade` command it 
 | A process that leaves its cgroup, for example through `systemd-run --user`, and then speaks the protocol as `peer`. | It runs as the owner's user and can already read and change everything the owner can, the store included. No such case is known, and closing it needs role sandboxes, which core-ipc 13.6 dropped. |
 | An agent the owner starts by hand in a shell tab. | Its `ade` is a caller from outside. A program of its own that speaks `peer` is the owner, like every program in the owner's shell. Work that should have a set belongs in a role tab. |
 | An agent that reads another role's capability file. | Same user, same answer. The path holds a terminal id and a generation, so it is never found by mistake. |
-| Role tabs where role control is not offered: Linux without a delegated cgroup, macOS and Windows before their stage. | Programs in them are the owner, as on main today. ADE says so and offers no sets (3.3). |
+| On macOS, a process that leaves the tab's session with `setsid` after every one of its parents in the tab has exited, as a double fork of `daemon(3)` does, and then speaks the protocol as `peer`. | The same as leaving a cgroup: the process is the owner's user. A session is the only unit a process of the tab cannot leave by accident; a process whose parent in the tab still runs stays inside. |
+| On macOS, a process that survives a core crash in a role tab. | Linux finds it through the cgroup the core recorded for that generation (`recorded_cgroup_contains`); a macOS session has no such record, so it is the owner until it exits. A core restart ends every generation, so its capability is gone either way. |
+| On Linux and Windows, a pid reused between `accept` and `hello`. | The check only takes rights away, so a wrong answer gives nobody more than they had before this contract. |
+| Role tabs where role control is not offered: Linux without a delegated cgroup, macOS when its start-up test fails, Windows before its stage. | Programs in them are the owner, as on main today. ADE says so and offers no sets (3.3). |
 
 The build plan's older criteria for S12 asked for namespaces, `SO_PEERPIDFD`, processes that cannot be dumped, an owner credential for the window and a private Git store per role. They protect against a hostile process of the owner's own user, which is not an event this product has seen. They are dropped; if one becomes real, the place to add it is the table of 3.5.
 

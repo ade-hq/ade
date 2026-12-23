@@ -782,7 +782,7 @@ pub struct PeerIdentity {
     /// Already checked equal to `ProcessSupervisor::current_user()`; exposed so the core can show and
     /// compare it without an OS call of its own.
     pub user: UserId,
-    /// Linux and Windows: always. macOS: when LOCAL_PEERPID answers. For display and audit only.
+    /// Linux and Windows: always. macOS: when the audit token answers. For display and audit only.
     pub pid: Option<u32>,
 }
 
@@ -796,7 +796,7 @@ pub enum EndpointAddress { UnixSocket(PathBuf), NamedPipe(String) }
 pub enum PeerRejection { OtherUser, Remote, NoCredentials, HandshakeTimeout }
 ```
 
-`PeerIdentity` is `#[non_exhaustive]` on purpose. ADE-9b asked for an optional stable peer handle for S12; that is a future extension, not part of S1 (the lead's decision 9 keeps S12 fields reserved). S12 adds it as a new field: on Windows the client process handle the handshake already opens, on macOS the `LOCAL_PEERTOKEN` audit token ([un.h](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/un.h)), on Linux a mechanism S12 picks.
+`PeerIdentity` is `#[non_exhaustive]` on purpose. ADE-9b asked for an optional stable peer handle for S12; that is a future extension, not part of S1 (the lead's decision 9 keeps S12 fields reserved). S12 adds it as a new field: on Windows the client process handle the handshake already opens, on macOS the `LOCAL_PEERTOKEN` audit token ([un.h](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/un.h)), on Linux a mechanism S12 picks. Mac-3 (#37) reads the macOS token at accept and keeps it in the endpoint, not in a field; `LocalIpc::same_peer_process` answers from it (control 3.3).
 
 ### 2.3 Making the endpoint owner-only
 
@@ -811,7 +811,7 @@ pub enum PeerRejection { OtherUser, Remote, NoCredentials, HandshakeTimeout }
 
 Linux and macOS: credentials belong to the connection and are fixed at `connect` time, so no data has to flow first.
 
-- Server, on accept: `SO_PEERCRED` (Linux) or `LOCAL_PEERCRED` and `getpeereid` (macOS); the uid must equal ours. The pid comes from `SO_PEERCRED` on Linux and from `LOCAL_PEERPID` on macOS ([unix(7)](https://man7.org/linux/man-pages/man7/unix.7.html), [Darwin unix(4)](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man4/unix.4), [un.h](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/un.h), [getpeereid(3)](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/getpeereid.3.html)).
+- Server, on accept: `SO_PEERCRED` (Linux) or `LOCAL_PEERCRED` and `getpeereid` (macOS); the uid must equal ours. The pid comes from `SO_PEERCRED` on Linux and from the `LOCAL_PEERTOKEN` audit token on macOS ([unix(7)](https://man7.org/linux/man-pages/man7/unix.7.html), [Darwin unix(4)](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man4/unix.4), [un.h](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/un.h), [getpeereid(3)](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/getpeereid.3.html)).
 - Client, after connect: the same call on its own socket; the server's uid must equal ours.
 
 Windows: `ImpersonateNamedPipeClient` takes "the security context of the last message read from the pipe" and fails with `ERROR_CANNOT_IMPERSONATE` "until data has been read from that pipe" ([ImpersonateNamedPipeClient](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-impersonatenamedpipeclient), [system error codes](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1300-1699-)). So the platform adds a 4-byte handshake under ADE-9b's protocol, written and read only by platform code:
@@ -931,7 +931,7 @@ The instance record (decision 19) lives in its own file because an exclusive Win
 - `Serving`: the endpoint is bound; `connect` reaches it;
 - `Stopping`: the ordered shutdown has begun; `start()` waits up to `START_BOUND` for the instance to end, then starts a new one.
 
-Decision 1's handle to the running instance is the pair: `Started::AlreadyRunning { record }` says which process it is and where it listens, and `LocalIpc::connect` gives the live channel to that endpoint. On Linux and Windows the client's server check (2.4) reads the server's pid, and the bridge compares it with `record.process.pid`; on macOS, where `LOCAL_PEERPID` may not answer, the uid check of 2.4 and the record's identity check stand alone.
+Decision 1's handle to the running instance is the pair: `Started::AlreadyRunning { record }` says which process it is and where it listens, and `LocalIpc::connect` gives the live channel to that endpoint. On Linux and Windows the client's server check (2.4) reads the server's pid, and the bridge compares it with `record.process.pid`; on macOS, where the audit token may not answer, the uid check of 2.4 and the record's identity check stand alone.
 
 ### 3.2 Numbers, in one place
 
