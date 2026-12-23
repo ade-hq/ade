@@ -118,8 +118,9 @@ export function HookStatusChip(props: {
     },
     (due) => {
       if (due === undefined) return;
+      // Early, or with the clock set back, `due` would never be reached again.
       const timer = setTimeout(
-        () => setNow(Date.now()),
+        () => setNow(Math.max(due, Date.now())),
         Math.max(0, due - Date.now()),
       );
       return () => clearTimeout(timer);
