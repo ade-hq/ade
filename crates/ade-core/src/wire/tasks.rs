@@ -932,6 +932,7 @@ wire_enum!(TaskSameMakerPoolItemReason {
     OverflowMaximumUnknown,
     VendorLimitReached,
     VendorLimitUnknown,
+    AccountHeld,
     LimitReached,
     NeedsApproval
 });

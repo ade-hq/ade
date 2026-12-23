@@ -6349,7 +6349,8 @@ export type Common_AccountMoveEvidence = {
     | "claude_usage_limit_line"
     | "codex_usage_limit_exceeded"
     | "codex_usage_limit_line"
-    | "qwen_quota_exhausted";
+    | "qwen_quota_exhausted"
+    | "account_held";
   detail: string;
   reading: Common_AccountLimitReading | null;
 };
@@ -6365,7 +6366,9 @@ export type Common_AccountMoveSkip = {
     | "metered"
     | "billing_route_unknown"
     | "codex_trust_pending"
+    | "account_held"
     | "unavailable";
+  until?: Common_Timestamp;
 };
 
 export type Projects_ci_job = {
@@ -7290,6 +7293,7 @@ export type Common_TaskSameMaker = {
       | "overflow_maximum_unknown"
       | "vendor_limit_reached"
       | "vendor_limit_unknown"
+      | "account_held"
       | "limit_reached"
       | "needs_approval";
     until: Common_Timestamp | null;
@@ -7817,7 +7821,8 @@ export type Common_AdapterHandoverResumeReason =
   | "reading_full"
   | "ceiling_reached"
   | "share_reached"
-  | "overflow_maximum_exceeded";
+  | "overflow_maximum_exceeded"
+  | "account_held";
 
 export type Common_AccountInstallNote =
   | "alibaba_bucket"

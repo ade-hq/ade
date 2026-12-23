@@ -91,7 +91,10 @@ impl RoleLaunch {
             self.account
                 .as_ref()
                 .map(|account| account.account_id.as_str()),
-        )
+        )?;
+        self.account.as_ref().map_or(Ok(()), |account| {
+            crate::accounts::gate::refuse_held(store, &account.account_id)
+        })
     }
 
     pub(super) fn approval_check(
@@ -566,6 +569,31 @@ impl Manager {
     }
 
     pub(crate) fn start_role_as(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        caller: &crate::ipc::Caller,
+        args: &StartArgs,
+        approval_id: Option<&str>,
+    ) -> Result<JsonObject> {
+        loop {
+            let result = self.start_role_once(service, store, receipt, caller, args, approval_id);
+            // The chosen account was put on hold before the start was admitted: choose again.
+            // Once admitted, the receipt has the outcome and a new start chooses.
+            match result {
+                Err(cause)
+                    if super::managed_plan::held_since_choice(&cause)
+                        && matches!(
+                            receipt.check(&*store.lock().expect("store poisoned")),
+                            Ok(None)
+                        ) => {}
+                result => return result,
+            }
+        }
+    }
+
+    fn start_role_once(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
@@ -1850,6 +1878,10 @@ impl Manager {
                     return Err(not_found("account", &account.account_id));
                 };
                 service.require_account_home(&record)?;
+                // A move's rollback returns to work that was already running there.
+                if gated && !rollback {
+                    crate::accounts::gate::refuse_held(&store, &account.account_id)?;
+                }
                 // The kind and the overage are read here, in the section that
                 // commits the spawn, because the planning before it ran without
                 // the store's lock and the owner can edit the account meanwhile.
@@ -2614,7 +2646,7 @@ fn plan_start(
         }
         check_transcript(&home, session)?;
     }
-    let forwarder = std::env::current_exe().map_err(|_| internal())?;
+    let forwarder = crate::agents::own_program::forwarder(service)?;
     let mut codex_hook_data = None;
     if scenario.is_none() && role.client == AccountClient::Codex {
         let data = &service.platform.paths.dirs().data;

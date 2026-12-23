@@ -22,14 +22,18 @@ The first that holds is the tab's wait.
 | `question` | the same, and the request is Claude Code's question tool (`AskUserQuestion`). It raises `PermissionRequest` at once, in a managed dialogue and in a raw terminal; for the terminal the core remembers the tool of the open request in memory | as for `permission` |
 | `resumed_idle` | ADE brought the role back by itself, it should have gone on, and it stands: the line that tells it to go on had no way in, or did not arrive for certain (recovery.md, going on with the work). It goes when the agent starts a turn or the person sends a message there, but not while an earlier uncertain turn of a dialogue holds that message back | the generation |
 | `start_unconfirmed` | Claude Code or Qwen Code runs in `starting` or `unknown` with a `pending` binding for 60 s. It goes by itself when the report comes. For Codex, see below | the state's start |
-| `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5) | the block's id |
+| `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5). Also a stopped agent that only a hold keeps from an account (pick.md) | the block's id |
 | `limit` | the client runs in `at_limit` and nothing goes on by itself, see below | the state's start |
+
+A stopped agent waits behind a hold when its move at a limit or its recovery found no account and a skipped one has the reason `account_held`. The block names each skipped account with its reason and the end of its hold. It keeps the reason `move_blocked`, since the person has the same choice as after any refused move: free an account or name another. The block stands in the ended tab, also when the tab is renamed, until the next start, a finished move or the tab's close. The end of the hold alone does not clear it, because nothing starts the agent then except a recovery.
+
+The block follows the holds in force. Once a second the core compares the standing blocks with them: a skipped account whose hold was lifted or has run out loses its `until`, one with a new or a longer hold gets the new end, and the tab is published with `terminal.updated`. An `account_held` skip without `until` therefore means that this account is free again. As soon as one is, the screens say that the hold has ended and the agent can be started, and no window compares clocks.
 
 Codex reports nothing before its first turn, so its silence after a start without a first message is normal. A start with one is `start_unconfirmed` when Codex is still `starting` or `unknown` with a `pending` binding, no turn has been reported and the terminal has had neither output nor input for five minutes, as at its question about the folder. Its screen moves all through a turn, so a turn that no hook reports, as with an account that has none of ADE's, is no wait. New output, such as a redraw when the tab is opened, ends the wait and starts the five minutes again; the notice still comes once.
 
 A limit after which work goes on without the person is not a wait:
 
-- Claude Code often resumes at the reset. Its limit waits once it has confirmed idle, or 60 s after a reset that passed without it.
+- In a terminal Claude Code often resumes at the reset. Its limit waits once it has confirmed idle, or 60 s after a reset that passed without it. In a managed dialogue (adapters.md 13.6) it does not resume by itself, so its limit waits at once, or by the rule of moves below.
 - While ADE moves the session there is no wait. Where the project has automatic moves on, the limit waits 60 s later, so that ADE's own move is tried first.
 
 A request that the person closes in Claude Code's terminal with Escape or No has no report of its own but `Interrupt`, and no `Stop` follows. ADE listens to it from Claude Code 2.1.335 on: `waiting_approval` becomes `waiting_input` and the wait goes at once. `running` becomes `waiting_input` in the same way after Escape in the middle of an answer. A managed dialogue does not follow this report, since the core holds its requests and turns itself.

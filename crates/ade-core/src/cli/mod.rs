@@ -48,7 +48,7 @@ pub const FLAG: &str = "--ade-cli";
 pub(crate) fn install(data: &Path) -> std::io::Result<PathBuf> {
     ade_memory::launcher::install_link(
         data,
-        &env::current_exe()?,
+        ade_platform::own_exe()?,
         if ade_platform::host_os() == ade_platform::HostOs::Windows {
             "ade.exe"
         } else {

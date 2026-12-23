@@ -1,5 +1,7 @@
 import { For, Show, createEffect, createSignal } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
+import { holdsHref } from "../core/holds";
+import { blockedByHold } from "../core/moves";
 import { ErrorMessage } from "../core/parts";
 import type { AccountActions } from "../data/projects-source";
 import type { Result } from "../ipc/wire";
@@ -67,6 +69,8 @@ export function planReason(reason: string) {
       return text.clientUnavailable;
     case "billing_unverified":
       return text.billing;
+    case "account_held":
+      return text.held;
     default:
       return text.noCandidate;
   }
@@ -164,6 +168,7 @@ export function AccountPlanStatus(props: {
               ? value().reason
               : undefined;
           const actionHref = () => {
+            if (reason() === "account_held") return holdsHref();
             if (reason() !== "signed_out") return props.editHref;
             const id = value().skipped.find(
               (row) => row.reason === "signed_out",
@@ -219,7 +224,9 @@ export function AccountPlanStatus(props: {
                       {(at) => (
                         <>
                           {" · "}
-                          {text.reset(
+                          {(reason() === "account_held"
+                            ? strings.core.pickPolicy.expires
+                            : text.reset)(
                             new Date(at()).toLocaleString(strings.locale),
                           )}
                         </>
@@ -235,7 +242,9 @@ export function AccountPlanStatus(props: {
                           >
                             {reason() === "signed_out"
                               ? text.signIn
-                              : text.edit}
+                              : reason() === "account_held"
+                                ? strings.core.pickPolicy.lift
+                                : text.edit}
                           </a>
                         </>
                       )}
@@ -358,6 +367,7 @@ export function useRoleAccountPlan(input: {
         tab?.state,
         tab?.agent?.session.verification,
         tab?.account_move_blocked?.block_id,
+        tab && blockedByHold(tab),
         tab?.accounts?.[0]?.account_id,
       ] as const;
     },

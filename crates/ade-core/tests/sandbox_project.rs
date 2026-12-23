@@ -19,6 +19,8 @@ use tokio::{
 use uuid::Uuid;
 
 const BOUND: Duration = Duration::from_secs(15);
+const CORE: &str = env!("CARGO_BIN_EXE_ade-core");
+const REPLAY: &str = env!("CARGO_BIN_EXE_ade-replay");
 const CHECKOUT: &str = "ade-sandbox";
 const SIBLINGS: &str = ".worktrees/ade-sandbox";
 
@@ -37,6 +39,10 @@ impl SandboxCore {
     }
 
     fn start_with_projects(projects: Option<&Path>) -> Option<Self> {
+        Self::start_program(Path::new(CORE), projects)
+    }
+
+    fn start_program(program: &Path, projects: Option<&Path>) -> Option<Self> {
         if std::env::consts::OS != "linux" {
             return None;
         }
@@ -60,7 +66,7 @@ impl SandboxCore {
             format!("config_version = 1\nprojects_root = {}\n", json!(projects)),
         )
         .unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_ade-core"))
+        let mut child = Command::new(program)
             .args(["--service", "--test-loopback"])
             .arg(root.join("port.json"))
             .args(["--test-origin", "http://127.0.0.1", "--test-root"])
@@ -69,6 +75,7 @@ impl SandboxCore {
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_RUNTIME_DIR", &xdg)
+            .env("ADE_PLATFORM_TRACE", root.join("trace.jsonl"))
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .stdin(Stdio::null())
             .spawn()
@@ -158,6 +165,17 @@ impl SandboxCore {
                 "confirm_path": project["path"],
             }),
         )
+    }
+
+    /// The events in the core's trace file so far whose `field` is `name`. The platform's own
+    /// stages are named in `stage`; the core's are all `core` there and named in `marker`.
+    fn traced(&self, field: &str, name: &str) -> Vec<Value> {
+        fs::read_to_string(self._scratch.path().join("trace.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event[field] == name)
+            .collect()
     }
 
     fn until(&mut self, label: &str, mut ready: impl FnMut(&mut Self) -> bool) {
@@ -484,6 +502,153 @@ fn a_sandbox_handover_starts_its_replacement_without_the_default_account() {
     assert_eq!(result["terminal"]["generation"], generation + 1, "{reply}");
     assert!(result["terminal"].get("accounts").is_none(), "{reply}");
 
+    let removed = core.remove(&project);
+    assert_eq!(removed["ok"], true, "{removed}");
+}
+
+/// The two programs of a package in a folder of their own.
+struct Installed(TempDir);
+
+impl Installed {
+    /// The folder and the core that runs from it; None where these cases do not run.
+    fn start() -> Option<(Self, SandboxCore)> {
+        if std::env::consts::OS != "linux" {
+            return None;
+        }
+        let installed = Self(tempfile::tempdir().unwrap());
+        installed.put(CORE, "ade-core");
+        installed.put(REPLAY, "ade-replay");
+        let core = SandboxCore::start_program(&installed.core(), None)?;
+        Some((installed, core))
+    }
+
+    fn core(&self) -> PathBuf {
+        self.0.path().canonicalize().unwrap().join("ade-core")
+    }
+
+    /// As a package manager does it: the whole file under another name, then a rename over the old
+    /// one. `cp` writes it, so no other test's child can inherit the open file and make it busy.
+    fn put(&self, program: &str, name: &str) {
+        let staged = self.0.path().join(format!("{name}.new"));
+        let copied = Command::new("cp").arg(program).arg(&staged).status();
+        assert!(copied.unwrap().success());
+        fs::rename(staged, self.0.path().join(name)).unwrap();
+    }
+}
+
+fn verified_tab(core: &mut SandboxCore, project: &Value, role: Option<&Value>) -> Value {
+    let args = json!({"project_id": project["id"]});
+    let mut tab = Value::Null;
+    core.until("a verified replay tab", |core| {
+        let response = core.call("terminal.list", args.clone(), None);
+        let rows = response["result"]["terminals"].as_array().unwrap();
+        let found = rows.iter().find(|row| {
+            row["state"] == "running"
+                && row["agent"]["session"]["verification"] == "verified"
+                && role.is_none_or(|role| row["agent"]["role_id"] == *role)
+        });
+        found.map(|row| tab = row.clone()).is_some()
+    });
+    tab
+}
+
+fn start_again(core: &mut SandboxCore, tab: &Value) -> Value {
+    core.mutate(
+        "agent.relaunch",
+        json!({
+            "role_id": tab["agent"]["role_id"],
+            "expect_generation": tab["generation"],
+            "session": "new",
+        }),
+    )
+}
+
+/// ADE-503: a package update replaces the running core's file. An agent started after it gets
+/// hooks that name the new file, and only their report verifies its session.
+#[test]
+fn an_agent_started_after_the_cores_file_was_replaced_reports() {
+    let Some((installed, mut core)) = Installed::start() else {
+        return;
+    };
+    let project = core.create();
+    let before = verified_tab(&mut core, &project, None);
+
+    installed.put(CORE, "ade-core");
+    let running = fs::read_link(format!("/proc/{}/exe", core.child.id())).unwrap();
+    assert_ne!(running, installed.core(), "the file was not replaced");
+
+    let started = start_again(&mut core, &before);
+    assert_eq!(started["ok"], true, "{started}");
+    let after = verified_tab(&mut core, &project, Some(&before["agent"]["role_id"]));
+    assert_eq!(
+        after["generation"].as_u64(),
+        before["generation"]
+            .as_u64()
+            .map(|generation| generation + 1),
+        "{after}"
+    );
+    let removed = core.remove(&project);
+    assert_eq!(removed["ok"], true, "{removed}");
+}
+
+/// ADE-503: a file that has passed is not asked again, so a start after a stop does not depend on a
+/// second answer in time; another file is asked.
+#[test]
+fn two_starts_after_one_replacement_ask_the_new_file_once() {
+    let Some((installed, mut core)) = Installed::start() else {
+        return;
+    };
+    let project = core.create();
+    let mut tab = verified_tab(&mut core, &project, None);
+    let role = tab["agent"]["role_id"].clone();
+
+    for (replace, asked) in [(true, 1), (false, 1), (true, 2)] {
+        if replace {
+            installed.put(CORE, "ade-core");
+        }
+        let started = start_again(&mut core, &tab);
+        assert_eq!(started["ok"], true, "{started}");
+        tab = started["result"]["terminal"].clone();
+        // The spawn is traced after the question, so once it is in the file the count is final.
+        let spawn = format!("{}:{}", tab["id"].as_str().unwrap(), tab["generation"]);
+        core.until("the start in the trace", |core| {
+            core.traced("stage", "spawn_begin")
+                .iter()
+                .any(|event| event["tag"] == spawn)
+        });
+        let questions = core.traced("marker", "forwarder.replaced_asked");
+        assert_eq!(questions.len(), asked, "{questions:?}");
+        tab = verified_tab(&mut core, &project, Some(&role));
+    }
+    let removed = core.remove(&project);
+    assert_eq!(removed["ok"], true, "{removed}");
+}
+
+/// ADE-503: the new file is a program whose reports do not reach the running core. The start is
+/// refused with the reason the window has words for, before the agent that runs is stopped.
+#[test]
+fn an_agent_does_not_start_when_the_replaced_file_cannot_report() {
+    let Some((installed, mut core)) = Installed::start() else {
+        return;
+    };
+    let project = core.create();
+    let before = verified_tab(&mut core, &project, None);
+
+    installed.put(REPLAY, "ade-core");
+    let refused = start_again(&mut core, &before);
+    assert_eq!(refused["error"]["code"], "unavailable", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["reason"], "core_replaced",
+        "{refused}"
+    );
+    assert_eq!(refused["error"]["admitted"], false, "{refused}");
+    let still = verified_tab(&mut core, &project, Some(&before["agent"]["role_id"]));
+    assert_eq!(still["generation"], before["generation"], "{still}");
+
+    // A file that can report again is enough; the core did not restart.
+    installed.put(CORE, "ade-core");
+    let started = start_again(&mut core, &before);
+    assert_eq!(started["ok"], true, "{started}");
     let removed = core.remove(&project);
     assert_eq!(removed["ok"], true, "{removed}");
 }

@@ -1,5 +1,6 @@
 //! Managed account plans through the role dispatcher and fake vendor processes.
 
+mod holds;
 mod introduction;
 mod past_sessions;
 mod role_profile;

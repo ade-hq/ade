@@ -919,6 +919,8 @@ pub(crate) fn run_service(
     lan_addresses: Option<Vec<Ipv4Addr>>,
     serving: impl FnOnce(&Arc<Service>),
 ) -> Result<(), StartError> {
+    // Reads and keeps the path while the file is certainly the one this core runs from.
+    let _ = ade_platform::own_exe();
     let guard = platform
         .lifetime
         .acquire_instance()
@@ -1171,7 +1173,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             }
             _ = recovery_tick.tick(), if initialized => {
                 let service = service.clone();
-                clients.spawn_blocking(move || duty::tick(&service));
+                clients.spawn_blocking(move || {
+                    crate::pty::lifecycle::managed_plan::follow_holds(&service);
+                    duty::tick(&service);
+                });
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }

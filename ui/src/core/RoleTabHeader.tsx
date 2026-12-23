@@ -58,8 +58,11 @@ import {
 import { strings } from "../strings";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import {
+  blockedByHold,
   keepsFollowing,
+  moveBlockedText,
   moveSkipText,
+  standingSkips,
   moveStepText,
   moveTargets as targetsOf,
   originBars,
@@ -78,7 +81,7 @@ import {
 import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
-import { ErrorMessage } from "./parts";
+import { ErrorMessage, LiftHoldLink } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
@@ -1917,22 +1920,28 @@ export function RoleTabHeader(props: {
         )}
       </Show>
       <Show when={props.terminal.account_move_blocked}>
-        {(blocked) => (
-          <div class="role-tab-notice">
-            <p>{text.moveBlocked(props.terminal.title)}</p>
-            <Show when={blocked().skipped.length}>
-              <ul>
-                {blocked().skipped.map(({ account_id, reason }) => (
+        <div class="role-tab-notice">
+          <p>
+            {moveBlockedText(props.terminal)}
+            <Show when={blockedByHold(props.terminal)}>
+              {" "}
+              <LiftHoldLink />
+            </Show>
+          </p>
+          <Show when={standingSkips(props.terminal).length}>
+            <ul>
+              {standingSkips(props.terminal).map(
+                ({ account_id, reason, until }) => (
                   <li>
                     {accounts().find((account) => account.id === account_id)
                       ?.label ?? account_id}{" "}
-                    · {moveSkipText(reason)}
+                    · {moveSkipText(reason, until)}
                   </li>
-                ))}
-              </ul>
-            </Show>
-          </div>
-        )}
+                ),
+              )}
+            </ul>
+          </Show>
+        </div>
       </Show>
       <Show when={roleHandover()}>
         {(current) => (

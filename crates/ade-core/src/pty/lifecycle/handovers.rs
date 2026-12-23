@@ -597,6 +597,7 @@ impl Manager {
                     snapshot.to.client,
                     snapshot.to.account_id.as_deref(),
                 )?;
+                refuse_held(&db, snapshot.to.account_id.as_deref())?;
                 (role, terminal, snapshot, location, sandbox)
             };
             let session = self.session(&terminal)?;
@@ -997,10 +998,20 @@ impl Flow<'_> {
             .lock()
             .expect("PTY lifecycle poisoned");
         let process = self.session.running();
+        // The start would refuse this too, but then the agent has already ended.
+        if let Err(cause) = crate::agents::own_program::forwarder(self.service) {
+            if let Some(process) = &process {
+                process.writer.release_handover_hold();
+            }
+            return Err(cause);
+        }
         {
             let mut db = self.store.lock().expect("store poisoned");
             active(&db, &self.row)?;
-            if let Err(cause) = self.check_sandbox(&db, &live_role(&db, &self.row.role_id)?) {
+            if let Err(cause) = self
+                .check_sandbox(&db, &live_role(&db, &self.row.role_id)?)
+                .and_then(|_| refuse_held(&db, self.row.request.to.account_id.as_deref()))
+            {
                 if let Some(process) = &process {
                     process.writer.release_handover_hold();
                 }
@@ -1344,6 +1355,10 @@ impl Flow<'_> {
         }
         result
     }
+}
+
+fn refuse_held(store: &Store, account: Option<&str>) -> Result<()> {
+    account.map_or(Ok(()), |id| crate::accounts::gate::refuse_held(store, id))
 }
 
 fn has_conversation(pack: &handover::Pack) -> bool {
