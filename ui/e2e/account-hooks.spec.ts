@@ -38,6 +38,7 @@ const approvedAccount = "01a254bc-f780-7004-8004-5eed00000474";
 const labels = {
   ru: {
     agents: "Агенты",
+    overview: "Обзор",
     add: "Добавить роль",
     client: "Клиент",
     account: "Аккаунт",
@@ -59,6 +60,7 @@ const labels = {
   },
   en: {
     agents: "Agents",
+    overview: "Overview",
     add: "Add role",
     client: "Client",
     account: "Account",
@@ -275,10 +277,10 @@ for (const language of ["ru", "en"] as const) {
         const asking = rows.filter({
           has: page.locator('[data-role-key="lead"]'),
         });
-        await expect(asking.locator(".hooks-question")).toHaveText(
-          text.question,
-        );
+        const sentence = asking.locator(".hooks-question");
+        await expect(sentence).toHaveText(text.question);
         await expect(page.locator(".hooks-question")).toHaveCount(1);
+        await sentence.scrollIntoViewIfNeeded();
         await frame(page, info, "roster");
       });
 
@@ -334,7 +336,13 @@ for (const language of ["ru", "en"] as const) {
         const address = new URL(page.url()).searchParams;
         expect(address.get("project")).toBe(teamId);
         expect(address.get("tab")).toBe("terminals");
-        await page.goBack();
+        if (width < 1200) await page.locator(".topbar-menu").click();
+        await page
+          .locator(
+            width < 1200 ? "dialog.drawer[open]" : ".workspace > .sections",
+          )
+          .getByRole("link", { name: text.overview, exact: true })
+          .click();
         await expect(row).toBeVisible();
         const answered = codexTab(language, {
           state: "unknown",
