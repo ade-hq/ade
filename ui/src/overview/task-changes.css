@@ -41,8 +41,9 @@
   overscroll-behavior-inline: contain;
 }
 
-/* A long folder name alone may be wider than a phone. */
-.folder-changes :is(h4, .tc-view > p) {
+/* A long name of a folder or a file alone may be wider than a phone. */
+.folder-changes :is(h4, .tc-view > p),
+.tc .tc-file > h5 {
   min-inline-size: 0;
   overflow-wrap: break-word;
 }

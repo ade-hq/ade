@@ -510,13 +510,15 @@ async function expectNarrow(page: Page, width: number) {
   expect(panel).toBeLessThanOrEqual(width);
 }
 
-/** The group stays on the screen and breaks no word of its own texts. */
+/** The group stays on the screen, shows whole names and breaks no word of its own texts. */
 async function expectFits(page: Page, width: number) {
   await expectNarrow(page, width);
   const problem = await page
     .locator(".project-panel-code .folder-changes")
     .evaluate((node) => {
       if (node.scrollWidth > node.clientWidth + 1) return "wide";
+      for (const name of node.querySelectorAll("h5"))
+        if (name.scrollWidth > name.clientWidth + 1) return name.textContent;
       for (const element of node.querySelectorAll("button, p, h4")) {
         const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
         while (walker.nextNode()) {
