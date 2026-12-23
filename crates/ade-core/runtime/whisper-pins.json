@@ -10,7 +10,7 @@
     "bytes": 4623550,
     "sha256": "da2e86ac058e1db0281167355428665b82c0d92e4506d186a3894bec55ceefef"
   },
-  "model_revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+  "model_revision": "0000000000000000000000000000000000000000",
   "model": {
     "name": "ggml-tiny.bin",
     "bytes": 77691713,
