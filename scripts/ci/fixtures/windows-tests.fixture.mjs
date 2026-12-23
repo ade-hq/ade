@@ -302,9 +302,45 @@ test("a program without a test harness passes or fails as one", () => {
   );
 });
 
-test("Vitest names its failures, and its report must be there", () => {
+test("a program that crashes after its last test passed is a failure", () => {
+  const result = compare({
+    "4-desktop": cargo([
+      ...program("desktop --test window"),
+      "error: test failed, to rerun pass `-p desktop --test window`",
+    ]),
+  });
+  assert.equal(result.code, 1);
+  assert.equal(title(result), "Windows unit tests: 1 new, 0 gone");
   assert.match(
-    compare({ "1-ui": vitest(["closes"]) }).annotation.message,
+    result.annotation.message,
+    /New:\ndesktop --test window: the whole program$/,
+  );
+});
+
+test("a Vitest report that cannot be read leaves the Rust parts compared", () => {
+  const { json, ...part } = vitest();
+  const cut = { ...part, json: json.slice(0, -20) };
+  const result = compare({
+    "1-ui": cut,
+    "2-rust": cargo(program("core --lib", [slash, "paths::fresh"])),
+  });
+  assert.equal(result.code, 1);
+  assert.equal(
+    title(result),
+    "Windows unit tests: The run is not complete, 1 new, gone names not judged",
+  );
+  assert.match(
+    result.annotation.message,
+    /test:ui: Vitest's report cannot be read\nNew:\ncore --lib: paths::fresh$/,
+  );
+});
+
+test("Vitest names its failures, and its report must be there", () => {
+  const fresh = compare({ "1-ui": vitest(["closes"]) });
+  assert.equal(fresh.code, 1);
+  assert.equal(fresh.annotation.level, "error");
+  assert.match(
+    fresh.annotation.message,
     /New:\nvitest src\/shell\/menu\.test\.ts: menu > closes$/,
   );
   assert.match(

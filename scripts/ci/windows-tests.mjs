@@ -80,11 +80,9 @@ function readProgram(lines) {
     .flatMap((line) => line.match(/^ {4}(\S.*)$/)?.[1] ?? []);
   if (failed && (!rerun || failures.length !== failed))
     return { rerun, problem: `${where} does not name its failed tests` };
-  return {
-    rerun,
-    passed,
-    failures: failed ? failures.map((name) => `${rerun}: ${name}`) : [],
-  };
+  // Every test passed and Cargo still names the program: it crashed on its way out.
+  const red = failed ? failures : rerun ? ["the whole program"] : [];
+  return { rerun, passed, failures: red.map((name) => `${rerun}: ${name}`) };
 }
 
 function readCargo({ log, exit }) {
@@ -121,7 +119,17 @@ function readCargo({ log, exit }) {
 function readVitest({ report, exit }) {
   if (report === undefined)
     return { passed: 0, failures: [], problems: ["Vitest wrote no report"] };
-  const { numPassedTests, testResults } = JSON.parse(report);
+  let parsed;
+  try {
+    parsed = JSON.parse(report);
+  } catch {
+    return {
+      passed: 0,
+      failures: [],
+      problems: ["Vitest's report cannot be read"],
+    };
+  }
+  const { numPassedTests, testResults } = parsed;
   const failures = testResults.flatMap(({ name, status, assertionResults }) => {
     const file = name.replaceAll("\\", "/").replace(/^.*\/ui\/(?=src\/)/, "");
     const failed = assertionResults
