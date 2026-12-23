@@ -533,7 +533,11 @@
 }
 
 /* Unavailable: muted, but still a field that opens and offers «Выключено». */
-:is(.worktree-sandbox-field, .answer-language-field)[data-unavailable]
+:is(
+    .worktree-sandbox-field,
+    .answer-language-field,
+    .role-permission-field
+  )[data-unavailable]
   .dropdown-button {
   background: transparent;
   color: var(--text-muted);
@@ -553,7 +557,7 @@
 
 /* On its own in the options the field stands outside a form. */
 .role-options-popover
-  > :is(.worktree-sandbox-field, .answer-language-field)
+  > :is(.worktree-sandbox-field, .answer-language-field, .role-permission-field)
   > label {
   font-weight: 600;
 }

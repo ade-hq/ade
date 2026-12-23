@@ -17,6 +17,7 @@ pub(super) mod roles_approval;
 use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
+    agents::role_profile::check_permission,
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
     projects::sandbox,
     store::ProjectRecord,
@@ -25,8 +26,9 @@ use crate::{
         accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy},
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
-            AdapterSession, AdapterSessionMode, AdapterVerification, RelaunchArgs, RoleProfile,
-            RoleProfileInput, SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
+            AdapterSession, AdapterSessionMode, AdapterVerification, RelaunchArgs, RolePermission,
+            RoleProfile, RoleProfileInput, SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs,
+            StopArgs,
         },
         common::{CoreState, Principal},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
@@ -92,9 +94,18 @@ impl RoleLaunch {
                 .as_ref()
                 .map(|account| account.account_id.as_str()),
         )?;
-        self.account.as_ref().map_or(Ok(()), |account| {
-            crate::accounts::gate::refuse_held(store, &account.account_id)
-        })
+        // A replay has no account and reads none of the person's settings.
+        let Some(account) = &self.account else {
+            return Ok(());
+        };
+        check_permission(
+            self.role.client,
+            self.role.permission(),
+            &self.plan.generation.home,
+            &self.plan.spec.cwd,
+            &self.plan.spec.env,
+        )?;
+        crate::accounts::gate::refuse_held(store, &account.account_id)
     }
 
     pub(super) fn approval_check(
@@ -177,12 +188,47 @@ pub(super) fn refuse_profile_client(
     if client == AccountClient::OpenCode2 && profile.is_some_and(RoleProfileInput::sets_a_value) {
         return Err(error(
             ErrorCode::Unsupported,
-            "The answer language is not available for OpenCode yet",
+            "The answer language and full access are not available for OpenCode yet",
             false,
             json!({"what": "role_profile_client", "client": client}),
         ));
     }
     Ok(())
+}
+
+/// Full access against the Claude Code settings of the account a handover starts, before the
+/// running agent stops. An account that is gone is for the launch to name.
+pub(super) fn permission_preflight(
+    service: &Service,
+    store: &Store,
+    role: &AdapterRole,
+    client: AccountClient,
+    account: Option<&str>,
+    cwd: &Path,
+) -> Result<()> {
+    if client != AccountClient::ClaudeCode
+        || role.permission().is_default()
+        || role_project_record(store, &role.project_id)?.origin == ProjectOrigin::Sandbox
+    {
+        return Ok(());
+    }
+    let home = match account {
+        Some(id) => store
+            .account(id)
+            .map_err(store_failure)?
+            .and_then(|row| service.account_home(&row)),
+        None => Some(service.platform.paths.home().join(client.plain_home())),
+    };
+    let Some(home) = home else {
+        return Ok(());
+    };
+    check_permission(
+        client,
+        role.permission(),
+        &home,
+        cwd,
+        &terminal_environment(service)?,
+    )
 }
 
 fn control_invalid(pointer: &str, reason: &str) -> Failure {
@@ -1013,7 +1059,13 @@ impl Manager {
             .or_else(|| args.account_id.clone())
             .or_else(|| past.as_ref().and_then(|s| s.account_id.clone()));
         if let Some(selection) = &past {
-            selection.prepare(service, &project.id, &role.id, location.cwd.as_path())?;
+            selection.prepare(
+                service,
+                &project.id,
+                &role.id,
+                role.permission(),
+                location.cwd.as_path(),
+            )?;
         }
         let task_start = args
             .task
@@ -2667,6 +2719,13 @@ fn plan_start(
             );
         }
     }
+    if scenario.is_none() {
+        let home = account
+            .home
+            .clone()
+            .unwrap_or_else(|| owner_home.join(role.client.plain_home()));
+        check_permission(role.client, role.permission(), &home, cwd, &env)?;
+    }
     let request = LaunchRequest {
         terminal_id: &row.id,
         role_id: &role.id,
@@ -2699,6 +2758,7 @@ fn plan_start(
             profile,
             owner_home,
         );
+        refuse_command_file(&service.platform, &plan, profile)?;
     }
     // Until the native qualification recording, the replay profile is the
     // qualified profile. It exercises the same overlay and IPC as Claude.
@@ -2794,8 +2854,31 @@ fn plan_start(
     })
 }
 
+/// Full access for Codex has quotes in its arguments, which `cmd.exe` cannot pass on, so a Codex
+/// command file that is not npm's (pnpm writes one) cannot start with it. Said here, before a
+/// relaunch stops the agent, and not by the spawn. A broken npm package has its own words there.
+fn refuse_command_file(platform: &Platform, plan: &LaunchPlan, profile: RoleProfile) -> Result<()> {
+    use crate::clients::start;
+
+    let client = plan.generation.binding.client;
+    if client != AccountClient::Codex
+        || profile.permission.is_default()
+        || !start::through_cmd(platform, &plan.spec)
+        || start::expand(platform, &plan.spec).is_err()
+    {
+        return Ok(());
+    }
+    Err(error(
+        ErrorCode::Unsupported,
+        "Codex cannot start with full access through a command file without its npm package",
+        false,
+        json!({"what": "permission_profile_launcher", "client": client}),
+    ))
+}
+
 /// The role's profile at this launch, on every path that starts a client (adapters.md 2.1.2). A
-/// launch that cannot take the language goes on without it, and its notes say so.
+/// launch that cannot take the language goes on without it, and its notes say so. The permission
+/// comes first, so the language is measured against the whole Windows command line.
 fn apply_profile(
     host: HostOs,
     platform: &Platform,
@@ -2805,6 +2888,10 @@ fn apply_profile(
 ) {
     use crate::{clients::start, wire::agents::AdapterNote};
 
+    plan.generation.binding.profile = Some(profile);
+    if profile.permission == RolePermission::Full {
+        plan.allow_everything();
+    }
     let Some(language) = profile.answer_language else {
         return;
     };
@@ -2830,10 +2917,11 @@ fn apply_profile(
             _ => applied,
         }
     };
-    let binding = &mut plan.generation.binding;
-    binding.profile = Some(profile);
     if !applied {
-        binding.notes.push(AdapterNote::LanguageNotApplied);
+        plan.generation
+            .binding
+            .notes
+            .push(AdapterNote::LanguageNotApplied);
     }
 }
 

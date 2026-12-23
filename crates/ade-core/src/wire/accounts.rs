@@ -1394,6 +1394,10 @@ pub struct ImportRoleRow {
     /// Omitted when the file names no language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<ImportRoleLanguage>,
+    /// What the role has now, or gets when the import creates it. The file never names one.
+    /// Omitted while no role is settled for the row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<super::agents::RolePermission>,
 }
 
 wire_enum!(ImportLanguageStatus {
@@ -1420,6 +1424,14 @@ pub struct ImportedLanguage {
     pub answer_language: super::agents::AnswerLanguage,
 }
 
+/// The permission of a role the import wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedPermission {
+    pub role_id: Uuid7,
+    pub title: String,
+    pub permission: super::agents::RolePermission,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportReceipt {
     pub accounts: usize,
@@ -1428,6 +1440,9 @@ pub struct ImportReceipt {
     /// Omitted when no role got one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub languages: Vec<ImportedLanguage>,
+    /// Omitted when the import wrote no role.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<ImportedPermission>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

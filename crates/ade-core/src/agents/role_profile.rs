@@ -1,12 +1,24 @@
 //! What a role's saved profile gives one launch (adapters.md 2.1.2). Each client takes the answer
-//! language its own way: ADE sends the client's wording for one of two codes and no free text.
+//! language and the permission its own way: for the language ADE sends the client's wording for one
+//! of two codes and no free text.
 
 use std::path::Path;
 
-use serde_json::Value;
+use ade_platform::Environment;
+use serde_json::{Value, json};
 
-use super::{antigravity, claude::LaunchPlan, qwen};
-use crate::wire::agents::{AccountClient, AnswerLanguage};
+use super::{
+    antigravity,
+    claude::{self, LaunchPlan},
+    qwen,
+};
+use crate::{
+    ipc::{Result, error},
+    wire::{
+        agents::{AccountClient, AnswerLanguage, RolePermission},
+        common::ErrorCode,
+    },
+};
 
 const REDACTED: &str = "<answer_language>";
 
@@ -17,7 +29,74 @@ fn name(language: AnswerLanguage) -> &'static str {
     }
 }
 
+/// Refuse full access where Claude Code's own settings forbid it. The client would start with
+/// prompts instead, which nobody may be there to answer, while the role says otherwise
+/// (control.md 6.4). `home` is the settings folder of the account that launches.
+pub(crate) fn check_permission(
+    client: AccountClient,
+    permission: RolePermission,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+) -> Result<()> {
+    if client != AccountClient::ClaudeCode
+        || permission != RolePermission::Full
+        || !claude::forbids_full_access(home, cwd, env)
+    {
+        return Ok(());
+    }
+    Err(error(
+        ErrorCode::Unsupported,
+        "Claude Code settings on this computer forbid the no-prompt mode",
+        false,
+        json!({"what": "permission_profile_blocked", "client": client}),
+    ))
+}
+
 impl LaunchPlan {
+    /// Let the client work without asking. OpenCode gets nothing: ADE has not seen it work there.
+    pub fn allow_everything(&mut self) {
+        match self.generation.binding.client {
+            AccountClient::ClaudeCode => {
+                // Before the prompt separator, so the prompt stays the last argument.
+                let at = self
+                    .spec
+                    .args
+                    .iter()
+                    .position(|arg| arg == "--")
+                    .unwrap_or(self.spec.args.len());
+                let args = ["--permission-mode", "bypassPermissions"];
+                self.insert_args(at, args.map(Into::into), args);
+                // The first such launch asks the person to confirm the mode, in a tab that may
+                // have nobody in front of it.
+                if let Some(settings) = self.settings.as_mut().and_then(Value::as_object_mut) {
+                    settings.insert("skipDangerousModePermissionPrompt".into(), true.into());
+                }
+            }
+            AccountClient::Codex => {
+                let args = [
+                    "-c",
+                    "approval_policy=\"never\"",
+                    "-c",
+                    "sandbox_mode=\"danger-full-access\"",
+                ];
+                self.insert_args(0, args.map(Into::into), args);
+            }
+            AccountClient::QwenCode => {
+                let args = ["--approval-mode", "yolo"];
+                self.insert_args(0, args.map(Into::into), args);
+            }
+            AccountClient::Antigravity => {
+                let args = ["--dangerously-skip-permissions"];
+                self.insert_args(0, args.map(Into::into), args);
+                if let Some(settings) = self.settings.as_mut().and_then(Value::as_object_mut) {
+                    settings.insert("allowNonWorkspaceAccess".into(), true.into());
+                }
+            }
+            AccountClient::OpenCode2 => {}
+        }
+    }
+
     /// Ask the client to answer in `language`. `false`: this launch has no way to ask, or the
     /// person's own setting stands, and nothing was changed. `owner_home` is the OS user's home.
     pub fn answer_in(&mut self, language: AnswerLanguage, owner_home: &Path) -> bool {

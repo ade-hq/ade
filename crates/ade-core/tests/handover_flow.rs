@@ -1152,6 +1152,79 @@ fn a_handover_brings_its_language_with_the_successor() {
     }
 }
 
+/// The new agent gets the role's full access the way its own client takes it.
+#[test]
+fn a_handover_carries_the_saved_full_access_to_the_other_client() {
+    let mut fixture = Fixture::new();
+    let source = fixture.start("claude_code");
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    fixture.bind(&source["terminal"], &launch);
+    let full = json!({"role_id": source["role"]["id"], "permission": "full"});
+    ok(&fixture.read("role.set_profile", full));
+    let codex = fixture.account("codex");
+    let pending = fixture.start_confirmation(&source, "codex", &codex);
+    let result = fixture.write("agent.handover_confirm", confirm_args(&pending, "start"));
+    let profile = json!({"answer_language": null, "permission": "full"});
+    assert_eq!(ok(&result)["role"]["profile"], profile);
+    let incoming = fixture.launch.recv_timeout(BOUND).unwrap();
+    assert_eq!(incoming.client, "codex");
+    assert_eq!(
+        incoming.args[..4],
+        [
+            "-c",
+            "approval_policy=\"never\"",
+            "-c",
+            "sandbox_mode=\"danger-full-access\""
+        ]
+    );
+}
+
+/// Event: the Claude Code settings of the account that takes over forbid full access. Known in
+/// time, the old agent keeps running; changed later, the handover fails and nothing starts.
+#[test]
+fn a_handover_to_claude_settings_that_forbid_full_access_is_refused() {
+    for late in [false, true] {
+        let mut fixture = Fixture::new();
+        let source = fixture.start("claude_code");
+        let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+        fixture.bind(&source["terminal"], &launch);
+        let role = &source["role"]["id"];
+        let full = json!({"role_id": role, "permission": "full"});
+        ok(&fixture.read("role.set_profile", full));
+        let account = source["terminal"]["accounts"][0]["account_id"].clone();
+        let settings = fixture._temp.path().join("claude_code-home/settings.json");
+        let forbid = r#"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#;
+        let refused = if late {
+            let pending = fixture.start_confirmation(&source, "claude_code", &account);
+            fs::write(&settings, forbid).unwrap();
+            fixture.write("agent.handover_confirm", confirm_args(&pending, "start"))
+        } else {
+            fs::write(&settings, forbid).unwrap();
+            fixture.write(
+                "agent.relaunch",
+                json!({
+                    "role_id": role, "expect_generation": 1, "session": "new",
+                    "client": "claude_code", "account_id": account,
+                    "handover": {"confirm": true, "note": "skip"}
+                }),
+            )
+        };
+        assert_eq!(refused["error"]["code"], "unsupported", "{refused}");
+        let tabs = fixture.read("terminal.list", json!({"project_id": fixture.project}));
+        let tab = &ok(&tabs)["terminals"][0];
+        assert_eq!(tab["generation"], 1, "{tab}");
+        if late {
+            assert_eq!(tab["state"], "exited", "{tab}");
+            assert_eq!(fixture.role()["handover"]["phase"], "failed");
+        } else {
+            let blocked = json!({"what": "permission_profile_blocked", "client": "claude_code"});
+            assert_eq!(refused["error"]["details"], blocked, "{refused}");
+            assert_eq!(tab["state"], "running", "{tab}");
+        }
+        assert!(fixture.launch.try_recv().is_err());
+    }
+}
+
 #[test]
 fn a_failed_spawn_keeps_its_reason_and_an_old_record_reads_without_one() {
     let mut fixture = Fixture::new();

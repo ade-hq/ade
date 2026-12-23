@@ -20,6 +20,7 @@ use crate::{
             HomeLocation, HomeState, LimitSource, LimitVerdict, MoveSkipReason, SignInState,
             parse_limit_timestamp,
         },
+        agents::RolePermission,
         common::ErrorCode,
     },
 };
@@ -53,6 +54,8 @@ pub(crate) struct TargetRequest<'a> {
     pub(crate) project: Option<&'a str>,
     pub(crate) confirm_spend: bool,
     pub(crate) billing: Option<BillingCheck<'a>>,
+    /// What the launch on the target will ask for, a request's own profile included.
+    pub(crate) permission: RolePermission,
 }
 
 #[derive(Clone, Copy)]
@@ -226,6 +229,21 @@ impl Service {
                     json!({"reason": "codex_trust_pending"}),
                 ));
             }
+        }
+        if let Some(home) = self.account_home(&row) {
+            let env = self
+                .platform
+                .shells
+                .base_environment(false)
+                .map_err(|_| internal())?
+                .env;
+            crate::agents::role_profile::check_permission(
+                request.client,
+                request.permission,
+                &home,
+                request.cwd,
+                &env,
+            )?;
         }
         // 1. A live account whose home and stored sign-in can start a session.
         let view = self.account_view(row.clone());

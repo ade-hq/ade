@@ -6,12 +6,9 @@
 // beside what waits for you, and the agent's limits beside CI. The agent's
 // terminal, as every other, is on «Терминалы»; «Диалог» opens its tab there with
 // the dialogue in view (ADE-83).
-import { AnswerLanguageField, WorktreeSandboxField } from "./RoleControl";
-import {
-  languagePatch,
-  shownLanguage,
-  type RoleLanguage,
-} from "./answer-language";
+import { RoleProfileFields, WorktreeSandboxField } from "./RoleControl";
+import { shownLanguage, type RoleLanguage } from "./answer-language";
+import { profilePatch, shownPermission } from "./role-permission";
 import {
   For,
   Loading,
@@ -38,6 +35,7 @@ import type {
   Common_Terminal,
   Common_Waits,
   Owner_pages_proposal,
+  Common_RolePermission,
 } from "../ipc/wire.generated";
 import type { AccountActions, ControlActions } from "../data/projects-source";
 import { LimitRing } from "../overview/LimitRing";
@@ -943,7 +941,8 @@ export function StartForm(props: {
   const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
   const mode = () => sandbox() ?? props.controls.savedSandbox("agent");
   const [language, setLanguage] = createSignal<RoleLanguage>();
-  const savedLanguage = () => props.controls.savedLanguage("agent");
+  const [permission, setPermission] = createSignal<Common_RolePermission>();
+  const saved = () => props.controls.savedProfile("agent");
   const linked = () => {
     const source = past.selected();
     const id = source ? source.worktree_id : folder();
@@ -1041,7 +1040,10 @@ export function StartForm(props: {
               },
               client: selected,
               ...(sandbox() ? { sandbox: mode() } : {}),
-              ...languagePatch(selected, savedLanguage(), language()),
+              ...profilePatch(selected, saved(), {
+                language: language(),
+                permission: permission(),
+              }),
               ...(writesInDialogue(selected) && managed()
                 ? { managed: true }
                 : {}),
@@ -1192,11 +1194,17 @@ export function StartForm(props: {
                 </div>
               </Loading>
             </Show>
-            <AnswerLanguageField
+            <RoleProfileFields
               client={client()}
-              value={shownLanguage(client(), savedLanguage(), language())}
+              language={shownLanguage(client(), saved().language, language())}
+              permission={shownPermission(
+                client(),
+                saved().permission,
+                permission(),
+              )}
               busy={busy()}
-              change={setLanguage}
+              changeLanguage={setLanguage}
+              changePermission={setPermission}
             />
           </div>
           <Show when={writesInDialogue(client())}>

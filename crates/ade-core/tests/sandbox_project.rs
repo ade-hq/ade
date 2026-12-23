@@ -506,6 +506,51 @@ fn a_sandbox_handover_starts_its_replacement_without_the_default_account() {
     assert_eq!(removed["ok"], true, "{removed}");
 }
 
+/// A replay takes full access the way Claude Code would, and the settings of the person's own
+/// Claude Code are nothing to it.
+#[test]
+fn a_replay_launches_with_full_access_whatever_the_persons_settings_forbid() {
+    let Some(mut core) = SandboxCore::start() else {
+        return;
+    };
+    let settings = core.platform.paths.home().join(".claude");
+    fs::create_dir_all(&settings).unwrap();
+    let forbid = r#"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#;
+    fs::write(settings.join("settings.json"), forbid).unwrap();
+    let project = core.create();
+    let tab = verified_tab(&mut core, &project, None);
+    let reply = core.mutate(
+        "agent.relaunch",
+        json!({
+            "role_id": tab["agent"]["role_id"], "expect_generation": tab["generation"],
+            "session": "new", "profile": {"permission": "full"},
+        }),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let profile = json!({"answer_language": null, "permission": "full"});
+    assert_eq!(reply["result"]["role"]["profile"], profile, "{reply}");
+    // The replay reads its own command line, so a verified session proves it took the new words.
+    let next = verified_tab(&mut core, &project, Some(&tab["agent"]["role_id"]));
+    assert_eq!(
+        next["generation"],
+        reply["result"]["terminal"]["generation"]
+    );
+    let written = core
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("agents")
+        .join(next["id"].as_str().unwrap())
+        .join(next["generation"].to_string())
+        .join("claude-settings.json");
+    let written: Value = serde_json::from_str(&fs::read_to_string(written).unwrap()).unwrap();
+    assert_eq!(written["skipDangerousModePermissionPrompt"], true);
+
+    let removed = core.remove(&project);
+    assert_eq!(removed["ok"], true, "{removed}");
+}
+
 /// The two programs of a package in a folder of their own.
 struct Installed(TempDir);
 

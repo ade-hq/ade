@@ -2237,24 +2237,40 @@
     },
     "SandboxMode": { "enum": ["off", "worktree"] },
     "AnswerLanguage": { "enum": ["ru", "en"] },
+    "RolePermission": {
+      "description": "default: the client starts in the mode its own settings choose. full: it runs commands and edits files without asking (adapters.md 2.1.2).",
+      "enum": ["default", "full"]
+    },
     "RoleProfile": {
       "description": "What a role's launches ask of its client (control.md 4.1). null: as the client's own settings say.",
       "type": "object",
       "required": ["answer_language"],
-      "properties": { "answer_language": { "oneOf": [{ "$ref": "#/$defs/AnswerLanguage" }, { "type": "null" }] } },
+      "properties": {
+        "answer_language": { "oneOf": [{ "$ref": "#/$defs/AnswerLanguage" }, { "type": "null" }] },
+        "permission": { "description": "Absent while it is default.", "$ref": "#/$defs/RolePermission" }
+      },
       "additionalProperties": false
     },
     "RoleProfileInput": {
-      "description": "A patch over the saved profile: a member left out keeps its value, null clears it. Owner only.",
+      "description": "A patch over the saved profile: a member left out keeps its value, a null language clears it, the permission default clears the permission. Owner only.",
       "type": "object",
       "minProperties": 1,
-      "properties": { "answer_language": { "oneOf": [{ "$ref": "#/$defs/AnswerLanguage" }, { "type": "null" }] } },
+      "properties": {
+        "answer_language": { "oneOf": [{ "$ref": "#/$defs/AnswerLanguage" }, { "type": "null" }] },
+        "permission": { "$ref": "#/$defs/RolePermission" }
+      },
       "additionalProperties": false
     },
     "role_set_profile_args": {
+      "description": "The role and at least one member of RoleProfileInput.",
       "type": "object",
-      "required": ["role_id", "answer_language"],
-      "properties": { "role_id": { "$ref": "#/$defs/Uuid7" }, "answer_language": { "oneOf": [{ "$ref": "#/$defs/AnswerLanguage" }, { "type": "null" }] } },
+      "required": ["role_id"],
+      "minProperties": 2,
+      "properties": {
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "answer_language": { "oneOf": [{ "$ref": "#/$defs/AnswerLanguage" }, { "type": "null" }] },
+        "permission": { "$ref": "#/$defs/RolePermission" }
+      },
       "additionalProperties": false
     },
     "SandboxAuthority": {

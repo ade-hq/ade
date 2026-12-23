@@ -10,7 +10,6 @@ import type {
   Common_Account,
   Common_AdapterHandoverFile,
   Common_AdapterRole,
-  Common_AnswerLanguage,
   Common_ControlApproval,
   Common_ControlConsent,
   Common_ControlSession,
@@ -806,11 +805,17 @@ function controlBridge(setup: BridgeSetup) {
         details,
       },
     });
-  const saveLanguage = (
+  // control.md 4.1: a value left out stays, and the defaults are no profile.
+  const saveProfile = (
     role: Common_AdapterRole,
-    language: Common_AnswerLanguage | null,
+    patch: Common_RoleProfileInput,
   ) => {
-    if (language) role.profile = { answer_language: language };
+    const {
+      answer_language = role.profile?.answer_language ?? null,
+      permission = role.profile?.permission ?? "default",
+    } = patch;
+    if (permission === "full") role.profile = { answer_language, permission };
+    else if (answer_language) role.profile = { answer_language };
     else delete role.profile;
     publish("role.updated", { role });
   };
@@ -1291,9 +1296,9 @@ function controlBridge(setup: BridgeSetup) {
           roles.push(role);
           publish("role.added", { role });
         }
-        // control.md 4.1: the request's language is saved with the launch.
+        // control.md 4.1: the request's profile is saved with the launch.
         const patch = args.profile as Common_RoleProfileInput | undefined;
-        if (patch) saveLanguage(role, patch.answer_language ?? null);
+        if (patch) saveProfile(role, patch);
         if (role.profile) terminal.agent!.profile = role.profile;
         else delete terminal.agent!.profile;
         publish("terminal.updated", { terminal });
@@ -1381,10 +1386,7 @@ function controlBridge(setup: BridgeSetup) {
         const found = roles.find((item) => item.id === args.role_id);
         if (!found) return refuse(id, "not_found");
         const save = () => {
-          saveLanguage(
-            found,
-            args.answer_language as Common_AnswerLanguage | null,
-          );
+          saveProfile(found, args as Common_RoleProfileInput);
           reply(id, { role: found });
         };
         if (setup.holdLanguage) heldLanguage = save;

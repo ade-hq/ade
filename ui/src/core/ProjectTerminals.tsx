@@ -18,6 +18,7 @@ import type {
   Common_AdapterHandover,
   Common_AdapterRole,
   Common_Terminal,
+  Common_RoleProfileInput,
 } from "../ipc/wire.generated";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
@@ -50,7 +51,7 @@ import { DialoguePane, type DialogueBlock } from "../dialogue/DialoguePane";
 import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
-import type { RoleLanguage } from "./answer-language";
+import type { RoleProfileValues } from "./role-permission";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
@@ -704,19 +705,24 @@ export function createProjectTerminals(
         connected.request("role.set_sandbox", { role_id: roleId, sandbox }),
       );
     },
-    /** The role's saved answer language; `null` is «Как у клиента». */
-    savedLanguage: (key: string): RoleLanguage =>
-      (liveRoles() ?? listedRoles()).find(
+    /** Both saved values of the role, as a form that starts it opens. */
+    savedProfile(key: string): RoleProfileValues {
+      const profile = (liveRoles() ?? listedRoles()).find(
         (role) => role.key === key || role.id === key,
-      )?.profile?.answer_language ?? null,
-    setLanguage(roleId: string, language: RoleLanguage) {
+      )?.profile;
+      return {
+        language: profile?.answer_language ?? null,
+        permission: profile?.permission ?? "default",
+      };
+    },
+    setProfile(roleId: string, patch: Common_RoleProfileInput) {
       const connected = client();
       if (!connected || busy()) return;
       setActivity("changingRole");
       void action.run(async () => {
         const { role } = await connected.request("role.set_profile", {
           role_id: roleId,
-          answer_language: language,
+          ...patch,
         });
         setListedRoles((listed) =>
           listed.map((each) => (each.id === role.id ? role : each)),
