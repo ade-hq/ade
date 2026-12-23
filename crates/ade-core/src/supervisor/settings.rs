@@ -47,7 +47,7 @@ impl CleanupSettings {
         )
         .unwrap_or(CleanupProjectMode::Off);
         let days = saved(preferences, CLEANUP_DAYS, CLEANUP_DAYS);
-        let mode = match project_mode {
+        let mode = match CleanupProjectMode::Inherit {
             _ if days.is_none() => CleanupMode::Off,
             CleanupProjectMode::Inherit => {
                 saved(preferences, CLEANUP_MODE, CLEANUP_MODE).unwrap_or(CleanupMode::Off)

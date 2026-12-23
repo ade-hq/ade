@@ -233,9 +233,11 @@ pub(in crate::ipc) fn coarse(
         let open_to_phone = match request {
             Request::SettingsSet(set) => {
                 set.args.id == crate::supervisor::settings::NEW_ROLES_PERMISSION
+                    || set.args.id.starts_with("worktree_cleanup")
             }
             Request::SettingsReset(reset) => {
                 reset.args.id == crate::supervisor::settings::NEW_ROLES_PERMISSION
+                    || reset.args.id.starts_with("worktree_cleanup")
             }
             Request::SettingsGet(get) => [
                 crate::settings::CLEANUP_MODE,

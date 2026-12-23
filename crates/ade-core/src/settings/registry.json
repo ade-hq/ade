@@ -469,7 +469,7 @@
       "ru": "Действует сразу. Удаление, которое уже началось, продолжится."
     },
     "restart_required": false,
-    "guard": "owner_only"
+    "guard": "none"
   },
   {
     "id": "worktree_cleanup_days",
@@ -494,7 +494,7 @@
       "ru": "Действует сразу, в том числе для уже закрытых задач."
     },
     "restart_required": false,
-    "guard": "owner_only"
+    "guard": "none"
   },
   {
     "id": "show_deploy",
@@ -864,6 +864,6 @@
       "ru": "Действует сразу. Удаление, которое уже началось, продолжится."
     },
     "restart_required": false,
-    "guard": "owner_only"
+    "guard": "none"
   }
 ]
