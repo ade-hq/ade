@@ -323,7 +323,7 @@ export function usePlanMode(input: {
   actions: () => AccountActions | null;
   projectId: () => string | undefined;
   /** A new value asks once more; the last answer stands until then. */
-  asked?: () => number;
+  asked?: () => unknown;
 }): () => PlanMode {
   const [read, setRead] = createSignal<{ project: string; mode: PlanMode }>();
   const { projectId } = input;

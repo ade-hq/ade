@@ -129,6 +129,8 @@ type Setup = FixtureBuild & {
   naming?: "hold" | "refuse";
   /** Of two reads of the plan sent together the second fails. */
   secondPlanRead?: "refuse";
+  /** The core names an account for a client asked about by itself. */
+  resolves?: true;
   /** The model lists, by account id. Without them the core cannot give any. */
   models?: Record<string, Result<"account.model_options">>;
 };
@@ -168,6 +170,7 @@ function bridge(setup: Setup) {
   let previews = setup.previews;
   let naming = setup.naming;
   let planRead = false;
+  let planRefused = false;
   const refusals = [...(setup.refusals ?? [])];
   /** Every request that changes a role or anything else, in order. */
   const changes: { op: string; args: unknown }[] = [];
@@ -220,7 +223,7 @@ function bridge(setup: Setup) {
       case "account.detect":
         return result({ clients: [], candidates: [] });
       case "account.plan.get":
-        if (planRead && setup.secondPlanRead)
+        if (planRefused || (planRead && setup.secondPlanRead))
           return send({
             t: "res",
             id,
@@ -268,6 +271,22 @@ function bridge(setup: Setup) {
           return;
         }
         return name();
+      }
+      case "account.resolve": {
+        const { client } = args as Args<"account.resolve">;
+        const account = setup.accounts.find((item) => item.client === client);
+        return result(
+          setup.resolves && account
+            ? {
+                account,
+                binding: {
+                  client,
+                  account_id: account.id,
+                  resolved_by: "default",
+                },
+              }
+            : {},
+        );
       }
       case "account.model_options": {
         // Only the list of the account asked for, and only as its own client.
@@ -351,6 +370,9 @@ function bridge(setup: Setup) {
   Object.assign(window, {
     isTauri: true,
     ADE_CHANGES: () => changes,
+    ADE_REFUSE_PLAN: (refused: boolean) => {
+      planRefused = refused;
+    },
     ADE_NAME_ACCOUNTS: (next: Setup["naming"]) => {
       naming = next;
       if (!next) for (const name of held.splice(0)) name();
@@ -409,7 +431,7 @@ async function open(
   language: Language,
   width: number,
   scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
-    Pick<Setup, "byRole" | "models" | "secondPlanRead"> &
+    Pick<Setup, "byRole" | "models" | "secondPlanRead" | "resolves"> &
     Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
@@ -493,6 +515,15 @@ async function open(
             }
           ).ADE_NAME_ACCOUNTS(mode),
         next,
+      ),
+    /** Whether the core refuses to read the plan from now on. */
+    refusePlan: (refused: boolean) =>
+      page.evaluate(
+        (refused) =>
+          (
+            window as unknown as { ADE_REFUSE_PLAN: (refused: boolean) => void }
+          ).ADE_REFUSE_PLAN(refused),
+        refused,
       ),
     /** The replace form with the model changed and nothing else. */
     async replaceModel(model: string) {
@@ -2037,6 +2068,83 @@ for (const unseen of ["no room", "a failed answer"] as const)
       ...(noRoom ? { by_plan: true } : {}),
     });
     expect(sent).not.toHaveProperty("account_id");
+  });
+
+// ADE-593: with its read of the plan lost the form still shows an account that nobody chose. The
+// core may start that one alone, and it is no choice of the person's.
+for (const shown of ["the role's own", "another client's"] as const)
+  test(`A replacement with the plan unread starts only the account it shows, ${shown}`, async ({
+    page,
+  }) => {
+    const other = shown === "another client's";
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: {
+          new: preview(planned, "start"),
+          resume: preview(planned, "resume"),
+        },
+        accounts: [own, planned, claude],
+        resolves: true,
+        refusals: [accountChanged(other ? claude : own, planned)],
+      },
+      "terminals",
+      false,
+    );
+    await view.openMenu();
+    await view.refusePlan(true);
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    const list = (name: string) =>
+      page.getByRole("combobox", { name, exact: true });
+    const field = list(view.handover.account);
+    const submit = page.getByRole("button", {
+      name: view.handover.submit,
+      exact: true,
+    });
+    if (other) {
+      await list(view.handover.client).click();
+      await page.getByRole("option", { name: "Claude Code" }).click();
+      await page
+        .getByRole("radio", { name: view.handover.fresh, exact: true })
+        .click();
+    }
+    await expect(field).toContainText(
+      other ? view.handover.defaultAccount(claude.label) : own.label,
+    );
+    await view.refusePlan(false);
+    await submit.click();
+    await expect.poll(view.relaunches).toHaveLength(1);
+    const [sent] = await view.relaunches();
+    expect(sent).toMatchObject(
+      other
+        ? {
+            session: "new",
+            client: "claude_code",
+            expect_account_id: claude.id,
+          }
+        : { session: "resume", expect_account_id: own.id },
+    );
+    expect(sent).not.toHaveProperty("account_id");
+    expect(sent).not.toHaveProperty("by_plan");
+
+    // Refused, for the plan gives another one. The form reads the plan again and names it.
+    await expect(
+      page.getByText(
+        view.words.changed(other ? claude.label : own.label, planned.label),
+      ),
+    ).toBeVisible();
+    if (other) return;
+    await expect(field).toContainText(view.words.byPlan(planned.label));
+    await submit.click();
+    await expect.poll(view.relaunches).toHaveLength(2);
+    expect((await view.relaunches())[1]).toMatchObject({
+      session: "resume",
+      expect_account_id: planned.id,
+    });
   });
 
 // ADE-567: the release of a press can go to another window, so the form does not wait for it.
