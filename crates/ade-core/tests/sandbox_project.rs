@@ -519,6 +519,9 @@ fn a_replay_launches_with_full_access_whatever_the_persons_settings_forbid() {
     fs::write(settings.join("settings.json"), forbid).unwrap();
     let project = core.create();
     let tab = verified_tab(&mut core, &project, None);
+    let flag = ["--permission-mode", "bypassPermissions"];
+    let first = replay_args(&core, &tab);
+    assert!(!first.iter().any(|arg| flag.contains(&&**arg)), "{first:?}");
     let reply = core.mutate(
         "agent.relaunch",
         json!({
@@ -529,26 +532,51 @@ fn a_replay_launches_with_full_access_whatever_the_persons_settings_forbid() {
     assert_eq!(reply["ok"], true, "{reply}");
     let profile = json!({"answer_language": null, "permission": "full"});
     assert_eq!(reply["result"]["role"]["profile"], profile, "{reply}");
-    // The replay reads its own command line, so a verified session proves it took the new words.
+    // A verified session proves that the replay takes the words, its command line that it got them.
     let next = verified_tab(&mut core, &project, Some(&tab["agent"]["role_id"]));
     assert_eq!(
         next["generation"],
         reply["result"]["terminal"]["generation"]
     );
-    let written = core
-        .platform
-        .paths
-        .dirs()
-        .state
-        .join("agents")
-        .join(next["id"].as_str().unwrap())
-        .join(next["generation"].to_string())
-        .join("claude-settings.json");
-    let written: Value = serde_json::from_str(&fs::read_to_string(written).unwrap()).unwrap();
+    let args = replay_args(&core, &next);
+    let pairs = args.windows(2).filter(|pair| *pair == flag).count();
+    assert_eq!(pairs, 1, "{args:?}");
+    let written = fs::read_to_string(launch_settings(&core, &next)).unwrap();
+    let written: Value = serde_json::from_str(&written).unwrap();
     assert_eq!(written["skipDangerousModePermissionPrompt"], true);
 
     let removed = core.remove(&project);
     assert_eq!(removed["ok"], true, "{removed}");
+}
+
+/// The settings file ADE writes for the tab's present generation.
+fn launch_settings(core: &SandboxCore, tab: &Value) -> PathBuf {
+    let agents = core.platform.paths.dirs().state.join("agents");
+    agents
+        .join(tab["id"].as_str().unwrap())
+        .join(tab["generation"].to_string())
+        .join("claude-settings.json")
+}
+
+/// The command line the system holds for the tab's running replay, found by its own settings file.
+fn replay_args(core: &SandboxCore, tab: &Value) -> Vec<String> {
+    let settings = launch_settings(core, tab);
+    let settings = settings.to_str().unwrap();
+    let mut found: Vec<Vec<String>> = fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| fs::read(entry.ok()?.path().join("cmdline")).ok())
+        .map(|line| {
+            let line = String::from_utf8_lossy(&line).into_owned();
+            line.split_terminator('\0').map(str::to_owned).collect()
+        })
+        .filter(|args: &Vec<String>| {
+            args.first()
+                .is_some_and(|program| program.ends_with("ade-replay"))
+                && args.windows(2).any(|pair| pair == ["--settings", settings])
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "one replay with {settings}: {found:?}");
+    found.remove(0)
 }
 
 /// The two programs of a package in a folder of their own.

@@ -145,6 +145,33 @@ test("Codex says that its own sandbox goes too", async () => {
   expect(more).toEqual([]);
 });
 
+test("the header marks what the running agent was launched with", async () => {
+  const { marksFullAccess } = await load("en");
+  const asked = { answer_language: null, permission: "full" } as const;
+  const language = { answer_language: "ru" } as const;
+  for (const state of ["starting", "running"] as const) {
+    expect(marksFullAccess({ state }, agent("codex", asked), "default")).toBe(
+      true,
+    );
+    // The record names no permission: the launch passed none.
+    for (const profile of [undefined, language])
+      expect(marksFullAccess({ state }, agent("codex", profile), "full")).toBe(
+        false,
+      );
+  }
+  for (const state of ["exited", "lost", "closed"] as const) {
+    expect(marksFullAccess({ state }, agent("codex", asked), "default")).toBe(
+      false,
+    );
+    expect(marksFullAccess({ state }, agent("codex"), "full")).toBe(true);
+  }
+  // OpenCode takes none of it, whatever is saved or recorded.
+  for (const state of ["running", "exited"] as const)
+    expect(marksFullAccess({ state }, agent("open_code2", asked), "full")).toBe(
+      false,
+    );
+});
+
 describe.each(["ru", "en"] as const)("the lines in %s", (lang) => {
   const words = texts[lang];
 

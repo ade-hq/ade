@@ -1225,15 +1225,22 @@ fn a_handover_to_claude_settings_that_forbid_full_access_is_refused() {
             )
         };
         assert_eq!(refused["error"]["code"], "unsupported", "{refused}");
+        let blocked = json!({"what": "permission_profile_blocked", "client": "claude_code"});
+        assert_eq!(refused["error"]["details"], blocked, "{refused}");
         let tabs = fixture.read("terminal.list", json!({"project_id": fixture.project}));
         let tab = &ok(&tabs)["terminals"][0];
         assert_eq!(tab["generation"], 1, "{tab}");
         if late {
             assert_eq!(tab["state"], "exited", "{tab}");
-            assert_eq!(fixture.role()["handover"]["phase"], "failed");
+            // The record keeps the cause's code, and its client is the one it was to start.
+            let handover = fixture.role()["handover"].clone();
+            assert_eq!(handover["phase"], "failed", "{handover}");
+            let failure = &handover["failure"];
+            assert_eq!(failure["code"], "unsupported", "{failure}");
+            assert_eq!(failure["what"], blocked["what"], "{failure}");
+            assert_eq!(failure["reason"], blocked["what"], "{failure}");
+            assert_eq!(handover["to"]["client"], blocked["client"], "{handover}");
         } else {
-            let blocked = json!({"what": "permission_profile_blocked", "client": "claude_code"});
-            assert_eq!(refused["error"]["details"], blocked, "{refused}");
             assert_eq!(tab["state"], "running", "{tab}");
         }
         assert!(fixture.launch.try_recv().is_err());

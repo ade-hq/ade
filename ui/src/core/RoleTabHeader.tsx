@@ -93,7 +93,7 @@ import {
   profilePatch,
   savedPermissionNote,
   shownPermission,
-  takesPermission,
+  marksFullAccess,
 } from "./role-permission";
 import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
@@ -1460,8 +1460,7 @@ export function RoleTabHeader(props: {
             <Show
               when={
                 !props.sandbox &&
-                saved().permission === "full" &&
-                takesPermission(agent().client)
+                marksFullAccess(props.terminal, agent(), saved().permission)
               }
             >
               <span class="worktree-sandbox-mark">

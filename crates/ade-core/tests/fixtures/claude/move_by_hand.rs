@@ -1524,10 +1524,12 @@ fn settings_that_forbid_full_access_during_the_launch_planning_end_the_move() {
             .unwrap();
         }
         hold.release();
+        let blocked = json!({"what":"permission_profile_blocked","client":"claude_code"});
         if source_forbids {
             let done = setup.fixture.mv_wait(&started["move_id"], "failed");
             assert_eq!(done["outcome"], "old_lost");
             assert_eq!(done["failure"]["code"], "unsupported");
+            assert_eq!(done["failure"]["details"], blocked, "{done}");
             let tab = setup.tab();
             poll("the tab to end", || {
                 (setup.fixture.mv_tab(&tab)["state"] == "exited").then_some(())
@@ -1540,6 +1542,8 @@ fn settings_that_forbid_full_access_during_the_launch_planning_end_the_move() {
             assert_eq!(setup.claude.launches(), 1);
         } else {
             setup.rolled_back_without_the_target(&started, "unsupported");
+            let done = setup.fixture.mv_wait(&started["move_id"], "failed");
+            assert_eq!(done["failure"]["details"], blocked, "{done}");
             let launches = setup.claude.launches.lock().unwrap();
             let flag = ["--permission-mode", "bypassPermissions"];
             assert!(launches[1].args.windows(2).any(|pair| pair == flag));

@@ -21,6 +21,7 @@ import {
   addControlCore,
   ago,
   controlRequests,
+  publishTerminal,
   roles,
   singleId,
   teamId,
@@ -218,18 +219,13 @@ for (const language of ["ru", "en"] as const) {
   const text = labels[language];
   for (const width of [390, 1024, 1200, 1440]) {
     const frame = async (page: Page, info: TestInfo, name: string) => {
-      if (width === 1024)
-        // Keep both desktop rails at the layout breakpoint.
-        await page.addStyleTag({
-          content: `
-            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-            .sections { grid-row: 2; grid-column: 1; display: flex; }
-            .shell { grid-row: 2; grid-column: 2; }
-            .topbar-menu { display: none; }
-          `,
-        });
+      // At 1024 the sections are behind the menu button; their column joins at 1200.
       if (width > 390) {
-        await expect(page.locator(".workspace > .sections")).toBeVisible();
+        const sections = page.locator(".workspace > .sections");
+        await expect(sections).toBeVisible({ visible: width >= 1200 });
+        await expect(page.locator(".topbar-menu")).toBeVisible({
+          visible: width < 1200,
+        });
         await expect(page.locator(".shell > .rail")).toBeVisible();
       }
       await page.evaluate(() => document.fonts.ready);
@@ -444,6 +440,68 @@ for (const language of ["ru", "en"] as const) {
           expect.objectContaining({ profile: { permission: "default" } }),
         ]);
     });
+
+    // Each opens as a window started anew: the launch's value and the saved one
+    // come from the core and already differ.
+    for (const launched of ["full", "default"] as const)
+      test(`the header marks a launch with ${launched} until it ends`, async ({
+        page,
+      }) => {
+        const other = launched === "full" ? "default" : "full";
+        const profile = (permission: "full" | "default") =>
+          permission === "full" ? full : null;
+        const stopped = worker("codex", profile(other));
+        const tab = stopped.terminals![0]!;
+        const running = (
+          generation: number,
+          permission: "full" | "default",
+        ): Common_Terminal => {
+          const { profile: _, ...agent } = tab.agent!;
+          return {
+            ...tab,
+            state: "running",
+            exit: null,
+            generation,
+            agent: {
+              ...agent,
+              state: "running",
+              ...(permission === "full" ? { profile: full } : {}),
+            },
+          };
+        };
+        await open(page, workerTab, {
+          ...stopped,
+          terminals: [running(1, launched)],
+        });
+        const header = page.locator(".project-terminals .role-tab-header");
+        const mark = header
+          .locator(".worktree-sandbox-mark")
+          .filter({ hasText: text.full });
+        const marks = (permission: "full" | "default") =>
+          expect(mark).toHaveCount(permission === "full" ? 1 : 0);
+        await expect(header).toBeVisible();
+        await marks(launched);
+
+        // Saved both ways while the agent runs: the mark stays with the launch.
+        await header
+          .getByRole("button", { name: text.more, exact: true })
+          .click();
+        await header
+          .getByRole("group", { name: text.more, exact: true })
+          .getByRole("button", { name: text.label, exact: true })
+          .click();
+        const field = header.locator(".role-permission-field");
+        for (const saved of [launched, other]) {
+          await choose(field, saved === "full" ? text.full : text.client);
+          await marks(launched);
+        }
+
+        // A core that restarts ends the agent, and its next launch has the saved value.
+        await publishTerminal(page, { ...running(1, launched), state: "lost" });
+        await marks(other);
+        await publishTerminal(page, running(2, other));
+        await marks(other);
+      });
 
     for (const [name, client, title, saved, patch, line] of [
       [

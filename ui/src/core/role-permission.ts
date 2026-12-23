@@ -6,6 +6,7 @@ import type {
   Common_AdapterBinding,
   Common_RolePermission,
   Common_RoleProfileInput,
+  Common_Terminal,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
@@ -71,6 +72,23 @@ export function openCodeNote({
   if (permission !== "full")
     return language ? strings.answerLanguage.openCode : undefined;
   return language ? text.openCodeBoth : text.openCode;
+}
+
+/**
+ * Whether the header marks full access. A running agent has what ADE recorded
+ * with its launch, whatever was saved since; a stopped one what its next launch
+ * will take. The record leaves the permission out when the launch passed none,
+ * and a launch from before the permission could pass none, so it is never
+ * unknown.
+ */
+export function marksFullAccess(
+  terminal: Pick<Common_Terminal, "state">,
+  agent: Pick<Common_AdapterBinding, "client" | "profile">,
+  saved: Common_RolePermission,
+): boolean {
+  if (!takesPermission(agent.client)) return false;
+  const runs = terminal.state === "running" || terminal.state === "starting";
+  return (runs ? agent.profile?.permission : saved) === "full";
 }
 
 /** The role's menu: what stands beside the saved value, if anything does. */

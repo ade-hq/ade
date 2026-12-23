@@ -46,6 +46,14 @@ async fn profile(owner: &mut Client, pair: &Pair) -> Value {
     ok(&response)["roles"][0]["profile"].clone()
 }
 
+/// The project's one tab, as the window reads it.
+async fn tab(owner: &mut Client, pair: &Pair) -> Value {
+    let response = owner
+        .req("terminal.list", json!({"project_id":pair.project}))
+        .await;
+    ok(&response)["terminals"][0].clone()
+}
+
 async fn set(owner: &mut Client, role: &Value, patch: Value) -> Value {
     let mut args = patch;
     args["role_id"] = role.clone();
@@ -134,6 +142,52 @@ async fn a_reboot_recovery_carries_the_saved_full_access() {
     let successor = last_launch(&core);
     assert_resume(&successor, &pair.first, &source);
     assert!(full_access(&successor), "{:?}", successor.args);
+}
+
+/// The tab says what its agent was launched with and the role what is saved, both ways, before a
+/// restart of the core and after it. The next launch brings the two together.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_agent_keeps_the_permission_it_was_launched_with() {
+    for (launched, saved) in [("full", "default"), ("default", "full")] {
+        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let mut args = start_args(&pair, "worker");
+        args["profile"] = json!({"permission":launched});
+        let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+        let started = ok(&response).clone();
+        assert_eq!(full_access(&last_launch(&core)), launched == "full");
+        let role = &started["role"]["id"];
+        ok(&set(&mut owner, role, json!({"permission":saved})).await);
+
+        let recorded = |permission: &str| match permission {
+            "full" => full(),
+            _ => Value::Null,
+        };
+        let running = tab(&mut owner, &pair).await;
+        assert_eq!(running["state"], "running", "{running}");
+        assert_eq!(running["agent"]["profile"], recorded(launched));
+        assert_eq!(profile(&mut owner, &pair).await, recorded(saved));
+
+        drop(owner);
+        core.restart();
+        let mut owner = core.owner().await;
+        let ended = tab(&mut owner, &pair).await;
+        assert_ne!(ended["state"], "running", "{ended}");
+        assert_eq!(ended["agent"]["profile"], recorded(launched));
+        assert_eq!(profile(&mut owner, &pair).await, recorded(saved));
+
+        let again = json!({"role_id":role,"expect_generation":1,"session":"new",
+            "account_id":pair.first.id});
+        let response = owner
+            .mutation("agent.relaunch", again, Uuid::now_v7())
+            .await;
+        ok(&response);
+        assert_eq!(full_access(&last_launch(&core)), saved == "full");
+        let next = tab(&mut owner, &pair).await;
+        assert_eq!(next["state"], "running", "{next}");
+        assert_eq!(next["agent"]["profile"], recorded(saved));
+    }
 }
 
 /// The setter changes the value it is given and leaves the other one as it was, in the answer and
@@ -313,13 +367,16 @@ async fn only_the_owner_brings_or_saves_a_permission() {
             again["session"] = json!("new");
             again["client"] = json!(client);
             again["profile"] = patch.clone();
-            for response in [
-                caller.mutation("agent.start", start, Uuid::now_v7()).await,
-                caller
-                    .mutation("agent.relaunch", again, Uuid::now_v7())
-                    .await,
-                set(caller, role, patch).await,
+            for (op, args) in [
+                ("agent.start", start),
+                ("agent.relaunch", again),
+                ("role.set_profile", Value::Null),
             ] {
+                let response = if op == "role.set_profile" {
+                    set(caller, role, patch.clone()).await
+                } else {
+                    caller.mutation(op, args, Uuid::now_v7()).await
+                };
                 assert_eq!(response["error"]["code"], refusal, "{response}");
                 // Refused for the right that is missing, never for the shape of the request.
                 if refusal == "permission_denied" {
