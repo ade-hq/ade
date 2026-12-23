@@ -38,9 +38,9 @@ const labels = {
     mark: "Из уведомления",
     card: "main · Claude Code лимит исчерпан",
     cardStart: "main · Claude Code запуск не подтверждён",
-    stands: (role: string) => `${role}: сессия возобновлена, агент стоит`,
-    cardStands: "main · Claude Code сессия возобновлена, агент стоит",
-    singleStands: "Сессия возобновлена, агент стоит",
+    stands: (role: string) => `${role}: сессия возобновлена, напишите агенту`,
+    cardStands: "main · Claude Code сессия возобновлена, нужно сообщение",
+    singleStands: "Сессия возобновлена, напишите агенту",
     cardDone: "main · Claude Code свободен",
     single: "Лимит агента исчерпан",
     none: "Ждёт вас: ничего",
@@ -59,10 +59,9 @@ const labels = {
     mark: "From the notification",
     card: "main · Claude Code limit reached",
     cardStart: "main · Claude Code start not confirmed",
-    stands: (role: string) =>
-      `${role}: session resumed, the agent stands still`,
-    cardStands: "main · Claude Code session resumed, the agent stands still",
-    singleStands: "Session resumed, the agent stands still",
+    stands: (role: string) => `${role}: session resumed, write to the agent`,
+    cardStands: "main · Claude Code session resumed, needs a message",
+    singleStands: "Session resumed, write to the agent",
     cardDone: "main · Claude Code idle",
     single: "Agent limit reached",
     none: "Waiting for you: nothing",
@@ -230,6 +229,11 @@ for (const width of [390, 1440] as const)
       await expect(
         overview.locator(".ov-agent-waiting .ov-row-main"),
       ).toHaveText(text.singleStands);
+      await shot(page, {
+        path: info.outputPath(`ade-444-single-${at}.png`),
+        animations: "disabled",
+        fullPage: true,
+      });
       await publishTerminal(page, tab(agentTerminal, text.agent, "running"));
       await expect(overview.locator(".ov-agent-waiting")).toHaveCount(0);
     });

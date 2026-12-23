@@ -110,8 +110,8 @@ fn each_wait_and_a_finished_turn_have_words_in_both_languages() {
         ),
         (
             WaitReason::ResumedIdle,
-            "Session resumed, but the agent stands still: write to it",
-            "Сессия возобновлена, но агент стоит: напишите ему",
+            "Session resumed, but the agent did not go on: write to it",
+            "Сессия возобновлена, но агент не продолжил: напишите ему",
         ),
     ] {
         let asks = Asks::from(reason);

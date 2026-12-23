@@ -107,11 +107,11 @@ impl Asks {
                 "Открыть в «Обзоре»",
             ),
             (Self::ResumedIdle, Language::English) => (
-                "Session resumed, but the agent stands still: write to it",
+                "Session resumed, but the agent did not go on: write to it",
                 "Open in Overview",
             ),
             (Self::ResumedIdle, Language::Russian) => (
-                "Сессия возобновлена, но агент стоит: напишите ему",
+                "Сессия возобновлена, но агент не продолжил: напишите ему",
                 "Открыть в «Обзоре»",
             ),
             (Self::TurnEnded, Language::English) => {

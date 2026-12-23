@@ -1281,8 +1281,8 @@ fn a_line_the_session_holds_is_not_sent_again_and_the_person_is_told() {
     assert_eq!(case.waits(), Value::Null);
 }
 
-#[test]
-fn a_line_that_shows_up_nowhere_becomes_a_wait_of_the_person() {
+/// A role brought back whose line never showed up: its second generation waits for the person.
+fn stands_after_a_reboot() -> GoingOn {
     let mut case = GoingOn::new();
     case.submits(1, "Fix the build");
     let first = case.first.clone();
@@ -1291,5 +1291,43 @@ fn a_line_that_shows_up_nowhere_becomes_a_wait_of_the_person() {
     assert_eq!(case.waits(), Value::Null, "it may still arrive");
     case.decided(&["sent", "unconfirmed"]);
     assert_eq!(case.waits(), "resumed_idle");
+    assert_eq!(case.told(1).len(), 1);
+    case
+}
+
+#[test]
+fn a_line_that_shows_up_nowhere_becomes_a_wait_of_the_person() {
+    stands_after_a_reboot();
+}
+
+#[test]
+fn the_wait_of_a_resumed_role_goes_as_soon_as_the_person_writes() {
+    let mut case = stands_after_a_reboot();
+    let tab = case.first["terminal"]["id"].clone();
+    let mut person = move_by_hand::Typist::attach(&case.fixture, &tab);
+    // A draft is no message yet.
+    ok(person.type_text(&case.fixture, 2, "Go on"));
+    assert_eq!(case.waits(), "resumed_idle");
+    ok(person.type_text(&case.fixture, 2, "\r"));
+    assert_eq!(case.waits(), Value::Null);
+    // The message alone ended it: the agent has reported no turn.
+    assert_eq!(case.fixture.listed()[0]["agent"]["state"], "waiting_input");
+    assert_eq!(case.told(1).len(), 1);
+}
+
+#[test]
+fn the_wait_of_a_resumed_role_goes_as_soon_as_the_agent_starts_a_turn() {
+    let mut case = stands_after_a_reboot();
+    // Nobody typed anything: only the client reports.
+    case.submits(2, "A background command ended");
+    assert_eq!(case.waits(), Value::Null);
+    // It does not come back when that turn is over.
+    let tab = case.fixture.tab_at(2);
+    let stop = json!({"hook_event_name":"Stop","session_id":case.session});
+    case.fixture.hook(&json!({"terminal":tab}), "Stop", stop);
+    poll("the end of the turn", || {
+        (case.fixture.listed()[0]["agent"]["state"] == "waiting_input").then_some(())
+    });
+    assert_eq!(case.waits(), Value::Null);
     assert_eq!(case.told(1).len(), 1);
 }

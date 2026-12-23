@@ -1339,7 +1339,7 @@ export const ru: typeof en = {
         question: "Ответить агенту",
         limit: "Лимит агента исчерпан",
         start_unconfirmed: "Запуск агента не подтверждён",
-        resumed_idle: "Сессия возобновлена, агент стоит",
+        resumed_idle: "Сессия возобновлена, напишите агенту",
       },
       limits: "Лимиты агента",
       limitsLoading: "Определяем аккаунт…",
@@ -1771,7 +1771,8 @@ export const ru: typeof en = {
     asksAnswer: (role: string) => `${role} ждёт вашего ответа`,
     atLimit: (role: string) => `${role}: лимит исчерпан`,
     startUnconfirmed: (role: string) => `${role}: запуск не подтверждён`,
-    resumedIdle: (role: string) => `${role}: сессия возобновлена, агент стоит`,
+    resumedIdle: (role: string) =>
+      `${role}: сессия возобновлена, напишите агенту`,
     asksAboutHooks: (role: string) =>
       `${role}: Codex спрашивает о хуках ${appName}`,
     answerInTerminal: "Ответьте в терминале",
@@ -3600,7 +3601,7 @@ export const ru: typeof en = {
         limit: "лимит исчерпан",
         move_blocked: "лимит исчерпан",
         start_unconfirmed: "запуск не подтверждён",
-        resumed_idle: "сессия возобновлена, агент стоит",
+        resumed_idle: "сессия возобновлена, нужно сообщение",
       },
     },
     badge: {
