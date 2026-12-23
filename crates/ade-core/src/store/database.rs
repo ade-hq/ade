@@ -1410,6 +1410,9 @@ mod tests {
             replace_profile(&mut store.connection, &["replacement"]).unwrap();
             drop(store);
 
+            // The next open keeps only the five newest backups (core-ipc.md 6.4).
+            let kept = root.path().join(backups[chosen].file_name().unwrap());
+            fs::copy(&backups[chosen], &kept).unwrap();
             let reopened = Store::open(paths, &guard).unwrap();
             assert_upgraded(&reopened, &after);
             assert_second_live_account_refused(&reopened.connection);
@@ -1419,7 +1422,7 @@ mod tests {
             let archive = restoration::restore(
                 paths,
                 platform.lifetime.as_ref(),
-                &backups[chosen],
+                &kept,
                 Duration::from_secs(1),
             )
             .unwrap();
@@ -1746,6 +1749,11 @@ mod tests {
             if table == "project_accounts" {
                 for row in &mut rows {
                     row.extend([Value::Null, Value::Null]);
+                }
+            }
+            if table == "role_accounts" {
+                for row in &mut rows {
+                    row.push(Value::Null);
                 }
             }
             rows
