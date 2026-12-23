@@ -512,7 +512,7 @@ The settings file of 4.1 registers `SessionStart`, `UserPromptSubmit`, `Permissi
 | `SessionEnd` `clear` with the verified id, then `SessionStart` `clear` | rebinding by `transition` (5.2); `waiting_input` |
 | `SessionStart` `compact` with the verified id | no change |
 | after the first `SessionStart`, any report with another id, outside the `clear` pair | binding `unverified` (5.2); `unknown` |
-| `UserPromptSubmit` | `running`; clears confirmed idle |
+| `UserPromptSubmit` | `running`; clears confirmed idle, and `last_error` when it begins a turn. A `<task-notification>` that joins a running turn (control 7.1) begins none |
 | `PermissionRequest` | `waiting_approval` at once; the `Notification` type `permission_prompt` comes only after about six seconds |
 | `PostToolUse` while `waiting_approval` | `running` |
 | `Interrupt` while `waiting_approval` or `running`: the person closed a request with Escape or No, or stopped an answer, and no `Stop` follows. Not in a managed dialogue, whose requests and turns the core holds itself | `waiting_input` |
@@ -521,7 +521,7 @@ The settings file of 4.1 registers `SessionStart`, `UserPromptSubmit`, `Permissi
 | `Stop` | `waiting_input` (display only) |
 | `StopFailure` with `error: "rate_limit"` | `at_limit`, `limit.kind: rate_limit` |
 | `claude_statusline` report with a `rate_limits` window at 100% whose `resets_at` is in the future, while `at_limit` | `limit.kind: usage_limit`, `resets_at` from that window; the payload also goes to ADE-14's limit readings (accounts.md 4.1, 5.2) |
-| `StopFailure`, any other `error` | `waiting_input`, with the error kept on the role (`last_error`) |
+| `StopFailure`, any other `error` | `waiting_input`, with the error kept on the role (`last_error`) until the next turn begins |
 | `Notification` `idle_prompt` | confirmed idle (6.1); the display state stays |
 | `Notification` `quota_auto_resume_fired` | `running`; the limit is cleared (Claude Code continued the task) |
 | `Notification` `quota_auto_resume_stale`, `quota_auto_resume_disabled` | stays `at_limit` (display) |

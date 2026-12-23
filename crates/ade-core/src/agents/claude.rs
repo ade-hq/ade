@@ -615,6 +615,8 @@ impl Generation {
                     .get_or_insert(self.last_prompt_submit.unwrap_or(at));
                 if !joins {
                     self.last_prompt_submit = Some(at);
+                    // The error belongs to the turn before, and only a turn without one is told.
+                    self.binding.last_error = None;
                 }
                 Running
             }
