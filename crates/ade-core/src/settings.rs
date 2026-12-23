@@ -61,6 +61,7 @@ impl Definition {
                 .as_array()
                 .expect("choices in registry")
                 .iter()
+                .filter(|choice| self.not_yet(choice).is_none())
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(", "),

@@ -6,3 +6,13 @@
 .cleanup-settings .settings-row > output {
   overflow-wrap: break-word;
 }
+
+/* The hint of the automatic mode is long: the open list keeps off the window's edge. */
+@media (min-width: 44rem) {
+  .cleanup-settings .dropdown-popup {
+    max-inline-size: min(
+      28rem,
+      calc(100vw - var(--dropdown-left, 0px) - var(--space-4))
+    );
+  }
+}
