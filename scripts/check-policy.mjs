@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { parseSync } from "vite";
@@ -1281,8 +1281,11 @@ function checkCaches(file, jobs) {
 function checkLanePolicy(file, workflow, jobs) {
   const quick = file === ".github/workflows/quick.yml";
   checkUnitSuites(file, jobs, quick ? "quick" : "gate");
-  if (quick && Object.keys(workflow.on ?? {}).join() !== "push")
-    fail(file, "quick must only trigger on a work branch push");
+  if (quick) {
+    checkChangedBrowserFiles(file, jobs);
+    if (Object.keys(workflow.on ?? {}).join() !== "push")
+      fail(file, "quick must only trigger on a work branch push");
+  }
   if (!quick) {
     checkBrowserShardGate(file, jobs);
     const choices = workflow.on?.workflow_dispatch?.inputs?.job?.options;
@@ -1317,7 +1320,7 @@ function checkLanePolicy(file, workflow, jobs) {
     ref,
     paths,
     expected,
-    { event = "push", labels = [], green = "", job } = {},
+    { event = "push", labels = [], green = "", job, browser = "false" } = {},
   ) {
     const result = chooseLane(
       { event, ref, job },
@@ -1332,7 +1335,7 @@ function checkLanePolicy(file, workflow, jobs) {
     context.github.ref = ref;
     context.needs.plan = {
       result: "success",
-      outputs: { lane: result.lane, job: result.job ?? "" },
+      outputs: { lane: result.lane, job: result.job ?? "", browser },
     };
     const selected = Object.keys(jobs).filter((id) =>
       runsFor(jobs[id].if, context),
@@ -1350,6 +1353,13 @@ function checkLanePolicy(file, workflow, jobs) {
 
   if (quick) {
     check("work push without prior gate", work, product, quickJobs);
+    check(
+      "work push with changed browser files",
+      work,
+      product,
+      [...quickJobs, "browser"],
+      { browser: "true" },
+    );
     check("work push with exact green gate", work, product, ["plan"], {
       green: "123",
     });
@@ -1387,6 +1397,228 @@ function checkLanePolicy(file, workflow, jobs) {
       event: "workflow_dispatch",
       job,
     });
+}
+
+// The quick run's browser job starts the changed spec files with the steps of
+// gate.yml's browser jobs, within ten minutes, and its red makes `quick` red.
+// What gate.yml does after the setup differs by its shards, so the test command
+// is held here and the steps before it are compared.
+const browserRun = "Run browser e2e";
+const browserUpload = "Upload browser screenshots and timings";
+
+function browserSetup(job) {
+  const steps = job?.steps ?? [];
+  return steps
+    .slice(
+      0,
+      steps.findIndex(({ name }) => name === browserRun),
+    )
+    .map(({ uses, run, if: condition, with: inputs = {}, ...step }) => {
+      const { ref: _, ...rest } = inputs;
+      return [uses, run, condition, step["continue-on-error"], rest];
+    });
+}
+
+function quickResult(job, env) {
+  return (
+    spawnSync(
+      "bash",
+      ["--noprofile", "--norc", "-eo", "pipefail", "-c", job.steps[0].run],
+      { env: { PATH: process.env.PATH, ...env } },
+    ).status === 0
+  );
+}
+
+function requireChangedBrowserFiles(jobs, gateJobs) {
+  const { plan, browser, quick } = jobs;
+  assert.ok(browser, "quick.yml must have the job browser");
+  assert.equal(
+    browser["timeout-minutes"],
+    10,
+    "the browser job must stop after 10 minutes",
+  );
+  assert.ok(
+    !browser["continue-on-error"] &&
+      !browser.steps.some((step) => step["continue-on-error"]),
+    "the browser job must not continue on error",
+  );
+  const choice = plan.steps.find(
+    (step) =>
+      /^node scripts\/ci\/quick-browser\.mjs$/m.test(step.run ?? "") &&
+      step.if === "steps.lane.outputs.lane == 'quick'" &&
+      !step["continue-on-error"],
+  );
+  assert.ok(
+    choice?.id &&
+      ["browser", "browser-jobs"].every(
+        (output) =>
+          plan.outputs[output] ===
+          `\${{ steps.${choice.id}.outputs.${output} }}`,
+      ),
+    "the plan must choose the browser files with scripts/ci/quick-browser.mjs",
+  );
+  assert.deepEqual(
+    browser.strategy?.matrix,
+    { include: "${{ fromJSON(needs.plan.outputs.browser-jobs) }}" },
+    "the browser job must take its rows from the plan",
+  );
+
+  const full = gateJobs["browser-webkit"];
+  assert.deepEqual(
+    browserSetup(browser),
+    browserSetup(full),
+    "the browser job must be set up as in gate.yml",
+  );
+  const { PLAYWRIGHT_PROJECT: engine, ...env } = browser.env ?? {};
+  assert.ok(
+    engine === "${{ matrix.engine }}" &&
+      Object.entries(env).every(([name, value]) => full.env[name] === value) &&
+      env.ADE_PLAYWRIGHT_CONTAINER === "1",
+    "the browser job must use the environment of gate.yml",
+  );
+  const step = (job, name) => job.steps.find((step) => step.name === name);
+  const run = step(browser, browserRun);
+  assert.ok(
+    run?.if === undefined &&
+      run.env?.FILES === "${{ matrix.files }}" &&
+      run.run?.trim() ===
+        'read -ra files <<< "$FILES"\nbun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${files[@]}"',
+    "the browser job must run its files through bun run e2e:browser",
+  );
+  const upload = step(browser, browserUpload);
+  const fullUpload = step(full, browserUpload);
+  assert.ok(
+    upload?.if === "always()" &&
+      upload.uses === fullUpload.uses &&
+      upload.with.path === "artifacts/" &&
+      upload.with["retention-days"] === fullUpload.with["retention-days"],
+    "the browser job must keep its frames as gate.yml does",
+  );
+
+  assert.ok(quick?.needs?.includes("browser"), "quick must need browser");
+  const passed = {
+    LANE: "quick",
+    PLAN: "success",
+    CHECK: "success",
+    UNIT: "success",
+    BROWSER_FILES: "true",
+    BROWSER: "success",
+  };
+  // The script below is run here by its text, so GitHub must run it too, and
+  // take its exit code.
+  const [result] = quick.steps;
+  assert.ok(
+    result.if === undefined &&
+      !result["continue-on-error"] &&
+      !quick["continue-on-error"],
+    "quick must always run its result step and fail with it",
+  );
+  const { env: names } = result;
+  assert.ok(
+    names.BROWSER === "${{ needs.browser.result }}" &&
+      names.BROWSER_FILES === "${{ needs.plan.outputs.browser }}",
+    "quick must read the browser result",
+  );
+  for (const [change, green] of [
+    [{}, true],
+    [{ BROWSER: "failure" }, false],
+    [{ BROWSER: "cancelled" }, false],
+    [{ BROWSER: "skipped" }, false],
+    [{ BROWSER_FILES: "false", BROWSER: "skipped" }, true],
+    [{ BROWSER_FILES: "", BROWSER: "skipped" }, false],
+    [{ UNIT: "failure" }, false],
+    [{ CHECK: "failure" }, false],
+  ])
+    assert.equal(
+      quickResult(quick, { ...passed, ...change }),
+      green,
+      `quick must be ${green ? "green" : "red"} after ${JSON.stringify(change)}`,
+    );
+}
+
+function checkChangedBrowserFiles(file, jobs) {
+  const gateJobs = parse(read(".github/workflows/gate.yml")).jobs;
+  try {
+    requireChangedBrowserFiles(jobs, gateJobs);
+  } catch (error) {
+    fail(file, error.message);
+    return;
+  }
+  // Each rule must refuse the edit it is there for.
+  const own = (job, name) => job.steps.find((step) => step.name === name);
+  for (const [change, message] of [
+    [(changed) => delete changed.browser, /must have the job browser/],
+    [
+      ({ browser }) => delete browser["timeout-minutes"],
+      /must stop after 10 minutes/,
+    ],
+    [
+      ({ browser }) => (browser["timeout-minutes"] = 25),
+      /must stop after 10 minutes/,
+    ],
+    [
+      ({ browser }) => (own(browser, browserRun)["continue-on-error"] = true),
+      /must not continue on error/,
+    ],
+    [
+      ({ plan }) => delete plan.outputs.browser,
+      /must choose the browser files/,
+    ],
+    [
+      ({ browser }) =>
+        (browser.strategy.matrix.include = [{ engine: "chromium" }]),
+      /must take its rows from the plan/,
+    ],
+    [
+      ({ browser }) =>
+        (browser.steps = browser.steps.filter(
+          ({ name }) => name !== "Pull pinned Playwright image",
+        )),
+      /must be set up as in gate\.yml/,
+    ],
+    [
+      ({ browser }) => delete browser.env.ADE_PLAYWRIGHT_CONTAINER,
+      /must use the environment of gate\.yml/,
+    ],
+    [
+      ({ browser }) =>
+        (own(browser, browserRun).run = "npx playwright test $FILES"),
+      /through bun run e2e:browser/,
+    ],
+    [
+      ({ browser }) => (own(browser, browserUpload).with["retention-days"] = 1),
+      /must keep its frames/,
+    ],
+    [
+      ({ quick }) =>
+        (quick.needs = quick.needs.filter((need) => need !== "browser")),
+      /quick must need browser/,
+    ],
+    [
+      ({ quick }) => (quick.steps[0].if = "${{ false }}"),
+      /must always run its result step/,
+    ],
+    [
+      ({ quick }) => (quick.steps[0]["continue-on-error"] = true),
+      /must always run its result step/,
+    ],
+    [
+      ({ quick }) => (quick["continue-on-error"] = true),
+      /must always run its result step/,
+    ],
+    [
+      ({ quick }) =>
+        (quick.steps[0].run = quick.steps[0].run.replace(
+          "[[ $BROWSER == success ]]",
+          "true",
+        )),
+      /quick must be red after/,
+    ],
+  ]) {
+    const changed = structuredClone(jobs);
+    change(changed);
+    assert.throws(() => requireChangedBrowserFiles(changed, gateJobs), message);
+  }
 }
 
 function checkFullReuseFixtures() {
