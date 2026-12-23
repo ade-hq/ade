@@ -140,10 +140,13 @@ mod tests {
         let shim = folder.file("codex.cmd");
         let dotted = folder.file("python3.12.exe");
         let dirs = [folder.0.clone()];
-        assert_eq!(all("codex.cmd", &dirs, ".EXE"), [shim.clone()]);
+        assert_eq!(all("codex.cmd", &dirs, ".EXE"), std::slice::from_ref(&shim));
         assert!(all("codex.exe", &dirs, DEFAULT_PATHEXT).is_empty());
         assert_eq!(all("python3.12", &dirs, DEFAULT_PATHEXT), [dotted]);
-        assert_eq!(all(&shim, &[], DEFAULT_PATHEXT), [shim.clone()]);
+        assert_eq!(
+            all(&shim, &[], DEFAULT_PATHEXT),
+            std::slice::from_ref(&shim)
+        );
         assert_eq!(all(folder.0.join("codex"), &[], DEFAULT_PATHEXT), [shim]);
         for relative in ["./codex", "sub/codex", "..", ""] {
             assert!(
