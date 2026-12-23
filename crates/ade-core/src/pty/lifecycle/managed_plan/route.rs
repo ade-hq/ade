@@ -585,6 +585,7 @@ impl Press {
             }
         }
         let (kind, review) = active_route(db, &self.role)?;
+        let request = self.request(&db.lock().expect("store poisoned"), kind)?;
         // Settings that forbid full access are the reason, and not a lack of room.
         let mut forbidden = None;
         loop {
@@ -592,7 +593,7 @@ impl Press {
                 service,
                 db,
                 self.plan.clone(),
-                self.request(kind),
+                request.clone(),
                 review.clone(),
                 &self.cwd,
                 (
@@ -638,21 +639,24 @@ impl Press {
         }
     }
 
-    fn request(&self, kind: Kind) -> pick::Request {
+    fn request(&self, store: &Store, kind: Kind) -> Result<pick::Request> {
         let source = self
             .source
             .as_ref()
             .map(|source| source.account_id.as_str());
         let Some(model) = &self.model else {
             return match source {
-                Some(source) => successor(&self.role, kind, source, true),
-                None => new_start(&self.role.project_id, kind, self.role.session.is_none()),
+                Some(source) => successor(store, &self.role, kind, source),
+                None => {
+                    let unbound = self.role.session.is_none();
+                    Ok(new_start(&self.role.project_id, kind, unbound))
+                }
             };
         };
         let client = self.client.unwrap_or(self.role.client);
         let same = client == self.role.client;
         let named = self.effort.as_deref();
-        exact(
+        Ok(exact(
             &self.role.project_id,
             kind,
             pick::Tuple {
@@ -663,7 +667,7 @@ impl Press {
                     .and_then(effort),
             },
             source,
-        )
+        ))
     }
 }
 

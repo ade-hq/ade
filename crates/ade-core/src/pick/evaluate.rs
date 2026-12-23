@@ -150,6 +150,31 @@ pub enum Failure {
     ContentFilter,
 }
 
+/// Work that another account takes over (pick.md, "The agent's own model and effort").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Successor {
+    /// The pair the session runs on, and its account.
+    pub prior: Prior,
+    /// The agent's own pair: the same one, or the one it had before a move gave it another.
+    pub own: Tuple,
+    /// What goes before the kind's table, in this order.
+    pub pairs: Vec<Tuple>,
+    /// Whether the table follows. A failback returns with a pair of the agent or not at all.
+    pub table: bool,
+    /// Accounts that turned out not to take the session over: the work starts a new one there.
+    pub fresh: BTreeSet<String>,
+}
+
+impl Successor {
+    /// The agent's own pair, when the choice gives it another one.
+    pub(crate) fn given_up(&self, chosen: &Selection) -> Option<&Tuple> {
+        let kept = self.own.client == chosen.tuple.client
+            && self.own.model == chosen.tuple.model
+            && (self.own.effective()).is_none_or(|own| chosen.tuple.effort == Some(own));
+        (!kept).then_some(&self.own)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
     New {
@@ -163,6 +188,7 @@ pub enum Intent {
     },
     Continue(Prior),
     Retry(Prior, Failure),
+    Successor(Successor),
 }
 
 /// An account this task stopped on at its limit.
@@ -191,7 +217,26 @@ impl Request {
     fn prior(&self) -> Option<&Prior> {
         match &self.intent {
             Intent::Continue(prior) | Intent::Retry(prior, _) => Some(prior),
+            Intent::Successor(successor) => Some(&successor.prior),
             Intent::New { .. } | Intent::Override { .. } => None,
+        }
+    }
+
+    /// The agent's own pairs, which go before the table when its work leaves an account.
+    pub(crate) fn pairs(&self) -> &[Tuple] {
+        match &self.intent {
+            Intent::Successor(successor) => &successor.pairs,
+            Intent::Retry(prior, Failure::Limit) => std::slice::from_ref(&prior.tuple),
+            _ => &[],
+        }
+    }
+
+    /// The account that stopped at its limit, as far as the intent says it.
+    fn stopped_on(&self) -> Option<&str> {
+        match &self.intent {
+            Intent::Successor(successor) if successor.table => Some(&successor.prior.account_id),
+            Intent::Retry(prior, Failure::Limit) => Some(&prior.account_id),
+            _ => None,
         }
     }
 
@@ -939,6 +984,8 @@ struct Row {
     usable: bool,
     /// Only for a `model` retry: a stronger tier goes before more effort at the same tier.
     same_tier: bool,
+    /// A pair of the agent itself, from outside the table.
+    own: bool,
 }
 
 type Placed<'a> = (usize, &'a PlanAccount, Candidate);
@@ -947,6 +994,8 @@ type Placed<'a> = (usize, &'a PlanAccount, Candidate);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Rank {
     resumed: Reverse<bool>,
+    /// The agent's own pairs one by one, each on every account, then the table.
+    pair: usize,
     pool: Pool,
     /// The same account, then the same tuple.
     same: Reverse<(bool, bool)>,
@@ -968,6 +1017,22 @@ impl Rank {
             ..self
         }
     }
+
+    /// Whether an overflow row gives way to the primary pool, whose first pair with room this is.
+    fn waits(&self, primary: Option<usize>) -> bool {
+        self.pool == Pool::Overflow
+            && !self.resumed.0
+            && primary.is_some_and(|pair| pair <= self.pair)
+    }
+}
+
+/// The first pair that an account of the primary pool can take.
+fn first_primary(
+    ranked: &[(Rank, Candidate)],
+    could: impl Fn(&Candidate) -> bool,
+) -> Option<usize> {
+    let primary = (ranked.iter()).filter(|(key, item)| key.pool == Pool::Primary && could(item));
+    primary.map(|(key, _)| key.pair).min()
 }
 
 /// A share of a window that the account keeps back.
@@ -1232,7 +1297,7 @@ impl Pick<'_> {
         }
         let table = |kind| -> Vec<Row> {
             (self.policy.options(&self.request.project_id, kind).iter())
-                .map(|option| self.row(kind, option))
+                .map(|option| self.row(kind, option, false))
                 .collect()
         };
         let usable = |rows: &[Row]| rows.iter().any(|row| row.usable);
@@ -1242,6 +1307,9 @@ impl Pick<'_> {
             rows.extend(table(self.policy.fallback_kind));
         }
         let (wanted, tier) = match intent {
+            Intent::Successor(_) | Intent::Retry(_, Failure::Limit) => {
+                return Ok(self.own_first(rows));
+            }
             Intent::Retry(_, Failure::Model) if !usable(&rows) => return Err("no_stronger_option"),
             Intent::New { .. } | Intent::Retry(..) => return Ok(rows),
             Intent::Override { tuple, .. } => (tuple, None),
@@ -1271,13 +1339,64 @@ impl Pick<'_> {
             risk: vec![self.risk],
             while_lasts: false,
         };
-        let mut row = self.row(self.kind, &option);
+        let mut row = self.row(self.kind, &option, false);
         row.item.tier = tier;
         rows.push(row);
         Ok(rows)
     }
 
-    fn row(&self, kind: Kind, option: &PickOption) -> Row {
+    /// The agent's own pairs before the table, which does not offer them a second time.
+    fn own_first(&self, mut table: Vec<Row>) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for tuple in self.request.pairs() {
+            let option = PickOption {
+                client: tuple.client,
+                model: tuple.model.clone(),
+                tier: 0,
+                effort: self.own_effort(tuple),
+                risk: vec![self.risk],
+                while_lasts: false,
+            };
+            let mut row = self.row(self.kind, &option, true);
+            let listed = |item: &Row| item.item.is(&row.item.tuple);
+            let tier = table.iter().find(|item| listed(item));
+            row.item.tier = tier.map_or_else(
+                || self.request.prior().and_then(|prior| prior.tier),
+                |listed| listed.item.tier,
+            );
+            table.retain(|item| !listed(item));
+            rows.push(row);
+        }
+        if !matches!(&self.request.intent, Intent::Successor(successor) if !successor.table) {
+            rows.append(&mut table);
+        }
+        rows
+    }
+
+    /// The effort an agent's own pair runs at: its own, down to the owner's ceiling, at the
+    /// nearest level the model has. The one of an unknown effort is pinned as for the table.
+    fn own_effort(&self, tuple: &Tuple) -> Option<Effort> {
+        if encoded(tuple.client, &tuple.model).1.is_some() {
+            return tuple.effort;
+        }
+        let pinned = if self.risk == Risk::High {
+            Effort::High
+        } else {
+            Effort::Medium
+        };
+        let ceiling = self.effort_ceiling(tuple.client, &tuple.model);
+        let wanted = tuple.effort.unwrap_or(pinned).min(ceiling);
+        let levels = (self.snapshot.profile(tuple))
+            .map_or(&[][..], |profile| &profile.efforts)
+            .iter()
+            .copied()
+            .filter(|level| *level <= ceiling);
+        let below = levels.clone().filter(|level| *level <= wanted).max();
+        Some(below.or(levels.min()).unwrap_or(wanted))
+    }
+
+    /// `own`: a pair of the agent, which the table's filters of risk do not concern.
+    fn row(&self, kind: Kind, option: &PickOption, own: bool) -> Row {
         let tuple = Tuple {
             client: option.client,
             model: option.model.clone(),
@@ -1297,18 +1416,18 @@ impl Pick<'_> {
         if !option.risk.contains(&self.risk) {
             reasons.push("risk_not_allowed");
         }
-        if self.risk == Risk::High && effort.is_some_and(|effort| effort < Effort::High) {
+        if !own && self.risk == Risk::High && effort.is_some_and(|effort| effort < Effort::High) {
             reasons.push("effort_below_risk");
         }
         // The tuple a later attempt follows keeps the tier it ran at, whatever the table says now.
-        let own = (self.request.prior()).filter(|prior| prior.tuple.runs(&tuple, effort));
-        let tier = own.map_or(Some(option.tier), |prior| prior.tier);
+        let same = (self.request.prior()).filter(|prior| prior.tuple.runs(&tuple, effort));
+        let tier = same.map_or(Some(option.tier), |prior| prior.tier);
         let mut same_tier = false;
         if let Intent::Retry(prior, Failure::Model) = &self.request.intent {
             let before = prior.tuple.effective();
             let more_effort = before.is_some() && effort > before;
             match prior.tier {
-                _ if own.is_some() => reasons.push("not_stronger"),
+                _ if same.is_some() => reasons.push("not_stronger"),
                 Some(tier) if option.tier > tier => {}
                 Some(tier) if option.tier == tier && more_effort => same_tier = true,
                 _ => reasons.push("not_stronger"),
@@ -1318,7 +1437,8 @@ impl Pick<'_> {
 
         let excepted = |exception: &Exception| exception.tuple.runs(&tuple, effort);
         if !self.exception().is_some_and(excepted) {
-            if is_fable(&option.model) && !self.policy.owner.allow_fable {
+            // The agent's own pair is asked on each account: its session may go on there.
+            if !own && self.fable_forbidden(&option.model) {
                 reasons.push("fable_not_allowed");
             }
             if effort.is_some_and(|effort| effort > ceiling) {
@@ -1364,7 +1484,12 @@ impl Pick<'_> {
             while_lasts: option.while_lasts,
             usable,
             same_tier,
+            own,
         }
+    }
+
+    fn fable_forbidden(&self, model: &str) -> bool {
+        is_fable(model) && !self.policy.owner.allow_fable
     }
 
     fn effort_ceiling(&self, client: AccountClient, model: &str) -> Effort {
@@ -1450,6 +1575,7 @@ impl Pick<'_> {
     /// Every row on every account, in the order they are preferred.
     fn rank(&self, rows: &[Row]) -> (Vec<Candidate>, Option<SlowedFrom>) {
         let reserve = self.claude_reserve();
+        let pairs = self.request.pairs().len();
         let pools = [Pool::Primary, Pool::Overflow].map(|pool| (pool, self.pool(pool)));
         let (mut ranked, mut unplaced) = (Vec::new(), Vec::new());
         for (order, row) in rows.iter().enumerate() {
@@ -1482,6 +1608,7 @@ impl Pick<'_> {
                     let [resumed, same_account, same_tuple] = self.preferred(&item, account);
                     let key = Rank {
                         resumed: Reverse(resumed),
+                        pair: order.min(pairs),
                         pool: *pool,
                         same: Reverse((same_account, same_tuple)),
                         same_tier: row.same_tier,
@@ -1502,12 +1629,10 @@ impl Pick<'_> {
         }
         let unslowed = self.unslowed(&ranked);
         // Overflow waits for the whole primary pool, whatever tuple was asked for. Only the same
-        // verified session goes on where it runs.
-        let primary =
-            (ranked.iter()).any(|(_, item)| item.pool == Some(Pool::Primary) && item.eligible());
+        // verified session goes on where it runs, and an agent's own pair waits for no other.
+        let primary = first_primary(&ranked, Candidate::eligible);
         for (key, item) in &mut ranked {
-            let waits =
-                primary && item.pool == Some(Pool::Overflow) && key.resumed == Reverse(false);
+            let waits = key.waits(primary);
             let reasons = waits.then_some("primary_available").into_iter();
             let reasons = reasons.chain(self.not_requested(item));
             item.blockers.extend(reasons.map(Blocker::never));
@@ -1533,11 +1658,10 @@ impl Pick<'_> {
         let could = |item: &Candidate| {
             (item.blockers.iter()).all(|blocker| SlowReason::blocks(blocker.reason)) && whole(item)
         };
-        let primary = (ranked.iter()).any(|(key, item)| key.pool == Pool::Primary && could(item));
+        let primary = first_primary(ranked, could);
         (ranked.iter())
             .filter(|(key, item)| {
-                let waits = primary && key.pool == Pool::Overflow && !key.resumed.0;
-                could(item) && !waits && self.not_requested(item).is_none()
+                could(item) && !key.waits(primary) && self.not_requested(item).is_none()
             })
             .map(|(key, _)| *key)
             .min_by_key(|key| key.unslowed())
@@ -1629,7 +1753,7 @@ impl Pick<'_> {
                 tuple, account_id, ..
             } => (tuple, account_id.as_ref()),
             Intent::Continue(prior) => (&prior.tuple, None),
-            Intent::New { .. } | Intent::Retry(..) => return None,
+            Intent::New { .. } | Intent::Retry(..) | Intent::Successor(_) => return None,
         };
         if !item.is(tuple) {
             return Some("tuple_not_requested");
@@ -1640,29 +1764,32 @@ impl Pick<'_> {
 
     /// Whether a later attempt goes on in its session here, prefers the account, or the tuple.
     fn preferred(&self, item: &Candidate, account: &PlanAccount) -> [bool; 3] {
-        let (prior, binding) = match &self.request.intent {
+        let prior = match &self.request.intent {
             Intent::Continue(prior)
-            | Intent::Retry(prior, Failure::Review | Failure::Env | Failure::Brief) => {
-                (prior, true)
-            }
-            Intent::Retry(prior, Failure::Limit) => (prior, false),
+            | Intent::Retry(prior, Failure::Review | Failure::Env | Failure::Brief) => prior,
             _ => return [false; 3],
         };
         let same = item.is(&prior.tuple);
-        let bound = binding && same && account.id == prior.account_id;
+        let bound = same && account.id == prior.account_id;
         [bound && item.session == SessionUse::Resume, bound, same]
     }
 
-    fn session(&self, item: &Candidate, account: &PlanAccount) -> SessionUse {
-        let prior = match &self.request.intent {
-            Intent::Continue(prior)
-            | Intent::Retry(prior, Failure::Review | Failure::Env | Failure::Limit)
-                if prior.session_verified && item.is(&prior.tuple) =>
-            {
-                prior
+    /// `own`: a pair of the agent, on which its session goes on whatever effort it gets.
+    fn session(&self, item: &Candidate, own: bool, account: &PlanAccount) -> SessionUse {
+        let (prior, same) = match &self.request.intent {
+            Intent::Continue(prior) | Intent::Retry(prior, Failure::Review | Failure::Env) => {
+                (prior, item.is(&prior.tuple))
+            }
+            Intent::Retry(prior, Failure::Limit) => (prior, own),
+            Intent::Successor(Successor { prior, fresh, .. }) => {
+                let same = own && item.tuple.client == prior.tuple.client;
+                (prior, same && !fresh.contains(&account.id))
             }
             _ => return SessionUse::New,
         };
+        if !(same && prior.session_verified) {
+            return SessionUse::New;
+        }
         match self.snapshot.profile(&item.tuple) {
             Some(profile)
                 if account.id == prior.account_id
@@ -1685,7 +1812,7 @@ impl Pick<'_> {
         maximum: Option<&OverflowRule>,
     ) -> Candidate {
         let mut item = row.item.clone();
-        item.session = self.session(&item, account);
+        item.session = self.session(&item, row.own, account);
         item.account_id = Some(account.id.clone());
         item.pool = Some(pool);
         if let Some(reason) = (self.account_check)(&item) {
@@ -1696,6 +1823,9 @@ impl Pick<'_> {
         // A pause stops new sessions. A verified one may go on.
         if new && (self.policy).model_paused(&self.request.project_id, *client, model) {
             item.blockers.push(Blocker::never("model_paused"));
+        }
+        if new && row.own && self.fable_forbidden(model) {
+            item.blockers.push(Blocker::never("fable_not_allowed"));
         }
         let windows = account.windows(model);
         item.blockers.extend(self.account_blockers(account));
@@ -1740,10 +1870,7 @@ impl Pick<'_> {
             window: None,
             at: self.snapshot.at,
         };
-        if let Intent::Retry(prior, Failure::Limit) = &self.request.intent
-            && prior.account_id == account.id
-            && stops.is_empty()
-        {
+        if self.request.stopped_on() == Some(account.id.as_str()) && stops.is_empty() {
             stops.push(&unrecorded);
         }
         blockers.extend(

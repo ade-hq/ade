@@ -26,8 +26,10 @@ use super::{
 
 pub(super) mod history;
 pub(super) mod route;
+mod successor;
 
 use history::{Asked, Made};
+pub(super) use successor::{failback, start_fresh_on, successor};
 
 /// The evaluator's reason for an account a choice leaves out.
 const EXCLUDED: &str = "source_account";
@@ -336,54 +338,6 @@ pub(super) fn new_start(project_id: &str, kind: Kind, unbound: bool) -> pick::Re
             unbound_worker: unbound && kind != Kind::Standing,
         },
         purpose: pick::Purpose::Start,
-        limit_stops: Vec::new(),
-    }
-}
-
-/// Another account for a role's work: a move, a failback or a recovery.
-pub(super) fn successor(
-    role: &AdapterRole,
-    kind: Kind,
-    account_id: &str,
-    at_limit: bool,
-) -> pick::Request {
-    let needs = BTreeSet::new();
-    let intent = match role.model.as_ref() {
-        Some(model) if at_limit => pick::Intent::Retry(
-            pick::Prior {
-                kind,
-                risk: if kind == Kind::Critical {
-                    pick::Risk::High
-                } else {
-                    pick::Risk::Medium
-                },
-                needs: needs.clone(),
-                tuple: pick::Tuple {
-                    client: role.client,
-                    model: model.clone(),
-                    effort: role.effort.as_deref().and_then(effort),
-                },
-                tier: None,
-                account_id: account_id.into(),
-                session_verified: role
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.resumable),
-            },
-            pick::Failure::Limit,
-        ),
-        _ => pick::Intent::New {
-            unbound_worker: false,
-        },
-    };
-    pick::Request {
-        project_id: role.project_id.clone(),
-        kind,
-        risk: None,
-        needs,
-        image_attachments: false,
-        intent,
-        purpose: pick::Purpose::Move,
         limit_stops: Vec::new(),
     }
 }
@@ -779,14 +733,7 @@ fn model_support(
     cwd: &Path,
 ) -> Result<Vec<ModelSupport>> {
     if args.client == AccountClient::ClaudeCode && kind == AccountKind::Subscription {
-        let efforts: Vec<_> = args
-            .client
-            .definition()
-            .capabilities
-            .effort_options
-            .iter()
-            .filter_map(|name| effort(name))
-            .collect();
+        let efforts = levels(args.client);
         return Ok(service
             .managed_claude_subscription_models(args)?
             .into_iter()
@@ -811,6 +758,42 @@ fn model_support(
                 .collect(),
         })
         .collect())
+}
+
+/// A session already runs on the agent's own model. Claude Code lists no models per account, so
+/// this one counts beside the ones that the table may name. Where a client names a model without
+/// its levels, the client's own levels count.
+fn keep_own_models(
+    request: &pick::Request,
+    client: AccountClient,
+    account_models: &mut Vec<ModelSupport>,
+) {
+    if account_models.is_empty() {
+        return;
+    }
+    for tuple in request.pairs().iter().filter(|pair| pair.client == client) {
+        let listed = (account_models.iter()).position(|model| model.id == tuple.model);
+        let index = match listed {
+            Some(index) => index,
+            None if client == AccountClient::ClaudeCode => {
+                account_models.push(ModelSupport {
+                    id: tuple.model.clone(),
+                    efforts: Vec::new(),
+                });
+                account_models.len() - 1
+            }
+            None => continue,
+        };
+        let model = &mut account_models[index];
+        if model.efforts.is_empty() {
+            model.efforts = levels(client);
+        }
+    }
+}
+
+fn levels(client: AccountClient) -> Vec<Effort> {
+    let names = client.definition().capabilities.effort_options;
+    names.iter().filter_map(|name| effort(name)).collect()
 }
 
 fn prepare(
@@ -850,9 +833,10 @@ fn prepare(
             role_id: None,
             project_id: Some(request.project_id.clone()),
         };
-        let Ok(account_models) = model_support(service, &args, row.account.kind, cwd) else {
+        let Ok(mut account_models) = model_support(service, &args, row.account.kind, cwd) else {
             continue;
         };
+        keep_own_models(&request, client, &mut account_models);
         let installed = service.resolve_account_gated(&args, false, false).is_ok();
         for model in &account_models {
             let profile = profiles
@@ -1158,11 +1142,11 @@ pub(crate) fn preview(
     let active_id = active.as_ref().map(|row| row.account_id.as_str());
     let (request, review) = if let Some(role) = &role {
         let (kind, review) = active_route(db, role)?;
-        let mut request = successor(role, kind, active_id.unwrap_or_default(), active.is_some());
-        if active.is_none() {
+        let request = match active_id {
+            Some(id) => successor(&db.lock().expect("store poisoned"), role, kind, id)?,
             // Nothing runs, so this is what the next start would take.
-            request.purpose = pick::Purpose::Start;
-        }
+            None => new_start(project_id, kind, false),
+        };
         (request, review)
     } else {
         (new_start(project_id, Kind::Implementation, true), None)

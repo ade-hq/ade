@@ -5946,6 +5946,7 @@ export type Pick_policy_effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export type Pick_decision = {
   slowed_from?: Pick_slowed_from;
+  own?: Pick_tuple;
   decision_id: Common_Uuid7;
   at: string;
   op_id: Common_Uuid7;
