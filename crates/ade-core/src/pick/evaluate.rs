@@ -2233,10 +2233,23 @@ fn base_name(model: &str) -> String {
     (model.rsplit('/').next().unwrap_or(model)).to_ascii_lowercase()
 }
 
-fn is_fable(model: &str) -> bool {
+pub(super) fn of_family(model: &str, family: &str) -> bool {
     base_name(model)
         .split(['-', '['])
-        .any(|part| part == "fable")
+        .any(|part| part == family)
+}
+
+fn is_fable(model: &str) -> bool {
+    of_family(model, "fable")
+}
+
+/// The family that a Claude name without a version stands for: `opus`, `opus[1m]`.
+pub(super) fn short_claude_name(model: &str) -> Option<&'static str> {
+    let name = base_name(model);
+    let name = name.split('[').next()?;
+    ["fable", "haiku", "opus", "sonnet"]
+        .into_iter()
+        .find(|family| *family == name)
 }
 
 /// Antigravity writes the effort into the model id (`gemini-4-neon-high`): the model without it,

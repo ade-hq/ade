@@ -729,7 +729,7 @@ pub(in crate::pty::lifecycle) fn again(
     };
     let excluded = others(&plan, account);
     let (kind, review) = active_route(db, role)?;
-    let level = to.effort.as_deref().and_then(effort);
+    let level = to.effort.as_deref().and_then(successor::level);
     let asked = (to.client, Some(model.as_str()), level);
     let request = named_start(&role.project_id, kind, false, asked);
     let scan = Scan {

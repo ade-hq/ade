@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::evaluate::{of_family, short_claude_name};
 use crate::{
     accounts::import::parse_any,
     store::{Store, StoreError, hash_arguments},
@@ -372,7 +373,12 @@ impl Policy {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Claude Code chooses the version for a short name, and ADE does not know which one, so a
+    /// paused model stops the short name of its family too.
     pub fn model_paused(&self, project: &str, client: AccountClient, model: &str) -> bool {
+        let short = (client == AccountClient::ClaudeCode)
+            .then(|| short_claude_name(model))
+            .flatten();
         self.paused_models
             .iter()
             .chain(
@@ -381,7 +387,10 @@ impl Policy {
                     .into_iter()
                     .flat_map(|rule| &rule.paused_models),
             )
-            .any(|pause| pause.client == client && pause.model == model)
+            .filter(|pause| pause.client == client)
+            .any(|pause| {
+                pause.model == model || short.is_some_and(|family| of_family(&pause.model, family))
+            })
     }
 
     /// The models of a client that some kind of work uses only while the week lasts.
