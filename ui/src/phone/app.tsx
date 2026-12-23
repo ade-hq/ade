@@ -10,7 +10,6 @@ import { ClosedHere, CoreClient } from "../ipc/client";
 import { irohCarrier, type RemoteCore } from "../ipc/iroh";
 import type { Wire } from "../ipc/wire.generated";
 import { OverviewSourceContext } from "../overview/overview-source";
-import { applyTheme } from "../shell/themes";
 import { createCoreTeamSource } from "../team/core-team-source";
 import { TeamSourceContext } from "../team/team-source";
 import { UsageSourceContext } from "../usage/usage-source";
@@ -32,11 +31,6 @@ export function mountPhoneApp(
   root: HTMLElement,
   { carrier, welcome, core, key, revoked }: PhoneSession,
 ) {
-  // ADE-204: this bundle loads apart from the phone's first page and holds its
-  // own copy of the theme module. The open terminal and the client marks read
-  // this copy, so it follows «Как в системе» itself; the first page's copy
-  // recolours only the page's tokens.
-  applyTheme();
   const expected = buildPath(welcome.core.build);
   // The shell connects to find the build. Only this build's hello can
   // negotiate the app's features, and the core accepts one hello per stream.
