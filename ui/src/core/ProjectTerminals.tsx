@@ -62,6 +62,12 @@ import {
   UnreadMail,
   accountLimitLabel,
 } from "./RoleTabHeader";
+import {
+  LaunchRefusal,
+  accountName,
+  launchErrorText,
+  type AttemptedLaunch,
+} from "./launch-account";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
@@ -231,6 +237,10 @@ export function createProjectTerminals(
   >("creating");
   const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
   const [managedLaunch, setManagedLaunch] = createSignal<ManagedLaunch>();
+  // ADE-485: the last start or relaunch, which a refusal about its account offers to send again by
+  // the plan, and the role whose person then asked for another account.
+  const [attemptedLaunch, setAttemptedLaunch] = createSignal<AttemptedLaunch>();
+  const [accountAsked, setAccountAsked] = createSignal<string>();
   // ADE-506: only the starts a person makes here set it. Recovery, a move, a
   // handover, another agent and another window start agents without it.
   const [startedAgent, setStartedAgent] = createSignal<StartedAgent>();
@@ -422,6 +432,11 @@ export function createProjectTerminals(
     if (!connected || busy()) return;
     setAttemptedAgent(undefined);
     setManagedLaunch(undefined);
+    if (op === "agent.start" && "role" in args)
+      setAttemptedLaunch({ op, args, onSuccess });
+    else if (op === "agent.relaunch" && "session" in args)
+      setAttemptedLaunch({ op, args });
+    else setAttemptedLaunch(undefined);
     if (op === "agent.start" && "role" in args && args.managed) {
       setManagedLaunch({ op, args, onSuccess });
     } else if (
@@ -670,6 +685,13 @@ export function createProjectTerminals(
     operationError,
     activity,
     attemptedAgent,
+    attemptedLaunch,
+    /** The role whose account its person wants to choose; its header opens the list. */
+    accountAsked,
+    askAccount(roleId: string | undefined) {
+      if (roleId) action.clear();
+      setAccountAsked(roleId);
+    },
     busy,
     client,
     terminal,
@@ -837,12 +859,30 @@ export function ProjectTerminals(props: {
     const program = props.controls.attemptedAgent();
     return program ? agentLaunchError(program, action.error()) : null;
   };
+  const accountError = () =>
+    props.controls.attemptedLaunch() &&
+    launchErrorText(props.controls.operationError(), (id) =>
+      accountName(props.controls.accounts(), id),
+    );
   const operationError = () => (
     <Show when={props.controls.operationError()}>
       {(error) => (
         <Show
           when={launchError()}
-          fallback={<ErrorMessage error={error()} texts={moveErrorText} />}
+          fallback={
+            <Show
+              when={accountError()}
+              fallback={<ErrorMessage error={error()} texts={moveErrorText} />}
+            >
+              {(line) => (
+                <LaunchRefusal
+                  controls={props.controls}
+                  error={error()}
+                  line={line()}
+                />
+              )}
+            </Show>
+          }
         >
           {(message) => (
             <div class="core-error" role="alert">

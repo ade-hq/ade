@@ -151,11 +151,16 @@ pub(in crate::pty::lifecycle) fn no_plan() -> super::super::Failure {
 
 /// The person's choice cannot start: it is never replaced in silence, so the refusal says that
 /// the account is theirs, and the form offers the plan or another account.
-fn refused_choice(mut cause: super::super::Failure, account: &str) -> super::super::Failure {
+fn refused_choice(
+    mut cause: super::super::Failure,
+    role: &str,
+    account: &str,
+) -> super::super::Failure {
     let reason = reason_of(&cause);
     let details = &mut cause.details;
     details.insert("reason".into(), json!(reason));
     details.insert("chosen_by".into(), json!("person"));
+    details.insert("role_id".into(), json!(role));
     details.insert("account_id".into(), json!(account));
     cause
 }
@@ -213,12 +218,12 @@ fn startable(
 pub(in crate::pty::lifecycle) fn check_choice(
     service: &Service,
     db: &SharedStore,
-    project: &str,
+    (project, role): (&str, &str),
     (client, account): (AccountClient, &str),
 ) -> Result<()> {
     startable(service, db, project, (client, account), false).map_err(|cause| {
         if stands_in_the_way(&cause) {
-            refused_choice(cause, account)
+            refused_choice(cause, role, account)
         } else {
             cause
         }
@@ -342,7 +347,7 @@ impl Press {
             && chosen.applies
         {
             return match chosen.refusal {
-                Some(cause) => Err(refused_choice(cause, &chosen.account_id)),
+                Some(cause) => Err(refused_choice(cause, &self.role.id, &chosen.account_id)),
                 None => Ok(Route {
                     account_id: chosen.account_id,
                     client: chosen.client,

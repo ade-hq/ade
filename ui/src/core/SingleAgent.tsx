@@ -66,6 +66,7 @@ import {
   keptConsents,
   useControlActions,
 } from "./ApprovalRows";
+import { accountName, changedAccount } from "./launch-account";
 import { createAction, ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
@@ -972,15 +973,18 @@ export function StartForm(props: {
     (props.controls.accounts()?.list() ?? []).filter(
       (account) => account.client === selected,
     );
+  /** ADE-485: the plan's account; the core's answer to the last press is the newer one. */
+  const plannedAccount = () =>
+    props.selection?.managed
+      ? (changedAccount(props.controls.operationError()) ?? props.selection.id)
+      : undefined;
   const launchOrder = () => {
     if (props.selection?.managed) {
-      const account = props.controls
-        .accounts()
-        ?.list()
-        .find((entry) => entry.id === props.selection?.id);
-      return account
-        ? text.launchOrderAccount(account.label)
-        : text.launchOrder;
+      const words = strings.core.launchAccount;
+      const id = plannedAccount();
+      return id
+        ? words.byPlan(accountName(props.controls.accounts(), id))
+        : words.byPlanNone;
     }
     const start = resolved();
     return start?.kind === "account"
@@ -1052,7 +1056,11 @@ export function StartForm(props: {
                       ? { kind: "worktree" as const, worktree_id: folder }
                       : { kind: "project" as const },
                   }),
-              ...(account ? { account_id: account } : {}),
+              ...(account
+                ? { account_id: account }
+                : !resume && plannedAccount()
+                  ? { expect_account_id: plannedAccount() }
+                  : {}),
               ...(model ? { model } : {}),
               ...(effort ? { effort } : {}),
             },

@@ -1191,7 +1191,8 @@ impl Manager {
             )
         });
         if let Some((client, account)) = &chosen {
-            route::check_choice(service, store, &project.id, (*client, account))?;
+            let role = (project.id.as_str(), role.id.as_str());
+            route::check_choice(service, store, role, (*client, account))?;
         }
         let mut launch = plan_start(
             service,

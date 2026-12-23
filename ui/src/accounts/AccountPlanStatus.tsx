@@ -317,12 +317,13 @@ export function PlanGate(props: { value: Gate }) {
 }
 
 /** A role header and its dialogue share the same projected, durable outcome. */
-export function useRoleAccountPlan(input: {
+/** Whether the project starts its agents by an account plan. */
+export function useManagedPlan(input: {
   actions: () => AccountActions | null;
-  terminal: () => Common_Terminal | undefined;
+  projectId: () => string | undefined;
 }) {
   const [managed, setManaged] = createSignal<string>();
-  const projectId = () => input.terminal()?.project_id ?? undefined;
+  const { projectId } = input;
   createEffect(
     () => {
       const actions = input.actions();
@@ -353,7 +354,15 @@ export function useRoleAccountPlan(input: {
       };
     },
   );
-  const enabled = () => !!projectId() && managed() === projectId();
+  return () => !!projectId() && managed() === projectId();
+}
+
+export function useRoleAccountPlan(input: {
+  actions: () => AccountActions | null;
+  terminal: () => Common_Terminal | undefined;
+}) {
+  const projectId = () => input.terminal()?.project_id ?? undefined;
+  const enabled = useManagedPlan({ actions: input.actions, projectId });
   const preview = usePlanPreview({
     actions: input.actions,
     projectId: () => (enabled() ? projectId() : undefined),

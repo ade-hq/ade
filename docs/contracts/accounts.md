@@ -370,11 +370,11 @@ An implicit managed role start uses the per-kind model, effort and account selec
 A start, a relaunch and a replacement that someone asks for take the first of these:
 
 1. The account the request names. It passes the checks of a start (3.1, 4.4, holds). When the person names it, it becomes their choice for the role.
-2. The account the person chose earlier (`chosen_by: person`). It is never replaced in silence. When it cannot start, the refusal has the reason and `details.chosen_by: "person"`, and nothing is stopped. The form then offers the plan or another account.
+2. The account the person chose earlier (`chosen_by: person`). It is never replaced in silence. When it cannot start, the refusal has the reason, `details.chosen_by: "person"`, `role_id` and `account_id`, and nothing is stopped. The form then offers the plan or another account.
 3. For the same session (`session: "resume"`), the account the session lives on, while it is in the plan, has room, is not on hold and brings no extra charges.
 4. The account the plan picks, with the checks of a first start. For the same session it is another account of the same client that can take the conversation (5.1, 5.5).
 
-The same session goes to the chosen account of step 2 only where ADE can carry it. Otherwise steps 3 and 4 decide, and the choice acts at the next new session. A client or a model that the request names stays as named: a choice on another client does not apply to it, and the plan picks only the account.
+The same session goes to the chosen account of step 2 only where ADE can carry it. Otherwise steps 3 and 4 decide, and the choice acts at the next new session. A client or a model that a relaunch names stays as named: a choice on another client does not apply to it, and the plan picks only the account. `agent.start` always names a client, so there the choice and the plan go before it.
 
 - `by_plan: true` starts by the plan and clears the person's choice when the person sends it. It cannot come with `account_id`, `resume_past` or `resume_from_session`. A project without a plan answers `conflict` with `details.reason: "no_account_plan"`.
 - `expect_account_id` is the account the form showed. When another one would start, the answer is `conflict` with `details.reason: "account_changed"`, `expected_account_id` and `account_id`, before anything is admitted or stopped. It works in every project.

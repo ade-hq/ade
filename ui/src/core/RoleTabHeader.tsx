@@ -70,6 +70,14 @@ import {
   signInBars,
 } from "./moves";
 import { handoverErrorText, runningLine, unfinished } from "./handover";
+import {
+  accountName,
+  createLaunchPreview,
+  launchErrorText,
+  launchLine,
+  shownArgs,
+  type LaunchSession,
+} from "./launch-account";
 import { AnswerLanguageField, WorktreeSandboxField } from "./RoleControl";
 import {
   languageName,
@@ -713,39 +721,6 @@ export function RoleTabHeader(props: {
     role_id: agent().role_id,
     expect_generation: props.terminal.generation,
   });
-  const relaunch = (at: RoleTarget, session: "new" | "resume") =>
-    props.controls.mutateRole("agent.relaunch", {
-      ...at,
-      session,
-      ...(restoreLimit() && currentAccount()
-        ? { account_id: currentAccount() }
-        : {}),
-    });
-  /** The limit has reset and the agent stands (recovery.md, ADE-484). */
-  const resetWait = () => {
-    const { waits } = props.terminal;
-    return waits?.reason === "limit_reset" ? waits : undefined;
-  };
-  /** What «Resume» needs, in a client that takes the line; a dialogue is written to. */
-  const canGoOn = () =>
-    sessionReason() === undefined &&
-    (agent().client === "claude_code" || agent().client === "codex") &&
-    !agent().notes.includes("managed_dialogue");
-  /** Bound to the wait it was pressed for: the core refuses it once that is over. */
-  const goOn = () => {
-    const wait = resetWait();
-    if (!wait) return;
-    guarded(
-      text.goOn,
-      (at) =>
-        props.controls.mutateRole("agent.relaunch", {
-          ...at,
-          session: "resume",
-          go_on: wait.id,
-        }),
-      text.goOnWarning,
-    )();
-  };
   const total = () => {
     if (!agent().usage) return undefined;
     const count = strings.number(usageTotal(props.terminal));
@@ -831,6 +806,95 @@ export function RoleTabHeader(props: {
   const closeMenu = () => {
     setSetForm(false);
     setMenu(undefined);
+  };
+  // ADE-485: in a project with a plan the account comes from the core, is said before the press
+  // and goes with it, so another one starts nothing.
+  const nameOf = (id: string) => accountName(props.controls.accounts(), id);
+  const previewOf = (session: LaunchSession, asked: () => boolean) =>
+    createLaunchPreview({
+      actions: props.controls.accounts,
+      args: () =>
+        accountPlan.enabled() && asked()
+          ? {
+              project_id: props.controls.projectId(),
+              role_id: agent().role_id,
+              session,
+            }
+          : undefined,
+      version: () => [
+        props.controls.accounts()?.list(),
+        props.controls.accounts()?.projectRevision(props.controls.projectId()),
+        props.terminal.generation,
+        props.terminal.state,
+        agent().session.verification,
+        props.controls.operationError(),
+        menuOpen(),
+      ],
+    });
+  const stopped = () => props.terminal.state !== "running";
+  const launchPreviews = {
+    new: previewOf("new", () => menuOpen() || (stopped() && !startsResume())),
+    resume: previewOf(
+      "resume",
+      () => !resumeReason() && (menuOpen() || (stopped() && startsResume())),
+    ),
+  };
+  const launchAccount = (session: LaunchSession) =>
+    launchLine(
+      launchPreviews[session].preview(),
+      session,
+      currentAccount(),
+      nameOf,
+    );
+  const shownNow = (session: LaunchSession) =>
+    accountPlan.enabled()
+      ? shownArgs(launchPreviews[session].preview())
+      : restoreLimit() && currentAccount()
+        ? { account_id: currentAccount() }
+        : {};
+  /** Restart the role on the account shown at the press, whatever a confirmation takes. */
+  const relaunches =
+    (
+      label: string,
+      session: LaunchSession,
+      then = (run: () => void) => run(),
+    ) =>
+    () => {
+      const shown = shownNow(session);
+      then(
+        guarded(label, (at) =>
+          props.controls.mutateRole("agent.relaunch", {
+            ...at,
+            session,
+            ...shown,
+          }),
+        ),
+      );
+    };
+  /** The limit has reset and the agent stands (recovery.md, ADE-484). */
+  const resetWait = () => {
+    const { waits } = props.terminal;
+    return waits?.reason === "limit_reset" ? waits : undefined;
+  };
+  /** What «Resume» needs, in a client that takes the line; a dialogue is written to. */
+  const canGoOn = () =>
+    sessionReason() === undefined &&
+    (agent().client === "claude_code" || agent().client === "codex") &&
+    !agent().notes.includes("managed_dialogue");
+  /** Bound to the wait it was pressed for: the core refuses it once that is over. */
+  const goOn = () => {
+    const wait = resetWait();
+    if (!wait) return;
+    guarded(
+      text.goOn,
+      (at) =>
+        props.controls.mutateRole("agent.relaunch", {
+          ...at,
+          session: "resume",
+          go_on: wait.id,
+        }),
+      text.goOnWarning,
+    )();
   };
   // ADE-483: a reason of the item's own stands under it where the opening
   // left room for it, else above the items, which must not move.
@@ -1084,6 +1148,12 @@ export function RoleTabHeader(props: {
   const managedFallback = () =>
     props.controls.managedLaunchFor(props.terminal)?.run;
   const managedNoteId = createUniqueId();
+  /** The account «Запустить» of a stopped agent starts on. */
+  const startAccount = () =>
+    stopped() && !managedFallback()
+      ? launchAccount(startsResume() ? "resume" : "new")
+      : undefined;
+  const startAccountId = createUniqueId();
   const startAction = () => (
     <RoleAction
       label={
@@ -1094,6 +1164,7 @@ export function RoleTabHeader(props: {
           : text.start
       }
       icon={<PlayIcon />}
+      hint={props.startOnly ? startAccount() : undefined}
       reason={
         managedFallback()
           ? undefined
@@ -1107,6 +1178,7 @@ export function RoleTabHeader(props: {
           : [
               limitNote()?.describes ? limitNoteId : undefined,
               managedFallback() ? managedNoteId : undefined,
+              startAccount() ? startAccountId : undefined,
             ]
               .filter(Boolean)
               .join(" ") || undefined
@@ -1119,8 +1191,9 @@ export function RoleTabHeader(props: {
           return;
         }
         const session = startsResume() ? "resume" : "new";
-        guarded(session === "resume" ? text.resume : text.newSession, (at) =>
-          relaunch(at, session),
+        relaunches(
+          session === "resume" ? text.resume : text.newSession,
+          session,
         )();
       })}
       primary
@@ -1128,6 +1201,16 @@ export function RoleTabHeader(props: {
     />
   );
   if (props.startOnly) return startAction();
+  // «Выбрать другой аккаунт» of a refused start opens the list of accounts.
+  createEffect(
+    () => props.controls.accountAsked() === agent().role_id,
+    (asked) => {
+      if (!asked) return;
+      props.controls.askAccount(undefined);
+      if (replacing()) focusOptions(replaceAccountId);
+      else toggleOptions("replace", replaceAccountId);
+    },
+  );
   const changeAccount = (
     event: MouseEvent & { currentTarget: HTMLButtonElement },
   ) => {
@@ -1320,8 +1403,9 @@ export function RoleTabHeader(props: {
             return false;
           }
           const session = startsResume() ? "resume" : "new";
-          guarded(session === "resume" ? text.resume : text.newSession, (at) =>
-            relaunch(at, session),
+          relaunches(
+            session === "resume" ? text.resume : text.newSession,
+            session,
           )();
           return asks;
         }
@@ -1336,11 +1420,11 @@ export function RoleTabHeader(props: {
         case "role.resume": {
           // A working agent's «⋯» names this «Перезапустить ту же сессию».
           const label = lead() === "stop" ? text.restartSession : text.resume;
-          guarded(label, (at) => relaunch(at, "resume"))();
+          relaunches(label, "resume")();
           return asks;
         }
         case "role.restart":
-          guarded(text.newSession, (at) => relaunch(at, "new"))();
+          relaunches(text.newSession, "new")();
           return asks;
         case "role.changeModel":
           if (!replacing()) toggleOptions("replace");
@@ -1583,12 +1667,10 @@ export function RoleTabHeader(props: {
                     label={text.restartSession}
                     icon={<RestartIcon />}
                     unavailable={Boolean(resumeReason())}
-                    hint={resumeOwn()}
+                    hint={resumeOwn() ?? launchAccount("resume")}
                     describedBy={menuLine() ? menuLineId : undefined}
-                    run={closeThen(
-                      guarded(text.restartSession, (at) =>
-                        relaunch(at, "resume"),
-                      ),
+                    run={relaunches(text.restartSession, "resume", (run) =>
+                      closeThen(run)(),
                     )}
                   />
                 </Show>
@@ -1598,8 +1680,9 @@ export function RoleTabHeader(props: {
                     icon={<PlusIcon />}
                     unavailable={Boolean(busyReason())}
                     describedBy={busyLineId()}
-                    run={closeThen(
-                      guarded(text.newSession, (at) => relaunch(at, "new")),
+                    hint={launchAccount("new")}
+                    run={relaunches(text.newSession, "new", (run) =>
+                      closeThen(run)(),
                     )}
                   />
                 </Show>
@@ -1712,6 +1795,13 @@ export function RoleTabHeader(props: {
         {restoreNote()}
         {versionNote()}
         {roleNotes()}
+      </Show>
+      <Show when={startAccount()}>
+        {(line) => (
+          <p id={startAccountId} class="role-tab-notice" data-launch-account="">
+            {line()}
+          </p>
+        )}
       </Show>
       <Show when={limitNote()}>
         {(note) => (
@@ -2002,7 +2092,7 @@ export function RoleTabHeader(props: {
             terminal={props.terminal}
             controls={props.controls}
             resumeReason={resumeReason}
-            onResume={guarded(text.resume, (at) => relaunch(at, "resume"))}
+            onResume={relaunches(text.resume, "resume")}
           />
         )}
       </Show>
@@ -2010,7 +2100,10 @@ export function RoleTabHeader(props: {
         {(error) => (
           <ErrorMessage
             error={error()}
-            texts={handoverErrorText}
+            texts={(code, details) =>
+              launchErrorText(error(), nameOf) ??
+              handoverErrorText(code, details)
+            }
             note={handoverErrorNote()}
           />
         )}

@@ -25,6 +25,13 @@ import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
 import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
+import { useManagedPlan } from "../accounts/AccountPlanStatus";
+import {
+  accountName,
+  createLaunchPreview,
+  launchLine,
+  shownArgs,
+} from "./launch-account";
 import { ErrorMessage } from "./parts";
 import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
 import type { RoleAdoption } from "./RoleAdoption";
@@ -254,6 +261,8 @@ export function startWaitingRole(
   controls: ProjectTerminalActions,
   role: Common_AdapterRole,
   onFailure?: () => void,
+  /** The account its row showed, in a project with a plan. */
+  shown: { expect_account_id?: string } = {},
 ) {
   controls.mutateRole(
     "agent.start",
@@ -264,6 +273,7 @@ export function startWaitingRole(
       cwd: { kind: "project" },
       ...(role.model ? { model: role.model } : {}),
       ...(role.effort ? { effort: role.effort } : {}),
+      ...shown,
     },
     undefined,
     onFailure,
@@ -280,7 +290,37 @@ function WaitingRow(props: {
   const live = text.roster.live;
   const control = useRoleControl(() => props.role.id);
   const title = () => rosterTitle(props.role.title, control());
-  const start = () => startWaitingRole(props.controls, props.role);
+  const planned = useManagedPlan({
+    actions: props.controls.accounts,
+    projectId: props.controls.projectId,
+  });
+  const launch = createLaunchPreview({
+    actions: props.controls.accounts,
+    args: () =>
+      planned()
+        ? {
+            project_id: props.controls.projectId(),
+            role_id: props.role.id,
+            session: "new",
+          }
+        : undefined,
+    version: () => [
+      props.controls.accounts()?.list(),
+      props.controls.accounts()?.projectRevision(props.controls.projectId()),
+      props.controls.operationError(),
+    ],
+  });
+  const account = () =>
+    launchLine(launch.preview(), "new", undefined, (id) =>
+      accountName(props.controls.accounts(), id),
+    ) ?? live.accountAtLaunch;
+  const start = () =>
+    startWaitingRole(
+      props.controls,
+      props.role,
+      undefined,
+      shownArgs(launch.preview()),
+    );
   return (
     <div
       class="agent-row agent-row-waiting"
@@ -310,8 +350,8 @@ function WaitingRow(props: {
             {rosterModel(props.role)}
           </ClientName>
         </span>
-        <span class="agent-row-account" title={live.accountAtLaunch}>
-          {live.accountAtLaunch}
+        <span class="agent-row-account" title={account()}>
+          {account()}
         </span>
         <span class="agent-row-state">
           <span class="agent-state" data-tone="muted">
