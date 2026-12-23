@@ -175,10 +175,14 @@ pub fn observe(procs: &dyn Procs, root: u32, shape: &Shape) -> Option<ProcessSta
         // R itself, once it runs X: a wrapper that execs something else never matches.
         Shape::Native(native) => running(root, native),
         Shape::NpmLauncher(native) => {
-            running(root, native).or_else(|| match procs.children(root).as_slice() {
+            // The children before R: when R does not run X after that read, it did not before it
+            // either, so the child is the launcher's. Read the other way round, R can become X in
+            // between, and a child of X that runs the same program would be N.
+            let child = match procs.children(root).as_slice() {
                 [child] => running(*child, native),
                 _ => None,
-            })
+            };
+            running(root, native).or(child)
         }
         Shape::Unresolved => None,
     }
@@ -682,6 +686,63 @@ mod tests {
         };
         assert_eq!(observe(&procs, 10, &Shape::Native(native.clone())), None);
         assert_eq!(observe(&procs, 10, &Shape::NpmLauncher(native)), None);
+    }
+
+    /// The launcher 10 is the shell for the next `left` reads of it. Then it is Codex, whose only
+    /// child 11 runs the same file.
+    struct BecomesCodex {
+        native: PathBuf,
+        left: std::cell::Cell<u32>,
+    }
+
+    impl BecomesCodex {
+        fn is_shell(&self) -> bool {
+            let left = self.left.get();
+            self.left.set(left.saturating_sub(1));
+            left > 0
+        }
+    }
+
+    impl Procs for BecomesCodex {
+        fn exe(&self, pid: u32) -> Option<PathBuf> {
+            Some(if pid == 10 && self.is_shell() {
+                PathBuf::from("/bin/sh")
+            } else {
+                self.native.clone()
+            })
+        }
+
+        fn children(&self, pid: u32) -> Vec<u32> {
+            if pid == 10 && !self.is_shell() {
+                vec![11]
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn start_time(&self, pid: u32) -> Option<u64> {
+            Some(u64::from(pid) * 1000)
+        }
+    }
+
+    #[test]
+    fn a_launcher_that_becomes_codex_between_two_reads_is_not_taken_for_its_child() {
+        let native = PathBuf::from("/opt/codex");
+        for left in 0..6 {
+            let procs = BecomesCodex {
+                native: native.clone(),
+                left: std::cell::Cell::new(left),
+            };
+            let shape = Shape::NpmLauncher(native.clone());
+            assert_eq!(
+                record(&procs, 10, &shape, &|_| {}),
+                Recorded::Native(ProcessStamp {
+                    pid: 10,
+                    start: 10_000
+                }),
+                "the shell for {left} reads"
+            );
+        }
     }
 
     // Stand-ins for a real Codex and for ADE's forwarder: this test binary under the program's
