@@ -1619,6 +1619,13 @@ for (const width of [390, 1440]) {
   });
 }
 
+/** The role menu is placed once more on the frame after it opens. */
+async function menuPlaced(page: Page) {
+  await page.evaluate(
+    () => new Promise<void>((done) => requestAnimationFrame(() => done())),
+  );
+}
+
 /**
  * Where the panel and its rows are on the screen, with each button's place in
  * its row before its press transform.
@@ -2039,6 +2046,7 @@ test.describe("actions that wait", () => {
         await start(page, width, running);
         const header = page.locator(".project-terminals .role-tab-header");
         await header.getByRole("button", { name: more, exact: true }).click();
+        await menuPlaced(page);
         const menu = header.getByRole("group", { name: more, exact: true });
         const waiting = ru
           ? "Агент запускается. Эти действия станут доступны, когда он запустится."
@@ -2110,13 +2118,15 @@ test.describe("actions that wait", () => {
         await expect(menu).toBeHidden();
 
         // The button stands low, so the menu opens above it with 12 px to
-        // spare over the window's margin, less than the line needs.
+        // spare over the window's margin, less than the line needs. It lies
+        // over the terminal's own buttons, and under the menu.
         const top = Math.ceil(height) + 24;
         await page.addStyleTag({
-          content: `.role-tab-more { position: fixed; inset-block-start: ${top}px; }`,
+          content: `.role-tab-more { position: fixed; z-index: 34; inset-block-start: ${top}px; }`,
         });
         await page.setViewportSize({ width, height: top + 80 });
         await toggle.click();
+        await menuPlaced(page);
         const before = await actionMenuLayout(menu);
         expect(before.panel.y + before.panel.height).toBeLessThanOrEqual(top);
         expect(before.panel.y).toBeGreaterThan(8);
