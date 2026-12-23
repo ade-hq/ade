@@ -117,9 +117,6 @@ impl LaunchProfile<'_> {
         };
         match &self.placement.mask {
             DeviceMask::Cpu => {
-                environment
-                    .set
-                    .push((TARGET_DEVICE_VARIABLE, CPU_TARGET_DEVICE.to_owned()));
                 environment.set.extend(
                     MASK_VARIABLES
                         .into_iter()
@@ -136,9 +133,7 @@ impl LaunchProfile<'_> {
                 environment
                     .set
                     .extend(MASK_VARIABLES.map(|name| (name, mask.clone())));
-                environment
-                    .removed
-                    .extend([ROCR_MASK_VARIABLE, TARGET_DEVICE_VARIABLE]);
+                environment.removed.extend([ROCR_MASK_VARIABLE]);
             }
         }
         environment
