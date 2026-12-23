@@ -631,8 +631,13 @@ fn a_larger_request_is_allowed_only_by_a_reader_that_holds_all_of_it() {
         assert_eq!(view.allow_after, Some(ManagedAllowAfter::Whole));
         assert_eq!(view.input_bytes, Some(bytes));
         assert!((SHOWN_BYTES - 1..=SHOWN_BYTES).contains(&view.input.len()));
-        // The cut text ends before the path, so the field comes beside it.
-        assert!(!view.input.contains("notes.md"));
+        if bytes == SHOWN_BYTES + 1 {
+            // Only the closing brace is cut, so the start still names the file.
+            assert_eq!(format!("{}}}", view.input), input.to_string());
+        } else {
+            // The cut text ends before the path, so the field comes beside it.
+            assert!(!view.input.contains("notes.md"));
+        }
         let fields = view.fields.unwrap();
         assert_eq!(fields[0].name, "content");
         assert!(fields[0].text.len() <= FIELD_BYTES);
