@@ -31,8 +31,10 @@ const main = id(40, 1);
 const receipts = id(40, 2);
 const cart = id(40, 3);
 const long = id(40, 4);
+const gone = id(40, 5);
 const agentTab = id(41, 1);
 const mainTab = id(41, 2);
+const shellTab = id(41, 3);
 
 const longFolder =
   "repeat_charge_after_the_bank_answered_late_and_the_receipt_was_already_sent";
@@ -213,7 +215,7 @@ type Setup = FixtureBuild & {
   roster: typeof roles;
   worktrees: Common_Worktree[];
   terminals: Common_Terminal[];
-  task: typeof task;
+  tasks: (Omit<typeof task, "worktree_id"> & { worktree_id: string | null })[];
   /** Each folder's answers in turn; the last one is given again. */
   looks: Record<string, Answer[]>;
   /** The core is older and does not know the operation. */
@@ -304,9 +306,12 @@ function bridge(setup: Setup) {
       case "role.list":
         return reply({ roles: setup.roster });
       case "task.list":
-        return reply({ tasks: [setup.task], next: null });
-      case "task.get":
-        return reply({ task: setup.task });
+        return reply({ tasks: setup.tasks, next: null });
+      case "task.get": {
+        const { task_id } = (request.args as { task: { task_id: string } })
+          .task;
+        return reply({ task: setup.tasks.find((task) => task.id === task_id) });
+      }
       case "mail.list":
         return reply({ messages: [], next: null });
       case "worktree.changes": {
@@ -378,12 +383,14 @@ async function open(
   language: Language,
   looks: Record<string, Answer[]>,
   older = false,
+  more: Partial<Pick<Setup, "tasks" | "worktrees" | "terminals">> = {},
 ) {
   const worktrees = [
     worktree(main, null, "main"),
     worktree(receipts, "a-receipts", "receipts"),
     worktree(cart, "cart-fix", "cart-fix"),
     worktree(long, longFolder, `feature/${longFolder}`),
+    ...(more.worktrees ?? []),
   ];
   await addCoreBridge<Setup>(page, bridge, {
     language,
@@ -405,8 +412,9 @@ async function open(
     terminals: [
       terminal(agentTab, "Developer 2", cart, 0),
       terminal(mainTab, "Lead", null, 1),
+      ...(more.terminals ?? []),
     ],
-    task,
+    tasks: [task, ...(more.tasks ?? [])],
     looks,
     older,
     epoch,
@@ -685,27 +693,60 @@ test.describe("the folder", () => {
     });
   });
 
-  test("follows a chosen task and a chosen agent", async ({ page }) => {
-    const group = await open(page, "en", looks());
+  test("follows a chosen task, to the main folder when it has none", async ({
+    page,
+  }) => {
+    const group = await open(page, "en", looks(), false, {
+      worktrees: [
+        { ...worktree(gone, "gone-fix", "gone-fix"), state: "missing" },
+      ],
+      tasks: [
+        { ...task, id: id(42, 2), key: "WEB-2", worktree_id: null },
+        { ...task, id: id(42, 3), key: "WEB-3", worktree_id: gone },
+      ],
+    });
     await expect(group).toContainText("in-main.txt");
-    const tasks = page
-      .locator(".project-panel-code .task-changes")
-      .getByRole("combobox");
-    await tasks.press("End");
-    await tasks.press("Enter");
+    const choose = async (key: string) => {
+      const tasks = page.locator(".project-panel-code .task-changes");
+      await tasks.getByRole("combobox").click();
+      await tasks.getByRole("option", { name: key }).click();
+    };
+    for (const key of ["WEB-2", "WEB-3"]) {
+      await choose("WEB-1");
+      await expect(group).toContainText("in-receipts.txt");
+      await expect(picker(page)).toContainText("a-receipts");
+      await choose(key);
+      await expect(group).toContainText("in-main.txt");
+      await expect(picker(page)).toContainText("Project folder");
+    }
+  });
+
+  test("follows a chosen agent, not a look at a plain shell", async ({
+    page,
+  }) => {
+    const shell = terminal(shellTab, "Shell", null, 2);
+    const group = await open(page, "en", looks(), false, {
+      terminals: [{ ...shell, agent: undefined }],
+    });
+    await expect(group).toContainText("in-main.txt");
+    await picker(page).click();
+    await page.getByRole("option", { name: "a-receipts" }).click();
     await expect(group).toContainText("in-receipts.txt");
-    await expect(picker(page)).toContainText("a-receipts");
 
     const tabs = page.locator(".project-tabs");
-    const agent = page.locator(`[role="tab"][data-terminal="${agentTab}"]`);
-    const lead = page.locator(`[role="tab"][data-terminal="${mainTab}"]`);
-    await tabs.getByRole("tab", { name: "Terminals", exact: true }).click();
-    await lead.click();
-    await tabs.getByRole("tab", { name: "Code", exact: true }).click();
+    const visit = async (terminalId: string) => {
+      await tabs.getByRole("tab", { name: "Terminals", exact: true }).click();
+      const tab = page.locator(`[role="tab"][data-terminal="${terminalId}"]`);
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected", "true");
+      await tabs.getByRole("tab", { name: "Code", exact: true }).click();
+    };
+    await visit(shellTab);
+    await expect(picker(page)).toContainText("a-receipts");
+    await expect(group).toContainText("in-receipts.txt");
+    await visit(mainTab);
     await expect(group).toContainText("in-main.txt");
-    await tabs.getByRole("tab", { name: "Terminals", exact: true }).click();
-    await agent.click();
-    await tabs.getByRole("tab", { name: "Code", exact: true }).click();
+    await visit(agentTab);
     await expect(group).toContainText("in-cart.txt");
     await expect(picker(page)).toContainText("cart-fix");
   });

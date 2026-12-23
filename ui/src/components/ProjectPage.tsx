@@ -293,14 +293,18 @@ export function ProjectPage(props: {
       core?.worktrees(projectId)?.find((tree) => tree.location === "main");
     return tree && { id: tree.id, name: folderName(tree) };
   };
+  // A task without a folder that is ready leads to the main one.
   const selectTaskFolder = (id: string | null) => {
-    const tree = core?.worktrees(projectId)?.find((tree) => tree.id === id);
-    if (tree?.location === "main") setCodeFolder("");
-    else if (tree?.state === "ready") setCodeFolder(tree.id);
+    const tree = terminals?.worktrees().find((tree) => tree.id === id);
+    setCodeFolder(tree?.id ?? "");
   };
-  // Only a new choice moves the folder, not a change of that terminal.
-  const chosenTerminal = createMemo(() => terminals?.chosen()?.id);
-  createEffect(chosenTerminal, (id) => {
+  // Only a new choice of an agent moves the folder, not a change of its
+  // terminal. A look at a plain shell keeps what the person chose.
+  const chosenAgent = createMemo(() => {
+    const terminal = terminals?.chosen();
+    return terminal?.agent ? terminal.id : undefined;
+  });
+  createEffect(chosenAgent, (id) => {
     if (id) setCodeFolder(terminals?.chosen()?.worktree_id ?? "");
   });
   const run =
