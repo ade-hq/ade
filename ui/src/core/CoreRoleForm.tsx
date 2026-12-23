@@ -349,6 +349,7 @@ export function CoreRoleForm(props: {
                 permission(),
               )}
               busy={busy()}
+              folderTrustOff={props.controls.folderTrustOff()}
               changeLanguage={setLanguage}
               changePermission={setPermission}
             />

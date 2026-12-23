@@ -43,6 +43,8 @@ const labels = {
     codex:
       "Полный доступ в Codex отключает и его собственную песочницу: команды выполняются без ограничений и без запросов.",
     next: "Применится при следующем запуске",
+    qwen: "Qwen Code будет спрашивать разрешение, пока не доверяет этой папке.",
+    clientField: "Клиент",
     unavailable: "Для OpenCode пока недоступно",
     openCode:
       "В OpenCode полный доступ пока не применяется. OpenCode работает со своими настройками.",
@@ -72,6 +74,8 @@ const labels = {
     codex:
       "Full access also removes Codex's own sandbox: commands run with no sandbox and no approvals.",
     next: "Applies on next start",
+    qwen: "Qwen Code will ask for permission until it trusts this folder.",
+    clientField: "Client",
     unavailable: "Not available for OpenCode yet",
     openCode:
       "Full access is not applied in OpenCode yet. OpenCode runs with its own settings.",
@@ -359,6 +363,83 @@ for (const language of ["ru", "en"] as const) {
         await again.row.scrollIntoViewIfNeeded();
         await frame(page, info, "menu");
       });
+
+      // One sentence in the form and in the menu of a role that runs so. No layout
+      // of its own, so the phone's width is enough.
+      if (width === 390)
+        for (const skipFolderTrust of [false, true])
+          test(`Qwen Code may still ask while adehq's folder trust is ${skipFolderTrust ? "on: not said" : "off"}`, async ({
+            page,
+          }, info) => {
+            const running = (client: Common_AccountClient) => {
+              const setup = worker(client, full);
+              const tab = setup.terminals![0]!;
+              return {
+                ...setup,
+                terminals: [
+                  {
+                    ...tab,
+                    state: "running",
+                    exit: null,
+                    agent: { ...tab.agent!, state: "running" },
+                  } satisfies Common_Terminal,
+                ],
+              };
+            };
+            await open(page, `/?project=${teamId}&tab=agents`, {
+              ...running("qwen_code"),
+              skipFolderTrust,
+            });
+            const panel = page.getByRole("tabpanel", { name: text.agents });
+            await panel
+              .getByRole("button", { name: text.add, exact: true })
+              .click();
+            const form = panel.getByRole("form", { name: text.add });
+            const field = form.locator(".role-permission-field");
+            const choice = field.getByRole("combobox");
+            const pick = async (name: string) => {
+              const client = form.getByRole("combobox", {
+                name: text.clientField,
+                exact: true,
+              });
+              await client.click();
+              await form.getByRole("option", { name, exact: true }).click();
+              await expect(client).toHaveText(name);
+            };
+            await pick("Qwen Code");
+            await expect(choice).toHaveAccessibleDescription("");
+            await choose(field, text.full);
+            await expect(choice).toHaveAccessibleDescription(
+              skipFolderTrust ? text.note : `${text.note} ${text.qwen}`,
+            );
+            await field.scrollIntoViewIfNeeded();
+            if (!skipFolderTrust) await frame(page, info, "qwen-start");
+            for (const [name, description] of [
+              ["Claude Code", text.note],
+              ["Codex", `${text.note} ${text.codex}`],
+            ] as const) {
+              await pick(name);
+              await expect(choice).toHaveText(text.full);
+              await expect(choice).toHaveAccessibleDescription(description);
+            }
+
+            await page.goto(workerTab);
+            const { header, row } = await openMenu(page);
+            await expect(row).toHaveAccessibleDescription(
+              skipFolderTrust ? text.full : `${text.full}. ${text.qwen}`,
+            );
+            // The mark says what was asked for, and stays.
+            await expect(
+              header
+                .locator(".worktree-sandbox-mark")
+                .filter({ hasText: text.full }),
+            ).toBeVisible();
+            if (skipFolderTrust) return;
+            await row.scrollIntoViewIfNeeded();
+            await frame(page, info, "qwen-menu");
+            await publishTerminal(page, running("claude_code").terminals[0]!);
+            await expect(row).toHaveAccessibleDescription(text.full);
+          });
 
       test("OpenCode keeps saved values visible until they are cleared", async ({
         page,

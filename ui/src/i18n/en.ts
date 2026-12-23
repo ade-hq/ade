@@ -247,6 +247,7 @@ export const en = {
       "The client will run commands and edit files without asking. With the worktree sandbox off, that reaches everything this user can reach.",
     codexNote:
       "Full access also removes Codex's own sandbox: commands run with no sandbox and no approvals.",
+    qwenTrust: "Qwen Code will ask for permission until it trusts this folder.",
     openCode:
       "Full access is not applied in OpenCode yet. OpenCode runs with its own settings.",
     openCodeBoth:

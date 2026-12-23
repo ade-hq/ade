@@ -60,8 +60,14 @@ export function profilePatch(
 }
 
 /** What full access means for `client`, one sentence a line. */
-export function fullAccessLines(client: Common_AccountClient): string[] {
-  return client === "codex" ? [text.fullNote, text.codexNote] : [text.fullNote];
+export function fullAccessLines(
+  client: Common_AccountClient,
+  folderTrustOff = false,
+): string[] {
+  if (client === "codex") return [text.fullNote, text.codexNote];
+  return client === "qwen_code" && folderTrustOff
+    ? [text.fullNote, text.qwenTrust]
+    : [text.fullNote];
 }
 
 /** The one note on a role's saved values that OpenCode leaves out. */
@@ -73,6 +79,9 @@ export function openCodeNote({
     return language ? strings.answerLanguage.openCode : undefined;
   return language ? text.openCodeBoth : text.openCode;
 }
+
+const runs = ({ state }: Pick<Common_Terminal, "state">) =>
+  state === "running" || state === "starting";
 
 /**
  * Whether the header marks full access. A running agent has what ADE recorded
@@ -87,8 +96,23 @@ export function marksFullAccess(
   saved: Common_RolePermission,
 ): boolean {
   if (!takesPermission(agent.client)) return false;
-  const runs = terminal.state === "running" || terminal.state === "starting";
-  return (runs ? agent.profile?.permission : saved) === "full";
+  return (runs(terminal) ? agent.profile?.permission : saved) === "full";
+}
+
+/** The role's menu: a Qwen Code that runs with full access and may still ask. */
+export function runningTrustNote(
+  terminal: Pick<Common_Terminal, "state">,
+  agent: Pick<Common_AdapterBinding, "client" | "profile">,
+  saved: Common_RolePermission,
+  folderTrustOff: boolean,
+): string | undefined {
+  return folderTrustOff &&
+    agent.client === "qwen_code" &&
+    saved === "full" &&
+    runs(terminal) &&
+    agent.profile?.permission === "full"
+    ? text.qwenTrust
+    : undefined;
 }
 
 /** The role's menu: what stands beside the saved value, if anything does. */

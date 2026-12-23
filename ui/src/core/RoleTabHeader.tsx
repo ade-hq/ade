@@ -94,6 +94,7 @@ import {
   savedPermissionNote,
   shownPermission,
   marksFullAccess,
+  runningTrustNote,
 } from "./role-permission";
 import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
@@ -1698,7 +1699,16 @@ export function RoleTabHeader(props: {
                   <RoleAction
                     label={strings.rolePermission.label}
                     icon={<ShieldIcon />}
-                    hint={[permissionName(saved().permission), permissionNote()]
+                    hint={[
+                      permissionName(saved().permission),
+                      permissionNote(),
+                      runningTrustNote(
+                        props.terminal,
+                        agent(),
+                        saved().permission,
+                        props.controls.folderTrustOff(),
+                      ),
+                    ]
                       .filter(Boolean)
                       .join(". ")}
                     run={closeThen(() => toggleOptions("permission"))}
@@ -1853,6 +1863,7 @@ export function RoleTabHeader(props: {
                 value={saved().permission}
                 busy={props.controls.busy()}
                 note={permissionNote()}
+                folderTrustOff={props.controls.folderTrustOff()}
                 change={(permission) =>
                   props.controls.setProfile(agent().role_id, { permission })
                 }
@@ -1900,6 +1911,7 @@ export function RoleTabHeader(props: {
                       replacementPermission(),
                     )}
                     busy={props.controls.busy()}
+                    folderTrustOff={props.controls.folderTrustOff()}
                     changeLanguage={setReplacementLanguage}
                     changePermission={setReplacementPermission}
                   />

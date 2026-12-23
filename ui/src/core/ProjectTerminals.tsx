@@ -705,6 +705,8 @@ export function createProjectTerminals(
         connected.request("role.set_sandbox", { role_id: roleId, sandbox }),
       );
     },
+    /** The owner turned off that adehq answers the clients' trust questions. */
+    folderTrustOff: () => core.skipFolderTrust() === false,
     /** Both saved values of the role, as a form that starts it opens. */
     savedProfile(key: string): RoleProfileValues {
       const profile = (liveRoles() ?? listedRoles()).find(

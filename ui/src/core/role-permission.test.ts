@@ -28,6 +28,7 @@ afterEach(() => vi.unstubAllGlobals());
 const texts = {
   ru: {
     next: "Применится при следующем запуске",
+    qwen: "Qwen Code будет спрашивать разрешение, пока не доверяет этой папке.",
     unavailable: "Для OpenCode пока недоступно",
     openCode:
       "В OpenCode полный доступ пока не применяется. OpenCode работает со своими настройками.",
@@ -44,6 +45,7 @@ const texts = {
   },
   en: {
     next: "Applies on next start",
+    qwen: "Qwen Code will ask for permission until it trusts this folder.",
     unavailable: "Not available for OpenCode yet",
     openCode:
       "Full access is not applied in OpenCode yet. OpenCode runs with its own settings.",
@@ -187,6 +189,33 @@ describe.each(["ru", "en"] as const)("the lines in %s", (lang) => {
     );
     expect(savedPermissionNote(agent("open_code2"), full)).toBe(words.openCode);
     expect(savedPermissionNote(agent("open_code2"), both)).toBe(words.both);
+  });
+
+  test("a running Qwen Code may ask only while folder trust is off", async () => {
+    const { fullAccessLines, runningTrustNote } = await load(lang);
+    const launched = { answer_language: null, permission: "full" } as const;
+    const note = (
+      state: "running" | "exited",
+      client: Common_AdapterBinding["client"],
+      profile: Common_AdapterBinding["profile"],
+      saved: "full" | "default",
+      off = true,
+    ) => runningTrustNote({ state }, agent(client, profile), saved, off);
+    expect(fullAccessLines("qwen_code", true)[1]).toBe(words.qwen);
+    expect(note("running", "qwen_code", launched, "full")).toBe(words.qwen);
+    // The setting is on, no agent runs, or it was not launched with full access.
+    expect(fullAccessLines("qwen_code", false)).toHaveLength(1);
+    expect(
+      note("running", "qwen_code", launched, "full", false),
+    ).toBeUndefined();
+    expect(note("exited", "qwen_code", launched, "full")).toBeUndefined();
+    expect(note("running", "qwen_code", undefined, "full")).toBeUndefined();
+    // Beside "As the client" the sentence would be about another launch.
+    expect(note("running", "qwen_code", launched, "default")).toBeUndefined();
+    for (const client of ["claude_code", "codex", "antigravity"] as const) {
+      expect(fullAccessLines(client, true)).not.toContain(words.qwen);
+      expect(note("running", client, launched, "full")).toBeUndefined();
+    }
   });
 
   test("the pack confirmation shows full access before the start", async () => {

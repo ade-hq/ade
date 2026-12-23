@@ -618,6 +618,8 @@ export type ControlSetup = {
   paletteSearchTexts?: readonly [held: string, next?: string];
   /** `role.set_profile` answers only when `releaseLanguage` lets it. */
   holdLanguage?: boolean;
+  /** Whether adehq answers the clients' trust questions; without it an older core. */
+  skipFolderTrust?: boolean;
 };
 
 type PaletteSearchEntry = {
@@ -762,6 +764,7 @@ function controlBridge(setup: BridgeSetup) {
     environment: { source: "inherited", warning: null, read_at: setup.at },
     git: { available: true, version: null },
     projects_root: "/projects",
+    skip_folder_trust: setup.skipFolderTrust,
   };
   const control = setup.available
     ? { available: true }

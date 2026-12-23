@@ -173,13 +173,14 @@ export function PermissionField(props: {
   anchored?: boolean;
   /** What the saved value does on this role, where the caller knows it. */
   note?: string;
+  folderTrustOff: boolean;
   change: (value: Common_RolePermission) => void;
 }) {
   const words = strings.rolePermission;
   const id = createUniqueId();
   const warnings = () =>
     props.value === "full" && takesPermission(props.client)
-      ? fullAccessLines(props.client)
+      ? fullAccessLines(props.client, props.folderTrustOff)
       : [];
   const hints = () => {
     const own = takesPermission(props.client) ? [] : [words.unavailable];
@@ -233,6 +234,7 @@ export function RoleProfileFields(props: {
   permission: Common_RolePermission;
   busy?: boolean;
   anchored?: boolean;
+  folderTrustOff: boolean;
   changeLanguage: (value: RoleLanguage) => void;
   changePermission: (value: Common_RolePermission) => void;
 }) {
@@ -258,6 +260,7 @@ export function RoleProfileFields(props: {
             ? openCodeNote(props)
             : undefined
         }
+        folderTrustOff={props.folderTrustOff}
         change={props.changePermission}
       />
     </>

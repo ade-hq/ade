@@ -1203,6 +1203,7 @@ export function StartForm(props: {
                 permission(),
               )}
               busy={busy()}
+              folderTrustOff={props.controls.folderTrustOff()}
               changeLanguage={setLanguage}
               changePermission={setPermission}
             />
