@@ -1149,6 +1149,41 @@ fn a_role_goes_on_once_the_terminal_with_its_conversation_has_ended() {
     );
 }
 
+/// Event: the core is lost while the terminal runs, and the next one cannot say yet whether the
+/// terminal's client is gone. The core after it can.
+#[test]
+fn a_role_waits_for_a_lost_terminal_until_its_client_is_proved_gone() {
+    let (mut fixture, first, plain) = recovered_beside_a_terminal();
+    let role = first["role"]["id"].clone();
+    let machine = fixture.machine.clone();
+    let unproved = |on| machine.set_faults(|faults| faults.members_check_hangs = on);
+    fixture.recover(&json!({"terminal":plain}), false, || unproved(true));
+    let lost = fixture.tab_of(&plain["id"]);
+    assert_eq!(lost["state"], "lost");
+    assert_eq!(lost["survivors"], "possible");
+    fixture.check_is_due(0);
+    poll("the check of the next core", || {
+        (fixture.count("SELECT due_at FROM recovery_episodes") > 0).then_some(())
+    });
+    let recovery = fixture.role_view(&role)["recovery"].clone();
+    assert_eq!(recovery["state"], "waiting", "{recovery}");
+    assert_eq!(recovery["waiting"], "session_open", "{recovery}");
+    assert_eq!(fixture.tab_of(&first["terminal"]["id"])["generation"], 1);
+
+    unproved(false);
+    fixture.restart();
+    let gone = fixture.tab_of(&plain["id"]);
+    assert_eq!(gone["state"], "lost");
+    assert_eq!(gone["survivors"], "none");
+    fixture.check_is_due(0);
+    let tab = fixture.tab_at(2);
+    fixture.assert_identity(&first, &json!({"terminal":tab}));
+    fixture.verify(&json!({"terminal":tab}), "resume");
+    poll("recovered", || {
+        (fixture.role_view(&role)["recovery"]["last"]["outcome"] == "recovered").then_some(())
+    });
+}
+
 #[test]
 fn a_role_whose_conversation_stays_open_for_a_day_says_so() {
     let (mut fixture, first, plain) = recovered_beside_a_terminal();

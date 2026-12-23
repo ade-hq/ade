@@ -217,12 +217,14 @@ impl Saved {
         })
         .await;
         let resumed = ok(&self.resume(&agent).await).clone();
-        self.continued();
+        let running = self.continued();
         assert_eq!(resumed["terminal"]["generation"], 2);
 
         // The tab still names the conversation, and it starts again only once the agent stops.
         let refused = self.start_again(tab).await;
         self.assert_held_by_an_agent(&refused);
+        assert!(self.core.machine.identity_of(running.pid).is_some());
+        assert_eq!(self.state(&resumed["terminal"]), ("running".into(), 2));
         assert_eq!(self.state(tab), ("exited".into(), 1));
         self.stop(&resumed).await;
         ok(&self.start_again(tab).await);

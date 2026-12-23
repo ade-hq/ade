@@ -22,6 +22,7 @@ const SLUG: &str = "projects/-fixture/chats";
 
 /// What the fake `qwen` was started with.
 struct Launch {
+    pid: u32,
     home: Option<PathBuf>,
     runtime: Option<PathBuf>,
     args: Vec<String>,
@@ -66,6 +67,7 @@ fn fixture() -> (Fixture, Launches) {
                     .map(PathBuf::from)
             };
             shared.lock().unwrap().push(Launch {
+                pid: process.pid(),
                 home: path("QWEN_HOME"),
                 runtime: path("QWEN_RUNTIME_DIR"),
                 args,
@@ -936,6 +938,14 @@ fn relaunch_refuses_a_plain_qwen_home_before_admission() {
     assert_eq!(setup.fixture.qw_tab(&tab)["state"], "running");
 }
 
+/// The clients started so far, once there are `count` of them.
+fn clients_started(launches: &Launches, count: usize) -> Vec<u32> {
+    poll("the started clients", || {
+        let pids: Vec<u32> = launches.lock().unwrap().iter().map(|one| one.pid).collect();
+        (pids.len() == count).then_some(pids)
+    })
+}
+
 impl Fixture {
     /// A plain terminal whose program goes on with a saved session, as a past session opens it.
     fn qw_opened(&mut self, session: &str) -> Value {
@@ -970,9 +980,15 @@ fn a_session_open_in_a_plain_terminal_is_not_moved_and_its_agent_is_not_stopped(
         rusqlite::params![setup.id, plain["id"].as_str().unwrap()],
     );
     assert_eq!(changed.unwrap(), 1);
+    let clients = clients_started(&setup.launches, 2);
 
     let reply = setup.request_move();
     setup.fixture.qw_assert_open_in(reply, &plain);
+    // The agent's client and the terminal's both run on, and there is no third.
+    assert_eq!(clients_started(&setup.launches, 2), clients);
+    for pid in clients {
+        assert!(setup.fixture.machine.identity_of(pid).is_some());
+    }
     let running = setup.fixture.qw_tab(&tab);
     assert_eq!(running["state"], "running");
     assert_eq!(running["generation"], generation);
@@ -1018,12 +1034,12 @@ fn a_qwen_agent_waits_for_the_terminal_that_has_its_conversation() {
     });
     ok(fixture.write("agent.stop", target(&first)));
     let plain = fixture.qw_opened(session);
-    let count = || launches.lock().unwrap().len();
-    poll("the terminal's client", || (count() == 2).then_some(()));
+    let clients = clients_started(&launches, 2);
 
     let refused = fixture.relaunch(&first, "resume", json!({}));
     fixture.qw_assert_open_in(refused, &plain);
-    assert_eq!(count(), 2);
+    assert_eq!(clients_started(&launches, 2), clients);
+    assert!(fixture.machine.identity_of(clients[1]).is_some());
     assert_eq!(fixture.qw_tab(&tab)["generation"], 1);
     let core = &fixture.core;
     let mut connection = core.connect();
@@ -1039,7 +1055,12 @@ fn a_qwen_agent_waits_for_the_terminal_that_has_its_conversation() {
     ok(fixture.write("terminal.close", close));
     let resumed = ok(fixture.relaunch(&first, "resume", json!({})));
     assert_eq!(resumed["terminal"]["generation"], 2);
-    poll("the resumed client", || (count() == 3).then_some(()));
+    clients_started(&launches, 3);
+    // The terminal's client and the agent's next one both go on with the agent's first conversation.
+    for launch in &launches.lock().unwrap()[1..] {
+        let resumed = launch.args.windows(2).find(|pair| pair[0] == "--resume");
+        assert_eq!(resumed.unwrap()[1], session);
+    }
 }
 
 /// recovery.md, one recovery authority (ADE-274): taking a Qwen session back
