@@ -193,7 +193,7 @@ test("one button starts Claude Code, whose fresh session is not written yet", as
   const header = roleHeader(agent);
   await expect(
     header.getByRole("button", { name: restartSession }),
-  ).toHaveCount(0);
+  ).toBeDisabled();
   await expect(
     header.getByRole("button", { name: "Перезапустить с новой сессией" }),
   ).toBeEnabled();
