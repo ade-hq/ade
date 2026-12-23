@@ -1,6 +1,6 @@
 // The account moves a role tab shows (accounts.md 5): one record per role, the
 // newest the core has told, and the line for a refused request.
-import type { Common_AccountMove } from "../ipc/wire.generated";
+import type { Common_Account, Common_AccountMove } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
 
@@ -36,6 +36,50 @@ export const keepsFollowing = (
   failedReads: number,
 ): boolean => !settled(move) && failedReads < FAILED_READS_ALLOWED;
 
+/**
+ * An account that keeps its sessions in its own folder, so a session moves
+ * neither from it nor to it (accounts.md 5.5): every Codex or Qwen Code account
+ * the app did not create.
+ */
+export const plainHome = (
+  account: Pick<Common_Account, "client" | "home">,
+): boolean =>
+  (account.client === "codex" || account.client === "qwen_code") &&
+  account.home.origin !== "created";
+
+/**
+ * Another account that a move could use, its origin aside. The core refuses one
+ * with an overage or without a sign-in (accounts.md 5.3).
+ */
+const usable = (
+  account: Common_Account,
+  currentId: string | undefined,
+): boolean =>
+  account.id !== currentId &&
+  account.kind === "subscription" &&
+  account.overage === "none" &&
+  account.sign_in.state !== "signed_out" &&
+  account.sign_in.state !== "expired";
+
+/** The accounts a move by hand offers. */
+export function moveTargets(
+  accounts: readonly Common_Account[],
+  currentId: string | undefined,
+): Common_Account[] {
+  const current = accounts.find((account) => account.id === currentId);
+  if (current && plainHome(current)) return [];
+  return accounts.filter(
+    (account) => usable(account, currentId) && !plainHome(account),
+  );
+}
+
+/** Whether an account is left out of the targets for its origin alone. */
+export const originBars = (
+  accounts: readonly Common_Account[],
+  currentId: string | undefined,
+): boolean =>
+  accounts.some((account) => usable(account, currentId) && plainHome(account));
+
 const text = strings.terminal.role;
 
 export const moveSkipText = (reason: string) =>
@@ -45,6 +89,9 @@ export const moveSkipText = (reason: string) =>
 export const moveErrorText: ErrorTexts = (code, details) => {
   if (code === "move_not_supported" && details.reason === "codex_trust_pending")
     return strings.terminal.role.moveCodexTrustPending;
+  // The core does not say which of the two accounts it is.
+  if (code === "move_not_supported" && details.reason === "plain_home")
+    return text.movePlainHome;
   if (code !== "no_move_target") return undefined;
   const one = details.skipped;
   const reason =

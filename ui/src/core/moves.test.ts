@@ -2,7 +2,7 @@
 // that replaces a newer one shows a finished move at a step it has passed; a
 // refusal without its reason leaves the owner guessing why the account failed.
 import { describe, expect, test } from "vitest";
-import type { Common_AccountMove } from "../ipc/wire.generated";
+import type { Common_Account, Common_AccountMove } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
   keepsFollowing,
@@ -10,6 +10,9 @@ import {
   moveKey,
   moveSkipText,
   moveStepText,
+  moveTargets,
+  originBars,
+  plainHome,
   settled,
   withMove,
 } from "./moves";
@@ -134,6 +137,17 @@ describe("the refusal of a target", () => {
     expect(said).toContain("/hooks");
   });
 
+  test("an account with its sessions in its own folder has its own line", () => {
+    const said = moveErrorText("move_not_supported", { reason: "plain_home" });
+    expect(said).toBe(strings.terminal.role.movePlainHome);
+    // The way that is left, in words that also fit the handover's own panel.
+    expect(said).toMatch(/замените агента|replace the agent/);
+    expect(moveErrorText("conflict", { reason: "plain_home" })).toBe(undefined);
+    expect(moveErrorText("move_not_supported", { reason: "no_resume" })).toBe(
+      undefined,
+    );
+  });
+
   test("leaves other refusals and unknown reasons to the general line", () => {
     expect(moveErrorText("conflict", { skipped: { reason: "home" } })).toBe(
       undefined,
@@ -154,5 +168,116 @@ describe("the refusal of a target", () => {
     expect(moveStepText({ ...qwen, state: "verifying" })).toBe(
       strings.terminal.role.moveStep.verifying,
     );
+  });
+});
+
+describe("the accounts a move offers", () => {
+  const account = (
+    id: string,
+    client: Common_Account["client"],
+    origin: Common_Account["home"]["origin"],
+    patch: Partial<Common_Account> = {},
+  ): Common_Account => ({
+    id,
+    client,
+    label: id,
+    kind: "subscription",
+    overage: "none",
+    home: {
+      path: `/accounts/${id}`,
+      canonical_path: `/accounts/${id}`,
+      location: origin === "created" ? "ade" : "elsewhere",
+      origin,
+      state: "ok",
+    },
+    is_default: false,
+    sign_in: {
+      state: "signed_in",
+      source: "vendor_status",
+      method: null,
+      checked_at: "2026-12-10T10:00:00.000Z",
+      identity: null,
+      plan: null,
+      expires_at: null,
+    },
+    limits: null,
+    projection: "none",
+    created_at: "2026-12-10T10:00:00.000Z",
+    updated_at: "2026-12-10T10:00:00.000Z",
+    ...patch,
+  });
+  const offered = (accounts: Common_Account[], current: string) =>
+    moveTargets(accounts, current).map(({ id }) => id);
+
+  for (const client of ["codex", "qwen_code"] as const) {
+    test(`${client}: an account the app did not create is not a target`, () => {
+      const accounts = [
+        account("current", client, "created"),
+        account("created", client, "created"),
+        account("adopted", client, "adopted"),
+      ];
+      expect(offered(accounts, "current")).toEqual(["created"]);
+      expect(accounts.map(plainHome)).toEqual([false, false, true]);
+    });
+
+    test(`${client}: a session on such an account has no target`, () => {
+      const accounts = [
+        account("adopted", client, "adopted"),
+        account("created", client, "created"),
+      ];
+      expect(offered(accounts, "adopted")).toEqual([]);
+    });
+  }
+
+  test("the origin is the reason when nothing else bars the account", () => {
+    const accounts = [
+      account("current", "codex", "created"),
+      account("overage", "codex", "created", { overage: "possible" }),
+      account("adopted", "codex", "adopted"),
+    ];
+    expect(offered(accounts, "current")).toEqual([]);
+    expect(originBars(accounts, "current")).toBe(true);
+  });
+
+  test("the origin is not the reason when each account is barred without it", () => {
+    const signIn = account("any", "codex", "adopted").sign_in;
+    const accounts = [
+      account("current", "codex", "created"),
+      account("created", "codex", "created", { overage: "possible" }),
+      account("adopted", "codex", "adopted", { overage: "possible" }),
+      account("key", "codex", "adopted", { kind: "api_key" }),
+      account("out", "codex", "adopted", {
+        sign_in: { ...signIn, state: "signed_out" },
+      }),
+      account("expired", "codex", "adopted", {
+        sign_in: { ...signIn, state: "expired" },
+      }),
+    ];
+    expect(offered(accounts, "current")).toEqual([]);
+    expect(originBars(accounts, "current")).toBe(false);
+  });
+
+  test("Claude Code moves from and to an account the app did not create", () => {
+    const accounts = [
+      account("current", "claude_code", "adopted"),
+      account("other", "claude_code", "adopted"),
+    ];
+    expect(offered(accounts, "current")).toEqual(["other"]);
+  });
+
+  test("an account the core would refuse for its plan or sign-in is left out", () => {
+    const signIn = account("any", "codex", "created").sign_in;
+    const accounts = [
+      account("current", "codex", "created"),
+      account("key", "codex", "created", { kind: "api_key" }),
+      account("overage", "codex", "created", { overage: "possible" }),
+      account("out", "codex", "created", {
+        sign_in: { ...signIn, state: "signed_out" },
+      }),
+      account("expired", "codex", "created", {
+        sign_in: { ...signIn, state: "expired" },
+      }),
+    ];
+    expect(offered(accounts, "current")).toEqual([]);
   });
 });
