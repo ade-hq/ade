@@ -11,6 +11,7 @@ Rules that bind this contract:
 - **[owner]** Linux, macOS and Windows from the start. Every engine row exists on every OS, and a row that cannot run says why.
 - **[owner]** A GPU claim needs live evidence on that OS, backend and card. Until then the row shows «GPU verification pending» and offers no accelerated Install or Run.
 - Core enforces the rule above as well as the page: on a row that is not `verified`, core refuses a `start` whose placement lists devices, and an `install` of a row without a CPU path, with `unsupported`, `details: {what: "gpu_verification", engine, backend}`.
+- The run that records the GPU evidence starts the adapter from the ignored `real_` test, not through the `engine` action: core refuses a start on the card until the row is `verified`, so the action cannot record the evidence that row needs.
 - **[owner]** Fixture-backed code can merge before the GPU evidence.
 - Every field this contract adds is optional on the snapshot. An older core omits it and the page shows what it showed before.
 
@@ -49,7 +50,13 @@ Rules that bind this contract:
 
 Each backend of an engine is its own row: Strata on Windows has a `hip` row and a `cuda13` row. Rows keep the order of the table in section 3.
 
-The rows of one engine share one slot of the package store and of the supervisor, so at most one of them has a build. That row, the one of the active or else the staged build, carries `install`, `version`, `process` and the optional fields above. Every other row of the engine shows `install: "not_installed"`, `version: null` and `process: "stopped"`. Installing another backend's build replaces the slot's build, as an update does.
+The rows of one engine share one slot of the package store and of the supervisor. The row of the active build, or else of the staged build, carries `install`, `version`, `process` and the optional fields above. While the build of one backend is active and the build of another backend is installing or staged:
+
+- the row of the second backend shows its own `install` (`installing` or `staged`), `progress` and `failure`;
+- `version` and `process` stay on the row of the active build;
+- `start` with the backend of the second row starts that staged build. When it does not become ready, the `failure` is on the second row and the active build runs again.
+
+Every other row of the engine shows `install: "not_installed"`, `version: null` and `process: "stopped"`. Installing another backend's build replaces the slot's build, as an update does.
 
 ### 2.2 Device (`devices[]`, `$defs/device`)
 
@@ -130,7 +137,7 @@ The Strata bridge (#50) names these types; the shared module keeps the names, an
 - `EffectiveBackend {platform, backend, variant, gpu}`: the reviewed build of the attested instance.
 - `ModelReadiness` (`ready`, `unloaded`, `unknown`) and `Telemetry {backend, model, readiness, devices}`.
 - `ServingError`: `invalid_settings`, `runtime`, `engine_mismatch`, `not_serving`, `request`, `interrupted`. An adapter's own failures, such as Strata's `bridge`, wrap it in the adapter's error.
-- The answer reader: server-sent events of `/v1/chat/completions`, with proxies and redirects disabled. It accepts a chunk that ends anywhere, also inside a character, and hands each piece to the caller as it arrives, in order: `AnswerDelta::Text`, `AnswerDelta::ToolCall` with one element of `delta.tool_calls` for the engine's parser (20-A), or `AnswerDelta::Finish` with the `finish_reason` of a choice. A null `delta` or `tool_calls` counts as absent. The adapter reads `Finish`: `length` means the token limit cut the answer, and the adapter reports it as cut, never as complete. An error event (an `event: error` field or an `error` key in the data), an event over 1 MiB, invalid JSON, 120 s of silence or an end before `[DONE]` is `interrupted`; a partial answer is never complete.
+- The answer reader: server-sent events of `/v1/chat/completions`, with proxies and redirects disabled. It accepts a chunk that ends anywhere, also inside a character, and hands each piece to the caller as it arrives, in order: `AnswerDelta::Text`, `AnswerDelta::ToolCall` with one element of `delta.tool_calls` for the engine's parser (20-A), or `AnswerDelta::Finish` with the `finish_reason` of a choice. A null `delta` or `tool_calls` counts as absent. The adapter reads `Finish`: `length` means the token limit cut the answer, and the adapter reports it as cut, never as complete. An error event (an `event: error` field or an `error` key in the data), an event over 1 MiB, invalid JSON, 120 s of silence or an end before `[DONE]` is `interrupted`; a partial answer is never complete. The reader is built for one choice: ADE never requests several answers.
 
 Every serving adapter keeps the rules of the Strata bridge (local-models.md, Strata serving bridge, Two processes and Stop and recovery):
 
