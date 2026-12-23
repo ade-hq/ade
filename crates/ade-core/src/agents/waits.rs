@@ -13,13 +13,16 @@ use crate::{
 
 /// Several agents starting at once on a busy machine report late.
 const START_BOUND: i64 = 60_000;
+/// Codex reports nothing before its first turn, and its screen moves all through a turn. So a
+/// start with a first message that has drawn nothing for this long stands at a question.
+const SILENT_START_BOUND: i64 = 300_000;
 /// ADE tries its own move first where the project asks for it.
 const OWN_MOVE_BOUND: i64 = 60_000;
 /// Claude Code often goes on by itself at the reset.
 const RESUME_BOUND: i64 = 60_000;
 
-/// The permission request that is open now, where the state alone cannot tell it from the one
-/// before.
+/// What the terminal shows beside the stored state: the permission request that is open now, where
+/// the state alone cannot tell it from the one before, and a start that stands still.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Asked {
     /// The id that a managed dialogue has for its request.
@@ -28,6 +31,8 @@ pub(crate) struct Asked {
     pub question: bool,
     /// When a raw terminal asked again after the person had answered there.
     pub again_at: Option<i64>,
+    /// For how many milliseconds a terminal with no turn yet has shown nothing.
+    pub silent: Option<i64>,
 }
 
 pub(crate) struct Tab<'a> {
@@ -36,6 +41,8 @@ pub(crate) struct Tab<'a> {
     pub state: State,
     pub generation: u64,
     pub binding: &'a AdapterBinding,
+    /// The launch carried the first message.
+    pub prompted: bool,
     pub asked: Asked,
 }
 
@@ -113,8 +120,8 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
         AdapterState::Starting | AdapterState::Unknown
             if runs
                 && pending
-                && reports_at_start(binding)
-                && now.saturating_sub(since) >= START_BOUND =>
+                && (reports_at_start(binding) && now.saturating_sub(since) >= START_BOUND
+                    || silent_start(tab)) =>
         {
             return Some(wait(WaitReason::StartUnconfirmed, "start_unconfirmed"));
         }
@@ -135,6 +142,15 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
         && binding.state == AdapterState::AtLimit
         && stands_since(binding, since, now).is_some_and(|at| now.saturating_sub(at) >= own_move))
     .then(|| wait(WaitReason::Limit, "limit"))
+}
+
+fn silent_start(tab: &Tab) -> bool {
+    tab.prompted
+        && tab.binding.client == AccountClient::Codex
+        && tab
+            .asked
+            .silent
+            .is_some_and(|for_ms| for_ms >= SILENT_START_BOUND)
 }
 
 /// Only these clients report before the first message, so only their silence says something. A
@@ -219,6 +235,7 @@ mod tests {
             state: State::Running,
             generation: 3,
             binding,
+            prompted: false,
             asked: Asked::default(),
         }
     }
@@ -282,6 +299,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_codex_start_with_a_message_waits_once_its_screen_stands_still() {
+        let start = |state, verification, prompted, silent| {
+            let binding = binding(Codex, state, verification);
+            let tab = Tab {
+                prompted,
+                asked: Asked {
+                    silent,
+                    ..Asked::default()
+                },
+                ..tab(&binding)
+            };
+            rule(&tab, &Moves::default(), AT + 3_600_000).map(|wait| wait.reason)
+        };
+        let waits = Some(WaitReason::StartUnconfirmed);
+        let bound = Some(SILENT_START_BOUND);
+        assert_eq!(start(Starting, Pending, true, bound), waits);
+        assert_eq!(start(Unknown, Pending, true, bound), waits);
+        // Its screen moved, so a turn may run that no hook reports.
+        let moved = Some(SILENT_START_BOUND - 1);
+        assert_eq!(start(Starting, Pending, true, moved), None);
+        // A turn has ended.
+        assert_eq!(start(Starting, Pending, true, None), None);
+        // Nothing was asked of it, so it is right to be silent.
+        assert_eq!(start(Unknown, Pending, false, bound), None);
+        assert_eq!(start(WaitingInput, Verified, true, bound), None);
     }
 
     #[test]

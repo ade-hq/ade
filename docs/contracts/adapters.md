@@ -359,7 +359,7 @@ The state is for display. Operations that must not interrupt work use confirmed 
 | --- | --- | --- |
 | `starting` | Spawned; no report or record yet. | spinner |
 | `running` | A turn is in progress. | "working" |
-| `waiting_input` | The last turn's end was reported. It does not prove idle: another `Stop` hook can continue the turn. It is no wait (waiting.md 3). | "waiting for you" in the tab's header, "finished its turn" on the project's card |
+| `waiting_input` | The last turn's end was reported. It does not prove idle: another `Stop` hook can continue the turn. It is no wait (waiting.md 3). | "idle", also right after a start with no turn yet |
 | `waiting_approval` | The agent CLI asks the owner to approve a tool call or answer a form. | "needs approval", listed in «Ждёт вас» by waiting.md |
 | `at_limit` | A limit stopped the turn. `limit` carries its kind and, when known, the reset time; the account record's limit reading (ADE-14) supplies the reset time when the agent CLI's report has none. | "limit, resets at …", listed in «Ждёт вас» unless the work goes on by itself (waiting.md 2) |
 | `ended` | The process exited. The tab is `exited` or `lost` (I3). | "stopped" |

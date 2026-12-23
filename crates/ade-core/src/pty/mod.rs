@@ -1013,6 +1013,7 @@ impl Manager {
                     state: terminal.state,
                     generation: terminal.generation,
                     binding: &adapter.binding,
+                    prompted: adapter.prompt_passed(),
                     asked: self.asked(&terminal.id, terminal.generation),
                 },
                 now(),

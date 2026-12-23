@@ -2441,7 +2441,7 @@ test.describe("account move", () => {
         ) => void;
         update(next);
       }, updated);
-      await expect(header.getByText("Ждёт вас", { exact: true })).toBeVisible();
+      await expect(header.getByText("Свободен", { exact: true })).toBeVisible();
       await expect(list).toBeVisible();
       expect(
         await page.evaluate(() =>

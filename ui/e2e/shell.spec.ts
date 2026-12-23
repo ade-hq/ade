@@ -1213,7 +1213,7 @@ for (const width of [320, 390, 768, 1440]) {
         hasText: "payments-gateway",
       });
       await expect(payments.locator(".project-item-line")).toHaveText(
-        "main · Claude Code упёрся в лимит",
+        "main · Claude Code лимит исчерпан",
       );
       await expect(payments.locator(".project-item-figures")).toHaveText(
         /^\s*30\s*·\s*5\s*$/,

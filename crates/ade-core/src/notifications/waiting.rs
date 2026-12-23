@@ -75,16 +75,18 @@ impl Asks {
                 ("Codex спрашивает о хуках adehq", "Открыть запрос")
             }
             (Self::Limit, Language::English) => (
-                "Stopped at a usage limit and waits for you",
+                "Usage limit reached: the agent waits for you",
                 "Open in Overview",
             ),
-            (Self::Limit, Language::Russian) => ("Упёрся в лимит и ждёт вас", "Открыть в «Обзоре»"),
+            (Self::Limit, Language::Russian) => {
+                ("Лимит исчерпан, агент ждёт вас", "Открыть в «Обзоре»")
+            }
             (Self::MoveBlocked, Language::English) => (
-                "Stopped at a usage limit: no account to move to",
+                "Usage limit reached: no account to move to",
                 "Open in Overview",
             ),
             (Self::MoveBlocked, Language::Russian) => (
-                "Упёрся в лимит: нет аккаунта для переноса",
+                "Лимит исчерпан: нет аккаунта для переноса",
                 "Открыть в «Обзоре»",
             ),
             (Self::StartUnconfirmed, Language::English) => (
@@ -96,10 +98,10 @@ impl Asks {
                 "Открыть в «Обзоре»",
             ),
             (Self::TurnEnded, Language::English) => {
-                ("Finished its turn: look at the answer", "Open terminal")
+                ("Turn finished: look at the answer", "Open terminal")
             }
             (Self::TurnEnded, Language::Russian) => {
-                ("Закончил ход: посмотрите ответ", "Открыть терминал")
+                ("Ход закончен: посмотрите ответ", "Открыть терминал")
             }
         }
     }

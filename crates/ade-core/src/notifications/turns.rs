@@ -33,6 +33,10 @@ pub(super) struct Turns {
 }
 
 impl Turns {
+    pub(super) fn begun(&self) -> bool {
+        self.begun
+    }
+
     /// The client reports the message of a turn, some of them again before each model request.
     pub(super) fn began(&mut self, message: Option<&str>, briefed: bool, typed: Typed, at: i64) {
         let message = message.map(digest);

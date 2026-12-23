@@ -221,16 +221,16 @@ impl Manager {
                 let (id, question) = runtime.open_request()?;
                 Some((id.to_owned(), question))
             });
-        let (again_at, question) = process
+        let mut asked = process
             .agent
             .as_ref()
             .map(crate::notifications::Agent::asked_in_terminal)
             .unwrap_or_default();
-        Asked {
-            question: request.as_ref().map_or(question, |(_, question)| *question),
-            request: request.map(|(id, _)| id),
-            again_at,
+        if let Some((id, question)) = request {
+            asked.request = Some(id);
+            asked.question = question;
         }
+        asked
     }
 
     pub(crate) fn dialogue_turn(

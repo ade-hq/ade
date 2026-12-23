@@ -95,13 +95,13 @@ fn each_wait_and_a_finished_turn_have_words_in_both_languages() {
         ),
         (
             WaitReason::Limit,
-            "Stopped at a usage limit and waits for you",
-            "Упёрся в лимит и ждёт вас",
+            "Usage limit reached: the agent waits for you",
+            "Лимит исчерпан, агент ждёт вас",
         ),
         (
             WaitReason::MoveBlocked,
-            "Stopped at a usage limit: no account to move to",
-            "Упёрся в лимит: нет аккаунта для переноса",
+            "Usage limit reached: no account to move to",
+            "Лимит исчерпан: нет аккаунта для переноса",
         ),
         (
             WaitReason::StartUnconfirmed,
@@ -115,11 +115,11 @@ fn each_wait_and_a_finished_turn_have_words_in_both_languages() {
     }
     assert_eq!(
         Asks::TurnEnded.words(English),
-        ("Finished its turn: look at the answer", "Open terminal")
+        ("Turn finished: look at the answer", "Open terminal")
     );
     assert_eq!(
         Asks::TurnEnded.words(Russian),
-        ("Закончил ход: посмотрите ответ", "Открыть терминал")
+        ("Ход закончен: посмотрите ответ", "Открыть терминал")
     );
 }
 

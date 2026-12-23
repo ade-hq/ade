@@ -78,6 +78,7 @@ impl Agent {
             state: State::Running,
             generation: 1,
             binding: &adapter.binding,
+            prompted: adapter.prompt_passed(),
             asked,
         };
         let wait = waits::read(&store, &tab, crate::supervisor::now()).unwrap();

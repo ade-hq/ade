@@ -17,7 +17,7 @@ use crate::{
     agents::{
         managed::QUESTION_TOOL,
         prompt_text,
-        waits::{self, Tab},
+        waits::{self, Asked, Tab},
     },
     claude::Generation,
     lan::records,
@@ -90,12 +90,36 @@ struct Activity {
 }
 
 impl Activity {
+    fn new(head: u64, time: Instant) -> Self {
+        Self {
+            episode: Episode::default(),
+            head,
+            since: time,
+            turns: Turns::default(),
+            answered: false,
+            asked_again_at: None,
+            question: false,
+            told: BTreeSet::new(),
+            shown: None,
+            next_look: time,
+            seen_turn: (None, None),
+        }
+    }
+
     fn observe_output(&mut self, head: u64, time: Instant) {
         if head > self.head {
             self.head = head;
             self.since = time;
             self.episode.record(Signal::Output);
         }
+    }
+
+    /// For how long the terminal has shown nothing and taken no input, before its first turn.
+    fn silent(&self, time: Instant) -> Option<i64> {
+        (!self.turns.begun()).then(|| {
+            let quiet = time.saturating_duration_since(self.since);
+            i64::try_from(quiet.as_millis()).unwrap_or(i64::MAX)
+        })
     }
 }
 
@@ -134,19 +158,7 @@ impl Agent {
             role: role_tab,
             hook,
             dialogue,
-            activity: Mutex::new(Activity {
-                episode: Episode::default(),
-                head,
-                since: Instant::now(),
-                turns: Turns::default(),
-                answered: false,
-                asked_again_at: None,
-                question: false,
-                told: BTreeSet::new(),
-                shown: None,
-                next_look: Instant::now(),
-                seen_turn: (None, None),
-            }),
+            activity: Mutex::new(Activity::new(head, Instant::now())),
         })
     }
 
@@ -157,19 +169,25 @@ impl Agent {
         activity.answered = true;
     }
 
-    /// When the terminal asked again, and whether its request is a question.
-    pub(crate) fn asked_in_terminal(&self) -> (Option<i64>, bool) {
+    /// What the raw terminal itself shows.
+    pub(crate) fn asked_in_terminal(&self) -> Asked {
         let activity = self.activity.lock().expect("agent activity poisoned");
-        (activity.asked_again_at, activity.question)
+        Asked {
+            request: None,
+            question: activity.question,
+            again_at: activity.asked_again_at,
+            silent: activity.silent(Instant::now()),
+        }
     }
 
     /// The caller holds the tab's lifecycle lock and not the store's.
     pub(crate) fn observe(&self, service: &Arc<Service>, head: u64, time: Instant) {
-        if self.role {
-            return self.look(service, time);
-        }
         let mut activity = self.activity.lock().expect("agent activity poisoned");
         activity.observe_output(head, time);
+        if self.role {
+            drop(activity);
+            return self.look(service, time);
+        }
         if time.saturating_duration_since(activity.since) >= QUIET_AFTER {
             self.record(service, &mut activity.episode, Signal::Quiet);
         }
@@ -250,6 +268,7 @@ impl Agent {
                 state: State::Running,
                 generation: self.generation,
                 binding: &adapter.binding,
+                prompted: adapter.prompt_passed(),
                 asked,
             };
             let Ok(wait) = waits::read(&store, &tab, now()) else {
@@ -554,5 +573,27 @@ fn classify(report: &ReportArgs) -> Option<Signal> {
         (QwenHook, Some("Stop")) => Some(Signal::Ready),
         (CodexNotify, None) if body.get("type")? == "agent-turn-complete" => Some(Signal::Ready),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_terminal_is_silent_from_its_last_output_until_its_first_turn() {
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let mut activity = Activity::new(0, start);
+        assert_eq!(activity.silent(after(300)), Some(300_000));
+        activity.observe_output(10, after(100));
+        activity.observe_output(10, after(200));
+        assert_eq!(activity.silent(after(300)), Some(200_000));
+        // Codex without ADE's hooks says only that a turn ended.
+        let typed = Typed::default();
+        activity
+            .turns
+            .completed(["Fix the tests"], true, typed, None);
+        assert_eq!(activity.silent(after(900)), None);
     }
 }

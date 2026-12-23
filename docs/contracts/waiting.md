@@ -20,9 +20,11 @@ The first that holds is the tab's wait.
 | `hooks_question` | Codex runs in `waiting_approval` with a `pending` binding: before the binding it can only ask about ADE's hooks (homes.md 3.3) | the state's start |
 | `permission` | any client runs in `waiting_approval` | the request's id in a managed dialogue (adapters.md 13.6); in a raw terminal the state's start, or the first request after the person typed there |
 | `question` | the same, and the request is Claude Code's question tool (`AskUserQuestion`). It raises `PermissionRequest` at once, in a managed dialogue and in a raw terminal; for the terminal the core remembers the tool of the open request in memory | as for `permission` |
-| `start_unconfirmed` | Claude Code or Qwen Code runs in `starting` or `unknown` with a `pending` binding for 60 s. It goes by itself when the report comes | the state's start |
+| `start_unconfirmed` | Claude Code or Qwen Code runs in `starting` or `unknown` with a `pending` binding for 60 s. It goes by itself when the report comes. For Codex, see below | the state's start |
 | `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5) | the block's id |
 | `limit` | the client runs in `at_limit` and nothing goes on by itself, see below | the state's start |
+
+Codex reports nothing before its first turn, so its silence after a start without a first message is normal. A start with one is `start_unconfirmed` when Codex is still `starting` or `unknown` with a `pending` binding, no turn has been reported and the terminal has had neither output nor input for five minutes, as at its question about the folder. Its screen moves all through a turn, so a turn that no hook reports, as with an account that has none of ADE's, is no wait. New output, such as a redraw when the tab is opened, ends the wait and starts the five minutes again; the notice still comes once.
 
 A limit after which work goes on without the person is not a wait:
 
@@ -37,7 +39,7 @@ Below 2.1.335, and where the version is not known, ADE leaves the hook out: an o
 
 - A finished turn (`waiting_input`), however long ago it ended. No row, no number.
 - A start that failed: whoever started it gets the error.
-- Codex, Antigravity and OpenCode saying nothing after the start: they report only from the first message on.
+- Codex without a first message, Antigravity and OpenCode saying nothing after the start: they report only from the first message on.
 - Claude Code or Qwen Code with its hooks known to be off (`hooks_disabled`, `unsupported_version`): the tab says so itself.
 - A tab without a role. The core has no binding for it. Claude Code and Codex there keep the notices of core-ipc.md 4.9.
 
@@ -47,7 +49,7 @@ One for each `id`, for every client, in the language of the interface, over the 
 
 These replace, for a role's tab, the notices of a waiting episode: "Waiting for your input", "Waiting for your approval", the limit and five minutes without output.
 
-**A finished turn** has a notice of its own, «Закончил ход: посмотрите ответ». A press opens the tab: `?project=<project>&tab=worktree&terminal=<terminal>`. Only the single agent of a project and the PM of a team have it, and only for a turn that the person's own message started; where that cannot be known, the single agent still has it and the PM does not (below). A turn from the launch prompt, from mail, a task or a timer is silent, and so is one that ended with an error or that the person interrupted.
+**A finished turn** has a notice of its own, «Ход закончен: посмотрите ответ». A press opens the tab: `?project=<project>&tab=worktree&terminal=<terminal>`. Only the single agent of a project and the PM of a team have it, and only for a turn that the person's own message started; where that cannot be known, the single agent still has it and the PM does not (below). A turn from the launch prompt, from mail, a task or a timer is silent, and so is one that ended with an error or that the person interrupted.
 
 ADE types no message into a terminal (control.md 7.2). So the core compares what the client says about the turn with what the person typed there:
 
