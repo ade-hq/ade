@@ -24,7 +24,7 @@ use crate::{
 pub const POLICY_FILE: &str = "pick-policy.json";
 pub const MAX_POLICY_BYTES: usize = 256 * 1024;
 /// Raise it when the same policy and snapshot can give another pick.
-pub const ENGINE_VERSION: u32 = 2;
+pub const ENGINE_VERSION: u32 = 3;
 
 const DEFAULT: &str = include_str!("default-policy.json");
 const SCHEMA: &str = include_str!("../../../../contracts/core-ipc/pick-policy.schema.json");
