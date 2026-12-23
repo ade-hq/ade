@@ -33,6 +33,8 @@ pub(crate) const SETTINGS_FILE: &str = "agy-settings.json";
 /// The folder passed with `--add-dir`: a workspace that holds ADE's hooks plugin.
 pub(crate) const WORKSPACE_DIR: &str = "agy-workspace";
 const PLUGIN_DIR: &str = ".agents/plugins/ade";
+/// The introduction, relative to the plugin (adapters.md 4.6).
+const RULE_FILE: &str = "rules/introduction.md";
 const EVENTS: &[&str] = &[
     "SessionStart",
     "PreInvocation",
@@ -73,20 +75,22 @@ pub(crate) fn agy_home(owner_home: &Path) -> PathBuf {
 }
 
 /// The files of a generation that ADE wrote, relative to its directory, for the clean-up.
-pub(crate) fn generated_files() -> [PathBuf; 3] {
+pub(crate) fn generated_files() -> [PathBuf; 4] {
     [
         PathBuf::from(SETTINGS_FILE),
         Path::new(WORKSPACE_DIR)
             .join(PLUGIN_DIR)
             .join("plugin.json"),
         Path::new(WORKSPACE_DIR).join(PLUGIN_DIR).join("hooks.json"),
+        Path::new(WORKSPACE_DIR).join(PLUGIN_DIR).join(RULE_FILE),
     ]
 }
 
 /// The folders under the generation's directory, deepest first.
-pub(crate) fn generated_dirs() -> [PathBuf; 4] {
+pub(crate) fn generated_dirs() -> [PathBuf; 5] {
     let plugin = Path::new(WORKSPACE_DIR).join(PLUGIN_DIR);
     [
+        plugin.join("rules"),
         plugin.clone(),
         plugin
             .parent()
@@ -272,6 +276,7 @@ pub(crate) fn launch(
         }),
         settings,
         files,
+        texts: Vec::new(),
         recorded,
     })
 }
@@ -328,6 +333,17 @@ fn plugin_files(forwarder: &str) -> Vec<(PathBuf, Value)> {
         ),
         (dir.join("hooks.json"), json!({ "ade": hooks })),
     ]
+}
+
+/// An always-on rule of the workspace plugin: its place in the generation's directory and its text.
+/// The vendor documents plugin rules; ADE has not recorded one in a run (adapters.md 4.6).
+pub(super) fn introduction_rule(text: &str) -> (PathBuf, String) {
+    (
+        Path::new(WORKSPACE_DIR).join(PLUGIN_DIR).join(RULE_FILE),
+        format!(
+            "---\ntrigger: always_on\ndescription: \"The project and the app this agent runs in\"\n---\n\n{text}\n"
+        ),
+    )
 }
 
 impl LaunchPlan {

@@ -254,6 +254,8 @@ export function ModelPicker(props: {
                   {
                     value: listed(props.model),
                     label: modelName(props.model),
+                    // Without a list there is nothing to miss it in.
+                    hint: source() ? text.notListed : undefined,
                     description: props.model,
                     disabled: true,
                   },

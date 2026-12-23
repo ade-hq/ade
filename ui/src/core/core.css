@@ -396,6 +396,10 @@
   overflow-wrap: anywhere;
 }
 
+.more-menu-list > .terminal-launch-hint {
+  padding: 0 var(--space-4) var(--space-1);
+}
+
 .terminals-empty {
   margin: 0;
   padding-block: var(--space-2);
@@ -809,6 +813,8 @@
   inset-block-start: 0;
   inset-inline-start: 0;
   overflow-y: auto;
+  /* growAbove keeps the rows in place; the browser would do it a second time. */
+  overflow-anchor: none;
   overscroll-behavior: contain;
   display: grid;
   gap: 0.125rem;
@@ -822,6 +828,13 @@
 
 .role-tab-menu[hidden] {
   display: none;
+}
+
+/* A phone's small text is larger: the reasons get the width it has to give. */
+@media (max-width: 43.99rem) {
+  .role-tab-menu {
+    inline-size: min(22rem, calc(100vw - 1rem));
+  }
 }
 
 .role-tab-menu .role-tab-action {
@@ -847,24 +860,44 @@
   padding-block-start: var(--space-1);
 }
 
-.role-tab-menu .role-tab-action[data-unavailable] {
-  visibility: hidden;
+/* Why the items under it are grey (ADE-483), in view while the menu scrolls. */
+.role-menu-line {
+  position: sticky;
+  z-index: 1;
+  inset-block-start: 0;
+  margin: 0;
+  padding: var(--space-1) var(--space-4) var(--space-2);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1rem;
+  overflow-wrap: break-word;
 }
 
-/* A disabled row that says why (ADE-281 review B14): under its label, past
-   the icon, as the button pads them. The row keeps this one line, empty
-   while it can run, so the actions below never move (B9); a longer reason
-   ends in an ellipsis, whole in its tooltip and the button's description. */
+/* What an action does or why it cannot run (ADE-281 review B14, ADE-482):
+   under its label, past the icon, as the button pads them, on as many lines
+   as it needs. */
 .role-tab-menu .role-tab-action > .role-action-reason {
-  overflow: hidden;
-  block-size: 1rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   margin-block-end: var(--space-1);
   padding-inline: calc(var(--space-4) + 1rem + var(--space-2)) var(--space-4);
   color: var(--text-muted);
   font-size: var(--text-xs);
   line-height: 1rem;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: break-word;
+}
+
+/* The longest line of this opening, unseen, holds the row's height, so the
+   actions below never move while a reason comes and goes (B9). */
+.role-tab-menu .role-action-reason > span,
+.role-tab-menu .role-action-reason::after {
+  grid-area: 1 / 1;
+}
+
+.role-tab-menu .role-action-reason::after {
+  content: attr(data-kept);
+  visibility: hidden;
 }
 
 .role-tab-menu .role-tab-action > button.danger {

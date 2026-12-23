@@ -736,6 +736,7 @@ export function ProjectTerminals(props: {
       )}
     </Show>
   );
+  const respawnReason = createUniqueId();
   const endedAgent = () => {
     const current = terminal();
     return current &&
@@ -1213,10 +1214,16 @@ export function ProjectTerminals(props: {
                   <button
                     type="button"
                     disabled={busy()}
+                    aria-describedby={busy() ? respawnReason : undefined}
                     onClick={() => props.controls.respawn(current())}
                   >
                     {text.respawn}
                   </button>
+                  <Show when={busy()}>
+                    <small id={respawnReason} class="terminal-launch-hint">
+                      {client() ? text.role.busy : text.role.disconnected}
+                    </small>
+                  </Show>
                 </MoreMenu>
               )}
             </Show>

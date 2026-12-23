@@ -404,6 +404,9 @@ function coreBridge({
                 channel?.({ index: index++, message });
                 break;
               }
+              // Never answered: the operation stays running.
+              case "terminal.respawn":
+                break;
               case "terminal.detach":
                 reply(frame.id, {});
                 break;
@@ -1586,6 +1589,12 @@ for (const width of [390, 1440]) {
       animations: "disabled",
     });
 
+    // On a phone the open menu can cover the stopped card.
+    if (width === 390)
+      await header
+        .getByRole("button", { name: "Ещё действия" })
+        .press("Escape");
+
     // ADE-183: «Запустить» starts a new session when Resume is unavailable.
     await page
       .locator(".stopped-role")
@@ -1610,7 +1619,10 @@ for (const width of [390, 1440]) {
   });
 }
 
-/** Panel and row geometry, with each button's layout before its press transform. */
+/**
+ * Where the panel and its rows are on the screen, with each button's place in
+ * its row before its press transform.
+ */
 async function actionMenuLayout(menu: Locator) {
   return menu.evaluate((panel) => {
     const bounds = (element: Element) => {
@@ -1623,8 +1635,8 @@ async function actionMenuLayout(menu: Locator) {
         label: button.textContent,
         row: bounds(button.parentElement!),
         button: {
-          x: button.offsetLeft,
-          y: button.offsetTop,
+          x: button.offsetLeft - button.parentElement!.offsetLeft,
+          y: button.offsetTop - button.parentElement!.offsetTop,
           width: button.offsetWidth,
           height: button.offsetHeight,
         },
@@ -1650,7 +1662,7 @@ test.describe("role menu during a state change", () => {
     },
   };
 
-  test("Restart appears in an open menu when the session is ready", async ({
+  test("Restart says why it waits, and runs in the same menu once the session is ready", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -1669,7 +1681,12 @@ test.describe("role menu during a state change", () => {
     const restart = menu.getByRole("button", {
       name: "Перезапустить ту же сессию",
     });
-    await expect(restart).toHaveCount(0);
+    const waits =
+      "Сессия ещё не записана: Claude Code сохраняет её после первого сообщения.";
+    await expect(restart).toBeDisabled();
+    await expect(restart).toHaveAccessibleDescription(waits);
+    await expect(menu.getByText(waits, { exact: true })).toBeVisible();
+    const { rows } = await actionMenuLayout(menu);
     await page.evaluate((next) => {
       const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
         terminal: Common_Terminal,
@@ -1677,6 +1694,8 @@ test.describe("role menu during a state change", () => {
       update(next);
     }, resumable);
     await expect(restart).toBeEnabled();
+    await expect(restart).toHaveAccessibleDescription("");
+    expect((await actionMenuLayout(menu)).rows).toEqual(rows);
     await restart.click();
     await expect(
       header.getByRole("group", { name: "Прервать работу агента?" }),
@@ -1743,27 +1762,31 @@ test.describe("role menu during a state change", () => {
       if (!box) throw new Error("No «Восстановление» in the menu");
       return box;
     };
+    const does =
+      "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста.";
     // In view and disabled while it starts, saying why in words a
     // sighted touch user reads, not only to a screen reader.
+    const starts =
+      "Агент запускается. Эти действия станут доступны, когда он запустится.";
     await expect(account).toBeVisible();
     await expect(account).toBeDisabled();
-    await expect(account).toHaveAccessibleDescription("Агент запускается.");
-    const why = menu.getByText("Агент запускается.", { exact: true });
+    await expect(account).toHaveAccessibleDescription(`${does} ${starts}`);
+    const why = menu.getByText(starts, { exact: true });
     await expect(why).toBeVisible();
     const [row, said] = await Promise.all([
-      account.boundingBox(),
+      menu.getByRole("button").first().boundingBox(),
       why.boundingBox(),
     ]);
-    if (!row || !said) throw new Error("No account row or its reason");
-    // Drawn under the row's label, not clipped to a pixel.
+    if (!row || !said) throw new Error("No first row or the reason");
+    // Drawn once above the rows, not clipped to a pixel (ADE-483).
     expect(said.width).toBeGreaterThan(40);
     expect(said.height).toBeGreaterThan(8);
-    expect(said.y).toBeGreaterThanOrEqual(row.y + row.height - 1);
+    expect(said.y + said.height).toBeLessThanOrEqual(row.y + 1);
     await expect(recovery).toBeEnabled();
     const busyPlace = await placeOf();
 
-    // Review B9: the reason's line stays when the reason goes, and comes
-    // back with it, so the actions below it keep their place.
+    // Review B9: the reason goes and comes back, and the actions under it
+    // keep their place.
     await change(working);
     await expect(account).toBeEnabled();
     await expect(why).toHaveCount(0);
@@ -1777,13 +1800,11 @@ test.describe("role menu during a state change", () => {
     await expect(why).toHaveCount(0);
     expect(await placeOf()).toEqual(busyPlace);
 
-    await expect(account).toHaveAccessibleDescription(
-      "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста.",
-    );
-    // ADE-281: while idle the kept line says, muted, what the click does.
+    await expect(account).toHaveAccessibleDescription(does);
+    // ADE-482: while idle the line says, muted, the same words in view.
     // Review B24: the line is in the item's own row, the button's wrapper.
     const line = account.locator("xpath=..").locator(".role-action-reason");
-    await expect(line).toHaveText("Откроет замену агента");
+    await expect(line).toHaveText(does);
     await expect(line).toBeVisible();
     const tone = (target: typeof line) =>
       target.evaluate((element) => getComputedStyle(element).color);
@@ -1868,7 +1889,7 @@ test.describe("role menu during a state change", () => {
         await page.evaluate(() => document.fonts.ready);
         await more.click();
         if (scenario.before === working) {
-          await expect(resume).toHaveCount(0);
+          await expect(resume).toBeDisabled();
         } else {
           await expect(resume).toBeEnabled();
         }
@@ -1888,17 +1909,31 @@ test.describe("role menu during a state change", () => {
             update(next);
           }, scenario.after);
           if (scenario.after === resumable) {
-            await expect(resume).toHaveCount(0);
+            await expect(resume).toBeEnabled();
           } else {
             await expect(header.locator(".role-tab-state")).toHaveAttribute(
               "data-state",
               "ended",
             );
-            await expect(resume).toBeHidden();
+            // Greyed in its place, and the line above the rows says why.
+            await expect(resume).toBeVisible();
+            await expect(resume).toBeDisabled();
+            await expect(resume).toHaveAccessibleDescription(
+              "Сессия занята. adehq ещё не убедился, что прежний процесс агента завершён.",
+            );
           }
           // An outside scroll notification used to place a shorter panel again.
           await page.evaluate(() => window.dispatchEvent(new Event("scroll")));
-          expect(await actionMenuLayout(menu)).toEqual(layout);
+          const now = await actionMenuLayout(menu);
+          expect(now.rows).toEqual(layout.rows);
+          // The line grows the panel at its top edge only.
+          expect(now.panel.y + now.panel.height).toBeCloseTo(
+            layout.panel.y + layout.panel.height,
+            1,
+          );
+          if (scenario.after === resumable)
+            expect(now.panel).toEqual(layout.panel);
+          else expect(now.panel.y).toBeLessThan(layout.panel.y);
           if (scenario.outcome === "confirm") {
             await shot(page, {
               path: info.outputPath(`role-menu-${width}.png`),
@@ -1933,6 +1968,236 @@ test.describe("role menu during a state change", () => {
           "aria-expanded",
           scenario.outcome === "disabled" ? "true" : "false",
         );
+      });
+    }
+  }
+});
+
+// ADE-483: what an agent cannot do now stays in view, grey, and says why.
+test.describe("actions that wait", () => {
+  test.use({ timezoneId: "UTC" });
+  for (const language of ["ru", "en"] as const) {
+    const ru = language === "ru";
+    const more = ru ? "Ещё действия" : "More actions";
+    const start = async (
+      page: Page,
+      width: number,
+      shown: Common_Terminal,
+      extraTerminals: Common_Terminal[] = [],
+      open = shown.id,
+    ) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript((value) => {
+        localStorage.setItem("ade.ui.language.v1", value);
+      }, language);
+      await addCoreBridge(page, coreBridge, {
+        project: { ...project, agent_mode: "team" },
+        terminal: shown,
+        extraTerminals,
+        epoch,
+        at,
+        accounts: [subscription],
+      });
+      await page.goto(`/?project=${projectId}&tab=terminals&terminal=${open}`);
+    };
+    const update = (page: Page, next: Common_Terminal) =>
+      page.evaluate((state) => {
+        const change = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+          terminal: Common_Terminal,
+        ) => void;
+        change(state);
+      }, next);
+    const running: Common_Terminal = {
+      ...terminal,
+      state: "running",
+      exit: null,
+      survivors: "none",
+      agent: {
+        ...terminal.agent!,
+        state: "running",
+        notes: [],
+        session: { ...terminal.agent!.session, resumable: true },
+      },
+    };
+
+    for (const width of [390, 1440]) {
+      const frame = async (
+        page: Page,
+        info: { outputPath: (name: string) => string },
+        name: string,
+      ) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(`ade-483-${name}-${language}-${width}.png`),
+          animations: "disabled",
+        });
+      };
+
+      test(`a menu open through a start keeps its items, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        await start(page, width, running);
+        const header = page.locator(".project-terminals .role-tab-header");
+        await header.getByRole("button", { name: more, exact: true }).click();
+        const menu = header.getByRole("group", { name: more, exact: true });
+        const waiting = ru
+          ? "Агент запускается. Эти действия станут доступны, когда он запустится."
+          : "The agent is starting. These actions will be available once it has started.";
+        const line = menu.getByText(waiting, { exact: true });
+        const items = (
+          ru
+            ? [
+                "Перезапустить ту же сессию",
+                "Перезапустить с новой сессией",
+                "Заменить агента…",
+                "Сменить аккаунт…",
+                "Удалить роль",
+              ]
+            : [
+                "Restart the same session",
+                "Restart with a new session",
+                "Replace agent…",
+                "Change account…",
+                "Remove role",
+              ]
+        ).map((name) => menu.getByRole("button", { name, exact: true }));
+        for (const item of items) await expect(item).toBeEnabled();
+        await expect(line).toHaveCount(0);
+        const { rows } = await actionMenuLayout(menu);
+
+        const expectBusy = async () => {
+          await expect(line).toBeInViewport({ ratio: 1 });
+          for (const item of items) {
+            await expect(item).toBeVisible();
+            await expect(item).toBeDisabled();
+          }
+        };
+
+        // The agent starts again under a menu opened while it worked.
+        await update(page, { ...running, state: "starting" });
+        await expectBusy();
+        expect((await actionMenuLayout(menu)).rows).toEqual(rows);
+        await frame(page, info, "menu-became-busy");
+
+        // Opened during the start, the menu has the same items, and they
+        // stay where they are when the agent runs.
+        const toggle = header.getByRole("button", { name: more, exact: true });
+        // The panel may cover the button now: close it from the keyboard.
+        await toggle.press("Escape");
+        await expect(menu).toBeHidden();
+        await toggle.click();
+        await expectBusy();
+        await frame(page, info, "menu-busy");
+        const busy = await actionMenuLayout(menu);
+        await update(page, running);
+        await expect(line).toHaveCount(0);
+        for (const item of items) await expect(item).toBeEnabled();
+        expect((await actionMenuLayout(menu)).rows).toEqual(busy.rows);
+        await frame(page, info, "menu-became-free");
+      });
+
+      test(`a low window's menu keeps its rows as the reason comes and goes, ${language} ${width}`, async ({
+        page,
+      }) => {
+        await start(page, width, running);
+        const header = page.locator(".project-terminals .role-tab-header");
+        const toggle = header.getByRole("button", { name: more, exact: true });
+        const menu = header.getByRole("group", { name: more, exact: true });
+        const line = menu.locator(".role-menu-line");
+        await toggle.click();
+        const { height } = (await actionMenuLayout(menu)).panel;
+        await toggle.press("Escape");
+        await expect(menu).toBeHidden();
+
+        // The button stands low, so the menu opens above it with 12 px to
+        // spare over the window's margin, less than the line needs.
+        const top = Math.ceil(height) + 24;
+        await page.addStyleTag({
+          content: `.role-tab-more { position: fixed; inset-block-start: ${top}px; }`,
+        });
+        await page.setViewportSize({ width, height: top + 80 });
+        await toggle.click();
+        const before = await actionMenuLayout(menu);
+        expect(before.panel.y + before.panel.height).toBeLessThanOrEqual(top);
+        expect(before.panel.y).toBeGreaterThan(8);
+
+        for (let round = 0; round < 2; round++) {
+          await update(page, { ...running, state: "starting" });
+          await expect(line).toBeInViewport({ ratio: 1 });
+          const busy = await actionMenuLayout(menu);
+          expect(busy.rows).toEqual(before.rows);
+          expect((await line.boundingBox())!.height).toBeGreaterThan(
+            before.panel.y - 8,
+          );
+          expect(busy.panel.y).toBeGreaterThanOrEqual(8);
+          expect(busy.panel.y + busy.panel.height).toBeCloseTo(
+            before.panel.y + before.panel.height,
+            1,
+          );
+          await update(page, running);
+          await expect(line).toHaveCount(0);
+          expect(await actionMenuLayout(menu)).toEqual(before);
+        }
+      });
+
+      test(`Start after the limit's reset says what still holds it, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        await page.clock.setFixedTime(new Date("2026-12-10T10:00:00.000Z"));
+        await start(page, width, {
+          ...terminal,
+          restore_limit: { resets_at: "2026-12-10T09:00:00.000Z" },
+          agent: { ...terminal.agent!, notes: [] },
+        });
+        const why = ru
+          ? "Файл сессии недоступен."
+          : "The session file is unavailable.";
+        await expect(
+          page.locator(".role-tab-limit").getByText(why, { exact: true }),
+        ).toBeVisible();
+        const button = page.locator(".stopped-role").getByRole("button", {
+          name: ru ? "Запустить" : "Start",
+          exact: true,
+        });
+        await expect(button).toBeDisabled();
+        await expect(button).toHaveAccessibleDescription(why);
+        await frame(page, info, "start-after-reset");
+      });
+
+      test(`an ended terminal's restart says why it waits, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        const ended: Common_Terminal = {
+          ...terminal,
+          id: "01a254bc-f780-7006-8006-5eed00000006",
+          position: 1,
+          title: "Claude Code",
+          title_user: "Claude Code",
+          accounts: undefined,
+          agent: undefined,
+        };
+        await start(page, width, running, [ended], ended.id);
+        const bar = page.locator(".project-terminals");
+        const toggle = bar.getByRole("button", { name: more, exact: true });
+        const again = bar.getByRole("button", {
+          name: ru ? "Запустить снова" : "Start again",
+          exact: true,
+        });
+        await toggle.click();
+        await expect(again).toBeEnabled();
+        await again.click();
+        await toggle.click();
+        await expect(again).toBeDisabled();
+        const why = ru
+          ? "Дождитесь завершения операции."
+          : "Wait for the current operation.";
+        await expect(again).toHaveAccessibleDescription(why);
+        await expect(
+          page
+            .locator(".terminal-standalone-menu")
+            .getByText(why, { exact: true }),
+        ).toBeInViewport({ ratio: 1 });
+        await frame(page, info, "terminal-restart");
       });
     }
   }
@@ -2585,12 +2850,35 @@ test.describe("account move", () => {
         await header.getByRole("button", { name: action, exact: true }).click();
         const form = header.getByRole("form", { name, exact: true });
         await expect(form).toBeVisible();
-        await page.getByRole("tab", { name: /Другая роль/ }).click();
+        // On a phone the replacement's sheet covers the tabs (ADE-478).
+        const other = page.getByRole("tab", { name: /Другая роль/ });
+        await (width === 390 ? other.press("Enter") : other.click());
         await expect(form).toHaveCount(0);
         await page
           .getByRole("tab", { name: new RegExp(stopped.title) })
           .click();
         await expect(form).toHaveCount(0);
+        if (width !== 390) continue;
+
+        // By touch: the cross closes the panel, then both are in reach.
+        await header.getByRole("button", { name: "Ещё действия" }).click();
+        await header.getByRole("button", { name: action, exact: true }).click();
+        await form.getByRole("button", { name: "Закрыть параметры" }).click();
+        await expect(form).toHaveCount(0);
+        await other.click();
+        await expect(other).toHaveAttribute("aria-selected", "true");
+        const otherRole = page
+          .getByRole("tabpanel")
+          .getByRole("region", { name: "Другая роль", exact: true });
+        const more = otherRole.getByRole("button", { name: "Ещё действия" });
+        await more.click();
+        await expect(
+          otherRole.getByRole("group", { name: "Ещё действия" }),
+        ).toBeVisible();
+        await more.click();
+        await page
+          .getByRole("tab", { name: new RegExp(stopped.title) })
+          .click();
       }
     });
 
@@ -2618,7 +2906,8 @@ test.describe("account move", () => {
           () => form.getByRole("button", { name: "Отмена" }).click(),
           () => form.getByRole("button", { name: "Закрыть параметры" }).click(),
           () => page.keyboard.press("Escape"),
-          () => more.click(),
+          // On a phone the replacement's sheet covers the button (ADE-478).
+          () => (width === 390 ? more.press("Enter") : more.click()),
           () => form.getByRole("button", { name, exact: true }).click(),
         ];
         for (const close of dismiss) {

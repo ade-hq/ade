@@ -47,21 +47,19 @@ export const plainHome = (
   (account.client === "codex" || account.client === "qwen_code") &&
   account.home.origin !== "created";
 
-/**
- * Another account that a move could use, its origin aside. The core refuses one
- * with an overage or without a sign-in (accounts.md 5.3).
- */
-const usable = (
+/** Another subscription without an overage, which the core asks for (5.3). */
+const uncharged = (
   account: Common_Account,
   currentId: string | undefined,
 ): boolean =>
   account.id !== currentId &&
   account.kind === "subscription" &&
-  account.overage === "none" &&
-  account.sign_in.state !== "signed_out" &&
-  account.sign_in.state !== "expired";
+  account.overage === "none";
 
-/** The accounts a move by hand offers. */
+const signedOut = ({ sign_in }: Common_Account): boolean =>
+  sign_in.state === "signed_out" || sign_in.state === "expired";
+
+/** The accounts a move by hand offers: signed in as well (accounts.md 5.3). */
 export function moveTargets(
   accounts: readonly Common_Account[],
   currentId: string | undefined,
@@ -69,16 +67,33 @@ export function moveTargets(
   const current = accounts.find((account) => account.id === currentId);
   if (current && plainHome(current)) return [];
   return accounts.filter(
-    (account) => usable(account, currentId) && !plainHome(account),
+    (account) =>
+      uncharged(account, currentId) &&
+      !signedOut(account) &&
+      !plainHome(account),
   );
 }
 
-/** Whether an account is left out of the targets for its origin alone. */
+/** Whether signing in to another account would make it a target. */
+export const signInBars = (
+  accounts: readonly Common_Account[],
+  currentId: string | undefined,
+): boolean =>
+  accounts.some(
+    (account) =>
+      uncharged(account, currentId) &&
+      signedOut(account) &&
+      !plainHome(account),
+  );
+
+/** Whether an account without charges is barred by its origin, signed in or not. */
 export const originBars = (
   accounts: readonly Common_Account[],
   currentId: string | undefined,
 ): boolean =>
-  accounts.some((account) => usable(account, currentId) && plainHome(account));
+  accounts.some(
+    (account) => uncharged(account, currentId) && plainHome(account),
+  );
 
 const text = strings.terminal.role;
 

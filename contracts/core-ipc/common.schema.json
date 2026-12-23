@@ -2170,6 +2170,12 @@
       "pattern": "^[a-z][a-z0-9_-]{0,31}$"
     },
     "AdapterPrompt": { "description": "A first prompt (adapters.md 2.1 step 6). Never stored after the launch.", "type": "string", "minLength": 1, "maxLength": 65536 },
+    "AdapterIntroduction": {
+      "description": "The single agent's additional instructions, passed at every launch and no prompt (adapters.md 4.6). Only with agent_mode single.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
     "AdapterVendorSessionId": {
       "description": "The agent CLI's own session id: a Claude Code session id, Codex thread id, Qwen Code session id or Antigravity conversation id (adapters.md 1.1).",
       "type": "string",
@@ -4762,7 +4768,8 @@
           "enum": ["now", "later"]
         },
         "standing": { "$ref": "#/$defs/ProjectCreateStanding" },
-        "prompt": { "$ref": "#/$defs/AdapterPrompt" }
+        "prompt": { "$ref": "#/$defs/AdapterPrompt" },
+        "introduction": { "$ref": "#/$defs/AdapterIntroduction" }
       },
       "additionalProperties": false
     },
@@ -4780,7 +4787,11 @@
           "enum": ["now", "later"]
         },
         "standing": { "$ref": "#/$defs/ProjectCreateStanding" },
-        "prompt": { "$ref": "#/$defs/AdapterPrompt" }
+        "prompt": { "$ref": "#/$defs/AdapterPrompt" },
+        "introduction": {
+          "description": "As typed: a text the rule breaks is a problem of the plan.",
+          "type": "string"
+        }
       },
       "additionalProperties": false,
       "description": "A role of the draft; its key is as typed."
@@ -4848,7 +4859,7 @@
       }
     },
     "ProjectCreatePlanRole": {
-      "description": "A role as given, with the prompt replaced by its hash. account_id is the approved account for a role that starts now, the given one or null for a role that waits.",
+      "description": "A role as given, with the prompt and the introduction replaced by their hashes. account_id is the approved account for a role that starts now, the given one or null for a role that waits.",
       "type": "object",
       "required": ["key", "title", "client", "account_id", "start"],
       "properties": {
@@ -4867,7 +4878,8 @@
           "enum": ["now", "later"]
         },
         "standing": { "$ref": "#/$defs/ProjectCreateStanding" },
-        "prompt_sha256": { "$ref": "#/$defs/Sha256Hex" }
+        "prompt_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "introduction_sha256": { "$ref": "#/$defs/Sha256Hex" }
       }
     },
     "ProjectCreateWrite": {

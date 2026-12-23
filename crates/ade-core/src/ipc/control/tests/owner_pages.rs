@@ -224,6 +224,50 @@ async fn an_agent_capability_can_read_but_cannot_write_owner_pages_in_either_mod
     }
 }
 
+/// The list a role gets at connection names the writes the core takes from it and no others.
+#[tokio::test]
+async fn only_the_pm_and_the_lead_are_told_that_they_may_write_owner_pages() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut desktop = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut desktop).await;
+    let mut features = FEATURES.to_vec();
+    features.push("owner_pages");
+    let writes = ["proposal.submit", "decision.add", "decision.withdraw"];
+    for (mode, key, writer) in [
+        (AdapterAgentMode::Single, "agent", false),
+        (AdapterAgentMode::Team, "pm", true),
+        (AdapterAgentMode::Team, "lead", true),
+    ] {
+        core.service()
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .apply(&[Change::SetAgentMode {
+                project: &project,
+                mode,
+            }])
+            .unwrap();
+        let (_, launch) = core
+            .launch(&mut desktop, &project, &account, key, key)
+            .await;
+        let auth = json!({"scheme": "role-capability", "proof": read_proof(&launch)});
+        let (_client, welcome) = core.hello(launch.pid, Some(auth), &features).await;
+        let told: Vec<&str> = welcome["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|grant| grant["ops"].as_array().unwrap())
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(told.contains(&"proposal.list"), "{key}: {told:?}");
+        for op in writes {
+            assert_eq!(told.contains(&op), writer, "{key} {op}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn decision_writes_refuse_stale_predecessors_and_a_second_withdrawal() {
     let core = Core::start(FakeContainment::Cgroup);

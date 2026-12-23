@@ -242,7 +242,7 @@ export const en = {
     bubblewrap:
       "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
     setupFailed:
-      "Bubblewrap could not start the sandbox on this computer. Check that user namespaces are allowed, or choose Off.",
+      "The sandbox did not start: usually this computer's system does not allow it. Look in the system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. You can also turn the sandbox off.",
   },
   core: {
     connecting: "Connecting to the adehq core…",
@@ -772,9 +772,9 @@ export const en = {
       client_mismatch: "This account belongs to another client.",
       same_account: "This is the same account.",
       plain_home:
-        "This account keeps its sessions in its own folder: the session cannot move.",
+        "The current or the chosen account keeps its sessions in its own folder: the session cannot move.",
       client_not_yet:
-        "Moving a Codex session to another account is not available yet.",
+        "The session can continue on another account only from the agent's tab, once the limit is reached.",
       move_in_progress: "This session is already moving.",
       history_conflict:
         "The chosen account already has a session with the same id.",
@@ -1059,6 +1059,7 @@ export const en = {
     default: "Default",
     namedDefault: (model: string) => `Default · ${model}`,
     other: "Other model…",
+    notListed: "not in this account's list",
     custom: "Model ID",
     samePrice: "Same price",
     free: "Free",
@@ -1152,6 +1153,16 @@ export const en = {
       stopped: "The agent has stopped.",
       busy: "Wait for the current operation.",
       disconnected: "The core is disconnected.",
+      /** Once above the greyed items of the agent's menu (ADE-483). */
+      menuBusy: {
+        disconnected:
+          "The core is disconnected. These actions will be available once it reconnects.",
+        busy: "Another operation is running. These actions will be available when it finishes.",
+        handover:
+          "The agent is being handed over. These actions will be available when that ends or you stop the agent.",
+        starting:
+          "The agent is starting. These actions will be available once it has started.",
+      },
       pending: "The agent has yet to confirm the session.",
       unverified: "The session is unverified.",
       codexResumeUnavailable: "Resume is not available for Codex roles yet.",
@@ -1180,13 +1191,12 @@ export const en = {
       moveFallback: (reason: string) =>
         `${reason} The account changes by replacing the agent with a handover.`,
       /** What “Change account…” does, under it in the menu. */
-      accountNote: {
-        move: "Moves the session to another account",
-        replace: "Opens the agent handover",
-      },
+      accountNote: "Moves the session to another account",
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
+      moveSignedOut:
+        "No other account can take this session yet: sign in to one of those without extra charges first.",
       /** For a session of Codex or Qwen Code; `moveFallback` adds what to do. */
       moveFromPlainHome: `This session cannot move: its account was not created in ${appName} and keeps its sessions in its own folder.`,
       moveOnlyCreated: `No other account can take this session: it moves only between accounts created in ${appName}.`,
@@ -1265,7 +1275,7 @@ export const en = {
         running: "Running",
         waiting_input: "Idle",
         waiting_approval: "Waiting for approval",
-        at_limit: "At limit",
+        at_limit: "Limit reached",
         ended: "Stopped",
         unknown: "State unknown",
       },
@@ -1932,7 +1942,7 @@ export const en = {
       starting: "Starting",
       running: "Running",
       waiting_approval: "Waiting for approval",
-      at_limit: "At limit",
+      at_limit: "Limit reached",
       ended: "Ended",
       exited: "Exited",
       lost: "Lost",
@@ -3405,6 +3415,11 @@ export const en = {
         `The ${name} reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.`,
       firstTaskNone: (name: string) =>
         `The ${name} starts without a message and waits for you to write.`,
+      agentIntroduction: "Introduction for the agent",
+      agentIntroductionHint:
+        "The agent reads this text with your first message. Until then it does nothing and uses none of your limit. You can edit the text or clear it.",
+      agentIntroductionUnchecked:
+        "We have not yet checked whether Antigravity reads this introduction. Put anything important in your first message.",
       repository: {
         branch: (branch: string, head: string) =>
           `Repository: branch ${branch}, commit ${head}`,
@@ -5374,8 +5389,6 @@ export const en = {
       noAnswer: "No answer",
       toggle: (count: number) => `Found: ${count}`,
       about: "About found and new folders",
-      codexWrites:
-        "The check starts Codex in this folder: it writes its own state files there (state databases and logs).",
       codexWritesAll:
         "“Check sign-in” starts Codex in the folder: it writes its own state files there (state databases and logs).",
       shared:

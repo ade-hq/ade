@@ -238,6 +238,7 @@ pub(crate) fn launch(
         generation,
         settings: Some(json!({"plugins": [request.generation_dir.join(TOOL_PLUGIN_DIR)]})),
         files: Vec::new(),
+        texts: Vec::new(),
         recorded,
     })
 }

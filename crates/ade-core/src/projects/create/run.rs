@@ -1017,6 +1017,9 @@ impl<'a, 'c> Run<'a, 'c> {
                 first_prompt: wanted.prompt.as_deref(),
                 at,
             }];
+            if let Some(text) = wanted.introduction.as_deref() {
+                changes.push(Change::PutRoleIntroduction { role: &id, text });
+            }
             if let Some(binding) = &binding {
                 changes.push(Change::PutRoleAccount { role: &id, binding });
             }

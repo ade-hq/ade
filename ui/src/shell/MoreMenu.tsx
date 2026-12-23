@@ -35,10 +35,8 @@ export function placeUnder(
         // Its whole height, read without lifting the cap: lifting it would
         // reset the panel's own scroll (review 2, N1).
         const width = box.offsetWidth;
-        const inner = window.matchMedia("(max-width: 43.99rem)").matches
-          ? box.querySelector<HTMLElement>("[data-place-scroll]")
-          : null;
-        // A phone panel can keep its scrollable fields below a fixed header.
+        // A panel can scroll its fields between a fixed title and actions.
+        const inner = box.querySelector<HTMLElement>("[data-place-scroll]");
         const innerOverflow = inner
           ? inner.scrollHeight - inner.clientHeight
           : 0;
@@ -99,6 +97,38 @@ export function placeUnder(
       };
     },
   );
+}
+
+/** A panel's scroll as last seen, and how much of it is there for the line. */
+export interface PanelScroll {
+  at: number;
+  forLine: number;
+}
+
+/**
+ * Takes a line that came (`by` over zero) or went above a placed panel's rows
+ * at the panel's top edge, so the rows keep their place on the screen and the
+ * panel its bottom edge. What the window has no room for is scrolled past, and
+ * back when the line goes. The scroll comes from the caller: the browser may
+ * have cut the panel's own as the line went.
+ */
+export function growAbove(panel: HTMLElement, by: number, scroll: PanelScroll) {
+  const { top } = panel.getBoundingClientRect();
+  const cap = parseFloat(panel.style.maxBlockSize);
+  // The cap can be larger than the panel: its height without the change counts.
+  panel.style.maxBlockSize = "none";
+  const height = Math.min(cap, panel.getBoundingClientRect().height - by);
+  // Whole pixels, as browsers round a scroll; the edge takes the rest.
+  const past =
+    by > 0
+      ? Math.ceil(Math.max(0, by - (top - 8)))
+      : -Math.floor(Math.min(-by, scroll.forLine, scroll.at));
+  const up = by - past;
+  panel.style.top = `${top - up}px`;
+  panel.style.maxBlockSize = `${height + up}px`;
+  scroll.at += past;
+  scroll.forLine += past;
+  panel.scrollTop = scroll.at;
 }
 
 /** Closes `open` on a press outside `root` while it is open. */

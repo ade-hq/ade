@@ -333,57 +333,71 @@
   font-size: var(--text-sm);
 }
 
-/* Keep the replacement fields in their own scroll region on phones. */
+/* The fields scroll between the title and the actions, which stay in view. */
+.role-options-popover[data-wide]:has(> .handover-panel) {
+  display: flex;
+  flex-direction: column;
+  overflow: clip;
+  padding: 0;
+  background: var(--surface);
+}
+
+.role-options-popover > .handover-panel {
+  flex: 1 1 auto;
+  grid-template-rows: auto minmax(0, 1fr) fit-content(45%);
+  min-block-size: 0;
+  gap: 0;
+  background: var(--surface-raised);
+}
+
+.handover-panel > .single-agent-start-head {
+  padding: var(--space-3) var(--space-3) var(--space-2);
+}
+
+.handover-panel > .handover-columns {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-3);
+  scroll-padding-block: var(--space-3);
+}
+
+.handover-profile button {
+  scroll-margin-block: var(--space-2);
+}
+
+.handover-panel > .handover-actions {
+  align-items: center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-block-start: 0;
+  padding: var(--space-2) var(--space-3);
+  border-block-start: 1px solid var(--border);
+  background: var(--surface);
+}
+
+/* Replacing a running agent can add a confirmation below the form. */
+.role-options-popover > .handover-panel + .core-confirm {
+  flex: none;
+  max-block-size: 33%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-2) var(--space-3);
+  border-block-start: 1px solid var(--border);
+}
+
 @media (max-width: 43.99rem) {
+  /* A sheet on the window's bottom edge or above the phone's keyboard, as
+     high as its form and at most as what is in view. The place that
+     placeUnder writes is for wider windows. */
   .role-options-popover[data-wide]:has(> .handover-panel) {
-    display: flex;
-    flex-direction: column;
-    overflow: clip;
-    padding: 0 0 env(safe-area-inset-bottom, 0px);
-    background: var(--surface);
-  }
-
-  .role-options-popover > .handover-panel {
-    flex: 1 1 auto;
-    grid-template-rows: auto minmax(0, 1fr) fit-content(45%);
-    min-block-size: 0;
-    gap: 0;
-    background: var(--surface-raised);
-  }
-
-  .handover-panel > .single-agent-start-head {
-    padding: var(--space-3) var(--space-3) var(--space-2);
-  }
-
-  .handover-panel > .handover-columns {
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: var(--space-3);
-    scroll-padding-block: var(--space-3);
-  }
-
-  .handover-profile button {
-    scroll-margin-block: var(--space-2);
-  }
-
-  .handover-panel > .handover-actions {
-    align-items: center;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    margin-block-start: 0;
-    padding: var(--space-2) var(--space-3);
-    border-block-start: 1px solid var(--border);
-    background: var(--surface);
-  }
-
-  /* Replacing a running agent can add a confirmation below the form. */
-  .role-options-popover > .handover-panel + .core-confirm {
-    flex: none;
-    max-block-size: 33%;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: var(--space-2) var(--space-3);
-    border-block-start: 1px solid var(--border);
+    --handover-sheet-top: max(var(--space-2), env(safe-area-inset-top, 0px));
+    inset: auto env(safe-area-inset-right, 0px) var(--sheet-keyboard, 0px)
+      env(safe-area-inset-left, 0px) !important;
+    max-block-size: calc(
+      var(--sheet-viewport, 100dvh) - var(--handover-sheet-top)
+    ) !important;
+    inline-size: auto;
+    padding-block-end: env(safe-area-inset-bottom, 0px);
   }
 
   /* The pack has its own screen and action bar. */
@@ -420,13 +434,7 @@
 
 @media (max-width: 43.99rem) and (max-height: 38rem) {
   .role-options-popover[data-wide]:has(> .handover-panel) {
-    --handover-sheet-top: max(var(--space-2), env(safe-area-inset-top, 0px));
-    /* The short sheet uses the viewport even when placeUnder writes a new cap. */
-    inset: var(--handover-sheet-top) env(safe-area-inset-right, 0px) auto
-      env(safe-area-inset-left, 0px) !important;
-    max-block-size: none !important;
-    inline-size: auto;
-    block-size: calc(100dvh - var(--handover-sheet-top));
+    block-size: calc(var(--sheet-viewport, 100dvh) - var(--handover-sheet-top));
   }
 }
 
