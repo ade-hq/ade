@@ -155,6 +155,119 @@ force and drops the rest.
 3. An account whose sign-in expires while `full` is in force.
 4. An early reset of a Codex week, up to the first reading that shows it.
 
+### An overloaded model
+
+Contract of ADE-505, not built yet. A provider can refuse a request because the model has no
+capacity at that moment. That is no limit of the account: Claude Code's documentation says that
+such a refusal [does not count against the quota](https://code.claude.com/docs/en/errors#api-error-repeated-529-overloaded-errors),
+concerns all users and is tracked per model. The core remembers it for a while and starts new work
+on another model. Event: a lead starts five workers one after another while the model is
+overloaded, and each of them stands with a failed first turn.
+
+**What counts.** Only a refusal that ended a turn and that the client's own record names as
+overload, by the table in [Adapters §6.7](adapters.md#67-the-end-of-a-turn-ade-521), on a
+subscription account. An account's limit, any 429, a network failure, a plain server error and an
+unknown error do not count. Neither does a client whose record does not tell overload from other
+errors, nor what the terminal shows.
+
+**What is kept.** One entry for each model that refused:
+
+| Value | Content |
+| --- | --- |
+| account | the one the generation runs on. It says where the refusal was seen and does not narrow the block |
+| model | the one that the client's record names for the failed turn. Without a name there is no entry: a person can change the model inside a session, and the launch's model would then block the wrong one |
+| effort | Codex only: the effort of that turn. Claude Code's overload counts for the whole model and Qwen Code does not say the effort, so their entries have none |
+| `at` | when that turn ended, by the client's record or report |
+
+The block ends 30 minutes after `at`. The end is computed and not stored. No client's record says
+when capacity returns, so the time is an estimate. The client has already repeated the request by
+itself before the turn failed, so a start a minute later would most likely fail too, and after half
+an hour one start is a cheap way to find out. It is a constant for every client, without a setting.
+
+A second refusal within that time moves the end to 30 minutes after the second one. The time does
+not grow with the number of refusals, since a longer one would keep a model out after it has
+recovered. A turn that succeeds meanwhile does not end the block: an overloaded model answers some
+requests and refuses others. When a Codex generation meets the same model again at another effort
+while its entry is in force, the entry keeps the lower of the two.
+
+**What is blocked.** The client's model, on every account and in every project of this computer. The
+efforts depend on the client:
+
+| Client | Blocked efforts | Why |
+| --- | --- | --- |
+| Claude Code | all | its documentation counts capacity per model, so a lower effort of the same model meets the same refusal |
+| Codex | the effort that was refused and those above it | the higher efforts run out of capacity first, so a lower one is worth a start. An entry without an effort blocks all |
+| Qwen Code | all | its record does not say the effort |
+
+Another client that offers the same model is not blocked, because it can reach it by another route.
+
+**Where it is kept.** In the stored state of the generation whose turn failed, beside the end of its
+turn, in a list of its own. The next prompt takes back the end of the turn and leaves this list. The
+generation already has the account, stays in the store after its tab is closed and is read after a
+restart. No table, file or schema step is added. An older core ignores the list. The outcome of the
+turn stays `failed`, because an older core could not read a new value there. Each decision reads the
+entries in force of all generations, running and ended, at that moment, as it reads the holds. Two
+agents that are refused at once write to two generations, and the later end counts.
+
+**What the choice does.** The rule is that of a model pause: new sessions stay out, and a verified
+session goes on.
+
+| Choice | While the model is blocked |
+| --- | --- |
+| a start that ADE routes: a worker, a reviewer, a role without a session to resume | the tuple has the blocker `capacity_block` with its end. The next option of the usual order is taken: another model or, with Codex only, the same model at a lower effort where the kind lists it |
+| an exact `override` | refused with the same blocker, as by any other gate |
+| a start for which the caller names the client and model | not refused. The form tells a person about the overload before the press |
+| a restart, a resume by hand, a window's restore | goes on with its model |
+| a move at a limit | a session that can be carried goes to the same model on another account, since a transient overload is no reason to lose its history, and the move itself starts no turn. A move that needs a new session is a start |
+| a failback | is not begun and keeps its one chance. The first idle look after the end takes it |
+| a recovery | waits for the end when it would go on with a session on this model ([Recovery](recovery.md#account-eligibility-and-wakeups)). A replacement with a new session is a start |
+| a replacement after a failed attempt, `retry` with `capacity` | the failed tuple is out until the end counted from the client's record. When only the lead says that it was overload, the block holds for this request alone, from its time, and is not kept: a mistaken word would close the model to every project |
+
+Nothing that runs is stopped, interrupted or moved because of a block. The agent that met the
+refusal stays where it is, and its failed turn is reported as any other (Tasks §2.4). A move by hand
+to a named account does not read the blocks. The last-room check of a hold and the preview of an
+import do not either: a block says nothing about an account's room, and it is over before an import
+is used.
+
+A refusal that arrives between a choice and its admission makes the operation choose again, as a new
+hold does. After the admission the launch goes on, unlike with a hold: the worst outcome is one
+failed turn, and nobody has forbidden the account.
+
+**When nothing is left.** The refusal is `no_account` with the candidates, the `until` of each
+blocked one, and `retry_at`.
+
+- A start by a person or a lead is refused with that time. The core starts nothing later by itself.
+- An automatic move that finds no target records the skipped accounts, with the reason
+  `model_overloaded` and `until` for one that only the block keeps out. At that time the core tries
+  the move once more, and once again after each later end. It does so also after a restart, and for
+  an agent that ADE has already stopped. This adds one try to the one that each limit prompt has,
+  for each block that ends. The tries stop when the agent starts, moves or is closed, when automatic
+  moves are switched off, or when the record no longer names a blocked model.
+- A recovery waits within its episode and the deadlines it has.
+
+**Restart, projects, clock.** A turn that failed just before the core stopped is read at the next
+start with its own time, so only the rest of the 30 minutes is left. The candidates show another
+project only the model and the time, never where the refusal was seen. An entry dated later than now
+does not count, and a wait for the end is computed again at each tick and is never longer than 30
+minutes. Event: a computer with two systems starts with its clock some hours ahead and then corrects
+it. A clock that jumps ahead ends the block early, which costs one failed turn at most.
+
+**Words.** No line says when the overload will be over, because nobody knows;
+it names the next try.
+
+| Place | Russian | English |
+| --- | --- | --- |
+| start refused, no other option | «Агент не запущен: модель {модель} сейчас перегружена у поставщика, другой подходящей нет. Попробуйте снова {время}.» | “The agent did not start: the provider's model {model} is overloaded right now, and no other suitable model is free. Try again {time}.” |
+| the form, the person chose this model | «Модель {модель} сейчас перегружена у поставщика: первый ответ может не прийти.» | “The provider's model {model} is overloaded right now: the first answer may not come.” |
+| started on another model | «Агент работает на {модель}: модель {другая} была перегружена у поставщика.» | “The agent runs on {model}: the provider's model {other} was overloaded.” |
+| skipped account of a role that waits | «Модель на этом аккаунте сейчас перегружена у поставщика. adehq попробует снова {время}.» | “The provider's model for this account is overloaded right now. adehq will try again {time}.” |
+| recovery waits | «пока модель у поставщика освободится», then the existing «следующая проверка {время}» | “for the provider's model to have capacity”, then the existing “next check {time}” |
+| reason of a candidate in the plan | «Модель сейчас перегружена у поставщика» | “The provider's model is overloaded right now” |
+
+Limits shows nothing of it, since the account's limit is not the cause. "Started on another model"
+is read from the decision of the agent's current generation: the first considered row before the
+chosen one that only `capacity_block` kept out. It needs no field of its own.
+
 ### Policy, holds and exceptions operations
 
 See [Control §4.3](control.md#43-the-sets) for the operation matrix. The local owner has all operations in this table.
@@ -237,6 +350,7 @@ round of probes for the same evaluation.
    risk, owner policy, and model pause. The core derives capabilities from the actual
    launch profile for the OS. A model pause prevents new sessions. An already-started,
    verified session may continue on its paused model if every other current gate passes.
+   A block of [an overloaded model](#an-overloaded-model) follows the same rule and has a known end.
    Design and requests with image attachments require `vision` even when a caller leaves
    that flag out. The adapter declares image input support for the actual client/model/profile.
 3. For review, exclude the model makers in Tasks §5.1 across **all** recorded work
@@ -374,7 +488,7 @@ use one of the override reason codes below. Owner explicit launches are recorded
 | `new` | Choose an eligible tuple for a new role generation. |
 | `override` | Replace an unlaunched or refused pick for the same role or task with an exact tuple and a ledger reason code. Available to the owner and the caller entitled to dispatch the original request. A listed tuple uses ordinary policy. An unlisted tuple or owner ceiling exception requires a matching `exception_id` from `pick.exception.record`. Evaluate current gates, including primary-before-overflow. A refusal starts nothing and leaves its parent eligible for re-evaluation. A successful override is recorded as `hand` and supersedes its parent in the admission transaction. |
 | `continue` | Require an open task/role and an effective prior decision. Follow an admitted owner override within that same attempt. Keep client/model/effort and prefer the same account while eligible. If its session binding can be proved, use the existing relaunch/resume or task dispatch path. An eligible account change uses that adapter's verified move contract. Otherwise a fresh worker needs a handover and must be admitted by the ordinary task holder rules. |
-| `retry` | Require a prior attempt and a typed failure from the lead or verified core evidence. Keep the root, original kind, needs and review purpose. `model` seeks strictly stronger tier, then effort at equal tier, and returns `no_stronger_option` when the applicable table and its fallback are exhausted. `review` and `env` prefer the old eligible choice/binding. `brief` prefers that choice with a fresh session. `limit` first tries the same tuple on another eligible account, excludes the stopped account for that task until verified recovery of that window, then uses normal order. `capacity` applies a 30-minute block to the failed client/model at that effort and above. `billing` requires an eligible non-metered account and a fresh session. A provider safety refusal is recorded as a stop requiring a lead decision. |
+| `retry` | Require a prior attempt and a typed failure from the lead or verified core evidence. Keep the root, original kind, needs and review purpose. `model` seeks strictly stronger tier, then effort at equal tier, and returns `no_stronger_option` when the applicable table and its fallback are exhausted. `review` and `env` prefer the old eligible choice/binding. `brief` prefers that choice with a fresh session. `limit` first tries the same tuple on another eligible account, excludes the stopped account for that task until verified recovery of that window, then uses normal order. `capacity` applies a 30-minute block to the failed client/model, for Codex at that effort and above, for the others at every effort ([An overloaded model](#an-overloaded-model)). `billing` requires an eligible non-metered account and a fresh session. A provider safety refusal is recorded as a stop requiring a lead decision. |
 
 Override reasons are `owner_preference`, `operator_preference` or `corrected_input`.
 The old router's `content-filter` retry selected another model. ADE v1 records
