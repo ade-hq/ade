@@ -1,4 +1,12 @@
-import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
+import {
+  For,
+  Match,
+  Show,
+  Switch,
+  createMemo,
+  createSignal,
+  createUniqueId,
+} from "solid-js";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import type { AccountActions } from "../data/projects-source";
 import { languageName } from "../core/answer-language";
@@ -105,11 +113,18 @@ function restoreChoices(before: Preview, after: Preview, pending: Choices) {
   // An answer was about the two values it stood beside.
   const ruleRow = (preview: Preview, id: string) =>
     preview.rules?.rows.find((row) => row.id === id);
+  const rereadRow = (preview: Preview, id: string) =>
+    preview.rereads?.find((row) => row.project_id === id);
   const choices: Choices = {
     holds_reviewed: pending.holds_reviewed,
     rules: pending.rules?.filter(({ id }) => {
       const old = ruleRow(before, id);
       const current = ruleRow(after, id);
+      return old && current && same(old, current);
+    }),
+    rereads: pending.rereads?.filter(({ id }) => {
+      const old = rereadRow(before, id);
+      const current = rereadRow(after, id);
       return old && current && same(old, current);
     }),
     accounts: accounts.matches.map((old) => pending.accounts?.[old] ?? {}),
@@ -286,6 +301,7 @@ function FieldList(props: { fields: string[] }) {
 function ImportChoice<T extends string>(props: {
   label: string;
   value: T | null | undefined;
+  open?: string;
   options: DropdownOption<T | "">[];
   change: (value: T | null) => void;
 }) {
@@ -297,7 +313,10 @@ function ImportChoice<T extends string>(props: {
         id={id}
         label={props.label}
         value={props.value ?? ""}
-        options={[{ value: "", label: text.choose }, ...props.options]}
+        options={[
+          { value: "", label: props.open ?? text.choose },
+          ...props.options,
+        ]}
         onChange={(value) => props.change(value === "" ? null : value)}
       />
     </div>
@@ -574,6 +593,206 @@ function ImportModel(props: {
   );
 }
 
+type RoleReread = NonNullable<RoleRow["reread"]>;
+type Refused = RoleReread["refused"][number];
+type ProjectReread = NonNullable<Preview["rereads"]>[number];
+
+function FileNames(props: { files: string[] }) {
+  return (
+    <For each={props.files}>
+      {(file, index) => (
+        <>
+          {index() > 0 ? ", " : ""}
+          <FieldPath path={file} />
+        </>
+      )}
+    </For>
+  );
+}
+
+/** The files of the router's list that ADE cannot use, each with the reason. */
+function RefusedFiles(props: { files: Refused[] }) {
+  const words = text.reread;
+  return (
+    <For each={props.files}>
+      {(entry) => (
+        <p class="muted">
+          {entry.reason === "not_markdown" ? (
+            words.notMarkdown(entry.file)
+          ) : (
+            <>
+              <FieldPath path={entry.file} />:{" "}
+              {entry.reason === "outside"
+                ? words.outside
+                : entry.reason === "native"
+                  ? words.native
+                  : words.missing}
+            </>
+          )}
+        </p>
+      )}
+    </For>
+  );
+}
+
+/** The preview read the list for the account and the seat the row shows now. */
+function rereadChecked(row: RoleRow, choice: RoleChoice | undefined) {
+  if (
+    row.standing != null &&
+    (choice?.standing ?? row.standing) !== row.standing
+  )
+    return false;
+  return choice?.by_plan
+    ? row.by_plan === true
+    : row.selected_account != null && row.selected_account === choice?.account;
+}
+
+/** The two files a role rereads after a compaction, out of the router's list. */
+function ImportReread(props: {
+  row: RoleRow;
+  reread: RoleReread;
+  choice: RoleChoice | undefined;
+  change: (reread: NonNullable<RoleChoice["reread"]>) => void;
+}) {
+  const words = text.reread;
+  const chosen = () => ({
+    corrections: props.reread.corrections,
+    restart: props.reread.restart,
+    ...props.choice?.reread,
+  });
+  const left = () =>
+    props.reread.files.filter(
+      (file) => file !== chosen().corrections && file !== chosen().restart,
+    );
+  const file = (key: "corrections" | "restart") => (
+    <ImportChoice
+      label={words[key]}
+      value={chosen()[key]}
+      open={words.notChosen}
+      options={props.reread.files
+        .filter(
+          (name) =>
+            name !== chosen()[key === "restart" ? "corrections" : "restart"],
+        )
+        .map((name) => ({ value: name, label: name }))}
+      change={(value) => props.change({ ...chosen(), [key]: value })}
+    />
+  );
+  return (
+    <>
+      <h5>{words.title}</h5>
+      <Switch>
+        <Match when={props.reread.status === "client_unavailable"}>
+          <p class="muted">
+            {words.client(strings.accounts.clients[props.reread.client])}
+          </p>
+        </Match>
+        <Match when={props.reread.status === "seat_unavailable"}>
+          <p class="muted">{words.standingOnly}</p>
+        </Match>
+        <Match when={props.reread.status === "kept"}>
+          <p>
+            <FileNames
+              files={[props.reread.corrections, props.reread.restart].flatMap(
+                (name) => name ?? [],
+              )}
+            />
+          </p>
+          <p class="muted">{words.kept}</p>
+        </Match>
+        <Match when={true}>
+          {file("corrections")}
+          {file("restart")}
+          <Show when={left().length > 0}>
+            <p class="muted">
+              {words.left} <FileNames files={left()} />
+            </p>
+          </Show>
+          <RefusedFiles files={props.reread.refused} />
+          <p
+            class={
+              chosen().corrections && chosen().restart
+                ? "muted"
+                : "accounts-warning"
+            }
+          >
+            {props.reread.limit != null
+              ? words.tooLong(props.reread.limit)
+              : chosen().corrections && chosen().restart
+                ? words.enabled(strings.control.role.rereadAfterCompaction)
+                : words.incomplete}
+          </p>
+        </Match>
+      </Switch>
+    </>
+  );
+}
+
+function rereadAsked(row: ProjectReread): boolean {
+  return row.differs && row.limit == null;
+}
+
+/** The files every role of a project rereads: those ADE has beside the router's. */
+function ImportProjectFiles(props: {
+  row: ProjectReread;
+  take: boolean | undefined;
+  change: (take: boolean) => void;
+}) {
+  const words = text.reread;
+  const rulesDiffer = () =>
+    props.row.current_rules.join("\n") !== props.row.rules.join("\n");
+  const decisionsDiffer = () =>
+    props.row.current_decisions !== props.row.decisions;
+  const files = (rules: string[], decisions: string | null) => (
+    <>
+      <Show when={rulesDiffer()}>
+        <Show when={rules.length > 0} fallback={words.none}>
+          <FileNames files={rules} />
+        </Show>
+      </Show>
+      <Show when={decisionsDiffer()}>
+        {rulesDiffer() ? "; " : ""}
+        {words.decisions}{" "}
+        <Show when={decisions} fallback={words.none}>
+          {(file) => <FieldPath path={file()} />}
+        </Show>
+      </Show>
+    </>
+  );
+  return (
+    <article class="import-row">
+      <h4>{words.project(props.row.name)}</h4>
+      <Show when={props.row.differs}>
+        <p>
+          {text.rules.now("")}
+          {files(props.row.current_rules, props.row.current_decisions)}
+        </p>
+        <p>
+          {text.rules.router("")}
+          {files(props.row.rules, props.row.decisions)}
+        </p>
+      </Show>
+      <RefusedFiles files={props.row.refused} />
+      <Show when={props.row.limit != null}>
+        <p class="accounts-warning">{words.tooLong(props.row.limit ?? 0)}</p>
+      </Show>
+      <Show when={rereadAsked(props.row)}>
+        <p class="muted">{words.whole}</p>
+        <p class="muted">
+          {words.projectHelp(strings.control.role.rereadAfterCompaction)}
+        </p>
+        <ImportAnswer
+          legend={words.project(props.row.name)}
+          take={text.take}
+          keep={text.keepOwn}
+          value={props.take}
+          change={props.change}
+        />
+      </Show>
+    </article>
+  );
+}
+
 type Pin = Preview["pins"][number];
 type SourceAccount = Preview["accounts"][number];
 
@@ -818,7 +1037,12 @@ export function AccountImport(props: { actions: AccountActions }) {
         ruleAsked(row) &&
         !choices().rules?.some((choice) => choice.id === row.id),
     );
-    return (roles?.length ?? 0) + (rules?.length ?? 0);
+    const rereads = preview()?.rereads?.filter(
+      (row) =>
+        rereadAsked(row) &&
+        !choices().rereads?.some((choice) => choice.id === row.project_id),
+    );
+    return (roles?.length ?? 0) + (rules?.length ?? 0) + (rereads?.length ?? 0);
   });
   const [receipt, setReceipt] = createSignal<Receipt>();
   const [failure, setFailure] = createSignal<Problem>();
@@ -885,6 +1109,11 @@ export function AccountImport(props: { actions: AccountActions }) {
   function rule(id: string, take: boolean) {
     const others = choices().rules?.filter((choice) => choice.id !== id) ?? [];
     edit({ ...choices(), rules: [...others, { id, take }] });
+  }
+  function projectFiles(id: string, take: boolean) {
+    const others =
+      choices().rereads?.filter((choice) => choice.id !== id) ?? [];
+    edit({ ...choices(), rereads: [...others, { id, take }] });
   }
   function cancelPreview() {
     const previous = preview();
@@ -1707,6 +1936,24 @@ export function AccountImport(props: { actions: AccountActions }) {
                                     {text.useKey}
                                   </button>
                                 </Show>
+                                <Show when={row.standing != null}>
+                                  <label>
+                                    <input
+                                      type="checkbox"
+                                      checked={
+                                        picked()?.standing ??
+                                        row.standing === true
+                                      }
+                                      onChange={(event) =>
+                                        role(index(), {
+                                          standing: event.currentTarget.checked,
+                                        })
+                                      }
+                                    />
+                                    {text.standing}
+                                  </label>
+                                  <p class="muted">{text.standingRoleHelp}</p>
+                                </Show>
                                 <ImportChoice
                                   label={text.roleAccount}
                                   value={
@@ -1751,10 +1998,44 @@ export function AccountImport(props: { actions: AccountActions }) {
                                       : text.ownAccount(row.by_plan != null)}
                                   </p>
                                 </Show>
+                                <Show
+                                  when={
+                                    rereadChecked(row, picked()) && row.reread
+                                  }
+                                >
+                                  {(reread) => (
+                                    <ImportReread
+                                      row={row}
+                                      reread={reread()}
+                                      choice={picked()}
+                                      change={(reread) =>
+                                        role(index(), { reread })
+                                      }
+                                    />
+                                  )}
+                                </Show>
                               </Show>
                             </article>
                           );
                         }}
+                      </For>
+                      <Show when={result().rereads?.length}>
+                        <h3>{text.reread.title}</h3>
+                      </Show>
+                      <For each={result().rereads}>
+                        {(row) => (
+                          <ImportProjectFiles
+                            row={row}
+                            take={
+                              choices().rereads?.find(
+                                (choice) => choice.id === row.project_id,
+                              )?.take
+                            }
+                            change={(take) =>
+                              projectFiles(row.project_id, take)
+                            }
+                          />
+                        )}
                       </For>
                     </fieldset>
                   )}

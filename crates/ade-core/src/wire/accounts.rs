@@ -1176,6 +1176,9 @@ pub struct ImportChoices {
     /// Answers about the preview's rules, by their IDs. A rule without one stays as it is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<ImportRuleChoice>,
+    /// Answers about the files a project's roles reread, by the project's ID.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rereads: Vec<ImportRuleChoice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1251,6 +1254,20 @@ pub struct ImportRoleChoice {
     /// one takes the file's unless the client does not list that model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub take_model: Option<bool>,
+    /// The role's two files, `None` for one that is left out. Without it the import takes those
+    /// the router would.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reread: Option<ImportRereadChoice>,
+    /// Without it a new role stands and one that ADE has stays as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportRereadChoice {
+    pub corrections: Option<String>,
+    pub restart: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1327,6 +1344,73 @@ pub struct ImportPreview {
     /// Omitted when no rule of the router differs from the pick policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<ImportRules>,
+    /// Projects whose list of files in the router differs from ADE's or cannot be taken whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rereads: Vec<ImportProjectReread>,
+}
+
+// What a file of the router's list cannot be: `outside` the project, or there at all. `native`:
+// Claude Code rereads it itself. `not_markdown`: ADE cuts decisions by the line.
+wire_enum!(ImportFileRefusal {
+    Outside,
+    Native,
+    Missing,
+    NotMarkdown
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRefusedFile {
+    /// As the router's file names it.
+    pub file: String,
+    pub reason: ImportFileRefusal,
+}
+
+/// The files all roles of a project reread after a compaction (import.md, Rereading).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportProjectReread {
+    pub project_id: Uuid7,
+    pub name: String,
+    pub current_rules: Vec<String>,
+    /// The rule files after the import, if the owner takes the router's list.
+    pub rules: Vec<String>,
+    pub current_decisions: Option<String>,
+    pub decisions: Option<String>,
+    /// Whether the two lists differ, which is what the owner answers about.
+    pub differs: bool,
+    /// How many of the files fit into what a role gets. Omitted when all do, and otherwise the
+    /// list cannot be taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    pub refused: Vec<ImportRefusedFile>,
+}
+
+// `enabled`: the role gets its two files after a compaction. `incomplete`: not until both are
+// chosen. `kept`: the role has both in ADE already, and the import leaves them.
+// `seat_unavailable`: the role is not standing. `too_long`: the names do not fit beside the
+// project's.
+wire_enum!(ImportRereadStatus {
+    Enabled,
+    Incomplete,
+    Kept,
+    ClientUnavailable,
+    SeatUnavailable,
+    TooLong
+});
+
+/// What of the role's `read` list becomes the two files it rereads after a compaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRoleReread {
+    pub status: ImportRereadStatus,
+    /// The client of the role's account.
+    pub client: AccountClient,
+    /// The files that can be chosen, by the names the role's settings take.
+    pub files: Vec<String>,
+    pub corrections: Option<String>,
+    pub restart: Option<String>,
+    /// With `too_long`: how many files fit, the project's included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    pub refused: Vec<ImportRefusedFile>,
 }
 
 /// The router's rules that differ from the pick policy (import.md, Selection rules).
@@ -1497,9 +1581,16 @@ pub struct ImportRoleRow {
     /// Whether the project's plan picks the account. Omitted when the project has no plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_plan: Option<bool>,
+    /// Whether the import makes the role a standing one. Omitted when it stands already, by its
+    /// set or its record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<bool>,
     /// Omitted when the file names neither a model nor an effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ImportRoleModel>,
+    /// Omitted when the file lists nothing to read, and while the role has no account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reread: Option<ImportRoleReread>,
     /// Omitted when the file names no language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<ImportRoleLanguage>,

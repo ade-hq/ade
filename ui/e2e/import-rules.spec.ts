@@ -771,3 +771,382 @@ for (const locale of locales)
       }),
     ).toHaveCount(0);
   });
+
+// ADE-554 (import.md, Rereading): what of a role's list comes back after a compaction, what does
+// not and why, and whether the role stands, are shown before the confirmation.
+const claude = "source:1";
+const withClaude: Preview = {
+  ...base,
+  account_options: [
+    ...base.account_options,
+    {
+      selection: claude,
+      label: "main",
+      client: "claude_code",
+      home: "/fixture/claude-main",
+    },
+  ],
+};
+const listed: NonNullable<Role["reread"]> = {
+  status: "enabled",
+  client: "claude_code",
+  files: ["docs/CORRECTIONS.md", "docs/lead-session-state.md", "docs/PLAN.md"],
+  corrections: "docs/CORRECTIONS.md",
+  restart: "docs/lead-session-state.md",
+  refused: [
+    { file: "/fixture/project/CLAUDE.md", reason: "native" },
+    { file: "/fixture/notes/NOTES.md", reason: "outside" },
+    { file: "/fixture/project/docs/GONE.md", reason: "missing" },
+  ],
+};
+const own = {
+  corrections: "docs/CORRECTIONS.md",
+  restart: "docs/BRIEF.md",
+  refused: [],
+};
+const standingRoles: Role[] = [
+  role("Example lead", "lead", { seat: "lead" }),
+  role("Example PM", "pm", { seat: "pm", disposition: "reuse" }),
+  role("Example duty", "duty", { seat: "duty" }),
+  role("Example design", "design", { standing: true }),
+  role("Example talks", "talks", { standing: false, disposition: "reuse" }),
+];
+const projectFiles: NonNullable<Preview["rereads"]>[number] = {
+  project_id: project,
+  name: "Fixture project",
+  current_rules: ["docs/OLD.md"],
+  rules: ["docs/TEAM.md", "docs/STYLE.md"],
+  current_decisions: null,
+  decisions: "docs/DECISIONS.md",
+  differs: true,
+  refused: [],
+};
+
+for (const locale of locales)
+  for (const width of widths)
+    test(`import shows what a role rereads at ${width} in ${locale}`, async ({
+      page,
+    }, info) => {
+      const ru = locale === "ru";
+      const say = words(locale);
+      const [lead, pm, duty, design, talks] = standingRoles as [
+        Role,
+        Role,
+        Role,
+        Role,
+        Role,
+      ];
+      const onClaude = { selected_account: claude };
+      const incomplete: Role["reread"] = {
+        ...own,
+        status: "incomplete",
+        client: "claude_code",
+        files: ["docs/CORRECTIONS.md", "docs/BRIEF.md"],
+        restart: null,
+      };
+      const checked: Role[] = [
+        { ...lead, ...onClaude, reread: listed },
+        {
+          ...pm,
+          ...onClaude,
+          reread: { ...own, status: "kept", client: "claude_code", files: [] },
+        },
+        {
+          ...duty,
+          selected_account: account,
+          reread: {
+            status: "client_unavailable",
+            client: "codex",
+            files: [],
+            corrections: null,
+            restart: null,
+            refused: [],
+          },
+        },
+        { ...design, ...onClaude, reread: incomplete },
+        {
+          ...talks,
+          ...onClaude,
+          reread: {
+            status: "seat_unavailable",
+            client: "claude_code",
+            files: [],
+            corrections: null,
+            restart: null,
+            refused: [],
+          },
+        },
+      ];
+      const answered = checked.map((entry): Role => {
+        if (entry.key === "design")
+          return {
+            ...entry,
+            reread: { ...incomplete, status: "enabled", restart: own.restart },
+          };
+        if (entry.key === "talks")
+          return {
+            ...entry,
+            standing: true,
+            reread: { ...listed, refused: [] },
+          };
+        return entry;
+      });
+      const ready = { ...withClaude, ready: true, rereads: [projectFiles] };
+      const dialog = await openImport(page, width, {
+        locale,
+        previews: [
+          { ...withClaude, roles: standingRoles, rereads: [projectFiles] },
+          { ...ready, roles: checked },
+          { ...ready, roles: answered },
+        ],
+        receipts: [{ accounts: 0, pins: 1, roles: 5 }],
+      });
+      const row = (title: string) =>
+        dialog.locator("article").filter({
+          has: page.getByRole("heading", { name: title, exact: true }),
+        });
+      const standing = (title: string) =>
+        row(title).getByRole("checkbox", {
+          name: ru ? "Постоянная роль" : "Standing role",
+          exact: true,
+        });
+      const file = (title: string, name: string) =>
+        row(title).getByRole("combobox", { name, exact: true });
+      const [corrections, state, unset] = ru
+        ? ["Поправки", "Состояние", "Не выбрано"]
+        : ["Corrections", "State", "Not chosen"];
+
+      // A PM and a lead stand anyway. A new role stands unless the person says no, and one that
+      // is in adehq already does not until the person says so.
+      await expect(standing("Example lead")).toHaveCount(0);
+      await expect(standing("Example design")).toBeChecked();
+      await expect(standing("Example talks")).not.toBeChecked();
+      for (const { title, key } of standingRoles) {
+        await row(title)
+          .getByRole("button", {
+            name: ru ? "Подтвердить ключ роли" : "Confirm this role key",
+          })
+          .click();
+        await row(title)
+          .getByRole("combobox", {
+            name: ru ? "Аккаунт роли" : "Role account",
+            exact: true,
+          })
+          .click();
+        await dialog
+          .getByRole("option", {
+            name: key === "duty" ? "work · Codex" : "main · Claude Code",
+            exact: true,
+          })
+          .click();
+      }
+      await dialog.getByRole("button", { name: say.review }).click();
+
+      await expect(file("Example lead", corrections!)).toContainText(
+        "docs/CORRECTIONS.md",
+      );
+      await expect(file("Example lead", state!)).toContainText(
+        "docs/lead-session-state.md",
+      );
+      for (const [title, lines] of ru
+        ? ([
+            [
+              "Example lead",
+              [
+                "Не перечитываются: docs/PLAN.md",
+                "/fixture/project/CLAUDE.md: Claude перечитает сам.",
+                "/fixture/notes/NOTES.md: вне папки проекта, не переносится.",
+                "/fixture/project/docs/GONE.md: файла нет, не переносится.",
+                "После сжатия контекста роль получит эти файлы. Импорт включит «Перечитывать после сжатия».",
+              ],
+            ],
+            [
+              "Example PM",
+              [
+                "docs/CORRECTIONS.md, docs/BRIEF.md",
+                "У роли уже выбраны оба файла, импорт их не меняет.",
+              ],
+            ],
+            [
+              "Example duty",
+              ["У Codex adehq не возвращает файлы после сжатия."],
+            ],
+            [
+              "Example design",
+              [
+                "Постоянная роль продолжает работать после сданной задачи.",
+                "Роль не получит файлы после сжатия, пока не выбраны оба.",
+              ],
+            ],
+            [
+              "Example talks",
+              ["Файлы после сжатия получает только постоянная роль."],
+            ],
+            [
+              "Проект «Fixture project»: файлы правил",
+              [
+                "Сейчас в adehq: docs/OLD.md; решения нет",
+                "В роутере: docs/TEAM.md, docs/STYLE.md; решения docs/DECISIONS.md",
+                "Берётся весь файл, а не отдельные разделы. Роль получит начало и указание прочитать остальное.",
+                "Эти файлы получат роли, у которых включено «Перечитывать после сжатия».",
+              ],
+            ],
+          ] as const)
+        : ([
+            [
+              "Example lead",
+              [
+                "Not reread: docs/PLAN.md",
+                "/fixture/project/CLAUDE.md: Claude rereads it itself.",
+                "/fixture/notes/NOTES.md: outside the project folder, not imported.",
+                "/fixture/project/docs/GONE.md: the file is missing, not imported.",
+                "After its context is compacted, the role gets these files. The import turns on “Reread after compaction”.",
+              ],
+            ],
+            [
+              "Example PM",
+              [
+                "docs/CORRECTIONS.md, docs/BRIEF.md",
+                "This role already has both files chosen. The import does not change them.",
+              ],
+            ],
+            [
+              "Example duty",
+              ["adehq does not bring files back after compaction in Codex."],
+            ],
+            [
+              "Example design",
+              [
+                "A standing role keeps running after it returns a task.",
+                "The role gets no files after compaction until both are chosen.",
+              ],
+            ],
+            [
+              "Example talks",
+              ["Only a standing role gets files after compaction."],
+            ],
+            [
+              "Project “Fixture project”: rule files",
+              [
+                "In adehq now: docs/OLD.md; decisions none",
+                "In the router: docs/TEAM.md, docs/STYLE.md; decisions docs/DECISIONS.md",
+                "The whole file is used, not single sections. The role gets the beginning and is told to read the rest.",
+                "Roles with “Reread after compaction” turned on get these files.",
+              ],
+            ],
+          ] as const))
+        for (const line of lines) await expect(row(title)).toContainText(line);
+
+      const confirm = dialog.getByRole("button", { name: say.confirm });
+      await expect(dialog.getByRole("radio", { checked: true })).toHaveCount(0);
+      await expect(dialog.getByRole("status")).toHaveText(`${say.left}: 1`);
+      await expect(confirm).toBeDisabled();
+      for (const [title, name] of [
+        ["Example lead", "files"],
+        ["Example design", "standing"],
+        [ru ? "После сжатия контекста" : "After the context is compacted", ""],
+      ] as const)
+        await frame(
+          page,
+          dialog,
+          name
+            ? row(title)
+            : dialog.getByRole("heading", {
+                name: title,
+                exact: true,
+                level: 3,
+              }),
+          info.outputPath(
+            `ade-554-${name || "project"}-${locale}-${width}.png`,
+          ),
+        );
+
+      await expect(file("Example design", state!)).toContainText(unset!);
+      await file("Example design", state!).click();
+      await dialog
+        .getByRole("option", { name: "docs/BRIEF.md", exact: true })
+        .click();
+      await expect(row("Example design")).toContainText(
+        ru
+          ? "После сжатия контекста роль получит эти файлы."
+          : "After its context is compacted, the role gets these files.",
+      );
+      // The list was read for a role that does not stand, so its answer is not shown any more.
+      await standing("Example talks").check();
+      await expect(row("Example talks")).not.toContainText(
+        ru ? "только постоянная роль" : "Only a standing role",
+      );
+      await row(
+        ru
+          ? "Проект «Fixture project»: файлы правил"
+          : "Project “Fixture project”: rule files",
+      )
+        .getByRole("radio", { name: say.take })
+        .check();
+      await expect(dialog.getByRole("status")).toHaveCount(0);
+      await dialog.getByRole("button", { name: say.review }).click();
+      await expect(file("Example talks", corrections!)).toContainText(
+        "docs/CORRECTIONS.md",
+      );
+      await expect(confirm).toBeEnabled();
+      const sent = await lastChoices(page);
+      expect(sent?.rereads).toEqual([{ id: project, take: true }]);
+      expect(
+        sent?.roles?.map((choice) => [choice.standing, choice.reread]),
+      ).toEqual([
+        [undefined, undefined],
+        [undefined, undefined],
+        [undefined, undefined],
+        [
+          undefined,
+          { corrections: "docs/CORRECTIONS.md", restart: "docs/BRIEF.md" },
+        ],
+        [true, undefined],
+      ]);
+      await confirm.click();
+      await expect(dialog.getByRole("status")).toContainText(
+        ru ? "ролей: 5" : "5 roles",
+      );
+    });
+
+for (const locale of locales)
+  test(`import says why files cannot be reread in ${locale}`, async ({
+    page,
+  }) => {
+    const ru = locale === "ru";
+    const dialog = await openImport(page, 390, {
+      locale,
+      previews: [
+        {
+          ...base,
+          ready: true,
+          rereads: [
+            { ...projectFiles, limit: 17 },
+            {
+              ...projectFiles,
+              project_id: "01a254bc-f780-7000-8000-5eed00000003",
+              name: "Second project",
+              rules: projectFiles.current_rules,
+              decisions: null,
+              differs: false,
+              refused: [{ file: "docs/log.jsonl", reason: "not_markdown" }],
+            },
+          ],
+        },
+      ],
+      receipts: [{ accounts: 0, pins: 0, roles: 0 }],
+    });
+    for (const line of ru
+      ? [
+          "Файлов для перечитывания больше 17, импорт их не переносит.",
+          "Файл решений docs/log.jsonl не переносится: adehq читает только .md.",
+        ]
+      : [
+          "More than 17 files to reread. The import leaves them out.",
+          "The decisions file docs/log.jsonl is not imported: adehq reads only .md.",
+        ])
+      await expect(dialog.getByText(line, { exact: true })).toBeVisible();
+    // There is nothing to choose, so nothing waits.
+    await expect(dialog.getByRole("radio")).toHaveCount(0);
+    await expect(dialog.getByRole("status")).toHaveCount(0);
+  });

@@ -37,8 +37,9 @@ types describe the input profile, without sample account or role data.
   effect" and does not learn that their ban on reviews by Claude is part of it.
 - Read the two selected regular files with the expected leaf names. Realistic event: a router backup
   sits beside the live config and the owner picks the dated backup in the file picker.
-- Treat referenced paths as metadata. The importer opens no key files, auth stores, transcripts or
-  role read-list files. It runs no source command, client or sign-in check and queries no keyring or
+- Treat referenced paths as metadata. The importer opens no key files, auth stores or transcripts.
+  Of a file that a role rereads it checks the path, as `settings.set` does (**Rereading**), and shows
+  and stores nothing from its text. It runs no source command, client or sign-in check and queries no keyring or
   network. Keep source JSON, credential references, free-form notes and arbitrary source values out of
   errors, receipts, fixtures, logs and telemetry. Realistic event: the account file references an API
   key and the role read list includes local team files. A generic registration or read-list resolver
@@ -209,16 +210,16 @@ the role's preference for that client. See [Control §4.1](control.md#41-fields-
 | Source inside <code>compact.json</code> | JSON type | Target or fate |
 | --- | --- | --- |
 | <code>sessions</code> | Array of objects | Required list of standing role rows. |
-| <code>sessions[].role</code> | String | Required display title. Propose the key and control set by the classification below. New role control records use owner as starter, with no keep override or launch receipt. `crates/ade-core/src/wire/control.rs:204`, `crates/ade-core/src/store/creations.rs:254` |
+| <code>sessions[].role</code> | String | Required display title. Propose the key and control set by the classification below. New role control records use owner as starter, with no keep override or launch receipt. `crates/ade-core/src/wire/control.rs:204`, `crates/ade-core/src/store/creations.rs:254` The row makes the role a standing one, see **Standing record** below. |
 | <code>sessions[].project</code> | String | If set, resolve through a single <code>projects[].root</code> and the same canonical live ADE project match as pins. A missing field needs an explicit project selection. |
 | <code>sessions[].sessionId</code> | String | Required unique full vendor session ID. Store as a pending resume candidate tied to the role, chosen client, and account in new core-only import metadata. The current native session field carries a binding and verification status, and native Resume requires a verified binding and a transcript in the selected home. C1 leaves the active session and history alone. Adoption of that candidate belongs to R6 or a separate owner-confirmed resume card, including same-ID proof and one active holder. `crates/ade-core/src/wire/agents.rs:123`, `crates/ade-core/src/pty/lifecycle/roles.rs:1842` |
-| <code>sessions[].read[]</code> (path string or object with <code>path</code> and optional <code>note</code>) | Array of strings or objects. Object members <code>path</code> and <code>note</code> are strings. | Save the ordered absolute paths in core-only import metadata for R6 and R7. Paths are inert until a later native recovery or compaction action applies its own read approvals and limits. Drop descriptions in `note`. |
+| <code>sessions[].read[]</code> (path string or object with <code>path</code> and optional <code>note</code>) | Array of strings or objects. Object members <code>path</code> and <code>note</code> are strings. | Save the ordered absolute paths in core-only import metadata, where they are inert. Two of them can become the files the role rereads after a compaction, see **Rereading** below. Drop descriptions in `note`. |
 | <code>sessions[].language</code> | String or null | Save the value in import metadata, as before, and also copy a recognised value into the role's answer language (control.md 4.1) when the role has none. The spellings that are recognised, the warning for any other, and the rules for a repeat import are in **Answer language** below. It has no effect on ADE's interface locale. `crates/ade-core/src/wire/agents.rs:175` |
 | <code>sessions[].model</code>, <code>effort</code> | String each | The role's saved model and effort, shown before the confirmation. The check against the account's client, the answers and what a repeat import does are in **Model and effort** below. A name that cannot stand on a client's command line refuses the pair (`invalid_model`). `crates/ade-core/src/wire/agents.rs:175` |
 | <code>sessions[].client</code>, <code>account</code> | Not read | Skipped and named. The owner confirms the account of each role, and the account sets the client. |
 | <code>sessions[].minTokens</code>, <code>autocompactWindow</code>, top-level <code>minTokens</code>, <code>cacheAgeFromMin</code>, <code>cacheAgeToMin</code> | Number each | Skip. [R7](control.md#74-idle-compaction-and-reread-r7) follows the client's native settings. |
 | <code>projects</code>, <code>projects[].root</code> | Array of objects for <code>projects</code>, string for <code>root</code>. | Optional project lookup list. Each root used in a session must resolve to one row. Other project rows never create ADE projects. |
-| <code>projects[].rules[]</code> with <code>path</code> and <code>headings[]</code>, and <code>projects[].decisions</code> | Array of objects for <code>rules</code>. String for <code>path</code>, array of strings for <code>headings</code>. String or false for <code>decisions</code>. | Defer context-source rules and the optional decisions file (or disabled flag) to R6/R7. C1 stores only role-level read paths. |
+| <code>projects[].rules[]</code> with <code>path</code> and <code>headings[]</code>, and <code>projects[].decisions</code> | Array of objects for <code>rules</code>. String for <code>path</code>, array of strings for <code>headings</code>. String or false for <code>decisions</code>. | The files that all roles of the project reread, taken after the owner's answer, see **Rereading** below. `headings` is skipped and named, because ADE takes a whole file. `false` for `decisions` is skipped and named. |
 | <code>projects[].idleWithRoom</code> with <code>backlog.command[]</code>, <code>backlog.timeoutSec</code>, <code>lead.role</code>, <code>pm.role</code> | Object. Objects <code>backlog</code>, <code>lead</code>, and <code>pm</code>. Array of strings: <code>command</code>. Number: <code>timeoutSec</code>. String: both <code>role</code> members. | Defer the wake policy and role references to R6. Drop the command and its timeout. |
 | <code>projects[].watchers[]</code> with <code>argv[]</code>, <code>name</code>, <code>stoppedMin</code> | Array of objects. String: <code>name</code>. Array of strings: <code>argv</code>. Number: <code>stoppedMin</code>. | Defer watcher policy to R6. Drop the executable arguments. |
 | <code>duty</code> with <code>effort</code>, <code>kind</code>, <code>raiseStopped</code>, <code>waitBusyMin</code> | Object. String: <code>effort</code>, <code>kind</code>. Boolean: <code>raiseStopped</code>. Number: <code>waitBusyMin</code>. | Defer duty policy to R6. |
@@ -248,6 +249,22 @@ the worker set, losing its grants. `crates/ade-core/src/wire/control.rs:133`,
 - `take_model: true` gives the role the file's pair, `false` leaves an existing role its own and a new one the client's default. Without an answer a new role takes the file's pair, unless the client does not list the model: that row has the issue `choose_role_model`. An existing role with another pair has the outcome `choose`. The Settings screen waits for that answer too, and a caller that confirms without it leaves the role's pair as it is.
 - An effort belongs to its model. When the file names a model and no effort, a role that changes its model loses the effort it had.
 - The confirmation goes by the lists the preview read. A change of a client's list between them needs no new preview.
+
+**Standing record.** Realistic event: a designer or a coordinator is a standing role in the router. As a plain worker it would be stopped after its first returned task ([tasks](tasks.md)) and lose its files after a compaction.
+
+- A PM and a lead stand by their set. For every other role the preview's row has `standing`: whether the import writes the role's standing record ([projects 5](projects.md)). A new role stands unless the owner answers `standing: false`. A role that ADE has already stays as it is until the owner answers `true`. A row whose role has a record has no `standing`, and the import never removes a record.
+- The record is `{area, reason}`. `area` is the role's key when it names an area (`design`, `marketing` and the others) and `other` for the rest. `reason` is `router`: the router gives none. A project creation does not offer that value. An older build of ADE cannot read a role with it.
+- Such a role is what a standing role of a creation is: a returned task does not stop it, `role.reap` keeps it (`standing`), the plan picks for it with the kind `standing`, and its usage is not counted to a task. There is no approval, since the owner confirms the import.
+
+**Rereading.** Realistic event: a lead that moved to ADE compacts its context and goes on without the team's rules and corrections, which the router gave back to it.
+
+- The router gives back each file of `read`. ADE gives back two files of the role, its corrections and its state, and the project's rule files and decisions ([control 7.4](control.md#74-idle-compaction-and-reread-r7)). The rest of the list is named as not reread.
+- The row has `reread` when the list is not empty and the role has an account: `status`, the account's `client`, the `files` that can be chosen, `corrections`, `restart`, and `refused` with a reason for each file. The import proposes `CORRECTIONS.md` and the first file that the router itself treats as a role's state (`RESTART.md`, `STATE.md`, `session-state.md`, `<name>-session-state.md`). The owner can choose others from the list or none, in `reread: {corrections, restart}` of the role's decisions.
+- `status`: `enabled`, both are chosen and the import turns `idle_compaction` on; `incomplete`, until both are; `kept`, the role has both in ADE already, and its files and its switch stay; `client_unavailable`, only Claude Code gives files back; `seat_unavailable`, the role does not stand; `too_long`, the names of the files take more than the hook has for them.
+- `refused`: `outside`, the file is not in the project and not in the records folder the owner has approved for it (the import approves no folder); `native`, `CLAUDE.md` and rules without `paths:`, which Claude Code rereads itself; `missing`; `not_markdown`, a decisions file that is not `.md`. To tell a scoped rule from an unscoped one, the check reads up to 4 KB of a file in `.claude/rules`.
+- `rereads` of the preview has a row for each project whose `rules` or `decisions` differ from ADE's settings, or cannot be taken whole: both lists, `differs`, `refused`, and `limit`, the number of files that fit when not all do. Nothing is taken without an answer in `rereads`, because the files go to every role of the project that rereads. With `limit` the list cannot be taken.
+- Two projects of the file with one `root`, and a project that ADE does not have, take nothing, and `rules` and `decisions` are named as not imported.
+- A repeat import of a role whose other settings are equal writes these fields alone, also on a role that runs. The client registers the hooks at its next start.
 
 **Answer language.** The router writes the language of a role as free text. After trimming spaces and ignoring case, ADE recognises these spellings and no others:
 
@@ -328,6 +345,13 @@ is running or bound to a different session.
   project with a plan and in one without; a model that the client does not list waits for the owner;
   an existing role keeps its pair until the owner takes the file's; `by_plan` saves no choice; the
   key of an API account is never read (ADE-553).
+- Cover the standing record: a new role gets it, one that ADE has does not without an answer, and a
+  standing role with the worker set keeps running after it returns a task (ADE-554).
+- Cover the reread: import, compaction, and the role has its corrections, state, rules and decisions;
+  the proposed files, the owner's own choice and one file alone; each reason for a refused file; a
+  role that has its files keeps them; another client and a role that does not stand get none; the
+  project's files only after the answer; no text of a file in the preview, the store or the trace
+  (ADE-554).
 - Cover the answer language: `Russian`, `ru`, `English` and `en` give the role `ru` or `en`; `null`
   and an absent value give none and no warning; an unknown spelling gives a warning with no
   value in it, an import that goes through and no change to the role's profile, also on a reused
@@ -352,8 +376,8 @@ is running or bound to a different session.
 - Check no writes before the owner confirms, cancellation, refusal from a non-owner
   connection, source and destination drift, rollback on a mid-apply failure, parallel
   confirmations, and replay and repeat on an identical import. Compare rows and timestamps.
-- Fail the I/O fixture on any read of a referenced key file or role document, any sign-in
-  probe or any launch. Check the Settings preview on hosted CI at the required widths.
+- Fail the I/O fixture on any read of a referenced key file, any sign-in probe or any launch. No
+  text of a role document leaves its file. Check the Settings preview on hosted CI at the required widths.
 
 ## Implementation card
 

@@ -7,10 +7,14 @@ use crate::wire::{
         ImportedRulesState,
     },
     agents::{AccountClient, AdapterRole},
+    control::ControlRole,
+    projects::CreateStanding,
 };
 
 use super::{
-    AccountRecord, Change, Store, StoreError, accounts, entities,
+    AccountRecord, Change, Store, StoreError, accounts,
+    control::{ProjectCompactionSettings, put_compaction_settings},
+    entities,
     entities::{enum_text, from_text, read_one, to_json},
 };
 
@@ -36,6 +40,39 @@ pub(crate) struct RoleWrite {
     /// The owner left the account to the project's plan instead of naming this one.
     pub by_plan: bool,
     pub pending: PendingRole,
+}
+
+/// Whether a role stands and the files it rereads, also of an otherwise unchanged role.
+pub(crate) struct SeatWrite {
+    pub role_id: String,
+    pub project_id: String,
+    pub control: ControlRole,
+    pub standing: Option<CreateStanding>,
+}
+
+/// Everything a confirmation writes to the store.
+pub(crate) struct Writes<'a> {
+    pub accounts: &'a [(AccountRecord, bool)],
+    pub pins: &'a [PinWrite],
+    pub roles: &'a [RoleWrite],
+    pub languages: &'a [ImportedLanguage],
+    pub seats: &'a [SeatWrite],
+    /// The files all roles of a project reread, by its ID.
+    pub project_rereads: &'a [(String, ProjectCompactionSettings)],
+    /// How many selection rules go to the policy file.
+    pub rules: usize,
+    pub at: i64,
+}
+
+impl Writes<'_> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.accounts.is_empty()
+            && self.pins.is_empty()
+            && self.roles.is_empty()
+            && self.seats.is_empty()
+            && self.project_rereads.is_empty()
+            && self.rules == 0
+    }
 }
 
 impl Store {
@@ -123,8 +160,10 @@ impl Store {
             "SELECT * FROM project_account_settings ORDER BY project_id",
             "SELECT * FROM project_accounts ORDER BY project_id, position, account_id",
             "SELECT * FROM project_account_overflow ORDER BY project_id, position, account_id",
-            "SELECT id, project_id, key, client, model, effort, seat, session, state FROM roles
+            "SELECT id, project_id, key, client, model, effort, seat, session, state,
+                    idle_compaction, restart_path, corrections_path, standing FROM roles
              WHERE removed_at IS NULL ORDER BY id",
+            "SELECT * FROM project_compaction_settings ORDER BY project_id",
             "SELECT * FROM role_accounts ORDER BY role_id, client",
             "SELECT * FROM account_import_roles ORDER BY role_id",
             "SELECT role_id FROM terminals WHERE role_id IS NOT NULL ORDER BY role_id",
@@ -159,21 +198,33 @@ impl Store {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply(
     connection: &Transaction<'_>,
     id: &str,
-    account_rows: &[(AccountRecord, bool)],
-    pins: &[PinWrite],
-    roles: &[RoleWrite],
-    languages: &[ImportedLanguage],
-    rules: usize,
-    at: i64,
+    writes: &Writes<'_>,
 ) -> Result<ImportReceipt, StoreError> {
+    let Writes {
+        pins,
+        roles,
+        languages,
+        seats,
+        project_rereads,
+        rules,
+        at,
+        ..
+    } = *writes;
     let mut result = ImportReceipt {
-        accounts: account_rows.len(),
-        pins: pins.len(),
-        roles: roles.len(),
+        accounts: writes.accounts.len(),
+        pins: pins.len()
+            + project_rereads
+                .iter()
+                .filter(|(id, _)| pins.iter().all(|pin| pin.project_id != *id))
+                .count(),
+        roles: roles.len()
+            + seats
+                .iter()
+                .filter(|write| roles.iter().all(|role| role.row.id != write.role_id))
+                .count(),
         languages: languages.to_vec(),
         permissions: Vec::with_capacity(roles.len()),
         rules: (rules > 0).then_some(ImportedRules {
@@ -181,7 +232,7 @@ pub(crate) fn apply(
             state: ImportedRulesState::NotSaved,
         }),
     };
-    for (row, _) in account_rows {
+    for (row, _) in writes.accounts {
         accounts::put(connection, row)?;
     }
     for pin in pins {
@@ -229,6 +280,29 @@ pub(crate) fn apply(
                 pending.session_id, pending.language, to_json(&pending.read_paths)?],
         )?;
     }
+    for SeatWrite {
+        role_id,
+        control,
+        standing,
+        ..
+    } in seats
+    {
+        connection.execute(
+            "UPDATE roles SET idle_compaction = ?2, restart_path = ?3, corrections_path = ?4,
+             standing = ?5, updated_at = ?6 WHERE id = ?1",
+            params![
+                role_id,
+                control.idle_compaction,
+                control.restart_path,
+                control.corrections_path,
+                standing.as_ref().map(to_json).transpose()?,
+                at
+            ],
+        )?;
+    }
+    for (project, settings) in project_rereads {
+        put_compaction_settings(connection, project, settings)?;
+    }
     for language in languages {
         // The language alone: the permission the owner chose for the role stays.
         connection.execute(
@@ -246,7 +320,7 @@ pub(crate) fn apply(
         });
     }
     // A language that a role lacked is its profile alone: no receipt goes with it.
-    if account_rows.is_empty() && pins.is_empty() && roles.is_empty() && rules == 0 {
+    if writes.is_empty() {
         return Ok(result);
     }
     connection.execute(

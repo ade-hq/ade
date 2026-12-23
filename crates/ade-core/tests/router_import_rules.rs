@@ -1,5 +1,6 @@
-//! What the import carries besides the accounts (import.md): the role's model and effort and the
-//! router's selection rules, over the owner's own connection, with fake clients and made-up names.
+//! What the import carries besides the accounts (import.md): the role's model and effort, the
+//! router's selection rules and the files a role rereads after a compaction, over the owner's own
+//! connection, with fake clients and made-up names.
 #[allow(dead_code)]
 mod service_helpers;
 
@@ -351,6 +352,59 @@ impl Fixture {
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(!reply.to_string().contains(PRIVATE_MARKER));
         reply["result"].clone()
+    }
+
+    /// One role with these files to read, and this row of the project it belongs to.
+    fn rereads(&mut self, read: &Value, project: &Value, choices: &Value) -> Value {
+        let accounts = self.root.path().join("accounts.json");
+        let compact = self.root.path().join("compact.json");
+        fs::write(
+            &accounts,
+            json!({"accounts":[{"id":"work", "client":"codex",
+                "codexHome":self.root.path().join("work")}]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut row = json!({"root":self.project});
+        merge(&mut row, project);
+        fs::write(
+            &compact,
+            json!({"projects":[row], "sessions":[{"role":"Fixture PM", "project":self.project,
+                "sessionId":"fixture-vendor-session", "read":read}]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut answers = json!({"holds_reviewed":true, "accounts":[{}]});
+        merge(&mut answers, choices);
+        let reply = self.request(
+            "account.import.preview",
+            json!({"accounts_path":accounts, "compact_path":compact, "choices":answers}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(!reply.to_string().contains(PRIVATE_MARKER));
+        reply["result"].clone()
+    }
+
+    /// Files of the project, each with text that must not leave it.
+    fn write_files(&self, names: &[&str]) -> Vec<PathBuf> {
+        let files = names.iter().map(|name| self.project.join(name));
+        files
+            .inspect(|file| fs::write(file, PRIVATE_MARKER).unwrap())
+            .collect()
+    }
+
+    /// The project's saved rule files and decisions.
+    fn project_files(&self) -> Option<(String, Option<String>)> {
+        use rusqlite::OptionalExtension;
+        Connection::open(&self.db)
+            .unwrap()
+            .query_row(
+                "SELECT rule_paths, decisions_path FROM project_compaction_settings",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .unwrap()
     }
 
     fn save_policy(&self, bytes: &[u8]) {
@@ -936,4 +990,262 @@ fn a_policy_file_edited_meanwhile_keeps_its_bytes() {
     let id = json!({"preview_id":shown["preview_id"]});
     fixture.request("account.import.cancel", id);
     assert_eq!(fixture.confirm(&shown)["rules"]["state"], "expired");
+}
+
+/// What the role's settings say about the reread: the switch, the state and the corrections.
+fn reread(role: &Value) -> [Value; 3] {
+    let control = &role["control"];
+    let on = control.get("idle_compaction").unwrap_or(&json!(false));
+    [
+        on.clone(),
+        control["restart_path"].clone(),
+        control["corrections_path"].clone(),
+    ]
+}
+
+/// The event of ADE-554: the moved lead compacted its context and went on without the team's
+/// rules and corrections. What became of each file is shown before the confirmation.
+#[test]
+fn the_routers_read_list_becomes_the_files_a_role_rereads() {
+    let mut fixture = Fixture::new();
+    let (claude, _) = fixture.api_account();
+    let project = fixture.project_id.clone();
+    let files = fixture.write_files(&[
+        "CORRECTIONS.md",
+        "RESTART.md",
+        "PLAN.md",
+        "CLAUDE.md",
+        "TEAM.md",
+        "DECISIONS.md",
+    ]);
+    let outside = fixture.root.path().join("NOTES.md");
+    fs::write(&outside, PRIVATE_MARKER).unwrap();
+    let gone = fixture.project.join("GONE.md");
+    let read = json!([files[2], files[0], {"path":files[1], "note":PRIVATE_MARKER}, files[3],
+        outside, gone, files[0]]);
+    let rules = json!({"rules":[{"path":files[4], "headings":["## Rules"]}],
+        "decisions":files[5]});
+    let role = json!([{"key":"pm", "account":claude}]);
+    let shown = fixture.rereads(&read, &rules, &json!({"roles":role}));
+    assert_eq!(shown["ready"], true, "{shown}");
+    assert_eq!(
+        shown["roles"][0]["reread"],
+        json!({"status":"enabled", "client":"claude_code",
+        "files":["PLAN.md", "CORRECTIONS.md", "RESTART.md"],
+        "corrections":"CORRECTIONS.md", "restart":"RESTART.md",
+        "refused":[
+            {"file":files[3], "reason":"native"},
+            {"file":outside, "reason":"outside"},
+            {"file":gone, "reason":"missing"},
+        ]}),
+        "{shown}"
+    );
+    assert_eq!(
+        shown["rereads"],
+        json!([{"project_id":project, "name":"Fixture", "current_rules":[], "rules":["TEAM.md"],
+            "current_decisions":null, "decisions":"DECISIONS.md", "differs":true,
+            "refused":[]}])
+    );
+    let left_out = shown["not_imported"].as_array().unwrap();
+    assert!(left_out.contains(&json!("compact.json/projects[]/rules[]/headings")));
+    assert!(!left_out.contains(&json!("compact.json/projects[]/rules")));
+
+    // The project's files are for all its roles, so they wait for the owner's own answer.
+    assert_eq!(fixture.confirm(&shown)["roles"], 1);
+    let enabled = [json!(true), json!("RESTART.md"), json!("CORRECTIONS.md")];
+    assert_eq!(reread(&fixture.role()), enabled);
+    assert_eq!(fixture.project_files(), None);
+
+    let choices = json!({"roles":role, "rereads":[{"id":project, "take":true}]});
+    let taken = fixture.rereads(&read, &rules, &choices);
+    assert_eq!(taken["roles"][0]["reread"]["status"], "kept", "{taken}");
+    assert_eq!(
+        fixture.confirm(&taken),
+        json!({"accounts":0, "pins":1, "roles":0})
+    );
+    let saved = (
+        json!(["TEAM.md"]).to_string(),
+        Some("DECISIONS.md".to_owned()),
+    );
+    assert_eq!(fixture.project_files(), Some(saved));
+    let again = fixture.rereads(&read, &rules, &choices);
+    assert!(again.get("rereads").is_none(), "{again}");
+    assert_eq!(again["roles"][0]["disposition"], "unchanged");
+
+    for kept in [
+        &fixture.trace,
+        &fixture.db,
+        &fixture.db.with_extension("sqlite3-wal"),
+    ] {
+        let bytes = fs::read(kept).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains(PRIVATE_MARKER), "{}", kept.display());
+    }
+    let trace = fs::read_to_string(&fixture.trace).unwrap();
+    assert!(!trace.contains("CORRECTIONS.md"));
+}
+
+#[test]
+fn the_person_chooses_which_two_files_a_role_rereads() {
+    let mut fixture = Fixture::new();
+    let (claude, _) = fixture.api_account();
+    let files = fixture.write_files(&["CORRECTIONS.md", "lead-session-state.md", "PLAN.md"]);
+    let none = json!({});
+    let mut preview = |choice: Value| {
+        let mut role = json!({"key":"pm", "account":claude});
+        merge(&mut role, &choice);
+        let shown = fixture.rereads(&json!(files), &none, &json!({"roles":[role]}));
+        assert_eq!(shown["ready"], true, "{shown}");
+        (shown["roles"][0]["reread"].clone(), shown)
+    };
+    let (proposed, _) = preview(json!({}));
+    assert_eq!(proposed["restart"], "lead-session-state.md");
+
+    // A name that is not in the list is no answer.
+    let (open, _) = preview(json!({"reread":{"corrections":"PLAN.md", "restart":"../other.md"}}));
+    assert_eq!(open["status"], "incomplete", "{open}");
+    assert_eq!(open["corrections"], "PLAN.md");
+    assert_eq!(open["restart"], Value::Null);
+
+    let (_, one) = preview(json!({"reread":{"corrections":"PLAN.md", "restart":null}}));
+    fixture.confirm(&one);
+    let half = [json!(false), Value::Null, json!("PLAN.md")];
+    assert_eq!(reread(&fixture.role()), half);
+
+    // The rest of the role is as in the file, and it gets the second file alone.
+    let role = json!([{"key":"pm", "account":claude}]);
+    let second = fixture.rereads(&json!(files), &none, &json!({"roles":role}));
+    assert_eq!(second["roles"][0]["disposition"], "reuse", "{second}");
+    assert_eq!(fixture.confirm(&second)["roles"], 1);
+    let both = [
+        json!(true),
+        json!("lead-session-state.md"),
+        json!("PLAN.md"),
+    ];
+    assert_eq!(reread(&fixture.role()), both);
+
+    // A switch the owner turned off in ADE stays off.
+    let id = fixture.role()["id"].clone();
+    let off = fixture.request(
+        "role.set_control",
+        json!({"role_id":id, "idle_compaction":false}),
+    );
+    assert_eq!(off["ok"], true, "{off}");
+    let kept = fixture.rereads(&json!(files), &none, &json!({"roles":role}));
+    assert_eq!(kept["roles"][0]["reread"]["status"], "kept", "{kept}");
+    assert_eq!(fixture.confirm(&kept)["roles"], 0);
+    assert_eq!(reread(&fixture.role())[0], false);
+}
+
+/// Only Claude Code brings files back, and only to a standing role (control.md 7.4).
+#[test]
+fn a_role_that_gets_no_files_back_is_named_and_left_alone() {
+    let mut fixture = Fixture::new();
+    let (claude, _) = fixture.api_account();
+    let work = fixture.work.clone();
+    let files = fixture.write_files(&["CORRECTIONS.md", "RESTART.md"]);
+    let mut preview = |role: Value| {
+        let shown = fixture.rereads(&json!(files), &json!({}), &json!({"roles":[role]}));
+        assert_eq!(shown["ready"], true, "{shown}");
+        shown
+    };
+    let codex = preview(json!({"key":"pm", "account":work}));
+    let status = &codex["roles"][0]["reread"]["status"];
+    assert_eq!(status, "client_unavailable", "{codex}");
+    let worker = preview(json!({"key":"design", "account":claude, "standing":false}));
+    let status = &worker["roles"][0]["reread"]["status"];
+    assert_eq!(status, "seat_unavailable", "{worker}");
+    fixture.confirm(&worker);
+    let none = [json!(false), Value::Null, Value::Null];
+    assert_eq!(reread(&fixture.role()), none);
+}
+
+/// The router's designer and coordinator are standing roles there. As plain workers they would
+/// stop after a returned task and lose their files after a compaction.
+#[test]
+fn a_role_of_the_router_becomes_a_standing_one_unless_the_person_says_no() {
+    let mut fixture = Fixture::new();
+    let (claude, _) = fixture.api_account();
+    let files = fixture.write_files(&["CORRECTIONS.md", "RESTART.md"]);
+    let none = json!({});
+    let role = |key: &str, standing: Option<bool>| {
+        let mut role = json!({"key":key, "account":claude});
+        if let Some(standing) = standing {
+            role["standing"] = json!(standing);
+        }
+        json!({"roles":[role]})
+    };
+    let pm = fixture.rereads(&json!(files), &none, &role("pm", None));
+    assert!(pm["roles"][0].get("standing").is_none(), "{pm}");
+
+    let left = fixture.rereads(&json!(files), &none, &role("design", Some(false)));
+    assert_eq!(left["roles"][0]["standing"], false, "{left}");
+    fixture.confirm(&left);
+    assert!(fixture.role().get("standing").is_none());
+
+    // The role is in ADE now, so silence changes nothing.
+    let silent = fixture.rereads(&json!(files), &none, &role("design", None));
+    assert_eq!(silent["roles"][0]["standing"], false, "{silent}");
+    assert_eq!(silent["roles"][0]["disposition"], "unchanged");
+    assert_eq!(fixture.confirm(&silent)["roles"], 0);
+    assert!(fixture.role().get("standing").is_none());
+
+    let taken = fixture.rereads(&json!(files), &none, &role("design", Some(true)));
+    assert_eq!(taken["roles"][0]["reread"]["status"], "enabled", "{taken}");
+    assert_eq!(fixture.confirm(&taken)["roles"], 1);
+    let saved = fixture.role();
+    let record = json!({"area":"design", "reason":"router"});
+    assert_eq!(saved["standing"], record, "{saved}");
+    assert_eq!(saved["control"]["set"], "worker");
+    assert_eq!(reread(&saved)[0], true);
+
+    let again = fixture.rereads(&json!(files), &none, &role("design", None));
+    assert!(again["roles"][0].get("standing").is_none(), "{again}");
+}
+
+#[test]
+fn a_new_role_of_the_router_stands_from_its_first_start() {
+    let mut fixture = Fixture::new();
+    let (claude, _) = fixture.api_account();
+    let role = json!({"roles":[{"key":"talks", "account":claude}]});
+    let shown = fixture.rereads(&json!([]), &json!({}), &role);
+    assert_eq!(shown["roles"][0]["standing"], true, "{shown}");
+    fixture.confirm(&shown);
+    let saved = fixture.role();
+    let record = json!({"area":"other", "reason":"router"});
+    assert_eq!(saved["standing"], record, "{saved}");
+}
+
+#[test]
+fn project_files_that_cannot_be_taken_are_named() {
+    let mut fixture = Fixture::new();
+    let project = fixture.project_id.clone();
+    let files = fixture.write_files(&["TEAM.md", "log.jsonl"]);
+    let take = json!({"roles":[{"skip":true}], "rereads":[{"id":project, "take":true}]});
+    let rules = json!({"rules":[{"path":files[0], "headings":["## Rules"]}],
+        "decisions":files[1]});
+    let shown = fixture.rereads(&json!([]), &rules, &take);
+    let row = &shown["rereads"][0];
+    assert_eq!(row["decisions"], Value::Null, "{shown}");
+    assert_eq!(
+        row["refused"],
+        json!([{"file":files[1], "reason":"not_markdown"}])
+    );
+    fixture.confirm(&shown);
+    let saved = (json!(["TEAM.md"]).to_string(), None);
+    assert_eq!(fixture.project_files(), Some(saved.clone()));
+
+    // The names alone would fill what a role gets.
+    let names: Vec<_> = (0..40).map(|n| format!("RULE-{n}.md")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let many: Vec<_> = fixture
+        .write_files(&names)
+        .into_iter()
+        .map(|file| json!({"path":file, "headings":["## Rules"]}))
+        .collect();
+    let shown = fixture.rereads(&json!([]), &json!({"rules":many}), &take);
+    let limit = shown["rereads"][0]["limit"].as_u64().unwrap();
+    assert!((1..40).contains(&limit), "{shown}");
+    fixture.confirm(&shown);
+    assert_eq!(fixture.project_files(), Some(saved));
 }

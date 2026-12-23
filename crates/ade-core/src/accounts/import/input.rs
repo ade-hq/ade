@@ -109,8 +109,8 @@ const ACCOUNTS: Shape = fields!(
 );
 const COMPACT_PROJECT: Shape = fields!(
     root: Text,
-    rules: NotImported(&Array(&fields!(path ! true: Text, headings: STRINGS), false)),
-    decisions: NotImported(&Either(&Text, &False)),
+    rules: Array(&fields!(path ! true: Text, headings: NotImported(&STRINGS)), false),
+    decisions: Either(&Text, &False),
     idleWithRoom: NotImported(&fields!(
         backlog: fields!(command: STRINGS, timeoutSec: Number),
         lead: fields!(role: Text),
@@ -210,6 +210,10 @@ pub(super) fn read(accounts: &str, compact: &str) -> ImportResult<Inputs> {
     }
     collect_not_imported(ACCOUNTS, &accounts, "accounts.json", &mut not_imported);
     collect_not_imported(COMPACT, &compact, "compact.json", &mut not_imported);
+    let projects = rows(&compact, "projects");
+    if projects.iter().any(|row| row["decisions"] == false) {
+        not_imported.insert("compact.json/projects[]/decisions".into());
+    }
     let max_effort = &accounts["ownerPolicy"]["maxEffort"];
     if !max_effort.is_null() && EffortCeilings::of(max_effort).is_none() {
         not_imported.insert("accounts.json/ownerPolicy/maxEffort".into());

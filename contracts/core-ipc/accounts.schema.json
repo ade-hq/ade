@@ -244,6 +244,20 @@
         "take_model": {
           "description": "True takes the file's model and effort, false leaves what the role has.",
           "type": "boolean"
+        },
+        "reread": {
+          "description": "The two files the role rereads after a compaction, null for one that is left out. Without it the import takes those the router would.",
+          "type": "object",
+          "required": ["corrections", "restart"],
+          "properties": {
+            "corrections": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+            "restart": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
+          },
+          "additionalProperties": false
+        },
+        "standing": {
+          "description": "Whether the role becomes a standing one. Without it a new role does and one that ADE has stays as it is.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -281,6 +295,19 @@
             "required": ["id", "take"],
             "properties": {
               "id": { "type": "string" },
+              "take": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "rereads": {
+          "description": "Answers about the preview's rereads, by the project's id. A project without one keeps its files.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "take"],
+            "properties": {
+              "id": { "$ref": "common.schema.json#/$defs/Uuid7" },
               "take": { "type": "boolean" }
             },
             "additionalProperties": false
@@ -687,6 +714,38 @@
           "description": "Whether the project's plan picks the account. Absent when the project has no plan.",
           "type": "boolean"
         },
+        "standing": {
+          "description": "Whether the import makes the role a standing one. Absent when it stands already, by its set or its record.",
+          "type": "boolean"
+        },
+        "reread": {
+          "description": "What of the role's read list becomes the two files it rereads after a compaction. Absent when the list is empty and while the role has no account. enabled: the role gets both. incomplete: not until both are chosen. kept: the role has both in ADE already. client_unavailable: only Claude Code gets them. seat_unavailable: the role is not standing. too_long: the names do not fit beside the project's.",
+          "type": "object",
+          "required": ["status", "client", "files", "corrections", "restart", "refused"],
+          "properties": {
+            "client": { "$ref": "common.schema.json#/$defs/AccountClient" },
+            "status": {
+              "enum": ["enabled", "incomplete", "kept", "client_unavailable", "seat_unavailable", "too_long"]
+            },
+            "files": {
+              "description": "The files that can be chosen.",
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "corrections": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+            "restart": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+            "limit": {
+              "description": "With too_long: how many files fit, the project's included.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "refused": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/import_refused_file" }
+            }
+          },
+          "additionalProperties": false
+        },
         "model": {
           "description": "The file's model and effort beside those the role has. Absent when the file names neither.",
           "type": "object",
@@ -745,6 +804,40 @@
         "permission": {
           "description": "What the role has, or gets when the import creates it. Absent for a skipped row and one without a project. The file never names one.",
           "$ref": "common.schema.json#/$defs/RolePermission"
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_refused_file": {
+      "description": "A file of the router's list that ADE cannot name. outside: it lies outside the project. native: Claude Code rereads it itself. not_markdown: decisions are read from .md only.",
+      "type": "object",
+      "required": ["file", "reason"],
+      "properties": {
+        "file": { "type": "string" },
+        "reason": { "enum": ["outside", "native", "missing", "not_markdown"] }
+      },
+      "additionalProperties": false
+    },
+    "import_project_reread": {
+      "description": "The files all roles of a project reread after a compaction. rules and decisions are those after the import, if the owner takes the router's.",
+      "type": "object",
+      "required": ["project_id", "name", "current_rules", "rules", "current_decisions", "decisions", "differs", "refused"],
+      "properties": {
+        "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "name": { "type": "string" },
+        "current_rules": { "type": "array", "items": { "type": "string" } },
+        "rules": { "type": "array", "items": { "type": "string" } },
+        "current_decisions": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "decisions": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "differs": { "type": "boolean" },
+        "limit": {
+          "description": "How many of the files fit into what a role gets. Absent when all do, and otherwise the list cannot be taken.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "refused": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/import_refused_file" }
         }
       },
       "additionalProperties": false
@@ -923,6 +1016,11 @@
           "description": "Entries of not_imported about money, limits and prohibitions: rules that have no effect in ADE. Absent when there are none.",
           "type": "array",
           "items": { "type": "string" }
+        },
+        "rereads": {
+          "description": "Projects whose files in the router differ from ADE's or cannot be taken whole. Absent when there is none.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/import_project_reread" }
         },
         "rules": {
           "description": "The router's rules that differ from the pick policy. Absent when none does.",

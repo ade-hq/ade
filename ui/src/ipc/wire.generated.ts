@@ -2358,6 +2358,7 @@ export type Accounts_import_preview_result = {
   }[];
   not_imported: string[];
   without_effect?: string[];
+  rereads?: Accounts_import_project_reread[];
   rules?: {
     damaged: boolean;
     creates_file: boolean;
@@ -4309,7 +4310,7 @@ export type Common_AdapterRole = {
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
   removed_at: Common_Timestamp | null;
-  standing?: Common_ProjectCreateStanding;
+  standing?: Common_RoleStanding;
   first_prompt_set?: boolean;
   handover?: Common_AdapterHandover;
   recovery?: Common_RoleRecovery;
@@ -4602,6 +4603,10 @@ export type Accounts_import_choices = {
     id: string;
     take: boolean;
   }[];
+  rereads?: {
+    id: Common_Uuid7;
+    take: boolean;
+  }[];
 };
 
 export type Accounts_import_account_row = {
@@ -4662,6 +4667,22 @@ export type Accounts_import_role_row = {
   suggested_account: string | null;
   selected_account: string | null;
   by_plan?: boolean;
+  standing?: boolean;
+  reread?: {
+    client: Common_AccountClient;
+    status:
+      | "enabled"
+      | "incomplete"
+      | "kept"
+      | "client_unavailable"
+      | "seat_unavailable"
+      | "too_long";
+    files: string[];
+    corrections: string | null;
+    restart: string | null;
+    limit?: number;
+    refused: Accounts_import_refused_file[];
+  };
   model?: {
     model: string | null;
     effort: string | null;
@@ -4676,6 +4697,18 @@ export type Accounts_import_role_row = {
     answer_language: Common_AnswerLanguage | null;
   };
   permission?: Common_RolePermission;
+};
+
+export type Accounts_import_project_reread = {
+  project_id: Common_Uuid7;
+  name: string;
+  current_rules: string[];
+  rules: string[];
+  current_decisions: string | null;
+  decisions: string | null;
+  differs: boolean;
+  limit?: number;
+  refused: Accounts_import_refused_file[];
 };
 
 export type Accounts_import_rule_row =
@@ -6567,6 +6600,18 @@ export type Common_ControlRole = {
   compaction?: Common_CompactionEvidence;
 };
 
+export type Common_RoleStanding = {
+  area:
+    | "development"
+    | "design"
+    | "marketing"
+    | "content"
+    | "outreach"
+    | "devops"
+    | "other";
+  reason: "account" | "channel" | "schedule" | "queue" | "approval" | "router";
+};
+
 export type Common_RoleRecovery = {
   on_reboot: boolean;
   on_reset: boolean;
@@ -6791,6 +6836,11 @@ export type Accounts_import_role_choice = {
   account?: string | null;
   by_plan?: boolean;
   take_model?: boolean;
+  reread?: {
+    corrections: string | null;
+    restart: string | null;
+  };
+  standing?: boolean;
 };
 
 export type Accounts_import_quota = {
@@ -6809,6 +6859,11 @@ export type Pick_policy_kind =
   | "review"
   | "critical"
   | "design";
+
+export type Accounts_import_refused_file = {
+  file: string;
+  reason: "outside" | "native" | "missing" | "not_markdown";
+};
 
 export type Accounts_import_effort = {
   client: Common_AccountClient | null;

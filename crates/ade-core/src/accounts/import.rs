@@ -1,6 +1,7 @@
 //! Owner-confirmed, metadata-only import of two explicitly selected files.
 mod input;
 mod plan;
+mod reread;
 mod rules;
 
 pub(crate) use input::parse_any;
@@ -288,16 +289,19 @@ impl Service {
                     return Err(ImportError::Decision("destination_changed"));
                 }
             }
-            let receipt = account_import::apply(
-                &tx,
-                id,
-                &plan.accounts,
-                &plan.pins,
-                &plan.roles,
-                &plan.languages,
-                plan.rules.as_ref().map_or(0, |rules| rules.count),
-                plan.at,
-            )?;
+            let writes = account_import::Writes {
+                accounts: &plan.accounts,
+                pins: &plan.pins,
+                roles: &plan.roles,
+                languages: &plan.languages,
+                seats: &plan.seats,
+                project_rereads: &plan.project_rereads,
+                rules: plan.rules.as_ref().map_or(0, |rules| rules.count),
+                at: plan.at,
+            };
+            let receipt = account_import::apply(&tx, id, &writes)?;
+            // A language alone leaves no receipt.
+            let recorded = !writes.is_empty();
             let settings = plan
                 .pins
                 .iter()
@@ -319,10 +323,6 @@ impl Service {
                 })
                 .transpose()?;
             tx.commit().map_err(StoreError::from)?;
-            let recorded = !(plan.accounts.is_empty()
-                && plan.pins.is_empty()
-                && plan.roles.is_empty()
-                && plan.rules.is_none());
             preview.unrecorded = (!recorded).then(|| receipt.clone());
             preview.rules = plan.rules.take();
             Ok(Ok((receipt, plan, settings, staged)))
@@ -351,15 +351,16 @@ impl Service {
             self.hub
                 .publish(SubscriptionData::AccountProjectUpdated { settings }, None);
         }
-        for language in &receipt.languages {
-            if plan
-                .roles
-                .iter()
-                .any(|role| role.row.id == language.role_id)
-            {
+        let languages = receipt.languages.iter().map(|language| &language.role_id);
+        let rereads = plan.seats.iter().map(|write| &write.role_id);
+        let mut updated: Vec<_> = languages.chain(rereads).collect();
+        updated.sort_unstable();
+        updated.dedup();
+        for id in updated {
+            if plan.roles.iter().any(|role| role.row.id == *id) {
                 continue;
             }
-            if let Ok(Some(mut role)) = store.role(&language.role_id) {
+            if let Ok(Some(mut role)) = store.role(id) {
                 self.pty.live_role_view(&store, &mut role);
                 self.hub
                     .publish(SubscriptionData::RoleUpdated { role }, None);

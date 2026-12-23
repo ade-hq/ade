@@ -5011,7 +5011,7 @@ export const en = {
       homePolicy:
         "Accounts use their existing folders. Keep those folders available after switching. Check sign-in separately.",
       deferred:
-        "API budgets, routing weights, credit rules, recovery and compaction are deferred. Imported sessions remain pending. The import starts no clients.",
+        "API budgets, account weights, credit rules and recovery are not imported. Imported sessions remain pending. The import starts no clients.",
       notImported: "Not imported",
       withoutEffect: `These rules have no effect in ${appName}`,
       withoutEffectHelp: `The files set budgets, limits or prohibitions that ${appName} does not apply. Set the ones you need before you switch.`,
@@ -5157,6 +5157,35 @@ export const en = {
         exclude: "Who gets no grant work",
         dutyNotes: "Notes for the duty agent",
       },
+      reread: {
+        title: "After the context is compacted",
+        corrections: "Corrections",
+        restart: "State",
+        notChosen: "Not chosen",
+        left: "Not reread:",
+        enabled: (setting: string) =>
+          `After its context is compacted, the role gets these files. The import turns on “${setting}”.`,
+        incomplete:
+          "The role gets no files after compaction until both are chosen.",
+        kept: "This role already has both files chosen. The import does not change them.",
+        client: (client: string) =>
+          `${appName} does not bring files back after compaction in ${client}.`,
+        standingOnly: "Only a standing role gets files after compaction.",
+        tooLong: (limit: number) =>
+          `More than ${limit} files to reread. The import leaves them out.`,
+        project: (project: string) => `Project “${project}”: rule files`,
+        none: "none",
+        decisions: "decisions",
+        projectHelp: (setting: string) =>
+          `Roles with “${setting}” turned on get these files.`,
+        whole:
+          "The whole file is used, not single sections. The role gets the beginning and is told to read the rest.",
+        outside: "outside the project folder, not imported.",
+        native: "Claude rereads it itself.",
+        missing: "the file is missing, not imported.",
+        notMarkdown: (file: string) =>
+          `The decisions file ${file} is not imported: ${appName} reads only .md.`,
+      },
       model: {
         question: "The role's model and effort",
         row: (model: string | null, effort: string | null) =>
@@ -5182,6 +5211,9 @@ export const en = {
         `The role will start on this account.${plan ? " You can return it to the plan when you start it." : ""}`,
       roleKey: "Role key (pm, lead or a worker slug)",
       useKey: "Confirm this role key",
+      standing: "Standing role",
+      standingRoleHelp:
+        "A standing role keeps running after it returns a task.",
       roleAccount: "Role account",
       suggested: "Suggested",
       seats: {

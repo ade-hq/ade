@@ -9,11 +9,13 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
+    claude::compaction,
     pick,
     store::{
         AccountRecord, ProjectRecord, Store,
-        account_import::{PendingRole, PinWrite, RoleWrite},
+        account_import::{PendingRole, PinWrite, RoleWrite, SeatWrite},
         account_plan::{AccountPlan, AccountPlanEntry, AccountPlanMode},
+        control::ProjectCompactionSettings,
     },
     wire::{
         accounts::{
@@ -22,11 +24,11 @@ use crate::{
             ImportChoices, ImportLanguageStatus, ImportModelOutcome, ImportModelStatus,
             ImportOmission, ImportPinChoice, ImportPinPlan, ImportPinRow, ImportPreview,
             ImportProject, ImportQuota, ImportRoleChoice, ImportRoleLanguage, ImportRoleModel,
-            ImportRoleRow, ImportedLanguage, ResolvedBy,
+            ImportRoleRow, ImportRuleChoice, ImportedLanguage, ResolvedBy,
         },
         agents::{AdapterRole, AdapterRoleState, AnswerLanguage, RoleProfile},
         control::{ControlRole, ControlSet},
-        projects::ProjectState,
+        projects::{CreateStanding, ProjectState, StandingArea, StandingReason},
     },
 };
 
@@ -34,7 +36,7 @@ use super::super::{Home, Service, new_account, now, timestamp};
 use super::{
     ImportError, ImportResult,
     input::{Inputs, rows},
-    rules,
+    reread, rules,
 };
 
 pub(super) struct Ids {
@@ -72,6 +74,9 @@ pub(super) struct Plan {
     pub roles: Vec<RoleWrite>,
     /// Roles that have no language and get the file's, the otherwise unchanged ones included.
     pub languages: Vec<ImportedLanguage>,
+    /// Roles whose reread or standing changes, the otherwise unchanged ones included.
+    pub seats: Vec<SeatWrite>,
+    pub project_rereads: Vec<(String, ProjectCompactionSettings)>,
     pub rules: Option<rules::Taken>,
 }
 
@@ -119,6 +124,7 @@ pub(super) fn build(
             not_imported: inputs.not_imported.clone(),
             without_effect: inputs.without_effect.clone(),
             rules: None,
+            rereads: vec![],
         },
         paths: projects
             .iter()
@@ -128,6 +134,8 @@ pub(super) fn build(
         pins: vec![],
         roles: vec![],
         languages: vec![],
+        seats: vec![],
+        project_rereads: vec![],
         rules: None,
     };
     let mut accounts = Accounts {
@@ -209,6 +217,7 @@ pub(super) fn build(
         at,
     };
     roles.build(source_roles, &choices.roles, &mut plan)?;
+    roles.projects(&choices.rereads, &mut plan)?;
     plan.view.account_options = options
         .into_values()
         .map(|candidate| ImportAccountOption {
@@ -505,7 +514,7 @@ impl<'a> Accounts<'a> {
     }
 }
 
-fn absolute_path(value: &str, home: &Path) -> Option<std::path::PathBuf> {
+pub(super) fn absolute_path(value: &str, home: &Path) -> Option<std::path::PathBuf> {
     if value == "~" {
         return Some(home.to_owned());
     }
@@ -956,7 +965,9 @@ impl Roles<'_, '_> {
                     suggested_account: None,
                     selected_account: choice.account.clone(),
                     by_plan: None,
+                    standing: None,
                     model: source_model(source),
+                    reread: None,
                     language: (!choice.skip && answer_language(source) == Some(None)).then_some(
                         ImportRoleLanguage {
                             status: ImportLanguageStatus::Unknown,
@@ -978,6 +989,13 @@ impl Roles<'_, '_> {
                     .iter()
                     .find(|role| role.project_id == project.id && role.key == view.key);
                 view.permission = Some(old.map(AdapterRole::permission).unwrap_or_default());
+                // A PM and a lead stand by their set. A role that ADE has stays as it is until the
+                // owner says otherwise.
+                view.standing = (!compaction::standing(
+                    &ControlRole::owner(view.seat),
+                    old.is_some_and(|role| role.standing.is_some()),
+                ))
+                .then(|| choice.standing.unwrap_or(old.is_none()));
                 if let Some((model, role)) = view.model.as_mut().zip(old) {
                     model.current_model.clone_from(&role.model);
                     model.current_effort.clone_from(&role.effort);
@@ -1033,6 +1051,69 @@ impl Roles<'_, '_> {
             self.projects
                 .iter()
                 .find(|project| Some(&project.id) == choice.project_id.as_ref())
+        }
+    }
+
+    /// The files each project's roles reread, for the projects of the file that ADE has.
+    fn projects(&self, choices: &[ImportRuleChoice], plan: &mut Plan) -> ImportResult<()> {
+        for row in self.compact_projects {
+            let repeated = self
+                .compact_projects
+                .iter()
+                .filter(|other| other["root"] == row["root"])
+                .count();
+            let project = row["root"]
+                .as_str()
+                .filter(|_| repeated == 1)
+                .and_then(|root| match_project(self.service, self.projects, root));
+            let Some(project) = project else {
+                for name in ["rules", "decisions"] {
+                    let field = format!("compact.json/projects[]/{name}");
+                    if (row[name].is_string() || !rows(row, name).is_empty())
+                        && !plan.view.not_imported.contains(&field)
+                    {
+                        plan.view.not_imported.push(field);
+                    }
+                }
+                continue;
+            };
+            let settings = self.store.compaction_settings(&project.id)?;
+            let changed = plan.seats.iter();
+            let changed: Vec<_> = changed
+                .filter(|role| role.project_id == project.id)
+                .collect();
+            let mut controls: Vec<_> = changed.iter().map(|role| role.control.clone()).collect();
+            for role in self.store.roles(Some(&project.id), false)? {
+                if changed.iter().all(|write| write.role_id != role.id) {
+                    controls.extend(role.control);
+                }
+            }
+            controls.retain(|control| control.idle_compaction);
+            let checkout = self.checkout(project, &settings);
+            let Some((view, next)) = reread::project(&checkout, row, project, &controls) else {
+                continue;
+            };
+            let take = choices
+                .iter()
+                .any(|choice| choice.take && choice.id == project.id);
+            if take && view.differs && view.limit.is_none() {
+                plan.project_rereads.push((project.id.clone(), next));
+            }
+            plan.view.rereads.push(view);
+        }
+        plan.view.not_imported.sort();
+        Ok(())
+    }
+
+    fn checkout<'b>(
+        &'b self,
+        project: &'b ProjectRecord,
+        settings: &'b ProjectCompactionSettings,
+    ) -> reread::Checkout<'b> {
+        reread::Checkout {
+            paths: self.service.platform.paths.as_ref(),
+            root: &project.canonical_path,
+            settings,
         }
     }
 
@@ -1177,6 +1258,33 @@ impl Roles<'_, '_> {
             };
             same = saved.as_ref() == Some(&pending) && account_same;
         }
+        let stands = view.standing == Some(true);
+        if stands {
+            row.standing = Some(standing(&row.key));
+        }
+        let mut control = row
+            .control
+            .clone()
+            .unwrap_or_else(|| ControlRole::owner(view.seat));
+        if let Some(project) = self.projects.iter().find(|item| item.id == row.project_id) {
+            let settings = self.store.compaction_settings(&project.id)?;
+            view.reread = reread::role(
+                &self.checkout(project, &settings),
+                source,
+                choice.reread.as_ref(),
+                &row,
+                &mut control,
+            );
+        }
+        let seat = (stands || row.control.as_ref() != Some(&control)).then(|| SeatWrite {
+            role_id: row.id.clone(),
+            project_id: row.project_id.clone(),
+            control: control.clone(),
+            standing: row.standing,
+        });
+        if seat.is_some() {
+            row.control = Some(control);
+        }
         if let Some(shown) = &mut view.model {
             let take = if choice.by_plan {
                 Some(false)
@@ -1191,8 +1299,9 @@ impl Roles<'_, '_> {
             return Ok(Some("choose_role_model"));
         }
         if same && outcome != Some(ImportModelOutcome::Take) {
-            view.disposition = "unchanged".into();
+            view.disposition = (if seat.is_some() { "reuse" } else { "unchanged" }).into();
             copy_language(view, source, &mut row, plan);
+            plan.seats.extend(seat);
             return Ok(None);
         }
         if existing.is_some() {
@@ -1208,6 +1317,7 @@ impl Roles<'_, '_> {
         }
         row.updated_at = at;
         copy_language(view, source, &mut row, plan);
+        plan.seats.extend(seat);
         plan.roles.push(RoleWrite {
             row,
             new: existing.is_none(),
@@ -1228,6 +1338,15 @@ impl Roles<'_, '_> {
 }
 
 /// The file's pair before the row has an account to check it against.
+/// The record of a role that the router kept as standing. Its area is known only where the key
+/// names one.
+fn standing(key: &str) -> CreateStanding {
+    CreateStanding {
+        area: serde_json::from_value(json!(key)).unwrap_or(StandingArea::Other),
+        reason: StandingReason::Router,
+    }
+}
+
 fn source_model(source: &Value) -> Option<ImportRoleModel> {
     let text = |name: &str| source[name].as_str().map(str::to_owned);
     let (model, effort) = (text("model"), text("effort"));
