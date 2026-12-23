@@ -77,9 +77,12 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["io-util", "net", "process", "rt", "signal", "sync", "time"] }
-# Platform events for the core's log (logging.md 2); the core installs the subscriber.
-tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 zeroize = "1.9.2"
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+# Platform events for the core's log (logging.md 2); the core installs the subscriber.
+# Only the Linux and Windows code logs, so a macOS build does not carry it unused.
+tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
