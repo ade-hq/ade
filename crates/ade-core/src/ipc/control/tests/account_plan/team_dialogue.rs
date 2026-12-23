@@ -1,7 +1,7 @@
 //! A team role started in "Write in Dialogue": who may ask for it, its restart, its refusal,
-//! the approval that names it and the sender its brief carries.
+//! the approval that names it, the sender its brief carries and its limit.
 use super::*;
-use crate::wire::agents::DialogueSender;
+use crate::wire::agents::{AdapterReportSource, DialogueSender, ReportArgs};
 
 fn writes_in_dialogue(result: &Value) -> bool {
     result["terminal"]["agent"]["notes"]
@@ -43,12 +43,15 @@ async fn restart(owner: &mut Client, result: &Value, extra: Value) -> Value {
 /// A core with the managed Claude package installed through the loopback registry. The package
 /// is qualified on Linux x64 and arm64 only.
 async fn dialogue_core() -> Option<Core> {
+    with_dialogue(Core::start(FakeContainment::Cgroup)).await
+}
+
+async fn with_dialogue(core: Core) -> Option<Core> {
     use crate::runtime_packages::{
         NpmPackage,
         tests::{install_npm_fixture, linux_platform},
     };
 
-    let core = Core::start(FakeContainment::Cgroup);
     let platform = linux_platform(&core.root.path().join("native"))?;
     let native = match std::env::consts::ARCH {
         "x86_64" => "@anthropic-ai/claude-code-linux-x64",
@@ -256,4 +259,126 @@ async fn an_approval_names_dialogue_and_the_approved_role_opens_in_it() {
     .await;
     let response = pm.read().await;
     assert!(writes_in_dialogue(ok(&response)));
+}
+
+fn claude_reports(core: &Core, terminal: &Value, event: &str, mut payload: Value) {
+    payload["hook_event_name"] = json!(event);
+    payload["session_id"] = terminal["agent"]["session"]["id"].clone();
+    let service = core.service();
+    let report = ReportArgs {
+        terminal_id: terminal["id"].as_str().unwrap().into(),
+        generation: 1,
+        source: AdapterReportSource::ClaudeHook,
+        event: Some(event.into()),
+        payload_bytes: payload.to_string().len() as u64,
+        payload: ipc::object(payload),
+        truncated: false,
+        host: None,
+    };
+    service.pty.adapter_report(&service, &report, None);
+}
+
+/// The state and the wait every window reads for a tab.
+async fn shown(owner: &mut Client, project: &str, terminal: &Value) -> (Value, Value) {
+    let listed = owner
+        .req("terminal.list", json!({"project_id": project}))
+        .await;
+    let tab = ok(&listed)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == terminal["id"])
+        .unwrap();
+    (
+        tab["agent"]["state"].clone(),
+        tab["waits"]["reason"].clone(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_in_dialogue_waits_at_once_and_is_told_once() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let Some(core) = with_dialogue(core).await else {
+        return;
+    };
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let args = dialogue_start(&pair.project, "claude_code", "dev", "worker");
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let started = ok(&response).clone();
+    assert!(writes_in_dialogue(&started));
+    let dialogue = &started["terminal"];
+    let (raw, _) = core
+        .launch(&mut owner, &pair.project, &pair.first.id, "raw", "worker")
+        .await;
+    let raw = &raw["terminal"];
+    let told = || {
+        let trace = core.trace.0.lock().unwrap();
+        trace
+            .iter()
+            .filter(|event| event.stage == Stage::Core("notifications.owner_limit"))
+            .count()
+    };
+
+    for terminal in [raw, dialogue] {
+        claude_reports(
+            &core,
+            terminal,
+            "SessionStart",
+            json!({"source": "startup"}),
+        );
+        claude_reports(
+            &core,
+            terminal,
+            "UserPromptSubmit",
+            json!({"prompt": "Go on"}),
+        );
+        claude_reports(
+            &core,
+            terminal,
+            "StopFailure",
+            json!({"error": "rate_limit"}),
+        );
+    }
+    let limited = json!("at_limit");
+    assert_eq!(
+        shown(&mut owner, &pair.project, dialogue).await,
+        (limited.clone(), json!("limit"))
+    );
+    // Claude Code may go on by itself in a terminal.
+    assert_eq!(
+        shown(&mut owner, &pair.project, raw).await,
+        (limited.clone(), Value::Null)
+    );
+    wait("the notice of the limit", || (told() > 0).then_some(())).await;
+
+    // While ADE tries its own move first, the same limit is no wait.
+    plan(&core, &pair.project, &accounts, &[], true);
+    assert_eq!(
+        shown(&mut owner, &pair.project, dialogue).await,
+        (limited.clone(), Value::Null)
+    );
+    // The tab is looked at once a second: let a look see that, and one see the wait again.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    plan(&core, &pair.project, &accounts, &[], false);
+    assert_eq!(
+        shown(&mut owner, &pair.project, dialogue).await,
+        (limited, json!("limit"))
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(told(), 1);
+
+    claude_reports(
+        &core,
+        dialogue,
+        "UserPromptSubmit",
+        json!({"prompt": "Try again"}),
+    );
+    assert_eq!(
+        shown(&mut owner, &pair.project, dialogue).await,
+        (json!("running"), Value::Null)
+    );
+    assert_eq!(told(), 1);
 }
