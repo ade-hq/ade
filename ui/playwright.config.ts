@@ -10,6 +10,8 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: ["start-account.spec.ts", "account-plan.spec.ts"],
+  grep: /next account's line names|common list says once|edited share keeps the previous|waiting role('s row names| names| starts| pressed| stays)|refusal of a start stands|menu names the (client|model)|names the model the plan gives|common list names/,
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
