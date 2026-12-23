@@ -2,8 +2,9 @@
 // left panel counts it. The rows are read from their own sources and
 // answered through them, so an answer given in another window takes the row
 // away here too, and a source that does not answer says so in its place.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { shot } from "./support/core-build";
+import { offCentre } from "./support/labels";
 import {
   addControlCore,
   agentTerminal,
@@ -576,3 +577,386 @@ test("the approvals of all projects fold as one list", async ({ page }) => {
   await list.getByRole("button", { name: "Показать все (10)" }).click();
   await expect(list.locator(".approval-row")).toHaveCount(10);
 });
+
+// ADE-453: two groups that answer different things say so in their names, a
+// request names what it will do, and an area reads in the interface's language.
+const polish = {
+  ru: {
+    groups: ["Разрешения: команды агентов", "Разрешения: действия в adehq"],
+    more: "Ещё в запросе: ",
+    whole: "Показать запрос целиком",
+    less: "Свернуть запрос",
+    permission: (tool: string) => `Разрешить ${tool}?`,
+    question: "Агент задаёт вопрос",
+    empty: "пустой текст",
+    spaces: "только пробелы и переносы строк",
+    allow: "Разрешить один раз",
+    openDialogue: "Открыть диалог",
+    areas: ["Продукт", "Дизайн", "Billing rules"],
+    refusals: {
+      cut: "Запрос слишком большой и показан не полностью, поэтому разрешить его здесь нельзя.",
+      large: "Запрос слишком большой, поэтому разрешить его здесь нельзя.",
+      question:
+        "На вопрос агента здесь ответить нельзя: отклоните запрос и напишите ответ сообщением в диалоге, агент получит его после текущего хода.",
+    },
+  },
+  en: {
+    groups: ["Permissions: agent commands", "Permissions: actions in adehq"],
+    more: "Also in the request: ",
+    whole: "Show the whole request",
+    less: "Hide the whole request",
+    permission: (tool: string) => `Allow ${tool}?`,
+    question: "The agent asks a question",
+    empty: "empty text",
+    spaces: "only spaces and line breaks",
+    allow: "Allow once",
+    openDialogue: "Open dialogue",
+    areas: ["Product", "Design", "Billing rules"],
+    refusals: {
+      cut: "The request is too large and is not shown in full, so it cannot be allowed here.",
+      large: "The request is too large, so it cannot be allowed here.",
+      question:
+        "The agent’s question cannot be answered here: deny the request and write your answer as a message in the dialogue; the agent gets it after its current turn.",
+    },
+  },
+};
+
+const longCommand = [
+  "set -euo pipefail",
+  ...Array.from(
+    { length: 24 },
+    (_, index) =>
+      `npm run build -- --mode production --filter "packages/part-${String(index + 1)}" && cp -r dist/part-${String(index + 1)} /srv/releases/`,
+  ),
+  "echo 'the last line of the command'",
+].join("\n");
+
+const longDescription = Array.from(
+  { length: 14 },
+  (_, index) => `Part ${String(index + 1)} goes to the folder of releases.`,
+).join("\n");
+
+const replaced = "const limit = 10;\nconst label = 'Card';";
+const replacement =
+  "const limit = 20;\nconst label = 'Card number';\nconst hint = 'On the front';";
+
+const question = [
+  {
+    header: "Provider",
+    multiSelect: false,
+    options: [
+      { description: "Cards only", label: "Northbank" },
+      { description: "Cards and transfers", label: "Paylane" },
+    ],
+    question: "Which payment provider should the form use?",
+  },
+];
+
+/** Under the limit in characters and over it in bytes. */
+const longNote = "Заметка о сверке платежей. ".repeat(400).trim();
+
+type Asked = {
+  tool: string;
+  input: string;
+  /** The text of the main field; null where the tool has none. */
+  main: string | null;
+  /** The other fields as they are read; null where the input stays as it came. */
+  fields: readonly (readonly [name: string, value: string])[] | null;
+  refusal?: "cut" | "large" | "question";
+};
+
+/** What an agent asks, its names in the core's order, and what is shown of it. */
+const requests = {
+  "long-command": {
+    tool: "Bash",
+    input: JSON.stringify({
+      command: longCommand,
+      dangerouslyDisableSandbox: false,
+      description: longDescription,
+    }),
+    main: longCommand,
+    fields: [
+      ["dangerouslyDisableSandbox", "false"],
+      ["description", longDescription],
+    ],
+  },
+  "other-tool": {
+    tool: "Edit",
+    input: JSON.stringify({
+      file_path: "/projects/site/src/pages/checkout/payment-form.tsx",
+      new_string: replacement,
+      old_string: replaced,
+      replace_all: false,
+    }),
+    main: "/projects/site/src/pages/checkout/payment-form.tsx",
+    fields: [
+      ["old_string", replaced],
+      ["new_string", replacement],
+      ["replace_all", "false"],
+    ],
+  },
+  deletion: {
+    tool: "Edit",
+    input: JSON.stringify({
+      file_path: "/projects/site/src/pages/checkout/payment-form.tsx",
+      new_string: "",
+      old_string: replaced,
+      replace_all: false,
+    }),
+    main: "/projects/site/src/pages/checkout/payment-form.tsx",
+    fields: [
+      ["old_string", replaced],
+      ["new_string", ""],
+      ["replace_all", "false"],
+    ],
+  },
+  "blank-lines": {
+    tool: "Edit",
+    input: JSON.stringify({
+      file_path: "notes.md",
+      new_string: "\n",
+      old_string: " \n\n",
+      replace_all: true,
+    }),
+    main: "notes.md",
+    fields: [
+      ["old_string", " \n\n"],
+      ["new_string", "\n"],
+      ["replace_all", "true"],
+    ],
+  },
+  "not-json": {
+    tool: "Bash",
+    input: "npm run build -- --mode production",
+    main: null,
+    fields: null,
+  },
+  "cut-input": {
+    tool: "Write",
+    input: JSON.stringify({
+      content: "A long note. ".repeat(80),
+      file_path: "notes.md",
+    }).slice(0, 700),
+    main: null,
+    fields: null,
+    refusal: "cut",
+  },
+  "large-input": {
+    tool: "Write",
+    input: JSON.stringify({ content: longNote, file_path: "notes.md" }),
+    main: "notes.md",
+    fields: [["content", longNote]],
+    refusal: "large",
+  },
+  question: {
+    tool: "AskUserQuestion",
+    input: JSON.stringify({ questions: question }),
+    main: null,
+    fields: [["questions", JSON.stringify(question, null, 2)]],
+    refusal: "question",
+  },
+} satisfies Record<string, Asked>;
+
+const asks = (name: keyof typeof requests) => {
+  const setup = everythingWaits();
+  const { tool, input } = requests[name];
+  setup.waiting.permissions[agentTerminal] = {
+    request_id: "request-1",
+    tool,
+    input,
+    can_allow: !("refusal" in requests[name]),
+  };
+  return setup;
+};
+
+for (const width of [390, 1440]) {
+  for (const language of languages) {
+    const text = polish[language];
+    const at = `${language}-${String(width)}`;
+    const frame = async (
+      page: Page,
+      info: { outputPath(name: string): string },
+      name: string,
+      target: Page | Locator = page,
+    ) => {
+      await page.evaluate(() => document.fonts.ready);
+      await noSideScroll(page, width);
+      await shot(target, {
+        path: info.outputPath(`ade-453-${name}-${at}.png`),
+        animations: "disabled",
+        ...("goto" in target ? { fullPage: true } : {}),
+      });
+    };
+
+    test(`the two groups of requests have names of their own, ${at}`, async ({
+      page,
+    }, info) => {
+      await open(page, everythingWaits(), { width, language });
+      await settled(page);
+      for (const [index, name] of ["permissions", "approvals"].entries())
+        await expect(kind(page, name).locator("h3 > span").first()).toHaveText(
+          text.groups[index]!,
+        );
+      expect(await damaged(page)).toEqual([]);
+      await frame(page, info, "6-groups");
+    });
+
+    test(`an area reads in the language of the interface, ${at}`, async ({
+      page,
+    }, info) => {
+      const setup = everythingWaits();
+      const areas = new Map([
+        [oldProposal, "product"],
+        [singleProposal, "design"],
+        [newProposal, "billing-rules"],
+      ]);
+      for (const item of setup.waiting.proposals)
+        item.area = areas.get(item.id)!;
+      await open(page, setup, { width, language });
+      for (const [index, id] of [...areas.keys()].entries()) {
+        const asked = row(page, id);
+        await asked.getByRole("button").first().click();
+        await expect(
+          asked.locator(".owner-page-card > header .owner-pages-meta"),
+        ).toContainText(text.areas[index]!);
+      }
+      await settled(page);
+      await frame(page, info, "9-areas");
+    });
+
+    for (const name of Object.keys(requests) as (keyof typeof requests)[]) {
+      const { tool, input, main, fields, refusal }: Asked = requests[name];
+      const texts = fields?.map(([, value]) => value) ?? [];
+      // A text with nothing to see is named in words, outside a `pre`.
+      const values = texts.filter((value) => value.trim());
+      const blank = texts
+        .filter((value) => !value.trim())
+        .map((value) => (value ? text.spaces : text.empty));
+      const folded = main !== null && texts.length > 0;
+      /** Every text of the request stands whole, its line breaks included. */
+      const whole = async (request: Locator, texts: readonly string[]) => {
+        const shown = request.locator("pre");
+        await expect(shown).toHaveCount(texts.length);
+        expect(await shown.allTextContents()).toEqual(texts);
+        const damaged = await shown.evaluateAll((elements) =>
+          elements
+            .filter((element) => {
+              const words = document.createRange();
+              words.selectNodeContents(element);
+              const lines = new Set(
+                [...words.getClientRects()].map((rect) => Math.round(rect.top)),
+              );
+              return (
+                element.scrollHeight > element.clientHeight + 1 ||
+                lines.size < element.textContent.split("\n").length
+              );
+            })
+            .map((element) => element.textContent),
+        );
+        expect(damaged).toEqual([]);
+      };
+      /** The request before a press, in the list and in the dialogue alike. */
+      const says = async (request: Locator) => {
+        await expect(request.locator("pre").first()).toBeVisible();
+        await expect(request.locator(":scope > p").first()).toHaveText(
+          refusal === "question" ? text.question : text.permission(tool),
+        );
+        await whole(
+          request,
+          main !== null ? [main] : fields !== null ? values : [input],
+        );
+        await expect(
+          request.getByRole("button", { name: text.whole }),
+        ).toHaveCount(folded ? 1 : 0);
+        if (folded)
+          await expect(request).toContainText(
+            `${text.more}${fields!.map(([name]) => name).join(", ")}`,
+          );
+        await expect(request.locator(".managed-approval-refusal")).toHaveText(
+          refusal ? [text.refusals[refusal]] : [],
+        );
+        await expect(
+          request.getByRole("button", { name: text.allow }),
+        ).toHaveCount(refusal ? 0 : 1);
+        for (const off of await offCentre(
+          request.locator(".managed-actions").getByRole("button"),
+        ))
+          expect(off).toBeLessThan(2);
+      };
+      /** Opens the other fields and reads them to the last character. */
+      const opens = async (request: Locator) => {
+        await request.getByRole("button", { name: text.whole }).click();
+        await whole(request, [main!, ...values]);
+        await expect(request.locator("dt")).toHaveText(
+          fields!.map(([name]) => name),
+        );
+        await expect(request.locator(".managed-approval-blank")).toHaveText(
+          blank,
+        );
+        // The page alone scrolls: with the answers in the middle of the
+        // window, the line over them is on the screen.
+        await request
+          .locator(".managed-actions")
+          .evaluate((element) =>
+            element.scrollIntoView({ block: "center", behavior: "instant" }),
+          );
+        expect(
+          await request
+            .locator("pre")
+            .last()
+            .evaluate((element) => {
+              const words = document.createRange();
+              words.selectNodeContents(element);
+              const end = [...words.getClientRects()].at(-1)!;
+              const hit = document.elementFromPoint(
+                end.right - 2,
+                (end.top + end.bottom) / 2,
+              );
+              return hit === element;
+            }),
+          "the end of the request is on the screen",
+        ).toBe(true);
+      };
+      const closes = async (request: Locator) => {
+        await request.getByRole("button", { name: text.less }).click();
+        await expect(request.locator("pre")).toHaveCount(1);
+      };
+
+      test(`a request shows what it will do, ${name}, ${at}`, async ({
+        page,
+      }, info) => {
+        await open(page, asks(name), { width, language });
+        const asked = row(page, agentTerminal);
+        await asked.getByRole("button").first().click();
+        const request = asked.locator(".managed-approval");
+        await says(request);
+        await settled(page);
+        if (name !== "large-input") await frame(page, info, `7-${name}`);
+        if (name === "other-tool")
+          await frame(
+            page,
+            info,
+            "8-permission",
+            request.locator(".managed-actions"),
+          );
+        if (folded) {
+          await opens(request);
+          if (!refusal) await frame(page, info, `7-${name}-whole`);
+          await closes(request);
+        }
+
+        await asked
+          .getByRole("button", { name: text.openDialogue, exact: true })
+          .click();
+        const composer = page.locator(".managed-composer .managed-approval");
+        await says(composer);
+        if (!refusal) await frame(page, info, `7-${name}-dialogue`);
+        if (folded) {
+          await opens(composer);
+          await noSideScroll(page, width);
+          await closes(composer);
+        }
+      });
+    }
+  }
+}

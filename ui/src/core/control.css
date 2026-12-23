@@ -519,6 +519,7 @@
 
   .approval-actions > button {
     flex: 1 1 100%;
+    justify-content: center;
   }
 }
 
@@ -549,13 +550,9 @@
   font-size: var(--text-sm);
 }
 
-/* Over «Заменить агента» the field stands outside the panel's own form. */
+/* On its own in the options the field stands outside a form. */
 .role-options-popover > .worktree-sandbox-field > label {
   font-weight: 600;
-}
-
-.worktree-sandbox-field + .handover-panel {
-  margin-block-start: var(--space-3);
 }
 
 /* A chip like the state's in the tab's header, in a neutral tone. */

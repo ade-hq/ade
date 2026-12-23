@@ -105,6 +105,7 @@ function RosterRow(props: {
   /** What the agent does without a task: the demo's activity. */
   activity: string;
   unreadMail?: boolean;
+  unreadMailCount?: number;
 }) {
   const nameId = createUniqueId();
   const detailsId = createUniqueId();
@@ -130,7 +131,7 @@ function RosterRow(props: {
         {agentShort(props.name)}
       </span>
       <AgentRowName id={nameId} name={props.name}>
-        <UnreadMail shown={props.unreadMail} />
+        <UnreadMail shown={props.unreadMail} count={props.unreadMailCount} />
       </AgentRowName>
       <span id={detailsId} class="agent-row-details">
         <span class="agent-row-model" {...modelIdAttributes(props.modelId)}>
@@ -302,6 +303,7 @@ function CoreTabRow(props: {
         accountMissing={!bound()}
         state={roleStateLabel(props.terminal)}
         unreadMail={props.terminal.unread_mail}
+        unreadMailCount={props.terminal.unread_mail_count}
         task={props.task}
         activity=""
       />
@@ -343,6 +345,7 @@ function CoreWaitingRow(props: {
       accountMissing={false}
       state={live.waiting}
       unreadMail={props.role.unread_mail}
+      unreadMailCount={props.role.unread_mail_count}
       task={props.task}
       activity=""
     />

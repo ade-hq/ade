@@ -137,6 +137,7 @@ impl Fixture {
             control: None,
             recovery: None,
             unread_mail: false,
+            unread_mail_count: None,
         };
         Self {
             _temporary: temporary,

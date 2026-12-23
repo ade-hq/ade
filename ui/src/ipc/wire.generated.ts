@@ -1679,6 +1679,7 @@ export type Common_Terminal = {
   created_at: Common_Timestamp;
   return_stop_pending?: boolean;
   unread_mail?: boolean;
+  unread_mail_count?: number;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
   hand_session?: {
@@ -4159,6 +4160,7 @@ export type Common_AdapterRole = {
   handover?: Common_AdapterHandover;
   recovery?: Common_RoleRecovery;
   unread_mail?: boolean;
+  unread_mail_count?: number;
 };
 
 export type Common_AdapterSessionMode = "new" | "resume";

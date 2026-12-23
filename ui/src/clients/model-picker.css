@@ -27,6 +27,9 @@
 
 .dropdown[data-has-footer]:not([data-open]) .dropdown-popup {
   position: static;
+  /* A flex item keeps its z-index without a position: the closed list's line
+     would stand over the bars of the form around it. */
+  z-index: auto;
   min-inline-size: 0;
   max-inline-size: none;
   max-block-size: none;
