@@ -1300,7 +1300,8 @@ for (const width of [390, 1024, 1200, 1440])
         exact: true,
       })
       .click();
-    const refusal = page.locator(".launch-refusal");
+    // The hidden terminals tab holds the same refusal; the role finds the one on the screen.
+    const refusal = page.getByRole("alert");
     await expect(refusal).toContainText(
       texts.refused(chosen.label, texts.reasons.limitUntil(until)),
     );
