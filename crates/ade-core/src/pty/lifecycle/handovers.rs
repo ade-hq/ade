@@ -553,16 +553,13 @@ impl Manager {
                     refuse_agents(receipt)?;
                     let role = live_role(&db, &args.role_id)?;
                     refuse(&db, &role.id)?;
-                    expect_generation(
-                        role_terminal(&db, &role)?.generation,
-                        Some(args.expect_generation),
-                    )?;
-                    // The plan has no account for a client that cannot start, so the language
-                    // refusal of a named client comes first here as well (control.md 4.1).
-                    if let Some(client) = args.client {
-                        super::roles::refuse_profile_client(args.profile, client)?;
-                    }
-                    managed_plan::route::Press::relaunch(service, &db, args)?
+                    let terminal = role_terminal(&db, &role)?;
+                    expect_generation(terminal.generation, Some(args.expect_generation))?;
+                    let press = managed_plan::route::Press::relaunch(service, &db, args)?;
+                    let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
+                    let worktree = location.worktree.as_deref();
+                    relaunch_sandbox(service, &db, receipt, &role, args, worktree)?;
+                    press
                 } else {
                     None
                 }
@@ -607,19 +604,8 @@ impl Manager {
                     args.expect_account_id.as_deref(),
                     snapshot.to.account_id.as_deref(),
                 )?;
-                let sandbox = crate::ipc::control::grants::sandbox_preference(
-                    &db,
-                    &receipt.request.principal,
-                    "agent.relaunch",
-                    &role,
-                    args.sandbox,
-                )?;
-                super::roles::sandbox_preflight(
-                    service,
-                    sandbox.mode,
-                    &db,
-                    location.worktree.as_deref(),
-                )?;
+                let worktree = location.worktree.as_deref();
+                let sandbox = relaunch_sandbox(service, &db, receipt, &role, args, worktree)?;
                 super::roles::sandbox_account_preflight(
                     service,
                     sandbox.mode,
@@ -1460,6 +1446,26 @@ fn refuse_agents(receipt: &Receipt) -> Result<()> {
         "agent.relaunch",
         "owner_only",
     ))
+}
+
+/// The sandbox a replacement starts in, refused when it cannot be, whatever the account is.
+fn relaunch_sandbox(
+    service: &Service,
+    store: &Store,
+    receipt: &Receipt,
+    role: &AdapterRole,
+    args: &RelaunchArgs,
+    worktree: Option<&str>,
+) -> Result<crate::wire::agents::SandboxPreference> {
+    let sandbox = crate::ipc::control::grants::sandbox_preference(
+        store,
+        &receipt.request.principal,
+        "agent.relaunch",
+        role,
+        args.sandbox,
+    )?;
+    super::roles::sandbox_preflight(service, sandbox.mode, store, worktree)?;
+    Ok(sandbox)
 }
 
 fn refuse_held(store: &Store, account: Option<&str>) -> Result<()> {

@@ -270,6 +270,46 @@ async fn a_new_session_with_no_room_anywhere_leaves_the_agent_running() {
     role.assert_untouched(&core, 1);
 }
 
+/// A client that cannot start and a sandbox that cannot be are refused for themselves: with no
+/// room in the plan the person reads the same reason as with room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_that_no_account_changes_comes_before_the_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    let handover = json!({"note":"skip", "confirm":true});
+    // The project folder is the main worktree, which has no worktree sandbox.
+    let presses = [
+        json!({"client":"open_code2"}),
+        json!({"client":"open_code2", "handover":handover}),
+        json!({"sandbox":"worktree"}),
+        json!({"session":"resume", "sandbox":"worktree"}),
+        json!({"sandbox":"worktree", "handover":handover}),
+    ];
+    let mut with_room = Vec::new();
+    for press in &presses {
+        with_room.push(role.relaunch(&mut owner, 1, press.clone()).await["error"].clone());
+    }
+    for refused in &with_room[..2] {
+        assert_eq!(
+            refused["details"]["reason"], "qualification_pending",
+            "{refused}"
+        );
+    }
+    pair.first.reading(&core, 100, now() + HOUR);
+    pair.second.reading(&core, 100, now() + HOUR);
+    for (press, before) in presses.iter().zip(&with_room) {
+        let refused = role.relaunch(&mut owner, 1, press.clone()).await;
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(&refused["error"], before, "{press}");
+        assert_ne!(refused["error"]["code"], "no_account", "{press}");
+    }
+    role.assert_untouched(&core, 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_that_changed_since_the_form_showed_it_starts_nothing() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

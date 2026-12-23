@@ -271,6 +271,12 @@ impl Press {
         if args.by_plan {
             press.choice = None;
         }
+        // What a client cannot do holds on every account, so the plan is not asked about it.
+        let client = press.source.as_ref().map(|source| source.client);
+        if let Some(client) = client.or(press.client) {
+            roles::refuse_profile_client(args.profile, client)?;
+            accounts::require_launch_available(client, "agent.start")?;
+        }
         Ok(Some(press))
     }
 

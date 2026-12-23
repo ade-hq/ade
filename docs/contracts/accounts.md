@@ -378,6 +378,7 @@ The same session goes to the chosen account of step 2 only where ADE can carry i
 
 - `by_plan: true` starts by the plan and clears the person's choice when the person sends it. It cannot come with `account_id`, `resume_past` or `resume_from_session`. A project without a plan answers `conflict` with `details.reason: "no_account_plan"`.
 - `expect_account_id` is the account the form showed. When another one would start, the answer is `conflict` with `details.reason: "account_changed"`, `expected_account_id` and `account_id`, before anything is admitted or stopped. It works in every project.
+- What no account changes is refused before the plan is asked: a client that cannot start, an answer language it cannot take, a sandbox that cannot be set up. So the refusal reads the same with room in the plan and without it.
 - `account.plan.preview` with `session` shows both before the press ([account plan](account-plan.md)).
 
 Nobody presses anything for a move at a limit and for a recovery. The project's `auto_move` decides there, the same for both: when it is on, the role goes on by the plan and the person's choice stays saved for their next press; when it is off, the role stays on its account or waits for its person.

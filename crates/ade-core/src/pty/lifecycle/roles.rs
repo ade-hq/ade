@@ -201,6 +201,55 @@ fn refuse_go_on_arguments(args: &RelaunchArgs) -> Result<()> {
     }
 }
 
+/// What a relaunch is refused for on any account, with the role, its terminal and the session a
+/// resume goes on with.
+fn relaunchable(
+    service: &Service,
+    store: &Store,
+    receipt: &Receipt,
+    args: &RelaunchArgs,
+    approval_id: Option<&str>,
+) -> Result<(AdapterRole, TerminalRecord, Option<AdapterSession>)> {
+    let principal = &receipt.request.principal;
+    let resumes = args.session == AdapterSessionMode::Resume;
+    crate::ipc::control::grants::check_role_mutation(
+        store,
+        principal,
+        "agent.relaunch",
+        &args.role_id,
+    )?;
+    crate::supervisor::duty::check_relaunch(
+        store,
+        principal,
+        &args.role_id,
+        args.recovery_revision,
+        resumes,
+    )?;
+    let role = live_role(store, &args.role_id)?;
+    super::handovers::refuse(store, &role.id)?;
+    let row = role_terminal(store, &role)?;
+    expect_generation(row.generation, Some(args.expect_generation))?;
+    let preference = crate::ipc::control::grants::sandbox_preference(
+        store,
+        principal,
+        "agent.relaunch",
+        &role,
+        args.sandbox,
+    )?;
+    if approval_id.is_none() {
+        sandbox_preflight(service, preference.mode, store, row.worktree_id.as_deref())?;
+    }
+    if !resumes {
+        return Ok((role, row, None));
+    }
+    let binding = verified_binding(&role)?.clone();
+    if args.client.is_some_and(|client| client != binding.client) {
+        return Err(invalid("/args/client"));
+    }
+    check_lease(store, &role, &row, &binding, true)?;
+    Ok((role, row, Some(binding)))
+}
+
 /// OpenCode has no way to pass a profile that ADE has seen work, so a request that sets one for it
 /// is refused. A clear is not (control.md 4.1).
 pub(super) fn refuse_profile_client(
@@ -1332,24 +1381,8 @@ impl Manager {
                 return Ok(result);
             }
             if route::concerns(&store, args)? {
-                // The route asks vendors, so the refusals below come before it as well.
-                crate::ipc::control::grants::check_role_mutation(
-                    &store,
-                    &receipt.request.principal,
-                    "agent.relaunch",
-                    &args.role_id,
-                )?;
-                crate::supervisor::duty::check_relaunch(
-                    &store,
-                    &receipt.request.principal,
-                    &args.role_id,
-                    args.recovery_revision,
-                    args.session == AdapterSessionMode::Resume,
-                )?;
-                let role = live_role(&store, &args.role_id)?;
-                super::handovers::refuse(&store, &role.id)?;
-                let row = role_terminal(&store, &role)?;
-                expect_generation(row.generation, Some(args.expect_generation))?;
+                // The route asks vendors, so what no account changes is refused before it.
+                let (_, row, _) = relaunchable(service, &store, receipt, args, approval_id)?;
                 let session = self.session(&row)?;
                 super::moves::refuse_moving(&session)?;
                 route::Press::relaunch(service, &store, args)?
@@ -1379,39 +1412,8 @@ impl Manager {
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
-            crate::ipc::control::grants::check_role_mutation(
-                &store,
-                &receipt.request.principal,
-                "agent.relaunch",
-                &args.role_id,
-            )?;
-            crate::supervisor::duty::check_relaunch(
-                &store,
-                &receipt.request.principal,
-                &args.role_id,
-                args.recovery_revision,
-                args.session == AdapterSessionMode::Resume,
-            )?;
-            let role = live_role(&store, &args.role_id)?;
-            super::handovers::refuse(&store, &role.id)?;
-            let row = role_terminal(&store, &role)?;
-            expect_generation(row.generation, Some(args.expect_generation))?;
-            let preference = crate::ipc::control::grants::sandbox_preference(
-                &store,
-                &receipt.request.principal,
-                "agent.relaunch",
-                &role,
-                args.sandbox,
-            )?;
-            if approval_id.is_none() {
-                sandbox_preflight(service, preference.mode, &store, row.worktree_id.as_deref())?;
-            }
-            let resume = if args.session == AdapterSessionMode::Resume {
-                let binding = verified_binding(&role)?;
-                if args.client.is_some_and(|client| client != binding.client) {
-                    return Err(invalid("/args/client"));
-                }
-                check_lease(&store, &role, &row, binding, true)?;
+            let (role, row, binding) = relaunchable(service, &store, receipt, args, approval_id)?;
+            let resume = if let Some(binding) = &binding {
                 let source = resume_source(&store, &row, binding)?;
                 resume_registration(service, &store, source.as_deref(), binding.client)?;
                 if binding.client == AccountClient::OpenCode2 && source.is_none() {
