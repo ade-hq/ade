@@ -6,7 +6,7 @@
 //! A step never calls `terminal.close`.
 
 mod relaunch;
-pub(super) use relaunch::RelaunchSource;
+pub(super) use relaunch::{RelaunchSource, RelaunchTarget};
 
 use std::{
     collections::BTreeSet,
@@ -1984,7 +1984,7 @@ impl Run {
                     .filter(|_| !rollback)
                     .and_then(|launch| launch.prompt.as_deref()),
                 resume: Some(&binding),
-                gated: !rollback || self.plan_pick.is_some(),
+                gated: !rollback || self.unattended_pick(),
             },
         )
         .map_err(Exit::Failed)?;
@@ -2029,6 +2029,12 @@ impl Run {
             .map_err(Exit::Failed)?;
         self.spawned = Some(generation);
         Ok(generation)
+    }
+
+    /// The plan moves the session with nobody there. A person's relaunch by the plan goes back to
+    /// the source when it fails, as any relaunch on another account does.
+    fn unattended_pick(&self) -> bool {
+        self.plan_pick.is_some() && self.relaunch.is_none()
     }
 
     fn codex_target_uses_openai(&self) -> bool {
@@ -2273,13 +2279,19 @@ impl Run {
                 Change::SetTerminalAccounts(&row.id, &bindings),
                 Change::PutMove(&self.record),
             ];
-            if self.plan_pick.is_some() {
+            if let Some(relaunch) = &self.relaunch {
+                let (choice, saves) = relaunch.saved;
+                changes.extend(choice.change(&role.id, Some(&binding), saves));
+            } else if self.plan_pick.is_some() {
                 changes.push(Change::PutRole(&role, at));
             } else {
-                changes.push(Change::PutRoleAccount {
-                    role: &role.id,
-                    binding: &binding,
-                });
+                // `account.move` is the person's own; an automatic move chooses for nobody.
+                let choice = if self.record.trigger == MoveTrigger::Manual {
+                    managed_plan::route::Choice::Person
+                } else {
+                    managed_plan::route::Choice::Keep
+                };
+                changes.extend(choice.change(&role.id, Some(&binding), true));
             }
             changes.extend(departure.map(Change::PutDeparture));
             if let Some(relaunch) = &self.relaunch {
@@ -2420,7 +2432,7 @@ impl Run {
             self.ended(generation, started).map_err(Exit::Failed)?;
         }
         self.begin_step()?;
-        if self.plan_pick.is_some() {
+        if self.unattended_pick() {
             // The verified limit stopped this managed source. Let R6 use the
             // settled generation and current gates before any further launch.
             return Err(Exit::Failed(unsupported("managed_source_stopped")));
@@ -2558,7 +2570,7 @@ pub(super) fn prepare_recovery_resume(
     }
 }
 
-fn check_resume_history(
+pub(super) fn check_resume_history(
     service: &Service,
     adapter: &Generation,
     target: &crate::store::AccountRecord,

@@ -3020,6 +3020,8 @@
           "additionalProperties": false
         },
         "account_id": { "$ref": "#/$defs/Uuid7" },
+        "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
+        "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
         "model": { "$ref": "#/$defs/AdapterModel" },
         "effort": { "$ref": "#/$defs/AdapterEffort" },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },
@@ -3046,6 +3048,8 @@
         "session": { "$ref": "#/$defs/AdapterSessionMode" },
         "client": { "$ref": "#/$defs/AccountClient" },
         "account_id": { "$ref": "#/$defs/Uuid7" },
+        "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
+        "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
         "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
         "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },
@@ -3834,8 +3838,37 @@
           },
           "required": ["project_id", "target"],
           "additionalProperties": false
+        },
+        {
+          "description": "The account the next press on this role starts on: the person's choice, and next without it (accounts.md 3.4). It asks no vendor.",
+          "type": "object",
+          "properties": {
+            "project_id": {"$ref": "#/$defs/Uuid7"},
+            "role_id": {"$ref": "#/$defs/Uuid7"},
+            "session": {"$ref": "#/$defs/AdapterSessionMode"},
+            "client": {"$ref": "#/$defs/AccountClient"},
+            "model": {"$ref": "#/$defs/AdapterModel"},
+            "effort": {"$ref": "#/$defs/AdapterEffort"},
+            "plan": false,
+            "target": false
+          },
+          "required": ["project_id", "role_id", "session"],
+          "additionalProperties": false
         }
       ]
+    },
+    "AccountPlanRoleChoice": {
+      "description": "The account the person chose for the role. applies is false when this press cannot use it: the request names another client, or the session cannot be carried there. reason says why it cannot start now.",
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "client": {"$ref": "#/$defs/AccountClient"},
+        "applies": {"type": "boolean"},
+        "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "retry_at": {"anyOf": [{"$ref": "#/$defs/Timestamp"}, {"type": "null"}]}
+      },
+      "required": ["account_id", "client", "applies", "reason", "retry_at"],
+      "additionalProperties": false
     },
     "account_plan_result": {
       "type": "object",
@@ -3873,7 +3906,8 @@
         "retry_at": {"anyOf": [{"$ref": "#/$defs/Timestamp"}, {"type": "null"}]},
         "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}},
         "auto_move": {"type": "boolean"},
-        "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}}, "required": ["account_id", "reason"], "additionalProperties": false}}
+        "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}}, "required": ["account_id", "reason"], "additionalProperties": false}},
+        "choice": {"description": "Only for the preview of a press.", "anyOf": [{"$ref": "#/$defs/AccountPlanRoleChoice"}, {"type": "null"}]}
       },
       "required": ["outcome", "active", "next", "reason", "retry_at", "limits", "auto_move", "skipped"],
       "additionalProperties": false

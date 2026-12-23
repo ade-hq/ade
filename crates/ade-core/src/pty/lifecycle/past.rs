@@ -571,6 +571,8 @@ impl Manager {
                     client: source.client,
                     resume_past: Some(source.clone()),
                     account_id: args.target_account_id.clone(),
+                    by_plan: false,
+                    expect_account_id: None,
                     size: args.size,
                     managed: None,
                     resume_from_session: None,
@@ -581,6 +583,7 @@ impl Manager {
                     control: None,
                     task: None,
                 },
+                args.target_account_id.is_some(),
             );
         }
         let operations = self.project_role_operations(&project);

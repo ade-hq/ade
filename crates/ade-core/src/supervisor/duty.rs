@@ -613,6 +613,7 @@ pub(crate) fn duty_relaunch(
     let plain = [
         ("/args/client", args.client.is_some()),
         ("/args/account_id", args.account_id.is_some()),
+        ("/args/by_plan", args.by_plan),
         ("/args/model", args.model.is_some()),
         ("/args/effort", args.effort.is_some()),
         ("/args/prompt", args.prompt.is_some()),

@@ -1911,6 +1911,26 @@
           }
         }
       }
+    },
+    {
+      "name": "the preview of a press takes no draft plan",
+      "ref": "accounts.schema.json#/$defs/plan_preview_request",
+      "message": {
+        "t": "req",
+        "id": 804,
+        "op": "account.plan.preview",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "role_id": "01a254bc-f780-7000-8000-5eed00000002",
+          "session": "new",
+          "plan": {
+            "auto_move": true,
+            "allowed": [],
+            "overflow": []
+          }
+        }
+      },
+      "why": "the preview of a press reads the saved plan"
     }
   ]
 }

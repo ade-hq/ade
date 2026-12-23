@@ -2729,6 +2729,69 @@
           }
         }
       }
+    },
+    {
+      "name": "preview the account of the next press",
+      "ref": "accounts.schema.json#/$defs/plan_preview_request",
+      "message": {
+        "t": "req",
+        "id": 804,
+        "op": "account.plan.preview",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "role_id": "01a254bc-f780-7000-8000-5eed00000002",
+          "session": "resume"
+        }
+      }
+    },
+    {
+      "name": "preview the account of a new session with a named model",
+      "ref": "accounts.schema.json#/$defs/plan_preview_request",
+      "message": {
+        "t": "req",
+        "id": 804,
+        "op": "account.plan.preview",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "role_id": "01a254bc-f780-7000-8000-5eed00000002",
+          "session": "new",
+          "client": "codex",
+          "model": "gpt-5.6",
+          "effort": "high"
+        }
+      }
+    },
+    {
+      "name": "preview a press whose person's choice has no room",
+      "ref": "accounts.schema.json#/$defs/plan_preview_response",
+      "message": {
+        "t": "res",
+        "id": 804,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "outcome": null,
+          "active": null,
+          "next": {
+            "account_id": "01a254bc-f780-7000-8000-5eed00000004",
+            "client": "codex",
+            "model": "gpt-5.6",
+            "transition": "resume"
+          },
+          "reason": null,
+          "retry_at": null,
+          "limits": [],
+          "auto_move": true,
+          "skipped": [],
+          "choice": {
+            "account_id": "01a254bc-f780-7000-8000-5eed00000003",
+            "client": "codex",
+            "applies": true,
+            "reason": "vendor_limit_reached",
+            "retry_at": "2026-12-08T13:25:00.000Z"
+          }
+        }
+      }
     }
   ]
 }
