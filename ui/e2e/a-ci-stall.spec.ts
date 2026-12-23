@@ -9,6 +9,7 @@ import {
   ciWaits,
   heldTask,
   stalledTask,
+  stallUnanswered,
   watchedTask,
 } from "./support/waiting-core";
 
@@ -33,6 +34,28 @@ const words = {
     link: "Open on GitHub",
   },
 };
+
+/** The overview of a core with this CI. */
+async function openOverview(
+  page: Page,
+  setup: ReturnType<typeof ciWaits>,
+  language: "ru" | "en",
+  width: number,
+) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+  await addControlCore(page, {
+    available: true,
+    sessions: [],
+    consents: [],
+    ...setup,
+  });
+  await page.addInitScript(
+    (value) => localStorage.setItem("ade.ui.language.v1", value),
+    language,
+  );
+  await page.goto("/?section=overview");
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+}
 
 const row = (page: Page, id: string) => page.locator(`[data-waiting="${id}"]`);
 
@@ -59,19 +82,7 @@ for (const width of [390, 1440])
           fullPage: true,
         });
       };
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await addControlCore(page, {
-        available: true,
-        sessions: [],
-        consents: [],
-        ...ciWaits(),
-      });
-      await page.addInitScript(
-        (value) => localStorage.setItem("ade.ui.language.v1", value),
-        language,
-      );
-      await page.goto("/?section=overview");
-      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      await openOverview(page, ciWaits(), language, width);
       const list = page.locator('.waiting-kind[data-kind="ci"]');
       await expect(list.getByRole("heading")).toContainText(text.kind);
       await expect(list.locator("[data-waiting]")).toHaveCount(2);
@@ -108,3 +119,17 @@ for (const width of [390, 1440])
       }
     });
   }
+
+test("a stall stays beside the word that GitHub does not answer", async ({
+  page,
+}) => {
+  await openOverview(page, stallUnanswered(), "en", 1440);
+  await row(page, stalledTask).getByRole("button").click();
+  const checks = page.locator('[data-part="task-checks"]');
+  await expect(checks.locator("[data-standing]")).toContainText(
+    words.en.stalled,
+  );
+  await expect(
+    checks.getByText("GitHub is not answering now.", { exact: true }),
+  ).toBeVisible();
+});
