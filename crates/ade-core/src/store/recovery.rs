@@ -467,7 +467,7 @@ impl Store {
         Ok(self.connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM recovery_history
              WHERE role_id = ?1 AND kind = 'continuation' AND reason = 'sent' AND cause = 'reset'
-               AND at >= ?2)",
+               AND due_at >= ?2)",
             params![role, reset],
             |row| row.get(0),
         )?)

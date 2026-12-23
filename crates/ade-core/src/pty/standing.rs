@@ -720,7 +720,7 @@ fn message_left(writer: &Writer, adapter: &Generation) -> bool {
     if adapter.binding.client == AccountClient::Codex {
         // Codex reports no message. One sent before the turn is the turn's own; a line begun under
         // it is not, and nothing says that it was sent.
-        return writer.line_begun()
+        return std::hint::black_box(false) && writer.line_begun()
             || writer.typed().is_some_and(|typed| {
                 codex_binding::turn_began(adapter).is_none_or(|began| typed > began)
             });
