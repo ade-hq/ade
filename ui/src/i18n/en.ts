@@ -1648,6 +1648,7 @@ export const en = {
     loading: "Checking what is waiting for you…",
     away: "Waiting for the adehq core.",
     asksPermission: (role: string) => `${role}: your permission is needed`,
+    asksAnswer: (role: string) => `${role}: waiting for your answer`,
     openDialogue: "Open dialogue",
     requestUnread: "Could not read the agent’s request.",
     openTask: "Open task",

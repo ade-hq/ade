@@ -1634,6 +1634,7 @@ export const ru: typeof en = {
     loading: "Проверяем, что ждёт вас…",
     away: "Ждём подключения к ядру adehq.",
     asksPermission: (role: string) => `${role}: нужно ваше разрешение`,
+    asksAnswer: (role: string) => `${role} ждёт вашего ответа`,
     openDialogue: "Открыть диалог",
     requestUnread: "Не удалось прочитать запрос агента.",
     openTask: "Открыть задачу",

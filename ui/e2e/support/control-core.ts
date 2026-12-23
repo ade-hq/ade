@@ -540,7 +540,7 @@ export type WholeInput = {
 };
 
 /** What a test does in the page's core, as another window or the core would. */
-type WaitingAction = "answer" | "recover";
+type WaitingAction = "answer" | "next" | "recover";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
 
 export type ControlSetup = {
@@ -1013,6 +1013,15 @@ function controlBridge(setup: BridgeSetup) {
   const probe: WaitingProbe = (action, id = "") => {
     if (action === "answer") {
       if (!settlePermission(id) && !settleApproval(id)) settleWaiting(id);
+    } else if (action === "next") {
+      // Another request of the tab takes the place of the one answered.
+      if (waiting)
+        waiting.permissions[id] = {
+          request_id: "request-2",
+          tool: "Bash",
+          input: '{"command":"npm test"}',
+          can_allow: true,
+        };
     } else {
       waiting?.failing.clear();
       for (const whole of Object.values(waiting?.wholeInputs ?? {}))

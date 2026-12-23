@@ -1,12 +1,14 @@
 // ADE-453: a permission request names what it will do, whatever the main field
 // leaves out is shown beside it, and a request that cannot be allowed says why.
 import { expect, test } from "vitest";
+import { catalogs } from "../strings";
 import {
   approvalInput,
   approvalRefusal,
   blankSigns,
   leavesSandbox,
   outlinedInput,
+  sizeShown,
 } from "./approval-input";
 
 test("a shell tool shows its command whole", () => {
@@ -131,4 +133,15 @@ test("blanks of different kinds have different signs", () => {
     { kind: "space", sign: "·", count: 3 },
     { kind: "line", sign: "↵", count: 1 },
   ]);
+});
+
+test("a size over the limit never reads as the limit", () => {
+  for (const { size } of [catalogs.ru.handover, catalogs.en.handover]) {
+    const limit = size(1024 ** 2);
+    expect(size(sizeShown(1024 ** 2))).toBe(limit);
+    expect(size(sizeShown(1024 ** 2 + 1))).not.toBe(limit);
+  }
+  expect(catalogs.ru.handover.size(sizeShown(1024 ** 2 + 1))).toBe("1,1 МБ");
+  expect(catalogs.ru.handover.size(sizeShown(2 * 1024 ** 2))).toBe("2 МБ");
+  expect(sizeShown(20_480)).toBe(20_480);
 });

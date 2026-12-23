@@ -75,6 +75,17 @@ export function approvalInput(
 export const byteLength = (text: string) =>
   new TextEncoder().encode(text).length;
 
+const MEBIBYTE = 1024 ** 2;
+
+/**
+ * The size to show: over the 1 MiB a request may have, it is rounded up to a
+ * tenth, so it never reads as the limit itself.
+ */
+export const sizeShown = (bytes: number) =>
+  bytes > MEBIBYTE
+    ? (Math.ceil((bytes / MEBIBYTE) * 10) / 10) * MEBIBYTE
+    : bytes;
+
 /** A cut request by the starts of its fields, before its whole text is here. */
 export function outlinedInput(
   tool: string,

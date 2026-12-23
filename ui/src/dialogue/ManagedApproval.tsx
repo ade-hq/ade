@@ -29,6 +29,7 @@ import {
   blankSigns,
   leavesSandbox,
   outlinedInput,
+  sizeShown,
   type Approval,
   type ApprovalField,
 } from "./approval-input";
@@ -42,7 +43,7 @@ import {
 import "./dialogue.css";
 
 const text = strings.terminal.dialogue.composer;
-const size = strings.handover.size;
+const size = (bytes: number) => strings.handover.size(sizeShown(bytes));
 
 type Action = Args<"dialogue.turn">["action"];
 type Decision = Extract<Action, { kind: "decide" | "allow" }>;
@@ -389,6 +390,57 @@ function RequestCard(props: ApprovalProps & { requestId: string }) {
   );
 }
 
+const ask = (
+  client: CoreClient,
+  id: string,
+  generation: number,
+  action: Action,
+) =>
+  client.request("dialogue.turn", {
+    terminal_id: id,
+    expect_generation: generation,
+    action,
+  });
+
+/**
+ * Whether the request of a folded row is a question. The terminal does not say
+ * what waits in it, and no event tells of a request that follows another, so
+ * it is read now and then; an open row's card reads it itself and says `heard`.
+ */
+export function createAsksQuestion(
+  client: () => CoreClient | undefined,
+  terminal: () => Common_Terminal,
+) {
+  const [asks, setAsks] = createSignal(false);
+  const heard = (request: Approval) => setAsks(asksQuestion(request.tool));
+  createEffect(
+    () => [client(), terminal().id, terminal().generation] as const,
+    ([client, id, generation]) => {
+      if (!client) return;
+      let disposed = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const read = async () => {
+        try {
+          const { approval } = await ask(client, id, generation, {
+            kind: "status",
+          });
+          if (!disposed && approval) heard(approval);
+        } catch {
+          // The row keeps what it said; its card tells of a failed read.
+        } finally {
+          if (!disposed) timer = setTimeout(() => void read(), 5000);
+        }
+      };
+      void read();
+      return () => {
+        disposed = true;
+        clearTimeout(timer);
+      };
+    },
+  );
+  return { asks, heard };
+}
+
 /**
  * The request that waits in a tab now, outside its dialogue. The core keeps
  * it and publishes no event for its content, so it is read while on screen,
@@ -397,6 +449,8 @@ function RequestCard(props: ApprovalProps & { requestId: string }) {
 export function ManagedRequest(props: {
   client: CoreClient;
   terminal: Common_Terminal;
+  /** Hears each request that is shown. */
+  onRequest?: (request: Approval) => void;
 }) {
   const [approval, setApproval] = createSignal<Approval | null>(null);
   const [sending, setSending] = createSignal(false);
@@ -404,17 +458,10 @@ export function ManagedRequest(props: {
   // A status read that began before an answer says nothing about it.
   let answers = 0;
 
-  const ask = (
-    client: CoreClient,
-    id: string,
-    generation: number,
-    action: Action,
-  ) =>
-    client.request("dialogue.turn", {
-      terminal_id: id,
-      expect_generation: generation,
-      action,
-    });
+  const show = (next: Approval | null) => {
+    setApproval(next);
+    if (next) props.onRequest?.(next);
+  };
 
   createEffect(
     () => [props.client, props.terminal.id, props.terminal.generation] as const,
@@ -427,7 +474,7 @@ export function ManagedRequest(props: {
         try {
           const status = await ask(client, id, generation, { kind: "status" });
           if (current()) {
-            setApproval(status.approval);
+            show(status.approval);
             setFailed((shown) => (shown === "read" ? null : shown));
           }
         } catch {
@@ -452,7 +499,7 @@ export function ManagedRequest(props: {
     try {
       const { id, generation } = props.terminal;
       const next = await ask(props.client, id, generation, decision);
-      setApproval(next.approval);
+      show(next.approval);
     } catch {
       setFailed("answer");
     } finally {

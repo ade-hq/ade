@@ -39,6 +39,9 @@ const labels = {
     answerAll:
       "Ответьте на каждый вопрос: выберите вариант или напишите свой ответ.",
     openDialogue: "Открыть диалог",
+    overLimit: "1,1 МБ",
+    asksPermission: "Агент: нужно ваше разрешение",
+    asksAnswer: "Агент ждёт вашего ответа",
     counts: [
       "· пробелов: 1, ↵ переносов строки: 2",
       "→ табуляций: 1, ↵ переносов строки: 2",
@@ -67,6 +70,9 @@ const labels = {
     answerAll:
       "Answer every question: choose an option or write your own answer.",
     openDialogue: "Open dialogue",
+    overLimit: "1.1 MB",
+    asksPermission: "Агент: your permission is needed",
+    asksAnswer: "Агент: waiting for your answer",
     counts: ["· spaces: 1, ↵ line breaks: 2", "→ tabs: 1, ↵ line breaks: 2"],
   },
 };
@@ -117,7 +123,7 @@ function asks(tool: string, input: Input, whole: Partial<WholeInput> = {}) {
   return { setup, bytes };
 }
 
-async function open(
+async function visit(
   page: Page,
   setup: ReturnType<typeof everythingWaits>,
   width: number,
@@ -136,7 +142,12 @@ async function open(
   );
   await page.goto("/?section=overview");
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
-  const asked = row(page);
+}
+
+/** The page with the request's row opened. */
+async function open(...visited: Parameters<typeof visit>) {
+  await visit(...visited);
+  const asked = row(visited[0]);
   await asked.getByRole("button").first().click();
   const request = asked.locator(".managed-approval");
   await expect(request).toBeVisible();
@@ -303,6 +314,9 @@ for (const width of [390, 1440]) {
       await expect(request.locator(".managed-approval-refusal")).toHaveText(
         text.limit,
       );
+      await expect(request.locator(".managed-approval-size")).toHaveText(
+        text.size(text.overLimit),
+      );
       await expect(request.locator("pre")).toHaveText(["export.csv"]);
       await expect(press(request, text.showWhole)).toHaveCount(0);
       await expect(press(request, text.allow)).toHaveCount(0);
@@ -366,6 +380,26 @@ for (const width of [390, 1440]) {
           answers: [{ choices: [1] }],
         },
       ]);
+    });
+
+    test(`a row says whether it asks or needs a permission, ${at}`, async ({
+      page,
+    }) => {
+      const { setup } = asks("AskUserQuestion", {
+        questions: [single[language]],
+      });
+      await visit(page, setup, width, language);
+      const title = row(page).locator(".waiting-title");
+      await expect(title).toHaveText(text.asksAnswer);
+      await row(page).getByRole("button").first().click();
+      await expect(row(page).getByRole("radio")).toHaveCount(3);
+      await expect(title).toHaveText(text.asksAnswer);
+      // The next request of the same tab comes with no event of its own.
+      await waitingCore(page, "next", agentTerminal);
+      await expect(row(page).locator(".managed-approval pre")).toHaveText([
+        "npm test",
+      ]);
+      await expect(title).toHaveText(text.asksPermission);
     });
 
     test(`a question with several choices is answered, ${at}`, async ({
