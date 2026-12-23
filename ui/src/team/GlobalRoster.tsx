@@ -30,6 +30,7 @@ import {
   type RoleTask,
 } from "../core/CoreRoster";
 import { describeError } from "../core/errors";
+import { HookStatusChip } from "../core/HookStatusLine";
 import {
   createProjectTerminals,
   type ProjectTerminalActions,
@@ -37,6 +38,7 @@ import {
 import {
   RoleTabHeader,
   roleStateLabel,
+  DeafMark,
   UnreadMail,
 } from "../core/RoleTabHeader";
 import {
@@ -105,6 +107,9 @@ function RosterRow(props: {
   /** What the agent does without a task: the demo's activity. */
   activity: string;
   unreadMail?: boolean;
+  unreadMailCount?: number;
+  /** The tab of a role that has one, for its hook status. */
+  terminal?: Common_Terminal;
 }) {
   const nameId = createUniqueId();
   const detailsId = createUniqueId();
@@ -122,6 +127,7 @@ function RosterRow(props: {
       class="agent-row"
       href={props.href}
       data-role={props.roleId}
+      data-live={props.terminal ? "" : undefined}
       aria-labelledby={`${nameId} ${props.projectTitle}`}
       aria-describedby={props.modelId ? `${detailsId} ${modelId}` : detailsId}
       onClick={(event) => followInApp(event, props.href)}
@@ -130,7 +136,14 @@ function RosterRow(props: {
         {agentShort(props.name)}
       </span>
       <AgentRowName id={nameId} name={props.name}>
-        <UnreadMail shown={props.unreadMail} />
+        <UnreadMail shown={props.unreadMail} count={props.unreadMailCount} />
+        <DeafMark shown={props.terminal?.deaf} />
+        <Show when={props.terminal}>
+          {(terminal) => (
+            // This roster has no «Запуск не подтверждён» of its own.
+            <HookStatusChip terminal={terminal()} launchNoticeShown={false} />
+          )}
+        </Show>
       </AgentRowName>
       <span id={detailsId} class="agent-row-details">
         <span class="agent-row-model" {...modelIdAttributes(props.modelId)}>
@@ -302,6 +315,8 @@ function CoreTabRow(props: {
         accountMissing={!bound()}
         state={roleStateLabel(props.terminal)}
         unreadMail={props.terminal.unread_mail}
+        unreadMailCount={props.terminal.unread_mail_count}
+        terminal={props.terminal}
         task={props.task}
         activity=""
       />
@@ -342,6 +357,8 @@ function CoreWaitingRow(props: {
       account={live.accountAtLaunch}
       accountMissing={false}
       state={live.waiting}
+      unreadMail={props.role.unread_mail}
+      unreadMailCount={props.role.unread_mail_count}
       task={props.task}
       activity=""
     />

@@ -35,11 +35,17 @@ const CONFIG_HOOKS_OFF: [&str; 3] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum GitMode {
+enum GitMode<'a> {
     Normal,
     Isolated,
+    Comparison,
+    Patch,
+    /// The files of a checkout against this copy of its index (§4.4.10).
+    Checkout(&'a Path),
     Clone,
 }
+
+pub(super) const PATCH_BYTES: usize = 4 * 1024 * 1024;
 
 /// Git executable resolution and supervised command state (§4.4.3).
 pub struct GitRunner {
@@ -147,7 +153,7 @@ impl GitRunner {
         tag: String,
         timeout: Duration,
         record: Option<F>,
-        mode: GitMode,
+        mode: GitMode<'_>,
     ) -> CommandResult
     where
         F: FnOnce(&dyn ProcessTree) -> Result<(), Error>,
@@ -183,8 +189,13 @@ impl GitRunner {
                 if let Some(record) = record {
                     record(child.tree.as_ref())?;
                 }
-                let stdout = read_pipe(child.stdout.take(), STDOUT_BYTES, false)?;
-                let stderr = read_pipe(child.stderr.take(), STDERR_BYTES, true)?;
+                let stdout = read_pipe(
+                    child.stdout.take(),
+                    STDOUT_BYTES,
+                    false,
+                    matches!(mode, GitMode::Patch | GitMode::Checkout(_)),
+                )?;
+                let stderr = read_pipe(child.stderr.take(), STDERR_BYTES, true, false)?;
                 let status = child
                     .tree
                     .wait(remaining(deadline))
@@ -204,7 +215,7 @@ impl GitRunner {
             });
 
         let possible = match &result {
-            Ok(output) if output.exit_code() == Some(0) => false,
+            Ok(output) if says_it_ended(args, output.exit_code()) => false,
             Ok(_) => !child.tree.unit().is_ok_and(|state| state.proves_empty()),
             Err(_) => !child
                 .tree
@@ -226,7 +237,7 @@ impl GitRunner {
         args: &[OsString],
         tag: &str,
         write: bool,
-        mode: GitMode,
+        mode: GitMode<'_>,
     ) -> Result<ade_platform::PipedChild, Error> {
         let command = self
             .command
@@ -277,7 +288,7 @@ impl GitRunner {
         .chain(args.iter().cloned())
         .collect();
         let mut env = command.environment;
-        if mode != GitMode::Normal {
+        if !matches!(mode, GitMode::Normal | GitMode::Checkout(_)) {
             let git_variables: Vec<_> = env
                 .names()
                 .filter(|name| {
@@ -293,10 +304,28 @@ impl GitRunner {
         }
         match mode {
             GitMode::Normal => {}
-            GitMode::Isolated => {
+            GitMode::Checkout(index) => {
+                env.set("GIT_INDEX_FILE", index);
+                // A fetched object would be written into the repository.
+                env.set("GIT_NO_LAZY_FETCH", "1");
+            }
+            GitMode::Isolated | GitMode::Comparison | GitMode::Patch => {
                 env.set("GIT_CONFIG_NOSYSTEM", "1");
                 env.set("GIT_CONFIG_GLOBAL", hooks.join("config").as_os_str());
                 env.set("GIT_ALLOW_PROTOCOL", "");
+                if mode != GitMode::Isolated {
+                    env.set("GIT_NO_LAZY_FETCH", "1");
+                    env.set("GIT_NO_REPLACE_OBJECTS", "1");
+                }
+                if mode == GitMode::Patch {
+                    // Only committed trees participate, even for attribute lookup.
+                    env.set("GIT_DIR", cwd);
+                    env.set("GIT_WORK_TREE", &hooks);
+                    env.set("GIT_INDEX_FILE", hooks.join("index"));
+                    if let [.., head, _] = args {
+                        env.set("GIT_ATTR_SOURCE", head);
+                    }
+                }
             }
             GitMode::Clone => {
                 env.remove(std::ffi::OsStr::new("SSH_ASKPASS"));
@@ -353,6 +382,24 @@ impl GitRunner {
                 _ => git_failure("Git could not be started"),
             })
     }
+}
+
+/// Whether Git's exit alone says that nothing it started still runs, whatever the system can prove
+/// (§4.4.8). Each named exit comes from a `return` that Git reaches only when its work is over; the
+/// lines are those of Git 2.56.1. Any other says nothing: `die` can leave a child running.
+///
+/// - `worktree repair`, 1 (builtin/worktree.c:1487, 1509): a link that one step could not repair,
+///   also when a later step did. It starts no program.
+/// - `worktree remove`, 255 (builtin/worktree.c:1419, 1473, 1477): something could not be deleted.
+///   Its only child, `git status`, was waited for before (1405).
+fn says_it_ended(args: &[OsString], code: Option<i64>) -> bool {
+    let word = |at: usize| args.get(at).and_then(|word| word.to_str());
+    matches!(
+        (word(0), word(1), code),
+        (_, _, Some(0))
+            | (Some("worktree"), Some("repair"), Some(1))
+            | (Some("worktree"), Some("remove"), Some(255))
+    )
 }
 
 /// A completed Git read (§4.4.3). Callers interpret command-specific exit codes.
@@ -428,6 +475,75 @@ pub fn refresh_git(
 
 thread_local! {
     static ISOLATED_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static COMPARISON: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Share a deadline and isolate all synchronous metadata reads of one comparison.
+pub(crate) struct ComparisonReads(Option<Instant>);
+
+impl ComparisonReads {
+    pub(crate) fn enter() -> Self {
+        Self::within(READ_TIMEOUT)
+    }
+
+    pub(super) fn within(bound: Duration) -> Self {
+        Self(COMPARISON.replace(Some(Instant::now() + bound)))
+    }
+
+    /// The time that is left for Git and for what the core reads itself.
+    pub(super) fn left(&self, runner: &GitRunner) -> Result<Duration, Error> {
+        let left = remaining(COMPARISON.get().ok_or_else(internal)?).min(runner.read_timeout);
+        if left.is_zero() {
+            return Err(git_timeout(left));
+        }
+        Ok(left)
+    }
+
+    /// Compare or list the files of a checkout through a copy of its index. The owner's Git settings
+    /// apply: without them files of Git LFS and Windows line ends show as changed (§4.4.10).
+    pub(super) fn checkout(
+        &self,
+        runner: &GitRunner,
+        cwd: &Path,
+        index: &Path,
+        args: &[OsString],
+    ) -> Result<GitOutput, Error> {
+        self.read(runner, cwd, args, GitMode::Checkout(index))
+    }
+
+    pub(super) fn patch(
+        &self,
+        runner: &GitRunner,
+        cwd: &Path,
+        args: &[OsString],
+    ) -> Result<Vec<u8>, Error> {
+        self.read(runner, cwd, args, GitMode::Patch)?.checked()
+    }
+
+    fn read(
+        &self,
+        runner: &GitRunner,
+        cwd: &Path,
+        args: &[OsString],
+        mode: GitMode<'_>,
+    ) -> Result<GitOutput, Error> {
+        runner
+            .execute::<fn(&dyn ProcessTree) -> Result<(), Error>>(
+                cwd,
+                args,
+                format!("git:read:{}", Uuid::now_v7()),
+                self.left(runner)?,
+                None,
+                mode,
+            )
+            .result
+    }
+}
+
+impl Drop for ComparisonReads {
+    fn drop(&mut self) {
+        COMPARISON.set(self.0);
+    }
 }
 
 /// While it lives, every `run_git_read` of this thread runs with the isolated environment of a
@@ -459,6 +575,15 @@ pub(crate) fn run_git_read_bounded(
     args: &[OsString],
     timeout: Duration,
 ) -> Result<GitOutput, Error> {
+    let mut timeout = timeout.min(runner.read_timeout);
+    let mode = if let Some(deadline) = COMPARISON.get() {
+        timeout = timeout.min(remaining(deadline));
+        GitMode::Comparison
+    } else if ISOLATED_READS.with(std::cell::Cell::get) {
+        GitMode::Isolated
+    } else {
+        GitMode::Normal
+    };
     if timeout.is_zero() {
         return Err(git_timeout(timeout));
     }
@@ -467,13 +592,9 @@ pub(crate) fn run_git_read_bounded(
             cwd,
             args,
             format!("git:read:{}", Uuid::now_v7()),
-            timeout.min(runner.read_timeout),
+            timeout,
             None,
-            if ISOLATED_READS.with(std::cell::Cell::get) {
-                GitMode::Isolated
-            } else {
-                GitMode::Normal
-            },
+            mode,
         )
         .result
 }
@@ -537,13 +658,27 @@ fn read_pipe(
     stream: Option<Box<dyn Read + Send>>,
     capacity: usize,
     tail: bool,
+    patch: bool,
 ) -> Result<mpsc::Receiver<io::Result<Vec<u8>>>, Error> {
     let mut stream = stream.ok_or_else(|| git_failure("Git pipe is missing"))?;
     let (send, receive) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("ade-git-pipe".into())
         .spawn(move || {
-            let _ = send.send(drain(&mut stream, capacity, tail));
+            let result = if patch {
+                // Retain one extra byte to distinguish an exact fit from a prefix.
+                // Drain the rest under the same process deadline, preserving Git failures.
+                let mut bytes = Vec::new();
+                stream
+                    .by_ref()
+                    .take((PATCH_BYTES + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .and_then(|_| io::copy(&mut stream, &mut io::sink()))
+                    .map(|_| bytes)
+            } else {
+                drain(&mut stream, capacity, tail)
+            };
+            let _ = send.send(result);
         })
         .map_err(|_| git_failure("Git pipe reader could not be started"))?;
     Ok(receive)
@@ -584,7 +719,7 @@ fn receive(
     }
 }
 
-fn sanitize_stderr(bytes: &[u8], home: &Path, mode: GitMode) -> String {
+fn sanitize_stderr(bytes: &[u8], home: &Path, mode: GitMode<'_>) -> String {
     // A full clone buffer may start partway through a URL. Drop its first partial line
     // before looking for URLs, then truncate the redacted text.
     let bytes = if mode == GitMode::Clone && bytes.len() == STDERR_BYTES {

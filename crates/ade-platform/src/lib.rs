@@ -18,8 +18,10 @@ pub mod api;
 pub mod backup;
 mod build_id;
 mod desktop;
+mod desktop_log;
 pub mod error;
 pub mod fake;
+mod file_revision;
 pub mod fixture_fs;
 mod host;
 pub mod portable;
@@ -49,17 +51,32 @@ pub use api::shell::*;
 pub use backup::{Published, Verdict, publish_backup};
 pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
 pub use desktop::{
-    EDITOR_SUPPORTED, EditorOption, OWN_WINDOW_FRAME, SystemScheme, WebviewProfile,
-    desktop_notification, editor_options, interface_locale, open_editor, place_qwen_window,
+    APP_OUTLIVES_WINDOW, DesktopLink, EDITOR_SUPPORTED, EditorOption, OWN_WINDOW_FRAME, Opening,
+    SystemScheme, WEBVIEW_MUST_BE_FOUND, WebviewProfile, desktop_notification, editor_options,
+    interface_locale, on_quit_request, open_editor, place_qwen_window, system_language,
     system_scheme, webview_profile,
 };
+#[cfg(feature = "window")]
+pub use desktop::{on_toolkit_end, system_message};
+pub use desktop_log::record_desktop_failure;
 pub use error::{OsCode, PathRefusal, PlatformError};
-pub use host::{
-    GpuMemory, HostOs, InferenceMemory, covering_mount, host_os, inference_memory,
-    is_runnable_file, link_executable, replace_process, restrict_to_owner,
+pub use file_revision::{
+    FileIdentity, file_identity, file_name_from_git, freed_by_removal, has_single_file_link,
+    is_junction, same_file_revision,
 };
+pub use host::{
+    GpuMemory, HostOs, InferenceMemory, copy_executable, covering_mount, host_os, inference_memory,
+    is_runnable_file, link_executable, refresh_copy, replace_process, restrict_to_owner,
+    same_program, short_path, without_console,
+};
+pub use portable::paths::{own_exe, own_exe_replaced};
 pub use trace::{Stage, Trace, TraceEvent, TraceMark, TraceSink};
 pub use types::*;
+
+/// For `raise_window!`, which names GTK in the window's crate.
+#[cfg(all(target_os = "linux", feature = "window"))]
+#[doc(hidden)]
+pub use gtk;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -80,6 +97,7 @@ pub struct Platform {
     pub shells: Arc<dyn Shells>,
     pub secrets: Arc<dyn SecretStore>,
     pub sandbox: Arc<dyn Sandbox>,
+    pub desktop: Arc<DesktopLink>,
     pub trace: Arc<Trace>,
 }
 
@@ -151,6 +169,40 @@ pub fn permission_bits(metadata: &std::fs::Metadata) -> u32 {
     {
         let _ = metadata;
         0
+    }
+}
+
+/// Resolve the machine-wide settings paths declared by a caller. Windows names are relative
+/// to ProgramData. macOS can also have system preferences outside the Unix settings paths.
+pub fn system_config_paths(
+    env: &Environment,
+    unix: &[&str],
+    macos: &[&str],
+    windows: &[&str],
+) -> Vec<PathBuf> {
+    match host_os() {
+        HostOs::Linux => unix.iter().map(PathBuf::from).collect(),
+        HostOs::Macos => unix.iter().chain(macos).map(PathBuf::from).collect(),
+        HostOs::Windows => {
+            let root = env
+                .get(std::ffi::OsStr::new("ProgramData"))
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+            windows.iter().map(|path| root.join(path)).collect()
+        }
+    }
+}
+
+/// Whether Windows holds a value of that name under `key`, for the machine or for the user. A key
+/// that cannot be read counts as held. `false` on a system without a registry.
+pub fn policy_value_exists(key: &str, value: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    return windows::policy_value_exists(key, value);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (key, value);
+        false
     }
 }
 
@@ -254,15 +306,24 @@ pub fn native(config: PlatformConfig) -> Result<Platform, PlatformError> {
             .map_err(|e| PlatformError::io("open the trace file", e))?;
         file = Some(sink);
     }
-    let ctx = Arc::new(NativeContext {
+    native_for_os(context(config, file))
+}
+
+/// This OS's `Paths` alone: for what must work when the rest of `native` or its caller cannot.
+pub fn native_paths(config: PlatformConfig) -> Result<Arc<dyn Paths>, PlatformError> {
+    config.check()?;
+    paths_for_os(&context(config, None))
+}
+
+fn context(config: PlatformConfig, file: Option<trace::FileSink>) -> Arc<NativeContext> {
+    Arc::new(NativeContext {
         root_override: config.root_override,
         instance_suffix: config.instance_suffix,
         paths_override: config.paths_override,
         probe_exe: config.probe_exe,
         trace: Arc::new(Trace::new(config.trace_sinks, file)),
         shared: Mutex::new(HashMap::new()),
-    });
-    native_for_os(ctx)
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -270,9 +331,19 @@ fn native_for_os(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
     linux::native(ctx)
 }
 
+#[cfg(target_os = "linux")]
+fn paths_for_os(ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, PlatformError> {
+    linux::native_paths(ctx)
+}
+
 #[cfg(target_os = "macos")]
 fn native_for_os(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
     macos::native(ctx)
+}
+
+#[cfg(target_os = "macos")]
+fn paths_for_os(ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, PlatformError> {
+    macos::native_paths(ctx)
 }
 
 #[cfg(target_os = "windows")]
@@ -280,8 +351,18 @@ fn native_for_os(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
     windows::native(ctx)
 }
 
+#[cfg(target_os = "windows")]
+fn paths_for_os(ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, PlatformError> {
+    windows::native_paths(ctx)
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn native_for_os(_ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
+    Err(PlatformError::unsupported("this operating system"))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn paths_for_os(_ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, PlatformError> {
     Err(PlatformError::unsupported("this operating system"))
 }
 

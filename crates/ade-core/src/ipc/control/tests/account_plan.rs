@@ -1,14 +1,29 @@
 //! Managed account plans through the role dispatcher and fake vendor processes.
 
+mod choice;
+mod client_prompts;
+mod history;
+mod holds;
+mod introduction;
+mod keep_model;
+mod new_roles;
+mod open_wait;
 mod past_sessions;
+mod paused;
+mod permission;
+mod role_profile;
+mod standing;
+mod team_dialogue;
 
 use std::{
+    collections::HashMap,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Instant,
 };
 
 use crate::{
     homes::codex_process::{ProcessStamp, Recorded},
+    ipc::Caller,
     pty::GateScope,
     store::account_plan::{AccountOverflowEntry, AccountPlan, AccountPlanEntry},
     supervisor::timestamp,
@@ -68,7 +83,10 @@ impl Account {
     }
 
     fn reading(&self, core: &Core, percent: u8, reset: i64) {
-        let at = now();
+        self.reading_at(core, percent, reset, now());
+    }
+
+    fn reading_at(&self, core: &Core, percent: u8, reset: i64, at: i64) {
         let source = if self.client == AccountClient::Codex {
             "codex_app_server"
         } else {
@@ -203,6 +221,34 @@ fn fake_codex_with_probe(
     core: &Core,
     on_sign_in: impl Fn(&ProcCtx) + Send + Sync + 'static,
 ) -> mpsc::Receiver<Launch> {
+    fake_codex_with_hooks(core, on_sign_in, |_, _| {})
+}
+
+fn fake_codex_with_requests(
+    core: &Core,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
+    fake_codex_with(core, on_request, |_, _| {})
+}
+
+fn fake_codex_with_hooks(
+    core: &Core,
+    on_sign_in: impl Fn(&ProcCtx) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
+    let on_request = move |ctx: &ProcCtx, method: &str| {
+        if method == "account/read" {
+            on_sign_in(ctx);
+        }
+    };
+    fake_codex_with(core, on_request, on_launch)
+}
+
+fn fake_codex_with(
+    core: &Core,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
     let program = core.root.path().join("bin/codex");
     // The fake process table runs this program. Give the launcher a native shape
     // so the test can supply its observation of the spawned Codex process.
@@ -214,13 +260,12 @@ fn fake_codex_with_probe(
         } else if args == ["app-server"] {
             let mut buffer = Vec::new();
             while let Some(request) = protocol_line(&ctx, &mut buffer) {
-                let result = match request["method"].as_str() {
-                    Some("initialize") => json!({"userAgent":"fixture"}),
-                    Some("account/read") => {
-                        on_sign_in(&ctx);
-                        json!({"requiresOpenaiAuth":true,"account":{"type":"chatgpt","planType":"plus"}})
-                    }
-                    Some("account/rateLimits/read") => json!({"rateLimits":{"limitId":"codex","primary":{
+                let method = request["method"].as_str().unwrap_or_default();
+                on_request(&ctx, method);
+                let result = match method {
+                    "initialize" => json!({"userAgent":"fixture"}),
+                    "account/read" => json!({"requiresOpenaiAuth":true,"account":{"type":"chatgpt","planType":"plus"}}),
+                    "account/rateLimits/read" => json!({"rateLimits":{"limitId":"codex","primary":{
                         "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600,
                     }}}),
                     _ => continue,
@@ -230,8 +275,10 @@ fn fake_codex_with_probe(
                 }
             }
         } else {
-            let session = args.windows(2).find(|pair| pair[0] == "resume")
-                .map_or_else(|| Uuid::now_v7().to_string(), |pair| pair[1].clone());
+            let resume = args.windows(2).find(|pair| pair[0] == "resume");
+            let session =
+                resume.map_or_else(|| Uuid::now_v7().to_string(), |pair| pair[1].clone());
+            on_launch(ctx.pid(), resume.is_some());
             send.send(Launch {pid:ctx.pid(), env:ctx.environment().clone(), args, session, input_bytes:Default::default()}).unwrap();
             loop {
                 match ctx.next_event(true, BOUND) {
@@ -467,6 +514,356 @@ async fn managed_start_applies_tuple_order_account_order_and_pool_order() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_codex_checks_the_launch_checkout_on_start_and_preview() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (tree, linked) = linked_checkout(&core, &project);
+    let main = core.root.path().join("team");
+    let account = directory_test_account(&core, &mut owner, &project).await;
+    let mut picker = directory_test_picker(&core).await;
+    let main_layer = main.join(".codex/config.toml");
+    let linked_layer = linked.join(".codex/config.toml");
+    fs::create_dir_all(main_layer.parent().unwrap()).unwrap();
+    fs::create_dir_all(linked_layer.parent().unwrap()).unwrap();
+    fs::write(&main_layer, "model = 'workspace-model'\n").unwrap();
+
+    let main_preview = json!({"project_id":project,"target":"new_agent"});
+    let preview = picker
+        .req("account.plan.preview", main_preview.clone())
+        .await;
+    assert!(ok(&preview)["next"].is_null(), "{preview}");
+
+    let mut args = json!({
+        "project_id":project, "role":{"key":"worker","title":"Worker"},
+        "client":"codex", "cwd":{"kind":"worktree","worktree_id":tree}
+    });
+    let response = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    let started = ok(&response);
+    assert_account(started, &account);
+    assert_eq!(started["terminal"]["worktree_id"], tree);
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    assert_model(&launch, "gpt-6.2-sol");
+    let role_preview = json!({"project_id":project,"role_id":started["role"]["id"]});
+    let preview = picker
+        .req("account.plan.preview", role_preview.clone())
+        .await;
+    assert_eq!(ok(&preview)["next"]["account_id"], account.id, "{preview}");
+
+    let stopped = owner
+        .mutation("agent.stop", stop(started), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    wait("the linked generation stops", || {
+        let state: String = core
+            .db()
+            .query_row(
+                "SELECT state FROM terminals WHERE id=?1",
+                [started["terminal"]["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (state == "exited").then_some(())
+    })
+    .await;
+    args.as_object_mut().unwrap().remove("cwd");
+    let response = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_account(ok(&response), &account);
+    assert_eq!(ok(&response)["terminal"]["worktree_id"], tree);
+    assert_model(&launches.recv_timeout(BOUND).unwrap(), "gpt-6.2-sol");
+
+    fs::remove_file(main_layer).unwrap();
+    fs::write(linked_layer, "model = 'workspace-model'\n").unwrap();
+    let preview = picker.req("account.plan.preview", role_preview).await;
+    assert!(ok(&preview)["next"].is_null(), "{preview}");
+    let preview = picker.req("account.plan.preview", main_preview).await;
+    assert_eq!(ok(&preview)["next"]["account_id"], account.id, "{preview}");
+    assert_eq!(ok(&preview)["next"]["model"], "gpt-6.2-sol");
+
+    args["role"]["key"] = json!("another-worker");
+    args["cwd"] = json!({"kind":"worktree","worktree_id":tree});
+    let refused = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    assert!(
+        refused["error"]["details"]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|candidate| {
+                candidate["account_id"] == account.id
+                    && candidate["reasons"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("account_model_unavailable"))
+            }),
+        "{refused}"
+    );
+    assert!(launches.try_recv().is_err());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_managed_worktree_loses_its_hint_and_preview_but_keeps_history() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (tree, _) = linked_checkout(&core, &project);
+    let account = directory_test_account(&core, &mut owner, &project).await;
+    let mut picker = directory_test_picker(&core).await;
+    let role = Uuid::now_v7().to_string();
+    core.db().execute(
+        "INSERT INTO roles (id, project_id, key, title, client, worktree_id, state, created_at, updated_at)
+         VALUES (?1, ?2, 'worker', 'Worker', 'codex', ?3, 'never_started', ?4, ?4)",
+        params![role, project, tree, now()],
+    ).unwrap();
+
+    let history_id = Uuid::now_v7().to_string();
+    let sessions = account.home.join("sessions/2026/12/22");
+    fs::create_dir_all(&sessions).unwrap();
+    let cwd = core.root.path().join("team").canonicalize().unwrap();
+    let entry = json!({"type":"session_meta","payload":{
+        "id":history_id, "cwd":cwd, "model_provider":"openai"
+    }});
+    fs::write(
+        sessions.join(format!("rollout-fixture-{history_id}.jsonl")),
+        format!("{entry}\n"),
+    )
+    .unwrap();
+    let role_preview = json!({"project_id":project,"role_id":role});
+    let list = json!({"project_id":project,"past_sessions":{"client":"codex","role_key":"worker"}});
+    let preview = picker
+        .req("account.plan.preview", role_preview.clone())
+        .await;
+    assert_eq!(ok(&preview)["next"]["account_id"], account.id);
+    let history = owner.req("terminal.list", list.clone()).await;
+    assert_eq!(ok(&history)["past_sessions"]["plan_account_id"], account.id);
+    assert_eq!(
+        ok(&history)["past_sessions"]["sessions"][0]["session_id"],
+        history_id
+    );
+
+    for (update, error) in [
+        ("file_id='fixture-prior-worktree-id'", "conflict"),
+        ("canonical_path=NULL, state='missing'", "cwd_invalid"),
+    ] {
+        assert_eq!(
+            core.db()
+                .execute(
+                    &format!("UPDATE worktrees SET {update} WHERE id=?1"),
+                    [&tree]
+                )
+                .unwrap(),
+            1
+        );
+        let preview = picker
+            .req("account.plan.preview", role_preview.clone())
+            .await;
+        assert_eq!(preview["error"]["code"], error, "{preview}");
+        let history = owner.req("terminal.list", list.clone()).await;
+        let past = &ok(&history)["past_sessions"];
+        assert!(past["plan_account_id"].is_null(), "{history}");
+        assert_eq!(past["sessions"][0]["session_id"], history_id);
+    }
+    assert!(launches.try_recv().is_err());
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_codex_recovery_resumes_on_a_successor_in_the_linked_checkout() {
+    let mut core = Core::start_with_config(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+    );
+    let processes = Arc::new(RebootCodexProcesses {
+        machine: core.machine.clone(),
+        program: core.root.path().canonicalize().unwrap().join("bin/codex"),
+        interactive: Mutex::default(),
+    });
+    core.service().set_test_codex_processes(processes.clone());
+    let launches = fake_codex_with_hooks(&core, |_| {}, {
+        let processes = Arc::downgrade(&processes);
+        move |pid, _| {
+            let processes = processes.upgrade().unwrap();
+            let stamp = processes.live_stamp(pid).unwrap();
+            processes
+                .interactive
+                .lock()
+                .unwrap()
+                .insert(pid, stamp.start);
+        }
+    });
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (tree, _) = linked_checkout(&core, &project);
+    let source_account = Account::create_codex(&mut owner, "codex-source").await;
+    let successor = Account::create_codex(&mut owner, "codex-successor").await;
+    for account in [&source_account, &successor] {
+        account.catalogue(&["gpt-6.2-sol"]);
+        account.reading(&core, 20, now() + 3_600_000);
+    }
+    plan(
+        &core,
+        &project,
+        &[(&source_account, None), (&successor, None)],
+        &[],
+        true,
+    );
+    let response = owner
+        .mutation(
+            "agent.start",
+            json!({"project_id":project,"role":{"key":"worker","title":"Worker"},"client":"codex",
+               "cwd":{"kind":"worktree","worktree_id":tree}}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let started = ok(&response);
+    assert_account(started, &source_account);
+    let source = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&source_account, &source);
+    let source_terminal = &started["terminal"];
+    let source_generation = source_terminal["generation"].as_u64().unwrap();
+    wait("the running Codex generation", || {
+        terminal_generation(&core, source_terminal, source_generation)
+    })
+    .await;
+    let source_host = processes.live_stamp(source.pid).unwrap();
+    report_codex(&core, source_terminal, &source, source_host, false).await;
+    reboot_policy(&mut owner, started).await;
+    source_account.reading(&core, 100, now() + 3_600_000);
+    let main_layer = core.root.path().join("team/.codex");
+    fs::create_dir_all(&main_layer).unwrap();
+    fs::write(
+        main_layer.join("config.toml"),
+        "model = 'workspace-model'\n",
+    )
+    .unwrap();
+    tokio::time::timeout(BOUND, async {
+        owner.stream.shutdown().await?;
+        tokio::io::copy(&mut owner.stream, &mut tokio::io::sink()).await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    drop(owner);
+    core.restart_with_codex_processes(Some(processes.clone()));
+    let resumed = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(
+        resumed.env.get(OsStr::new("CODEX_HOME")),
+        Some(successor.home.as_os_str())
+    );
+    assert_eq!(
+        resumed.env.get(OsStr::new("ADE_WORKTREE_ID")),
+        Some(OsStr::new(&tree))
+    );
+    assert!(
+        resumed
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "resume" && pair[1] == source.session)
+    );
+    assert_model(&resumed, "gpt-6.2-sol");
+    let terminal = json!({"id":started["terminal"]["id"], "generation":2});
+    wait("the running resumed Codex generation", || {
+        terminal_generation(&core, &terminal, 2)
+    })
+    .await;
+    let resumed_host = processes.live_stamp(resumed.pid).unwrap();
+    report_codex(&core, &terminal, &resumed, resumed_host, true).await;
+    let mut owner = core.owner().await;
+    wait_recovery(&mut owner, &project, started, "recovered").await;
+    assert!(launches.try_recv().is_err());
+    assert_no_launch(&core);
+}
+
+async fn directory_test_account(core: &Core, owner: &mut Client, project: &str) -> Account {
+    let account =
+        Account::register(core, owner, "fixture-codex", AccountClient::Codex, false).await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    account.reading(core, 20, now() + 3_600_000);
+    plan(core, project, &[(&account, None)], &[], false);
+    account
+}
+
+async fn directory_test_picker(core: &Core) -> Client {
+    let features = FEATURES
+        .iter()
+        .copied()
+        .chain(["account_plan"])
+        .collect::<Vec<_>>();
+    let (picker, welcome) = core.hello(core.owner_pid, None, &features).await;
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("account_plan"))
+    );
+    picker
+}
+
+fn linked_checkout(core: &Core, project: &str) -> (String, PathBuf) {
+    let root = core.root.path().canonicalize().unwrap();
+    let main = root.join("team");
+    let linked = root.join("linked");
+    let config = core.root.path().join("fixture-gitconfig");
+    fs::write(&config, "").unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(&main)
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "--quiet", "--template="]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "Fixture",
+    ]);
+    git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "--detach",
+        "../linked",
+        "HEAD",
+    ]);
+    assert!(linked.join(".git").is_file());
+
+    let service = core.service();
+    let paths = service.platform.paths.as_ref();
+    let id = Uuid::now_v7().to_string();
+    let canonical = paths.canonicalize(&linked).unwrap();
+    let file = paths.file_id(&linked).unwrap();
+    core.db().execute(
+        "INSERT INTO worktrees (id, project_id, path, canonical_path, file_id, location, origin,
+         state, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'sibling', 'discovered', 'ready', ?6, ?6)",
+        params![id, project, canonical.as_str(), canonical.as_str(), file.as_str(), now()],
+    ).unwrap();
+    (id, linked)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exhausted_plan_refuses_without_starting_a_metered_process() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;
@@ -531,6 +928,136 @@ struct Pair {
     project: String,
     first: Account,
     second: Account,
+}
+
+pub(super) const SAFE_CLAUDE_MANAGED_SETTINGS: &str = r#"{"disableAllHooks":false}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (mut picker, _) = core
+        .hello(core.owner_pid, None, &["accounts", "account_model_catalog"])
+        .await;
+    let options = picker
+        .req(
+            "account.model_options",
+            json!({"client":"claude_code","account_id":pair.first.id,"project_id":pair.project}),
+        )
+        .await;
+    let options = ok(&options);
+    assert_eq!(options["models"], json!([]));
+    assert_eq!(options["catalog"]["error"], "unsupported");
+
+    let settings = pair.first.home.join("settings.json");
+    fs::write(
+        &settings,
+        r#"{"env":{"ANTHROPIC_BASE_URL":"https://fixture.invalid"}}"#,
+    )
+    .unwrap();
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let response = start(&mut owner, &pair.project, "billing-refused").await;
+    assert_eq!(response["error"]["code"], "no_account");
+    let has_blocker = |response: &Value, account: &Account, reason: &str| {
+        response["error"]["details"]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|candidate| {
+                candidate["account_id"] == account.id
+                    && candidate["model"] == "claude-sonnet-5-5"
+                    && candidate["reasons"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(reason))
+            })
+    };
+    assert!(
+        has_blocker(&response, &pair.first, "billing_unverified"),
+        "{response}"
+    );
+    assert_no_launch(&core);
+
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        false,
+    );
+    let response = start(&mut owner, &pair.project, "eligible-fallback").await;
+    assert_account(ok(&response), &pair.second);
+    let launch = last_launch(&core);
+    assert_home(&launch, &pair.second);
+    assert_model(&launch, "claude-sonnet-5-5");
+    assert_eq!(
+        launch.env.get(OsStr::new("ProgramFiles")),
+        Some(core.program_files.as_deref().unwrap().as_os_str())
+    );
+
+    fs::remove_file(settings).unwrap();
+    assert_eq!(
+        core.db()
+            .execute(
+                "UPDATE accounts SET home_file_id = ?1 WHERE id = ?2",
+                params!["fixture-prior-home-id", pair.first.id],
+            )
+            .unwrap(),
+        1
+    );
+    pair.second.reading(&core, 100, now() + 3_600_000);
+    let response = start(&mut owner, &pair.project, "changed-profile").await;
+    assert_eq!(response["error"]["code"], "no_account");
+    assert!(
+        has_blocker(&response, &pair.first, "account_model_unavailable"),
+        "{response}"
+    );
+    assert!(
+        has_blocker(&response, &pair.second, "vendor_limit_reached"),
+        "{response}"
+    );
+    assert_no_launch(&core);
+
+    if std::env::consts::OS == "windows" {
+        for (case, settings) in [
+            ("missing-managed-root", None),
+            (
+                "unsafe-managed-settings",
+                Some(r#"{"env":{"ANTHROPIC_BASE_URL":"https://fixture.invalid"}}"#),
+            ),
+        ] {
+            let core = match settings {
+                Some(settings) => Core::start_with_claude_managed_settings(settings),
+                None => Core::start(FakeContainment::Cgroup),
+            };
+            let mut owner = core.owner().await;
+            let base = core
+                .service()
+                .platform
+                .shells
+                .base_environment(false)
+                .unwrap();
+            assert_eq!(
+                base.env.get(OsStr::new("ProgramFiles")),
+                core.program_files.as_deref().map(Path::as_os_str),
+                "{case}"
+            );
+            let pair = Pair::claude(&core, &mut owner, false).await;
+            let response = start(&mut owner, &pair.project, case).await;
+            assert_eq!(
+                response["error"]["code"], "no_account",
+                "{case}: {response}"
+            );
+            for account in [&pair.first, &pair.second] {
+                assert!(
+                    has_blocker(&response, account, "billing_unverified"),
+                    "{case}: {response}"
+                );
+            }
+            assert_no_launch(&core);
+        }
+    }
 }
 
 impl Pair {
@@ -645,6 +1172,77 @@ async fn reboot_replaces_a_blocked_exact_account_using_the_same_session() {
     assert_no_launch(&core);
 }
 
+/// The first message a launch carries.
+fn first_message(launch: &Launch) -> Option<&str> {
+    let at = launch.args.iter().position(|arg| arg == "--")?;
+    Some(&launch.args[at + 1])
+}
+
+/// The line that tells a role brought back after a restart to go on.
+fn restart_line(core: &Core) -> String {
+    crate::agents::continuation::line(
+        crate::wire::agents::RecoveryCause::Reboot,
+        crate::notifications::Language::chosen(&core.service()),
+    )
+}
+
+/// recovery.md, going on with the work: another account of the plan takes the same session over,
+/// and its launch carries the line as the exact one would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reboot_successor_tells_the_same_session_to_go_on_once() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, source) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let peer = verified_claude(&core, &started["terminal"], &source, false).await;
+    reboot_policy(&mut owner, &started).await;
+    pair.first.reading(&core, 100, now() + 3_600_000);
+    drop(peer);
+    core.restart();
+    let successor = last_launch(&core);
+    assert_resume(&successor, &pair.second, &source);
+    let line = restart_line(&core);
+    assert_eq!(first_message(&successor), Some(line.as_str()));
+
+    // Claude Code writes the message into the session, and the history says that it arrived.
+    let row = json!({"type":"user","timestamp":timestamp(now()),"sessionId":source.session,
+        "uuid":Uuid::now_v7(),"message":{"role":"user","content":line}});
+    let mut record = fs::OpenOptions::new()
+        .append(true)
+        .open(transcript(&successor))
+        .unwrap();
+    std::io::Write::write_all(&mut record, format!("{row}\n").as_bytes()).unwrap();
+    let terminal = json!({"id":started["terminal"]["id"], "generation":2});
+    let _proof = verified_claude(&core, &terminal, &successor, true).await;
+    let role = started["role"]["id"].as_str().unwrap().to_owned();
+    let reasons = wait("the delivered line", || {
+        let db = core.db();
+        let mut rows = db
+            .prepare(
+                "SELECT reason FROM recovery_history
+                 WHERE role_id = ?1 AND kind = 'continuation' ORDER BY seq",
+            )
+            .unwrap();
+        let reasons: Vec<String> = rows
+            .query_map([&role], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        (reasons.len() == 2).then_some(reasons)
+    })
+    .await;
+    assert_eq!(reasons, ["sent", "delivered"]);
+    assert_no_launch(&core);
+}
+
 async fn reboot_policy(owner: &mut Client, started: &Value) {
     let response = owner.req("role.recovery.set", json!({
         "role_id":started["role"]["id"], "on_reboot":true, "on_crash":false, "on_reset":false,
@@ -653,7 +1251,7 @@ async fn reboot_policy(owner: &mut Client, started: &Value) {
     ok(&response);
 }
 
-async fn wait_recovery(owner: &mut Client, project: &str, started: &Value, outcome: &str) {
+async fn wait_recovery(owner: &mut Client, project: &str, started: &Value, outcome: &str) -> Value {
     let until = Instant::now() + BOUND;
     loop {
         let response = owner.req("role.list", json!({"project_id":project})).await;
@@ -662,8 +1260,9 @@ async fn wait_recovery(owner: &mut Client, project: &str, started: &Value, outco
             .iter()
             .find(|role| role["id"] == started["role"]["id"])
             .unwrap();
-        if role["recovery"]["last"]["outcome"] == outcome {
-            return;
+        let last = &role["recovery"]["last"];
+        if last["outcome"] == outcome {
+            return last.clone();
         }
         assert!(
             Instant::now() < until,
@@ -673,13 +1272,97 @@ async fn wait_recovery(owner: &mut Client, project: &str, started: &Value, outco
     }
 }
 
+struct RebootCodexProcesses {
+    machine: Arc<FakeHandle>,
+    program: PathBuf,
+    interactive: Mutex<HashMap<u32, u64>>,
+}
+
+impl RebootCodexProcesses {
+    fn live_stamp(&self, pid: u32) -> Option<ProcessStamp> {
+        let identity = self.machine.identity_of(pid)?;
+        Some(ProcessStamp {
+            pid,
+            start: identity.started.parse().ok()?,
+        })
+    }
+}
+
+impl Procs for RebootCodexProcesses {
+    fn exe(&self, pid: u32) -> Option<PathBuf> {
+        let interactive = self.interactive.lock().unwrap();
+        let start = *interactive.get(&pid)?;
+        (self.live_stamp(pid)?.start == start).then(|| self.program.clone())
+    }
+
+    fn children(&self, _: u32) -> Vec<u32> {
+        Vec::new()
+    }
+
+    fn start_time(&self, pid: u32) -> Option<u64> {
+        let interactive = self.interactive.lock().unwrap();
+        interactive.get(&pid)?;
+        Some(self.live_stamp(pid)?.start)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RebootCodexProof {
+    Hook,
+    Idle,
+    WrongPid,
+    StaleStart,
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room() {
+    codex_overflow_reboot(RebootCodexProof::Hook).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reboot_proves_codex_overflow_recovery_before_the_session_hook() {
+    codex_overflow_reboot(RebootCodexProof::Idle).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reboot_rejects_the_prior_codex_pid_as_the_resumed_process() {
+    codex_overflow_reboot(RebootCodexProof::WrongPid).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reboot_rejects_a_stale_codex_start_time_for_the_resumed_pid() {
+    codex_overflow_reboot(RebootCodexProof::StaleStart).await;
+}
+
+async fn codex_overflow_reboot(proof: RebootCodexProof) {
     let mut core = Core::start_with_config(
         FakeContainment::Cgroup,
         "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
     );
-    let launches = fake_codex(&core);
+    let processes = Arc::new(RebootCodexProcesses {
+        machine: core.machine.clone(),
+        program: core.root.path().canonicalize().unwrap().join("bin/codex"),
+        interactive: Mutex::default(),
+    });
+    core.service().set_test_codex_processes(processes.clone());
+    let mismatched = matches!(
+        proof,
+        RebootCodexProof::WrongPid | RebootCodexProof::StaleStart
+    );
+    let launches = fake_codex_with_hooks(&core, |_| {}, {
+        let processes = Arc::downgrade(&processes);
+        move |pid, resume| {
+            if !resume || !mismatched {
+                let processes = processes.upgrade().unwrap();
+                let stamp = processes.live_stamp(pid).unwrap();
+                processes
+                    .interactive
+                    .lock()
+                    .unwrap()
+                    .insert(pid, stamp.start);
+            }
+        }
+    });
     let mut owner = core.owner().await;
     let project = core.project("team");
     let first = Account::create_codex(&mut owner, "codex-one").await;
@@ -695,7 +1378,14 @@ async fn reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room(
     assert_account(started, &second);
     let source = launches.recv_timeout(BOUND).unwrap();
     write_codex_rollout(&second, &source);
-    prove_codex(&core, &started["terminal"], &source, false).await;
+    let source_terminal = &started["terminal"];
+    let source_generation = source_terminal["generation"].as_u64().unwrap();
+    wait("the running Codex generation", || {
+        terminal_generation(&core, source_terminal, source_generation)
+    })
+    .await;
+    let source_host = processes.live_stamp(source.pid).unwrap();
+    report_codex(&core, source_terminal, &source, source_host, false).await;
     wait("the exact Codex binding", || {
         let adapter = adapter(&core, &started["terminal"])?;
         (adapter["binding"]["session"]["verification"] == "verified"
@@ -714,7 +1404,7 @@ async fn reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room(
     .expect("the old owner disconnects")
     .unwrap();
     drop(owner);
-    core.restart();
+    core.restart_with_codex_processes(Some(processes.clone()));
     let resumed = launches.recv_timeout(BOUND).unwrap();
     assert_eq!(
         resumed.env.get(OsStr::new("CODEX_HOME")),
@@ -726,11 +1416,68 @@ async fn reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room(
             .windows(2)
             .any(|pair| pair[0] == "resume" && pair[1] == source.session)
     );
+    let line = restart_line(&core);
+    assert_eq!(first_message(&resumed), Some(line.as_str()));
     assert_model(&resumed, "gpt-6.2-sol");
     let terminal = json!({"id":started["terminal"]["id"], "generation":2});
-    prove_codex(&core, &terminal, &resumed, true).await;
+    let resumed_host = processes.live_stamp(resumed.pid).unwrap();
+    match proof {
+        RebootCodexProof::Hook => {
+            wait("the running resumed Codex generation", || {
+                terminal_generation(&core, &terminal, 2)
+            })
+            .await;
+            report_codex(&core, &terminal, &resumed, resumed_host, true).await;
+        }
+        RebootCodexProof::Idle => {}
+        RebootCodexProof::WrongPid | RebootCodexProof::StaleStart => {
+            assert_ne!(source_host.pid, resumed_host.pid);
+            assert_ne!(source_host.start, resumed_host.start);
+            assert!(processes.live_stamp(source_host.pid).is_none());
+            let incorrect = match proof {
+                RebootCodexProof::WrongPid => source_host,
+                _ => ProcessStamp {
+                    start: source_host.start,
+                    ..resumed_host
+                },
+            };
+            // Publish the live resumed process and the bad recorded stamp together.
+            // Until then the launch observer sees no native process for this control.
+            wait(
+                "the running Codex generation with a mismatched native stamp",
+                || {
+                    terminal_generation(&core, &terminal, 2)?;
+                    let binding = &adapter(&core, &terminal)?["binding"]["session"];
+                    assert_eq!(binding["verification"], "pending");
+                    assert_eq!(binding["id"], resumed.session);
+                    let mut interactive = processes.interactive.lock().unwrap();
+                    core.service()
+                        .pty
+                        .test_set_prompt_codex_host(
+                            terminal["id"].as_str().unwrap(),
+                            Recorded::Native(incorrect),
+                        )
+                        .then(|| {
+                            interactive.insert(resumed_host.pid, resumed_host.start);
+                        })
+                },
+            )
+            .await;
+        }
+    }
     let mut owner = core.owner().await;
-    wait_recovery(&mut owner, &project, started, "recovered").await;
+    if mismatched {
+        let last = wait_recovery(&mut owner, &project, started, "failed").await;
+        assert_eq!(last["cause"], "reboot");
+        assert_eq!(last["reason"], "identity_mismatch");
+    } else {
+        wait_recovery(&mut owner, &project, started, "recovered").await;
+        if matches!(proof, RebootCodexProof::Idle) {
+            let adapter = adapter(&core, &terminal).unwrap();
+            assert_eq!(adapter["binding"]["session"]["verification"], "pending");
+            assert_eq!(adapter["binding"]["session"]["id"], resumed.session);
+        }
+    }
     assert!(launches.try_recv().is_err());
     assert_no_launch(&core);
 }
@@ -964,6 +1711,16 @@ async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: boo
             .then_some(())
     })
     .await;
+    report_codex(core, terminal, launch, host, resume).await;
+}
+
+async fn report_codex(
+    core: &Core,
+    terminal: &Value,
+    launch: &Launch,
+    host: ProcessStamp,
+    resume: bool,
+) {
     let (client, server) = tokio::io::duplex(65_536);
     let mut peer = Client {
         stream: client,
@@ -1007,6 +1764,449 @@ async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: boo
         .await
         .expect("the Codex hook disconnects")
         .unwrap();
+}
+
+async fn start_codex(owner: &mut Client, project: &str, account: &Account, key: &str) -> Value {
+    ok(&owner
+        .mutation(
+            "agent.start",
+            json!({"project_id":project, "role":{"key":key,"title":key}, "client":"codex",
+                "account_id":account.id, "model":"gpt-6.2-sol", "effort":"high",
+                "cwd":{"kind":"project"}, "control":{"set":"worker"}, "prompt":"Fixture brief"}),
+            Uuid::now_v7(),
+        )
+        .await)
+    .clone()
+}
+
+async fn codex_wait(owner: &mut Client, terminal: &Value, conditions: Value) -> Value {
+    ok(&owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch":[{"terminal_id":terminal["id"],"generation":terminal["generation"]}],
+                "until":conditions,"wait_ms":0,
+            }),
+        )
+        .await)
+    .clone()
+}
+
+async fn codex_notify(owner: &mut Client, terminal: &Value, thread: &str) -> Value {
+    let payload = json!({"type":"agent-turn-complete","thread-id":thread,"turn-id":Uuid::now_v7()});
+    owner
+        .send(&json!({"t":"ntf","op":"adapter.report","args":{
+            "terminal_id":terminal["id"], "generation":terminal["generation"],
+            "source":"codex_notify","event":null,"payload":payload,
+            "truncated":false,"payload_bytes":payload.to_string().len(),
+        }}))
+        .await;
+    // The same connection awaits notification handling before reading this request.
+    codex_wait(owner, terminal, json!(["turn_ended", "brief_running"])).await
+}
+
+fn codex_native_event(core: &Core, terminal: &Value, launch: &Launch, event: &str, payload: Value) {
+    use crate::{agents::ReportOutcome, wire::agents::ReportArgs};
+    let host = ProcessStamp {
+        pid: launch.pid,
+        start: 1,
+    };
+    let report: ReportArgs = serde_json::from_value(json!({
+        "terminal_id":terminal["id"], "generation":terminal["generation"],
+        "source":"codex_hook", "event":event, "payload":payload,
+        "truncated":false, "payload_bytes":payload.to_string().len(),
+        "host":{"pid":host.pid,"start":host.start},
+    }))
+    .unwrap();
+    let service = core.service();
+    assert!(matches!(
+        service.pty.adapter_report(&service, &report, Some(host)),
+        ReportOutcome::Accepted
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_notify_uses_the_current_verified_thread_and_rechecks_return_stop() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let terminal = &started["terminal"];
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    prove_codex(&core, terminal, &launch, false).await;
+
+    let display = codex_wait(&mut owner, terminal, json!(["turn_ended"])).await;
+    assert_eq!(display["tabs"][0]["agent_state"], "waiting_input");
+    assert_eq!(display["met"][0]["condition"], "turn_ended");
+    assert!(display["tabs"][0]["at_rest"].is_null());
+
+    // Approval replaces WaitingInput, giving the callback an independent
+    // observation path and retaining a pending return during the retry.
+    codex_native_event(
+        &core,
+        terminal,
+        &launch,
+        "PermissionRequest",
+        json!({"session_id":launch.session}),
+    );
+    let conflict = codex_notify(&mut owner, terminal, "another-thread").await;
+    assert_eq!(conflict["tabs"][0]["agent_state"], "waiting_approval");
+    assert_eq!(conflict["met"], json!([]), "{conflict}");
+    let service = core.service();
+    let id = terminal["id"].as_str().unwrap();
+    let caller = Caller::Role {
+        role_id: started["role"]["id"].as_str().unwrap().into(),
+        terminal_id: id.into(),
+        generation: 1,
+        seat: crate::wire::control::ControlSet::Worker,
+    };
+    // Seed the durable action written by task.return. Intake, arming and
+    // both retries go through the production paths.
+    core.db().execute(
+        "INSERT INTO task_return_stops (terminal_id, generation, owner_input, observation) VALUES (?1, 1, 0, 0)",
+        [id],
+    ).unwrap();
+    service.pty.arm_return_stop(&service, &caller);
+    let matching = codex_notify(&mut owner, terminal, &launch.session).await;
+    assert_eq!(matching["met"].as_array().unwrap().len(), 2, "{matching}");
+    assert!(!service.pty.test_retry_return_stop(&service, id));
+    write_codex_rollout(&account, &launch);
+    wait("the bound rollout becomes resumable", || {
+        (adapter(&core, terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
+    let persisted = codex_wait(&mut owner, terminal, json!(["turn_ended"])).await;
+    assert_eq!(persisted["met"][0]["condition"], "turn_ended");
+
+    codex_native_event(
+        &core,
+        terminal,
+        &launch,
+        "SessionStart",
+        json!({
+            "session_id":"another-thread","source":"startup",
+        }),
+    );
+    assert_eq!(
+        adapter(&core, terminal).unwrap()["binding"]["session"]["verification"],
+        "unverified"
+    );
+    assert!(!service.pty.test_retry_return_stop(&service, id));
+    let unverified = codex_notify(&mut owner, terminal, &launch.session).await;
+    assert_eq!(unverified["tabs"][0]["agent_state"], "unknown");
+    assert!(
+        !unverified["met"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|met| met["condition"] == "turn_ended")
+    );
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+    assert!(move_states(&core, terminal).is_empty());
+    assert!(
+        service
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .return_stop(id, 1)
+            .unwrap()
+            .is_some()
+    );
+    let close = owner
+        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
+        .await;
+    let close = ok(&close);
+    assert_eq!(close["stopped"], json!([]), "{close}");
+    assert_eq!(close["failures"][0]["role_id"], started["role"]["id"]);
+    assert_eq!(close["failures"][0]["reason"], "not_idle");
+    assert_eq!(close["failures"][0]["interrupted"], false);
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_codex_resume_requires_its_expected_thread_without_promoting_the_turn() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let first = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &first);
+    prove_codex(&core, &started["terminal"], &first, false).await;
+    wait("the original Codex rollout is available for resume", || {
+        (adapter(&core, &started["terminal"])?["binding"]["session"]["resumable"] == true)
+            .then_some(())
+    })
+    .await;
+    let stopped = owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    let mut args = stop(&started);
+    args["session"] = json!("resume");
+    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let terminal = &ok(&response)["terminal"];
+    let resumed = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(terminal["id"], started["terminal"]["id"]);
+    assert_eq!(terminal["generation"], 2);
+    assert_eq!(resumed.session, first.session);
+    let binding = adapter(&core, terminal).unwrap();
+    assert_eq!(binding["binding"]["session"]["verification"], "pending");
+    assert_eq!(binding["binding"]["session"]["id"], first.session);
+    let conflict = codex_notify(&mut owner, terminal, "other-thread").await;
+    assert_eq!(conflict["met"], json!([]));
+    let matching = codex_notify(&mut owner, terminal, &resumed.session).await;
+    assert_eq!(matching["met"][0]["condition"], "turn_ended");
+    assert!(matching["tabs"][0]["at_rest"].is_null());
+
+    prove_codex(&core, terminal, &resumed, true).await;
+    codex_native_event(
+        &core,
+        terminal,
+        &resumed,
+        "PermissionRequest",
+        json!({"session_id":resumed.session}),
+    );
+    let observed = codex_wait(&mut owner, terminal, json!(["turn_ended"])).await;
+    assert_eq!(observed["tabs"][0]["agent_state"], "waiting_approval");
+    assert_eq!(observed["met"], json!([]), "{observed}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_turn_gate_does_not_check_a_replacement_before_or_after_a_read() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(AtomicBool::new(false));
+    let launches = fake_codex_with_requests(&core, {
+        let reads = reads.clone();
+        let release = release.clone();
+        move |ctx, method| {
+            if method == "account/rateLimits/read" && reads.fetch_add(1, Ordering::AcqRel) == 0 {
+                let deadline = Instant::now() + BOUND;
+                while !release.load(Ordering::Acquire) && Instant::now() < deadline {
+                    if ctx.sleep(Duration::from_millis(10)).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let service = core.service();
+    service.pty.test_queue_turn_gates();
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let _first = launches.recv_timeout(BOUND).unwrap();
+    let terminal = &started["terminal"];
+    assert_eq!(
+        codex_notify(&mut owner, terminal, "thread-a").await["met"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let mut queued = service.pty.test_take_turn_gates();
+    assert_eq!(queued.len(), 1);
+    let origin = queued.pop().unwrap();
+
+    let configure_ceiling = |value: Option<u8>| {
+        core.db()
+            .execute(
+                "UPDATE accounts SET limit_ceiling_percent=?1 WHERE id=?2",
+                params![value, account.id],
+            )
+            .unwrap();
+    };
+    configure_ceiling(Some(90));
+    core.db()
+        .execute(
+            "DELETE FROM account_readings WHERE account_id=?1",
+            [&account.id],
+        )
+        .unwrap();
+    let check = tokio::task::spawn_blocking({
+        let service = service.clone();
+        let origin = origin.clone();
+        move || service.pty.test_enforce_gate_scope(&service, origin)
+    });
+    wait("the old generation's rate-limit read entered", || {
+        (reads.load(Ordering::Acquire) == 1).then_some(())
+    })
+    .await;
+    configure_ceiling(None);
+    let stopped = owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    let mut args = stop(&started);
+    args["session"] = json!("new");
+    let replacement = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let current = &ok(&replacement)["terminal"];
+    let _next = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(current["id"], terminal["id"]);
+    assert_eq!(current["generation"], 2);
+    let observed = codex_notify(&mut owner, current, "thread-a").await;
+    assert_eq!(observed["met"][0]["condition"], "turn_ended");
+    let mut queued = service.pty.test_take_turn_gates();
+    assert_eq!(queued.len(), 1);
+    let current_turn = queued.pop().unwrap();
+    configure_ceiling(Some(90));
+    let clear = || {
+        core.trace
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| {
+                matches!(event.stage, Stage::Core("account.gate_clear"))
+                    && serde_json::from_str::<Value>(&event.tag)
+                        .is_ok_and(|tag| tag["terminal_id"] == current["id"])
+            })
+            .count()
+    };
+    let before = clear();
+    release.store(true, Ordering::Release);
+    tokio::time::timeout(BOUND, check).await.unwrap().unwrap();
+    assert_eq!(
+        clear(),
+        before,
+        "the completed read must not check the replacement"
+    );
+
+    // Replaying the queued scope now also covers staleness before account
+    // selection. The fallback must keep the same generation fence.
+    service.pty.test_enforce_gate_scope(&service, origin);
+    assert_eq!(clear(), before);
+    assert_eq!(reads.load(Ordering::Acquire), 1);
+    service.pty.test_enforce_gate_scope(&service, current_turn);
+    assert_eq!(clear(), before + 1);
+    assert!(terminal_generation(&core, current, 2).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_task_activity_counts_arrival_and_requires_verified_turn_evidence() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let claude = core.account(&mut owner).await;
+    let (pm, _) = core.launch(&mut owner, &project, &claude, "pm", "pm").await;
+    let (lead, lead_launch) = core
+        .launch(&mut owner, &project, &claude, "planner", "lead")
+        .await;
+    let (mut dispatcher, _) = core.capability(&lead_launch).await;
+    let service = core.service();
+    for (key, verified, matching, expected) in [
+        ("pending", false, true, "quiet"),
+        ("conflicting", true, false, "quiet"),
+        ("matching", true, true, "turn_report"),
+    ] {
+        let started = start_codex(&mut owner, &project, &account, key).await;
+        let terminal = &started["terminal"];
+        let id = terminal["id"].as_str().unwrap();
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        if verified {
+            prove_codex(&core, terminal, &launch, false).await;
+        } else {
+            wait("the pending adapter has completed startup", || {
+                (adapter(&core, terminal)?["binding"]["state"] == "unknown").then_some(())
+            })
+            .await;
+        }
+        let created = owner
+            .mutation(
+                "task.create",
+                json!({"project_id":project,"title":key,"kind":"routine"}),
+                Uuid::now_v7(),
+            )
+            .await;
+        let created = ok(&created);
+        assert_eq!(
+            created["task"]["holder"],
+            json!({
+                "holder":{"kind":"role", "role_id":pm["role"]["id"]},
+                "assignment_id":created["assignment_id"],
+                "purpose":"plan",
+            }),
+            "{key}"
+        );
+        let task = &created["task"]["id"];
+        ok(&owner.mutation(
+            "task.dispatch", json!({"task_id":task,"to":{"kind":"role","role_id":lead["role"]["id"]},"purpose":"lead"}), Uuid::now_v7()
+        ).await);
+        let dispatch = dispatcher.mutation(
+            "task.dispatch", json!({"task_id":task,"to":{"kind":"role","role_id":started["role"]["id"]},"purpose":"work"}), Uuid::now_v7()
+        ).await;
+        let assignment = &ok(&dispatch)["assignment_id"];
+        let before = service.pty.test_observe_task_turn(&service, id, now());
+        wait("the callback has a distinct arrival time", || {
+            (now() > before).then_some(())
+        })
+        .await;
+        let thread = if matching {
+            &launch.session
+        } else {
+            "another-thread"
+        };
+        codex_notify(&mut owner, terminal, thread).await;
+        let arrival = service.pty.test_observe_task_turn(&service, id, now());
+        assert!(arrival > before, "{key}");
+        let quiet = service.worker_ended_quiet_ms;
+        let read_assignment = || {
+            let store = service.store_handle().unwrap();
+            let list = store
+                .lock()
+                .unwrap()
+                .task_assignments(task.as_str().unwrap())
+                .unwrap();
+            let record = list
+                .into_iter()
+                .find(|record| record.id == assignment.as_str().unwrap())
+                .unwrap();
+            serde_json::to_value(record).unwrap()
+        };
+        service
+            .pty
+            .test_observe_task_turn(&service, id, arrival + quiet - 1);
+        assert!(read_assignment()["worker_ended"].is_null(), "{key}");
+        service
+            .pty
+            .test_observe_task_turn(&service, id, arrival + quiet);
+        let ended = read_assignment();
+        assert_eq!(ended["worker_ended"]["reason"], "turn_ended", "{ended}");
+        assert_eq!(ended["worker_ended"]["evidence"], expected, "{ended}");
+        assert_eq!(ended["state"], "open");
+        assert_eq!(ended["holder"]["role_id"], started["role"]["id"]);
+        assert!(ended["end"].is_null());
+        service
+            .pty
+            .test_observe_task_turn(&service, id, arrival + quiet + 1);
+        assert_eq!(read_assignment(), ended);
+        let events: i64 = core
+            .db()
+            .query_row(
+                "SELECT count(*) FROM task_events WHERE task_id=?1 AND kind='worker_ended'",
+                [task.as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(events, 1);
+        let notices: i64 = core.db().query_row(
+            "SELECT count(*) FROM messages WHERE task_id=?1 AND to_role_id=?2 AND json_extract(notice, '$.event')='worker_stopped'",
+            params![task.as_str().unwrap(), lead["role"]["id"].as_str().unwrap()], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(notices, 1);
+    }
 }
 
 fn finished_handover(core: &Core, started: &Value) -> Option<(String, i64)> {

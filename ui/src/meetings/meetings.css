@@ -142,10 +142,6 @@
   font-size: var(--text-sm);
 }
 
-.meeting-original input {
-  flex: none;
-}
-
 .meeting-time {
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
@@ -246,10 +242,6 @@
 .meeting-import label.meeting-checkbox {
   display: flex;
   align-items: start;
-}
-
-.meeting-checkbox input {
-  accent-color: var(--accent);
 }
 
 .meeting-import footer {

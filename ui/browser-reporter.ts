@@ -15,36 +15,53 @@ import type {
   TestRun,
 } from "@playwright/test/reporter";
 
-// Screenshot spans in seconds from ADE-235's R (WebKit) and C (Chromium)
-// hosted runs. These are estimates of file cost, including gaps between shots.
-const captureSpans = new Map<string, [number, number]>([
-  ["approvals", [74, 50]],
-  ["client-icons", [18, 8]],
-  ["core-build", [14, 8]],
-  ["design-refs", [0, 84]],
-  ["dialogue", [34, 20]],
-  ["global-roster", [22, 12]],
-  ["handover", [100, 68]],
-  ["install-client", [4, 2]],
-  ["known-at-once", [76, 46]],
-  ["local-models", [12, 8]],
-  ["meetings", [36, 16]],
-  ["model-outcomes", [6, 4]],
-  ["navigation-focus", [12, 10]],
-  ["new-project", [116, 62]],
-  ["project-state", [4, 2]],
-  ["projects", [106, 70]],
-  ["qwen-accounts", [16, 8]],
-  ["registries-i18n", [14, 16]],
-  ["role-tab", [128, 78]],
-  ["roles", [86, 60]],
-  ["s11-settings", [44, 30]],
-  ["shell", [96, 70]],
-  ["task-board", [40, 60]],
-  ["team-tasks", [102, 70]],
-  ["team", [160, 142]],
-  ["terminal", [4, 2]],
-  ["usage", [138, 106]],
+// What a file costs in WebKit and in Chromium. A file without a cost counts one
+// per test. The costs are per-file totals of test durations from one hosted full
+// run of the engine, brought to one processor and divided by the average time of
+// a test in the files without a cost.
+const fileCosts = new Map<string, [number | undefined, number | undefined]>([
+  ["account-skills", [33, undefined]],
+  ["agent-hook-status", [71, 63]],
+  ["agent-requests", [30, undefined]],
+  ["approvals", [66, 72]],
+  ["ci-headline", [55, 58]],
+  ["client-icons", [10, 9]],
+  ["core-build", [17, 17]],
+  ["design-refs", [7, 49]],
+  ["dialogue", [49, 47]],
+  ["global-roster", [23, 24]],
+  ["handover", [136, 153]],
+  ["import-plan", [50, 47]],
+  ["import-rules", [50, undefined]],
+  ["install-client", [2, 3]],
+  ["known-at-once", [29, 29]],
+  ["local-models", [72, 85]],
+  ["meetings", [14, 10]],
+  ["model-outcomes", [3, 3]],
+  ["navigation-focus", [5, 5]],
+  ["new-project", [92, 91]],
+  ["overview-summary", [40, 42]],
+  ["pick-policy", [83, 81]],
+  ["profile-recovery", [58, undefined]],
+  ["project-state", [3, 3]],
+  ["projects", [38, 42]],
+  ["qwen-accounts", [7, 6]],
+  ["registries-i18n", [10, 10]],
+  ["role-recovery", [2, undefined]],
+  ["role-tab", [159, 132]],
+  ["roles", [31, 32]],
+  ["router-import", [28, undefined]],
+  ["run-button", [36, 34]],
+  ["s11-settings", [17, 17]],
+  ["setup-checks", [24, 23]],
+  ["shell", [35, 28]],
+  ["start-account", [66, undefined]],
+  ["task-board", [22, 36]],
+  ["team", [80, 84]],
+  ["team-tasks", [38, 33]],
+  ["terminal", [4, 4]],
+  ["usage", [60, 87]],
+  ["waiting", [60, 59]],
 ]);
 
 function readOptional(path: string): string | undefined {
@@ -93,9 +110,7 @@ export default class BrowserReporter implements Reporter {
       .map((fileSuite) => {
         const file = relative(this.options.root, fileSuite.location!.file);
         const spec = /^ui\/e2e\/([^/]+)\.spec\.ts$/.exec(file)?.[1];
-        const span = spec
-          ? captureSpans.get(spec)?.[webkit ? 0 : 1]
-          : undefined;
+        const span = spec ? fileCosts.get(spec)?.[webkit ? 0 : 1] : undefined;
         return { fileSuite, seconds: span ?? fileSuite.allTests().length };
       });
     const bins = Array.from({ length: config.shard.total }, () => ({

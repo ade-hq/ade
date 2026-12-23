@@ -15,18 +15,25 @@ mod shell;
 
 use std::sync::Arc;
 
-use crate::{NativeContext, Platform, PlatformError};
+use crate::{DesktopLink, NativeContext, Paths, Platform, PlatformError};
 
 pub(crate) use machine::{covering_mount, inference_memory};
 pub(crate) use paths::{exchange_entries, repair_private_file};
+pub(crate) use process::{
+    process_children, process_facts, process_program, process_runs, processes_in,
+};
+
+pub(crate) fn native_paths(ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, PlatformError> {
+    match ctx.paths_override.clone() {
+        Some(paths) => Ok(paths),
+        None => paths::paths(ctx),
+    }
+}
 
 pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
     let processes = process::supervisor(&ctx)?;
     let pty = pty::pty_system(&ctx)?;
-    let paths = match ctx.paths_override.clone() {
-        Some(paths) => paths,
-        None => paths::paths(&ctx)?,
-    };
+    let paths = native_paths(&ctx)?;
     let ipc = ipc::local_ipc(&ctx, &paths, &processes)?;
     let lifetime = lifetime::core_lifetime(&ctx, &paths, &processes)?;
     let shells = shell::shells(&ctx, &paths, &processes)?;
@@ -43,6 +50,7 @@ pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError>
         shells,
         secrets,
         sandbox,
+        desktop: Arc::new(DesktopLink::new(ctx.instance_suffix.as_deref())),
         trace: ctx.trace.clone(),
     })
 }

@@ -154,6 +154,8 @@ pub struct Limits {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxAvailability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_behavior: Option<CloseBehavior>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_summary: Option<Vec<RestoreEntry>>,
@@ -162,6 +164,18 @@ pub struct StatusResult {
     pub limits: Limits,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<super::control::ControlAvailability>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxAvailability {
+    pub worktree: WorktreeSandboxAvailability,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeSandboxAvailability {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

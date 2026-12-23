@@ -17,6 +17,7 @@ import {
 import type { JSX } from "@solidjs/web";
 import { strings } from "../strings";
 import { ChevronDown } from "./icons";
+import { pointerMoved } from "./pointer-moved";
 import "./dropdown.css";
 
 export interface DropdownOption<T extends string> {
@@ -55,9 +56,15 @@ export function Dropdown<T extends string>(props: {
   onChange: (value: T) => void;
   name?: string;
   disabled?: boolean;
+  /**
+   * The choice is being saved: nothing opens or changes, and the button keeps
+   * the focus, which a disabled one loses together with its panel's keys.
+   */
+  busy?: boolean;
   describedBy?: string;
   class?: string;
   onOpen?: () => void;
+  onClose?: () => void;
   footer?: () => JSX.Element;
   /** Open below the field at its exact width, including on phones. */
   anchored?: boolean;
@@ -70,6 +77,7 @@ export function Dropdown<T extends string>(props: {
   const [open, setOpen] = createSignal(false);
   const [activeValue, setActiveValue] = createSignal<T>();
   const [place, setPlace] = createSignal<JSX.CSSProperties>({});
+  const [closedHeight, setClosedHeight] = createSignal(0);
   let root: HTMLDivElement | undefined;
   let button: HTMLButtonElement | undefined;
   let popup: HTMLDivElement | undefined;
@@ -159,8 +167,9 @@ export function Dropdown<T extends string>(props: {
   };
 
   const show = (at = selectedIndex()) => {
-    if (props.disabled || open()) return;
+    if (props.disabled || props.busy || open()) return;
     setActive(usable(at) ? at : first());
+    if (root) setClosedHeight(root.getBoundingClientRect().height);
     setOpen(true);
     props.onOpen?.();
   };
@@ -208,11 +217,15 @@ export function Dropdown<T extends string>(props: {
   const close = (focus = true) => {
     if (!open()) return;
     setOpen(false);
+    props.onClose?.();
     if (focus) button?.focus();
   };
+  onCleanup(() => {
+    if (open()) props.onClose?.();
+  });
   const choose = (index: number) => {
     const option = props.options[index];
-    if (!option || option.disabled) return;
+    if (!option || option.disabled || props.busy) return;
     close();
     if (option.value !== props.value) props.onChange(option.value);
   };
@@ -346,11 +359,22 @@ export function Dropdown<T extends string>(props: {
       ref={(element) => (root = element)}
       data-open={open() ? "" : undefined}
       data-has-footer={props.footer ? "" : undefined}
+      // The footer stands under the closed field and leaves it for the open
+      // list. A press elsewhere closes the list at its pointer-down, and what
+      // it presses must not move before its pointer-up.
+      style={{
+        "min-block-size":
+          open() && props.footer ? `${String(closedHeight())}px` : undefined,
+      }}
       onKeyDown={(event) => {
         if (!props.footer || !open() || event.key !== "Escape") return;
         event.preventDefault();
         event.stopPropagation();
         close();
+      }}
+      onFocusOut={(event) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Node) || !root?.contains(next)) close(false);
       }}
       data-anchored={props.anchored ? "" : undefined}
     >
@@ -369,12 +393,9 @@ export function Dropdown<T extends string>(props: {
         title={description()}
         aria-activedescendant={open() ? optionId(active()) : undefined}
         disabled={props.disabled}
+        aria-disabled={props.busy ? "true" : undefined}
         onClick={() => (open() ? close() : show())}
         onKeyDown={onKeyDown}
-        onBlur={(event) => {
-          const next = event.relatedTarget;
-          if (!(next instanceof Node) || !root?.contains(next)) close(false);
-        }}
       >
         <Show when={selected()?.icon}>
           {(icon) => <span class="dropdown-icon">{icon()()}</span>}
@@ -440,7 +461,8 @@ export function Dropdown<T extends string>(props: {
                       }
                       lang={option.lang}
                       onPointerMove={() => {
-                        if (!option.disabled) setActive(index);
+                        if (pointerMoved() && !option.disabled)
+                          setActive(index);
                       }}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => choose(index)}

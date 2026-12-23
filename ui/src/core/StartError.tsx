@@ -1,0 +1,199 @@
+// The error of a start. When the account the person chose cannot start, or it changed since the form
+// showed it, nothing has started, and the person decides what to do (accounts.md 3.4).
+import { Show } from "solid-js";
+import { strings } from "../strings";
+import type { ErrorTexts } from "./errors";
+import {
+  accountName,
+  changedAccount,
+  createLaunchPreview,
+  details,
+  isPaused,
+  launchErrorText,
+  type AttemptedLaunch,
+} from "./launch-account";
+import { ErrorMessage } from "./parts";
+import type { ProjectTerminalActions } from "./ProjectTerminals";
+
+const text = strings.core.launchAccount;
+
+/** The person's account cannot start, or the account changed: nothing started, and what to do. */
+function LaunchRefusal(props: {
+  controls: ProjectTerminalActions;
+  error: unknown;
+  line: string;
+  /** The refused request; without it the refusal offers no start by the plan. */
+  attempted: AttemptedLaunch | undefined;
+  /** Sends the request again by the plan, on the account the button names. */
+  byPlan: (plan: ByPlan) => void;
+}) {
+  const name = (id: string) => accountName(props.controls.accounts(), id);
+  /** The person had gone back to the plan, and it gives another account by now. */
+  const moved = () =>
+    props.attempted?.args.by_plan ? changedAccount(props.error) : undefined;
+  const refusedRole = () => {
+    const { chosen_by, role_id } = details(props.error);
+    return chosen_by === "person" && typeof role_id === "string"
+      ? role_id
+      : undefined;
+  };
+  const role = () => {
+    const attempted = props.attempted;
+    return moved() && attempted?.op === "agent.relaunch"
+      ? attempted.args.role_id
+      : refusedRole();
+  };
+  const planned = createLaunchPreview({
+    actions: props.controls.accounts,
+    args: () => {
+      const role_id = refusedRole();
+      const attempted = props.attempted;
+      if (!role_id || !attempted) return undefined;
+      const project_id = props.controls.projectId();
+      if (attempted.op === "agent.start")
+        return { project_id, role_id, session: "new" };
+      const { session, client, model, effort } = attempted.args;
+      return {
+        project_id,
+        role_id,
+        session,
+        ...(client ? { client } : {}),
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+      };
+    },
+    version: () => props.controls.accounts()?.list(),
+  });
+  const next = () => moved() ?? planned.preview()?.next?.account_id;
+  /** The role, when it has a tab whose header opens the list of accounts. */
+  const tabRole = () => {
+    const id = role();
+    return id &&
+      props.controls.terminals().some((tab) => tab.agent?.role_id === id)
+      ? id
+      : undefined;
+  };
+  return (
+    <div class="core-error launch-refusal" role="alert">
+      <p>{props.line}</p>
+      <Show
+        when={next()}
+        fallback={
+          <Show when={planned.preview()}>
+            <p>
+              {isPaused(planned.preview())
+                ? tabRole()
+                  ? strings.core.paused.noPlan
+                  : strings.core.paused.noPlanHere
+                : text.planNoRoom}
+            </p>
+          </Show>
+        }
+      >
+        {(account) => (
+          <>
+            <button
+              type="button"
+              class="primary"
+              disabled={props.controls.busy()}
+              onClick={() =>
+                props.byPlan({
+                  by_plan: true,
+                  expect_account_id: account(),
+                })
+              }
+            >
+              {text.startByPlan(name(account()))}
+            </button>
+            <p class="muted">{text.startByPlanNote}</p>
+          </>
+        )}
+      </Show>
+      <Show when={tabRole()}>
+        {(id) => (
+          <button
+            type="button"
+            class="quiet"
+            disabled={props.controls.busy()}
+            onClick={() => props.controls.askAccount(id())}
+          >
+            {text.chooseAnother}
+          </button>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+type ByPlan = { by_plan: true; expect_account_id: string };
+
+/** The error of a start or a relaunch: a refusal about its account offers what to do. */
+export function StartError(props: {
+  controls: ProjectTerminalActions;
+  error: unknown;
+  texts?: ErrorTexts;
+  note?: string;
+  /** Both for a request that did not go through `mutateRole`, as a replacement does not. */
+  attempted?: AttemptedLaunch;
+  byPlan?: (plan: ByPlan) => void;
+}) {
+  const attempted = () =>
+    props.byPlan ? props.attempted : props.controls.attemptedLaunch();
+  /** A refusal stops nothing, so the role's earlier agent may still work. */
+  const running = () => {
+    const launch = attempted();
+    const id =
+      launch?.op === "agent.relaunch"
+        ? launch.args.role_id
+        : details(props.error).role_id;
+    return (
+      typeof id === "string" &&
+      props.controls
+        .terminals()
+        .some((tab) => tab.agent?.role_id === id && tab.state === "running")
+    );
+  };
+  const line = () =>
+    launchErrorText(
+      props.error,
+      (id) => accountName(props.controls.accounts(), id),
+      running(),
+    );
+  const again = (plan: ByPlan) => {
+    if (props.byPlan) {
+      props.byPlan(plan);
+      return;
+    }
+    const launch = attempted();
+    if (launch?.op === "agent.start")
+      props.controls.mutateRole(
+        launch.op,
+        { ...launch.args, ...plan },
+        launch.onSuccess,
+      );
+    else if (launch)
+      props.controls.mutateRole(launch.op, { ...launch.args, ...plan });
+  };
+  return (
+    <Show
+      when={line()}
+      fallback={
+        <ErrorMessage
+          error={props.error}
+          texts={props.texts}
+          note={props.note}
+        />
+      }
+    >
+      {(words) => (
+        <LaunchRefusal
+          controls={props.controls}
+          error={props.error}
+          line={words()}
+          attempted={attempted()}
+          byPlan={again}
+        />
+      )}
+    </Show>
+  );
+}

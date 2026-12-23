@@ -140,17 +140,20 @@ pub(crate) fn observe(
             .and_then(|g| millis(&g.started_at).ok())
             .unwrap_or(at);
         let state_since = millis(&adapter.binding.state_since).unwrap_or(started);
-        // An open `event.wait` is waiting on purpose; the quiet time runs from its end.
-        let waits = &service.mail.waits;
-        let waiting = activity.waiting || waits.open_for_role(&adapter.binding.role_id);
+        // Only this generation's waits interrupt its quiet interval.
+        let (waiting, last_wait_end) = service.mail.waits.quiet_activity(
+            &adapter.binding.role_id,
+            terminal,
+            adapter.generation,
+        );
         let last = activity
             .latest
             .unwrap_or(started)
             .max(started)
             .max(state_since)
-            .max(waits.last_end(&adapter.binding.role_id).unwrap_or(started));
+            .max(last_wait_end.unwrap_or(started));
         let activity = Activity {
-            waiting,
+            waiting: activity.waiting || waiting,
             ..*activity
         };
         let new_end = activity.stopped(

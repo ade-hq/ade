@@ -93,6 +93,12 @@
   overflow-wrap: anywhere;
 }
 
+.approval-project {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
 .approval-row .ov-row-meta {
   margin-block-start: 0.125rem;
 }
@@ -222,38 +228,6 @@
   margin: 0;
 }
 
-/* The section «Обзор»: every project's approvals */
-
-.approvals-page {
-  display: grid;
-  gap: var(--space-4);
-  max-inline-size: 60rem;
-}
-
-.approvals-project {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-}
-
-.approvals-project h3 {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  margin: 0;
-  font-size: var(--text-title);
-  font-weight: 650;
-}
-
-.approvals-project h3 .count {
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  font-weight: 400;
-}
-
 /* A role's set, starter, keep and launch, in its header and roster row */
 
 .role-control {
@@ -334,16 +308,6 @@
   margin: 0;
 }
 
-.core-form .role-reread-toggle input[type="checkbox"] {
-  flex: none;
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
-  min-block-size: 0;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent-primary);
-}
-
 .role-reread-hint {
   margin: 0;
 }
@@ -421,7 +385,7 @@
 
 .role-set-options label {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   gap: var(--space-2);
   padding-block: var(--space-1);
   font-size: var(--text-sm);
@@ -545,5 +509,98 @@
 
   .approval-actions > button {
     flex: 1 1 100%;
+    justify-content: center;
   }
+}
+
+/* The sandbox works only in a separate worktree, so its field and «Рабочая
+   папка агента» stay side by side, in the columns of the form around them.
+   They repeat the rule of .single-agent-fields: WebKit drops the columns of a
+   subgrid when a list in it opens or closes, and the fields stacked under each
+   other moved the form's button away from the pointer. */
+.worktree-sandbox-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
+  gap: var(--space-2) var(--space-3);
+}
+
+/* Unavailable: muted, but still a field that opens and offers «Выключено». */
+:is(
+    .worktree-sandbox-field,
+    .answer-language-field,
+    .role-permission-field
+  )[data-unavailable]
+  .dropdown-button {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.worktree-sandbox-hint {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+/* The role form's hints are a step larger (.role-hint). */
+.role-form .worktree-sandbox-hint {
+  font-size: var(--text-sm);
+}
+
+/* What full access reaches: a warning, not one more muted hint. The strip of a
+   held role (.role-tab-gate). */
+.role-permission-warning {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-inline-start: 3px solid var(--warn);
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.single-agent-fields > .role-permission-warning {
+  grid-column: 1 / -1;
+}
+
+/* On its own in the options the field stands outside a form. */
+.role-options-popover
+  > :is(.worktree-sandbox-field, .answer-language-field, .role-permission-field)
+  > label {
+  font-weight: 600;
+}
+
+/* A chip like the state's in the tab's header, in a neutral tone. */
+.worktree-sandbox-mark {
+  justify-self: start;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ADE-413: a role whose work ADE cannot see, beside its name in a roster.
+   ADE-530: a lead or PM that does not hear its messages, also in its header. */
+:is(.hook-status-chip, .deaf-mark) {
+  padding: 0.125rem 0.5rem;
+  border-radius: 0.625rem;
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+/* The possible causes, under the header's line once asked for. */
+.hook-status > ul {
+  flex-basis: 100%;
+  margin: 0;
+  padding-inline-start: var(--space-4);
+  list-style: disc;
 }

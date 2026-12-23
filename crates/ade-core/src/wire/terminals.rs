@@ -24,6 +24,49 @@ wire_enum!(CloseOutcome {
     SpawnFailed
 });
 
+wire_enum!(WaitReason {
+    Permission,
+    Question,
+    HooksQuestion,
+    Limit,
+    MoveBlocked,
+    StartUnconfirmed,
+    ResumedIdle,
+    LimitReset
+});
+
+wire_enum!(RestartObstacle {
+    Off,
+    OtherAuthority,
+    Unsupported,
+    Unverified,
+    Metered,
+    AccountHeld,
+    Home,
+    AlreadyRestarted,
+    Typed,
+    Unsent,
+    Background,
+    BackgroundUnknown,
+    LimitAgain,
+    NoReading,
+    Gate,
+    Paused,
+    Refused
+});
+
+/// What a role's tab waits for the person with (docs/contracts/waiting.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waits {
+    /// Stays while this one wait lasts, and no later wait of the tab has it.
+    pub id: String,
+    pub reason: WaitReason,
+    pub since: Timestamp,
+    /// Why adehq did not restart the role by itself: with `limit_reset` in a terminal only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obstacle: Option<RestartObstacle>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Signal {
@@ -67,20 +110,48 @@ pub struct Terminal {
     pub position: u64,
     pub created_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub agent: Option<super::agents::AdapterBinding>,
+    pub agent: Option<TerminalAgent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hand_session: Option<HandSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accounts: Option<Vec<super::accounts::AccountBinding>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_move_blocked: Option<super::accounts::AccountMoveBlocked>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Waits>,
     /// The role generation stayed stopped at the account limit after restore.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_limit: Option<RestoreLimit>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub return_stop_pending: bool,
+    /// An unsent line may stand in Claude Code's input (control.md 7.1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsent_line: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread_mail: bool,
+    /// How many messages `unread_mail` stands for. Absent without unread mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_mail_count: Option<u64>,
+    /// A lead or PM in Claude Code's terminal stands without an open wait (tasks.md 3.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deaf: bool,
+}
+
+/// Adapter state paired with the mode of this particular generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalAgent {
+    #[serde(flatten)]
+    pub binding: super::agents::AdapterBinding,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<super::agents::SandboxMode>,
+}
+
+impl std::ops::Deref for TerminalAgent {
+    type Target = super::agents::AdapterBinding;
+
+    fn deref(&self) -> &Self::Target {
+        &self.binding
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,8 +180,12 @@ impl Terminal {
         if !agents {
             self.agent = None;
             self.hand_session = None;
+            self.waits = None;
             self.return_stop_pending = false;
+            self.unsent_line = false;
             self.unread_mail = false;
+            self.unread_mail_count = None;
+            self.deaf = false;
         }
         if !agents || !window_close {
             self.restore_limit = None;

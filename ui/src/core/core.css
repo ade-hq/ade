@@ -65,11 +65,56 @@
   margin: 0;
 }
 
+.launch-refusal {
+  justify-items: start;
+  gap: var(--space-2);
+}
+
+.launch-refusal .muted {
+  color: var(--text-muted);
+}
+
+.launch-refusal button {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .core-error-detail {
   color: var(--text-muted);
   font-family: var(--font-terminal);
   font-size: var(--text-xs);
   overflow-wrap: anywhere;
+}
+
+/* Why there is no core: the reason stands still while tries come and go. */
+.core-status[data-core="failed"] p {
+  margin: 0;
+}
+
+.core-problem {
+  display: grid;
+  gap: var(--space-1);
+  flex: 1 1 100%;
+  min-inline-size: 0;
+}
+
+.core-problem-what {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* Copied into a problem report. */
+.core-problem-detail {
+  flex: 1 1 100%;
+  min-inline-size: 0;
+  cursor: text;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.core-problem-try {
+  color: var(--text-muted);
 }
 
 .repository-scan-error {
@@ -179,7 +224,8 @@
   font-weight: 600;
 }
 
-.core-form :is(input:not([role="switch"]), .core-textarea) {
+.core-form :is(input:not([type="checkbox"], [type="radio"]), .core-textarea),
+.account-plan-value input {
   min-block-size: var(--touch-target);
   min-inline-size: 0;
   padding: var(--space-2) var(--space-3);
@@ -190,7 +236,12 @@
   font-family: var(--font-terminal);
 }
 
-.core-form :is(input:not([role="switch"]), .core-textarea):focus-visible {
+.core-form
+  :is(
+    input:not([type="checkbox"], [type="radio"]),
+    .core-textarea
+  ):focus-visible,
+.account-plan-value input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -198,6 +249,12 @@
 .core-form .muted {
   margin: 0;
   font-size: var(--text-xs);
+}
+
+.press-note {
+  margin-block: var(--space-2) 0;
+  font-size: var(--text-xs);
+  scroll-margin-block: var(--space-3);
 }
 
 .core-form-actions {
@@ -300,6 +357,79 @@
   border-block-end: 1px solid var(--border);
 }
 
+/* ADE-486: under a folder's path, who is in it or was there last, and its
+   tasks: a label and its values, the values under it on a phone. */
+.core-worktree:focus {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.wt-people {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.wt-people p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.wt-line {
+  display: grid;
+  grid-template-columns: 10rem minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: var(--space-4);
+}
+
+.wt-label {
+  color: var(--text-muted);
+}
+
+.wt-values {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wt-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-3);
+  min-inline-size: 0;
+}
+
+.wt-text {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.wt-value .team-link {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-inline: 0;
+  padding-inline: 0;
+}
+
+.wt-value .wt-more {
+  padding-inline: 0;
+  border: 0;
+  color: var(--accent-text);
+}
+
+.wt-unconfirmed {
+  color: var(--warn-text, var(--text));
+}
+
+@container (max-width: 36rem) {
+  .wt-line {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* ADE-73: the new worktree form opens from one button; the terminals have
    «Новый терминал» with a «⋯» for a client's CLI, their tabs, and the
    terminal under them as tall as the window allows. */
@@ -394,6 +524,10 @@
   font-size: var(--text-xs);
   font-weight: 400;
   overflow-wrap: anywhere;
+}
+
+.more-menu-list > .terminal-launch-hint {
+  padding: 0 var(--space-4) var(--space-1);
 }
 
 .terminals-empty {
@@ -543,6 +677,11 @@
     display: flex;
     flex: 1 0 auto;
     flex-direction: column;
+  }
+
+  /* In this column the error's basis is a height: it keeps to its own lines. */
+  .project-terminals > .core-error {
+    flex: none;
   }
 
   /* Neither the screen's lines nor the dialogue's messages size the row: it
@@ -809,6 +948,8 @@
   inset-block-start: 0;
   inset-inline-start: 0;
   overflow-y: auto;
+  /* growAbove keeps the rows in place; the browser would do it a second time. */
+  overflow-anchor: none;
   overscroll-behavior: contain;
   display: grid;
   gap: 0.125rem;
@@ -822,6 +963,13 @@
 
 .role-tab-menu[hidden] {
   display: none;
+}
+
+/* A phone's small text is larger: the reasons get the width it has to give. */
+@media (max-width: 43.99rem) {
+  .role-tab-menu {
+    inline-size: min(22rem, calc(100vw - 1rem));
+  }
 }
 
 .role-tab-menu .role-tab-action {
@@ -847,28 +995,53 @@
   padding-block-start: var(--space-1);
 }
 
-.role-tab-menu .role-tab-action[data-unavailable] {
-  visibility: hidden;
+/* Why the items under it are grey (ADE-483), in view while the menu scrolls. */
+.role-menu-line {
+  position: sticky;
+  z-index: 1;
+  inset-block-start: 0;
+  margin: 0;
+  padding: var(--space-1) var(--space-4) var(--space-2);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1rem;
+  overflow-wrap: break-word;
 }
 
-/* A disabled row that says why (ADE-281 review B14): under its label, past
-   the icon, as the button pads them. The row keeps this one line, empty
-   while it can run, so the actions below never move (B9); a longer reason
-   ends in an ellipsis, whole in its tooltip and the button's description. */
+/* What an action does or why it cannot run (ADE-281 review B14, ADE-482):
+   under its label, past the icon, as the button pads them, on as many lines
+   as it needs. */
 .role-tab-menu .role-tab-action > .role-action-reason {
-  overflow: hidden;
-  block-size: 1rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   margin-block-end: var(--space-1);
   padding-inline: calc(var(--space-4) + 1rem + var(--space-2)) var(--space-4);
   color: var(--text-muted);
   font-size: var(--text-xs);
   line-height: 1rem;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: break-word;
+}
+
+/* The longest line of this opening, unseen, holds the row's height, so the
+   actions below never move while a reason comes and goes (B9). */
+.role-tab-menu .role-action-reason > span,
+.role-tab-menu .role-action-reason::after {
+  grid-area: 1 / 1;
+}
+
+.role-tab-menu .role-action-reason::after {
+  content: attr(data-kept);
+  visibility: hidden;
 }
 
 .role-tab-menu .role-tab-action > button.danger {
   color: var(--danger);
+}
+
+/* After both colours above, which outweigh the common rule for buttons. */
+.role-tab-menu .role-tab-action > button:disabled {
+  color: var(--text-muted);
 }
 
 .role-tab-menu .role-tab-action > button .icon {
@@ -945,7 +1118,10 @@
   color: var(--text-muted);
 }
 
-.role-tab-header[data-folded] .role-tab-facts > :not(.role-tab-usage) dt {
+.role-tab-header[data-folded]
+  .role-tab-facts
+  > :not(.role-tab-usage, .role-tab-limit-unknown)
+  dt {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -1082,6 +1258,11 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2) var(--space-3);
+}
+
+/* On the strip's own colour the common border does not show (ADE-529). */
+.role-tab-limit > .role-tab-action > button {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
 }
 
 .role-tab-limit > p {
@@ -1245,6 +1426,12 @@
   min-inline-size: 0;
 }
 
+/* In a row of fields a note under one of them, such as the model list's date,
+   leaves every label and control of the row on its line. */
+:is(.single-agent-fields, .wizard-agent-fields) .single-agent-field {
+  align-content: start;
+}
+
 .single-agent-field > .dropdown {
   display: flex;
 }
@@ -1254,9 +1441,10 @@
   min-inline-size: 0;
 }
 
-.single-agent-start .single-agent-managed {
+.single-agent-fields .single-agent-managed {
+  grid-column: 1 / -1;
   flex-wrap: nowrap;
-  align-self: end;
+  justify-self: start;
   justify-content: flex-start;
   min-block-size: var(--touch-target);
   gap: var(--space-2);
@@ -1465,13 +1653,15 @@
   font-size: var(--text-sm);
 }
 
+/* A role's unread mail in words, a chip like the state's in its header. */
 .unread-mail-mark {
-  display: inline-block;
   flex: none;
-  inline-size: 0.5rem;
-  block-size: 0.5rem;
-  margin-inline-start: var(--space-1);
-  border-radius: 50%;
-  background: var(--accent);
-  vertical-align: middle;
+  max-inline-size: 100%;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-text) 14%, transparent);
+  color: var(--accent-text);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.35;
 }

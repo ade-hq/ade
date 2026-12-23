@@ -20,7 +20,7 @@ use crate::{homes::jsonc, wire::agents::AccountClient};
 pub(crate) const QWEN_TRUST_FILE: &str = "qwen-trusted-folders.json";
 const QWEN_TRUST_PATH: &str = "QWEN_CODE_TRUSTED_FOLDERS_PATH";
 const CLAUDE_TRUST_KEY: &str = "hasTrustDialogAccepted";
-static CLAUDE_WRITE: Mutex<()> = Mutex::new(());
+pub(crate) static CLAUDE_WRITE: Mutex<()> = Mutex::new(());
 
 pub(crate) fn prepare(
     paths: &dyn Paths,
@@ -154,7 +154,7 @@ fn folder_key(path: &Path) -> io::Result<String> {
     path.to_str().map(str::to_owned).ok_or_else(invalid_config)
 }
 
-fn same_folder(saved: &Path, folder: &Path) -> bool {
+pub(super) fn same_folder(saved: &Path, folder: &Path) -> bool {
     saved.is_absolute()
         && if host_os() == HostOs::Windows {
             saved

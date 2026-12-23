@@ -94,6 +94,19 @@ pub struct Departure<'a> {
 const MOVES: &str = "SELECT m.*, EXISTS (SELECT 1 FROM roles r WHERE r.id = m.role_key) AS has_role
                      FROM account_moves m";
 
+fn move_block(row: &Row<'_>) -> Result<AccountMoveBlocked, StoreError> {
+    Ok(AccountMoveBlocked {
+        block_id: row.get("block_id")?,
+        terminal_id: row.get("terminal_id")?,
+        role_id: Some(row.get("role_key")?),
+        client: from_text(row, "client")?,
+        from_account_id: row.get("from_account_id")?,
+        evidence: from_json(row, "evidence")?,
+        skipped: from_json(row, "skipped")?,
+        created_at: timestamp(row.get("created_at")?),
+    })
+}
+
 impl Store {
     pub(crate) fn record_move_block(
         &self,
@@ -131,19 +144,40 @@ impl Store {
             "SELECT * FROM account_move_blocks WHERE terminal_id = ?1 AND cleared_at IS NULL
              ORDER BY created_at DESC, block_id DESC LIMIT 1",
             [terminal],
-            |row| {
-                Ok(AccountMoveBlocked {
-                    block_id: row.get("block_id")?,
-                    terminal_id: row.get("terminal_id")?,
-                    role_id: Some(row.get("role_key")?),
-                    client: from_text(row, "client")?,
-                    from_account_id: row.get("from_account_id")?,
-                    evidence: from_json(row, "evidence")?,
-                    skipped: from_json(row, "skipped")?,
-                    created_at: timestamp(row.get("created_at")?),
-                })
-            },
+            move_block,
         )
+    }
+
+    /// The blocks that stand with an account skipped for its hold, for the pass that follows
+    /// the holds (waiting.md 2).
+    pub(crate) fn held_move_blocks(&self) -> Result<Vec<AccountMoveBlocked>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT * FROM account_move_blocks
+             WHERE cleared_at IS NULL AND skipped LIKE '%\"account_held\"%'",
+            [],
+            move_block,
+        )
+    }
+
+    pub(crate) fn update_move_block_skips(
+        &self,
+        block: &AccountMoveBlocked,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE account_move_blocks SET skipped = ?2 WHERE block_id = ?1",
+            params![block.block_id, to_json(&block.skipped)?],
+        )?;
+        Ok(())
+    }
+
+    /// Whether ADE moves a role of this project off a limited account by itself.
+    pub(crate) fn moves_by_itself(&self, project: &str) -> Result<bool, StoreError> {
+        let saved = self.project_account_plan(project)?;
+        if saved.mode == super::account_plan::AccountPlanMode::Managed {
+            return Ok(saved.plan.auto_move);
+        }
+        Ok(self.project_accounts(project)?.auto_move)
     }
 
     /// The move of a role that has not finished, if any: one per role.

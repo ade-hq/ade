@@ -552,6 +552,7 @@ pub(super) fn insert(
             assignment_id: Some(assignment.assignment_id.clone()),
             receipt_id: None,
             result: None,
+            run: None,
         };
         connection.execute(
             "INSERT INTO messages (id, project_id, task_id, origin_installation_id, from_actor,
@@ -699,6 +700,8 @@ fn summary(
         stacked_on: row.get("stacked_on")?,
         review: None,
         ci: TaskCiState::None,
+        ci_standing: None,
+        ci_told: None,
         outcome,
         created_at: timestamp(row.get("created_at")?),
         updated_at: timestamp(row.get("updated_at")?),

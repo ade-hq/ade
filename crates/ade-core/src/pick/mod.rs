@@ -5,18 +5,44 @@
 
 mod evaluate;
 mod policy;
+mod room;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use evaluate::evaluate_with_account_check;
 pub use evaluate::{
     Blocker, Candidate, CapacityBlock, Decision, Exception, Failure, Hold, Inputs, Intent, Lifts,
     LimitStop, Need, Outcome, Pace, PlanAccount, Pool, Prior, Profile, RecentStart, Request,
-    Reserve, Review, ReviewInput, Selection, SessionUse, Snapshot, Tuple, WindowUse, evaluate,
+    Reserve, Review, ReviewInput, Selection, SessionUse, SlowReason, SlowedFrom, Snapshot,
+    Successor, Tuple, WeekSpare, WindowUse, evaluate,
 };
-pub(crate) use policy::for_edit;
+pub(crate) use evaluate::{ForNewWorkers, evaluate_with_account_check};
 pub use policy::{
     AccountRule, ActivePolicy, ClaudeReserve, ENGINE_VERSION, Effort, Kind, MAX_POLICY_BYTES,
     OverflowRule, OwnerPolicy, POLICY_FILE, PausedModel, PickOption, Policy, PolicyError,
     ProjectRule, Revision, Risk, load,
 };
+pub(crate) use policy::{PublishError, StagedPolicy, for_edit, stage};
+pub use room::{Purpose, Room};
+
+/// What a test does right after the next choice for a project, given the chosen account, where a
+/// person can change a hold before the start is admitted.
+#[cfg(test)]
+pub(crate) mod after_choice {
+    use std::{collections::BTreeMap, sync::Mutex};
+
+    type Step = Box<dyn FnOnce(&str) + Send>;
+
+    static STEPS: Mutex<BTreeMap<String, Step>> = Mutex::new(BTreeMap::new());
+
+    pub(crate) fn set(project: &str, step: impl FnOnce(&str) + Send + 'static) {
+        let mut steps = STEPS.lock().unwrap();
+        steps.insert(project.into(), Box::new(step));
+    }
+
+    pub(crate) fn run(project: &str, account: &str) {
+        let step = STEPS.lock().unwrap().remove(project);
+        if let Some(step) = step {
+            step(account);
+        }
+    }
+}

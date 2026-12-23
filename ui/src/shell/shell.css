@@ -119,6 +119,12 @@ button.primary .icon {
   display: none;
 }
 
+/* Why there is no core takes a row of its own below the whole first one. */
+.topbar-demo:has([data-core="failed"]) {
+  order: 2;
+  flex-basis: 100%;
+}
+
 .topbar-actions {
   display: flex;
   gap: 2px;
@@ -356,6 +362,32 @@ button.primary .icon {
 .section-link[data-wrap-label] > span {
   text-overflow: clip;
   white-space: normal;
+}
+
+/* How much waits, over the end of «Обзор»; the press goes to the link. */
+.sections-nav li:has(> .section-count) {
+  position: relative;
+}
+
+.sections-nav li:has(> .section-count) > .section-link {
+  padding-inline-end: 3.25rem;
+}
+
+.section-count {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: var(--space-3);
+  display: grid;
+  align-content: center;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.section-count[data-state="failed"] {
+  color: var(--warn);
 }
 
 /* The current section: a filled pill, its icon in the accent. */
@@ -1212,6 +1244,25 @@ article.project-page > .back {
   flex: 0 1 14rem;
 }
 
+.new-roles-apply {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2) var(--space-4);
+  padding-block-end: var(--space-3);
+}
+
+.new-roles-consequence,
+.new-roles-apply p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.new-roles-consequence {
+  padding-block-end: var(--space-2);
+}
+
 .settings-switch {
   cursor: pointer;
 }
@@ -1280,32 +1331,6 @@ article.project-page > .back {
 .window-close-setting .settings-row {
   flex-wrap: nowrap;
   cursor: pointer;
-}
-
-.window-close-setting input {
-  appearance: none;
-  flex: none;
-  inline-size: 1.375rem;
-  block-size: 1.375rem;
-  margin: 0;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  background: var(--surface-raised);
-  cursor: inherit;
-}
-
-.window-close-setting input:checked {
-  border-color: var(--accent-primary);
-  background: radial-gradient(
-    circle,
-    var(--on-accent) 25%,
-    var(--accent-primary) 30%
-  );
-}
-
-.window-close-setting input:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
 }
 
 .restore-summary {

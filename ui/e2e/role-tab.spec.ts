@@ -1,5 +1,15 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import {
+  addLateAnswers,
+  answerIsLate,
+  answerWith,
+  holdAnswers,
+  pressThroughAnswer,
+  releaseAnswers,
+  sentTimes,
+} from "./support/late-answer";
 import type {
   Common_Account,
   Common_AccountProjectSettings,
@@ -9,6 +19,10 @@ import type {
   Common_Project,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
+
+// No case leans on another, so each free worker takes the next one: in one process this file was
+// the longest of its part.
+test.describe.configure({ mode: "parallel" });
 
 const projectId = "01a254bc-f780-7001-8001-5eed00000001";
 const terminalId = "01a254bc-f780-7002-8002-5eed00000002";
@@ -116,6 +130,7 @@ function coreBridge({
   modelWithoutEffort,
   catalogState,
   terminalSnapshot,
+  worktreeSandbox,
   build,
   desktop,
 }: FixtureBuild & {
@@ -140,8 +155,10 @@ function coreBridge({
   /** The details of the `account_unusable` refusal `agent.relaunch` answers with. */
   relaunchRefusal?: object;
   modelWithoutEffort?: boolean;
-  catalogState?: "current" | "refreshing" | "offline" | "built-in";
+  catalogState?:
+    "current" | "refreshing" | "offline" | "built-in" | "configured";
   terminalSnapshot?: string;
+  worktreeSandbox?: boolean;
 }) {
   const core = {
     version: "0.1.0",
@@ -305,6 +322,18 @@ function coreBridge({
                   ...status,
                   limits,
                   ...(roles.length ? { control: { available: true } } : {}),
+                  ...(worktreeSandbox === undefined
+                    ? {}
+                    : {
+                        sandbox: {
+                          worktree: worktreeSandbox
+                            ? { available: true }
+                            : {
+                                available: false,
+                                reason: "sandbox_launcher_pending",
+                              },
+                        },
+                      }),
                 });
                 break;
               case "events.subscribe":
@@ -389,6 +418,9 @@ function coreBridge({
                 channel?.({ index: index++, message });
                 break;
               }
+              // Never answered: the operation stays running.
+              case "terminal.respawn":
+                break;
               case "terminal.detach":
                 reply(frame.id, {});
                 break;
@@ -409,8 +441,10 @@ function coreBridge({
                 const refreshing = frame.op === "account.model_options_refresh";
                 if (refreshing && catalogState === "refreshing") break;
                 if (!refreshing) modelOptionsReads++;
-                const builtIn =
-                  catalogState === undefined || catalogState === "built-in";
+                const builtIn = catalogState === "built-in";
+                const configured =
+                  catalogState === undefined || catalogState === "configured";
+                const remote = !builtIn && !configured;
                 const accountId =
                   (frame.args as { account_id?: string }).account_id ??
                   accounts?.[0]?.id ??
@@ -419,18 +453,38 @@ function coreBridge({
                 reply(frame.id, {
                   default_model: "claude-opus-5-5",
                   models: [
+                    ...(!builtIn
+                      ? [
+                          {
+                            id: "opus",
+                            output_micros_per_mtok: null,
+                            efforts:
+                              catalogState === "current" ? ["high"] : null,
+                          },
+                        ]
+                      : []),
                     {
                       id: "claude-opus-5-5",
                       output_micros_per_mtok: 25_000_000,
-                      efforts: null,
+                      efforts: catalogState === "current" ? ["low"] : null,
                     },
                     {
                       id: "claude-sonnet-5-5",
                       output_micros_per_mtok: 15_000_000,
                       efforts: modelWithoutEffort ? [] : null,
                     },
-                    ...(catalogState
+                    ...(remote
                       ? [
+                          {
+                            id: "opus[1m]",
+                            output_micros_per_mtok: null,
+                            efforts: [],
+                          },
+                          {
+                            id: "opusplan",
+                            output_micros_per_mtok: null,
+                            efforts: [],
+                          },
                           {
                             id: "unpriced-fixture",
                             display_name: "Unpriced model",
@@ -443,12 +497,16 @@ function coreBridge({
                   efforts: ["low", "medium", "high", "xhigh", "max"],
                   catalog: {
                     account_id: accountId,
-                    account_kind: builtIn ? "subscription" : "api_key",
-                    source: builtIn ? "ade_builtin" : "vendor_api",
-                    fetched_at: builtIn ? null : "2026-12-17T15:37:00.000Z",
-                    stale_at: builtIn ? null : "2026-12-17T15:42:00.000Z",
+                    account_kind: remote ? "api_key" : "subscription",
+                    source: remote
+                      ? "vendor_api"
+                      : builtIn
+                        ? "ade_builtin"
+                        : "configured",
+                    fetched_at: remote ? "2026-12-17T15:37:00.000Z" : null,
+                    stale_at: remote ? "2026-12-17T15:42:00.000Z" : null,
                     published_on: builtIn ? "2026-12-17" : null,
-                    refreshable: !builtIn,
+                    refreshable: remote,
                     status:
                       catalogState === "offline"
                         ? "offline"
@@ -840,21 +898,8 @@ for (const width of [390, 1024, 1200, 1440]) {
       await page.goto(
         `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
       );
-      if (width === 1024) {
-        // Use the same two-rail layout as the desktop overflow capture.
-        await page.addStyleTag({
-          content: `
-          .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-          .sections { grid-row: 2; grid-column: 1; display: flex; }
-          .shell { grid-row: 2; grid-column: 2; }
-          .topbar-menu { display: none; }
-        `,
-        });
-      }
-      if (width > 390) {
-        await expect(page.locator(".workspace > .sections")).toBeVisible();
+      if (width > 390)
         await expect(page.locator(".shell > .rail")).toBeVisible();
-      }
       const header = page.locator(".terminal-head");
       const tabs = header.getByRole("tablist");
       const launchers = [
@@ -974,6 +1019,7 @@ for (const width of [390, 1024, 1200, 1440]) {
           await page.evaluate(() => document.documentElement.scrollWidth),
         ).toBeLessThanOrEqual(width);
         await page.evaluate(() => document.fonts.ready);
+        await expectColumns(page);
         await shot(page, {
           path: info.outputPath(
             `${info.project.name}-ade-288-${kind}-${width}-${locale}.png`,
@@ -1248,7 +1294,8 @@ test("the project's share saves at once with its accounts unchanged", async ({
   ]);
 });
 
-for (const width of [390, 1024, 1200, 1440]) {
+// At 800 px the pane is too narrow for every tab; at 1024 px they fit.
+for (const width of [390, 800, 1024, 1200, 1440]) {
   for (const language of ["ru", "en"] as const) {
     test.describe(`project tab overflow at ${width}px in ${language}`, () => {
       test.use({
@@ -1281,18 +1328,6 @@ for (const width of [390, 1024, 1200, 1440]) {
         await addCoreBridge(page, coreBridge, { project, terminal, epoch, at });
         const url = `/?project=${projectId}&tab=terminals&terminal=${terminalId}`;
         await page.goto(url);
-        // The normal 1024px shell uses a drawer. Also cover the pane with
-        // both columns beside it, as in the desktop Resources captures.
-        if (width === 1024) {
-          await page.addStyleTag({
-            content: `
-              .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-              .sections { grid-row: 2; grid-column: 1; display: flex; }
-              .shell { grid-row: 2; grid-column: 2; }
-              .topbar-menu { display: none; }
-            `,
-          });
-        }
         const ru = language === "ru";
         const row = page.getByRole("tablist", {
           name: ru ? "Разделы проекта" : "Project tabs",
@@ -1333,10 +1368,10 @@ for (const width of [390, 1024, 1200, 1440]) {
               box.left >= viewport.left - 1 && box.right <= viewport.right + 1
             );
           });
-        if (width === 1200 && ru)
+        if (width === 800 || (width === 1200 && ru))
           expect(
             await hasOverflow(),
-            "the 1200px regression needs clipped tabs",
+            `the ${width}px regression needs clipped tabs`,
           ).toBe(true);
         if (width === 390) {
           await expect(more).toBeHidden();
@@ -1396,7 +1431,13 @@ for (const width of [390, 1024, 1200, 1440]) {
 
         if (width > 390) {
           await expect(page.locator(".shell > .rail")).toBeVisible();
-          const rail = page.locator(".workspace > .sections");
+          await expectColumns(page);
+          // Without a column of their own the sections are in the menu's drawer.
+          const drawer = width < 1200;
+          if (drawer) await page.locator(".topbar-menu").click();
+          const rail = page.locator(
+            drawer ? "dialog.drawer[open]" : ".workspace > .sections",
+          );
           await expect(rail).toBeVisible();
           await expect(
             rail.getByRole("link", {
@@ -1404,6 +1445,12 @@ for (const width of [390, 1024, 1200, 1440]) {
               exact: true,
             }),
           ).toBeVisible();
+          // The drawer slides in: its labels' boxes are exact once it rests.
+          await rail.evaluate(async (sheet) => {
+            await Promise.allSettled(
+              sheet.getAnimations().map((animation) => animation.finished),
+            );
+          });
           const clipped = await rail
             .locator(".section-link > span")
             .evaluateAll((labels) =>
@@ -1423,6 +1470,10 @@ for (const width of [390, 1024, 1200, 1440]) {
           expect(clipped, "every sections rail label fits on one line").toEqual(
             [],
           );
+          if (drawer) {
+            await page.keyboard.press("Escape");
+            await expect(rail).toBeHidden();
+          }
         }
 
         if (width >= 1200) {
@@ -1435,6 +1486,7 @@ for (const width of [390, 1024, 1200, 1440]) {
             ),
           ).toBeVisible();
         }
+        await expectColumns(page);
         await shot(page, {
           path: info.outputPath(
             `${info.project.name}-ade-250-${language}-${width}.png`,
@@ -1545,6 +1597,12 @@ for (const width of [390, 1440]) {
       animations: "disabled",
     });
 
+    // On a phone the open menu can cover the stopped card.
+    if (width === 390)
+      await header
+        .getByRole("button", { name: "Ещё действия" })
+        .press("Escape");
+
     // ADE-183: «Запустить» starts a new session when Resume is unavailable.
     await page
       .locator(".stopped-role")
@@ -1569,7 +1627,17 @@ for (const width of [390, 1440]) {
   });
 }
 
-/** Panel and row geometry, with each button's layout before its press transform. */
+/** The role menu is placed once more on the frame after it opens. */
+async function menuPlaced(page: Page) {
+  await page.evaluate(
+    () => new Promise<void>((done) => requestAnimationFrame(() => done())),
+  );
+}
+
+/**
+ * Where the panel and its rows are on the screen, with each button's place in
+ * its row before its press transform.
+ */
 async function actionMenuLayout(menu: Locator) {
   return menu.evaluate((panel) => {
     const bounds = (element: Element) => {
@@ -1582,8 +1650,8 @@ async function actionMenuLayout(menu: Locator) {
         label: button.textContent,
         row: bounds(button.parentElement!),
         button: {
-          x: button.offsetLeft,
-          y: button.offsetTop,
+          x: button.offsetLeft - button.parentElement!.offsetLeft,
+          y: button.offsetTop - button.parentElement!.offsetTop,
           width: button.offsetWidth,
           height: button.offsetHeight,
         },
@@ -1609,7 +1677,7 @@ test.describe("role menu during a state change", () => {
     },
   };
 
-  test("Restart appears in an open menu when the session is ready", async ({
+  test("Restart says why it waits, and runs in the same menu once the session is ready", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -1628,7 +1696,12 @@ test.describe("role menu during a state change", () => {
     const restart = menu.getByRole("button", {
       name: "Перезапустить ту же сессию",
     });
-    await expect(restart).toHaveCount(0);
+    const waits =
+      "Сессия ещё не записана: Claude Code сохраняет её после первого сообщения.";
+    await expect(restart).toBeDisabled();
+    await expect(restart).toHaveAccessibleDescription(waits);
+    await expect(menu.getByText(waits, { exact: true })).toBeVisible();
+    const { rows } = await actionMenuLayout(menu);
     await page.evaluate((next) => {
       const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
         terminal: Common_Terminal,
@@ -1636,6 +1709,8 @@ test.describe("role menu during a state change", () => {
       update(next);
     }, resumable);
     await expect(restart).toBeEnabled();
+    await expect(restart).toHaveAccessibleDescription("");
+    expect((await actionMenuLayout(menu)).rows).toEqual(rows);
     await restart.click();
     await expect(
       header.getByRole("group", { name: "Прервать работу агента?" }),
@@ -1702,27 +1777,31 @@ test.describe("role menu during a state change", () => {
       if (!box) throw new Error("No «Восстановление» in the menu");
       return box;
     };
+    const does =
+      "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста.";
     // In view and disabled while it starts, saying why in words a
     // sighted touch user reads, not only to a screen reader.
+    const starts =
+      "Агент запускается. Эти действия станут доступны, когда он запустится.";
     await expect(account).toBeVisible();
     await expect(account).toBeDisabled();
-    await expect(account).toHaveAccessibleDescription("Агент запускается.");
-    const why = menu.getByText("Агент запускается.", { exact: true });
+    await expect(account).toHaveAccessibleDescription(`${does} ${starts}`);
+    const why = menu.getByText(starts, { exact: true });
     await expect(why).toBeVisible();
     const [row, said] = await Promise.all([
-      account.boundingBox(),
+      menu.getByRole("button").first().boundingBox(),
       why.boundingBox(),
     ]);
-    if (!row || !said) throw new Error("No account row or its reason");
-    // Drawn under the row's label, not clipped to a pixel.
+    if (!row || !said) throw new Error("No first row or the reason");
+    // Drawn once above the rows, not clipped to a pixel (ADE-483).
     expect(said.width).toBeGreaterThan(40);
     expect(said.height).toBeGreaterThan(8);
-    expect(said.y).toBeGreaterThanOrEqual(row.y + row.height - 1);
+    expect(said.y + said.height).toBeLessThanOrEqual(row.y + 1);
     await expect(recovery).toBeEnabled();
     const busyPlace = await placeOf();
 
-    // Review B9: the reason's line stays when the reason goes, and comes
-    // back with it, so the actions below it keep their place.
+    // Review B9: the reason goes and comes back, and the actions under it
+    // keep their place.
     await change(working);
     await expect(account).toBeEnabled();
     await expect(why).toHaveCount(0);
@@ -1736,13 +1815,11 @@ test.describe("role menu during a state change", () => {
     await expect(why).toHaveCount(0);
     expect(await placeOf()).toEqual(busyPlace);
 
-    await expect(account).toHaveAccessibleDescription(
-      "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста.",
-    );
-    // ADE-281: while idle the kept line says, muted, what the click does.
+    await expect(account).toHaveAccessibleDescription(does);
+    // ADE-482: while idle the line says, muted, the same words in view.
     // Review B24: the line is in the item's own row, the button's wrapper.
     const line = account.locator("xpath=..").locator(".role-action-reason");
-    await expect(line).toHaveText("Откроет замену агента");
+    await expect(line).toHaveText(does);
     await expect(line).toBeVisible();
     const tone = (target: typeof line) =>
       target.evaluate((element) => getComputedStyle(element).color);
@@ -1827,7 +1904,7 @@ test.describe("role menu during a state change", () => {
         await page.evaluate(() => document.fonts.ready);
         await more.click();
         if (scenario.before === working) {
-          await expect(resume).toHaveCount(0);
+          await expect(resume).toBeDisabled();
         } else {
           await expect(resume).toBeEnabled();
         }
@@ -1847,17 +1924,31 @@ test.describe("role menu during a state change", () => {
             update(next);
           }, scenario.after);
           if (scenario.after === resumable) {
-            await expect(resume).toHaveCount(0);
+            await expect(resume).toBeEnabled();
           } else {
             await expect(header.locator(".role-tab-state")).toHaveAttribute(
               "data-state",
               "ended",
             );
-            await expect(resume).toBeHidden();
+            // Greyed in its place, and the line above the rows says why.
+            await expect(resume).toBeVisible();
+            await expect(resume).toBeDisabled();
+            await expect(resume).toHaveAccessibleDescription(
+              "Сессия занята. adehq ещё не убедился, что прежний процесс агента завершён.",
+            );
           }
           // An outside scroll notification used to place a shorter panel again.
           await page.evaluate(() => window.dispatchEvent(new Event("scroll")));
-          expect(await actionMenuLayout(menu)).toEqual(layout);
+          const now = await actionMenuLayout(menu);
+          expect(now.rows).toEqual(layout.rows);
+          // The line grows the panel at its top edge only.
+          expect(now.panel.y + now.panel.height).toBeCloseTo(
+            layout.panel.y + layout.panel.height,
+            1,
+          );
+          if (scenario.after === resumable)
+            expect(now.panel).toEqual(layout.panel);
+          else expect(now.panel.y).toBeLessThan(layout.panel.y);
           if (scenario.outcome === "confirm") {
             await shot(page, {
               path: info.outputPath(`role-menu-${width}.png`),
@@ -1892,6 +1983,245 @@ test.describe("role menu during a state change", () => {
           "aria-expanded",
           scenario.outcome === "disabled" ? "true" : "false",
         );
+      });
+    }
+  }
+});
+
+// ADE-483: what an agent cannot do now stays in view, grey, and says why.
+test.describe("actions that wait", () => {
+  test.use({ timezoneId: "UTC" });
+  for (const language of ["ru", "en"] as const) {
+    const ru = language === "ru";
+    const more = ru ? "Ещё действия" : "More actions";
+    const start = async (
+      page: Page,
+      width: number,
+      shown: Common_Terminal,
+      extraTerminals: Common_Terminal[] = [],
+      open = shown.id,
+    ) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript((value) => {
+        localStorage.setItem("ade.ui.language.v1", value);
+      }, language);
+      await addCoreBridge(page, coreBridge, {
+        project: { ...project, agent_mode: "team" },
+        terminal: shown,
+        extraTerminals,
+        epoch,
+        at,
+        accounts: [subscription],
+      });
+      await page.goto(`/?project=${projectId}&tab=terminals&terminal=${open}`);
+    };
+    const update = (page: Page, next: Common_Terminal) =>
+      page.evaluate((state) => {
+        const change = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+          terminal: Common_Terminal,
+        ) => void;
+        change(state);
+      }, next);
+    const running: Common_Terminal = {
+      ...terminal,
+      state: "running",
+      exit: null,
+      survivors: "none",
+      agent: {
+        ...terminal.agent!,
+        state: "running",
+        notes: [],
+        session: { ...terminal.agent!.session, resumable: true },
+      },
+    };
+
+    for (const width of [390, 1440]) {
+      const frame = async (
+        page: Page,
+        info: { outputPath: (name: string) => string },
+        name: string,
+      ) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(`ade-483-${name}-${language}-${width}.png`),
+          animations: "disabled",
+        });
+      };
+
+      test(`a menu open through a start keeps its items, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        await start(page, width, running);
+        const header = page.locator(".project-terminals .role-tab-header");
+        await header.getByRole("button", { name: more, exact: true }).click();
+        await menuPlaced(page);
+        const menu = header.getByRole("group", { name: more, exact: true });
+        const waiting = ru
+          ? "Агент запускается. Эти действия станут доступны, когда он запустится."
+          : "The agent is starting. These actions will be available once it has started.";
+        const line = menu.getByText(waiting, { exact: true });
+        const items = (
+          ru
+            ? [
+                "Перезапустить ту же сессию",
+                "Перезапустить с новой сессией",
+                "Заменить агента…",
+                "Сменить аккаунт…",
+                "Удалить роль",
+              ]
+            : [
+                "Restart the same session",
+                "Restart with a new session",
+                "Replace agent…",
+                "Change account…",
+                "Remove role",
+              ]
+        ).map((name) => menu.getByRole("button", { name, exact: true }));
+        for (const item of items) await expect(item).toBeEnabled();
+        await expect(line).toHaveCount(0);
+        const { rows } = await actionMenuLayout(menu);
+        const colours = await Promise.all(
+          items.map((item) =>
+            item.evaluate((button) => getComputedStyle(button).color),
+          ),
+        );
+
+        const expectBusy = async () => {
+          await expect(line).toBeInViewport({ ratio: 1 });
+          for (const [index, item] of items.entries()) {
+            await expect(item).toBeVisible();
+            await expect(item).toBeDisabled();
+            await expect(item).not.toHaveCSS("color", colours[index]!);
+          }
+        };
+
+        // The agent starts again under a menu opened while it worked.
+        await update(page, { ...running, state: "starting" });
+        await expectBusy();
+        expect((await actionMenuLayout(menu)).rows).toEqual(rows);
+        await frame(page, info, "menu-became-busy");
+
+        // Opened during the start, the menu has the same items, and they
+        // stay where they are when the agent runs.
+        const toggle = header.getByRole("button", { name: more, exact: true });
+        // The panel may cover the button now: close it from the keyboard.
+        await toggle.press("Escape");
+        await expect(menu).toBeHidden();
+        await toggle.click();
+        await expectBusy();
+        await frame(page, info, "menu-busy");
+        const busy = await actionMenuLayout(menu);
+        await update(page, running);
+        await expect(line).toHaveCount(0);
+        for (const item of items) await expect(item).toBeEnabled();
+        expect((await actionMenuLayout(menu)).rows).toEqual(busy.rows);
+        await frame(page, info, "menu-became-free");
+      });
+
+      test(`a low window's menu keeps its rows as the reason comes and goes, ${language} ${width}`, async ({
+        page,
+      }) => {
+        await start(page, width, running);
+        const header = page.locator(".project-terminals .role-tab-header");
+        const toggle = header.getByRole("button", { name: more, exact: true });
+        const menu = header.getByRole("group", { name: more, exact: true });
+        const line = menu.locator(".role-menu-line");
+        await toggle.click();
+        const { height } = (await actionMenuLayout(menu)).panel;
+        await toggle.press("Escape");
+        await expect(menu).toBeHidden();
+
+        // The button stands low, so the menu opens above it with 12 px to
+        // spare over the window's margin, less than the line needs. It lies
+        // over the terminal's own buttons, and under the menu.
+        const top = Math.ceil(height) + 24;
+        await page.addStyleTag({
+          content: `.role-tab-more { position: fixed; z-index: 34; inset-block-start: ${top}px; }`,
+        });
+        await page.setViewportSize({ width, height: top + 80 });
+        await toggle.click();
+        await menuPlaced(page);
+        const before = await actionMenuLayout(menu);
+        expect(before.panel.y + before.panel.height).toBeLessThanOrEqual(top);
+        expect(before.panel.y).toBeGreaterThan(8);
+
+        for (let round = 0; round < 2; round++) {
+          await update(page, { ...running, state: "starting" });
+          await expect(line).toBeInViewport({ ratio: 1 });
+          const busy = await actionMenuLayout(menu);
+          expect(busy.rows).toEqual(before.rows);
+          expect((await line.boundingBox())!.height).toBeGreaterThan(
+            before.panel.y - 8,
+          );
+          expect(busy.panel.y).toBeGreaterThanOrEqual(8);
+          expect(busy.panel.y + busy.panel.height).toBeCloseTo(
+            before.panel.y + before.panel.height,
+            1,
+          );
+          await update(page, running);
+          await expect(line).toHaveCount(0);
+          expect(await actionMenuLayout(menu)).toEqual(before);
+        }
+      });
+
+      test(`Start after the limit's reset says what still holds it, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        await page.clock.setFixedTime(new Date("2026-12-10T10:00:00.000Z"));
+        await start(page, width, {
+          ...terminal,
+          restore_limit: { resets_at: "2026-12-10T09:00:00.000Z" },
+          agent: { ...terminal.agent!, notes: [] },
+        });
+        const why = ru
+          ? "Файл сессии недоступен."
+          : "The session file is unavailable.";
+        await expect(
+          page.locator(".role-tab-limit").getByText(why, { exact: true }),
+        ).toBeVisible();
+        const button = page.locator(".stopped-role").getByRole("button", {
+          name: ru ? "Запустить" : "Start",
+          exact: true,
+        });
+        await expect(button).toBeDisabled();
+        await expect(button).toHaveAccessibleDescription(why);
+        await frame(page, info, "start-after-reset");
+      });
+
+      test(`an ended terminal's restart says why it waits, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        const ended: Common_Terminal = {
+          ...terminal,
+          id: "01a254bc-f780-7006-8006-5eed00000006",
+          position: 1,
+          title: "Claude Code",
+          title_user: "Claude Code",
+          accounts: undefined,
+          agent: undefined,
+        };
+        await start(page, width, running, [ended], ended.id);
+        const bar = page.locator(".project-terminals");
+        const toggle = bar.getByRole("button", { name: more, exact: true });
+        const again = bar.getByRole("button", {
+          name: ru ? "Запустить снова" : "Start again",
+          exact: true,
+        });
+        await toggle.click();
+        await expect(again).toBeEnabled();
+        await again.click();
+        await toggle.click();
+        await expect(again).toBeDisabled();
+        const why = ru
+          ? "Дождитесь завершения операции."
+          : "Wait for the current operation.";
+        await expect(again).toHaveAccessibleDescription(why);
+        await expect(
+          page
+            .locator(".terminal-standalone-menu")
+            .getByText(why, { exact: true }),
+        ).toBeInViewport({ ratio: 1 });
+        await frame(page, info, "terminal-restart");
       });
     }
   }
@@ -2034,7 +2364,7 @@ test.describe("starting a stopped role", () => {
         `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
-      const line = "Лимит аккаунта Рабочий аккаунт исчерпан, сброс в 14:00.";
+      const line = "Лимит аккаунта «Рабочий аккаунт» исчерпан, сброс в 14:00.";
       await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
       await expect(
         header.getByText("Достигнут", { exact: true }),
@@ -2145,7 +2475,7 @@ test.describe("starting a stopped role", () => {
         "Потолок 90% достигнут, сброс в 14:00",
       );
       const line =
-        "Лимит аккаунта Рабочий аккаунт исчерпан, сброс в 14:00. Запустить на этом аккаунте сейчас не получится: смените аккаунт.";
+        "Лимит аккаунта «Рабочий аккаунт» исчерпан, сброс в 14:00. Запустить на этом аккаунте сейчас не получится: смените аккаунт.";
       await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
       const start = page.locator(".stopped-role").getByRole("button", {
         name: "Запустить",
@@ -2356,6 +2686,166 @@ test.describe("account move", () => {
     },
   };
 
+  // ADE-567: a role restored at its limit moves without a question, so a press
+  // sends nothing until the person has seen what the core says of the charge.
+  const restored: Common_Terminal = {
+    ...terminal,
+    survivors: "none",
+    restore_limit: { resets_at: waiting },
+    agent: {
+      ...terminal.agent!,
+      session: { ...terminal.agent!.session, resumable: true },
+      notes: [],
+    },
+  };
+  const third: Common_Account = {
+    ...second,
+    id: "01a254bc-f780-7007-8007-5eed00000007",
+    label: "Третья подписка",
+  };
+  const movePreview = "account.move.preview";
+
+  /** The move form of a restored role, with no charge on its first target. */
+  const openRestoredMove = async (
+    page: Page,
+    width: number,
+    accounts: Common_Account[],
+  ) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await addLateAnswers(page);
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: restored,
+      epoch,
+      at,
+      accounts,
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    await answerWith(page, movePreview, { billing_route_verified: true });
+    await page
+      .locator(".role-tab-limit")
+      .getByRole("button", { name: "Сменить аккаунт", exact: true })
+      .click();
+    const form = page.getByRole("form", {
+      name: "Перенести на другой аккаунт",
+    });
+    const picker = form.getByRole("combobox", { name: "Аккаунт" });
+    const warning = form.getByText(/Перенос может повлечь расходы на API/);
+    await expect(picker).toHaveText(second.label);
+    await expect.poll(() => sentTimes(page, movePreview)).toBeGreaterThan(0);
+    await expect(warning).toHaveCount(0);
+    await holdAnswers(page, movePreview);
+    await answerWith(page, movePreview, { billing_route_verified: false });
+    return {
+      picker,
+      warning,
+      move: form.getByRole("button", { name: "Перенести", exact: true }),
+      /** The moves the core was asked for, once one went through. */
+      moves: async (target: Common_Account) => {
+        // The overview, not shown here, has the same line.
+        await expect(
+          page
+            .getByRole("region", { name: "Агент", exact: true })
+            .getByText(`Сессия перенесена на «${target.label}».`),
+        ).toBeVisible({ timeout: 5000 });
+        return page.evaluate(
+          () =>
+            (window as unknown as { ADE_ROLE_REQUESTS: unknown[] })
+              .ADE_ROLE_REQUESTS,
+        );
+      },
+    };
+  };
+
+  for (const width of [390, 1440]) {
+    test(`a move pressed as the core answers sends nothing before its billing warning is seen, ${width}px`, async ({
+      page,
+    }, info) => {
+      const { warning, move, moves } = await openRestoredMove(page, width, [
+        subscription,
+        second,
+      ]);
+      await page.evaluate((next) => {
+        const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+          terminal: Common_Terminal,
+        ) => void;
+        update(next);
+      }, restored);
+      await answerIsLate(page);
+      const moved = await pressThroughAnswer(page, move, async () => {
+        await expect(warning).toHaveCount(0);
+        await shot(page, {
+          path: info.outputPath(`ade-567-move-pressed-ru-${width}.png`),
+        });
+      });
+      await expect(warning).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`ade-567-move-released-ru-${width}.png`),
+      });
+      expect(await sentTimes(page, "account.move")).toBe(0);
+      expect(moved).toBeLessThan(1);
+
+      await move.click();
+      expect(await moves(second)).toEqual([
+        {
+          terminal_id: terminalId,
+          expect_generation: 1,
+          to_account_id: second.id,
+        },
+      ]);
+    });
+  }
+
+  for (const [by, width] of [
+    ["mouse", 390],
+    ["mouse", 1440],
+    ["keyboard", 1440],
+  ] as const) {
+    test(`a move pressed before the core answers about a target picked by ${by} sends nothing, ${width}px`, async ({
+      page,
+    }, info) => {
+      const { picker, warning, move, moves } = await openRestoredMove(
+        page,
+        width,
+        [subscription, second, third],
+      );
+      if (by === "mouse") {
+        await picker.click();
+        await page.getByRole("option", { name: third.label }).click();
+        await answerIsLate(page);
+        await move.click();
+      } else {
+        await picker.press("ArrowDown");
+        await picker.press("ArrowDown");
+        await picker.press("Enter");
+        await answerIsLate(page);
+        await move.press("Enter");
+      }
+      await shot(page, {
+        path: info.outputPath(`ade-567-target-early-${by}-ru-${width}.png`),
+      });
+      expect(await sentTimes(page, "account.move")).toBe(0);
+
+      await releaseAnswers(page);
+      await expect(picker).toHaveText(third.label);
+      await expect(warning).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`ade-567-target-answered-${by}-ru-${width}.png`),
+      });
+      expect(await sentTimes(page, "account.move")).toBe(0);
+      await move.click();
+      expect(await moves(third)).toEqual([
+        {
+          terminal_id: terminalId,
+          expect_generation: 1,
+          to_account_id: third.id,
+        },
+      ]);
+    });
+  }
+
   for (const width of [390, 1440]) {
     test(`a terminal update keeps the open effort list at ${width}px`, async ({
       page,
@@ -2400,7 +2890,7 @@ test.describe("account move", () => {
         ) => void;
         update(next);
       }, updated);
-      await expect(header.getByText("Ждёт вас", { exact: true })).toBeVisible();
+      await expect(header.getByText("Свободен", { exact: true })).toBeVisible();
       await expect(list).toBeVisible();
       expect(
         await page.evaluate(() =>
@@ -2544,12 +3034,35 @@ test.describe("account move", () => {
         await header.getByRole("button", { name: action, exact: true }).click();
         const form = header.getByRole("form", { name, exact: true });
         await expect(form).toBeVisible();
-        await page.getByRole("tab", { name: /Другая роль/ }).click();
+        // On a phone the replacement's sheet covers the tabs (ADE-478).
+        const other = page.getByRole("tab", { name: /Другая роль/ });
+        await (width === 390 ? other.press("Enter") : other.click());
         await expect(form).toHaveCount(0);
         await page
           .getByRole("tab", { name: new RegExp(stopped.title) })
           .click();
         await expect(form).toHaveCount(0);
+        if (width !== 390) continue;
+
+        // By touch: the cross closes the panel, then both are in reach.
+        await header.getByRole("button", { name: "Ещё действия" }).click();
+        await header.getByRole("button", { name: action, exact: true }).click();
+        await form.getByRole("button", { name: "Закрыть параметры" }).click();
+        await expect(form).toHaveCount(0);
+        await other.click();
+        await expect(other).toHaveAttribute("aria-selected", "true");
+        const otherRole = page
+          .getByRole("tabpanel")
+          .getByRole("region", { name: "Другая роль", exact: true });
+        const more = otherRole.getByRole("button", { name: "Ещё действия" });
+        await more.click();
+        await expect(
+          otherRole.getByRole("group", { name: "Ещё действия" }),
+        ).toBeVisible();
+        await more.click();
+        await page
+          .getByRole("tab", { name: new RegExp(stopped.title) })
+          .click();
       }
     });
 
@@ -2577,7 +3090,8 @@ test.describe("account move", () => {
           () => form.getByRole("button", { name: "Отмена" }).click(),
           () => form.getByRole("button", { name: "Закрыть параметры" }).click(),
           () => page.keyboard.press("Escape"),
-          () => more.click(),
+          // On a phone the replacement's sheet covers the button (ADE-478).
+          () => (width === 390 ? more.press("Enter") : more.click()),
           () => form.getByRole("button", { name, exact: true }).click(),
         ];
         for (const close of dismiss) {
@@ -2599,7 +3113,10 @@ test.describe("account move", () => {
       await restart.getByRole("combobox", { name: "Модель" }).click();
       await restart
         .getByRole("listbox", { name: "Модель" })
-        .getByRole("option", { name: "По умолчанию", exact: true })
+        .getByRole("option", {
+          name: "По умолчанию · Claude Opus 5.5",
+          exact: true,
+        })
         .click();
       await restart.getByRole("combobox", { name: "Усилие" }).click();
       await restart.getByRole("option", { name: "По умолчанию" }).click();
@@ -2771,6 +3288,87 @@ test.describe("account move", () => {
   }
 
   for (const width of [390, 1440]) {
+    test(`a line that may be unsent is named while it holds the account's change at ${width}px`, async ({
+      context,
+    }, info) => {
+      const why =
+        "Возможно, в терминале неотправленный текст. Аккаунт сменится сам, когда вы его отправите.";
+      const loss =
+        "Если в терминале остался неотправленный текст, он пропадёт.";
+      const resets_at = new Date(Date.now() + 3_600_000).toISOString();
+      const open = async (unsent: boolean, auto_move: boolean) => {
+        const page = await context.newPage();
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: {
+            ...stopped,
+            ...(unsent ? { unsent_line: true } : {}),
+            agent: {
+              ...stopped.agent!,
+              limit: { ...stopped.agent!.limit!, resets_at },
+            },
+          },
+          epoch,
+          at,
+          accounts: [subscription, second],
+          projectSettings: {
+            project_id: projectId,
+            auto_move,
+            allowed: [
+              {
+                account_id: secondAccountId,
+                client: "claude_code",
+                spend_cap: null,
+              },
+            ],
+          } satisfies Common_AccountProjectSettings,
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+        );
+        const header = page.getByRole("region", { name: "Агент", exact: true });
+        const form = header.getByRole("form", {
+          name: "Перенести на другой аккаунт",
+        });
+        return { page, limit: header.locator(".role-tab-limit"), form };
+      };
+
+      const held = await open(true, true);
+      await expect(held.limit).toContainText(why);
+      await held.page.evaluate(() => document.fonts.ready);
+      await shot(held.page, {
+        path: info.outputPath(`ade-531-header-ru-${width}.png`),
+        animations: "disabled",
+      });
+      await held.limit
+        .getByRole("button", { name: "Перенести на другой аккаунт" })
+        .click();
+      await expect(held.form.getByText(loss)).toBeVisible();
+      expect(
+        await held.page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(held.page, {
+        path: info.outputPath(`ade-531-move-ru-${width}.png`),
+        animations: "disabled",
+      });
+
+      // Where no account changes by itself the header promises nothing, and
+      // the form still says what the move costs.
+      for (const unsent of [true, false]) {
+        const other = await open(unsent, !unsent);
+        await other.limit
+          .getByRole("button", { name: "Сменить аккаунт", exact: true })
+          .click();
+        await expect(other.form).toBeVisible();
+        await expect(other.form.getByText(loss)).toHaveCount(unsent ? 1 : 0);
+        await expect(other.limit).not.toContainText(why);
+      }
+    });
+
     test(`a session that is not idle at the limit prompt cannot be moved at ${width}px`, async ({
       page,
     }, info) => {
@@ -3071,7 +3669,7 @@ test.describe("account move", () => {
     const action = header.getByRole("button", { name: "Сменить аккаунт…" });
     await expect(action).toBeEnabled();
     await expect(action).toHaveAccessibleDescription(
-      "Нет другого аккаунта без доплаты за превышение лимита. Аккаунт сменится заменой агента с передачей контекста.",
+      "Эту сессию нельзя перенести: её аккаунт создан не в adehq и хранит сессии в своей папке. Аккаунт сменится заменой агента с передачей контекста.",
     );
   });
 
@@ -3345,30 +3943,20 @@ for (const language of ["ru", "en"] as const) {
           width,
           height: width === 390 ? 844 : 900,
         });
-        const tabletRails =
-          width === 1024
-            ? await page.addStyleTag({
-                content: `
-            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-            .sections { grid-row: 2; grid-column: 1; display: flex; }
-            .shell { grid-row: 2; grid-column: 2; }
-            .topbar-menu { display: none; }
-          `,
-              })
-            : undefined;
         const base = `ade-289-${language}-${width}`;
-        const capture = (state: string) =>
-          shot(page, {
+        const capture = async (state: string) => {
+          await expectColumns(page);
+          await shot(page, {
             path: info.outputPath(`${base}-${state}.png`),
             animations: "disabled",
           });
+        };
         if (width !== 390) {
           await expect(
             page.getByRole("navigation", { name: ru ? "Проекты" : "Projects" }),
           ).toBeVisible();
         }
-        if (width > 390)
-          await expect(page.locator(".workspace > .sections")).toBeVisible();
+        await expectColumns(page);
         await changeState(running);
         await expect(stoppedCard).toHaveCount(0);
         await expect(terminalPane).toBeVisible();
@@ -3506,14 +4094,12 @@ for (const language of ["ru", "en"] as const) {
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth),
         ).toBeLessThanOrEqual(width);
+        await expectColumns(page);
         await shot(page, {
           path: info.outputPath(`ade-279-${language}-${width}-transcript.png`),
           animations: "disabled",
         });
         if (width === 1024) {
-          await tabletRails?.evaluate((style) =>
-            style.parentNode?.removeChild(style),
-          );
           const name = ru ? "Меню" : "Menu";
           await page.getByRole("button", { name, exact: true }).click();
           await expect(
@@ -3565,8 +4151,8 @@ for (const language of ["ru", "en"] as const) {
         const visibleLabel =
           catalogState === "built-in"
             ? ru
-              ? "Список adehq от 17.12.2026"
-              : "adehq list from 12/17/26"
+              ? "Список моделей недоступен"
+              : "Model list unavailable"
             : ru
               ? "Список на 15:37"
               : "List as of 3:37 PM";
@@ -3578,24 +4164,12 @@ for (const language of ["ru", "en"] as const) {
           await page.goto(
             `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
           );
-          if (width === 1024) {
-            // Keep both rails present at tablet width, as in the role menu captures.
-            await page.addStyleTag({
-              content: `
-              .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-              .sections { grid-row: 2; grid-column: 1; display: flex; }
-              .shell { grid-row: 2; grid-column: 2; }
-              .topbar-menu { display: none; }
-            `,
-            });
-          }
           if (width !== 390) {
             await expect(
               page.getByRole("navigation", {
                 name: ru ? "Проекты" : "Projects",
               }),
             ).toBeVisible();
-            await expect(page.locator(".workspace > .sections")).toBeVisible();
           }
           const header = page.getByRole("region", {
             name: terminal.title,
@@ -3618,24 +4192,31 @@ for (const language of ["ru", "en"] as const) {
           await expect(
             form.getByText(visibleLabel, { exact: true }),
           ).toBeVisible();
+          await expect(picker).toHaveAttribute("title", "opus");
           await picker.click();
           const list = form.getByRole("listbox", { name });
           await expect(list).toBeVisible();
-          const opus = list.getByRole("option", { name: /^Claude Opus 5\.5/ });
+          const opus = list.getByRole("option", {
+            name: "Claude Opus",
+            exact: true,
+          });
+          const concrete = list.getByRole("option", {
+            name: /^Claude Opus 5\.5/,
+          });
           await expect(opus).toHaveAttribute("aria-selected", "true");
+          await expect(opus).toHaveAttribute("title", "opus");
           await expect(
             list.getByText(
               ru ? /всегда последняя Opus/ : /always the latest Opus/,
             ),
-          ).toHaveCount(1);
-          await expect(
-            list.getByText(/Claude Opus/, { exact: false }),
-          ).toHaveCount(1);
+          ).toHaveCount(0);
           await expect(
             list.getByRole("option").filter({
-              has: page.getByText(ru ? "По умолчанию" : "Default", {
-                exact: true,
-              }),
+              has: page.getByText(
+                (ru ? "По умолчанию" : "Default") +
+                  (catalogState === "built-in" ? "" : " · Claude Opus 5.5"),
+                { exact: true },
+              ),
             }),
           ).toBeVisible();
           await expect
@@ -3653,6 +4234,19 @@ for (const language of ["ru", "en"] as const) {
           await expect(picker).toBeFocused();
 
           if (catalogState === "built-in") {
+            await expect(opus).toHaveAttribute("aria-disabled", "true");
+            await expect(concrete).toHaveCount(0);
+            await expect(list.getByRole("option")).toHaveCount(3);
+            await expect(
+              form.getByText(
+                ru
+                  ? /Используйте модель по умолчанию или введите её идентификатор/
+                  : /Use Default or enter a model ID/,
+              ),
+            ).toBeVisible();
+            await expect(
+              form.getByText(ru ? /Список adehq от/ : /adehq list from/),
+            ).toHaveCount(0);
             await expect(
               form.getByRole("button", {
                 name: ru ? "Обновить" : "Refresh",
@@ -3660,6 +4254,21 @@ for (const language of ["ru", "en"] as const) {
               }),
             ).toHaveCount(0);
           } else {
+            await expect(opus).not.toHaveAttribute("aria-disabled", "true");
+            await expect(concrete).toHaveAttribute("aria-selected", "false");
+            await expect(concrete).toHaveAttribute("title", "claude-opus-5-5");
+            await expect(
+              list.getByRole("option", {
+                name: "Claude Opus (1M)",
+                exact: true,
+              }),
+            ).toHaveAttribute("title", "opus[1m]");
+            await expect(
+              list.getByRole("option", {
+                name: "Claude Opus Plan",
+                exact: true,
+              }),
+            ).toHaveAttribute("title", "opusplan");
             await expect(
               list.getByText(
                 ru
@@ -3689,12 +4298,64 @@ for (const language of ["ru", "en"] as const) {
             ).toBeVisible();
           }
           await page.evaluate(() => document.fonts.ready);
+          await expectColumns(page);
           await shot(page, {
             path: info.outputPath(
               `ade-294-${language}-${width}-${catalogState}.png`,
             ),
             animations: "disabled",
           });
+          if (
+            width === 1440 &&
+            (catalogState === "built-in" || catalogState === "current")
+          ) {
+            let selected = "claude-opus-5-5";
+            if (catalogState === "built-in") {
+              await page.keyboard.press("End");
+              await page.keyboard.press("Enter");
+              const manual = form.getByRole("textbox", {
+                name: ru ? "Идентификатор модели" : "Model ID",
+              });
+              await expect(manual).toBeFocused();
+              selected = "fixture-provider/custom[1m]";
+              await manual.fill(selected);
+            } else {
+              await concrete.click();
+              await expect(picker).toHaveAttribute("title", selected);
+              const effort = form.getByRole("combobox", {
+                name: ru ? "Усилие" : "Effort",
+              });
+              await effort.click();
+              await expect(
+                form.getByRole("option", {
+                  name: ru ? "Низкое" : "Low",
+                  exact: true,
+                }),
+              ).toBeVisible();
+              await expect(
+                form.getByRole("option", {
+                  name: ru ? "Высокое" : "High",
+                  exact: true,
+                }),
+              ).toHaveCount(0);
+              await page.keyboard.press("Escape");
+            }
+            await form
+              .getByRole("button", {
+                name: ru ? "Заменить" : "Replace",
+                exact: true,
+              })
+              .click();
+            await expect
+              .poll(() =>
+                page.evaluate(
+                  () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+                ),
+              )
+              .toEqual([
+                expect.objectContaining({ model: selected, effort: null }),
+              ]);
+          }
         }
       });
     });
@@ -3720,7 +4381,7 @@ test("keeps the model menu aligned after a held press", async ({
     epoch,
     at,
     accounts: [subscription],
-    catalogState: "built-in",
+    catalogState: "configured",
   });
   await page.goto(
     `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
@@ -3739,6 +4400,17 @@ test("keeps the model menu aligned after a held press", async ({
   // Hold through the 160 ms button press transition before opening on release.
   await picker.click({ delay: 200 });
   await expect(list).toBeVisible();
+  await expect(
+    form.getByText("From client settings", { exact: true }),
+  ).toBeVisible();
+  await expect(form.getByText(/List as of|adehq list from/)).toHaveCount(0);
+  await expect(
+    list.getByRole("option", {
+      name: "Claude Opus",
+      exact: true,
+      selected: true,
+    }),
+  ).toHaveAttribute("title", "opus");
   await expect
     .poll(
       async () => {
@@ -3816,4 +4488,146 @@ for (const width of [390, 1024, 1200, 1440, 1974]) {
       header.getByRole("button", { name: "Ещё действия" }),
     ).toBeFocused();
   });
+}
+
+for (const language of ["ru", "en"] as const) {
+  for (const available of [false, true]) {
+    test(`worktree sandbox start option and role mark in ${language} with capability ${available}`, async ({
+      page,
+    }, info) => {
+      const ru = language === "ru";
+      const heading = ru ? "Добавить роль" : "Add role";
+      const field = ru ? "Песочница рабочей копии" : "Worktree sandbox";
+      const mark = ru ? "В песочнице" : "Sandboxed";
+      const active: Common_Terminal = {
+        ...terminal,
+        state: "running",
+        exit: null,
+        agent: { ...terminal.agent!, state: "running", sandbox: "worktree" },
+      };
+      await page.addInitScript((locale) => {
+        localStorage.setItem("ade.ui.language.v1", locale);
+      }, language);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await addCoreBridge(page, coreBridge, {
+        project: { ...project, agent_mode: "team" },
+        terminal: active,
+        epoch,
+        at,
+        worktreeSandbox: available,
+      });
+      await page.goto(`/?project=${projectId}&tab=agents`);
+      await expect(
+        page.locator(".agent-row .worktree-sandbox-mark"),
+      ).toHaveText(mark);
+      if (available) {
+        // ADE-422: frames of the mark in the roster, back at 390 after them.
+        for (const width of [1024, 1200, 1440, 390]) {
+          await page.setViewportSize({
+            width,
+            height: width === 390 ? 844 : 900,
+          });
+          // WebKit's picture does not wait for the frame in which the bar measures itself.
+          await page.evaluate(
+            () =>
+              new Promise<void>((done) =>
+                requestAnimationFrame(() =>
+                  requestAnimationFrame(() => done()),
+                ),
+              ),
+          );
+          await page.evaluate(() => document.fonts.ready);
+          await shot(page, {
+            path: info.outputPath(
+              `ade-422-roster-mark-${language}-${width}.png`,
+            ),
+            animations: "disabled",
+          });
+        }
+      }
+      await page.getByRole("button", { name: heading, exact: true }).click();
+      const sandbox = page.getByRole("combobox", { name: field });
+      await expect(sandbox).toHaveText(ru ? "Выключено" : "Off");
+      const on = page.getByRole("option", {
+        name: ru ? "Включено" : "On",
+        exact: true,
+      });
+      await sandbox.click();
+      if (available) {
+        await expect(on).toBeEnabled();
+        await on.click();
+        await expect(
+          page.getByRole("button", {
+            name: ru ? "Запустить" : "Start",
+            exact: true,
+          }),
+        ).toBeDisabled();
+      } else {
+        await expect(on).toBeDisabled();
+        await sandbox.press("Escape");
+        await sandbox.blur();
+        await expect(sandbox).toHaveAccessibleDescription(
+          ru
+            ? "Запуск в песочнице рабочей копии пока недоступен на Linux."
+            : "The worktree sandbox launcher is not available on Linux yet.",
+        );
+      }
+      for (const width of [390, 1024, 1200, 1440]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        if (width > 390)
+          await expect(page.locator(".shell > .rail")).toBeVisible();
+        await sandbox.scrollIntoViewIfNeeded();
+        await expect(sandbox).toBeInViewport();
+        if (available) {
+          await expect(sandbox).toHaveText(ru ? "Включено" : "On");
+          await sandbox.click();
+          await expect(on).toBeEnabled();
+          await sandbox.press("Escape");
+          await expect(sandbox).toHaveAttribute("aria-expanded", "false");
+          await sandbox.blur();
+        }
+        await page.evaluate(() => document.fonts.ready);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await expectColumns(page);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-324-start-${language}-${width}-${available ? "available" : "unavailable"}.png`,
+          ),
+          animations: "disabled",
+        });
+      }
+      if (available) {
+        await page.goto(
+          `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+        );
+        await expect(
+          page.locator(".role-tab-header .worktree-sandbox-mark"),
+        ).toHaveText(mark);
+        for (const width of [390, 1024, 1200, 1440]) {
+          await page.setViewportSize({
+            width,
+            height: width === 390 ? 844 : 900,
+          });
+          if (width > 390)
+            await expect(page.locator(".shell > .rail")).toBeVisible();
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
+          await expect(
+            page.locator(".role-tab-header .worktree-sandbox-mark"),
+          ).toBeInViewport();
+          await expectColumns(page);
+          await shot(page, {
+            path: info.outputPath(`ade-324-mark-${language}-${width}.png`),
+            animations: "disabled",
+          });
+        }
+      }
+    });
+  }
 }

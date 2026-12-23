@@ -8,7 +8,7 @@ use ade_core::git::{self, GitContext, GitRunner, RepositoryQueue};
 use ade_core::projects;
 use ade_core::store::{
     Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
-    OperationRequest, Store, TerminalRecord, UnitKind, hash_arguments,
+    OperationRequest, ProjectRecord, Store, TerminalRecord, UnitKind, hash_arguments,
 };
 use ade_core::wire::JsonObject;
 use ade_core::wire::common::{AuthScheme, Error, Principal, PrincipalKind, Size};
@@ -19,7 +19,7 @@ use ade_core::wire::projects::{
 };
 use ade_core::wire::requests::EmptyArgs;
 use ade_core::wire::terminals::{self, Shell, Survivors};
-use ade_core::wire::worktrees::Location;
+use ade_core::wire::worktrees::{ListArgs, Location};
 use ade_platform::fake::{self, FakeConfig};
 use ade_platform::{BootId, CanonicalPath, Environment, InstanceGuard, Platform, PlatformConfig};
 use tempfile::TempDir;
@@ -605,6 +605,221 @@ fn relocates_a_moved_project_before_reconciliation_marks_it_missing() {
     assert_eq!(relocated.project.id, original.project.id);
     assert_eq!(relocated.project.canonical_path, moved.to_str().unwrap());
     assert_eq!(f.list().projects.len(), 1);
+}
+
+/// Give the stored project the file ids of a repository that Linux could have put on its freed
+/// inodes.
+fn repeat_file_ids(f: &Fixture, project_id: &str, repository: &Path) -> ProjectRecord {
+    let mut store = f.store.lock().unwrap();
+    let mut row = store.project(project_id).unwrap().unwrap();
+    row.file_id = f.platform.paths.file_id(repository).unwrap();
+    row.common_dir_file_id = f.platform.paths.file_id(&repository.join(".git")).unwrap();
+    store.apply(&[Change::PutProject(&row)]).unwrap();
+    row
+}
+
+fn reconcile(f: &Fixture, project_id: &str) -> Result<(), Error> {
+    let args = ListArgs {
+        project_id: project_id.to_owned(),
+        status: None,
+    };
+    f.with_context(|context| git::list_worktrees(context, args).map(|_| ()))
+}
+
+#[test]
+fn a_new_repository_with_a_deleted_projects_file_id_is_a_new_project() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    for seen_missing in [false, true] {
+        let old = f.path(&format!("old-{seen_missing}"));
+        let away = f.scratch.path().join(format!("away-{seen_missing}"));
+        f.init(&old);
+        f.commit(&old);
+        let original = f.register(&old).project;
+        fs::rename(&old, &away).unwrap();
+        if seen_missing {
+            assert_eq!(reconcile(&f, &original.id).unwrap_err().code, "not_found");
+        }
+        // The kernel stamps files by a tick of up to 10 ms.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let new = f.path(&format!("new-{seen_missing}"));
+        f.init(&new);
+        f.commit(&new);
+        let before = repeat_file_ids(&f, &original.id, &new);
+
+        let registered = f.register(&new);
+        assert_eq!(registered.outcome, RegisterOutcome::Registered);
+        assert_ne!(registered.project.id, original.id);
+        assert_eq!(
+            f.store.lock().unwrap().project(&original.id).unwrap(),
+            Some(before)
+        );
+
+        // The earlier project stays in the list as unavailable.
+        let listed = |id: &str| {
+            f.list()
+                .projects
+                .into_iter()
+                .find(|project| project.id == id)
+                .unwrap()
+        };
+        assert_eq!(reconcile(&f, &original.id).unwrap_err().code, "not_found");
+        assert_eq!(listed(&original.id).state, ProjectState::Missing);
+        assert_eq!(listed(&registered.project.id).state, ProjectState::Ok);
+        // Both records have the file id now; the new folder's move belongs to the new one.
+        let moved = f.path(&format!("moved-{seen_missing}"));
+        fs::rename(&new, &moved).unwrap();
+        let relocated = f.register(&moved);
+        assert_eq!(relocated.outcome, RegisterOutcome::Relocated);
+        assert_eq!(relocated.project.id, registered.project.id);
+
+        fs::rename(&away, &old).unwrap();
+        let error =
+            f.with_context(|context| f.refuse(context, register_args(&old), "already_exists"));
+        assert_eq!(error.details["id"], original.id);
+        reconcile(&f, &original.id).unwrap();
+        assert_eq!(listed(&original.id).state, ProjectState::Ok);
+    }
+}
+
+#[test]
+fn a_new_repository_in_a_removed_projects_place_with_its_file_id_is_a_new_project() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let main = f.path("again");
+    f.init(&main);
+    let original = f.register(&main).project;
+    f.remove(&original.id);
+    fs::rename(&main, f.scratch.path().join("away")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    f.init(&main);
+    repeat_file_ids(&f, &original.id, &main);
+    let registered = f.register(&main);
+    assert_eq!(registered.outcome, RegisterOutcome::Registered);
+    assert_ne!(registered.project.id, original.id);
+}
+
+#[test]
+fn a_project_moved_after_ordinary_git_work_keeps_its_record() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let main = f.path("worked");
+    fs::create_dir(&main).unwrap();
+    // As ADE makes a repository: without the template files that Git would never write again.
+    f.git(&main, &["init", "--template=", "-b", "main"]);
+    let original = f.register(&main).project;
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    f.commit(&main);
+    for work in [
+        &["switch", "-c", "topic"][..],
+        &["tag", "first"],
+        &["config", "user.name", "ADE test"],
+        &["pack-refs", "--all"],
+        &["repack", "-ad"],
+        &["gc"],
+        &["init"],
+    ] {
+        f.git(&main, work);
+    }
+    let moved = f.path("moved");
+    fs::rename(&main, &moved).unwrap();
+    let relocated = f.register(&moved);
+    assert_eq!(relocated.outcome, RegisterOutcome::Relocated);
+    assert_eq!(relocated.project.id, original.id);
+}
+
+#[test]
+fn a_restored_copy_or_another_disk_keeps_the_project_and_its_later_move() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    for remounted in [false, true] {
+        let main = f.path(&format!("kept-{remounted}"));
+        f.init(&main);
+        f.commit(&main);
+        let original = f.register(&main).project;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        if remounted {
+            // The same folder on a disk that got another device number.
+            let mut store = f.store.lock().unwrap();
+            let mut row = store.project(&original.id).unwrap().unwrap();
+            for id in [&mut row.file_id, &mut row.common_dir_file_id] {
+                let (_, inode) = id.as_str().split_once(':').unwrap();
+                *id = serde_json::from_value(format!("0:{inode}").into()).unwrap();
+            }
+            store.apply(&[Change::PutProject(&row)]).unwrap();
+        } else {
+            // Out of a backup, or copied to another disk mounted at the same path.
+            let backup = f.scratch.path().join("backup");
+            fs::rename(&main, &backup).unwrap();
+            f.tool(
+                f.scratch.path(),
+                "/usr/bin/cp",
+                [OsStr::new("-a"), backup.as_os_str(), main.as_os_str()],
+            );
+        }
+        let common_id = f.platform.paths.file_id(&main.join(".git")).unwrap();
+        let stored = || {
+            let store = f.store.lock().unwrap();
+            store.project(&original.id).unwrap().unwrap()
+        };
+        assert_ne!(stored().common_dir_file_id, common_id);
+        reconcile(&f, &original.id).unwrap();
+        assert_eq!(stored().common_dir_file_id, common_id);
+        assert_eq!(stored().state, ProjectState::Ok);
+
+        let moved = f.path(&format!("kept-moved-{remounted}"));
+        fs::rename(&main, &moved).unwrap();
+        let relocated = f.register(&moved);
+        assert_eq!(relocated.outcome, RegisterOutcome::Relocated);
+        assert_eq!(relocated.project.id, original.id);
+    }
+}
+
+#[test]
+fn a_project_with_only_its_git_directory_restored_keeps_its_record_when_it_moves() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let main = f.path("restored");
+    let git_dir = main.join(".git");
+    f.init(&main);
+    f.commit(&main);
+    let original = f.register(&main).project;
+    let stored = || {
+        let store = f.store.lock().unwrap();
+        let project = store.project(&original.id).unwrap().unwrap();
+        (project, store.worktrees(&original.id).unwrap().remove(0))
+    };
+    let (project, tree) = stored();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let backup = f.scratch.path().join("backup.git");
+    fs::rename(&git_dir, &backup).unwrap();
+    f.tool(
+        f.scratch.path(),
+        "/usr/bin/cp",
+        [OsStr::new("-a"), backup.as_os_str(), git_dir.as_os_str()],
+    );
+    let common_id = f.platform.paths.file_id(&git_dir).unwrap();
+    assert_ne!(project.common_dir_file_id, common_id);
+    reconcile(&f, &original.id).unwrap();
+    let (restored, seen) = stored();
+    assert_eq!(restored.common_dir_file_id, common_id);
+    assert!(seen.seen_at > tree.seen_at);
+    // The folder, the branch and the commit are the same: nothing else renews `seen_at`.
+    assert_eq!(
+        (seen.file_id, seen.branch, seen.head),
+        (tree.file_id, tree.branch, tree.head)
+    );
+
+    let moved = f.path("restored-moved");
+    fs::rename(&main, &moved).unwrap();
+    let relocated = f.register(&moved);
+    assert_eq!(relocated.outcome, RegisterOutcome::Relocated);
+    assert_eq!(relocated.project.id, original.id);
 }
 
 #[test]

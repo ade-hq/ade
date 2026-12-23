@@ -16,6 +16,11 @@ use super::launch::detect_version;
 
 const QUALIFIED_VERSION: &str = include_str!("../../../runtime/claude-managed-version.txt");
 
+/// The Claude Code that managed dialogue runs, whatever else is installed.
+pub(crate) fn version() -> &'static str {
+    QUALIFIED_VERSION.trim()
+}
+
 fn pin() -> Option<NpmPackage<'static>> {
     let native = match (host_os(), std::env::consts::ARCH) {
         (HostOs::Linux, "x86_64") => "@anthropic-ai/claude-code-linux-x64",
@@ -259,6 +264,7 @@ mod tests {
                 created_at: 0,
                 updated_at: 0,
                 removed_at: None,
+                profile_retired: false,
             })])
             .unwrap();
         let service = Service::new(

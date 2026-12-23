@@ -14,7 +14,12 @@
 // registration, a creation followed from Projects whose continue ends while
 // the page reloads (the core keeps its state across the reload),
 // `registered_before` with «Открыть проект», added standing roles with
-// their keys, the single agent, and keyboard-only use.
+// their keys, the single agent, and keyboard-only use. ADE-442: the first
+// message of each kind of role, as it is, changed, emptied, long and in a
+// repeated creation, with frames in both languages at four widths. ADE-451:
+// the single agent's introduction with and without the `ade` commands, changed,
+// emptied and left behind by a team, with frames in both languages at 390 and
+// 1440 px.
 import {
   expect,
   test,
@@ -22,7 +27,10 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import { introductions as english } from "../src/i18n/introductions/en";
+import { introductions as russian } from "../src/i18n/introductions/ru";
 import type {
   Common_Account,
   Common_AdapterRole,
@@ -114,6 +122,8 @@ interface Scenario {
   moveAtRegister?: boolean;
   /** The `run`-th run of the steps waits at `step` until the test releases it. */
   holdAt?: { step: "repository" | "register" | "start"; run: number };
+  /** The core offers role control (control.md 3.3), so roles are introduced. */
+  control?: boolean;
 }
 
 type Setup = FixtureBuild & {
@@ -383,6 +393,7 @@ function coreBridge(setup: Setup) {
       start: role.start,
       ...(role.standing ? { standing: role.standing } : {}),
       ...(role.prompt ? { prompt_sha256: "5eed".repeat(16) } : {}),
+      ...(role.introduction ? { introduction_sha256: "1ead".repeat(16) } : {}),
     }));
     const writes: Common_ProjectCreatePlan["writes"] = [];
     const write = (
@@ -565,14 +576,14 @@ function coreBridge(setup: Setup) {
     creation: Common_ProjectCreation,
     plan: Common_ProjectCreatePlan,
   ) {
-    for (const role of plan.roles)
-      roles.push({
+    for (const planned of plan.roles) {
+      const role: Common_AdapterRole = {
         id: id("005"),
         project_id: creation.project_id ?? "",
-        key: role.key,
-        title: role.title,
-        client: role.client,
-        model: role.model ?? null,
+        key: planned.key,
+        title: planned.title,
+        client: planned.client,
+        model: planned.model ?? null,
         effort: null,
         worktree_id: null,
         terminal_id: null,
@@ -582,7 +593,10 @@ function coreBridge(setup: Setup) {
         created_at: stamp(),
         updated_at: stamp(),
         removed_at: null,
-      });
+      };
+      roles.push(role);
+      if (scenario.control) emit("role.added", { role });
+    }
   }
 
   function startRole(
@@ -656,6 +670,7 @@ function coreBridge(setup: Setup) {
     terminals.push(terminal);
     role.terminal_id = terminal.id;
     role.state = "running";
+    if (scenario.control) emit("role.updated", { role });
     project.summary.terminals.running += 1;
     emit("terminal.added", { terminal });
     emit("project.updated", { project });
@@ -996,6 +1011,7 @@ function coreBridge(setup: Setup) {
                   "accounts",
                   "account_model_catalog",
                   "create_project",
+                  ...(scenario.control ? ["control"] : []),
                 ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
@@ -1111,7 +1127,8 @@ function coreBridge(setup: Setup) {
                 reply({
                   roles: roles.filter(
                     (role) =>
-                      role.project_id === frame.args.project_id &&
+                      (!frame.args.project_id ||
+                        role.project_id === frame.args.project_id) &&
                       role.removed_at === null,
                   ),
                 });
@@ -1150,10 +1167,10 @@ function coreBridge(setup: Setup) {
                   catalog: {
                     account_id: frame.args.account_id ?? null,
                     account_kind: "subscription",
-                    source: "ade_builtin",
+                    source: "configured",
                     fetched_at: null,
                     stale_at: null,
-                    published_on: "2026-12-17",
+                    published_on: null,
                     refreshable: false,
                     status: "ready",
                     error: null,
@@ -1241,8 +1258,9 @@ async function openCore(page: Page, width: number, scenario: Scenario = {}) {
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
 }
 
-function wizard(page: Page) {
-  return page.getByRole("region", { name: "Новый проект", exact: true });
+function wizard(page: Page, language: "ru" | "en" = "ru") {
+  const name = language === "ru" ? "Новый проект" : "New project";
+  return page.getByRole("region", { name, exact: true });
 }
 
 function requests(page: Page): Promise<Request[]> {
@@ -1381,9 +1399,9 @@ async function capture(page: Page, info: TestInfo, name: string) {
   });
 }
 
-async function start(page: Page) {
+async function start(page: Page, language: "ru" | "en" = "ru") {
   await page.locator("[data-new-project]").click();
-  await expect(wizard(page)).toBeVisible();
+  await expect(wizard(page, language)).toBeVisible();
 }
 
 async function next(page: Page) {
@@ -2223,6 +2241,10 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
     .first();
   await tabTo(page, model);
   await expect(model).toHaveText("По умолчанию · Claude Opus 5.5");
+  await expect(
+    box.getByText("Из настроек клиента", { exact: true }),
+  ).toBeVisible();
+  await expect(box.getByText(/Список adehq от|Список на/)).toHaveCount(0);
   await page.keyboard.press("Enter");
   const opus = box.getByRole("option", {
     name: /^Claude Opus.*В 2 раза дороже/,
@@ -2241,10 +2263,14 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   ).toBeVisible();
   await expect(
     box.getByRole("option", { name: "Claude Opus 5.5", exact: true }),
+  ).toHaveAttribute("title", "claude-opus-5-5");
+  await expect(
+    box.getByRole("option", { name: "Claude Opus 5.5", exact: true }),
   ).toBeVisible();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
-  await expect(model).toHaveText("Claude Opus 5.5");
+  await expect(model).toHaveText("Claude Opus");
+  await expect(model).toHaveAttribute("title", "opus");
   await tabTo(page, box.getByRole("button", { name: "Далее", exact: true }));
   await page.keyboard.press("Enter");
   await expect(
@@ -2256,4 +2282,839 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   await capture(page, info, "keyboard-plan");
   await page.keyboard.press("Enter");
   await teamCreated(page);
+  const [create] = await sent(page, "project.create");
+  expect(create?.args).toMatchObject({
+    args: {
+      roles: expect.arrayContaining([
+        expect.objectContaining({ key: "pm", model: "opus" }),
+      ]),
+    },
+  });
+});
+
+// ADE-442: what each role is told at its first start (projects.md 1.1).
+const roleWords = {
+  ru: {
+    introductions: russian,
+    name: "Название",
+    next: "Далее",
+    back: "Назад",
+    create: "Да, создать",
+    setUp: (role: string) => `Настроить: ${role}`,
+    lead: "Разработка",
+    pm: "ПМ",
+    add: "Добавить роль",
+    confirm: "Да, добавить роль",
+    area: "Область",
+    other: /^Другая/,
+    roleName: "Название роли",
+    reason: "Почему роль постоянная",
+    approval: /Согласования с вами/,
+    introduction: "Вводная",
+    reviewer: "Ревьюер",
+    worker: "Исполнитель",
+    designLine: "Роль «Дизайн»",
+    model: "Модель",
+    task: "Первое задание",
+    withTask: "с первым заданием",
+    usesLimit:
+      "ПМ прочитает этот текст сразу после создания проекта и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.",
+    waitsForYou: "ПМ запустится без сообщения и будет ждать, пока вы напишете.",
+    waitingHint:
+      "Роль получит этот текст первым сообщением. Его можно изменить, дополнить заданием или очистить, тогда сообщения не будет.",
+  },
+  en: {
+    introductions: english,
+    name: "Project name",
+    next: "Next",
+    back: "Back",
+    create: "Yes, create",
+    setUp: (role: string) => `Set up: ${role}`,
+    lead: "Development",
+    pm: "PM",
+    add: "Add role",
+    confirm: "Yes, add role",
+    area: "Area",
+    other: /^Other/,
+    roleName: "Role name",
+    reason: "Why this role is ongoing",
+    approval: /Your approval for/,
+    introduction: "Introduction",
+    reviewer: "Reviewer",
+    worker: "Worker",
+    designLine: "Role “Design”",
+    model: "Model",
+    task: "First assignment",
+    withTask: "with a first task",
+    usesLimit:
+      "The PM reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.",
+    waitsForYou: "The PM starts without a message and waits for you to write.",
+    waitingHint:
+      "The role gets this text as its first message. You can edit it, add an assignment or clear it to send nothing.",
+  },
+} as const;
+type RoleLanguage = keyof typeof roleWords;
+
+/** The wizard in `language`, answered up to its agents step. */
+async function openAgentsStep(
+  page: Page,
+  language: RoleLanguage,
+  width: number,
+  scenario: Scenario = {},
+) {
+  await page.addInitScript(
+    (value) => localStorage.setItem("ade.ui.language.v1", value),
+    language,
+  );
+  await openCore(page, width, { control: true, ...scenario });
+  await start(page, language);
+  const words = roleWords[language];
+  const box = wizard(page, language);
+  const button = (name: string) =>
+    box.getByRole("button", { name, exact: true });
+  await box.getByLabel(words.name, { exact: true }).fill("Shop");
+  await button(words.next).click();
+  await expect(box.getByRole("radio").first()).toBeVisible();
+  await button(words.next).click();
+  await expect(box.locator('[data-agent="pm"]')).toBeVisible();
+  /** The first message of a role that is already in the list. */
+  const task = (agent: string) =>
+    box
+      .locator(`[data-agent="${agent}"]`)
+      .getByLabel(words.task, { exact: true });
+  const form = box.getByRole("region", { name: words.add, exact: true });
+  return { words, box, button, task, form };
+}
+
+/** Fills the open form of a standing role, apart from its first message. */
+async function fillRole(
+  page: Page,
+  form: Locator,
+  words: (typeof roleWords)[RoleLanguage],
+  title?: string,
+) {
+  if (title) {
+    await form.getByRole("combobox", { name: words.area }).click();
+    await page.getByRole("option", { name: words.other }).click();
+    await form.getByLabel(words.roleName, { exact: true }).fill(title);
+  }
+  await form.getByRole("combobox", { name: words.reason }).click();
+  await page.getByRole("option", { name: words.approval }).click();
+}
+
+/** The first message under a role's line of the plan. */
+function plannedTask(box: Locator, line: RegExp | string) {
+  return box
+    .locator(".wizard-writes li")
+    .filter({ hasText: line })
+    .locator(".wizard-first-task");
+}
+
+async function chooseReviewer(
+  page: Page,
+  form: Locator,
+  words: (typeof roleWords)[RoleLanguage],
+) {
+  await form.getByRole("combobox", { name: words.introduction }).click();
+  await page.getByRole("option", { name: words.reviewer, exact: true }).click();
+}
+
+test("each kind of role gets its introduction, seen before the start", async ({
+  page,
+}) => {
+  const { words, box, button, task, form } = await openAgentsStep(
+    page,
+    "ru",
+    1440,
+  );
+  const texts = words.introductions;
+  for (const [agent, role] of [
+    ["pm", words.pm],
+    ["lead", words.lead],
+  ] as const) {
+    await button(words.setUp(role)).click();
+    await expect(task(agent)).toHaveValue(texts[agent]);
+  }
+  await button(words.add).click();
+  const field = form.getByLabel(words.task, { exact: true });
+  await expect(field).toHaveValue(texts.worker);
+  await fillRole(page, form, words);
+  await button(words.confirm).click();
+  await button(words.add).click();
+  await chooseReviewer(page, form, words);
+  await expect(field).toHaveValue(texts.reviewer);
+  await fillRole(page, form, words, "Проверка");
+  await button(words.confirm).click();
+  await button(words.next).click();
+  for (const [line, text] of [
+    [/^Роль «ПМ»/, texts.pm],
+    [/^Роль «Разработка»/, texts.lead],
+    [/^Роль «Дизайн»/, texts.worker],
+    [/^Роль «Проверка»/, texts.reviewer],
+  ] as const) {
+    const planned = plannedTask(box, line);
+    await planned.locator("summary").click();
+    await expect(planned.locator("p")).toBeVisible();
+    expect(await planned.locator("p").textContent()).toBe(text);
+  }
+  await button(words.create).click();
+  await teamCreated(page);
+  const [create, ...more] = await sent(page, "project.create");
+  expect(more).toEqual([]);
+  expect(create?.args).toMatchObject({
+    args: {
+      roles: [
+        { key: "pm", start: "now", prompt: texts.pm },
+        { key: "lead", start: "later", prompt: texts.lead },
+        { key: "design", start: "later", prompt: texts.worker },
+        { start: "later", prompt: texts.reviewer },
+      ],
+    },
+  });
+  // The core sends the texts; the window has no second way to do it.
+  expect(await sent(page, "agent.start")).toEqual([]);
+});
+
+for (const language of ["ru", "en"] as const) {
+  test(`only a role that starts at once says that its first message uses the limit, in ${language}`, async ({
+    page,
+  }) => {
+    const { words, button, task, form } = await openAgentsStep(
+      page,
+      language,
+      1440,
+    );
+    await button(words.setUp(words.pm)).click();
+    await expect(task("pm")).toHaveAccessibleDescription(words.usesLimit);
+    // Cleared, or only blank: nothing is sent, so nothing is used.
+    for (const empty of ["", " \n "]) {
+      await task("pm").fill(empty);
+      await expect(task("pm")).toHaveAccessibleDescription(words.waitsForYou);
+    }
+    await task("pm").fill("Plan");
+    await expect(task("pm")).toHaveAccessibleDescription(words.usesLimit);
+    // The lead and an added role wait, so their hint names no limit.
+    await button(words.setUp(words.lead)).click();
+    await expect(task("lead")).toHaveAccessibleDescription(words.waitingHint);
+    await button(words.add).click();
+    await expect(
+      form.getByLabel(words.task, { exact: true }),
+    ).toHaveAccessibleDescription(words.waitingHint);
+  });
+}
+
+test("a changed first message is sent as it is and an emptied one is not sent", async ({
+  page,
+}) => {
+  const { words, box, button, task } = await openAgentsStep(page, "ru", 1440);
+  await button(words.setUp(words.pm)).click();
+  await task("pm").fill("Веди список задач и пиши мне по-русски.");
+  await button(words.setUp(words.lead)).click();
+  await task("lead").fill("");
+  await button(words.next).click();
+  const lead = box
+    .locator(".wizard-writes li")
+    .filter({ hasText: /^Роль «Разработка»/ });
+  await expect(lead).toBeVisible();
+  await expect(lead).not.toContainText(words.withTask);
+  await expect(lead.locator(".wizard-first-task")).toHaveCount(0);
+  // The texts are still there after a look back at the agents.
+  await button(words.back).click();
+  await button(words.setUp(words.pm)).click();
+  await expect(task("pm")).toHaveValue(
+    "Веди список задач и пиши мне по-русски.",
+  );
+  await button(words.setUp(words.lead)).click();
+  await expect(task("lead")).toHaveValue("");
+  await button(words.next).click();
+  await button(words.create).click();
+  await teamCreated(page);
+  const [create] = await sent(page, "project.create");
+  const args = create?.args.args as Common_ProjectCreateDraftArgs | undefined;
+  expect(args?.roles[0]?.prompt).toBe(
+    "Веди список задач и пиши мне по-русски.",
+  );
+  expect(args?.roles[1]).toMatchObject({ key: "lead", start: "later" });
+  expect(args?.roles[1]).not.toHaveProperty("prompt");
+});
+
+for (const [name, empty] of [
+  ["cleared", ""],
+  ["with only spaces", "   "],
+] as const) {
+  test(`a PM whose first message is ${name} starts at once without one`, async ({
+    page,
+  }) => {
+    const { words, box, button, task } = await openAgentsStep(page, "ru", 1440);
+    await button(words.setUp(words.pm)).click();
+    await task("pm").fill(empty);
+    await expect(task("pm")).toHaveValue(empty);
+    await button(words.next).click();
+    // The lead's text is on the plan, the PM's is not.
+    await expect(plannedTask(box, /^Роль «Разработка»/)).toHaveCount(1);
+    await expect(plannedTask(box, /^Роль «ПМ»/)).toHaveCount(0);
+    await button(words.create).click();
+    await teamCreated(page);
+    const [create] = await sent(page, "project.create");
+    const args = create?.args.args as Common_ProjectCreateDraftArgs | undefined;
+    expect(args?.roles[0]).toMatchObject({ key: "pm", start: "now" });
+    expect(args?.roles[0]).not.toHaveProperty("prompt");
+  });
+}
+
+test("the person's own text and a cleared field survive a change of the introduction", async ({
+  page,
+}) => {
+  const { words, button, form } = await openAgentsStep(page, "ru", 1440);
+  await button(words.add).click();
+  const field = form.getByLabel(words.task, { exact: true });
+  const kind = form.getByRole("combobox", { name: words.introduction });
+  const choose = async (name: string) => {
+    await kind.click();
+    await page.getByRole("option", { name, exact: true }).click();
+    await expect(kind).toHaveText(name);
+  };
+  // Untouched, the text follows the choice.
+  await choose(words.reviewer);
+  await expect(field).toHaveValue(words.introductions.reviewer);
+  await field.fill("Собери макет главной");
+  await choose(words.worker);
+  await expect(field).toHaveValue("Собери макет главной");
+  await field.fill("");
+  await choose(words.reviewer);
+  await expect(field).toHaveValue("");
+});
+
+test("a core without role control introduces no role, and the person's text still goes", async ({
+  page,
+}) => {
+  const { words, box, button, task, form } = await openAgentsStep(
+    page,
+    "ru",
+    1440,
+    { control: false },
+  );
+  await button(words.setUp(words.pm)).click();
+  await expect(task("pm")).toHaveValue("");
+  await expect(task("pm")).toHaveAccessibleDescription(words.waitsForYou);
+  await button(words.setUp(words.lead)).click();
+  await expect(task("lead")).toHaveValue("");
+  await button(words.add).click();
+  await expect(form.getByLabel(words.task, { exact: true })).toHaveValue("");
+  // Both introductions are empty, so there is nothing to choose.
+  await expect(
+    form.getByRole("combobox", { name: words.introduction }),
+  ).toHaveCount(0);
+  await fillRole(page, form, words);
+  await button(words.confirm).click();
+  await task("pm").fill("Осмотри проект и жди");
+  await expect(task("pm")).toHaveAccessibleDescription(words.usesLimit);
+  await button(words.next).click();
+  await expect(plannedTask(box, /^Роль «ПМ»/)).toHaveCount(1);
+  await expect(box.locator(".wizard-first-task")).toHaveCount(1);
+  await button(words.create).click();
+  await teamCreated(page);
+  const [create] = await sent(page, "project.create");
+  const args = create?.args.args as Common_ProjectCreateDraftArgs | undefined;
+  expect(args?.roles.map(({ key, prompt }) => [key, prompt])).toEqual([
+    ["pm", "Осмотри проект и жди"],
+    ["lead", undefined],
+    ["design", undefined],
+  ]);
+});
+
+test("a dropped connection on the way to the plan leaves the introductions as they were", async ({
+  page,
+}) => {
+  const { words, box, button, task } = await openAgentsStep(page, "ru", 1440);
+  const texts = words.introductions;
+  await expect(task("pm")).toHaveValue(texts.pm);
+  // The hint of an empty field, should it be drawn at any moment.
+  await page.evaluate((hint) => {
+    const seen = window as unknown as { ADE_EMPTIED: boolean };
+    seen.ADE_EMPTIED = false;
+    new MutationObserver(() => {
+      if (document.body.textContent?.includes(hint)) seen.ADE_EMPTIED = true;
+    }).observe(document.body, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  }, words.waitsForYou);
+  const comeBack = async () => {
+    const before = (await sent(page, "events.subscribe")).length;
+    await drop(page);
+    await expect
+      .poll(async () => (await sent(page, "events.subscribe")).length)
+      .toBeGreaterThan(before);
+  };
+  await comeBack();
+  await expect(task("pm")).toHaveValue(texts.pm);
+  await button(words.next).click();
+  await expect(plannedTask(box, /^Роль «ПМ»/)).toHaveCount(1);
+  await comeBack();
+  const planned = plannedTask(box, /^Роль «ПМ»/).locator("p");
+  await expect(planned).toHaveCount(1);
+  expect(await planned.textContent()).toBe(texts.pm);
+  await button(words.create).click();
+  await teamCreated(page);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { ADE_EMPTIED: boolean }).ADE_EMPTIED,
+    ),
+  ).toBe(false);
+  const asked = [
+    ...(await sent(page, "project.plan")),
+    ...(await sent(page, "project.create")),
+  ];
+  for (const { args } of asked)
+    expect(args).toMatchObject({
+      args: { roles: [{ prompt: texts.pm }, { prompt: texts.lead }] },
+    });
+  expect(await sent(page, "project.create")).toHaveLength(1);
+});
+
+test("a repeated creation sends the first messages under the same operation", async ({
+  page,
+}) => {
+  const { words, button } = await openAgentsStep(page, "ru", 1440, {
+    holdAt: { step: "register", run: 1 },
+  });
+  await button(words.next).click();
+  await button(words.create).click();
+  await held(page);
+  await drop(page);
+  await expect
+    .poll(async () => (await sent(page, "project.create")).length)
+    .toBeGreaterThanOrEqual(2);
+  await release(page);
+  await teamCreated(page);
+  const [create, ...again] = await sent(page, "project.create");
+  expect(create?.args).toMatchObject({
+    args: { roles: [{ prompt: words.introductions.pm }, { key: "lead" }] },
+  });
+  for (const request of again) {
+    expect(request.op_id).toBe(create?.op_id);
+    expect(request.args).toEqual(create?.args);
+  }
+  expect(await sent(page, "agent.start")).toEqual([]);
+});
+
+for (const language of ["ru", "en"] as const) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    test(`the first messages fit the wizard in ${language} at ${width}px`, async ({
+      page,
+    }, info) => {
+      const { words, box, button, task, form } = await openAgentsStep(
+        page,
+        language,
+        width,
+      );
+      const frame = async (view: string, name: string) => {
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          document.scrollingElement?.scrollTo(0, 0);
+        });
+        expect(await horizontalOverflow(page), `${view} ${name}`).toEqual([]);
+        await expectColumns(page);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-442-${view}-${name}-${language}-${width}.png`,
+          ),
+          animations: "disabled",
+          fullPage: true,
+        });
+      };
+
+      await button(words.setUp(words.pm)).click();
+      await expect(task("pm")).toHaveValue(words.introductions.pm);
+      // The account's models have arrived: the settings are drawn in full.
+      const model = (agent: string) =>
+        box
+          .locator(`[data-agent="${agent}"]`)
+          .getByRole("combobox", { name: words.model, exact: true });
+      await expect(model("pm")).toContainText("Claude Opus 5.5");
+      const pmHint = box.getByText(words.usesLimit, { exact: true });
+      await expect(pmHint).toBeVisible();
+      await frame("agents", "pm");
+      await task("pm").fill("");
+      await expect(pmHint).toHaveCount(0);
+      await frame("agents", "pm-emptied");
+      await task("pm").fill(words.introductions.pm);
+      await expect(pmHint).toBeVisible();
+      await button(words.setUp(words.pm)).click();
+      await button(words.setUp(words.lead)).click();
+      await expect(task("lead")).toHaveValue(words.introductions.lead);
+      await expect(model("lead")).toContainText("Claude Opus 5.5");
+      await frame("agents", "lead");
+      await task("lead").fill("");
+      await frame("agents", "emptied");
+      await button(words.setUp(words.lead)).click();
+
+      await button(words.add).click();
+      const field = form.getByLabel(words.task, { exact: true });
+      await fillRole(page, form, words);
+      await expect(field).toHaveValue(words.introductions.worker);
+      await frame("add-role", "worker");
+      await chooseReviewer(page, form, words);
+      await expect(field).toHaveValue(words.introductions.reviewer);
+      await frame("add-role", "reviewer");
+      const long = `${`${words.introductions.reviewer}\n\n`.repeat(8)}${"x".repeat(200)}`;
+      if (width === 390) {
+        await field.fill(long);
+        await expect(field).toHaveValue(long);
+        await frame("add-role", "long");
+      }
+      await button(words.confirm).click();
+
+      await button(words.next).click();
+      const planned = box.locator(".wizard-first-task");
+      // The PM's and the added role's; the lead's was emptied.
+      await expect(planned).toHaveCount(2);
+      await frame("plan", "folded");
+      await planned.first().locator("summary").click();
+      const text = planned.first().locator("p");
+      await expect(text).toBeVisible();
+      const split = await text.evaluate((element) => {
+        const broken: string[] = [];
+        const range = document.createRange();
+        const node = element.firstChild;
+        if (!node) return broken;
+        for (const word of (node.textContent ?? "").matchAll(/\p{L}{2,}/gu)) {
+          range.setStart(node, word.index);
+          range.setEnd(node, word.index + word[0].length);
+          if (range.getClientRects().length > 1) broken.push(word[0]);
+        }
+        return broken;
+      });
+      expect(split, "words broken across lines").toEqual([]);
+      await frame("plan", "pm");
+      if (width === 390) {
+        const design = plannedTask(box, words.designLine);
+        await design.locator("summary").click();
+        await expect(design.locator("p")).toBeVisible();
+        expect(await design.locator("p").textContent()).toBe(long);
+        await frame("plan", "long");
+      }
+    });
+  }
+}
+
+// ADE-453: the fields of a row start at its top, whatever hint stands under one
+// of them, so their names and their boxes are on one line.
+const rowFields = {
+  ru: {
+    role: ["CLI агента", "Аккаунт", "Модель", "Усилие"],
+    "add-role": [
+      "Область",
+      "Название роли",
+      "Почему роль постоянная",
+      "Вводная",
+    ],
+  },
+  en: {
+    role: ["Agent CLI", "Account", "Model", "Effort"],
+    "add-role": [
+      "Area",
+      "Role name",
+      "Why this role is ongoing",
+      "Introduction",
+    ],
+  },
+} as const;
+
+/** The columns of the grid of fields, and where each field's parts start. */
+async function measuredFields(part: Locator) {
+  return part.locator(".wizard-agent-fields").evaluate((grid) => {
+    const tracks = getComputedStyle(grid).gridTemplateColumns.split(" ");
+    return {
+      columns: tracks.filter((track) => parseFloat(track) > 0).length,
+      fields: [
+        ...grid.querySelectorAll(
+          ".single-agent-field:not(.wizard-first-task-field)",
+        ),
+      ].map((field) => {
+        const label = field.querySelector("label")!;
+        const box = field.querySelector('[role="combobox"], input')!;
+        return {
+          name: label.textContent,
+          label: label.getBoundingClientRect().top,
+          box: box.getBoundingClientRect().top,
+        };
+      }),
+    };
+  });
+}
+
+for (const language of ["ru", "en"] as const) {
+  for (const width of [390, 1440]) {
+    test(`the wizard's fields line up at the top in ${language} at ${width}px`, async ({
+      page,
+    }, info) => {
+      const { words, box, button, form } = await openAgentsStep(
+        page,
+        language,
+        width,
+      );
+      const frame = async (name: "role" | "add-role", part: Locator) => {
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          document.scrollingElement?.scrollTo(0, 0);
+        });
+        const names = rowFields[language][name];
+        const { columns, fields } = await measuredFields(part);
+        expect(fields.map((field) => field.name)).toEqual(names);
+        if (width === 1440) expect(columns).toBeGreaterThanOrEqual(3);
+        // The grid fills its rows in this order, so each row is known by name.
+        for (let first = 0; first < names.length; first += columns) {
+          const row = fields.slice(first, first + columns);
+          for (const { name, label, box } of row) {
+            expect(Math.abs(label - row[0]!.label), name!).toBeLessThan(2);
+            expect(Math.abs(box - row[0]!.box), name!).toBeLessThan(2);
+          }
+        }
+        expect(await horizontalOverflow(page)).toEqual([]);
+        await shot(page, {
+          path: info.outputPath(`ade-453-5-${name}-${language}-${width}.png`),
+          animations: "disabled",
+          fullPage: true,
+        });
+      };
+
+      await button(words.setUp(words.pm)).click();
+      const pm = box.locator('[data-agent="pm"]');
+      // The list's line under «Модель» comes with the account's models.
+      await expect(pm.locator(".model-catalog-footer")).toContainText(
+        language === "ru" ? "Из настроек клиента" : "From client settings",
+      );
+      await frame("role", pm);
+      await button(words.setUp(words.pm)).click();
+
+      await button(words.add).click();
+      await fillRole(page, form, words, "Support");
+      await expect(
+        form.getByRole("combobox", { name: words.introduction }),
+      ).toBeVisible();
+      await frame("add-role", form);
+    });
+  }
+}
+
+// ADE-451: what a project's one agent is told with the person's first message
+// (projects.md 1.2).
+const agentWords = {
+  ru: {
+    single: /^Один агент/,
+    team: /^Команда/,
+    agent: "Агент",
+    line: "Роль «Агент»",
+    field: "Вводная для агента",
+    client: "CLI агента",
+    overview: "Обзор",
+    reads:
+      "Агент прочитает этот текст вместе с вашим первым сообщением. До него агент ничего не делает и не тратит лимит. Текст можно изменить или очистить.",
+    unchecked:
+      "Мы ещё не проверили, читает ли Antigravity эту вводную. Важное напишите агенту первым сообщением.",
+  },
+  en: {
+    single: /^One agent/,
+    team: /^Team/,
+    agent: "Agent",
+    line: "Role “Agent”",
+    field: "Introduction for the agent",
+    client: "Agent CLI",
+    overview: "Overview",
+    reads:
+      "The agent reads this text with your first message. Until then it does nothing and uses none of your limit. You can edit the text or clear it.",
+    unchecked:
+      "We have not yet checked whether Antigravity reads this introduction. Put anything important in your first message.",
+  },
+} as const;
+
+/** The agents step with one agent chosen and its settings open. */
+async function openSingleAgent(
+  page: Page,
+  language: RoleLanguage,
+  width: number,
+  control: boolean,
+) {
+  const step = await openAgentsStep(page, language, width, { control });
+  const own = agentWords[language];
+  const { box, button, words } = step;
+  await box.getByRole("radio", { name: own.single }).check();
+  await button(words.setUp(own.agent)).click();
+  const field = box.getByLabel(own.field, { exact: true });
+  await expect(field).toBeVisible();
+  const client = box
+    .locator('[data-agent="agent"]')
+    .getByRole("combobox", { name: own.client, exact: true });
+  const chooseClient = async (name: string) => {
+    await client.click();
+    await page.getByRole("option", { name, exact: true }).click();
+    await expect(client).toHaveText(name);
+  };
+  return { ...step, own, field, chooseClient };
+}
+
+/** The roles of the one `project.create` the wizard sent. */
+async function createdRoles(page: Page) {
+  const created = await sent(page, "project.create");
+  expect(created).toHaveLength(1);
+  const args = created[0]?.args.args as
+    Common_ProjectCreateDraftArgs | undefined;
+  return args?.roles ?? [];
+}
+
+/** Words of a text that break across lines. */
+function brokenWords(text: Locator): Promise<string[]> {
+  return text.evaluate((element) => {
+    const broken: string[] = [];
+    const range = document.createRange();
+    const node = element.firstChild;
+    if (!node) return ["no text"];
+    for (const word of (node.textContent ?? "").matchAll(/\p{L}{2,}/gu)) {
+      range.setStart(node, word.index);
+      range.setEnd(node, word.index + word[0].length);
+      if (range.getClientRects().length > 1) broken.push(word[0]);
+    }
+    return broken;
+  });
+}
+
+for (const control of [true, false]) {
+  const variant = control ? "with-commands" : "without-commands";
+  for (const language of ["ru", "en"] as const) {
+    for (const width of [390, 1440]) {
+      test(`the single agent's introduction ${variant} in ${language} at ${width}px`, async ({
+        page,
+      }, info) => {
+        const { words, own, box, button, field, chooseClient } =
+          await openSingleAgent(page, language, width, control);
+        const frame = async (name: string) => {
+          await page.evaluate(async () => {
+            await document.fonts.ready;
+            document.scrollingElement?.scrollTo(0, 0);
+          });
+          expect(await horizontalOverflow(page), name).toEqual([]);
+          await shot(page, {
+            path: info.outputPath(
+              `ade-451-${name}-${variant}-${language}-${width}.png`,
+            ),
+            animations: "disabled",
+            fullPage: true,
+          });
+        };
+        const { agent, agentPlain } = words.introductions;
+        const text = control ? agent : agentPlain;
+        await expect(field).toHaveValue(text);
+        await expect(field).toHaveAccessibleDescription(own.reads);
+        await expect(field).toHaveAttribute("maxlength", "4000");
+        // A single agent has no first message: that would be a turn of its own.
+        await expect(box.getByLabel(words.task, { exact: true })).toHaveCount(
+          0,
+        );
+        // The account's models have arrived: the settings are drawn in full.
+        await expect(
+          box.getByRole("combobox", { name: words.model, exact: true }),
+        ).toContainText("Claude Opus 5.5");
+        await frame("agents");
+
+        await chooseClient("Antigravity");
+        await expect(field).toHaveValue(text);
+        await expect(field).toHaveAccessibleDescription(own.unchecked);
+        await expect(box.getByText(own.reads, { exact: true })).toHaveCount(0);
+        await frame("antigravity");
+        await chooseClient("Claude Code");
+        await expect(field).toHaveAccessibleDescription(own.reads);
+
+        await button(words.next).click();
+        const planned = plannedTask(box, own.line);
+        await expect(planned).toHaveCount(1);
+        await expect(planned.locator("summary")).toHaveText(own.field);
+        await planned.locator("summary").click();
+        await expect(planned.locator("p")).toBeVisible();
+        expect(await planned.locator("p").textContent()).toBe(text);
+        expect(await brokenWords(planned.locator("p"))).toEqual([]);
+        await frame("plan");
+
+        await button(words.create).click();
+        await expect(
+          page.getByRole("tabpanel", { name: own.overview, exact: true }),
+        ).toBeVisible();
+        const roles = await createdRoles(page);
+        expect(
+          roles.map(({ key, prompt, introduction }) => ({
+            key,
+            prompt,
+            introduction,
+          })),
+        ).toEqual([{ key: "agent", prompt: undefined, introduction: text }]);
+      });
+    }
+  }
+}
+
+test("the single agent's own introduction is sent as the person wrote it", async ({
+  page,
+}) => {
+  const { words, own, box, button, field } = await openSingleAgent(
+    page,
+    "ru",
+    1440,
+    true,
+  );
+  await field.fill("Отвечай коротко");
+  await button(words.next).click();
+  const planned = plannedTask(box, own.line);
+  await expect(planned).toHaveCount(1);
+  expect(await planned.locator("p").textContent()).toBe("Отвечай коротко");
+  await button(words.create).click();
+  await expect(
+    page.getByRole("tabpanel", { name: own.overview, exact: true }),
+  ).toBeVisible();
+  const [role] = await createdRoles(page);
+  expect(role?.introduction).toBe("Отвечай коротко");
+});
+
+test("an emptied introduction of the single agent sends nothing", async ({
+  page,
+}) => {
+  const { words, own, box, button, field } = await openSingleAgent(
+    page,
+    "ru",
+    1440,
+    true,
+  );
+  await field.fill(" ");
+  await button(words.next).click();
+  await expect(button(words.create)).toBeEnabled();
+  await expect(box.locator(".wizard-first-task")).toHaveCount(0);
+  await button(words.create).click();
+  await expect(
+    page.getByRole("tabpanel", { name: own.overview, exact: true }),
+  ).toBeVisible();
+  const [role] = await createdRoles(page);
+  expect(role?.key).toBe("agent");
+  expect(role).not.toHaveProperty("introduction");
+});
+
+test("a team chosen after the single agent leaves its introduction behind", async ({
+  page,
+}) => {
+  const { words, own, box, button, field } = await openSingleAgent(
+    page,
+    "ru",
+    1440,
+    true,
+  );
+  await field.fill("Отвечай коротко");
+  await box.getByRole("radio", { name: own.team }).check();
+  await expect(field).toHaveCount(0);
+  await button(words.next).click();
+  await expect(plannedTask(box, /^Роль «ПМ»/)).toHaveCount(1);
+  await button(words.create).click();
+  await teamCreated(page);
+  const roles = await createdRoles(page);
+  expect(roles.map((role) => role.key)).toEqual(["pm", "lead"]);
+  for (const role of roles) expect(role).not.toHaveProperty("introduction");
 });

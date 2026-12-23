@@ -18,6 +18,12 @@ use crate::{
 };
 
 pub(crate) const WORKTREE_UNLOCK_OP: &str = "worktree.unlock";
+pub(crate) const WORKTREE_MEND_OP: &str = "worktree.mend";
+
+/// Git steps that the core starts on its own account. No client sees their receipts.
+pub(crate) fn is_internal(op: &str) -> bool {
+    matches!(op, WORKTREE_UNLOCK_OP | WORKTREE_MEND_OP)
+}
 
 /// The validated request identity. Modules resolve the target, attach its
 /// scope and run their precondition checks before calling `admit`.
@@ -148,7 +154,7 @@ impl Receipt {
 }
 
 pub(crate) fn operation(row: OperationRecord) -> Option<Operation> {
-    if row.request.op == WORKTREE_UNLOCK_OP {
+    if is_internal(&row.request.op) {
         return None;
     }
     let outcome = match row.finished {
@@ -196,6 +202,7 @@ pub(super) fn get_visible(
     agents: bool,
     accounts: bool,
     create_project: bool,
+    profile_recovery: bool,
 ) -> Result<Operation, Error<ErrorCode>> {
     match store.lookup(id).map_err(|_| internal())? {
         OperationLookup::Missing => Err(super::not_found("operation", id)),
@@ -204,6 +211,7 @@ pub(super) fn get_visible(
             authorize(principal, "operation.get", &row)?;
             let op = row.request.op.as_str();
             if (!accounts && crate::wire::accounts::OPS.contains(&op))
+                || (!profile_recovery && crate::wire::accounts::PROFILE_RECOVERY_OPS.contains(&op))
                 || (!agents && crate::wire::agents::OPS.contains(&op))
                 || (!create_project && crate::wire::projects::CREATE_OPS.contains(&op))
             {

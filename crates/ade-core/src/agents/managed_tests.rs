@@ -410,6 +410,96 @@ fn replays_recorded_claude_approval_results_resume_and_transcript() {
 }
 
 #[test]
+fn permission_follows_the_requests_and_not_the_hooks() {
+    use crate::agents::claude::{Generation, LaunchedGeneration};
+    use crate::wire::agents::{AdapterState, ReportArgs};
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, _output, _frames) = fixture(root.path());
+    let mut role = Generation::launched(LaunchedGeneration {
+        binding: serde_json::from_value(json!({
+            "role_id": "01a254bc-f780-7009-8009-5eed00000009",
+            "client": "claude_code", "session_mode": "new",
+            "session": {"client": "claude_code", "id": id(9),
+                        "verification": "pending", "resumable": false},
+            "state": "starting", "state_since": "2026-12-16T00:00:00Z",
+            "notes": ["managed_dialogue"],
+        }))
+        .unwrap(),
+        generation: 1,
+        home: root.path().to_owned(),
+        previous: None,
+        prompt_passed: false,
+        reports_enabled: true,
+    });
+    let hook = |role: &mut Generation, event: &str| {
+        let report: ReportArgs = serde_json::from_value(json!({
+            "terminal_id": "01a254bc-f780-7006-8006-5eed00000006", "generation": 1,
+            "source": "claude_hook", "event": event, "truncated": false, "payload_bytes": 2,
+            "payload": {"hook_event_name": event, "session_id": id(9), "source": "startup"},
+        }))
+        .unwrap();
+        role.report(&report, 1);
+    };
+    let ask = |runtime: &mut Runtime, request: &str| {
+        runtime
+            .frame(&json!({
+                "type":"control_request", "request_id":request,
+                "request":{"subtype":"can_use_tool", "tool_name":"Bash", "input":{}}
+            }))
+            .unwrap();
+    };
+    let decide = |runtime: &mut Runtime, request: &str, allow: bool| {
+        runtime
+            .action(&DialogueTurnAction::Decide {
+                request_id: request.into(),
+                allow,
+            })
+            .unwrap();
+    };
+    let look = |runtime: &mut Runtime, role: &mut Generation| {
+        let permission = runtime.permission();
+        if let Some(permission) = permission {
+            role.permission(permission, 1);
+        }
+        (permission, role.binding.state)
+    };
+
+    hook(&mut role, "SessionStart");
+    hook(&mut role, "UserPromptSubmit");
+    assert_eq!(look(&mut runtime, &mut role), (None, AdapterState::Running));
+    // The hook is a moment ahead of the request.
+    hook(&mut role, "PermissionRequest");
+    let waiting = AdapterState::WaitingApproval;
+    assert_eq!(look(&mut runtime, &mut role), (None, waiting));
+    ask(&mut runtime, "first");
+    ask(&mut runtime, "second");
+    assert_eq!(
+        look(&mut runtime, &mut role),
+        (Some(Permission::Asked), waiting)
+    );
+    assert_eq!(
+        look(&mut runtime, &mut role),
+        (Some(Permission::Waits), waiting)
+    );
+    // The first tool has run, and the second request still waits.
+    decide(&mut runtime, "first", true);
+    hook(&mut role, "PostToolUse");
+    assert_eq!(role.binding.state, AdapterState::Running);
+    assert_eq!(
+        look(&mut runtime, &mut role),
+        (Some(Permission::Asked), waiting)
+    );
+    // A denial brings no hook.
+    decide(&mut runtime, "second", false);
+    assert_eq!(
+        look(&mut runtime, &mut role),
+        (Some(Permission::Settled), AdapterState::Running)
+    );
+    assert_eq!(look(&mut runtime, &mut role), (None, AdapterState::Running));
+}
+
+#[test]
 fn uncertain_vendor_write_holds_the_queue_until_reconciled() {
     let root = tempfile::tempdir().unwrap();
     let (mut runtime, output, _frames) = fixture(root.path());
@@ -434,5 +524,642 @@ fn uncertain_vendor_write_holds_the_queue_until_reconciled() {
     runtime.queue.recover(Some(&transcript));
     assert_eq!(runtime.queue.0[0].view.state, State::Interrupted);
     runtime.tick(None, false).unwrap();
+    assert_eq!(output.try_recv().unwrap()["uuid"], id(2).to_string());
+}
+
+fn asks(runtime: &mut Runtime, request: &str, tool: &str, input: &Value) {
+    runtime
+        .frame(&json!({
+            "type": "control_request", "request_id": request,
+            "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}
+        }))
+        .unwrap();
+}
+
+fn shown(runtime: &mut Runtime) -> ManagedApprovalView {
+    runtime
+        .action(&DialogueTurnAction::Status { id: None })
+        .unwrap()
+        .approval
+        .unwrap()
+}
+
+fn decide(request: &str, allow: bool) -> DialogueTurnAction {
+    DialogueTurnAction::Decide {
+        request_id: request.into(),
+        allow,
+    }
+}
+
+fn allow(request: &str, input_bytes: usize, answers: Option<Value>) -> DialogueTurnAction {
+    DialogueTurnAction::Allow {
+        request_id: request.into(),
+        input_bytes,
+        answers: answers.map(|answers| serde_json::from_value(answers).unwrap()),
+    }
+}
+
+/// A `Write` whose JSON text has exactly `bytes` bytes, its text made of `letter`.
+fn write_of(bytes: usize, letter: char) -> Value {
+    let input = |content: String| json!({"content": content, "file_path": "notes.md"});
+    let room = bytes - input(String::new()).to_string().len();
+    let mut content = letter.to_string().repeat(room / letter.len_utf8());
+    content.push_str(&"a".repeat(room % letter.len_utf8()));
+    let input = input(content);
+    assert_eq!(input.to_string().len(), bytes);
+    input
+}
+
+/// Reads the waiting request as a page does.
+fn read_whole(runtime: &mut Runtime, request: &str) -> (String, usize) {
+    let (mut text, mut offset, mut parts) = (String::new(), 0, 0);
+    loop {
+        let part = runtime
+            .action(&DialogueTurnAction::Input {
+                request_id: request.into(),
+                offset,
+            })
+            .unwrap()
+            .input_part
+            .unwrap();
+        assert_eq!((part.request_id.as_str(), part.offset), (request, offset));
+        assert!(part.text.len() <= PART_BYTES);
+        text.push_str(&part.text);
+        parts += 1;
+        match part.next {
+            Some(next) => offset = next,
+            None => return (text, parts),
+        }
+    }
+}
+
+#[test]
+fn a_request_within_the_shown_size_is_allowed_as_it_stands() {
+    let root = tempfile::tempdir().unwrap();
+    for letter in ['a', 'ж'] {
+        let (mut runtime, output, _frames) = fixture(root.path());
+        let input = write_of(16_384, letter);
+        asks(&mut runtime, "whole", "Write", &input);
+        let view = shown(&mut runtime);
+        assert!(view.can_allow);
+        assert_eq!(view.input, input.to_string());
+        assert_eq!(view.input_bytes, Some(16_384));
+        assert!(view.fields.is_none() && view.allow_after.is_none());
+        runtime.action(&decide("whole", true)).unwrap();
+        assert_eq!(
+            output.try_recv().unwrap()["response"]["response"]["updatedInput"],
+            input
+        );
+    }
+}
+
+#[test]
+fn a_larger_request_is_allowed_only_by_a_reader_that_holds_all_of_it() {
+    let root = tempfile::tempdir().unwrap();
+    // One byte over; as many Cyrillic characters as the limit has bytes; the last size kept.
+    for (bytes, letter) in [
+        (16_385, 'a'),
+        (16_385, 'ж'),
+        (2 * 16_384, 'ж'),
+        (MAX_INPUT_BYTES, 'ж'),
+    ] {
+        let (mut runtime, output, _frames) = fixture(root.path());
+        let input = write_of(bytes, letter);
+        asks(&mut runtime, "large", "Write", &input);
+        let view = shown(&mut runtime);
+        assert!(!view.can_allow);
+        assert_eq!(view.allow_after, Some(ManagedAllowAfter::Whole));
+        assert_eq!(view.input_bytes, Some(bytes));
+        assert!((SHOWN_BYTES - 1..=SHOWN_BYTES).contains(&view.input.len()));
+        if bytes == SHOWN_BYTES + 1 {
+            // Only the closing brace is cut, so the start still names the file.
+            assert_eq!(format!("{}}}", view.input), input.to_string());
+        } else {
+            // The cut text ends before the path, so the field comes beside it.
+            assert!(!view.input.contains("notes.md"));
+        }
+        let fields = view.fields.unwrap();
+        assert_eq!(fields[0].name, "content");
+        assert!(fields[0].text.len() <= FIELD_BYTES);
+        assert_eq!(fields[0].bytes, input["content"].as_str().unwrap().len());
+        assert_eq!(fields[1].text, "notes.md");
+
+        for early in [
+            decide("large", true),
+            allow("large", 0, None),
+            allow("large", SHOWN_BYTES, None),
+            allow("large", bytes - 1, None),
+        ] {
+            let refused = runtime.action(&early);
+            assert_eq!(
+                refused.err().unwrap().details["reason"],
+                "approval_requires_input"
+            );
+        }
+        assert!(output.try_recv().is_err());
+
+        let (text, parts) = read_whole(&mut runtime, "large");
+        assert_eq!(text, input.to_string());
+        assert!(parts >= bytes.div_ceil(PART_BYTES));
+        runtime.action(&allow("large", bytes, None)).unwrap();
+        assert_eq!(
+            output.try_recv().unwrap()["response"]["response"]["updatedInput"],
+            input
+        );
+    }
+}
+
+#[test]
+fn a_request_over_the_upper_limit_is_shown_by_its_start_and_only_denied() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    asks(
+        &mut runtime,
+        "huge",
+        "Write",
+        &write_of(MAX_INPUT_BYTES + 1, 'a'),
+    );
+    let view = shown(&mut runtime);
+    assert!(!view.can_allow && view.allow_after.is_none());
+    assert_eq!(view.input_bytes, Some(MAX_INPUT_BYTES + 1));
+    assert_eq!(view.fields.unwrap()[1].text, "notes.md");
+    let kept = runtime.transport.approvals.front().unwrap();
+    assert!(kept.input.is_null() && kept.text.len() <= SHOWN_BYTES);
+    let read = runtime.action(&DialogueTurnAction::Input {
+        request_id: "huge".into(),
+        offset: 0,
+    });
+    assert_eq!(read.err().unwrap().details["reason"], "approval_too_large");
+    assert!(
+        runtime
+            .action(&allow("huge", MAX_INPUT_BYTES + 1, None))
+            .is_err()
+    );
+    runtime.action(&decide("huge", false)).unwrap();
+    assert_eq!(
+        output.try_recv().unwrap()["response"]["response"]["behavior"],
+        "deny"
+    );
+}
+
+#[test]
+fn a_part_belongs_to_the_waiting_request_and_begins_at_a_character() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    asks(&mut runtime, "first", "Write", &write_of(40_000, 'ж'));
+    asks(&mut runtime, "second", "Write", &write_of(20_000, 'ж'));
+    let read = |runtime: &mut Runtime, request: &str, offset| {
+        runtime.action(&DialogueTurnAction::Input {
+            request_id: request.into(),
+            offset,
+        })
+    };
+    // The name and its quotes are ASCII, then come letters of two bytes.
+    let inside = "{\"content\":\"".len() + 1;
+    for offset in [inside, 40_000, usize::MAX] {
+        let refused = read(&mut runtime, "first", offset).err().unwrap();
+        assert_eq!(refused.details["pointer"], "/args/action/offset");
+    }
+    assert!(read(&mut runtime, "first", inside - 1).is_ok());
+    assert!(read(&mut runtime, "second", 0).is_err());
+
+    // Answered while another window still reads it, then withdrawn by the client.
+    runtime.action(&decide("first", false)).unwrap();
+    output.try_recv().unwrap();
+    for gone in [
+        read(&mut runtime, "first", inside - 1),
+        runtime.action(&allow("first", 40_000, None)),
+    ] {
+        assert_eq!(gone.err().unwrap().details["reason"], "approval_changed");
+    }
+    assert!(read(&mut runtime, "second", 0).is_ok());
+    runtime
+        .frame(&json!({"type": "control_cancel_request", "request_id": "second"}))
+        .unwrap();
+    for gone in [
+        read(&mut runtime, "second", 0),
+        runtime.action(&allow("second", 20_000, None)),
+    ] {
+        assert_eq!(gone.err().unwrap().details["reason"], "approval_changed");
+    }
+    assert!(output.try_recv().is_err());
+}
+
+fn questions() -> Value {
+    json!({"questions": [
+        {"question": "Which format?", "header": "Format", "multiSelect": false, "options": [
+            {"label": "Summary", "description": "Short"},
+            {"label": "Detailed", "description": "Long"}]},
+        {"question": "Which sections?", "header": "Sections", "multiSelect": true, "options": [
+            {"label": "Introduction", "description": ""},
+            {"label": "Method", "description": ""},
+            {"label": "Conclusion", "description": ""}]},
+    ], "metadata": {"source": "remember"}})
+}
+
+#[test]
+fn answers_to_the_agents_questions_go_back_as_its_labels() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    let asked_bytes = questions().to_string().len();
+    for (given, first, second) in [
+        (
+            json!([{"choices": [1]}, {"choices": [0]}]),
+            "Detailed",
+            "Introduction",
+        ),
+        (
+            json!([{"choices": [0]}, {"choices": [2, 0]}]),
+            "Summary",
+            "Introduction, Conclusion",
+        ),
+        (
+            json!([{"choices": [], "own": " A table "}, {"choices": [1], "own": "Sources"}]),
+            "A table",
+            "Method, Sources",
+        ),
+    ] {
+        asks(&mut runtime, "asked", QUESTION_TOOL, &questions());
+        let view = shown(&mut runtime);
+        assert!(!view.can_allow);
+        assert_eq!(view.allow_after, Some(ManagedAllowAfter::Answers));
+        runtime
+            .action(&allow("asked", asked_bytes, Some(given)))
+            .unwrap();
+        let sent = output.try_recv().unwrap();
+        assert_eq!(sent["response"]["request_id"], "asked");
+        assert_eq!(
+            sent["response"]["response"],
+            json!({"behavior": "allow", "updatedInput": {
+                "questions": questions()["questions"],
+                "answers": {"Which format?": first, "Which sections?": second},
+            }})
+        );
+    }
+}
+
+#[test]
+fn an_answer_that_does_not_fit_its_question_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    asks(&mut runtime, "asked", QUESTION_TOOL, &questions());
+    let asked_bytes = questions().to_string().len();
+    let fits = json!({"choices": [0]});
+    for (given, pointer) in [
+        (json!([]), "/args/action/answers"),
+        (json!([fits]), "/args/action/answers"),
+        (json!([{"choices": []}, fits]), "/args/action/answers/0"),
+        (json!([{"choices": [0, 1]}, fits]), "/args/action/answers/0"),
+        (
+            json!([{"choices": [0], "own": "And"}, fits]),
+            "/args/action/answers/0",
+        ),
+        (
+            json!([{"choices": [], "own": " \n"}, fits]),
+            "/args/action/answers/0",
+        ),
+        (json!([fits, {"choices": [3]}]), "/args/action/answers/1"),
+        (json!([fits, {"choices": [1, 1]}]), "/args/action/answers/1"),
+        (
+            json!([fits, {"choices": [], "own": "я".repeat(OWN_ANSWER_CHARS + 1)}]),
+            "/args/action/answers/1",
+        ),
+    ] {
+        let refused = runtime.action(&allow("asked", asked_bytes, Some(given)));
+        assert_eq!(refused.err().unwrap().details["pointer"], pointer);
+    }
+    for bare in [decide("asked", true), allow("asked", asked_bytes, None)] {
+        assert_eq!(
+            runtime.action(&bare).err().unwrap().details["reason"],
+            "approval_requires_input"
+        );
+    }
+    assert!(output.try_recv().is_err());
+    runtime.action(&decide("asked", false)).unwrap();
+    output.try_recv().unwrap();
+
+    // Answers to a request that asks nothing, and questions that cannot be told apart.
+    asks(&mut runtime, "read", "Read", &json!({"file_path": "a.md"}));
+    assert!(
+        runtime
+            .action(&allow("read", 20, Some(json!([fits]))))
+            .is_err()
+    );
+    runtime.action(&decide("read", true)).unwrap();
+    output.try_recv().unwrap();
+    let twice = &questions()["questions"][0];
+    for unreadable in [json!([]), json!([twice, twice]), json!("Which format?")] {
+        asks(
+            &mut runtime,
+            "odd",
+            QUESTION_TOOL,
+            &json!({"questions": unreadable}),
+        );
+        let view = shown(&mut runtime);
+        assert!(!view.can_allow && view.allow_after.is_none());
+        runtime.action(&decide("odd", false)).unwrap();
+        output.try_recv().unwrap();
+    }
+}
+
+#[test]
+fn the_line_of_a_recovery_is_one_turn_of_adehqs_own() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    let free = (false, false);
+    runtime.transport.ready = false;
+    assert_eq!(
+        runtime.go_on(id(5), "go on", free, None).unwrap(),
+        GoOn::Later
+    );
+    runtime.transport.ready = true;
+    // A move or a handover holds the queue.
+    let held = runtime.go_on(id(5), "go on", (true, false), None);
+    assert_eq!(held.unwrap(), GoOn::Later);
+    assert!(output.try_recv().is_err());
+
+    assert_eq!(
+        runtime.go_on(id(5), "go on", free, None).unwrap(),
+        GoOn::Submitted
+    );
+    let written = output.try_recv().unwrap();
+    assert_eq!(written["uuid"], id(5).to_string());
+    assert_eq!(written["message"]["content"], "go on");
+    // Saved before Claude could read it, and adehq's own.
+    let saved = Queue::load(&runtime.path).unwrap();
+    assert_eq!(saved.0[0].view.state, State::Submitting);
+    assert_eq!(saved.0[0].from, Some(TaskActor::Core));
+    // A second look, or a reason that comes later, sends nothing more.
+    assert_eq!(
+        runtime.go_on(id(5), "go on", free, None).unwrap(),
+        GoOn::Submitted
+    );
+    let late = runtime.go_on(id(5), "go on", free, Some("policy"));
+    assert_eq!(late.unwrap(), GoOn::Submitted);
+    // A core that stopped now reads the same queue: carried, and not known to have arrived.
+    assert_eq!(saved.received(id(5), None), Some(false));
+    let transcript = root.path().join("transcript.jsonl");
+    fs::write(
+        &transcript,
+        format!("{}\n", json!({"type":"user", "uuid":id(5)})),
+    )
+    .unwrap();
+    assert_eq!(saved.received(id(5), Some(&transcript)), Some(true));
+    assert_eq!(saved.received(id(6), Some(&transcript)), None);
+
+    runtime
+        .frame(&json!({
+            "type":"user", "uuid":id(5), "session_id":id(9), "isReplay":true,
+        }))
+        .unwrap();
+    assert_eq!(
+        runtime.go_on(id(5), "go on", free, None).unwrap(),
+        GoOn::Received
+    );
+    assert!(!runtime.queue.last_complete());
+    runtime
+        .frame(&json!({
+            "type":"result", "session_id":id(9), "subtype":"success", "user_message_uuid":id(5),
+        }))
+        .unwrap();
+    assert!(runtime.queue.last_complete());
+    assert!(output.try_recv().is_err());
+}
+
+#[test]
+fn the_line_of_a_recovery_yields_to_whatever_goes_on_already() {
+    type Set = fn(&mut Runtime);
+    let cases: [(&str, Set, bool, Option<&'static str>, &str); 6] = [
+        (
+            "the person's message waits in the queue",
+            |runtime| {
+                runtime.action(&submit(id(1), "mine")).unwrap();
+            },
+            false,
+            None,
+            "person_wrote",
+        ),
+        (
+            "an earlier turn is uncertain",
+            |runtime| {
+                runtime.queue.0.push(Turn::new(id(1), "first", false));
+                runtime.queue.0[0].view.state = State::Unknown;
+            },
+            false,
+            None,
+            "unconfirmed_turn",
+        ),
+        (
+            "the agent asks for a permission",
+            |runtime| {
+                asks(
+                    runtime,
+                    "approval",
+                    "Read",
+                    &json!({"file_path":"notes.md"}),
+                )
+            },
+            false,
+            None,
+            "waiting",
+        ),
+        ("the agent works", |_| {}, true, None, "working"),
+        ("the switch is off", |_| {}, false, Some("policy"), "policy"),
+        (
+            "the account has no room",
+            |_| {},
+            false,
+            Some("account"),
+            "account",
+        ),
+    ];
+    for (case, set, began, kept, reason) in cases {
+        let root = tempfile::tempdir().unwrap();
+        let (mut runtime, output, _frames) = fixture(root.path());
+        set(&mut runtime);
+        assert_eq!(
+            runtime.go_on(id(5), "go on", (false, began), kept).unwrap(),
+            GoOn::Kept(reason),
+            "{case}"
+        );
+        assert!(output.try_recv().is_err(), "{case}");
+        assert_eq!(runtime.queue.received(id(5), None), None, "{case}");
+    }
+}
+
+/// A standing role's line has its row in the history before its turn is in the queue, so a core
+/// that stops at any point leaves both telling the same.
+#[test]
+fn the_row_of_a_line_comes_before_its_turn_and_the_turn_before_claude() {
+    let free = (false, false);
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    let path = runtime.path.clone();
+    let saved = || Queue::load(&path).unwrap().received(id(5), None);
+
+    // The core stops before the row, or cannot write it: nothing is sent.
+    let failed = runtime.go_on_with(id(5), "go on", free, None, || Err(internal()));
+    assert!(failed.is_err());
+    assert_eq!(saved(), None);
+    assert!(output.try_recv().is_err());
+
+    // After the row the queue does not have the turn yet: never sent.
+    let step = runtime.go_on_with(id(5), "go on", free, None, || {
+        assert_eq!(saved(), None);
+        assert!(output.try_recv().is_err());
+        Ok(())
+    });
+    assert_eq!(step.unwrap(), GoOn::Submitted);
+    // After the turn is saved, nothing says whether it arrived.
+    assert_eq!(saved(), Some(false));
+    assert_eq!(output.try_recv().unwrap()["uuid"], id(5).to_string());
+    assert!(!runtime.received(id(5)));
+    let replay = json!({"type":"user","uuid":id(5),"session_id":id(9),"isReplay":true});
+    runtime.frame(&replay).unwrap();
+    assert!(runtime.received(id(5)));
+}
+
+#[test]
+fn a_line_that_is_held_back_leaves_no_row() {
+    type Set = fn(&mut Runtime);
+    let cases: [(Set, GoOn); 4] = [
+        (
+            |runtime| {
+                runtime.action(&submit(id(1), "mine")).unwrap();
+            },
+            GoOn::Kept("person_wrote"),
+        ),
+        (
+            |runtime| asks(runtime, "approval", "Read", &json!({"file_path":"a.md"})),
+            GoOn::Kept("waiting"),
+        ),
+        (
+            |runtime| {
+                runtime.queue.0.push(Turn::new(id(1), "first", false));
+                runtime.queue.0[0].view.state = State::Unknown;
+            },
+            GoOn::Kept("unconfirmed_turn"),
+        ),
+        (|runtime| runtime.transport.ready = false, GoOn::Later),
+    ];
+    for (set, expected) in cases {
+        let root = tempfile::tempdir().unwrap();
+        let (mut runtime, output, _frames) = fixture(root.path());
+        set(&mut runtime);
+        let step = runtime.go_on_with(id(5), "go on", (false, false), None, || {
+            panic!("a row for a line that does not go out")
+        });
+        assert_eq!(step.unwrap(), expected);
+        assert!(output.try_recv().is_err());
+    }
+}
+
+#[test]
+fn the_persons_message_counts_from_the_queue_until_claude_reports_it() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    let received =
+        |id: Uuid| json!({"type":"user","uuid":id,"session_id":self::id(9),"isReplay":true});
+    assert!(!runtime.addressed());
+    // adehq's own line was submitted, and Claude never repeats it.
+    let line = runtime.go_on(id(5), "go on", (false, false), None);
+    assert_eq!(line.unwrap(), GoOn::Submitted);
+    assert!(!runtime.addressed());
+    runtime.frame(&received(id(5))).unwrap();
+    assert!(!runtime.addressed());
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, _output, _frames) = fixture(root.path());
+    runtime.action(&submit(id(1), "mine")).unwrap();
+    assert!(runtime.addressed());
+    runtime.tick(None, false).unwrap();
+    assert_eq!(runtime.queue.0[0].view.state, State::Submitting);
+    assert!(runtime.addressed());
+    runtime.frame(&received(id(1))).unwrap();
+    assert_eq!(runtime.queue.0[0].view.state, State::Running);
+    assert!(runtime.addressed());
+
+    // An earlier turn is uncertain: the message is held back, and the agent stands.
+    runtime.queue = Queue::default();
+    runtime
+        .queue
+        .0
+        .push(Turn::new(id(2), "before the stop", false));
+    runtime.queue.0[0].view.state = State::Unknown;
+    runtime.action(&submit(id(3), "mine too")).unwrap();
+    runtime.tick(None, false).unwrap();
+    assert!(!runtime.addressed());
+    drop(output);
+}
+
+#[test]
+fn only_the_persons_own_compact_goes_out_as_a_command() {
+    let first = |fill: &dyn Fn(&mut Runtime)| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut runtime, output, _frames) = fixture(root.path());
+        fill(&mut runtime);
+        runtime.tick(None, false).unwrap();
+        output.try_recv().unwrap()
+    };
+    for (typed, command) in [
+        ("/compact", "/compact"),
+        (" /compact \n", "/compact"),
+        ("/compact keep the plan", "/compact keep the plan"),
+        ("/compact\nkeep\nthe plan", "/compact keep\nthe plan"),
+    ] {
+        let message = first(&|runtime| {
+            runtime.action(&submit(id(1), typed)).unwrap();
+        });
+        assert_eq!(message["message"]["content"], command);
+        assert!(message.get("client_composed").is_none(), "{message}");
+    }
+    for typed in ["/clear", "/compaction", "/Compact", "please /compact"] {
+        let message = first(&|runtime| {
+            runtime.action(&submit(id(1), typed)).unwrap();
+        });
+        assert_eq!(message["message"]["content"], typed);
+        assert_eq!(message["client_composed"], true);
+    }
+    // A brief: a role's, or one without a sender.
+    for from in [Some(TaskActor::Core), None] {
+        let message = first(&|runtime| runtime.queue.initial("/compact", from.clone()));
+        assert_eq!(message["message"]["content"], "/compact");
+        assert_eq!(message["client_composed"], true);
+    }
+}
+
+#[test]
+fn a_recorded_compact_runs_while_the_context_is_compacted_and_settles_once() {
+    let recording: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/claude/recorded-compaction.json"
+    ))
+    .unwrap();
+    let frames = recording["command_frames"].as_array().unwrap();
+    let session = &frames[0]["frame"]["session_id"];
+    let command = frames
+        .iter()
+        .find_map(|record| record["frame"]["user_message_uuid"].as_str())
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    runtime.session = session.as_str().unwrap().into();
+    let command = Uuid::parse_str(command).unwrap();
+    runtime.action(&submit(command, "/compact")).unwrap();
+    runtime.action(&submit(id(2), "and now?")).unwrap();
+    runtime.tick(None, false).unwrap();
+    assert_eq!(output.try_recv().unwrap()["uuid"], command.to_string());
+
+    let mut states = Vec::new();
+    for record in frames {
+        assert!(output.try_recv().is_err());
+        runtime.frame(&record["frame"]).unwrap();
+        runtime.tick(None, false).unwrap();
+        let state = runtime.queue.0[0].view.state;
+        if states.last() != Some(&state) {
+            states.push(state);
+        }
+    }
+    assert_eq!(states, [State::Submitting, State::Running, State::Complete]);
+    // The next message goes out once Claude is idle again.
     assert_eq!(output.try_recv().unwrap()["uuid"], id(2).to_string());
 }

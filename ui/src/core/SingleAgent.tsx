@@ -7,6 +7,13 @@
 // terminal, as every other, is on «Терминалы»; «Диалог» opens its tab there with
 // the dialogue in view (ADE-83).
 import {
+  PermissionWarning,
+  RoleProfileFields,
+  WorktreeSandboxField,
+} from "./RoleControl";
+import { shownLanguage, type RoleLanguage } from "./answer-language";
+import { profilePatch, shownPermission } from "./role-permission";
+import {
   For,
   Loading,
   Show,
@@ -18,37 +25,74 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { SettingsSwitch } from "../components/SettingsSwitch";
+import { moveBlockedText } from "./moves";
 import { PastSessions, createPastSessions } from "./PastSessions";
 import { NoAccount } from "../accounts/NoAccount";
 import { createStarts } from "../accounts/StartAccounts";
-import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
+import {
+  ModelPicker,
+  createModelOptions,
+  heldModelOptions,
+} from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
+import { HooksQuestion } from "../clients/HooksQuestion";
 import type {
   Common_AccountClient,
   Common_AccountLimitWindow,
   Common_ControlApproval,
   Common_Terminal,
+  Common_Waits,
+  Owner_pages_proposal,
+  Common_RolePermission,
 } from "../ipc/wire.generated";
 import type { AccountActions, ControlActions } from "../data/projects-source";
 import { LimitRing } from "../overview/LimitRing";
 import { Card } from "../overview/parts";
-import { planReason } from "../accounts/AccountPlanStatus";
+import { planReason, usePlanMode } from "../accounts/AccountPlanStatus";
 import { CoreError, type CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
+import { createPress } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
-import { pendingApprovals } from "./approvals";
+import {
+  useWaiting,
+  type Waiting as WaitingList,
+  type WaitingRows,
+} from "../waiting/waiting";
+import {
+  ProposalRow,
+  ReadFailed,
+  Rows,
+  keepFocus,
+} from "../waiting/WaitingRows";
+import { minutesSince, pendingApprovals } from "./approvals";
 import {
   ApprovalRows,
   KeptConsents,
   keptConsents,
   useControlActions,
 } from "./ApprovalRows";
-import { createAction, ErrorMessage, Progress } from "./parts";
+import {
+  accountName,
+  changedAccount,
+  createUnnamedPress,
+  planClient,
+  planItem,
+  planPick,
+  type LaunchPreview,
+  unnamedReason,
+} from "./launch-account";
+import { createClientPrompts } from "./client-prompts";
+import { StartError } from "./StartError";
+import { createAction, ErrorMessage, PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
-import { adoptionReason, type RoleLaunchDefaults } from "./CoreRoleForm";
+import {
+  adoptionReason,
+  writesInDialogue,
+  type RoleLaunchDefaults,
+} from "./CoreRoleForm";
 import type { RoleAdoption } from "./RoleAdoption";
 
 const text = strings.terminal.single;
@@ -101,7 +145,7 @@ export function SingleAgent(props: {
     props.controls.setRoleView("terminal");
     props.onTerminals();
   };
-  const waiting = () => waitingFor(roleTab());
+  const waiting = () => roleTab()?.waits ?? null;
   // control.md section 10: the approvals agents need wait here too.
   const control = useControlActions();
   const owner = () => {
@@ -116,11 +160,33 @@ export function SingleAgent(props: {
       ? pendingApprovals(actions.approvals(), props.controls.projectId())
       : [];
   });
+  // Its tab for agents is hidden, so this project's proposals stand here.
+  const list = useWaiting();
+  const proposals = createMemo(() => {
+    const all = list?.proposals();
+    const projectId = props.controls.projectId();
+    return all
+      ? {
+          ...all,
+          rows: all.rows.filter((row) => row.project_id === projectId),
+          failed: all.failed.filter((id) => id === projectId),
+        }
+      : null;
+  });
   const anyWaiting = () =>
     waiting() !== null ||
     approvals().length > 0 ||
+    Boolean(proposals()?.rows.length || proposals()?.failed.length) ||
     keptConsents(props.controls.projectId()).length > 0;
   let top: HTMLDivElement | undefined;
+  const noteFocus = keepFocus(
+    () => top,
+    () => proposals()?.rows.map((row) => row.id) ?? [],
+    () =>
+      top?.querySelector<HTMLElement>(
+        ".ov-agent-waiting h3, .single-agent-waiting-none",
+      ),
+  );
   return (
     <section class="single-agent" aria-labelledby={heading}>
       <h3 id={heading} class="visually-hidden">
@@ -132,6 +198,7 @@ export function SingleAgent(props: {
         class="single-agent-top"
         data-waiting={anyWaiting() ? "" : undefined}
         ref={(element) => (top = element)}
+        onFocusIn={noteFocus}
       >
         <div class="single-agent-card">
           <Show when={client()}>
@@ -190,7 +257,8 @@ export function SingleAgent(props: {
           </Show>
           <Show when={props.controls.operationError()}>
             {(error) => (
-              <ErrorMessage
+              <StartError
+                controls={props.controls}
                 error={error()}
                 texts={() => adoptionReason(error())}
               />
@@ -236,12 +304,14 @@ export function SingleAgent(props: {
         </div>
         <Show when={anyWaiting()}>
           <AgentWaiting
-            kind={waiting()}
+            wait={waiting()}
             terminal={roleTab()}
             onOpen={toDialog}
             approvals={approvals()}
             actions={control()}
             projectId={props.controls.projectId()}
+            proposals={proposals()}
+            waiting={list}
             afterLast={() => () =>
               top?.querySelector<HTMLElement>(".single-agent-waiting-none")
             }
@@ -380,7 +450,7 @@ export function AgentIdle(props: {
           onClick={() => {
             const opening = !shown();
             setShown(opening);
-            // Keep the submit button focused while history loads.
+            // Keep the submit button focused while history or the account loads.
             if (opening)
               onSettled(() =>
                 (
@@ -424,6 +494,16 @@ function HandAgent(props: {
   const live = strings.team.roster.live;
   const client = () => props.terminal.hand_session!.client!;
   const [pending, setPending] = createSignal<RoleLaunchDefaults>();
+  const press = createPress();
+  const options = heldModelOptions(
+    createModelOptions(props.controls.accounts, () => {
+      const defaults = pending();
+      return defaults?.resume && defaults.account_id
+        ? { client: defaults.client, account_id: defaults.account_id }
+        : undefined;
+    }),
+    press.hold,
+  );
   let confirmStop: HTMLInputElement | undefined;
   let adoptButton: HTMLButtonElement | undefined;
   const adoption = props.adoption.forTerminal(
@@ -504,6 +584,7 @@ function HandAgent(props: {
             {(resume) => (
               <form
                 class="core-form"
+                onPointerDown={press.begin}
                 onSubmit={(event) => {
                   event.preventDefault();
                   if (!new FormData(event.currentTarget).has("confirm_stop"))
@@ -531,6 +612,7 @@ function HandAgent(props: {
                   <span>{live.confirmStop}</span>
                 </label>
                 <p class="muted">{live.confirmStopHint}</p>
+                <HooksQuestion live={options} />
                 <div class="core-form-actions">
                   <button
                     type="submit"
@@ -559,17 +641,16 @@ function HandAgent(props: {
   );
 }
 
-/** What the agent waits for from the owner: an answer, an approval, room. */
-type Waiting = "waiting_input" | "waiting_approval" | "at_limit";
-
-function waitingFor(terminal: Common_Terminal | undefined): Waiting | null {
-  const state = terminal?.agent?.state;
-  if (terminal?.state !== "running") return null;
-  return state === "waiting_input" ||
-    state === "waiting_approval" ||
-    state === "at_limit"
-    ? state
-    : null;
+/** What the agent waits for the owner with, in the words of its own page. */
+function waitText(terminal: Common_Terminal, wait: Common_Waits): string {
+  switch (wait.reason) {
+    case "move_blocked":
+      return moveBlockedText(terminal);
+    case "hooks_question":
+      return strings.terminal.role.hookStatus.asksShort;
+    default:
+      return text.waiting[wait.reason];
+  }
 }
 
 /**
@@ -577,28 +658,29 @@ function waitingFor(terminal: Common_Terminal | undefined): Waiting | null {
  * approvals of role control (control.md section 10).
  */
 function AgentWaiting(props: {
-  kind: Waiting | null;
+  wait: Common_Waits | null;
   terminal: Common_Terminal | undefined;
   onOpen: () => void;
   approvals: readonly Common_ControlApproval[];
   actions: ControlActions | null;
   projectId: string;
+  /** This project's part of what waits over all projects. */
+  proposals: WaitingRows<Owner_pages_proposal> | null;
+  waiting: WaitingList | null;
   afterLast: () => () => HTMLElement | null | undefined;
 }) {
-  const minutes = () => {
-    const since = props.terminal?.agent?.state_since;
-    return since
-      ? Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 60_000))
-      : 0;
-  };
   return (
     <Card
       area="agent-waiting"
       title={strings.overview.waiting.title}
-      count={(props.kind ? 1 : 0) + props.approvals.length}
+      count={
+        (props.wait ? 1 : 0) +
+        props.approvals.length +
+        (props.proposals?.rows.length ?? 0)
+      }
     >
-      <Show when={props.kind}>
-        {(kind) => (
+      <Show when={props.wait}>
+        {(wait) => (
           <ul class="ov-rows">
             <li>
               <button
@@ -608,16 +690,36 @@ function AgentWaiting(props: {
               >
                 <ArrowRight />
                 <span class="ov-row-main">
-                  {props.terminal?.account_move_blocked
-                    ? strings.terminal.role.moveBlocked(props.terminal.title)
-                    : text.waiting[kind()]}
+                  {props.terminal && waitText(props.terminal, wait())}
                 </span>
                 <span class="ov-row-meta">
-                  {strings.overview.ago(minutes())}
+                  {strings.overview.ago(minutesSince(wait().since))}
                 </span>
               </button>
             </li>
           </ul>
+        )}
+      </Show>
+      <Show when={props.waiting}>
+        {(waiting) => (
+          <>
+            <Show when={props.proposals?.failed.length}>
+              <ReadFailed
+                said={strings.waiting.failed.proposals(
+                  waiting().projectName(props.projectId) ?? "",
+                )}
+                onRetry={() => waiting().retry(props.projectId)}
+              />
+            </Show>
+            <Show when={props.proposals?.rows.length}>
+              <Rows
+                rows={props.proposals?.rows ?? []}
+                label={strings.waiting.kinds.proposals}
+              >
+                {(row) => <ProposalRow proposal={row()} waiting={waiting()} />}
+              </Rows>
+            </Show>
+          </>
         )}
       </Show>
       <KeptConsents projectId={props.projectId} />
@@ -648,7 +750,15 @@ function windowName(window: Common_AccountLimitWindow): string {
   return window.name;
 }
 
-type StartSelection = { id?: string; reason?: string; managed?: true };
+type StartSelection = {
+  id?: string;
+  reason?: string;
+  managed?: true;
+  /** The plan's own answer: the account with the client and the model it starts. */
+  preview?: LaunchPreview;
+  /** Asks the core once more; this answer stands until then. */
+  again: () => void;
+};
 
 export function createSingleStartSelection(
   controls: ProjectTerminalActions,
@@ -656,6 +766,8 @@ export function createSingleStartSelection(
   open: () => boolean,
 ) {
   const [selection, setSelection] = createSignal<StartSelection>();
+  const [asked, setAsked] = createSignal(0);
+  const again = () => setAsked((times) => times + 1);
   const { accounts, projectId } = controls;
   let previousActions: AccountActions | null = null;
   let previousClient: Common_AccountClient | undefined;
@@ -665,6 +777,8 @@ export function createSingleStartSelection(
       client: startClient(),
       version: accounts()?.projectRevision(projectId()),
       accounts: accounts()?.list(),
+      refusal: controls.operationError(),
+      asked: asked(),
     }),
     ({ actions, client }) => {
       // Account and plan events refresh the selection without clearing the rings.
@@ -688,8 +802,10 @@ export function createSingleStartSelection(
               });
               if (active) {
                 setSelection({
+                  again,
                   managed: true,
                   id: preview.next?.account_id,
+                  preview,
                   reason: preview.reason
                     ? planReason(preview.reason)
                     : undefined,
@@ -699,12 +815,13 @@ export function createSingleStartSelection(
             }
           }
           const { account } = await actions.resolve({ project_id, client });
-          if (active) setSelection({ id: account.id });
+          if (active) setSelection({ again, id: account.id });
         } catch (error) {
           if (!active) return;
           if (error instanceof CoreError) {
             if (error.code === "no_account") {
               setSelection({
+                again,
                 reason: text.limitsNoAccount(strings.accounts.clients[client]),
               });
               return;
@@ -712,6 +829,7 @@ export function createSingleStartSelection(
             const { account_id, reason } = error.payload.details;
             if (typeof account_id === "string") {
               setSelection({
+                again,
                 id: account_id,
                 reason:
                   typeof reason === "string" ? planReason(reason) : undefined,
@@ -719,7 +837,7 @@ export function createSingleStartSelection(
               return;
             }
           }
-          setSelection({ reason: text.limitsUnavailable });
+          setSelection({ again, reason: text.limitsUnavailable });
         }
       }
       void select();
@@ -858,24 +976,53 @@ export function StartForm(props: {
     props.initialClient ?? "claude_code",
   );
   const client = () => props.selectedClient ?? ownClient();
-  const past = createPastSessions(props.controls, () =>
-    props.open && !props.collapsed ? client() : undefined,
+  const press = createPress();
+  const past = createPastSessions(
+    props.controls,
+    () => (props.open && !props.collapsed ? client() : undefined),
+    press.hold,
   );
+  /** Read here where the page around the form does not show the selection itself. */
+  const ownSelection =
+    "selection" in props
+      ? undefined
+      : createSingleStartSelection(
+          props.controls,
+          client,
+          () => props.open && !props.collapsed,
+        );
+  const selection = () => props.selection ?? ownSelection?.();
   const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
+  const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
+  const mode = () => sandbox() ?? props.controls.savedSandbox("agent");
+  const [language, setLanguage] = createSignal<RoleLanguage>();
+  const [permission, setPermission] = createSignal<Common_RolePermission>();
+  const saved = () => props.controls.savedProfile("agent", startClient());
+  const linkedFolder = () => {
+    const source = past.selected();
+    const id = source ? source.worktree_id : folder();
+    return props.controls.worktrees().find((tree) => tree.id === id)?.id;
+  };
+  const linked = () => linkedFolder() !== undefined;
+  const sandboxBlocked = () =>
+    mode() === "worktree" &&
+    (!props.controls.worktreeSandbox()?.available || !linked());
   const ids = {
     title: createUniqueId(),
     lead: createUniqueId(),
     client: createUniqueId(),
     account: createUniqueId(),
+    planPick: createUniqueId(),
     folder: createUniqueId(),
+    warning: createUniqueId(),
     reason: createUniqueId(),
   };
   const starts = createStarts(
     props.controls.accounts,
     props.controls.projectId,
     supported,
-    () => props.open && !props.selection?.managed,
+    () => props.open && !selection()?.managed,
   );
   const resolved = () =>
     starts.starts()?.find((entry) => entry.client === client())?.start;
@@ -883,15 +1030,99 @@ export function StartForm(props: {
     (props.controls.accounts()?.list() ?? []).filter(
       (account) => account.client === selected,
     );
+  const [asked, setAsked] = createSignal(0);
+  const planMode = usePlanMode({
+    actions: props.controls.accounts,
+    projectId: props.controls.projectId,
+    asked,
+  });
+  /** The core has not named the account yet, so the form starts nothing. */
+  const naming = () =>
+    planMode() === "loading" ||
+    (planMode() === "managed" && selection() === undefined);
+  /** ADE-485: the plan's account; the core's answer to the last press is the newer one. */
+  const plannedAccount = () =>
+    selection()?.managed
+      ? (changedAccount(props.controls.operationError()) ?? selection()?.id)
+      : undefined;
+  // The press sends the account the form showed; the core refuses a changed one.
+  const shownPlanned = press.hold(plannedAccount);
+  /** The account picked by name, which the field's client keeps to itself. */
+  const [picked, setPicked] = createSignal<{
+    client: Common_AccountClient;
+    id: string;
+  }>();
+  const account = () => {
+    const choice = picked();
+    return choice?.client === client() ? choice.id : "";
+  };
+  const unnamed = createUnnamedPress(
+    () =>
+      planMode() !== "none" &&
+      !past.selected() &&
+      !account() &&
+      !plannedAccount(),
+  );
+  const unnamedWhy = press.hold(() =>
+    unnamed.waiting() && !naming()
+      ? unnamedReason(selection()?.preview)
+      : undefined,
+  );
+  /**
+   * On the plan's item the plan sets the client, the model and the effort. The selection reads the
+   * plan apart from the mode, so it decides where the mode's own read failed.
+   */
+  const byPlan = press.hold(
+    () =>
+      (planMode() === "managed" ||
+        (planMode() === "unknown" && Boolean(selection()?.managed))) &&
+      !past.selected() &&
+      !account(),
+  );
+  /** The client a press starts, which the rest of the form follows. */
+  const startClient = press.hold(
+    () =>
+      (byPlan() &&
+        planClient(
+          selection()?.preview?.next,
+          plannedAccount(),
+          props.controls.accounts()?.list(),
+        )) ||
+      client(),
+  );
+  // ADE-550: what «Как у клиента» means for the start that a press would make.
+  const clientPrompts = press.hold(
+    createClientPrompts({
+      client: props.controls.client,
+      resumes: () => Boolean(past.selected()),
+      args: () => {
+        if (!props.open || props.collapsed || naming()) return undefined;
+        const source = past.selected();
+        const from = source
+          ? (past.destination() ?? source.account_id)
+          : account() || shownPlanned();
+        const worktree = linkedFolder();
+        return {
+          client: startClient(),
+          project_id: props.controls.projectId(),
+          ...(from ? { account_id: from } : {}),
+          cwd: worktree
+            ? { kind: "worktree", worktree_id: worktree }
+            : { kind: "project" },
+          ...(managed() && writesInDialogue(startClient())
+            ? { managed: true }
+            : {}),
+        };
+      },
+    }),
+  );
   const launchOrder = () => {
-    if (props.selection?.managed) {
-      const account = props.controls
-        .accounts()
-        ?.list()
-        .find((entry) => entry.id === props.selection?.id);
-      return account
-        ? text.launchOrderAccount(account.label)
-        : text.launchOrder;
+    if (selection()?.managed) {
+      const nameOf = (id: string) => accountName(props.controls.accounts(), id);
+      const id = plannedAccount();
+      return id
+        ? strings.core.launchAccount.byPlan(nameOf(id))
+        : planItem(selection()?.preview, nameOf);
     }
     const start = resolved();
     return start?.kind === "account"
@@ -900,7 +1131,7 @@ export function StartForm(props: {
   };
   /** What stops the default start before the core is asked. */
   const blocked = () => {
-    if (props.selection?.managed) return undefined;
+    if (selection()?.managed) return undefined;
     const start = resolved();
     if (start?.kind === "notInstalled") {
       if (client() === "claude_code" && managed())
@@ -927,9 +1158,17 @@ export function StartForm(props: {
         hidden={props.collapsed}
         aria-labelledby={ids.title}
         aria-describedby={ids.lead}
+        onPointerDown={press.begin}
         onSubmit={(event) => {
           event.preventDefault();
-          if (past.loading() || busy() || blocked()) return;
+          if (
+            past.loading() ||
+            busy() ||
+            blocked() ||
+            sandboxBlocked() ||
+            naming()
+          )
+            return;
           const values = new FormData(event.currentTarget);
           const resume = past.resume();
           const account = resume
@@ -938,7 +1177,15 @@ export function StartForm(props: {
           const model = String(values.get("model") ?? "").trim();
           const effort = String(values.get("effort") ?? "");
           const folder = String(values.get("folder") ?? "");
-          const selected = client();
+          const selected = startClient();
+          const expected = shownPlanned();
+          // The plan may give an account by now, with a client nobody saw: this press only asks.
+          if (!resume && !account && planMode() !== "none" && !expected) {
+            setAsked((times) => times + 1);
+            selection()?.again();
+            unnamed.made();
+            return;
+          }
           props.controls.mutateRole(
             "agent.start",
             {
@@ -951,7 +1198,12 @@ export function StartForm(props: {
                     : strings.terminal.role.title,
               },
               client: selected,
-              ...(selected === "claude_code" && managed()
+              ...(sandbox() ? { sandbox: mode() } : {}),
+              ...profilePatch(selected, saved(), {
+                language: language(),
+                permission: permission(),
+              }),
+              ...(writesInDialogue(selected) && managed()
                 ? { managed: true }
                 : {}),
               ...(resume
@@ -961,7 +1213,11 @@ export function StartForm(props: {
                       ? { kind: "worktree" as const, worktree_id: folder }
                       : { kind: "project" as const },
                   }),
-              ...(account ? { account_id: account } : {}),
+              ...(account
+                ? { account_id: account }
+                : !resume && expected
+                  ? { expect_account_id: expected }
+                  : {}),
               ...(model ? { model } : {}),
               ...(effort ? { effort } : {}),
             },
@@ -1004,6 +1260,7 @@ export function StartForm(props: {
                 onChange={(selected) => {
                   if (!supported.includes(selected)) return;
                   setClient(selected);
+                  setPicked(undefined);
                   props.onClient?.(selected);
                 }}
               />
@@ -1011,20 +1268,38 @@ export function StartForm(props: {
           </div>
           <Show when={client()} keyed>
             {(selected) => {
-              const [account, setAccount] = createSignal("");
               const [model, setModel] = createSignal("");
               const [effort, setEffort] = createSignal("");
-              const options = createModelOptions(props.controls.accounts, () =>
-                props.open && !props.collapsed
-                  ? {
-                      client: selected,
-                      project_id: props.controls.projectId(),
-                      account_id: past.selected()
-                        ? (past.destination() ??
-                          past.selected()?.account_id ??
-                          undefined)
-                        : account() || undefined,
-                    }
+              const options = heldModelOptions(
+                createModelOptions(props.controls.accounts, () =>
+                  props.open && !props.collapsed
+                    ? {
+                        ...(byPlan() && shownPlanned()
+                          ? {
+                              client: startClient(),
+                              account_id: shownPlanned(),
+                            }
+                          : {
+                              client: selected,
+                              account_id: past.selected()
+                                ? (past.destination() ??
+                                  past.selected()?.account_id ??
+                                  undefined)
+                                : account() || undefined,
+                            }),
+                        project_id: props.controls.projectId(),
+                      }
+                    : undefined,
+                ),
+                press.hold,
+              );
+              const planLine = press.hold(() =>
+                byPlan()
+                  ? planPick(
+                      selection()?.preview?.next,
+                      plannedAccount(),
+                      options.options()?.models,
+                    )
                   : undefined,
               );
               return (
@@ -1036,6 +1311,7 @@ export function StartForm(props: {
                         id={ids.account}
                         class="start-account"
                         label={text.account}
+                        describedBy={planLine() ? ids.planPick : undefined}
                         name="account"
                         value={account()}
                         disabled={busy()}
@@ -1046,8 +1322,15 @@ export function StartForm(props: {
                             label: entry.label,
                           })),
                         ]}
-                        onChange={setAccount}
+                        onChange={(id) => setPicked({ client: selected, id })}
                       />
+                      <Show when={planLine()}>
+                        {(line) => (
+                          <small id={ids.planPick} class="handover-why">
+                            {line()}
+                          </small>
+                        )}
+                      </Show>
                     </div>
                   </Show>
                   <ModelPicker
@@ -1062,12 +1345,78 @@ export function StartForm(props: {
                     modelName="model"
                     effortName="effort"
                     disabled={busy()}
+                    planned={byPlan()}
                   />
+                  <HooksQuestion live={options} />
                 </>
               );
             }}
           </Show>
-          <Show when={client() === "claude_code"}>
+          <div class="worktree-sandbox-row">
+            <WorktreeSandboxField
+              value={mode()}
+              capability={props.controls.worktreeSandbox()}
+              busy={busy()}
+              linked={linked()}
+              fixedCheckout={Boolean(past.selected())}
+              change={setSandbox}
+            />
+            <Show when={!past.selected()}>
+              {/* The worktrees arrive on their own; the field waits for them
+                alone. */}
+              <Loading fallback={null}>
+                <div class="single-agent-field">
+                  <label for={ids.folder}>{strings.terminal.checkout}</label>
+                  <Dropdown
+                    id={ids.folder}
+                    label={strings.terminal.checkout}
+                    name="folder"
+                    value={folder()}
+                    disabled={busy()}
+                    options={[
+                      { value: "", label: strings.terminal.mainCheckout },
+                      ...props.controls.worktrees().map((worktree) => ({
+                        value: worktree.id,
+                        label: worktree.path,
+                      })),
+                    ]}
+                    onChange={setFolder}
+                  />
+                </div>
+              </Loading>
+            </Show>
+            <RoleProfileFields
+              client={startClient()}
+              language={shownLanguage(
+                startClient(),
+                saved().language,
+                language(),
+              )}
+              permission={shownPermission(
+                startClient(),
+                saved().permission,
+                permission(),
+              )}
+              busy={busy()}
+              folderTrustOff={props.controls.folderTrustOff()}
+              clientPrompts={clientPrompts()}
+              warningId={ids.warning}
+              changeLanguage={setLanguage}
+              changePermission={setPermission}
+            />
+          </div>
+          <PermissionWarning
+            id={ids.warning}
+            client={startClient()}
+            value={shownPermission(
+              startClient(),
+              saved().permission,
+              permission(),
+            )}
+            folderTrustOff={props.controls.folderTrustOff()}
+            clientPrompts={clientPrompts()}
+          />
+          <Show when={writesInDialogue(startClient())}>
             <SettingsSwitch
               class="single-agent-managed"
               label={strings.terminal.dialogue.composer.enable}
@@ -1076,45 +1425,23 @@ export function StartForm(props: {
               disabled={busy()}
             />
           </Show>
-          <Show when={!past.selected()}>
-            {/* The worktrees arrive on their own; the field waits for them
-              alone. */}
-            <Loading fallback={null}>
-              <div class="single-agent-field">
-                <label for={ids.folder}>{strings.terminal.checkout}</label>
-                <Dropdown
-                  id={ids.folder}
-                  label={strings.terminal.checkout}
-                  name="folder"
-                  value={folder()}
-                  disabled={busy()}
-                  options={[
-                    { value: "", label: strings.terminal.mainCheckout },
-                    ...props.controls.worktrees().map((worktree) => ({
-                      value: worktree.id,
-                      label: worktree.path,
-                    })),
-                  ]}
-                  onChange={setFolder}
-                />
-              </div>
-            </Loading>
-          </Show>
         </div>
         <PastSessions picker={past} disabled={busy()} />
         <div class="core-form-actions">
           <button
             type="submit"
             class="primary"
-            disabled={busy() || Boolean(blocked())}
-            aria-disabled={past.loading() ? "true" : undefined}
-            aria-busy={past.loading() ? "true" : undefined}
-            aria-describedby={blocked() ? ids.reason : undefined}
+            disabled={busy() || Boolean(blocked()) || sandboxBlocked()}
+            aria-disabled={past.loading() || naming() ? "true" : undefined}
+            aria-busy={past.loading() || naming() ? "true" : undefined}
+            aria-describedby={
+              blocked() || unnamedWhy() ? ids.reason : undefined
+            }
           >
-            <ClientMark client={client()} />
+            <ClientMark client={startClient()} />
             {past.selected()
               ? strings.terminal.past.submit
-              : client() === "codex"
+              : startClient() === "codex"
                 ? strings.shell.palette.actions.launchCodex
                 : text.start}
           </button>
@@ -1132,6 +1459,13 @@ export function StartForm(props: {
           >
             <NoAccount client={client()} id={ids.reason} />
           </Show>
+        )}
+      </Show>
+      <Show when={!props.collapsed && !blocked() && unnamedWhy()}>
+        {(why) => (
+          <PressNote id={ids.reason} presses={asked()}>
+            {why()}
+          </PressNote>
         )}
       </Show>
     </>

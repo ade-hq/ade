@@ -12,6 +12,8 @@ import {
   onSettled,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
+import { HooksQuestion } from "../clients/HooksQuestion";
+import { createModelOptions } from "../clients/ModelPicker";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientModel } from "../team/session";
 import type {
@@ -23,6 +25,14 @@ import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
 import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
+import { usePlanMode } from "../accounts/AccountPlanStatus";
+import {
+  accountName,
+  createLaunchPreview,
+  isPaused,
+  launchLine,
+  shownArgs,
+} from "./launch-account";
 import { ErrorMessage } from "./parts";
 import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
 import type { RoleAdoption } from "./RoleAdoption";
@@ -31,7 +41,8 @@ import {
   unverifiedLaunch,
   useRoleControl,
 } from "./RoleControl";
-import { roleStateLabel, UnreadMail } from "./RoleTabHeader";
+import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
+import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.team;
@@ -49,6 +60,7 @@ type Tone = "ok" | "warn" | "danger" | "muted";
 
 export function rosterTone(terminal: Common_Terminal): Tone {
   if (terminal.state === "lost") return "danger";
+  if (terminal.waits) return "warn";
   switch (terminal.agent?.state) {
     case "running":
       return "ok";
@@ -115,6 +127,7 @@ export function createRoleAccount(
 function RoleRow(props: {
   controls: ProjectTerminalActions;
   terminal: Common_Terminal;
+  sandbox?: true;
   onOpen: (terminalId: string) => void;
 }) {
   const nameId = createUniqueId();
@@ -147,10 +160,31 @@ function RoleRow(props: {
       </span>
       <span class="agent-row-identity">
         <AgentRowName id={nameId} name={title()}>
-          <UnreadMail shown={props.terminal.unread_mail} />
+          <UnreadMail
+            shown={props.terminal.unread_mail}
+            count={props.terminal.unread_mail_count}
+          />
+          <DeafMark shown={props.terminal.deaf} />
+          <HookStatusChip
+            terminal={props.terminal}
+            launchNoticeShown={
+              unverifiedLaunch(control(), props.terminal) !== null
+            }
+          />
         </AgentRowName>
         <Show when={control()}>
           {(current) => <RoleControlLine control={current()} id={controlId} />}
+        </Show>
+        <Show
+          when={
+            !props.sandbox &&
+            props.terminal.state === "running" &&
+            agent().sandbox === "worktree"
+          }
+        >
+          <span class="worktree-sandbox-mark">
+            {strings.worktreeSandbox.mark}
+          </span>
         </Show>
       </span>
       <span id={detailsId} class="agent-row-details">
@@ -199,7 +233,12 @@ function RosterLaunch(props: {
   const control = useRoleControl(() => props.roleId);
   const words = strings.control.role;
   return (
-    <Show when={unverifiedLaunch(control(), props.terminal.generation)}>
+    <Show
+      when={
+        !explainsLaunch(props.terminal) &&
+        unverifiedLaunch(control(), props.terminal)
+      }
+    >
       <div class="roster-launch" data-launch="unverified">
         <span class="agent-row-launch" role="status">
           {words.unverified}
@@ -224,6 +263,8 @@ export function startWaitingRole(
   controls: ProjectTerminalActions,
   role: Common_AdapterRole,
   onFailure?: () => void,
+  /** The account its row showed, in a project with a plan. */
+  shown: { expect_account_id?: string } = {},
 ) {
   controls.mutateRole(
     "agent.start",
@@ -234,6 +275,7 @@ export function startWaitingRole(
       cwd: { kind: "project" },
       ...(role.model ? { model: role.model } : {}),
       ...(role.effort ? { effort: role.effort } : {}),
+      ...shown,
     },
     undefined,
     onFailure,
@@ -250,7 +292,48 @@ function WaitingRow(props: {
   const live = text.roster.live;
   const control = useRoleControl(() => props.role.id);
   const title = () => rosterTitle(props.role.title, control());
-  const start = () => startWaitingRole(props.controls, props.role);
+  const planMode = usePlanMode({
+    actions: props.controls.accounts,
+    projectId: props.controls.projectId,
+  });
+  const launch = createLaunchPreview({
+    actions: props.controls.accounts,
+    args: () =>
+      planMode() === "managed"
+        ? {
+            project_id: props.controls.projectId(),
+            role_id: props.role.id,
+            session: "new",
+          }
+        : undefined,
+    version: () => [
+      props.controls.accounts()?.list(),
+      props.controls.accounts()?.projectRevision(props.controls.projectId()),
+      props.controls.operationError(),
+    ],
+  });
+  /** The core has not named the account yet, so a press starts nothing. */
+  const naming = () => planMode() === "loading" || launch.loading();
+  const account = () =>
+    (naming() ? strings.accounts.plan.checking : undefined) ??
+    launchLine(
+      launch.preview(),
+      "new",
+      undefined,
+      (id) => accountName(props.controls.accounts(), id),
+      // This row has no list of accounts to send the person to.
+      strings.core.paused.noPlanHere,
+    ) ??
+    live.accountAtLaunch;
+  const start = () => {
+    if (naming()) return;
+    startWaitingRole(
+      props.controls,
+      props.role,
+      undefined,
+      shownArgs(launch.preview()),
+    );
+  };
   return (
     <div
       class="agent-row agent-row-waiting"
@@ -264,7 +347,12 @@ function WaitingRow(props: {
         {agentShort(title())}
       </span>
       <span class="agent-row-identity">
-        <AgentRowName id={nameId} name={title()} />
+        <AgentRowName id={nameId} name={title()}>
+          <UnreadMail
+            shown={props.role.unread_mail}
+            count={props.role.unread_mail_count}
+          />
+        </AgentRowName>
         <Show when={control()}>
           {(current) => <RoleControlLine control={current()} />}
         </Show>
@@ -275,8 +363,12 @@ function WaitingRow(props: {
             {rosterModel(props.role)}
           </ClientName>
         </span>
-        <span class="agent-row-account" title={live.accountAtLaunch}>
-          {live.accountAtLaunch}
+        <span
+          class="agent-row-account"
+          data-paused={!naming() && isPaused(launch.preview()) ? "" : undefined}
+          title={account()}
+        >
+          {account()}
         </span>
         <span class="agent-row-state">
           <span class="agent-state" data-tone="muted">
@@ -290,6 +382,10 @@ function WaitingRow(props: {
           type="button"
           class="ov-button"
           disabled={props.controls.busy()}
+          // The way to the role focuses this button once, maybe before the
+          // name is in, and a disabled one takes no focus.
+          aria-disabled={naming() ? "true" : undefined}
+          aria-busy={naming() ? "true" : undefined}
           aria-label={live.start(title())}
           onClick={start}
         >
@@ -318,6 +414,23 @@ function WaitingRow(props: {
       </Show>
     </div>
   );
+}
+
+/** The row starts at one press, with no form to say what Codex will ask. */
+function WaitingRowQuestion(props: {
+  controls: ProjectTerminalActions;
+  role: Common_AdapterRole;
+}) {
+  const options = createModelOptions(props.controls.accounts, () =>
+    props.role.client === "codex"
+      ? {
+          client: props.role.client,
+          project_id: props.controls.projectId(),
+          role_id: props.role.id,
+        }
+      : undefined,
+  );
+  return <HooksQuestion live={options} />;
 }
 
 /**
@@ -452,6 +565,7 @@ function RoleTaskLine(props: { task: RoleTask }) {
 export function CoreRoster(props: {
   controls: ProjectTerminalActions;
   roster: CoreProjectRoster;
+  sandbox?: true;
   adoption: RoleAdoption;
   /** Brings the role's terminal into view. */
   onOpen: (terminalId: string) => void;
@@ -558,6 +672,7 @@ export function CoreRoster(props: {
                   <RoleRow
                     controls={props.controls}
                     terminal={item()}
+                    sandbox={props.sandbox}
                     onOpen={props.onOpen}
                   />
                   <RosterLaunch
@@ -580,6 +695,7 @@ export function CoreRoster(props: {
               {(item) => (
                 <li class="roster-item">
                   <WaitingRow controls={props.controls} role={item()} />
+                  <WaitingRowQuestion controls={props.controls} role={item()} />
                 </li>
               )}
             </For>

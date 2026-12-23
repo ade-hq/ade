@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use ade_platform::{HostOs, host_os};
 use serde_json::{Map, Value, json};
 
 use crate::wire::agents::{CodexDialogueSetup, CodexHookSetupState};
@@ -21,6 +22,7 @@ use super::{
     hashing::{FILE_LIMIT, sha256_hex},
     project::{Approvals, Payload, Projection, Target},
     rows::{HomeClass, HomeSpec},
+    service::HOOK_LAUNCHER,
 };
 
 pub const DESCRIPTION: &str =
@@ -41,15 +43,16 @@ const PROMPT_CONTEXT_TRUST_LABEL: &str = "user_prompt_submit";
 const MODE: u32 = 0o644;
 static INSTALL: Mutex<()> = Mutex::new(());
 
-/// `<data>/bin/ade-hook`: the stable path the installer points at the current core binary. The
-/// hash covers the command string, so a version-dependent path would untrust the hooks.
+/// `<data>/bin/ade-hook` (`ade-hook.exe` on Windows): the stable path the installer points at the
+/// current core binary. The hash covers the command string, so a version-dependent path would
+/// untrust the hooks.
 pub fn forwarder(data: &Path) -> PathBuf {
-    data.join("bin").join("ade-hook")
+    data.join("bin").join(HOOK_LAUNCHER)
 }
 
 /// Kept homes can use the same stable launcher without running a projection.
 pub(crate) fn ensure_forwarder(data: &Path, core: &Path) -> std::io::Result<()> {
-    super::service::ensure_stable_launcher(data, core, "ade-hook")
+    super::service::ensure_stable_launcher(data, core, HOOK_LAUNCHER)
 }
 
 /// The command of one of ADE's entries: `exec`, so the hook host's shell replaces itself with the
@@ -61,6 +64,42 @@ pub fn command(data: &Path, event: &str) -> String {
     )
 }
 
+/// What Codex runs on Windows in place of `command`, whose `exec` no shell there knows (3.2).
+/// `None` elsewhere: another key would change what ADE compares and hashes.
+fn command_windows(data: &Path, event: &str) -> Option<String> {
+    (host_os() == HostOs::Windows).then(|| {
+        ade_platform::windows_shell_hook_command(
+            &forwarder(data).to_string_lossy(),
+            &["--ade-hook", "codex_hook", event],
+        )
+    })
+}
+
+/// One of ADE's entries.
+fn handler(data: &Path, event: &str) -> Value {
+    let mut handler = json!({
+        "type": "command",
+        "command": command(data, event),
+        "timeout": TIMEOUT_SEC,
+    });
+    if let Some(command) = command_windows(data, event) {
+        handler["commandWindows"] = command.into();
+    }
+    handler
+}
+
+/// Whether a listed command runs ADE's forwarder. On Windows ADE writes its path with either slash.
+pub(crate) fn names_forwarder(command: &str, data: &Path) -> bool {
+    let forwarder = forwarder(data);
+    let forwarder = forwarder.to_string_lossy();
+    if host_os() == HostOs::Windows {
+        let slashes = |text: &str| text.replace('\\', "/");
+        slashes(command).contains(&slashes(&forwarder))
+    } else {
+        command.contains(&*forwarder)
+    }
+}
+
 /// ADE's file alone, with no reviewed hooks.
 pub fn ade_document(data: &Path) -> Value {
     let hooks: Map<String, Value> = EVENTS
@@ -68,7 +107,7 @@ pub fn ade_document(data: &Path) -> Value {
         .map(|(event, _, _)| {
             (
                 (*event).to_owned(),
-                json!([{ "hooks": [{ "type": "command", "command": command(data, event), "timeout": TIMEOUT_SEC }] }]),
+                json!([{ "hooks": [handler(data, event)] }]),
             )
         })
         .collect();
@@ -208,7 +247,7 @@ pub fn expected(canonical_home: &Path, data: &Path) -> Vec<HookRecord> {
             event_name: (*protocol).to_owned(),
             matcher: None,
             handler_type: "command".to_owned(),
-            command: Some(command(data, event)),
+            command: Some(command_windows(data, event).unwrap_or_else(|| command(data, event))),
             is_async: false,
             timeout_sec: Some(TIMEOUT_SEC),
             status_message: None,
@@ -269,11 +308,7 @@ pub(crate) fn session_flags(data: &Path) -> Vec<String> {
 /// The prompt hook is independent of the two Dialogue binding approvals.
 pub(crate) fn prompt_context_flags(data: &Path) -> [String; 2] {
     let event = PROMPT_CONTEXT_EVENT;
-    let groups = json!([{"hooks": [{
-        "type": "command",
-        "command": command(data, event),
-        "timeout": TIMEOUT_SEC
-    }]}]);
+    let groups = json!([{ "hooks": [handler(data, event)] }]);
     let groups = toml::Value::try_from(groups).expect("ADE's hook groups are TOML-compatible");
     ["-c".into(), format!("hooks.{event}={groups}")]
 }
@@ -316,13 +351,42 @@ pub(crate) fn scoped_role_setup(
     setup
 }
 
+/// The approval of the launch hook that confirms a session. The other two add approvals and the
+/// phone hint, so a session is seen without them.
+pub(crate) fn scoped_session_start_approved(fs: &dyn HomeFs, home: &Path) -> bool {
+    scoped_approvals_recorded(fs, home, [EVENTS[0].2])
+}
+
+/// Codex opens its hook review at the start while any launch hook has no saved hash. A hook that
+/// was switched off keeps its hash and is not asked about again.
+pub(crate) fn scoped_review_pending(fs: &dyn HomeFs, home: &Path) -> bool {
+    !scoped_records(
+        fs,
+        home,
+        EVENTS
+            .map(|(_, _, label)| label)
+            .into_iter()
+            .chain([PROMPT_CONTEXT_TRUST_LABEL]),
+        trusted_hash_recorded,
+    )
+}
+
 fn scoped_approvals_recorded<'a>(
     fs: &dyn HomeFs,
     home: &Path,
     labels: impl IntoIterator<Item = &'a str>,
 ) -> bool {
+    scoped_records(fs, home, labels, approval_recorded)
+}
+
+fn scoped_records<'a>(
+    fs: &dyn HomeFs,
+    home: &Path,
+    labels: impl IntoIterator<Item = &'a str>,
+    recorded: fn(&toml::Table, &str) -> bool,
+) -> bool {
     // Matches config_toml_source_path and synthetic_layer_path in Codex's hook discovery.
-    let source = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+    let source = if host_os() == HostOs::Windows {
         r"C:\<session-flags>\config.toml"
     } else {
         "/<session-flags>/config.toml"
@@ -333,7 +397,7 @@ fn scoped_approvals_recorded<'a>(
         .is_some_and(|table| {
             labels
                 .into_iter()
-                .all(|label| approval_recorded(&table, &format!("{source}:{label}:0:0")))
+                .all(|label| recorded(&table, &format!("{source}:{label}:0:0")))
         })
 }
 
@@ -349,17 +413,22 @@ fn read_config(fs: &dyn HomeFs, canonical_home: &Path) -> Option<toml::Table> {
 }
 
 fn approval_recorded(table: &toml::Table, key: &str) -> bool {
-    let state = table
-        .get("hooks")
-        .and_then(|hooks| hooks.get("state"))
-        .and_then(|state| state.get(key));
-    state.is_some_and(|entry| {
-        entry
-            .get("trusted_hash")
-            .and_then(toml::Value::as_str)
-            .is_some()
-            && entry.get("enabled").and_then(toml::Value::as_bool) != Some(false)
-    })
+    trusted_hash_recorded(table, key)
+        && hook_state(table, key)
+            .and_then(|entry| entry.get("enabled"))
+            .and_then(toml::Value::as_bool)
+            != Some(false)
+}
+
+fn trusted_hash_recorded(table: &toml::Table, key: &str) -> bool {
+    hook_state(table, key)
+        .and_then(|entry| entry.get("trusted_hash"))
+        .and_then(toml::Value::as_str)
+        .is_some()
+}
+
+fn hook_state<'a>(table: &'a toml::Table, key: &str) -> Option<&'a toml::Value> {
+    table.get("hooks")?.get("state")?.get(key)
 }
 
 /// Describe the selected home without asking Codex to discover hooks or changing any files.
@@ -631,23 +700,107 @@ mod tests {
         let document: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(document["description"], DESCRIPTION);
         let start = document["hooks"]["SessionStart"].as_array().unwrap();
-        assert_eq!(
-            start[0]["hooks"][0]["command"],
-            "exec '/data/ade/bin/ade-hook' --ade-hook codex_hook SessionStart"
-        );
+        let request = &document["hooks"]["PermissionRequest"][0];
+        // Codex on Windows runs `commandWindows`; elsewhere the entry has no such key.
+        if host_os() == HostOs::Windows {
+            for (group, event) in [(&start[0], "SessionStart"), (request, "PermissionRequest")] {
+                assert_eq!(
+                    group["hooks"][0]["commandWindows"],
+                    format!("/data/ade/bin/ade-hook.exe --ade-hook codex_hook {event}")
+                );
+                assert_eq!(
+                    group["hooks"][0]["command"],
+                    format!(r#"exec "/data/ade\bin\ade-hook.exe" --ade-hook codex_hook {event}"#)
+                );
+            }
+        } else {
+            assert_eq!(
+                start[0]["hooks"][0]["command"],
+                "exec '/data/ade/bin/ade-hook' --ade-hook codex_hook SessionStart"
+            );
+            assert_eq!(
+                request["hooks"][0]["command"],
+                "exec '/data/ade/bin/ade-hook' --ade-hook codex_hook PermissionRequest"
+            );
+            assert!(start[0]["hooks"][0].get("commandWindows").is_none());
+            assert!(request["hooks"][0].get("commandWindows").is_none());
+        }
         assert_eq!(start[0]["hooks"][0]["timeout"], 5);
         assert_eq!(start[1]["hooks"][0]["command"], "echo hi");
         assert!(start[0].get("matcher").is_none());
-        assert_eq!(
-            document["hooks"]["PermissionRequest"][0]["hooks"][0]["command"],
-            "exec '/data/ade/bin/ade-hook' --ade-hook codex_hook PermissionRequest"
-        );
         assert_eq!(
             document["hooks"]["Stop"][0]["hooks"][0]["command"],
             "echo stop"
         );
         // The same inputs give the same bytes, so the trusted hash stays.
         assert_eq!(bytes, compose(data, Some(reviewed)).unwrap());
+    }
+
+    /// Codex hashes these definitions, so another byte or key would ask every owner to approve
+    /// ADE's hooks again.
+    #[test]
+    fn the_linux_and_macos_hook_definitions_keep_their_bytes() {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            return;
+        }
+        let data = Path::new("/Users/user/Library/Application Support/it's ade");
+        let expected = |event: &str| {
+            format!(
+                r"exec '/Users/user/Library/Application Support/it'\''s ade/bin/ade-hook' --ade-hook codex_hook {event}"
+            )
+        };
+        let groups = |event| {
+            json!([{ "hooks": [
+                { "type": "command", "command": expected(event), "timeout": 5 }
+            ] }])
+        };
+        assert_eq!(
+            ade_document(data),
+            json!({
+                "description": "adehq session binding. Managed by adehq; edits pause adehq's updates to this home.",
+                "hooks": {
+                    "SessionStart": groups("SessionStart"),
+                    "PermissionRequest": groups("PermissionRequest"),
+                },
+            })
+        );
+
+        let mut flags = session_flags(data);
+        flags.extend(prompt_context_flags(data));
+        let events = ["SessionStart", "PermissionRequest", "UserPromptSubmit"];
+        assert_eq!(flags.len(), 2 * events.len());
+        for (pair, event) in flags.chunks(2).zip(events) {
+            assert_eq!(pair[0], "-c");
+            let table: toml::Table = toml::from_str(&pair[1]).unwrap();
+            let mut hooks = Map::new();
+            hooks.insert(event.to_owned(), groups(event));
+            assert_eq!(
+                serde_json::to_value(table).unwrap(),
+                json!({ "hooks": hooks })
+            );
+        }
+    }
+
+    /// What Codex lists on Windows is the command it runs there, and the approval, the `-c` flags
+    /// and the search for stray entries all follow it.
+    #[test]
+    fn windows_lists_and_passes_the_command_codex_runs_there() {
+        let data = Path::new("/data/ade");
+        let windows = host_os() == HostOs::Windows;
+        for (record, (event, _, _)) in expected(Path::new("/home"), data).iter().zip(EVENTS) {
+            let listed = record.command.as_deref().unwrap();
+            assert_eq!(
+                Some(listed),
+                handler(data, event)[if windows { "commandWindows" } else { "command" }].as_str()
+            );
+            assert!(names_forwarder(listed, data));
+            assert!(!names_forwarder(listed, Path::new("/data/other")));
+        }
+        let mut flags = session_flags(data);
+        flags.extend(prompt_context_flags(data));
+        for flag in flags.iter().filter(|flag| *flag != "-c") {
+            assert_eq!(flag.contains("commandWindows"), windows, "{flag}");
+        }
     }
 
     #[test]

@@ -47,6 +47,51 @@ pub async fn place_qwen_window(_directory: &std::path::Path, _title: &str, _park
 /// Windows (snap layouts) and macOS (traffic lights) keep the system frame until their own work.
 pub const OWN_WINDOW_FRAME: bool = cfg!(target_os = "linux");
 
+/// Whether a window cannot open when the system names no version of its web view. Tauri tries
+/// anyway on macOS, where the web view is part of the system.
+pub const WEBVIEW_MUST_BE_FOUND: bool = cfg!(not(target_os = "macos"));
+
+/// Whether the app stays when its last window closes: on macOS, where the Dock opens the window
+/// again and a quit is a request of its own.
+pub const APP_OUTLIVES_WINDOW: bool = cfg!(target_os = "macos");
+
+#[cfg(target_os = "macos")]
+pub use crate::macos::on_quit_request;
+
+/// Elsewhere the app ends with its window, and closing the window is the only way to end it.
+#[cfg(not(target_os = "macos"))]
+pub fn on_quit_request(
+    _may_quit: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<(), crate::PlatformError> {
+    Ok(())
+}
+
+/// A click on the app's Dock icon, as `Some(whether a window of the app is visible)`. A macro keeps
+/// the event only macOS has out of other builds and Tauri out of the core's dependencies.
+#[macro_export]
+#[cfg(target_os = "macos")]
+macro_rules! dock_click {
+    ($event:expr) => {
+        match $event {
+            ::tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } => Some(*has_visible_windows),
+            _ => None,
+        }
+    };
+}
+
+/// Only macOS has a Dock.
+#[macro_export]
+#[cfg(not(target_os = "macos"))]
+macro_rules! dock_click {
+    ($event:expr) => {{
+        let _ = $event;
+        None::<bool>
+    }};
+}
+
 /// How the desktop WebView can persist each account in its own browser profile.
 pub enum WebviewProfile {
     Directory,
@@ -172,60 +217,167 @@ pub async fn system_scheme() -> Option<SystemScheme> {
     None
 }
 
-/// Show an owner notification via the running desktop session.
-#[cfg(target_os = "linux")]
-pub async fn desktop_notification(title: &str, body: &str, link: Option<&str>) -> bool {
-    use std::{collections::HashMap, time::Duration};
+/// The system's interface language as a BCP 47 tag, where no page can tell it: on Linux
+/// `interface_locale`, elsewhere the first of the languages the user chose in the system, which
+/// WebView2 and WKWebView follow too.
+pub fn system_language() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    return crate::windows::message::language();
+    #[cfg(target_os = "macos")]
+    return crate::macos::locale::preferred_language();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    interface_locale()
+}
 
-    use zbus::Variant;
+#[cfg(all(target_os = "linux", feature = "window"))]
+mod message;
 
-    fn escape(text: &str) -> String {
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
+#[cfg(all(target_os = "macos", feature = "window"))]
+pub use crate::macos::message::system_message;
+#[cfg(all(target_os = "windows", feature = "window"))]
+pub use crate::windows::message::system_message;
+#[cfg(all(target_os = "linux", feature = "window"))]
+pub use message::{on_toolkit_end, system_message};
+
+/// Only GTK ends the process by itself; elsewhere a lost display is an error or a panic.
+#[cfg(all(not(target_os = "linux"), feature = "window"))]
+pub fn on_toolkit_end(_ended: impl Fn(&str) + Send + Sync + 'static) {}
+
+/// What a press on a notice opens: an address of ADE's interface, with the activation token the
+/// desktop gave for that press.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opening {
+    pub address: String,
+    pub token: Option<String>,
+}
+
+/// The window's argument before the address it opens on.
+const OPEN_FLAG: &str = "--open";
+/// Where GTK 3 looks for the token of its start, on Wayland as on X11.
+const TOKEN_ENV: &str = "DESKTOP_STARTUP_ID";
+
+impl Opening {
+    /// The address this process was started on, if any. Read before GTK starts: it takes the token
+    /// out of the environment.
+    pub fn from_process() -> Option<Self> {
+        let token = std::env::var(TOKEN_ENV).ok();
+        Self::from_args(std::env::args_os().skip(1), token)
     }
 
-    let result = tokio::time::timeout(Duration::from_secs(3), async {
-        let bus = zbus::Connection::session().await?;
-        let proxy = zbus::Proxy::new(
-            &bus,
-            "org.freedesktop.Notifications",
-            "/org/freedesktop/Notifications",
-            "org.freedesktop.Notifications",
-        )
-        .await?;
-        let capabilities: Vec<String> = proxy.call("GetCapabilities", &()).await?;
-        let has = |name| capabilities.iter().any(|item| item == name);
-        let mut body = if has("body-markup") {
-            escape(body)
-        } else {
-            body.into()
-        };
-        if let Some(link) = link {
-            body.push('\n');
-            if has("body-markup") && has("body-hyperlinks") {
-                body.push_str(&format!("<a href=\"{}\">Open terminal</a>", escape(link)));
-            } else if has("body-markup") {
-                body.push_str(&escape(link));
-            } else {
-                body.push_str(link);
-            }
+    fn from_args(
+        mut args: impl Iterator<Item = std::ffi::OsString>,
+        token: Option<String>,
+    ) -> Option<Self> {
+        if args.next()? != OPEN_FLAG {
+            return None;
         }
-        let actions: Vec<&str> = Vec::new();
-        let hints: HashMap<&str, Variant<'_>> = HashMap::new();
-        proxy
-            .call::<_, _, u32>(
-                "Notify",
-                &("adehq", 0_u32, "", title, body, actions, hints, -1_i32),
-            )
-            .await
-    })
-    .await;
-    result.is_ok_and(|result| result.is_ok())
+        Some(Self {
+            address: args.next()?.into_string().ok()?,
+            token: token.filter(|token| !token.is_empty()),
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod notices;
+
+#[cfg(target_os = "linux")]
+pub use notices::{DesktopLink, desktop_notification};
+
+/// The core's notices and the window they open: nothing here yet outside Linux.
+#[cfg(not(target_os = "linux"))]
+pub struct DesktopLink;
+
+#[cfg(not(target_os = "linux"))]
+impl DesktopLink {
+    pub(crate) fn new(_instance: Option<&str>) -> Self {
+        Self
+    }
+
+    pub async fn notify(
+        &self,
+        _title: &str,
+        _body: &str,
+        _link: Option<&str>,
+        _label: &str,
+        _address: &str,
+    ) -> bool {
+        false
+    }
+
+    pub async fn serve_window(
+        &self,
+        _started_on: Option<&Opening>,
+        _open: impl Fn(Opening) -> bool + Send + Sync + 'static,
+    ) -> bool {
+        false
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
-pub async fn desktop_notification(_title: &str, _body: &str, _link: Option<&str>) -> bool {
+pub async fn desktop_notification(_title: &str, _body: &str, _link: Option<(&str, &str)>) -> bool {
     false
+}
+
+/// Brings a Tauri window forward with the activation token of a press. A macro for the reason of
+/// `remove_wkwebview_profile`: the core must not link GTK. Runs on the main thread. The desktop may
+/// decline, so nothing depends on it.
+#[macro_export]
+#[cfg(target_os = "linux")]
+macro_rules! raise_window {
+    ($window:expr, $token:expr) => {{
+        use $crate::gtk::prelude::*;
+        let token: Option<String> = $token;
+        if let Ok(window) = $window.gtk_window() {
+            if let Some(token) = &token {
+                window.set_startup_id(token);
+            }
+            // On Wayland the token has already asked. Presenting would ask again with a token of
+            // GTK's own, which the compositor has no reason to accept.
+            if token.is_none() || !window.display().backend().is_wayland() {
+                window.deiconify();
+                window.present();
+            }
+        }
+    }};
+}
+
+/// Brings a Tauri window forward.
+#[macro_export]
+#[cfg(not(target_os = "linux"))]
+macro_rules! raise_window {
+    ($window:expr, $token:expr) => {{
+        let _: Option<String> = $token;
+        let _ = $window.unminimize();
+        let _ = $window.set_focus();
+    }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Opening;
+
+    fn started(args: &[&str], token: Option<&str>) -> Option<Opening> {
+        Opening::from_args(args.iter().map(Into::into), token.map(Into::into))
+    }
+
+    #[test]
+    fn a_start_names_its_address_only_after_the_flag() {
+        let address = "?section=overview&waiting=01a254bc";
+        assert_eq!(
+            started(&["--open", address], Some("token")),
+            Some(Opening {
+                address: address.into(),
+                token: Some("token".into()),
+            })
+        );
+        assert_eq!(
+            started(&["--open", address], Some("")).unwrap().token,
+            None,
+            "an empty variable is no token"
+        );
+        assert_eq!(started(&["--open"], None), None);
+        assert_eq!(started(&[address], None), None);
+        assert_eq!(started(&[], Some("token")), None);
+    }
 }

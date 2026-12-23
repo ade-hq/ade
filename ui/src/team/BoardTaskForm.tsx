@@ -4,6 +4,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
 } from "solid-js";
 import { newOpId } from "../ipc/client";
@@ -19,6 +20,7 @@ import {
   boardLabels,
   columns,
   type Assignee,
+  type BoardDraft,
   type BoardStatus,
 } from "./board";
 import { TeamBack } from "./parts";
@@ -28,6 +30,25 @@ import { isClosed, type Task } from "./team-source";
 
 const text = strings.team.board;
 
+/** What was typed in a form its page took away. */
+interface Unsaved {
+  initial: BoardDraft;
+  draft: BoardDraft;
+  /** A person's name not added yet. */
+  person: string;
+  /** Whether the owner chose the sprint, or it came with the form. */
+  sprintChosen: boolean;
+}
+
+/** By task id, "" for a new one. The session outlives the page. */
+const unsaved = new WeakMap<TeamSession, Map<string, Unsaved>>();
+
+function unsavedOf(session: TeamSession) {
+  let forms = unsaved.get(session);
+  if (!forms) unsaved.set(session, (forms = new Map()));
+  return forms;
+}
+
 export function BoardTaskForm(props: {
   session: TeamSession;
   task?: Task;
@@ -36,25 +57,61 @@ export function BoardTaskForm(props: {
   onSaved: (key: string) => void;
 }) {
   const original = props.task;
-  const initial = boardDraft(original);
-  const [title, setTitle] = createSignal(initial.title);
-  const [body, setBody] = createSignal(initial.body);
-  const [status, setStatus] = createSignal<BoardStatus>(initial.status);
-  const [labels, setLabels] = createSignal(initial.labels);
-  const [parent, setParent] = createSignal(initial.parent);
-  const [pullRequest, setPullRequest] = createSignal(initial.pullRequest);
+  const forms = unsavedOf(props.session);
+  const formKey = original?.id ?? "";
+  const left = forms.get(formKey);
+  // An edit goes on from the task it began with, so it sends its own changes.
+  const initial = left?.initial ?? boardDraft(original);
+  const start = left?.draft ?? {
+    ...initial,
+    sprint: original ? initial.sprint : (props.sprintId ?? ""),
+  };
+  const [title, setTitle] = createSignal(start.title);
+  const [body, setBody] = createSignal(start.body);
+  const [status, setStatus] = createSignal<BoardStatus>(start.status);
+  const [labels, setLabels] = createSignal(start.labels);
+  const [parent, setParent] = createSignal(start.parent);
+  const [pullRequest, setPullRequest] = createSignal(start.pullRequest);
   const sprints = props.session.sprints;
   const sprintText = strings.team.sprint;
+  let sprintChosen = left?.sprintChosen ?? false;
   const [sprint, setSprint] = createSignal(
-    original ? initial.sprint : (props.sprintId ?? ""),
+    // A new task goes to the sprint it is opened in now.
+    (!original && !sprintChosen && props.sprintId) || start.sprint,
   );
   const completedSprint = () => completedSprintForDoneTask(sprints, props.task);
   const [assignees, setAssignees] = createSignal<Assignee[]>([
-    ...initial.assignees,
+    ...start.assignees,
   ]);
-  const [person, setPerson] = createSignal("");
+  const [person, setPerson] = createSignal(left?.person ?? "");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  let finished = false;
+  const finish = () => {
+    finished = true;
+    forms.delete(formKey);
+  };
+  onCleanup(() => {
+    if (finished) return;
+    const draft: BoardDraft = {
+      title: title(),
+      body: body(),
+      status: status(),
+      labels: labels(),
+      parent: parent(),
+      pullRequest: pullRequest(),
+      sprint: sprint(),
+      assignees: assignees(),
+    };
+    const typed =
+      person().trim() ||
+      (["title", "body", "labels", "pullRequest"] as const).some(
+        (field) => draft[field] !== initial[field],
+      );
+    if (typed)
+      forms.set(formKey, { initial, draft, person: person(), sprintChosen });
+    else forms.delete(formKey);
+  });
   const ids = {
     title: createUniqueId(),
     body: createUniqueId(),
@@ -120,6 +177,7 @@ export function BoardTaskForm(props: {
             ...(link ? { pull_request_url: link } : {}),
           },
         });
+        finish();
         props.onSaved(key);
         return;
       }
@@ -134,6 +192,7 @@ export function BoardTaskForm(props: {
         assignees: assignees(),
       });
       if (Object.keys(patch).length) await actions.update(original.id, patch);
+      finish();
       props.onSaved(original.id);
     } catch (error) {
       setError(boardError(error));
@@ -231,7 +290,10 @@ export function BoardTaskForm(props: {
                   class="sprint-options"
                   value={sprint()}
                   disabled={busy()}
-                  onChange={setSprint}
+                  onChange={(id) => {
+                    sprintChosen = true;
+                    setSprint(id);
+                  }}
                   options={[
                     { value: "", label: sprintText.unassigned },
                     ...sprintOptions(sprints?.assignable() ?? []),
@@ -391,7 +453,10 @@ export function BoardTaskForm(props: {
           type="button"
           class="quiet"
           disabled={busy()}
-          onClick={props.onCancel}
+          onClick={() => {
+            finish();
+            props.onCancel();
+          }}
         >
           {text.cancel}
         </button>

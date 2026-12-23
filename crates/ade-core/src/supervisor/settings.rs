@@ -13,15 +13,18 @@ use crate::{
     ipc::{error, internal},
     lan::records::write_private,
     wire::{
-        common::{Error, ErrorCode},
+        agents::{AccountClient, RolePermission, RoleProfile, RoleProfileInput},
+        common::{Error, ErrorCode, Principal},
         events::SubscriptionData,
         session::{SetFolderTrustResult, SetProjectsRootResult},
     },
 };
 
 type RootError = Error<ErrorCode>;
+type Preferences = serde_json::Map<String, serde_json::Value>;
 const ROOT_OP: &str = "core.set_projects_root";
 const TRUST_OP: &str = "core.set_folder_trust";
+pub(crate) const NEW_ROLES_PERMISSION: &str = "new_roles_permission";
 
 impl Service {
     pub(crate) fn set_projects_root(&self, path: &str) -> Result<SetProjectsRootResult, RootError> {
@@ -225,12 +228,18 @@ impl Service {
         change: Option<serde_json::Value>,
     ) -> Result<Option<serde_json::Value>, RootError> {
         let _change = self.settings_change.lock().map_err(|_| internal())?;
+        self.stored_preference(id, project, change)
+    }
+
+    /// The caller holds `settings_change`.
+    fn stored_preference(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        change: Option<serde_json::Value>,
+    ) -> Result<Option<serde_json::Value>, RootError> {
         let paths = self.platform.paths.as_ref();
-        let path = paths.dirs().state.join("ui-settings.json");
-        let mut preferences: serde_json::Map<String, serde_json::Value> =
-            crate::lan::records::read(&path)
-                .map_err(|_| internal())?
-                .unwrap_or_default();
+        let (path, mut preferences) = self.ui_preferences()?;
         let key = project.map_or_else(|| id.to_owned(), |project| format!("{project}/{id}"));
         if let Some(value) = change {
             preferences.insert(key.clone(), value);
@@ -238,6 +247,80 @@ impl Service {
             write_private(paths, &path, &body).map_err(|_| internal())?;
         }
         Ok(preferences.remove(&key))
+    }
+
+    /// Read once when the core starts. A file that cannot be read gives the client's own mode.
+    pub(super) fn load_new_roles_permission(&self) {
+        let stored = self
+            .ui_preference(NEW_ROLES_PERMISSION, None, None)
+            .ok()
+            .flatten()
+            .and_then(|value| serde_json::from_value(value).ok());
+        if let Some(permission) = stored {
+            self.state
+                .lock()
+                .expect("core state poisoned")
+                .new_roles_permission = Some(permission);
+        }
+    }
+
+    /// The setting for new roles (control.md 4.1). It changes no role that exists.
+    pub(crate) fn set_new_roles_permission(
+        &self,
+        principal: &Principal,
+        permission: RolePermission,
+    ) -> Result<(), RootError> {
+        let _change = self.settings_change.lock().map_err(|_| internal())?;
+        let _pass = self
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+        if permission != self.new_roles_permission() {
+            self.stored_preference(NEW_ROLES_PERMISSION, None, Some(json!(permission)))?;
+            let mut state = self.state.lock().map_err(|_| internal())?;
+            state.new_roles_permission = Some(permission);
+            self.hub
+                .publish(SubscriptionData::CoreUpdated(state.clone()), None);
+        }
+        Ok(())
+    }
+
+    /// What a role gets as the core creates it (control.md 4.1). A client that does not take the
+    /// value gets the default. A request that names a permission saves its own once the client has
+    /// launched.
+    pub(crate) fn new_role_profile(
+        &self,
+        client: AccountClient,
+        request: Option<RoleProfileInput>,
+    ) -> Option<RoleProfile> {
+        if !client.definition().capabilities.role_profile
+            || request.is_some_and(|profile| profile.permission.is_some())
+        {
+            return None;
+        }
+        RoleProfile {
+            answer_language: None,
+            permission: self.new_roles_permission(),
+        }
+        .kept()
+    }
+
+    /// The interface language chosen in Settings; `None` while it follows the system.
+    /// A notice asks while the store is locked, so this takes no settings lock:
+    /// `set_projects_root` holds that one when it locks the store.
+    pub(crate) fn chosen_language(&self) -> Option<String> {
+        let (_, preferences) = self.ui_preferences().ok()?;
+        let chosen = preferences.get("language")?.as_str()?;
+        (chosen != "system").then(|| chosen.to_owned())
+    }
+
+    fn ui_preferences(&self) -> Result<(PathBuf, Preferences), RootError> {
+        let path = self.platform.paths.dirs().state.join("ui-settings.json");
+        let preferences = crate::lan::records::read(&path)
+            .map_err(|_| internal())?
+            .unwrap_or_default();
+        Ok((path, preferences))
     }
 }
 
@@ -282,7 +365,10 @@ mod tests {
             ("show_deploy", json!(true)),
             // ADE-204: the theme follows each device's scheme by default.
             ("theme", json!("system")),
+            // The web bundle's own default (ui/src/terminal/preferences.ts).
+            ("terminal_option_as_meta", json!(false)),
             ("skip_folder_trust", json!(config.skip_folder_trust)),
+            ("new_roles_permission", json!(RolePermission::default())),
             (
                 "start_at_login",
                 json!(matches!(
@@ -304,6 +390,10 @@ mod tests {
             (
                 "compaction_records_directory",
                 json!(compaction.records_directory),
+            ),
+            (
+                "terminal_history_lines",
+                json!(store.terminal_history("project").unwrap()),
             ),
         ]);
         for setting in REGISTRY.iter() {

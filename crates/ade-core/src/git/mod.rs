@@ -1,5 +1,7 @@
 //! Supervised Git and the worktree registry (core-ipc.md §4.4).
 
+mod changes;
+mod cleanup;
 mod create;
 mod holders;
 mod merge;
@@ -11,6 +13,7 @@ mod registry;
 mod remove;
 mod review;
 mod runner;
+mod task_diff;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +30,8 @@ use crate::wire::common::{Error, Timestamp};
 use crate::wire::events::SubscriptionData;
 use crate::wire::worktrees::Lock;
 
+pub(crate) use changes::worktree_changes;
+pub use cleanup::{cleanup_log, cleanup_plan, pin_worktree};
 pub use create::create_worktree;
 pub(crate) use create::create_worktree_with_approval;
 pub use holders::project_holders;
@@ -35,7 +40,7 @@ pub(crate) use operation::CREATE_PROJECT_OPERATION;
 pub use porcelain::read_git_worktrees;
 pub use queue::{RepositoryQueue, RepositoryTurn};
 pub use recovery::{recover_worktrees_at_startup, settle_git_step};
-pub(crate) use registry::listed_path;
+pub(crate) use registry::{is_recorded_repository, listed_path};
 pub use registry::{
     list_worktrees, probe_registration, read_worktrees, reconcile_project, verify_identity,
 };
@@ -43,10 +48,11 @@ pub use remove::remove_worktree;
 pub(crate) use remove::remove_worktree_with_approval;
 pub(crate) use review::{ProjectedTree, commit_tree, review_diff, transplant_tree};
 pub(crate) use runner::{
-    CommandResult, IsolatedReads, read_isolated, redact_url_userinfo, run_git_read_bounded,
-    sandbox_git,
+    CommandResult, ComparisonReads, IsolatedReads, read_isolated, redact_url_userinfo,
+    run_git_read_bounded, sandbox_git,
 };
 pub use runner::{GitOutput, GitRunner, refresh_git, run_git_read};
+pub(crate) use task_diff::Comparison;
 
 /// One record from Git's NUL-delimited worktree list (§4.4.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,5 +187,5 @@ pub(crate) fn task_worktree_status(runner: &GitRunner, path: &Path) -> Result<(u
         path,
         &["--untracked-files=all", "--", ".", ":(top,exclude).adehq"],
     )?;
-    Ok((status.modified, status.untracked))
+    Ok((status.modified, status.untracked.len() as u64))
 }

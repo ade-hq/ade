@@ -93,6 +93,48 @@ for (const [runId, macOSId] of [
     }
   });
 
+  test(`run ${runId}: retry either macOS job, only when the other passed`, () => {
+    // The recorded runs predate the second job.
+    const passed = jobs.find(
+      (job) => job.name === "Windows check and unit tests",
+    );
+    const second = {
+      ...passed,
+      id: 1,
+      name: "macOS Clippy and loopback tests",
+    };
+    assert.equal(selectUnassignedMacOS([...jobs, second], attempt), macOS);
+    for (const conclusion of [
+      "failure",
+      "cancelled",
+      "timed_out",
+      "skipped",
+      null,
+    ])
+      assert.equal(
+        selectUnassignedMacOS([...jobs, { ...second, conclusion }], attempt),
+        undefined,
+        String(conclusion),
+      );
+
+    const unassigned = { ...macOS, id: 1, name: second.name };
+    assert.equal(
+      isMacOSAcquisitionCancellation(unassigned, annotations, attempt),
+      true,
+    );
+    const others = jobs.filter((job) => job !== macOS);
+    const first = { ...passed, id: macOS.id, name: macOS.name };
+    assert.equal(
+      selectUnassignedMacOS([...others, first, unassigned], attempt),
+      unassigned,
+    );
+    // Both without a machine: no retry, and the gate stays red.
+    assert.equal(
+      selectUnassignedMacOS([...jobs, unassigned], attempt),
+      undefined,
+    );
+  });
+
   test(`run ${runId}: recheck the aggregate when a skippable job was omitted`, () => {
     const cross = jobs.find(
       (job) => job.name === "Check Windows and macOS targets",
@@ -109,17 +151,36 @@ for (const [runId, macOSId] of [
     );
   });
 
+  test(`run ${runId}: no retry when a unit job failed or was cancelled`, () => {
+    // The recorded runs predate the core library's own jobs.
+    const unit = jobs.find((job) => job.name === "Unit tests");
+    for (const name of [
+      "Unit tests (core library)",
+      "Unit tests (core library, loopback)",
+      "Unit tests (core library tasks, loopback)",
+    ]) {
+      const library = { ...unit, id: 1, name };
+      assert.equal(selectUnassignedMacOS([...jobs, library], attempt), macOS);
+      for (const conclusion of ["failure", "cancelled", "timed_out", null])
+        assert.equal(
+          selectUnassignedMacOS([...jobs, { ...library, conclusion }], attempt),
+          undefined,
+          `${name}: ${conclusion}`,
+        );
+    }
+  });
+
   test(`run ${runId}: retry with GitHub's unexpanded matrix names`, () => {
     const matches = [
       ["Unit tests", "matrix.name"],
       ["Desktop real-core e2e", "Desktop real-core e2e (${{ matrix.suite }})"],
       [
         "Browser e2e (WebKit)",
-        "Browser e2e (WebKit)${{ (((matrix.shard != 'all') && format(' shard {0}/3', matrix.shard)) || '') }}",
+        "Browser e2e (WebKit)${{ (((matrix.shard != 'all') && format(' shard {0}/5', matrix.shard)) || '') }}",
       ],
       [
         "Browser e2e (Chromium)",
-        "Browser e2e (Chromium)${{ (((matrix.shard != 'all') && format(' shard {0}/3', matrix.shard)) || '') }}",
+        "Browser e2e (Chromium)${{ (((matrix.shard != 'all') && format(' shard {0}/4', matrix.shard)) || '') }}",
       ],
     ];
     let planned = jobs.filter(
@@ -136,6 +197,115 @@ for (const [runId, macOSId] of [
           : job,
       );
       assert.equal(selectUnassignedMacOS(planned, attempt), macOS, skippedName);
+    }
+  });
+
+  const skippedBrowser = (name) =>
+    selectUnassignedMacOS(
+      [
+        ...jobs,
+        {
+          ...jobs.find((job) => job.name === "Windows check and unit tests"),
+          id: 1,
+          name,
+          conclusion: "skipped",
+        },
+      ],
+      attempt,
+    );
+
+  test(`run ${runId}: retry when the plan skipped any browser shard`, () => {
+    for (const [engine, shards] of [
+      ["WebKit", ["1/5", "2/5", "3/5", "4/5", "5/5"]],
+      ["Chromium", ["1/4", "2/4", "3/4", "4/4"]],
+    ])
+      for (const shard of shards) {
+        const name = `Browser e2e (${engine}) shard ${shard}`;
+        assert.equal(skippedBrowser(name), macOS, name);
+      }
+  });
+
+  test(`run ${runId}: reject a skipped browser shard with a wrong number or total`, () => {
+    const unexpanded = (engine, total) =>
+      `Browser e2e (${engine})\${{ (((matrix.shard != 'all') && format(' shard {0}/${total}', matrix.shard)) || '') }}`;
+    for (const name of [
+      "Browser e2e (WebKit) shard 5/4",
+      "Browser e2e (WebKit) shard 4/4",
+      "Browser e2e (WebKit) shard 6/5",
+      "Browser e2e (WebKit) shard 0/5",
+      "Browser e2e (Chromium) shard 4/3",
+      "Browser e2e (Chromium) shard 3/3",
+      "Browser e2e (Chromium) shard 5/4",
+      "Browser e2e (Chromium) shard 0/4",
+      unexpanded("WebKit", 4),
+      unexpanded("Chromium", 3),
+    ])
+      assert.equal(skippedBrowser(name), undefined, name);
+  });
+
+  // The recorded runs predate the packaged job, so the sibling is added in memory.
+  const packaged = (change) => ({
+    ...jobs.find((job) => job.name === "Windows check and unit tests"),
+    id: 1,
+    name: "Packaged macOS app",
+    ...change,
+  });
+  // GitHub gives a job the plan skipped no runner and no steps.
+  const unassigned = { runner_id: null, runner_name: null, steps: [] };
+
+  test(`run ${runId}: retry when the plan skipped the packaged macOS app`, () => {
+    assert.equal(
+      selectUnassignedMacOS(
+        [...jobs, packaged({ conclusion: "skipped", ...unassigned })],
+        attempt,
+      ),
+      macOS,
+    );
+  });
+
+  test(`run ${runId}: keep the retry when the packaged macOS app succeeded`, () => {
+    assert.equal(
+      selectUnassignedMacOS(
+        [...jobs, packaged({ conclusion: "success" })],
+        attempt,
+      ),
+      macOS,
+    );
+  });
+
+  test(`run ${runId}: reject a skipped job with an unknown name`, () => {
+    for (const name of [
+      "Packaged macOS app 2",
+      "Packaged macOS app (arm64)",
+      "packaged macOS app",
+      "Packaged Windows app",
+      "Packaged app",
+    ]) {
+      assert.equal(
+        selectUnassignedMacOS(
+          [...jobs, packaged({ name, conclusion: "skipped", ...unassigned })],
+          attempt,
+        ),
+        undefined,
+        name,
+      );
+    }
+  });
+
+  test(`run ${runId}: reject a packaged macOS app that did not pass or skip`, () => {
+    for (const change of [
+      { conclusion: "failure" },
+      { conclusion: "cancelled" },
+      { conclusion: "timed_out" },
+      { conclusion: null },
+      { status: "in_progress", conclusion: null },
+      { status: "queued", conclusion: "skipped", ...unassigned },
+    ]) {
+      assert.equal(
+        selectUnassignedMacOS([...jobs, packaged(change)], attempt),
+        undefined,
+        JSON.stringify(change),
+      );
     }
   });
 }

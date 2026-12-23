@@ -1,15 +1,18 @@
 //! Reserve terminal holders durably before spawning. End a generation only
 //! after fencing its output and recording the platform's survivor evidence.
 
+mod client_prompts;
 mod gates;
 mod handovers;
 pub(crate) mod managed_plan;
 mod moves;
 mod past;
+pub(crate) use client_prompts::client_prompts;
 pub(crate) use past::list as past_sessions;
 mod queued_dispatch;
 mod reap;
-mod roles;
+pub(crate) mod roles;
+mod worktree_sandbox;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
 pub(crate) use roles::recovery::Attempt as RecoveryAttempt;
 pub(crate) use roles::window_close;
@@ -23,7 +26,7 @@ use std::{
     collections::HashSet,
     ffi::OsStr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -37,6 +40,7 @@ use uuid::Uuid;
 use crate::{
     accounts::{SIGN_IN_MARK, is_account_login, is_account_variable},
     claude::LaunchPlan,
+    clients::start,
     ipc::{Receipt, error, internal, not_found, object, operation_view},
     store::{
         Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
@@ -46,7 +50,9 @@ use crate::{
     wire::{
         JsonObject,
         accounts::{AccountBinding, ResolvedBy, SignInResult},
-        agents::{AdapterNote, DialogueUpdated, LaunchResult, StopOutcome, StopResult},
+        agents::{
+            AdapterNote, DialogueUpdated, LaunchResult, SandboxMode, StopOutcome, StopResult,
+        },
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},
         terminals::{
@@ -107,12 +113,19 @@ struct Spawn {
     generation: GenerationRecord,
     spec: LaunchSpec,
     role: Option<LaunchPlan>,
+    sandbox: SandboxMode,
+    save_sandbox: Option<crate::wire::agents::SandboxPreference>,
+    save_profile: Option<crate::wire::agents::RoleProfileInput>,
     trust_project: Option<CanonicalPath>,
     assignment_id: Option<String>,
     sign_in_account: Option<String>,
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
     account_pick: Option<Arc<managed_plan::Pick>>,
+    /// The project whose pause refuses this launch: the person did not ask for it.
+    unless_paused: Option<String>,
+    /// Who wrote the launch prompt, when the person did not.
+    prompt_from: Option<crate::wire::tasks::TaskActor>,
 }
 
 impl Manager {
@@ -497,12 +510,17 @@ impl Manager {
                 generation,
                 spec,
                 role: None,
+                sandbox: SandboxMode::Off,
+                save_sandbox: None,
+                save_profile: None,
                 trust_project: None,
                 assignment_id: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
                 handover: None,
                 recovery: None,
                 account_pick: None,
+                unless_paused: None,
+                prompt_from: None,
             },
         )
     }
@@ -519,12 +537,17 @@ impl Manager {
             mut generation,
             mut spec,
             mut role,
+            sandbox,
+            save_sandbox,
+            save_profile,
             trust_project,
             assignment_id,
             sign_in_account,
             mut handover,
             recovery,
             account_pick,
+            unless_paused,
+            prompt_from,
         }: Spawn,
     ) -> Result<JsonObject> {
         let signing_in = sign_in_account.is_some();
@@ -596,14 +619,24 @@ impl Manager {
                 project,
                 &mut spec,
                 seq,
-                role.is_some(),
+                (
+                    role.is_some(),
+                    role.as_ref().is_some_and(|plan| {
+                        plan.generation
+                            .binding
+                            .notes
+                            .contains(&crate::wire::agents::AdapterNote::ManagedDialogue)
+                    }),
+                ),
             )
         });
 
-        use crate::ipc::control::callers::{Child, cli_environment};
+        use crate::ipc::control::callers::{Child, SandboxGeneration, cli_environment};
         if !signing_in {
             cli_environment(&service.platform.paths.dirs().data, &mut spec.env);
         }
+        let contained = real_sandbox(service, sandbox);
+        let mut inner_pid = None;
         let mut opencode = None;
         let mut managed_runtime = None;
         let child = role
@@ -612,29 +645,21 @@ impl Manager {
                 let directory = generation_directory(service, &row);
                 if service.skip_folder_trust()
                     && let Some(project) = trust_project.as_ref()
-                    && crate::agents::folder_trust::prepare(
-                        service.platform.paths.as_ref(),
-                        plan,
-                        &mut spec,
-                        &directory,
-                        project.as_path(),
-                    )
-                    .is_err()
                 {
-                    if plan
-                        .generation
-                        .binding
-                        .notes
-                        .contains(&AdapterNote::ManagedDialogue)
-                    {
-                        return Err(error(
-                            ErrorCode::PermissionDenied,
-                            "Claude Code workspace trust could not be prepared",
-                            false,
-                            json!({"reason": "managed_dialogue_folder_trust"}),
-                        ));
-                    }
-                    service.trace("adapter.folder_trust_unavailable");
+                    prepare_folder_trust(service, plan, &mut spec, &directory, project.as_path())?;
+                }
+                // The child's environment is final here: settle how the status line names ADE.
+                // The launch is already stored, or a handover stores the prepared one.
+                if let Some(note) = plan.choose_status_line(&service.platform, &spec.env) {
+                    let noted = match &mut handover {
+                        Some(commit) => commit.prepared.add_note(note),
+                        None => store.lock().expect("store poisoned").add_launch_note(
+                            &row.id,
+                            row.generation,
+                            note,
+                        ),
+                    };
+                    noted.map_err(store_failure)?;
                 }
                 plan.write_settings(&service.platform, &directory)
                     .map_err(|_| {
@@ -647,6 +672,10 @@ impl Manager {
                     })
             })
             .and_then(|()| {
+                // A role's launch asked this when it was planned.
+                if role.is_none() && agent.as_ref().is_some_and(|agent| agent.has_hook()) {
+                    crate::agents::own_program::forwarder(service)?;
+                }
                 // Test build only: the spawn fails, as a missing program would (projects.md 7.2).
                 if crate::projects::create::fault::fails("spawn") {
                     return Err(error(
@@ -664,6 +693,10 @@ impl Manager {
                     let store = store.lock().expect("store poisoned");
                     admission.recheck_before_spawn(service, &store)?;
                 }
+                if let Some(project) = &unless_paused {
+                    let store = store.lock().expect("store poisoned");
+                    managed_plan::refuse_paused(service, &store, project)?;
+                }
                 if let Some(pick) = &account_pick {
                     let admitted_at = role
                         .as_ref()
@@ -676,6 +709,47 @@ impl Manager {
                         pick.recheck(service, &store.lock().expect("store poisoned"), admitted_at)?;
                     pick.check_billing(service, &account, &spec)?;
                 }
+                let profile = if let Some(plan) = &role {
+                    store
+                        .lock()
+                        .expect("store poisoned")
+                        .launch_profile(plan)
+                        .map_err(store_failure)?
+                } else {
+                    crate::claude::ProfileScope::Unscoped
+                };
+                let check_profile = || {
+                    profile.require_current().map_err(|_| {
+                        let Some(id) = role
+                            .as_ref()
+                            .and_then(|plan| plan.recorded["account_id"].as_str())
+                            .filter(|id| !id.is_empty())
+                        else {
+                            return internal();
+                        };
+                        error(
+                            ErrorCode::AccountUnusable,
+                            "The selected account profile changed before launch",
+                            false,
+                            json!({"account_id": id, "reason": "home_missing"}),
+                        )
+                    })
+                };
+                check_profile()?;
+                // The mounts name the account home, so it is checked before and after they are built.
+                let (mounts, sandbox) = if contained {
+                    let plan = role.as_ref().ok_or_else(internal)?;
+                    let prepared = prepare_sandbox(service, store, &row, plan, &mut spec)?;
+                    check_profile()?;
+                    (
+                        Some(prepared.profile),
+                        Some(SandboxGeneration {
+                            _proxy: prepared.proxy,
+                        }),
+                    )
+                } else {
+                    (None, None)
+                };
                 if let Some(plan) = role.as_ref().filter(|plan| {
                     plan.generation.binding.client == crate::wire::agents::AccountClient::OpenCode2
                 }) {
@@ -693,6 +767,8 @@ impl Manager {
                     opencode = Some(attached);
                 }
                 let mut spawn = |spec: &LaunchSpec| {
+                    // The last step: the records above keep the program as it was found.
+                    let spec = &*start::expand(&service.platform, spec).map_err(spawn_failure)?;
                     if let Some(plan) = role.as_ref().filter(|plan| {
                         plan.generation
                             .binding
@@ -711,13 +787,18 @@ impl Manager {
                         let paths = service.platform.paths.as_ref();
                         let path = queue_path(paths, &row.id, session_id);
                         let mut queue = Queue::load(&path).map_err(|_| internal())?;
+                        check_profile()?;
                         let transcript = crate::agents::claude::Transcript::find_for(
                             plan.generation.binding.client,
                             &plan.generation.home,
                             session,
-                        )
-                        .map_err(|_| internal())?;
+                        );
+                        check_profile()?;
+                        let transcript = transcript.map_err(|_| internal())?;
                         queue.recover(transcript.as_ref().map(|record| record.path.as_path()));
+                        if let Some(prompt) = &plan.managed_prompt {
+                            queue.initial(prompt, prompt_from.clone());
+                        }
                         let (child, runtime) = Runtime::spawn(
                             &service.platform,
                             spec,
@@ -725,7 +806,7 @@ impl Manager {
                             session.into(),
                             path,
                             queue,
-                            plan.managed_prompt.as_deref(),
+                            None,
                         )
                         .map_err(spawn_failure)?;
                         managed_runtime = Some(runtime);
@@ -738,6 +819,27 @@ impl Manager {
                         .map(Child::from)
                         .map_err(spawn_failure)
                 };
+                // Wrap after control_roles supplies the final capability path.
+                let mut launch = |spec: &LaunchSpec| {
+                    let Some(mounts) = &mounts else {
+                        return spawn(spec);
+                    };
+                    let launcher = &service.platform.sandbox;
+                    let wrapped = launcher
+                        .wrap(spec, mounts)
+                        .map_err(|_| sandbox_error("Could not build the Bubblewrap launch"))?;
+                    let child =
+                        spawn(&wrapped).map_err(|_| sandbox_error("Could not start Bubblewrap"))?;
+                    inner_pid = launcher
+                        .confirm(&wrapped, child.tree.as_ref())
+                        .map_err(|_| {
+                            let _ = child.control.close(Duration::ZERO);
+                            sandbox_error(
+                                "Check Bubblewrap mount permissions and the client executable",
+                            )
+                        })?;
+                    Ok(child)
+                };
                 match &role {
                     Some(plan) => service.control_roles.spawn(
                         service,
@@ -749,14 +851,18 @@ impl Manager {
                             row.generation,
                         ),
                         &mut spec,
-                        spawn,
+                        sandbox,
+                        launch,
                     ),
-                    None => spawn(&spec),
+                    None => launch(&spec),
                 }
             });
         let child = match child {
             Ok(child) => child,
             Err(mut failure) => {
+                if contained {
+                    finish_sandbox(service, &row.id, row.generation);
+                }
                 failure.admitted = true;
                 let at = now();
                 row.state = State::Exited;
@@ -896,6 +1002,9 @@ impl Manager {
             return_stop: Mutex::default(),
             launch: Mutex::new(launch),
             last_task_report: std::sync::atomic::AtomicI64::new(0),
+            turn_processes: Default::default(),
+            open_wait: Mutex::default(),
+            gate_pending: false.into(),
             sign_in_account,
         });
         row.state = State::Running;
@@ -910,7 +1019,12 @@ impl Manager {
                 }
                 self.record_handover(service, &mut store, receipt, &row, &generation, commit)
             } else {
+                let role_plan = &role;
                 let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
+                let mut changes = vec![
+                    Change::PutGeneration(&generation),
+                    Change::PutTerminal(&row),
+                ];
                 let result = if signing_in {
                     object(SignInResult {
                         terminal_id: row.id.clone(),
@@ -922,6 +1036,28 @@ impl Manager {
                         .role(&agent.role_id)
                         .map_err(store_failure)?
                         .ok_or_else(internal)?;
+                    if let Some(preference) = &save_sandbox {
+                        role.sandbox = Some(preference.mode);
+                        role.updated_at = crate::supervisor::timestamp(row.updated_at);
+                        let id = &role_plan
+                            .as_ref()
+                            .ok_or_else(internal)?
+                            .generation
+                            .binding
+                            .role_id;
+                        changes.push(Change::SetRoleSandbox(id, preference, row.updated_at));
+                    }
+                    // Over what is saved now: the owner can change it while the client starts.
+                    if let Some(profile) = role.patch_profile(save_profile) {
+                        role.updated_at = crate::supervisor::timestamp(row.updated_at);
+                        let id = &role_plan
+                            .as_ref()
+                            .ok_or_else(internal)?
+                            .generation
+                            .binding
+                            .role_id;
+                        changes.push(Change::SetRoleProfile(id, profile, row.updated_at));
+                    }
                     if let Some(control) = &mut role.control {
                         control.launch = launch_view;
                     }
@@ -935,10 +1071,6 @@ impl Manager {
                 } else {
                     object(TerminalResult { terminal: view })
                 };
-                let changes = [
-                    Change::PutGeneration(&generation),
-                    Change::PutTerminal(&row),
-                ];
                 match receipt {
                     Some(receipt) => settle(
                         &mut store,
@@ -975,6 +1107,7 @@ impl Manager {
                     &row.id,
                     account_id,
                     launched_program.clone(),
+                    inner_pid,
                 );
             }
             self.publish_updated(service, &store, row.clone())?;
@@ -1023,12 +1156,25 @@ impl Manager {
             Change::PutClaudeLaunch(&commit.prepared),
             Change::PutHandover(&commit.row),
         ];
-        if let Some(account) = &commit.account {
-            changes.push(Change::PutRoleAccount {
-                role: &commit.role.id,
-                binding: account,
-            });
+        if let Some(preference) = &commit.row.request.sandbox {
+            changes.push(Change::SetRoleSandbox(
+                &commit.role.id,
+                preference,
+                row.updated_at,
+            ));
         }
+        if commit.row.request.profile.is_some() {
+            changes.push(Change::SetRoleProfile(
+                &commit.role.id,
+                commit.role.profile.unwrap_or_default(),
+                row.updated_at,
+            ));
+        }
+        changes.extend(commit.choice.change(
+            &commit.role.id,
+            commit.account.as_ref(),
+            commit.saves_account,
+        ));
         let result = |store: &Store| {
             let mut role =
                 store
@@ -1290,11 +1436,20 @@ impl Manager {
             self.pump(service, session, &mut streams);
             session.ring.head()
         };
-        if let Some(monitor) = process
-            .opencode
-            .lock()
-            .expect("OpenCode monitor poisoned")
-            .as_ref()
+        let opencode_current = || {
+            store
+                .lock()
+                .expect("store poisoned")
+                .claude_generation(&session.id, process.generation)
+                .is_ok_and(|state| state.is_some_and(|state| state.profile.current()))
+        };
+        // Check before taking the monitor lock. Its writers run under the store lock.
+        if opencode_current()
+            && let Some(monitor) = process
+                .opencode
+                .lock()
+                .expect("OpenCode monitor poisoned")
+                .as_ref()
         {
             monitor.reconcile_at_exit();
         }
@@ -1316,6 +1471,7 @@ impl Manager {
             .claude_generation(&row.id, process.generation)
             .map_err(store_failure)?
         {
+            let before_drain = adapter.clone();
             if let Some(input_at) = process.writer.last_write() {
                 adapter.input(input_at);
             }
@@ -1325,15 +1481,17 @@ impl Manager {
                 .expect("OpenCode monitor poisoned")
                 .as_ref()
             {
-                Some(monitor) => monitor.apply(&mut adapter, |records| {
-                    store.write_opencode_usage(
-                        &row.id,
-                        process.generation,
-                        &monitor.session,
-                        records,
-                    )
-                }),
-                None => store.sync_claude_usage(&row.id, &mut adapter, true),
+                Some(monitor) if adapter.profile.current() => {
+                    monitor.apply(&mut adapter, |records| {
+                        store.write_opencode_usage(
+                            &row.id,
+                            process.generation,
+                            &monitor.session,
+                            records,
+                        )
+                    })
+                }
+                _ => store.sync_claude_usage(&row.id, &mut adapter, true),
             };
             if usage.is_err() {
                 service.trace("adapter.usage.drain_failed");
@@ -1345,16 +1503,26 @@ impl Manager {
                     adapter.binding.notes.push(AdapterNote::UsageUnreadable);
                 }
             }
+            if !adapter.profile.current() {
+                adapter = before_drain;
+                store
+                    .sync_claude_usage(&row.id, &mut adapter, true)
+                    .map_err(store_failure)?;
+            }
             captured = handovers::capture(service, &store, &row, &adapter)?;
-            limited = crate::store::held_limit(&adapter);
+            if adapter.profile.current() {
+                limited = crate::store::held_limit(&adapter);
+                adapter.read_turn_end();
+            }
             adapter.end(at);
             store
                 .save_claude(&row.id, &adapter)
                 .map_err(store_failure)?;
             // The drained batch moves the project's share (accounts.md 4.4).
-            if let Some(binding) = store
-                .claude_account(&row.id, process.generation)
-                .map_err(store_failure)?
+            if adapter.profile.current()
+                && let Some(binding) = store
+                    .claude_account(&row.id, process.generation)
+                    .map_err(store_failure)?
             {
                 self.usage_committed(&binding.account_id);
             }
@@ -1579,6 +1747,238 @@ fn spawning(
     }
 }
 
+fn sandbox_error(message: &str) -> Failure {
+    error(
+        ErrorCode::SpawnFailed,
+        message,
+        false,
+        json!({"platform_code": "sandbox_setup_failed"}),
+    )
+}
+
+fn sandbox_io(err: std::io::Error) -> Failure {
+    // Only our own diagnostics are safe to pass through. Library errors
+    // (notably JSON/TOML parse errors) may contain private settings.
+    if let Some(message) = err
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<worktree_sandbox::SetupError>())
+    {
+        return sandbox_error(message.0);
+    }
+    sandbox_error("Check the sandbox paths, client settings and session bus")
+}
+
+impl Manager {
+    // An immediate hook can precede publication of session.running. Let the
+    // launch finish so adapter_report sees the native-process poll and waits
+    // for its result outside the lifecycle lock.
+    pub(crate) fn wait_for_sandbox_launch(&self, terminal: &str) {
+        if let Some(session) = self.get(terminal)
+            && session.running().is_none()
+        {
+            drop(session.lifecycle.lock().expect("PTY lifecycle poisoned"));
+        }
+    }
+}
+
+fn real_sandbox(service: &Service, mode: SandboxMode) -> bool {
+    mode == SandboxMode::Worktree && !service.platform.sandbox.simulated()
+}
+
+fn sandbox_checkout<'a>(
+    service: &Service,
+    project: &'a crate::store::ProjectRecord,
+    tree: &'a crate::store::WorktreeRecord,
+) -> Result<worktree_sandbox::Checkout<'a>> {
+    let invalid = || {
+        error(
+            ErrorCode::SpawnFailed,
+            "The sandbox needs a ready linked worktree on its registered branch",
+            false,
+            json!({"platform_code": "sandbox_linked_worktree_required"}),
+        )
+    };
+    let checkout = worktree_sandbox::Checkout {
+        project: project.canonical_path.as_path(),
+        path: tree.canonical_path.as_ref().ok_or_else(invalid)?.as_path(),
+        common: project.common_dir.as_path(),
+        admin: tree.admin_dir.as_ref().ok_or_else(invalid)?.as_path(),
+        branch: tree.branch.as_deref().ok_or_else(invalid)?,
+    };
+    for (path, id) in [
+        (checkout.project, &project.file_id),
+        (checkout.common, &project.common_dir_file_id),
+        (checkout.path, tree.file_id.as_ref().ok_or_else(invalid)?),
+    ] {
+        if service.platform.paths.file_id(path).ok().as_ref() != Some(id) {
+            return Err(invalid());
+        }
+    }
+    Ok(checkout)
+}
+
+fn sandbox_state(service: &Service, terminal: &str, generation: u64) -> PathBuf {
+    service
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("worktree-sandbox")
+        .join(terminal)
+        .join(generation.to_string())
+}
+
+fn prepare_folder_trust(
+    service: &Service,
+    plan: &mut LaunchPlan,
+    spec: &mut LaunchSpec,
+    directory: &Path,
+    project: &Path,
+) -> Result<()> {
+    if crate::agents::folder_trust::prepare(
+        service.platform.paths.as_ref(),
+        plan,
+        spec,
+        directory,
+        project,
+    )
+    .is_err()
+    {
+        if plan
+            .generation
+            .binding
+            .notes
+            .contains(&AdapterNote::ManagedDialogue)
+        {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                "Claude Code workspace trust could not be prepared",
+                false,
+                json!({"reason": "managed_dialogue_folder_trust"}),
+            ));
+        }
+        service.trace("adapter.folder_trust_unavailable");
+    }
+    Ok(())
+}
+
+fn default_sandbox_home(
+    paths: &dyn ade_platform::Paths,
+    client: crate::wire::agents::AccountClient,
+) -> Result<PathBuf> {
+    paths
+        .home()
+        .join(client.plain_home())
+        .canonicalize()
+        .map_err(|_| sandbox_error("The default client home is unavailable"))
+}
+
+fn prepare_sandbox(
+    service: &Service,
+    store: &SharedStore,
+    row: &TerminalRecord,
+    plan: &LaunchPlan,
+    spec: &mut LaunchSpec,
+) -> Result<worktree_sandbox::Prepared> {
+    let platform = &service.platform;
+    let paths = platform.paths.as_ref();
+    let client = plan.generation.binding.client;
+    let (project, tree, account) = {
+        let db = store.lock().expect("store poisoned");
+        let tree = db
+            .worktree(row.worktree_id.as_deref().ok_or_else(internal)?)
+            .map_err(store_failure)?
+            .ok_or_else(internal)?;
+        let project = db
+            .project(&tree.project_id)
+            .map_err(store_failure)?
+            .ok_or_else(internal)?;
+        let account = plan.recorded["account_id"]
+            .as_str()
+            .map(|id| {
+                db.account(id)
+                    .map_err(store_failure)?
+                    .ok_or_else(|| sandbox_error("The selected account is missing"))
+            })
+            .transpose()?;
+        (project, tree, account)
+    };
+    if tree.state != worktrees::State::Ready
+        || tree.location == worktrees::Location::Main
+        || row.project_id.as_deref() != Some(project.id.as_str())
+    {
+        return Err(sandbox_error("The selected linked worktree changed"));
+    }
+    let checkout = sandbox_checkout(service, &project, &tree)?;
+    let storage = match account {
+        Some(record) if record.account.client == client => record
+            .sandbox_storage(paths, &spec.env, service.shared_history(&record).as_deref())
+            .map_err(|_| sandbox_error("The selected client home or shared storage changed"))?,
+        Some(_) => {
+            return Err(sandbox_error(
+                "The selected account belongs to another client",
+            ));
+        }
+        None => vec![default_sandbox_home(paths, client)?],
+    };
+    let ade_platform::EndpointAddress::UnixSocket(socket) =
+        platform.ipc.address().map_err(spawn_failure)?
+    else {
+        return Err(sandbox_error("The ADE socket is unavailable"));
+    };
+    let directory = generation_directory(service, row);
+    paths
+        .ensure_private_dir(&directory)
+        .map_err(spawn_failure)?;
+    let mut executables = vec![ade_platform::own_exe().map_err(sandbox_io)?.to_owned()];
+    if let Some(cli) = spec.env.get(OsStr::new("ADE_CLI")) {
+        executables.push(PathBuf::from(cli));
+    }
+    if client == crate::wire::agents::AccountClient::Codex {
+        let hook = crate::homes::codex_hooks::forwarder(&paths.dirs().data);
+        if hook.is_file() {
+            executables.push(hook);
+        }
+    }
+    worktree_sandbox::Bindings {
+        client,
+        owner: paths.home(),
+        storage: &storage,
+        generation: &directory,
+        state: &sandbox_state(service, &row.id, row.generation),
+        socket: &socket,
+        executables: &executables,
+    }
+    .prepare(platform, &service.git, &checkout, spec)
+    .map_err(sandbox_io)
+}
+
+pub(crate) fn finish_sandbox(service: &Service, terminal: &str, generation: u64) {
+    let paths = service.platform.paths.as_ref();
+    let state = sandbox_state(service, terminal, generation);
+    let message = match worktree_sandbox::recover(
+        paths,
+        &crate::agents::folder_trust::CLAUDE_WRITE,
+        paths.home(),
+        &state,
+    ) {
+        Ok(None) => return,
+        Ok(Some(message)) => message,
+        Err(_) => {
+            service.trace("sandbox.claude_reconciliation_failed");
+            "Could not merge Claude Code settings. ADE retained the private copy.".into()
+        }
+    };
+    std::thread::spawn(move || {
+        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            runtime.block_on(ade_platform::desktop_notification("adehq", &message, None));
+        }
+    });
+}
+
 fn generation_directory(service: &Service, row: &TerminalRecord) -> PathBuf {
     service
         .platform
@@ -1646,10 +2046,14 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     return None;
                 }
                 let time = Instant::now();
-                let title = {
+                let (title, hook_review) = {
                     let mut streams = session.lock_streams();
                     service.pty.pump(&service, &session, &mut streams);
-                    streams.screen.title().map(str::to_owned)
+                    let screen = &streams.screen;
+                    (
+                        screen.title().map(str::to_owned),
+                        screen.codex_hook_review(),
+                    )
                 };
                 if title != published_title && time >= next_title {
                     let store = store.lock().expect("store poisoned");
@@ -1669,12 +2073,27 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 let adapter_tick = time >= next_adapter;
                 if adapter_tick {
                     super::hand_session::tick(&service, &store, &session, &process);
-                    super::managed::tick(&service, &store, &session, &process);
-                    match update_adapter(&service, &store, &session, &process) {
+                    let permission = super::managed::tick(&service, &store, &session, &process);
+                    if permission == Some(crate::agents::managed::Permission::Asked)
+                        && let Some(agent) = &process.agent
+                    {
+                        agent.permission_asked(&service);
+                    }
+                    match update_adapter(
+                        &service,
+                        &store,
+                        &session,
+                        &process,
+                        permission,
+                        hook_review,
+                    ) {
                         // New usage moves the project's share (accounts.md 4.4).
                         Ok(Some(account)) => service.pty.usage_committed(&account),
                         Ok(None) => {}
                         Err(_) => service.trace("adapter.update_failed"),
+                    }
+                    if process.look_at_processes(&store, &session.id).is_err() {
+                        service.trace("adapter.update_failed");
                     }
                     next_adapter = time + Duration::from_millis(250);
                 }
@@ -1762,6 +2181,8 @@ fn update_adapter(
     store: &Mutex<Store>,
     session: &Session,
     process: &Running,
+    permission: Option<crate::agents::managed::Permission>,
+    hook_review: Option<bool>,
 ) -> Result<Option<String>> {
     let mut store = store.lock().expect("store poisoned");
     let Some(mut adapter) = store
@@ -1772,15 +2193,26 @@ fn update_adapter(
     };
     let before = adapter.clone();
     adapter.observe_spawn(now());
-    crate::agents::codex_binding::follow_rollout(&mut adapter, now());
+    // Codex says on the terminal that its question is open, so this needs no folder.
+    crate::agents::codex_binding::follow_hook_review(&mut adapter, hook_review, now());
+    // The approval and the rollout are read in the account's folder.
+    if adapter.profile.current() {
+        clear_codex_trust(service, &mut adapter);
+        crate::agents::codex_binding::follow_rollout(&mut adapter, now());
+        adapter.find_refusal(now());
+    }
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
     }
-    if let Some(monitor) = process
-        .opencode
-        .lock()
-        .expect("OpenCode monitor poisoned")
-        .as_ref()
+    if let Some(permission) = permission {
+        adapter.permission(permission, now());
+    }
+    if adapter.profile.current()
+        && let Some(monitor) = process
+            .opencode
+            .lock()
+            .expect("OpenCode monitor poisoned")
+            .as_ref()
     {
         monitor
             .apply(&mut adapter, |records| {
@@ -1793,6 +2225,18 @@ fn update_adapter(
             })
             .map_err(store_failure)?;
     } else {
+        store
+            .sync_claude_usage(&session.id, &mut adapter, false)
+            .map_err(store_failure)?;
+    }
+    if !adapter.profile.current() {
+        // Drop state derived by a reader whose registration changed during the read.
+        adapter = before.clone();
+        // The open question and a request come from the running process, not from the home.
+        crate::agents::codex_binding::follow_hook_review(&mut adapter, hook_review, now());
+        if let Some(permission) = permission {
+            adapter.permission(permission, now());
+        }
         store
             .sync_claude_usage(&session.id, &mut adapter, false)
             .map_err(store_failure)?;
@@ -1826,32 +2270,13 @@ fn update_adapter(
         );
         service.pty.publish_updated(service, &store, row)?;
     }
-    let last_input = process.writer.last_write();
-    let last_report = process
-        .last_task_report
-        .load(std::sync::atomic::Ordering::Acquire);
-
-    crate::tasks::ended::observe(
-        service,
-        &mut store,
-        &session.id,
-        &adapter,
-        &crate::tasks::ended::Activity {
-            latest: last_input
-                .max(session.ring.last_output())
-                .max(Some(last_report)),
-            confirmed_idle: adapter.confirmed_idle(last_input),
-            turn_report: process.turn_ended(last_input),
-            waiting: false,
-        },
-        now(),
-    )?;
+    observe_task_turn(service, &mut store, session, process, &adapter, now())?;
     let grown = process
         .dialogue
         .lock()
         .expect("PTY dialogue poisoned")
         .grown(&adapter, now());
-    if let Some(size) = grown {
+    if let Some(size) = grown.filter(|size| *size == 0 || adapter.profile.current()) {
         let row = terminal(&store, &session.id)?;
         service.hub.publish(
             SubscriptionData::TerminalDialogueUpdated(DialogueUpdated {
@@ -1862,13 +2287,60 @@ fn update_adapter(
             row.project_id,
         );
     }
-    if adapter.binding.usage == before.binding.usage {
+    if adapter.binding.usage == before.binding.usage || !adapter.profile.current() {
         return Ok(None);
     }
     Ok(store
         .claude_account(&session.id, process.generation)
         .map_err(store_failure)?
         .map(|binding| binding.account_id))
+}
+
+fn observe_task_turn(
+    service: &Service,
+    store: &mut Store,
+    session: &Session,
+    process: &Running,
+    adapter: &crate::claude::Generation,
+    at: i64,
+) -> Result<()> {
+    let last_input = process.writer.last_write();
+    let last_report = process.last_task_report.load(Ordering::Acquire);
+    crate::tasks::ended::observe(
+        service,
+        store,
+        &session.id,
+        adapter,
+        &crate::tasks::ended::Activity {
+            latest: last_input
+                .max(session.ring.last_output())
+                .max(Some(last_report)),
+            confirmed_idle: adapter.confirmed_idle(last_input),
+            turn_report: adapter.binding.session.verification
+                == crate::wire::agents::AdapterVerification::Verified
+                && process.turn_ended(last_input, &adapter.binding.session),
+            waiting: false,
+        },
+        at,
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+impl Manager {
+    pub(crate) fn test_observe_task_turn(&self, service: &Service, id: &str, at: i64) -> i64 {
+        let session = self.get(id).unwrap();
+        let _fence = session.lifecycle.lock().unwrap();
+        let process = session.running().unwrap();
+        let shared = service.store_handle().unwrap();
+        let mut store = shared.lock().unwrap();
+        let adapter = store
+            .claude_generation(id, process.generation)
+            .unwrap()
+            .unwrap();
+        observe_task_turn(service, &mut store, &session, &process, &adapter, at).unwrap();
+        process.last_task_report.load(Ordering::Acquire)
+    }
 }
 
 fn apply_settlements(
@@ -1911,6 +2383,23 @@ fn apply_settlements(
             }
             Settled::Resize { applied: false, .. } => {}
         }
+    }
+}
+
+/// The person can approve ADE's launch hooks at any time after the start, and Codex reports nothing
+/// until the first message, so the note is checked against Codex's config while it stands.
+fn clear_codex_trust(service: &Service, adapter: &mut crate::claude::Generation) {
+    use crate::wire::agents::AdapterNote;
+    let notes = &adapter.binding.notes;
+    if adapter.codex_scoped_hooks
+        && notes.contains(&AdapterNote::HooksPending)
+        && !notes.contains(&AdapterNote::LaunchShape)
+        && service.codex_home_approved(&adapter.profile, &adapter.home, || true)
+    {
+        adapter
+            .binding
+            .notes
+            .retain(|note| *note != AdapterNote::HooksPending);
     }
 }
 
@@ -2240,9 +2729,8 @@ fn launch_spec(
     } else if let Some(shell) = shell
         && let Some(program) = shell.program
     {
-        let path = shells
-            .resolve_program(OsStr::new(&program), &env)
-            .map_err(|_| {
+        let path =
+            start::find_name(&service.platform, OsStr::new(&program), &env).map_err(|_| {
                 error(
                     ErrorCode::ShellNotFound,
                     "The shell was not found",
@@ -2342,13 +2830,14 @@ mod admission_tests;
 
 /// The launch-time poll of homes.md 3.3 for a Codex role, off the spawn's thread. A launch shape
 /// that leaves N unknown shows `launch_shape` and `hooks_pending` (the `/hooks` fallback); so does
-/// a projected home whose hooks ADE has not trusted yet.
+/// a projected home where Codex has no approval of ADE's hooks yet.
 fn record_codex(
     service: &Arc<Service>,
     process: &Arc<Running>,
     terminal_id: &str,
     account_id: Option<String>,
     program: std::path::PathBuf,
+    inner_pid: Option<u32>,
 ) {
     use crate::{homes::codex_process, wire::agents::AdapterNote};
     let processes = service.codex_processes();
@@ -2356,7 +2845,7 @@ fn record_codex(
     // and PTY handles out of the poll so the core can finish stopping.
     let service = Arc::downgrade(service);
     let terminal_id = terminal_id.to_owned();
-    let root = process.tree.identity().pid;
+    let root = inner_pid.unwrap_or_else(|| process.tree.identity().pid);
     let process = Arc::downgrade(process);
     std::thread::spawn(move || {
         let recorded = codex_process::record(
@@ -2375,22 +2864,27 @@ fn record_codex(
         if service.pty.check_stopping().is_err() {
             return;
         }
+        let Some(store) = service.store_handle() else {
+            return;
+        };
+        let launch_hooks = store
+            .lock()
+            .expect("store poisoned")
+            .claude_generation(&terminal_id, process.generation)
+            .is_ok_and(|state| state.is_some_and(|state| state.codex_scoped_hooks));
         let mut notes = Vec::new();
         if recorded == codex_process::Recorded::LaunchShape {
             notes.extend([AdapterNote::LaunchShape, AdapterNote::HooksPending]);
         }
         if account_id
             .as_deref()
-            .is_some_and(|account_id| service.codex_trust_pending(account_id))
+            .is_some_and(|account_id| service.codex_trust_pending(account_id, launch_hooks))
         {
             notes.push(AdapterNote::HooksPending);
         }
         if notes.is_empty() {
             return;
         }
-        let Some(store) = service.store_handle() else {
-            return;
-        };
         let mut store = store.lock().expect("store poisoned");
         if let Ok(Some(mut state)) = store.claude_generation(&terminal_id, process.generation) {
             let before = state.binding.notes.clone();
@@ -2406,4 +2900,203 @@ fn record_codex(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod sandbox_tests {
+    use super::*;
+    use crate::{
+        agents::claude::{LaunchAccount, LaunchRequest},
+        wire::accounts::{AccountClient, AccountKind},
+    };
+    use ade_platform::{Sandbox, SandboxCapability, SandboxProfile, fake};
+    use std::fs;
+
+    // Exercise real preflight decisions without launching a client, a proxy or a bus.
+    struct NoProxy;
+
+    impl Sandbox for NoProxy {
+        fn capability(&self) -> SandboxCapability {
+            SandboxCapability::None { reason: "fixture" }
+        }
+
+        fn wrap(
+            &self,
+            _: &LaunchSpec,
+            _: &SandboxProfile,
+        ) -> std::result::Result<LaunchSpec, PlatformError> {
+            panic!("preflight must not wrap a client")
+        }
+    }
+
+    fn fixture(root: &Path) -> (Service, fake::FakeHandle) {
+        let (mut platform, machine) = fake::platform(fake::FakeConfig::new(root)).unwrap();
+        platform.sandbox = Arc::new(NoProxy);
+        fs::create_dir_all(platform.paths.home()).unwrap();
+        let projects = platform.paths.canonicalize(root).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let service = Service::new(
+            platform,
+            guard,
+            projects,
+            crate::ipc::default_limits(),
+            Manager::new(4096, 10, Duration::from_secs(1)),
+        )
+        .unwrap();
+        *service.store.write().unwrap() = Some(Arc::new(Mutex::new(store)));
+        (service, machine)
+    }
+
+    #[test]
+    fn old_antigravity_keeps_interactive_trust_and_version_note() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (service, _) = fixture(&root);
+        let directory = root.join("generation");
+        let account = LaunchAccount {
+            account_id: Uuid::now_v7().to_string(),
+            resolved_by: ResolvedBy::Explicit,
+            kind: AccountKind::Subscription,
+            program: root.join("agy"),
+            home: None,
+            client_version: Some("1.5.27".into()),
+        };
+        let mut plan = LaunchPlan::build_antigravity(
+            LaunchRequest {
+                terminal_id: &Uuid::now_v7().to_string(),
+                role_id: &Uuid::now_v7().to_string(),
+                generation: 1,
+                cwd: &root,
+                owner_home: service.platform.paths.home(),
+                account: &account,
+                resume: None,
+                model: None,
+                effort: None,
+                prompt: None,
+                title: "fixture",
+                forwarder: &root.join("ade-core"),
+                generation_dir: &directory,
+            },
+            Environment::new(),
+            0,
+        )
+        .unwrap();
+        let mut spec = plan.spec.clone();
+        prepare_folder_trust(&service, &mut plan, &mut spec, &directory, &root).unwrap();
+        assert!(plan.settings.is_none());
+        assert_eq!(spec.args, plan.spec.args);
+        assert!(
+            plan.generation
+                .binding
+                .notes
+                .contains(&AdapterNote::UnsupportedVersion)
+        );
+    }
+
+    #[test]
+    fn account_preflight_keeps_auto_file_fallback_only_when_unavailable() {
+        if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (service, machine) = fixture(&root);
+        let paths = service.platform.paths.as_ref();
+        let client = AccountClient::Codex;
+        let home = root.join("client");
+        fs::create_dir(&home).unwrap();
+        paths
+            .link_directory(&home, &paths.home().join(client.plain_home()))
+            .unwrap();
+        assert_eq!(default_sandbox_home(paths, client).unwrap(), home);
+        let store = service.store_handle().unwrap();
+        let preflight = || {
+            roles::sandbox_account_preflight(
+                &service,
+                SandboxMode::Worktree,
+                &store.lock().unwrap(),
+                client,
+                None,
+            )
+        };
+        let config = home.join("config.toml");
+        fs::write(&config, "cli_auth_credentials_store = 'auto'").unwrap();
+        machine.set_faults(|f| f.secrets.unavailable = true);
+        assert!(preflight().is_err());
+        fs::write(home.join("auth.json"), b"{}").unwrap();
+        preflight().unwrap();
+        machine.set_faults(|f| f.secrets.unavailable = false);
+        machine.lock_secrets(true);
+        assert!(preflight().unwrap_err().message.contains("Unlock"));
+        machine.lock_secrets(false);
+        assert!(preflight().unwrap_err().message.contains("xdg-dbus-proxy"));
+        machine.set_faults(|f| f.secrets.unavailable = true);
+        fs::write(&config, "cli_auth_credentials_store = 'keyring'").unwrap();
+        assert!(preflight().is_err());
+        fs::write(&config, "cli_auth_credentials_store = 'file'").unwrap();
+        preflight().unwrap();
+    }
+
+    #[test]
+    fn recovery_waits_for_empty_even_without_a_saved_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (service, _) = fixture(&root);
+        let paths = service.platform.paths.as_ref();
+        let terminal = Uuid::now_v7().to_string();
+        let host = paths.home().join(".claude.json");
+        let generation = |n, survivors| GenerationRecord {
+            terminal_id: terminal.clone(),
+            n,
+            op_id: None,
+            state: GenerationState::Ended,
+            boot: service.platform.processes.boot_id(),
+            process: None,
+            tree: None,
+            unit_kind: UnitKind::Session,
+            cwd_canonical: paths.canonicalize(&root).unwrap(),
+            core_instance: Uuid::now_v7().to_string(),
+            started_at: 0,
+            ended_at: Some(1),
+            end_reason: Some(EndReason::CoreCrash),
+            exit_status: None,
+            forced: None,
+            final_seq: None,
+            survivors,
+        };
+        let project = root.to_str().unwrap();
+        for n in [1, 2] {
+            let state = sandbox_state(&service, &terminal, n);
+            fs::create_dir_all(state.join("home")).unwrap();
+            let entries = [root.clone(), root.join("checkout")];
+            fs::write(
+                state.join("projects.json"),
+                serde_json::to_vec(&entries).unwrap(),
+            )
+            .unwrap();
+            fs::write(state.join("base"), b"{}").unwrap();
+            let data = json!({"projects":{(project):{(format!("key{n}")): true}}});
+            fs::write(state.join("home/.claude.json"), data.to_string()).unwrap();
+        }
+        let roles = &service.control_roles;
+        roles.recover_sandboxes(
+            &service,
+            &[
+                generation(1, Survivors::None),
+                generation(2, Survivors::Possible),
+            ],
+        );
+        let merged =
+            || serde_json::from_slice::<serde_json::Value>(&fs::read(&host).unwrap()).unwrap();
+        assert_eq!(merged()["projects"][project], json!({"key1":true}));
+        roles.end(&service, &terminal, 2, false);
+        assert_eq!(merged()["projects"][project], json!({"key1":true}));
+        roles.end(&service, &terminal, 2, true);
+        assert_eq!(
+            merged()["projects"][project],
+            json!({"key1":true,"key2":true})
+        );
+        assert!(!sandbox_state(&service, &terminal, 2).exists());
+    }
 }

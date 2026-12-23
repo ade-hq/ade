@@ -13,13 +13,15 @@ use crate::wire::JsonObject;
 use crate::wire::common::{Operation, OperationOutcome};
 use crate::wire::projects::ProjectSummary;
 use crate::wire::terminals::Survivors;
-use crate::wire::worktrees::{BranchMode, Evidence, Worktree};
+use crate::wire::worktrees::{BranchMode, Evidence, RemovedBy, Worktree};
 
 use super::registry::view;
 use super::runner::CommandResult;
 use super::{Error, GitContext, SubscriptionData, error, internal, now, store_error, timestamp};
 
 pub(super) const UNLOCK_OPERATION: &str = "worktree.unlock";
+/// The Git steps that put a half-removed checkout back before its removal is judged (§4.4.9).
+pub(super) const MEND_OPERATION: &str = "worktree.mend";
 /// The Git substeps of a new project (`init`, `commit`) are Git steps too (core IPC 15.5).
 pub(crate) const CREATE_PROJECT_OPERATION: &str = "project.create";
 
@@ -69,6 +71,19 @@ pub(super) struct RemovePlan {
     pub default_branch: Option<String>,
     pub prior_failure: Option<Error>,
     pub branch_deleted: bool,
+    /// Absent from the receipts of earlier versions.
+    #[serde(default)]
+    pub record: RemovalRecord,
+}
+
+/// What the history says of a removal, and what its finish needs when it is cut off (§4.4.9).
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct RemovalRecord {
+    pub by: Option<RemovedBy>,
+    pub task_ids: Vec<String>,
+    pub freed_bytes: Option<u64>,
+    /// The build and dependency folders that the last check let go.
+    pub build_folders: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -82,6 +97,8 @@ pub(super) enum Effect {
     Create(CreatePlan),
     Remove(Box<RemovePlan>),
     Unlock(UnlockPlan),
+    /// It leaves the row as it is, however it ends.
+    Mend {},
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -372,7 +389,7 @@ impl Pending {
     }
 
     fn publish(&self, context: &GitContext<'_>, at: Millis, completion: Option<&Completion>) {
-        if self.request.op == UNLOCK_OPERATION {
+        if crate::ipc::is_internal(&self.request.op) {
             return;
         }
         let outcome = match completion {
@@ -480,7 +497,11 @@ pub(super) fn plan_of(record: &OperationRecord) -> Result<Plan, Error> {
 pub(super) fn is_git_operation(op: &str) -> bool {
     matches!(
         op,
-        "worktree.create" | "worktree.remove" | UNLOCK_OPERATION | CREATE_PROJECT_OPERATION
+        "worktree.create"
+            | "worktree.remove"
+            | UNLOCK_OPERATION
+            | MEND_OPERATION
+            | CREATE_PROJECT_OPERATION
     )
 }
 
@@ -498,7 +519,12 @@ pub(super) fn publish_worktree(context: &GitContext<'_>, change: Change<'_>, add
                 .ok()
                 .and_then(|mut map| map.remove(&row.id))
                 .unwrap_or_default();
-            publish_row(context, view(row, holders), added);
+            let pinned_at = context
+                .store()
+                .ok()
+                .and_then(|store| store.worktree_pin(&row.id).ok())
+                .flatten();
+            publish_row(context, view(row, holders, pinned_at), added);
         }
         Change::RemoveWorktree(id) => {
             // Deletion events are published by the caller, which still has the row's scope.

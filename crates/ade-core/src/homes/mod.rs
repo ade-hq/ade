@@ -7,6 +7,7 @@
 //! modules) is the one part that writes, into created homes and handed-over targets only.
 
 pub mod activate;
+pub mod approved;
 pub mod catalogue;
 pub mod codex_hooks;
 pub mod codex_process;

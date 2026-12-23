@@ -11,7 +11,7 @@ use crate::wire::worktrees::{BranchMode, CreateArgs, CreateResult, Location, Ori
 use super::operation::{CheckoutIdentity, CreatePlan, Effect, Pending, lookup};
 use super::porcelain::status;
 use super::registry::{
-    discovered, find_listed, inspect_checkout, project, read_for_project, rev_path, view,
+    discovered, find_listed, inspect_checkout, project, read_for_project, rev_path, seen_now, view,
 };
 use super::runner::git_failure;
 use super::{
@@ -326,7 +326,7 @@ pub(super) fn settle_create(
         row.prior_state = None;
         row.failure = None;
         row.locked.clone_from(&item.locked);
-        row.seen_at = Some(now());
+        row.seen_at = Some(seen_now(row.admin_dir.as_ref()));
         row.updated_at = now();
 
         if owns_lock && !row_only {
@@ -350,7 +350,7 @@ pub(super) fn settle_create(
             }
         }
         let result = CreateResult {
-            worktree: view(&row, Vec::new()),
+            worktree: view(&row, Vec::new(), None),
         };
         return super::recovery::finish(
             context,
@@ -370,6 +370,7 @@ pub(super) fn settle_create(
         row.branch.clone_from(&item.branch);
         if let Ok(identity) = inspect_checkout(context, item) {
             row.file_id = Some(identity.file_id);
+            row.seen_at = Some(seen_now(Some(&identity.admin_dir)));
             row.admin_dir = Some(identity.admin_dir);
         }
         cause.admitted = true;

@@ -60,6 +60,7 @@ impl Service {
         let (generation, managed) = self.dialogue_generation(&args.terminal_id, true)?;
         if generation.binding.client != AccountClient::Codex
             || generation.binding.session.verification != AdapterVerification::Pending
+            || !generation.profile.current()
         {
             return Err(setup_changed());
         }
@@ -69,11 +70,11 @@ impl Service {
                 if setup.hook_revision.as_ref() != Some(revision) {
                     return Err(setup_changed());
                 }
-                let core = std::env::current_exe().map_err(|_| internal())?;
+                let core = ade_platform::own_exe().map_err(|_| internal())?;
                 codex_hooks::install_kept(
                     self.platform.paths.clone(),
                     &generation.home,
-                    &core,
+                    core,
                     revision,
                 )
                 .map_err(|failure| match failure.kind() {

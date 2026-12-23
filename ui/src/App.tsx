@@ -1,3 +1,4 @@
+import { isTauri } from "@tauri-apps/api/core";
 import {
   Errored,
   For,
@@ -10,11 +11,18 @@ import {
   lazy,
   onCleanup,
   onSettled,
+  untrack,
   useContext,
 } from "solid-js";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
+import { clearPage, watchDesktopOpens } from "./core/desktop-opens";
 import { DesktopWindowClose } from "./core/DesktopWindowClose";
 import { CoreStatus } from "./core/CoreStatus";
+import { DailyBackupRecovery, DailyBackupsContext } from "./core/DailyBackups";
+import { createDailyBackups } from "./core/daily-backups";
+import { dailyBackupsText } from "./core/daily-backups-copy";
+import { StoreDiagnostics } from "./core/StoreDiagnostics";
+import { storeDiagnosticsText } from "./core/store-diagnostics-strings";
 import { syncPreferences } from "./core/settings-preferences";
 import { CreateSandbox } from "./core/SettingsPanel";
 import { BackButton, ProjectPage } from "./components/ProjectPage";
@@ -22,6 +30,7 @@ import { ProjectsRail } from "./components/ProjectsRail";
 import type { DataChoice } from "./data/source-choice";
 import { ProjectsSourceContext } from "./data/projects-source";
 import { isRendered } from "./format";
+import { terminalsHosts } from "./actions/hosts";
 import { createNavigation, type Navigation } from "./navigation";
 import { actionEntry } from "./actions/registry";
 import { arriving, cancelArrival, focusQuietly } from "./actions/arrival";
@@ -35,6 +44,7 @@ import { TeamSourceContext } from "./team/team-source";
 import { NoticeProvider } from "./shell/notice";
 import { SectionPage } from "./shell/SectionPage";
 import { SectionsDrawer, SectionsRail } from "./shell/Sections";
+import { keepPlace, returnToPlace } from "./shell/list-place";
 import { createSections, type Section } from "./shell/section-list";
 import { TopBar } from "./shell/TopBar";
 import "./shell/shell.css";
@@ -43,6 +53,8 @@ import type { Common_ProjectCreation } from "./ipc/wire.generated";
 import { startDraft } from "./wizard/draft";
 import { NewProject } from "./wizard/NewProject";
 import { createWizardNav, type WizardNav } from "./wizard/wizard-nav";
+import { WaitingContext, createWaiting, tabOf } from "./waiting/waiting";
+import type { WaitingOpeners } from "./waiting/WaitingRows";
 
 const TerminalDemo = lazy(() => import("./terminal/demo"));
 
@@ -252,7 +264,51 @@ export function App(props: {
   const source = useContext(ProjectsSourceContext);
   const team = useContext(TeamSourceContext);
   const core = source.core;
+  const startupStore = () => core?.startupStore();
+  const backups =
+    core &&
+    isTauri() &&
+    (props.surface === undefined || props.surface === "window")
+      ? createDailyBackups(
+          () => core.terminalClient()?.welcome.core.instance_id,
+        )
+      : undefined;
+  onSettled(() => {
+    void untrack(() => backups?.check(true));
+  });
+  // Keep the recheck available during the core's connection backoff.
+  const coreUnavailable = createMemo<boolean>(
+    (previous: boolean = false): boolean => {
+      const state = core?.connection().state;
+      return (
+        state !== "live" &&
+        (previous || state === "failed" || startupStore()?.core === "degraded")
+      );
+    },
+  );
+  const backupStartupProblem = () => {
+    // A healthy snapshot, including an empty one, retires the startup prompt.
+    if (
+      !backups ||
+      !core ||
+      core.cachedProjects() !== null ||
+      !coreUnavailable()
+    )
+      return;
+    return backups.startupProblem();
+  };
+  const dailyRecoveryShown = () =>
+    Boolean(
+      backups?.notice() ||
+      backups?.activity() === "restore" ||
+      backupStartupProblem(),
+    );
+  const dailyOffline = () =>
+    !startupStore() &&
+    core?.connection().state !== "live" &&
+    dailyRecoveryShown();
   syncPreferences(core);
+  const waiting = createWaiting(source);
   // The wizard is a concept on demo data. On the real source it creates on a
   // core with `create_project` (projects.md); without it the source adds by path.
   const wizardNav =
@@ -334,6 +390,31 @@ export function App(props: {
       shown: Boolean(props.demo && props.demo !== "core"),
     },
   });
+  /** Where a row of «Обзор» leads: the task, or the terminal. */
+  const openWaiting: WaitingOpeners = {
+    task: (projectId, taskKey) => palette.ctx.do.openTask(projectId, taskKey),
+    terminal(projectId, terminalId) {
+      palette.ctx.do.openProject(projectId, "terminals");
+      terminalsHosts.whenShown(projectId, (host) =>
+        host.showTerminal(terminalId),
+      );
+    },
+    project: (projectId) => palette.ctx.do.openProject(projectId, "overview"),
+  };
+  watchDesktopOpens((address) =>
+    clearPage(() => {
+      const tab = tabOf(address);
+      if (tab) {
+        keepPlace();
+        openWaiting.terminal(tab.projectId, tab.terminalId);
+        return;
+      }
+      if (sections.section() !== "overview") keepPlace();
+      sections.open("overview");
+      // The section takes the focus as it opens; the row comes after it.
+      onSettled(() => waiting.openRow(address));
+    }),
+  );
   // ADE-281: Ctrl+K (⌘K) opens the palette, Ctrl+, (⌘,) «Настройки»;
   // in the window Ctrl+Shift+T (⌘T) opens a terminal in the open project.
   onSettled(() => {
@@ -375,6 +456,11 @@ export function App(props: {
       window.removeEventListener("keydown", onKey, { capture: true });
   });
   const inProjects = () => sections.section() === "projects";
+  const cachedProjects = createMemo(() => {
+    if (!startupStore() && !dailyOffline()) return null;
+    const projects = core?.cachedProjects();
+    return projects?.length ? projects : null;
+  });
   const sectionEntry = () =>
     sections.entries.find((entry) => entry.id === sections.section());
 
@@ -414,6 +500,7 @@ export function App(props: {
     () => sections.section(),
     (section, previous) => {
       if (previous === undefined || section === previous) return;
+      if (returnToPlace()) return;
       // The section's own title, or the Projects heading on the way back;
       // on the palette's way to a project's tab, without a scroll.
       const target =
@@ -435,15 +522,19 @@ export function App(props: {
     },
   );
   const skipTarget = () =>
-    terminalDemo
-      ? "terminal-title"
-      : !inProjects()
-        ? "section-title"
-        : wizardOpen()
-          ? "wizard-title"
-          : navigation.projectId()
-            ? "project-title"
-            : "projects-heading";
+    dailyRecoveryShown()
+      ? "daily-recovery-title"
+      : startupStore()
+        ? "store-startup-title"
+        : terminalDemo
+          ? "terminal-title"
+          : !inProjects()
+            ? "section-title"
+            : wizardOpen()
+              ? "wizard-title"
+              : navigation.projectId()
+                ? "project-title"
+                : "projects-heading";
   /** Section links keep the open project, so they change with it. */
   const sectionHref = (section: Section) => {
     navigation.projectId();
@@ -473,7 +564,7 @@ export function App(props: {
         ? "project"
         : "list";
 
-  return (
+  const renderShell = () => (
     <NoticeProvider>
       <div class="workspace" data-ui-ready data-view={view()}>
         <a
@@ -481,13 +572,15 @@ export function App(props: {
           href={`#${skipTarget()}`}
           onClick={(event) => skipTo(event, skipTarget())}
         >
-          {terminalDemo
-            ? strings.terminal.skip
-            : !inProjects()
-              ? strings.shell.skipToSection
-              : navigation.projectId() || wizardOpen()
-                ? strings.skipToPage
-                : strings.skipToList}
+          {dailyRecoveryShown()
+            ? dailyBackupsText().skip
+            : terminalDemo
+              ? strings.terminal.skip
+              : !inProjects()
+                ? strings.shell.skipToSection
+                : navigation.projectId() || wizardOpen()
+                  ? strings.skipToPage
+                  : strings.skipToList}
         </a>
         <TopBar
           platform={platform}
@@ -551,59 +644,124 @@ export function App(props: {
         />
         {/* One main landmark in every view: on the phone it holds whichever of
             the list and the page is shown, side by side it holds both. */}
-        <main id="main" class="shell" tabindex="-1">
-          <Errored
-            fallback={(_error, reset) => (
-              <div class="load-error" role="alert">
-                <p>{strings.projects.loadFailed}</p>
-                <button type="button" onClick={() => reset()}>
-                  {strings.projects.retry}
-                </button>
-              </div>
-            )}
-          >
-            <Loading
-              fallback={
-                <p class="loading muted" role="status">
-                  {strings.projects.loading}
-                </p>
-              }
-            >
-              <Show
-                when={terminalDemo}
-                fallback={
+        <main
+          id="main"
+          class="shell"
+          tabindex="-1"
+          data-store-startup={startupStore() || dailyOffline() ? "" : undefined}
+          data-daily-offline={dailyOffline() ? "" : undefined}
+        >
+          {backups && (
+            <DailyBackupRecovery
+              backups={backups}
+              startupProblem={backupStartupProblem()}
+              navigation={`${sections.section()}:${navigation.projectId() ?? ""}`}
+            />
+          )}
+          <Show
+            when={startupStore() || dailyOffline()}
+            fallback={
+              <Errored
+                fallback={(_error, reset) => (
+                  <div class="load-error" role="alert">
+                    <p>{strings.projects.loadFailed}</p>
+                    <button type="button" onClick={() => reset()}>
+                      {strings.projects.retry}
+                    </button>
+                  </div>
+                )}
+              >
+                <Loading
+                  fallback={
+                    <p class="loading muted" role="status">
+                      {strings.projects.loading}
+                    </p>
+                  }
+                >
                   <Show
-                    when={inProjects()}
+                    when={terminalDemo}
                     fallback={
-                      <Show when={sectionEntry()}>
-                        {(entry) => (
-                          <SectionPage
-                            entry={entry()}
-                            developer={developerTools()}
-                            developerShown={Boolean(
-                              props.demo && props.demo !== "core",
+                      <Show
+                        when={inProjects()}
+                        fallback={
+                          <Show when={sectionEntry()}>
+                            {(entry) => (
+                              <SectionPage
+                                entry={entry()}
+                                open={openWaiting}
+                                developer={developerTools()}
+                                developerShown={Boolean(
+                                  props.demo && props.demo !== "core",
+                                )}
+                              />
                             )}
-                          />
-                        )}
+                          </Show>
+                        }
+                      >
+                        <Shell
+                          navigation={navigation}
+                          wizard={wizard()}
+                          onNewProject={wizard() ? startWizard : undefined}
+                          onOpenCreation={openCreation}
+                        />
                       </Show>
                     }
                   >
-                    <Shell
-                      navigation={navigation}
-                      wizard={wizard()}
-                      onNewProject={wizard() ? startWizard : undefined}
-                      onOpenCreation={openCreation}
-                    />
+                    <TerminalDemo />
                   </Show>
+                </Loading>
+              </Errored>
+            }
+          >
+            <>
+              <Show
+                when={cachedProjects()}
+                fallback={
+                  <aside class="rail" aria-labelledby="projects-heading">
+                    <div class="rail-heading">
+                      <h2 id="projects-heading" tabindex="-1">
+                        {strings.projects.heading}
+                      </h2>
+                    </div>
+                    <p class="muted">
+                      {storeDiagnosticsText().projectsUnavailable}
+                    </p>
+                  </aside>
                 }
               >
-                <TerminalDemo />
+                {(projects) => (
+                  <ProjectsRail
+                    projects={projects()}
+                    selectedId={navigation.projectId()}
+                    href={navigation.href}
+                    onOpen={(id) => {
+                      if (!inProjects()) sections.open("projects");
+                      navigation.open(id);
+                    }}
+                  />
+                )}
               </Show>
-            </Loading>
-          </Errored>
+              <Show when={startupStore()}>
+                {(status) => (
+                  <StoreDiagnostics
+                    status={status()}
+                    retry={() => core?.retry()}
+                  />
+                )}
+              </Show>
+            </>
+          </Show>
         </main>
       </div>
       <DesktopWindowClose />
     </NoticeProvider>
+  );
+  const renderWaiting = () => (
+    <WaitingContext value={waiting}>{renderShell()}</WaitingContext>
+  );
+  return backups ? (
+    <DailyBackupsContext value={backups}>{renderWaiting()}</DailyBackupsContext>
+  ) : (
+    renderWaiting()
   );
 }

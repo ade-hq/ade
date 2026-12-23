@@ -213,6 +213,7 @@ pub(crate) fn launch(
         usage: None,
         notes: Vec::new(),
         gate_stop: None,
+        profile: None,
     };
     let mut generation = Generation::launched(LaunchedGeneration {
         binding,
@@ -238,6 +239,7 @@ pub(crate) fn launch(
         generation,
         settings: Some(json!({"plugins": [request.generation_dir.join(TOOL_PLUGIN_DIR)]})),
         files: Vec::new(),
+        texts: Vec::new(),
         recorded,
     })
 }

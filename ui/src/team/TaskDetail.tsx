@@ -6,12 +6,17 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   untrack,
 } from "solid-js";
+import { reasonText } from "../core/errors";
 import { strings } from "../strings";
 import { BoardTaskDetails } from "./BoardTaskDetails";
+import { TaskDispatch, TaskMergeApproval } from "./TaskActions";
+import type { TaskInspectionSlot } from "./task-actions";
+import { PartyLink, TaskFolder } from "./PartyLink";
 import {
   Badge,
   PathSteps,
@@ -42,49 +47,19 @@ import {
   outcomeLabel,
   type MessageAsk,
 } from "./TaskParts";
-import type {
-  CheckItem,
-  Checks,
-  Handoff,
-  Party,
-  Review,
-  ReviewLog,
-  Task,
+import {
+  isClosed,
+  type CheckItem,
+  type Checks,
+  type Handoff,
+  type Party,
+  type Review,
+  type ReviewLog,
+  type Task,
 } from "./team-source";
 
 const text = strings.team;
 const detail = text.task;
-
-/**
- * An agent's name as a control that opens the agent's live view. `place`
- * tells it apart from another control for the same agent in this view.
- */
-function AgentLink(props: {
-  session: TeamSession;
-  id: Party;
-  place: "holder" | "reviewer";
-  onOpen: (agentId: string, opener: string) => void;
-}) {
-  return (
-    <Show
-      when={props.session.agent(props.id)}
-      fallback={<span>{props.session.partyName(props.id)}</span>}
-    >
-      {(agent) => (
-        <button
-          type="button"
-          class="team-link"
-          data-opener={`${props.place}:${agent().id}`}
-          onClick={() =>
-            props.onOpen(agent().id, `${props.place}:${agent().id}`)
-          }
-        >
-          {agent().name}
-        </button>
-      )}
-    </Show>
-  );
-}
 
 const handoffTone: Record<Handoff["kind"], Tone> = {
   assign: "muted",
@@ -162,7 +137,7 @@ function LegacyReview(props: {
   return (
     <>
       <p class="team-card-meta">
-        <AgentLink
+        <PartyLink
           session={props.session}
           id={props.review.reviewer}
           place="reviewer"
@@ -230,14 +205,55 @@ function CheckList(props: { label: string; items: CheckItem[] }) {
   );
 }
 
+/** What stands still beside the CI state, or waits for a person. */
+function StandingCheck(props: { standing: NonNullable<Task["ciStanding"]> }) {
+  const said = () => {
+    const { state, check, since, can_approve } = props.standing;
+    const at = text.at(since);
+    return state === "approval"
+      ? detail.standing.approval(check, at, can_approve === true)
+      : detail.standing[state](check, at);
+  };
+  return (
+    <p class="task-ended" data-standing={props.standing.state}>
+      <Badge tone="warn">{detail.standing.short[props.standing.state]}</Badge>
+      <span>{said()}</span>
+      <a href={props.standing.url} target="_blank" rel="noopener noreferrer">
+        {detail.standing.open}
+      </a>
+    </p>
+  );
+}
+
 function ChecksBody(props: { task: Task; checks: Checks | null }) {
+  return (
+    <>
+      <Show when={props.task.ciStanding}>
+        {(standing) => <StandingCheck standing={standing()} />}
+      </Show>
+      <CheckResults task={props.task} checks={props.checks} />
+    </>
+  );
+}
+
+function CheckResults(props: { task: Task; checks: Checks | null }) {
+  /** Beside a check that stands still, "running" would deny the line above. */
+  const denied = () => {
+    const state = props.task.ciStanding?.state;
+    return (
+      props.task.ci === "running" &&
+      (state === "not_started" || state === "no_change")
+    );
+  };
   return (
     <Show
       when={props.checks}
       fallback={
-        <p class="muted">
-          {props.task.ci ? detail.ciState[props.task.ci] : detail.checksNone}
-        </p>
+        <Show when={!denied()}>
+          <p class="muted">
+            {props.task.ci ? detail.ciState[props.task.ci] : detail.checksNone}
+          </p>
+        </Show>
       }
     >
       {(checks) => (
@@ -308,11 +324,13 @@ function partLines(session: TeamSession, task: Task) {
                 : "",
             openBlocking(log ?? undefined),
           ),
-    checks: task.checks
-      ? detail.checkStatus[task.checks.status]
-      : task.ci
-        ? detail.ciShort[task.ci]
-        : detail.checksNone,
+    checks: task.ciStanding
+      ? detail.standing.short[task.ciStanding.state]
+      : task.checks
+        ? detail.checkStatus[task.checks.status]
+        : task.ci
+          ? detail.ciShort[task.ci]
+          : detail.checksNone,
     merge:
       failing > 0
         ? detail.failing(failing)
@@ -331,7 +349,12 @@ function firstAttention(session: TeamSession, task: Task): PartName {
   const log = task.reviewLog ?? legacyLog(task) ?? undefined;
   if (lastVerdict(task.reviewLog) === "changes" || openBlocking(log) > 0)
     return "review";
-  if (task.checks?.status === "failed" || task.ci === "failed") return "checks";
+  if (
+    task.checks?.status === "failed" ||
+    task.ci === "failed" ||
+    task.ciStanding
+  )
+    return "checks";
   if (task.step === "merge" && failingItems(task.merge) > 0) return "merge";
   return "path";
 }
@@ -340,6 +363,9 @@ function TaskParts(props: {
   session: TeamSession;
   task: Task;
   message?: MessageAsk;
+  active: boolean;
+  single: boolean;
+  TaskInspection?: TaskInspectionSlot;
   onOpenAgent: (agentId: string, opener: string) => void;
 }) {
   const phone = createPhone();
@@ -400,7 +426,15 @@ function TaskParts(props: {
             {(dispatch) => (
               <p class="role-tab-notice" role="status">
                 {dispatch.state === "refused"
-                  ? [detail.dispatchRefused, dispatch.error?.message]
+                  ? [
+                      detail.dispatchRefused,
+                      dispatch.error &&
+                        (reasonText(
+                          dispatch.error.code,
+                          dispatch.error.details,
+                        ) ??
+                          dispatch.error.message),
+                    ]
                       .filter(Boolean)
                       .join(". ")
                   : dispatch.reason === "approval_pending"
@@ -535,6 +569,24 @@ function TaskParts(props: {
           open={first === "merge"}
         >
           <MergeBody session={props.session} merge={props.task.merge} />
+          <Show
+            when={
+              props.active &&
+              !props.single &&
+              props.task.offers === "commit" &&
+              !isClosed(props.task) &&
+              !props.task.board?.archived_at &&
+              props.session.team.taskActions
+            }
+          >
+            {(actions) => (
+              <TaskMergeApproval
+                actions={actions()}
+                task={props.task}
+                TaskInspection={props.TaskInspection}
+              />
+            )}
+          </Show>
         </TaskPart>
       </div>
     </div>
@@ -545,6 +597,9 @@ function TaskBody(props: {
   session: TeamSession;
   task: Task;
   message?: MessageAsk;
+  active: boolean;
+  single: boolean;
+  TaskInspection?: TaskInspectionSlot;
   backLabel: string;
   onBack: () => void;
   onOpenAgent: (agentId: string, opener: string) => void;
@@ -552,21 +607,29 @@ function TaskBody(props: {
 }) {
   const titleId = createUniqueId();
   const problem = () => holderProblem(props.session, props.task);
-  // A search result can name a message older than the newest thread page.
-  createEffect(
-    () => [props.task.id, props.message] as const,
-    ([id, ask]) => {
-      const finish = ask?.arrival?.finish;
-      props.session.openTask(
-        id,
-        ask?.id,
-        finish &&
-          ((found) => {
-            if (!found) finish();
-          }),
-      );
+  // Publishing task detail can replace the task object without reopening it.
+  // A search can also open the same message again with a fresh request.
+  const opening = createMemo(
+    () => ({ session: props.session, key: props.task.id, ask: props.message }),
+    {
+      equals: (previous, next) =>
+        previous.session === next.session &&
+        previous.key === next.key &&
+        previous.ask === next.ask,
     },
   );
+  // A search result can name a message older than the newest thread page.
+  createEffect(opening, ({ session, key, ask }) => {
+    const finish = ask?.arrival?.finish;
+    session.openTask(
+      key,
+      ask?.id,
+      finish &&
+        ((found) => {
+          if (!found) finish();
+        }),
+    );
+  });
   const solo = () =>
     Boolean(
       props.task.recordId &&
@@ -612,7 +675,7 @@ function TaskBody(props: {
               <div>
                 <dt>{detail.holder}</dt>
                 <dd>
-                  <AgentLink
+                  <PartyLink
                     session={props.session}
                     id={holder()}
                     place="holder"
@@ -631,6 +694,9 @@ function TaskBody(props: {
                 </dd>
               </div>
             )}
+          </Show>
+          <Show when={props.task.recordId}>
+            <TaskFolder task={props.task} />
           </Show>
           <Show when={props.task.stackedOn}>
             {(below) => (
@@ -652,6 +718,18 @@ function TaskBody(props: {
         </Show>
       </header>
 
+      <Show
+        when={
+          props.active &&
+          !props.single &&
+          Boolean(props.task.recordId) &&
+          !isClosed(props.task) &&
+          !props.task.board?.archived_at &&
+          props.session.team.taskActions
+        }
+      >
+        {(actions) => <TaskDispatch actions={actions()} task={props.task} />}
+      </Show>
       <Show when={props.task.recordId && props.task.id} keyed>
         {(id) => (
           <BoardTaskDetails
@@ -675,6 +753,9 @@ function TaskBody(props: {
             session={props.session}
             task={props.task}
             message={props.message}
+            active={props.active}
+            single={props.single}
+            TaskInspection={props.TaskInspection}
             onOpenAgent={props.onOpenAgent}
           />
         </Show>
@@ -756,6 +837,9 @@ function TaskLookup(props: {
 export function TaskDetail(props: {
   session: TeamSession;
   taskId: string;
+  active: boolean;
+  single: boolean;
+  TaskInspection?: TaskInspectionSlot;
   /** A message of the task to show, opened from a search. */
   message?: MessageAsk;
   backLabel: string;
@@ -781,6 +865,9 @@ export function TaskDetail(props: {
           session={props.session}
           task={task()}
           message={props.message}
+          active={props.active}
+          single={props.single}
+          TaskInspection={props.TaskInspection}
           backLabel={props.backLabel}
           onBack={props.onBack}
           onOpenAgent={props.onOpenAgent}

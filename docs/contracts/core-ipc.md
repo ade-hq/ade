@@ -46,9 +46,9 @@ Readiness has two levels (lead decision 3):
 
 | State | Meaning | What clients get |
 | --- | --- | --- |
-| `starting` | Endpoint bound; store opening or migrating; recovery running (1.7). | `core.status`, `events.unsubscribe`, and `events.subscribe` with `topics` exactly `["core"]` work. Every other operation returns `not_ready` (not admitted, retryable, `details.retry_after_ms`). |
+| `starting` | Endpoint bound; store opening or migrating, or held by another connection for less than 12 s (6.2); recovery running (1.7). | `core.status`, `events.unsubscribe`, and `events.subscribe` with `topics` exactly `["core"]` work. Every other operation returns `not_ready` (not admitted, retryable, `details.retry_after_ms`). |
 | `ready` | Normal operation. | Everything. |
-| `degraded` | The store cannot be used: `store.state` is `store_too_new`, `migration_failed`, `foreign` or `unavailable` (6.2). | `core.status`, `core.reload_environment`, `events.unsubscribe` and `events.subscribe` to `["core"]` work. Every other operation returns `store_unavailable` with `details.state`. The core stays degraded until it is restarted. |
+| `degraded` | The store cannot be used: `store.state` is `store_too_new`, `migration_failed`, `foreign`, `locked` or `unavailable` (6.2). | `core.status`, `core.reload_environment`, `events.unsubscribe` and `events.subscribe` to `["core"]` work. Every other operation returns `store_unavailable` with `details.state`. The core stays degraded until it is restarted, except with `locked`: it opens the store by itself once the store is free, and goes through `starting` to `ready` (6.2). |
 | `stopping` | Ordered stop in progress (1.5). | New requests get `shutting_down`; then `bye`. |
 
 A missing Git is not a core state: `git.available` is false, Git operations return `unavailable` with `details.dependency: "git"`, and terminals work.
@@ -64,7 +64,7 @@ When `CoreLifetime::stop_requested()` resolves (a `CoreLifetime::stop` call, the
 1. switches to `stopping`, calls `InstanceGuard::set_phase(Stopping)` and `CoreLifetime::notify_stopping()`, and answers new requests with `shutting_down`;
 2. gives accepted requests up to 1 s to finish, then ends every running generation in parallel by the close procedure of 4.5.9, with grace `stop_grace_ms` from the configuration (default 3,000, at most 10,000), and records each with `end_reason: core_stop`;
 3. leaves running operations for the next start to settle (4.6);
-4. commits, sends `bye` with `shutting_down` to every connection, closes the remote endpoint (4.8), closes the store, calls `Trace::flush(2 s)` (platform.md 1.7) and exits 0.
+4. commits, sends `bye` with `shutting_down` to every connection, closes the remote endpoint (4.8), closes the store, calls `Trace::flush(2 s)` (platform.md 1.7) and exits 0. A task that outlives these waits can still hold the store; the instance lock goes only after the store's connection has closed.
 
 Per terminal, step 2 is one `PtyControl::close(grace)`, bounded by `grace + 4 s` including the end of output (platform.md 1.4.3, 4.5.9). Terminals stop in parallel. With up to 1 s for request draining, 1 s for connection draining, 1 s for the remote endpoint to tell its peers and 2 s for the trace flush, the ordered-stop bound for these waits is `stop_grace_ms + 9,000 ms`, at most 19 s. Lead decision 4 has the Linux unit send the stop signal to the core only (`KillMode=mixed`) so the core ends its children in this order. platform.md 3.2 sets `SHUTDOWN_BUDGET` to 35 s and `TimeoutStopSec=45`.
 
@@ -86,7 +86,7 @@ Clients treat a lost connection the same on every OS: start through `CoreLifetim
 
 1. Handle `--ade-env-dump` (1.1).
 2. Build the platform, take the instance lock, which writes the instance record in phase `Starting` (status 3), create directories (status 5), bind (status 4), `InstanceGuard::set_phase(Serving)`, `notify_ready`. State `starting`; connections are accepted.
-3. Store: inspect, initialize or back up and migrate, and open (6.2, 6.4); check that the newest recorded backup exists (6.4). On failure the core becomes `degraded` and skips steps 4-6.
+3. Store: inspect, initialize or back up and migrate, and open (6.2, 6.4); check that the newest recorded backup exists (6.4). A store that another connection holds is waited for (6.2). On any other failure the core becomes `degraded` and skips steps 4-6.
 4. Processes: the `RecordedTree` of every generation without `ended_at`, of every running operation's Git step, and of every record still flagged go to `ProcessSupervisor::find_survivors`; all of them come from earlier core instances. A step or generation whose tree was never recorded is judged by its recorded unit kind (4.5.10). Each survivor in `exact` is killed with `ProcessSupervisor::kill_survivor`, except on macOS; `related` processes are evidence, never killed (4.5.10, platform.md 1.5.2). Flags are set by the evidence rule of 4.5.10 (lead decision 16). The generations end with `reboot` when a reboot is proven (1.6), else `core_crash`, and their terminals become `lost`.
 5. Projects, in parallel, each inside its repository queue (4.4.7): check the project's identity (4.3), read Git's worktree list once, settle the project's running `worktree.create` and `worktree.remove` operations (4.4.8) using that list, then reconcile the remaining rows (4.4.6).
 6. Settle the remaining running operations (4.6).
@@ -131,7 +131,7 @@ The desktop bridge is the Tauri shell process (`app/src-tauri`). It holds one en
 
 | Call | What the bridge does |
 | --- | --- |
-| `core_open()` returns `{conn}` and takes a channel | `CoreLifetime::start(StartWait::No)`, then `LocalIpc::connect(10 s)`. Every frame read from the core becomes one channel message: the type byte followed by the payload. Failure fails the command with `{code: "core_unreachable", detail}`, a bridge error outside the protocol. |
+| `core_open()` returns `{conn}` and takes a channel | `CoreLifetime::start(StartWait::No)`, then `LocalIpc::connect(10 s)`. Every frame read from the core becomes one channel message: the type byte followed by the payload. Failure fails the command with `{code: "core_unreachable", detail, cause?}`, a bridge error outside the protocol; `cause` names what kept the core from starting or answering, where the bridge can tell (`app/src-tauri/src/start_cause.rs`). |
 | `core_send(conn, body)` | `body` is a raw request body: type byte 0x00 and one JSON frame. The bridge writes it as one socket frame and resolves the call after the write. The client library sends one `core_send` at a time per connection and awaits it, so frames keep their order. |
 | `core_close(conn)` | Closes the socket. |
 | End of stream | When the core closes the connection or the socket fails, the bridge sends a last channel message, type byte 0xFF followed by UTF-8 JSON `{"reason": "eof" or "error", "detail"}`, and nothing after it. |
@@ -219,6 +219,10 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `window_close` is available to the local owner and paired phone. It adds the optional close preference and restore summary to `core.status` and enables the operations in 4.10.
 
+`worktree_cleanup` adds `Worktree.pinned_at`, the `cleanup` argument of `worktree.remove`, the operations and the event of 4.4.9 and the error `worktree_kept`. The local owner, a paired phone, roles and `ade` can negotiate it.
+
+`worktree_changes` adds the operation `worktree.changes` (4.4.10). The same callers can negotiate it.
+
 ### 2.8 Operation ids: admission, idempotency, expiry
 
 Operations whose idempotency column in 4.1 says `op_id` require `op_id`, a UUIDv7 chosen by the client. UUIDv7 carries "the number of milliseconds since midnight 1 Jan 1970 UTC" in its first 48 bits ([RFC 9562](https://www.rfc-editor.org/rfc/rfc9562), section 5.7), which is what lets the core tell an expired id from an unseen one.
@@ -255,7 +259,7 @@ Unless the table says otherwise, `admitted` is false.
 | `too_many_requests` | yes | `limit`. |
 | `not_ready` | yes | Core `starting`. `retry_after_ms`. |
 | `shutting_down` | yes | Core `stopping`; reconnect. |
-| `store_unavailable` | no | Core `degraded`. `state` (`store_too_new`, `migration_failed`, `foreign`, `unavailable`). |
+| `store_unavailable` | no | Core `degraded`. `state` (`store_too_new`, `migration_failed`, `foreign`, `locked`, `unavailable`). |
 | `slow_consumer` | yes | Only in `bye`: the connection's outbound queue passed `max_outbound_bytes`. |
 | `response_too_large` | no | A read's response would exceed `max_frame_bytes`; narrow it (7.3). `limit`. |
 | `unauthenticated` | no | `hello.auth` not accepted. |
@@ -271,7 +275,7 @@ Unless the table says otherwise, `admitted` is false.
 | `already_exists` | no | `kind`, `id` of the existing entity. |
 | `conflict` | no | The entity's state does not allow the operation. `state`, or for a handover `reason` (and `pack_sha256`, required with `pack_changed`), 16.3. |
 | `timeout` | yes | A bounded wait expired. `what` (`repo_queue`, `git`, `spawn`, `resize`, `input`, `stop`, `environment`, for an account move `turn_end` and `confirm`, accounts.md 5.4, and for a handover's pack `build`, handover.md 3.2), `after_ms`. `admitted` says whether it happened after admission; an admitted Git step also carries the settlement details of 4.4.8. |
-| `unavailable` | yes | A dependency is missing. `dependency` (`git`, `shell`). |
+| `unavailable` | yes | A dependency is missing. `dependency` (`git`, `shell`). With `reason: "core_replaced"`: an update replaced the core's program file with one that cannot report to the running core, so no agent starts until the core restarts (adapters.md 3). |
 | `unsupported` | no | The platform cannot do this on this OS or in this state (`PlatformError::Unsupported`), such as `TERM` on Windows or `INT` with no foreground process group (platform.md 1.6). `what`. |
 | `os_error` | no | The platform reported an OS failure. `platform_code` (`PlatformError::code()`), `op`. |
 | `internal` | no | Bug. `incident`. |
@@ -293,13 +297,14 @@ Unless the table says otherwise, `admitted` is false.
 | `invalid_branch_name` | no | Refused by `git check-ref-format --branch`. `branch`. |
 | `worktree_path_taken` | no | `path`. |
 | `worktree_is_main` | no | The main worktree cannot be removed. |
-| `worktree_locked` | no | Locked by someone other than ADE's own creation. `reason`. |
+| `worktree_locked` | no | Locked by someone other than ADE's own creation. `reason`. Also a folder the person pinned, with `reason: "pinned"`, for a role, session or `ade` caller whose connection lacks `worktree_cleanup` (4.4.9). |
 | `worktree_dirty` | no | `modified`, `untracked` (counts). |
 | `worktree_has_ignored` | no | Always admitted. The last check before Git's removal found ignored files that removal would delete and that the request's `ignored_digest` does not match (4.4.5, "Last check"); the worktree is as it was. `count` (files), `digest` (SHA-256 of their list), `groups` (up to 100 `{path, files}`: each top-level entry below the worktree with its file count), `truncated`. |
+| `worktree_kept` | no | Feature `worktree_cleanup`. A removal by the list found a reason to keep the folder, or a role or `ade` caller named a pinned one (4.4.9). `reason`, with the fields 4.4.9 names for it. Admitted when the last check found it. |
 | `worktree_has_holders` | no | `holders`. |
 | `worktree_has_survivors` | no | Possible survivors (4.5.10): in S1 such a worktree cannot be removed through ADE until they are proven ended (lead decision 21). `terminal_ids` (generations of terminals whose cwd was inside), `op_ids` (Git steps run in it, 4.4.8). |
 | `branch_not_merged_or_pushed` | no | `branch`, `head`, `checked` (the refs compared, with their commits). |
-| `branch_not_merged` | no | `delete_branch` asked for a branch whose head is not in the local default branch; publication alone never deletes a branch (4.4.5). `branch`, `head`, `default_branch` (null when the project has none). |
+| `branch_not_merged` | no | `delete_branch` asked for a branch whose head is not in the project's main branch, here or as last fetched; publication on another branch never deletes a branch (4.4.5). `branch`, `head`, `default_branch` (null when the project has none). |
 | `external_needs_confirm` | no | Removing an external worktree needs `confirm_external: true`. |
 | `git_failed` | no | Git exited non-zero where no other code applies. `exit_code`, `stderr_tail` (4.4.3); an admitted Git step also carries the settlement details of 4.4.8. |
 | `terminal_not_running` | no | `state`; for input, also `written`. |
@@ -360,7 +365,7 @@ Behaviour cases. Some guarantees concern sequences, which a schema cannot check.
 | R6: a terminal in session containment whose shell started a child is closed | PTY manager | survivors `possible`; `worktree.remove` is refused with `worktree_has_survivors` naming that terminal until a proven reboot (4.5.10, lead decision 21) |
 | R7: an empty state directory, and the core killed during the first initialization | SQLite store | the next start finds the empty file, initializes again and reaches `ready` (6.2) |
 | R8: a migration whose backup cannot be published | SQLite store | no migration step runs; the store is `migration_failed` (6.4) |
-| R9: removal with `delete_branch` when only a remote-tracking ref contains the head | Git and worktrees | `branch_not_merged` before admission; nothing is removed (4.4.5) |
+| R9: removal with `delete_branch` when only the remote-tracking ref of another branch than the project's main one contains the head | Git and worktrees | `branch_not_merged` before admission; nothing is removed (4.4.5) |
 | R10: the owner confirms a removal; then an ignored `.env` is written in the worktree, once before the request and once after its admission but before the last check | Git and worktrees | both times the operation fails with a stored `worktree_has_ignored` (admitted) whose `groups` name `.env` under a new `digest`; the worktree is back in its prior state and nothing is removed (4.4.5, "Last check") |
 | R11: after a crash in session containment a process holds a recorded session number by reuse, and the owner asks to remove the worktree | Git and worktrees | `worktree_has_survivors` naming the terminal; no process is signalled, the `related` one included; nothing is removed (4.4.5 step 4, lead decision 21) |
 | R12: the first `worktree.create` on a projects root that has no `.worktrees` directory | Git and worktrees | `ready`; Git created `.worktrees/<key>/` (4.4.4 check 4) |
@@ -440,7 +445,7 @@ The remote endpoint (4.8) accepts two schemes, neither with a `proof`; the local
 - Paths in requests (lead decision 10). A request path is a UTF-8 string. A relative path is `invalid_argument`. `Paths::canonicalize` refuses, and the core answers `path_unsupported` with the reason: a path that is not valid UTF-8 (`non_utf8`), a UNC path, `\\server\share` or `\\?\UNC\`, or a drive mapped to a share (`unc`), a device path `\\.\` (`device`), and `.` or `..` in the part that does not exist yet (`dot_component`). A local extended path `\\?\C:\...` is accepted, and its prefix is not part of the canonical form (platform.md 4.3). A path the platform cannot handle at its length gets `path_too_long`.
 - Paths the core sends have two types (`common.schema.json`). `DisplayPath` is any string of 1 to 32,767 characters without NUL: the spelling the user gave, an extended `\\?\C:\...` path included, the path as Git reports it, or, for an entry listed only for information, a refused path (a UNC path; a non-UTF-8 path with each undecodable byte shown as U+FFFD). `AbsPath` is a path the core can act on: canonical, starting with `/` or with a drive such as `C:\`. Every project, worktree and terminal carries its display path; a worktree also carries its canonical path, which is null exactly when `path_issue` is set.
 - Stored per project and worktree: the display path, the canonical path (`Paths::canonicalize`: links resolved in the existing part, UTF-8, compared as bytes) and the file id (`Paths::file_id`).
-- Identity. Two paths name the same object when their canonical paths are equal and their file ids are equal. A changed file id at an unchanged canonical path is never accepted inside an operation that deletes or rewrites something (`worktree.remove` and its branch step): there it gives `repository_identity_mismatch` or `worktree_identity_mismatch`, before admission. Only reconciliation re-verifies it (4.3, 4.4.6), with Git's own links as the second piece of evidence, then stores the new file id and publishes the entity, so the UI shows the re-verified state before the owner can act on it. On Linux `st_dev` may change after a reboot or a remount (platform.md 4.3), which a Fedora btrfs subvolume can do; this rule covers both without reading the boot. Containment is `Paths::is_within(root, path)` on canonical forms. A target that disappears keeps its last canonical path and file id and shows as `missing`.
+- Identity. Two paths name the same object when their canonical paths are equal and their file ids are equal. A changed file id at an unchanged canonical path is never accepted inside an operation that deletes or rewrites something (`worktree.remove` and its branch step): there it gives `repository_identity_mismatch` or `worktree_identity_mismatch`, before admission. An equal file id is not proof either: Linux can give a freed inode to the next folder. So a linked worktree is the recorded one only when Git keeps it under the administrative name of its row (the last part of `git rev-parse --git-dir`) and that record existed when the row last saw the checkout: the modification time of `commondir` in the administrative directory, which `git worktree add` writes once, is not after `seen_at`. A name that differs, or a time that cannot be read, makes it another worktree. Only reconciliation re-verifies a changed file id (4.3, 4.4.6), by this proof, then stores the new file id and publishes the entity, so the UI shows the re-verified state before the owner can act on it. On Linux `st_dev` may change after a reboot or a remount (platform.md 4.3), which a Fedora btrfs subvolume can do; this rule covers both without reading the boot. Containment is `Paths::is_within(root, path)` on canonical forms. A target that disappears keeps its last canonical path and file id and shows as `missing`.
 - New folder names, project keys and task slugs alike, follow one rule: lowercase ASCII letters, digits and `-`, 1 to 64 characters, no leading or trailing `-`, and not a Windows device name (`con`, `prn`, `aux`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`). `Paths::check_slug` checks exactly this rule (platform.md 4.4). Existing repository folders keep their names.
 - Process identity on the wire is the platform's `ProcessIdentity`, `{pid, started, boot}`. `started` is a decimal string, because a Windows creation time does not fit in 2^53.
 - Exit status on the wire is the platform's `ExitStatus` in its serde form, forwarded unchanged (lead decision 6, platform.md 1.3): `{"kind": "unix_code", "code": <0 to 255>}`, `{"kind": "unix_signal", "signal": <n>, "name": <"SIGTERM" or null>, "core_dumped": <bool>}`, `{"kind": "windows_code", "code": <0 to 4294967295>}` or `{"kind": "unknown"}`. Signal numbers differ between Linux and macOS, so clients show `name` when present.
@@ -469,6 +474,10 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | `worktree.list` | worktrees | read | project | none needed | `list_request` / `list_response` |
 | `worktree.create` | worktrees | write | project | `op_id` | `create_request` / `create_response` |
 | `worktree.remove` | worktrees | write | worktree | `op_id` | `remove_request` / `remove_response` |
+| `worktree.pin` | worktrees | write | worktree (owner and paired devices) | by value | `pin_request` / `pin_response` |
+| `worktree.cleanup.plan` | worktrees | read | project | none needed | `cleanup_plan_request` / `cleanup_plan_response` |
+| `worktree.cleanup.log` | worktrees | read | project | none needed | `cleanup_log_request` / `cleanup_log_response` |
+| `worktree.changes` | worktrees | read | worktree | none needed | `changes_request` / `changes_response` |
 | `terminal.list` | terminals | read | project or none | none needed | `list_request` / `list_response` |
 | `terminal.create` | terminals | write | project, worktree or none | `op_id` | `create_request` / `create_response` |
 | `terminal.attach` | terminals | read | terminal | connection | `attach_request` / `attach_response` |
@@ -515,11 +524,21 @@ The projects root is one directory, by default `Paths::projects_root_default()` 
 
 `origin` is `{kind: "local"}` or `{kind: "invited", inviter_installation_id}`, with the inviter's UUIDv7. All projects created or migrated in S1 have local origin. Results recorded before schema 2 may omit the field when replayed.
 
-Repository identity is the main worktree's canonical path and file id together with the canonical path and file id of Git's common directory, recorded at registration. Before any Git operation the core checks, inside the project's queue, that `git rev-parse --path-format=absolute --show-toplevel --git-common-dir` run in the registered path still gives the recorded canonical paths and file ids; Git's output paths go through `Paths::canonicalize` before the comparison ([git rev-parse](https://git-scm.com/docs/git-rev-parse)). Different canonical paths give `repository_identity_mismatch` and set `state: identity_changed`; a path that no longer exists sets `missing`. Equal canonical paths with a changed file id (4.1): `worktree.remove` refuses with `repository_identity_mismatch` and changes nothing, while reconciliation (start-up, `project.register`, `worktree.list`) re-verifies: Git run in the path names the recorded top level and common directory, and each linked worktree Git still lists for the project points back to the administrative directory recorded for its row. Then the core stores the new file ids, logs `identity_reverified` and publishes `project.updated`; otherwise the project becomes `identity_changed`. ADE never follows a repository to a new place by itself.
+Repository identity is the main worktree's canonical path and file id together with the canonical path and file id of Git's common directory, recorded at registration. Before any Git operation the core checks, inside the project's queue, that `git rev-parse --path-format=absolute --show-toplevel --git-common-dir` run in the registered path still gives the recorded canonical paths and file ids; Git's output paths go through `Paths::canonicalize` before the comparison ([git rev-parse](https://git-scm.com/docs/git-rev-parse)). Different canonical paths give `repository_identity_mismatch` and set `state: identity_changed`; a path that no longer exists sets `missing`. Equal canonical paths with a changed file id (4.1): `worktree.remove` refuses with `repository_identity_mismatch` and changes nothing, while reconciliation (start-up, `project.register`, `worktree.list`) re-verifies: Git run in the path names the recorded top level and common directory, and each linked worktree Git still lists for the project points back to the administrative directory recorded for its row. Then the core stores the new file ids, with a new `seen_at` of the main worktree's row in the same write when the common directory's id changed, logs `identity_reverified` and publishes `project.updated`; otherwise the project becomes `identity_changed`. This is intended for another repository too: one cloned at the path of a live project keeps that project, with its roles and tasks. ADE never follows a repository to a new place by itself.
 
 **`project.list`** `{}` returns `{root, projects}`. The summary is what the collapsed worktree row shows. Events: none.
 
-**`project.ci`** `{project_id}` returns `{state}` or `{state: "ready", runs}`. The core reads GitHub Actions for the fetch URL of Git remote `origin`, up to five recent runs per branch, the project default branch first and then the branch checked out in the registered main worktree if it differs. With no default branch the core requests only the checked-out branch, if any. Detached HEAD limits the request to the default branch. Each run carries its workflow name, run number, branch, head SHA, status, start time and nullable duration in seconds. The core returns the last result immediately, or `loading` while awaiting the first result. A request for a missing result or a result at least 60 seconds old queues a background refresh. The core coalesces requests per project, performs one refresh at a time and spaces starts by at least three seconds. Each changed result is published as `project.ci.updated` with `{project_id, ci}` on the `projects` topic. A client subscribed to `projects` can keep the last result across visits and request a freshness check once a minute while viewing the project. `not_github` means the checkout lacks a GitHub origin. `connect_github` means the GitHub CLI or its token is unavailable. `unavailable` means the checkout or GitHub request could not be read. The core asks `gh auth token` at refresh time for a GitHub origin and passes the token only to its GitHub CLI subprocess. Errors include `not_found` for an unknown or removed project.
+**`project.ci`** `{project_id}` returns `{state}` or `{state: "ready", runs}`. The core reads GitHub Actions for the fetch URL of Git remote `origin`, the project default branch first and then the branch checked out in the registered main worktree if it differs. It makes one request per branch, for the 30 newest runs, and returns the latest run of each workflow and the five newest runs of any. With no default branch the core requests only the checked-out branch, if any. Detached HEAD limits the request to the default branch. Each run carries its workflow name, run number, branch, head SHA, status, start time and nullable duration in seconds, and where they apply `manual`, `old`, `headline` and `jobs`. The core returns the last result immediately, or `loading` while awaiting the first result. A request for a missing result or a result at least 60 seconds old queues a background refresh. The core coalesces requests per project, performs one refresh at a time and spaces starts by at least three seconds. Each changed result is published as `project.ci.updated` with `{project_id, ci}` on the `projects` topic. A client subscribed to `projects` can keep the last result across visits and request a freshness check once a minute while viewing the project. `not_github` means the checkout lacks a GitHub origin. `connect_github` means the GitHub CLI or its token is unavailable. `unavailable` means the checkout or GitHub request could not be read. The core asks `gh auth token` at refresh time for a GitHub origin and passes the token only to its GitHub CLI subprocess. Errors include `not_found` for an unknown or removed project.
+
+The headline is the one run that stands for the project's CI on the overview, the CI tab and the status page. The core chooses it, because it reads the jobs of that run alone, puts it first with `headline: {same_state}`, and lists the other runs of the branch after it, newest first. It comes from the first requested branch that has runs:
+
+- Of each workflow only the latest run is considered. Workflows are told apart by GitHub's workflow id, so a renamed workflow stays one and two of the same name stay two. The latest run is the one created last: repeating an earlier run does not make it the latest.
+- A run counts if it is for the commit of the newest automatic run of the branch, or started no more than 14 days ago. Any other run has `old: true` and is only listed. So a red run of the newest commit stays the headline however old it is, and a removed workflow drops out of it.
+- A run started by hand (`workflow_dispatch`) has `manual: true`. It neither counts nor replaces its workflow's result. If the branch has only such runs, the newest of them is the headline.
+- The worst state wins: `failed`, `cancelled`, `running`, `queued`, `passed`, then `skipped`, `neutral` and `unknown` alike. GitHub reports a job stopped by its time limit as cancelled. Of equal states the newer run wins, and of runs created in the same second the one GitHub lists first; run numbers of different workflows are not compared. `same_state` is the number of other runs that count and have the same state.
+- Runs of a fork's branch with the same name are left out of the headline and the list. GitHub's branch filter returns them.
+
+Limit: a workflow that runs every few minutes can fill all 30 places, and then the others are missing. The core makes no further request for them. A client that receives no `headline`, from an older core, takes the first run of the default branch.
 
 The first run in `runs` may include `jobs`, the paginated GitHub Actions jobs for its most recent execution in API order. Each job carries `name`, the same `status` values as the run and nullable `duration_seconds`. A running job with a start time reports elapsed time at refresh. A completed job can report the difference between its start and completion times. Queued and skipped jobs have no duration. An empty array means GitHub reported zero jobs. If the jobs request fails, the core omits the field and still returns the run summaries. The overview card previews five jobs, and the CI tab lists every returned job. Task CI receipts use their own commit-specific reader.
 
@@ -529,7 +548,7 @@ The first run in `runs` may include `jobs`, the paginated GitHub Actions jobs fo
 2. `Paths::file_id` of the canonical path succeeds, so the directory exists (`path_not_found`).
 3. `Paths::is_within(root, canonical)` holds and `Paths::is_within(<root>/.worktrees, canonical)` does not (`path_outside_root`, open choice O4). For `<root>/.sessions` and its descendants, including paths that resolve there, return `path_outside_root` with `details.root` and `details.reason: "sessions_reserved"`.
 4. Git, run in the path: `rev-parse --is-bare-repository --path-format=absolute --show-toplevel --git-dir --git-common-dir`. No repository: `not_a_repository` with `reason: "no_git"`. Bare: `not_a_repository` with `reason: "bare"`. A top level whose canonical path differs from the given one, or a `--git-dir` that differs from `--git-common-dir` (a linked worktree): `not_main_worktree`.
-5. Identity, by Git's common directory. A live project whose common directory has the same canonical path gives `already_exists` with its id; that catches the same repository reached through a symlink or another spelling. A removed project whose common directory is the same object by the rule of 4.1 is restored. A live project whose common directory has the same file id at another path is relocated if its state is `missing` or its recorded canonical checkout path no longer exists. Both keep their old id and origin and take the new display and canonical paths. Anything else is a new project: a repository moved to another file system, one whose file id changed with its move (after a remount, for example), or a new clone at a removed project's old path.
+5. Identity, by Git's common directory. A live project whose common directory has the same canonical path gives `already_exists` with its id; that catches the same repository reached through a symlink or another spelling. A removed project whose common directory is the same object by the rule of 4.1 is restored. A live project whose common directory has the same file id at another path is relocated if its state is `missing` or its recorded canonical checkout path no longer exists. Both keep their old id and origin and take the new display and canonical paths. An equal file id is not enough for either, since Linux can give a freed inode to a new directory: the common directory must also have been created no later than the project last saw its own, the later of `added_at` and `seen_at` of its main worktree's row. If it was created later, or the time cannot be read, the repository is a new project and the earlier one keeps its record, roles and tasks. Anything else is a new project: a repository moved to another file system, one whose file id changed with its move (after a remount, for example), or a new clone at a removed project's old path.
 6. `key`: as given, the stored key on restore or relocation, or derived from the directory's name for a new project (ASCII letters lowercased, digits kept, every other run of characters turned into one `-`, trimmed, cut to 64). It must follow the rule of 4.1 (`invalid_argument` at `/key`; a name with nothing to derive, such as one written in Cyrillic, gives `reason: "cannot_derive"` and the client asks the owner for a key) and must be free of conflicts with other live projects (`project_key_taken`).
 7. `name`: as given (1 to 255 characters), the stored name on restore or relocation, or the directory's name for a new project.
 8. `default_branch`: the target of `refs/remotes/origin/HEAD`; else `main` or `master` when exactly one of them exists; else the branch the main worktree's `HEAD` names, which also works before the first commit; else null.
@@ -544,7 +563,7 @@ Admission happens inside the repository queue (4.4.7) of the canonical common di
 
 ### 4.4 Worktrees family (`worktrees.schema.json`)
 
-`Worktree`: `id`, `project_id`, `path` (`DisplayPath`, as Git reports it), `canonical_path` (`AbsPath`; null exactly when `path_issue` is set), `location` (`main`; `sibling`, inside `<root>/.worktrees/<key>/`; `external`, anywhere else; decided with `Paths::is_within`), `origin` (`ade`, created by `worktree.create`; `discovered`, found in Git), `task` (sibling worktrees only: the directory name under `<root>/.worktrees/<key>/`, a slug when ADE created it, as found otherwise), `branch` (short name; null when detached), `head` (null before the first commit), `base_commit` (ADE-created only), `state` (`creating`, `ready`, `missing`, `removing`, `failed`), `locked` (`{reason}` or null), `prunable` (Git's reason or null), `path_issue` (null, `non_utf8`, `unc`, `too_long`: such a worktree is listed for information with its display path, and operations on it give `path_unsupported` or `path_too_long`), `failure` (an `Error`, present only when `failed`), `holders`, `status` (on request), `created_at`, `updated_at`.
+`Worktree`: `id`, `project_id`, `path` (`DisplayPath`, as Git reports it), `canonical_path` (`AbsPath`; null exactly when `path_issue` is set), `location` (`main`; `sibling`, inside `<root>/.worktrees/<key>/`; `external`, anywhere else; decided with `Paths::is_within`), `origin` (`ade`, created by `worktree.create`; `discovered`, found in Git), `task` (sibling worktrees only: the directory name under `<root>/.worktrees/<key>/`, a slug when ADE created it, as found otherwise), `branch` (short name; null when detached), `head` (null before the first commit), `base_commit` (ADE-created only), `state` (`creating`, `ready`, `missing`, `removing`, `failed`), `locked` (`{reason}` or null), `prunable` (Git's reason or null), `path_issue` (null, `non_utf8`, `unc`, `too_long`: such a worktree is listed for information with its display path, and operations on it give `path_unsupported` or `path_too_long`), `failure` (an `Error`, present only when `failed`), `holders`, `status` (on request), `pinned_at` (feature `worktree_cleanup`: when the person said not to remove it, or null, 4.4.9), `created_at`, `updated_at`.
 
 `holders` lists `{kind: "terminal", terminal_id, state}` for each `starting` or `running` terminal whose cwd is inside the worktree, `{kind: "possible_survivors", terminal_id, generation}` for each generation flagged by 4.5.10 whose cwd was inside it, and `{kind: "possible_git_survivors", op_id}` for each Git step run in it whose tree is flagged (4.4.8).
 
@@ -612,34 +631,49 @@ Errors: `not_found`, `path_outside_root`, `path_too_long`, `worktree_path_taken`
 
 #### 4.4.5 `worktree.remove` (`op_id`)
 
-`{worktree_id, delete_branch?, confirm_external?, ignored_digest?}` returns `{removed_path, evidence, branch}`. `removed_path` is the display path. `evidence` is `{kind, ref, commit}` with `kind` `merged`, `pushed` or `unborn`. `branch` is `{outcome, reason?, detail?}`: `outcome` is `not_requested`, `deleted`, `kept` or `not_found`, and `kept` always names its `reason`.
+`{worktree_id, delete_branch?, confirm_external?, ignored_digest?, cleanup?}` returns `{removed_path, evidence, branch}`. `removed_path` is the display path. `evidence` is `{kind, ref, commit}` with `kind` `merged`, `pushed` or `unborn`, and with `cleanup` also `squashed`. `cleanup` marks a removal by the list; 4.4.9 says what it adds to the checks below, and that `squashed` and the table of ignored files count only there. `branch` is `{outcome, reason?, detail?}`: `outcome` is `not_requested`, `deleted`, `kept` or `not_found`, and `kept` always names its `reason`.
 
 Preconditions, checked in this order inside the project's queue, all before admission (lead decision 11):
 
 1. Not the main worktree (`worktree_is_main`); state `ready` or `failed` (`conflict`); no `path_issue` (`path_unsupported`); `location: "external"` needs `confirm_external: true` (`external_needs_confirm`).
-2. Repository identity (4.3). Worktree identity: Git lists the path, and its canonical path and file id equal the row's (`worktree_identity_mismatch`). A changed file id is re-verified only by reconciliation (4.1), never here.
-3. No live holder: no `starting` or `running` terminal has its cwd inside the worktree (`worktree_has_holders`). Holders are reserved in the same queue (4.4.7), so none can appear while the removal holds it. Processes ADE did not start, such as an editor or a shell outside ADE, are not seen; Git does not check for them either.
+2. Repository identity (4.3). Worktree identity: Git lists the path, its canonical path and file id equal the row's, and it is the recorded worktree by the proof of 4.1 (`worktree_identity_mismatch`), so a worktree added again outside ADE is never removed under the old row. A changed file id is re-verified only by reconciliation (4.1), never here.
+3. No live holder: no `starting` or `running` terminal has its cwd inside the worktree (`worktree_has_holders`). Holders are reserved in the same queue (4.4.7), so none can appear while the removal holds it. Processes ADE did not start, such as an editor or a shell outside ADE, are looked for only with `cleanup` (4.4.9, `outside_program`); Git does not check for them either.
 4. No possible survivors: no generation whose cwd was inside the worktree (4.5.10) and no Git step run in it (4.4.8) is flagged `possible`, after the core has tried to clear each flag by the rules of 4.5.10. Otherwise `worktree_has_survivors`, which names the terminals and operations whose trees may still run. In S1 nothing overrides this (lead decision 21): the core neither stops nor kills anything for a removal, and the worktree can be removed once the flags clear, which in session containment means after a proven reboot. The UI shows the error with the terminals and operations it names and says why. A forced removal by the owner is a later stage's, with its own contract (open item OI6).
 5. Not locked, except by ADE's own `ade:creating:<op_id>` lock on a `failed` row (`worktree_locked`).
 6. Clean: `git status --porcelain=v2 -z --untracked-files=all` lists no modified or untracked entry (`worktree_dirty`). Git itself removes only clean worktrees, "no untracked files and no modification in tracked files", unless forced (git worktree). ADE passes `--force` twice only for its own creation lock on a `failed` row, because Git requires that to remove a locked worktree. Ignored files do not make a worktree dirty, in Git or here, but the removal deletes them with the checkout; the last check below decides whether it may.
 7. Merged or pushed, judged against refs outside the worktree being removed, where H is the worktree's head:
-   - merged: the default branch D exists as `refs/heads/D`, the worktree's branch is not D, and `git merge-base --is-ancestor H refs/heads/D` exits 0 ([git merge-base](https://git-scm.com/docs/git-merge-base): 0 if an ancestor, 1 if not, other values are errors);
+   - merged: the worktree's branch is not the default branch D, and H is in the project's main branch, as the paragraph below defines it;
    - pushed: the worktree's branch has an upstream that is a remote-tracking ref of a configured remote, and H is its ancestor; an upstream that is another local branch does not count;
    - unborn: H is null, so nothing was ever committed in the worktree.
 
-   Otherwise `branch_not_merged_or_pushed`, listing every ref checked with its commit. Remote-tracking refs are used as last fetched, and S1 does not fetch (open choice O6), so "pushed" can be stale after a force push or a deletion on the remote. Removing the worktree on that evidence loses no commit, because its branch stays and still names H. The result's `evidence` names the ref and commit that decided.
-8. Branch deletion, when `delete_branch` is true and the worktree has a branch: the evidence of step 7 is `merged`, so every commit of the branch is in the local default branch (`branch_not_merged` otherwise). Publication alone never deletes a branch: a remote-tracking ref can be stale, and deleting a branch deletes its reflog with it ([git branch](https://git-scm.com/docs/git-branch)), so the branch may be the last local name for its commits. A detached worktree has no branch to delete; its outcome is `not_found`.
+   In the project's main branch: a commit is there when one of two refs contains it, asked in this order: the local `refs/heads/D`, then `refs/remotes/<remote>/D` as last fetched. `<remote>` is the configured remote that the local D follows (`branch.D.remote`), else the only configured remote, else `origin`. With several remotes, none followed and none called `origin`, there is no second ref, and neither is there one when the remote or its D was never fetched. "Contains" is `git merge-base --is-ancestor <commit> <ref>` with exit code 0 ([git merge-base](https://git-scm.com/docs/git-merge-base): 0 if an ancestor, 1 if not, other values are errors). Event for the second ref: a team branches from `origin/main` and nobody updates the local `main`, so without it no folder ever counts as merged. This is the core's one answer to the question: step 8, the `deleting_branch` phase and the merge receipts of 4.4.9 use it too.
+
+   Otherwise `branch_not_merged_or_pushed`, listing every ref checked with its commit. The result's `evidence` names the ref and commit that decided. Remote-tracking refs are used as last fetched, and the core does not fetch (open choice O6), so the answer can be older than the server:
+
+   | Situation | What the person sees |
+   | --- | --- |
+   | The remote ref is behind: the commits were merged on the server and not fetched since | The refusal, with both refs and their commits in `checked`. After a `git fetch` the same removal goes through, and `ade` says so. A squash merge leaves H itself outside D; only a removal by the list knows it, from the receipt (4.4.9). |
+   | The remote D was replaced by a forced push, not fetched here yet | The folder counts as merged by the old commit, which `evidence` names. |
+   | The same, fetched | Commits that the new D lacks are not merged any more: the refusal, as for work that is nowhere else. |
+   | The project has no remote | Only the local D counts, and `checked` names it alone. A remote-tracking ref left by a remote that is no longer configured does not count. |
+
+   Removing the worktree without its branch loses no commit on any evidence, because the branch still names H.
+8. Branch deletion, when `delete_branch` is true and the worktree has a branch: the evidence of step 7 is `merged`, so every commit of the branch is in the project's main branch (`branch_not_merged` otherwise). D itself is therefore never deleted. Publication on another branch never deletes a branch: people rewrite and delete their working branches as a matter of course, and deleting a branch deletes its reflog with it ([git branch](https://git-scm.com/docs/git-branch)), so the branch may be the last local name for its commits. A detached worktree has no branch to delete; its outcome is `not_found`.
+
+   Bringing such a branch back: every commit of it is in the history of `evidence.commit`, so `git branch <name> <evidence.commit>` makes a branch that holds them all, and `git log <evidence.commit>` lists them; which of them the branch ended at is not recorded in the answer. That also holds when the evidence was a remote ref that a forced push had already replaced on the server. Until the next fetch the ref itself keeps the commits. After it the ref's reflog does (`git reflog show refs/remotes/<remote>/D`), by Git's defaults for 30 days, since the new D does not lead to them ([git gc](https://git-scm.com/docs/git-gc), `gc.reflogExpireUnreachable`). Removing the remote ends that reflog, and then the commits last until Git's next clean-up of unreachable objects. The receipt of the removal has `evidence` for 30 days (6.6).
 
 Last check (lead decision 21). Ignored files do not make a worktree dirty, but `git worktree remove` deletes them with the checkout, so the core checks them as the last step immediately before it spawns that command, after admission, in the `removing_tree` phase: `git status --porcelain=v2 -z --untracked-files=all --ignored=traditional`. With `--untracked-files=all`, Git lists the individual files inside ignored directories ("individual files in ignored directories are displayed", [git status](https://git-scm.com/docs/git-status)), so every file the removal would delete is named. A modified or untracked entry now gives `worktree_dirty`. If there are `!` entries, their digest is the SHA-256 of the paths in Git's order, each ended by NUL, as `-z` prints them, and the request's `ignored_digest` must equal it; otherwise `worktree_has_ignored`, with the count, the digest and the files grouped by their top-level entry. Either refusal ends the admitted operation with that stored failure, Git is not spawned, and the worktree row goes back to its prior state with nothing on disk changed. The client shows the groups in the confirmation and, once the owner agrees, sends a new request, with a new `op_id`, carrying that `ignored_digest`. A file that appears after the confirmation changes the digest, so the core refuses again instead of deleting it unseen (R10). Only a write in the moment between this check and Git's own walk of the directory is not covered, the same window Git's clean check has.
+
+Junctions (Windows). In every removal, once the last check let the checkout go and right before it spawns Git, the core looks for the junctions below the checkout, wherever they lie and whatever their name, and takes them out. It looks only then, not while it measures the folder before the last check, because a package manager can add one in between; the time from this search to Git stays open. It removes the junction itself, as an empty directory, never opens it for writing and never goes through it. One that cannot be taken out, or an entry that cannot be read, so that it may be one, stops the removal before Git starts: an admitted `git_failed` with `details.path`, and the row goes back to its prior state. Event: package managers link packages with junctions, because a symbolic link needs a privilege on Windows, and people link shared folders the same way. Source, read in Git for Windows' `dir.c` on 2026-12-23: up to v2.53.0.windows.3 `remove_dir_recurse` goes into a junction as into a folder and deletes what it leads to; from v2.54.0.windows.1, with the commit "dir: do not traverse mount points" ([8065242 in v2.56.1.windows.2](https://github.com/git-for-windows/git/commit/80652429001b35a86dffdaf5af5c800dab1d1067)), it leaves the junction and every folder above it and still exits 0, so the checkout would become a leftover. Git treats a symbolic link as a file and removes the link, so the core leaves those to it.
 
 Phases:
 
 | Phase | Recorded | Step |
 | --- | --- | --- |
 | `checked` | evidence, the row's prior state, both identities, the branch and its tip T, `delete_branch` | Admission; row `removing`; publish. |
-| `removing_tree` | | The last check (above); then `git worktree remove <path>`, and its tree record as soon as it is spawned. If the last check refuses: Git is not spawned, the row goes back to its prior state and the operation fails with that refusal, in one transaction. |
+| `removing_tree` | the build folders that the last check let go (4.4.9) | The last check and the junctions (above); then `git worktree remove <path>`, and its tree record as soon as it is spawned. If the last check refuses: Git is not spawned, the row goes back to its prior state and the operation fails with that refusal, in one transaction. |
 | `tree_removed` | | Git no longer lists the path and the directory is gone. |
-| `deleting_branch` | | Only with `delete_branch` and a branch. In the same queue turn the core checks again that no worktree Git lists has the branch checked out (`checked_out`) and that T is still an ancestor of `refs/heads/D` (`not_merged`), then runs `git update-ref -d refs/heads/<branch> <T>`, which "deletes the named <ref> after verifying that it still contains <old-oid>" ([git update-ref](https://git-scm.com/docs/git-update-ref)), so a branch that moved after the check is never deleted (`moved`). Then `git config --remove-section branch.<branch>` drops its upstream settings; a failure there is only logged. ADE never runs `git branch -D` and does not rely on `git branch -d`, whose own check accepts a branch merged into a possibly stale upstream. |
+| `deleting_branch` | | Only with `delete_branch` and a branch. In the same queue turn the core checks again that no worktree Git lists has the branch checked out (`checked_out`) and that T is still in the project's main branch by step 7 (`not_merged`), then runs `git update-ref -d refs/heads/<branch> <T>`, which "deletes the named <ref> after verifying that it still contains <old-oid>" ([git update-ref](https://git-scm.com/docs/git-update-ref)), so a branch that moved after the check is never deleted (`moved`). Then `git config --remove-section branch.<branch>` drops its upstream settings; a failure there is only logged. ADE never runs `git branch -D` and does not rely on `git branch -d`, whose own check accepts a branch merged into a possibly stale upstream. |
 | done | | Row deleted and operation `succeeded` with the result, in one transaction. |
 
 Branch outcomes: `deleted`; `not_found` (already gone, or a detached worktree); `not_requested`; `kept` with `reason` `not_tried` (the step never ran), `interrupted` (it may have run and the branch is still at T), `moved`, `checked_out`, `not_merged` or `git_failed` (`detail` holds the stderr tail). The branch step never fails the operation, because the worktree is already gone by then.
@@ -650,6 +684,7 @@ Settlement, live and at start-up alike (4.4.8):
 | --- | --- | --- |
 | `checked` | listed | Git never ran: row back to its prior state (`ready` or `failed`); failed. Reconciliation then compares the row with what Git lists (4.4.6). |
 | `checked` | not listed | Row deleted; failed with `details.found: "gone"`. |
+| `removing_tree` | listed, `prunable` included, the directory has the recorded file id, and its `.git` file or a tracked file is missing | Git was cut off while it deleted: row `failed`; failed with `details.finding: "partly_removed"`. The next removal finishes it (4.4.9). |
 | `removing_tree` | listed, with the recorded file id | Nothing removed: row back to its prior state; failed. |
 | `removing_tree` | not listed, directory gone | The removal happened, whatever Git's exit status was: row deleted; `succeeded`; branch `kept` with `not_tried` if it was requested. |
 | `removing_tree` | not listed and the directory present, or listed with another file id | Row deleted; failed with `details.leftover_path`. |
@@ -674,11 +709,16 @@ Rows apply in order; the first that matches decides.
 | Anything | `failed` with a `possible_git_survivors` holder | Unchanged until the flag clears; then the step's table is applied to the row only (4.4.8). |
 | First record `bare`, or the main worktree's identity changed (4.3) | | Project `not_a_repository` or `identity_changed`; worktree rows left as they are. |
 | Listed | No row | New row, `origin: discovered`, `location` by `is_within`, `task` for sibling rows, `path_issue` where needed. Event `worktree.added`. |
-| Listed at the recorded canonical path with another file id | `ready` or `missing` | If `git rev-parse --git-dir` inside it gives the recorded administrative directory: re-verified (4.1), the new file id is stored and logged as `identity_reverified`, and the row is `ready`. Otherwise it is a different worktree: the row is deleted and a `discovered` row added. Events `worktree.updated`, or `worktree.removed` and `worktree.added`. |
+| Listed at the recorded canonical path, not `prunable`, and not the recorded worktree by the proof of 4.1, whatever its file id | `ready` or `missing` | A different worktree: the row is deleted, unless the next row finds its worktree at another path, and a `discovered` row added. Events `worktree.removed` and `worktree.added`. |
+| Listed at another path, not `prunable`, and the recorded worktree by the proof of 4.1 (`git worktree move`, or a folder moved by hand and then `git worktree repair`) | `ready` or `missing` | The row keeps its id and takes the new paths, `location` and `task`. The main worktree's row follows a relocated project (4.3) in the same way. Event `worktree.updated`. |
+| Listed at the recorded canonical path with another file id, and the recorded worktree by the proof of 4.1 | `ready` or `missing` | Re-verified: the new file id is stored and logged as `identity_reverified`, and the row is `ready`. Event `worktree.updated`. |
 | Listed with ADE's lock `ade:creating:<op_id>` | `ready` (the unlock of 4.4.4 failed) | `git worktree unlock` under an internal `worktree.unlock` receipt attributed to the owner, whoever created the worktree, so a device revoked since then cannot refuse it (4.7); row updated. Event `worktree.updated`. |
 | Listed, not `prunable` | `ready` or `missing`, and something differs (head, branch, lock, or it was `missing`) | Row updated, `ready`. Event `worktree.updated`. |
-| Listed as `prunable` | `ready`, `missing` or `failed` | Row `missing` with Git's reason. ADE runs neither `git worktree prune` nor `repair`; a moved directory stays `missing` until the owner acts. |
+| Listed as `prunable` | `failed` with `finding: "partly_removed"`, and the directory with the recorded file id is there | Unchanged; the next removal finishes it (4.4.9). |
+| Listed as `prunable` | `ready`, `missing` or `failed` | Row `missing` with Git's reason. ADE runs neither `git worktree prune` nor `repair`; a moved directory stays `missing` until the owner acts. `seen_at` stays as it was, because the folder may hold another worktree when it returns. |
 | Not listed | `ready`, `missing` or `failed` | Row deleted. Event `worktree.removed`. |
+
+A deleted row and the `discovered` row that replaces it, and all rows that change paths, are committed in one transaction, and their events follow the commit. A listed checkout that cannot be read, such as a locked worktree on a disk that is away, does not stop the others: they are reconciled first, then the read's error is returned. In such a run the rows of that checkout and every unlisted row stay as they are, and so does a row displaced from its path while Git still keeps its administrative directory, together with every row that would take its place.
 
 #### 4.4.7 Repository queue and holders
 
@@ -690,13 +730,204 @@ Git commands and holder reservations of one project run through one FIFO queue k
 
 A running `worktree.create` or `worktree.remove` is settled by its table (4.4.4, 4.4.5) when its Git step fails or times out, and at start-up (1.7 step 5). Before any row is applied, the step's process tree must be proven ended, so that no Git process is still changing the checkout while the core decides (lead decision 16):
 
-1. Evidence. Live, after Git exits or after `ProcessTree::stop` on a timeout (4.4.3): the tree is `none` only when `UnitState::proves_empty()` holds for `StopReport::unit`, or for `ProcessTree::unit()` after a normal exit; otherwise it is `possible`, and the core keeps the tree so that a later `unit()` can clear it. At start-up: by `find_survivors` on the stored record (1.7 step 4, rule of 4.5.10). A step whose record was never stored, because the core died after committing the step and before storing `record()`, is judged by the unit kind committed with it (4.5.10, "Unrecorded launches"): `none` for `job`, and for `cgroup` when this instance's trees are cgroups too; `possible` otherwise.
+1. Evidence. Live, after Git exits or after `ProcessTree::stop` on a timeout (4.4.3): the tree is `none` only when `UnitState::proves_empty()` holds for `StopReport::unit`, or for `ProcessTree::unit()` after a normal exit, or when Git's exit is one of the named ones below; otherwise it is `possible`, and the core keeps the tree so that a later `unit()` can clear it. At start-up: by `find_survivors` on the stored record (1.7 step 4, rule of 4.5.10). A step whose record was never stored, because the core died after committing the step and before storing `record()`, is judged by the unit kind committed with it (4.5.10, "Unrecorded launches"): `none` for `job`, and for `cgroup` when this instance's trees are cgroups too; `possible` otherwise.
+   Named exits. They count as ended because Git reaches each of them only after its work is over and its children were waited for; the lines are those of Git 2.56.1, and 2.36 reads the same. They matter where containment cannot prove an end: on macOS, and on Linux without a systemd user manager (platform.md 1.5.1). There every other non-zero exit stays `possible`, 128 above all, since Git can die while a child of its own still runs.
+
+   | Command | Exit | Source |
+   | --- | --- | --- |
+   | any | 0 | the command succeeded |
+   | `git worktree repair` | 1 | `builtin/worktree.c:1487` sets it for a link that one step could not repair, also when a later step did, and `:1509` returns it; the command starts no program |
+   | `git worktree remove` | 255 | `builtin/worktree.c:1419` and `:1473` set -1 for a file or a record that could not be deleted, and `:1477` returns it; its only child, `git status`, was waited for at `:1405` |
+
 2. `none`: read Git's list and apply the first matching row.
-3. `possible`: no row is applied and nothing on disk changes. The operation fails (the live cause, or `interrupted`) with `details.survivors: "possible"`; the worktree row becomes `failed` with that error, and its `holders` show `{kind: "possible_git_survivors", op_id}`. ADE's creation lock, if any, stays.
+3. `possible`: no row is applied and nothing on disk changes. The operation fails (the live cause, or `interrupted`) with `details.survivors: "possible"`; the worktree row becomes `failed` with that error (a finish of 4.4.9 leaves the row as it is), and its `holders` show `{kind: "possible_git_survivors", op_id}`. ADE's creation lock, if any, stays.
 
 The flag clears as a generation's does, by the clearing rules of 4.5.10. The operation row keeps its trees, plan and flag until then, whatever its receipt's age (2.8, 6.6). When the flag clears, the next reconciliation applies the step's table to the row only; the operation's stored outcome does not change. So a creation that failed this way can still end with a `ready` worktree, which `worktree.updated` announces.
 
 Settlement details on the operation's error (`interrupted`, `git_failed` or `timeout`): `phase`, and where they apply `leftover_branch`, `leftover_path`, `found` (`foreign` or `gone`), `finding`, and `survivors` (`possible`).
+
+#### 4.4.9 Cleaning up the folders of finished tasks
+
+Feature `worktree_cleanup` (2.7). A finished task leaves its folder on disk. The core judges each folder of a project by one list of reasons, and three callers use that judgement: the person's button, the automatic pass and `ade worktree cleanup`. Every removal is a `worktree.remove` (4.4.5) with all of its checks; there is no second way to delete a folder, and the cleanup adds no `--force`.
+
+**The judgement.** The core walks the table from the top. The first row that applies is the folder's one main reason. A fact that cannot be read ends the walk at its row with `not_checked` and the row's name in `details.what`: unknown never counts as free. Cheap facts from the registry come first, so a folder that is in use costs no Git call.
+
+These reasons keep a folder from everybody who removes by the list:
+
+| # | `reason` | Proof | What the person can do |
+| --- | --- | --- | --- |
+| 1 | `main_folder` | `location: "main"` | Nothing; it is the project itself. The screens leave it out of the list. |
+| 2 | `pinned` | `pinned_at` is set | Take the pin off. |
+| 3 | `external` | `location: "external"` | Remove it from its own row, which asks for `confirm_external`. |
+| 4 | `busy` | state `creating` or `removing` | Wait. |
+| 5 | `missing` | state `missing`; `details.prunable` holds Git's reason | Connect the disk, or let Git forget the folder with `git worktree prune`. |
+| 6 | `in_use` | a holder of kind `terminal`; `details.terminal_ids` | Open the terminal and end the work. |
+| 7 | `may_be_in_use` | a holder of kind `possible_survivors` or `possible_git_survivors`; a removal first tries to clear it (4.5.10) | Restart the computer; the flag then clears. |
+| 8 | `outside_program` | a process of this user whose working directory is inside the folder and that no holder explains; `details.programs`, up to 5 names | Close the program. |
+| 9 | `will_resume` | a role of the folder has an open recovery episode (recovery.md), a place in the committed restore list (4.10), or a running move or handover | Resume the role, or stop it. |
+| 10 | `task_open` | an open task names the folder, or a role of the folder holds an open assignment; `details.task_ids` | Close the task. |
+| 11 | `run_folder` | the project's Run binding names the folder (project-run.md) | Choose another folder for Run. |
+| 12 | `locked` | Git's lock, other than ADE's own creation lock; `details.lock_reason` | `git worktree unlock`. |
+| 13 | `submodules` | the index has an entry of mode 160000. Git refuses to remove such a worktree without `--force`. | Remove it in a terminal. |
+| 14 | `uncommitted` | `git status` lists a modified or untracked entry; `details.modified`, `details.untracked` | Commit or delete the files. |
+| 15 | `changed_since_close` | neither merged nor pushed, and the merge receipt of the folder's last closed task names another head (below); `details.recorded` | Look at what was added after the merge, then push or merge it. |
+| 16 | `not_in_main` | neither merged nor pushed (below), and no such receipt; `details.merge_recorded` | `git fetch`, when it was merged on the server; else merge or push the branch. |
+| 17 | `ignored_files` | an ignored file that may not go by itself (below); `details.groups`, `details.count` | Look at the files, then remove the folder from its own row, which lists them. |
+
+These keep a folder only from the automatic pass. The list offers such a folder unticked and says why:
+
+| # | `reason` | Proof | What the person can do |
+| --- | --- | --- | --- |
+| 18 | `not_by_ade` | `origin: "discovered"` | Remove it by the list. |
+| 19 | `no_closed_task` | no task ever named the folder | Remove it by the list. Event: a lead made the folder a minute ago and has not given it to a role yet. |
+| 20 | `changed_since_close` | the commits are merged or pushed, but branch or head differs from the record made at the close (below); `details.recorded` | Look at what was added, then remove it by the list. |
+| 21 | `pushed_only` | pushed, but not merged by the same rule as in rows 15 and 16 (below); `details.merge_recorded` | `git fetch`, when it was merged on the server; else merge it, or remove it by the list. |
+| 22 | `removal_failed` | the last removal of this folder failed less than a day ago; `details.code` | See the error; the next pass tries again. |
+| 23 | `waiting` | the waiting time has not passed; `details.until` | Wait, or remove it by the list. |
+
+`changed_since_close` stands twice because it says the same thing with two weights: commits that exist only in this folder keep it from everybody, commits that are also elsewhere only from the pass. Its place before `not_in_main` and `pushed_only` matters: the advice to fetch would be wrong for a commit made after the merge.
+
+`not_checked` stands where the fact was asked for: up to row 17 it keeps the folder from everybody, from row 18 on only from the pass. It also covers a `path_issue`, an identity that does not match (4.1), a project without a default branch, and a Git read that failed or ran out of time. Two exceptions, both because the fact is unreadable in ordinary use and would hold every folder: a single process whose working directory the system hides (a key agent, for example) is skipped, and on a system where ADE cannot read working directories at all, row 8 keeps folders only from the pass.
+
+**Merged.** With H the folder's head, the folder is merged when H is in the project's main branch by the rule of 4.4.5, step 7, the local one or the remote one as last fetched, or when a `merged` receipt of its task (tasks.md 5.5) has `method: "squash"`, names exactly H as that member's head, and its `commit` is in the main branch by the same rule. Event for the second: a project squashes every merge, so no branch ever becomes an ancestor and nothing would ever be cleaned. One commit after the receipt's head and the receipt proves nothing: the folder is then `changed_since_close`, by row 15 or row 20. Event: an agent commits one more fix after its task was squashed. A folder without any commit (`unborn`) counts as merged. The core does not fetch, so a folder merged since the last fetch stays until the next one; an outdated local D alone keeps nothing. `merge_recorded` is true when a `merged` receipt names H and its commit is in neither ref yet; only then may a screen say that the merge happened.
+
+**The record made at the close.** `tasks.branch` follows the folder, so it cannot show that the folder changed. When a task closes, the pass writes `{task_id, branch, head, at}` to the folder's row, in the repository queue, after the task's roles were put away. `head` is the one the task's `merged` receipt names, else the folder's present one, so a commit made between the merge and this write still shows as a change. A pass that finds a folder whose tasks are all closed and that has no record writes one then, in every mode; a later close of a task in the folder replaces it. The waiting time counts from `at`. So the folders that exist before an update also wait their three days, during which the person can see the list. Event for the comparison: somebody starts new work in the folder of a closed task.
+
+**Ignored files.** Git does not count them as unsaved, and a removal deletes them. In a cleanup only folders of build output and dependencies go with the folder unasked. Such a folder is one that Git itself ignores, has a name from this closed list, and has the mark beside or inside it. A folder whose own `.gitignore` has a line that is exactly `*`, as `python -m venv` writes it, counts as ignored too; one that lists only some files does not, since a person's own log may be among them. A project file beside it counts only when Git tracks it.
+
+| Name | Mark | Env and key names inside |
+| --- | --- | --- |
+| `node_modules` | `package.json` beside it | not looked at: packages carry sample keys and `.env` files of their own |
+| `target`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` | a valid `CACHEDIR.TAG` in it, which begins with the signature of the [specification](https://bford.info/cachedir/); Cargo writes one | not looked at |
+| `.venv`, `venv` | `pyvenv.cfg` in it | not looked at |
+| `__pycache__` | a `.py` file beside it, and only `.pyc` files in it | none can be there |
+| `dist`, `build` | `package.json`, `pyproject.toml`, `setup.py`, `build.gradle` or `build.gradle.kts` beside it | keep it |
+| `.next`, `.nuxt`, `.svelte-kit`, `.turbo` | `package.json` beside it | keep it |
+| `.gradle` | `build.gradle`, `build.gradle.kts`, `settings.gradle` or `settings.gradle.kts` beside it | keep it |
+
+Every other ignored file or folder keeps the task folder, one with a listed name and no mark included. ADE's own `.adehq/` stays out of the check, as in 4.4.5. Names are matched at any depth, but not again inside a folder that already goes. A mark that cannot be read is no mark. The list is fixed in the core and has no setting.
+
+A link is never followed. A link with a listed name goes as a link and needs no mark, since it holds nothing itself, and so do links inside a folder that goes; what they lead to stays. A link with any other name keeps the folder.
+
+Env and key names, compared without case: `.env` and `.env.*` (not `.env.example`, `.env.sample`, `.env.template`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `credentials*`, `secrets*`. An entry that ends in `/` in the last check's output is a repository inside the folder and always keeps it, wherever it lies.
+
+**Settings** (section 20). Only the local owner sets or resets them; every role, session, `ade` caller and phone gets `permission_denied`, `owner_only`. Event: an agent short of disk space turns the automatic mode on.
+
+| Id | Scope | Values | Default |
+| --- | --- | --- | --- |
+| `worktree_cleanup` | app | `off`, `suggest`, `automatic` | `suggest` |
+| `worktree_cleanup_days` | app | 0 to 90 | 3 |
+| `worktree_cleanup_project` | project | `inherit`, `off`, `suggest`, `automatic` | `inherit` |
+
+- `off`: no pass removes and the tab offers no list. The person can still remove a folder from its row, and `ade worktree cleanup` still answers.
+- `suggest`: the pass judges and stores the counts; the person removes.
+- `automatic`: the pass removes what no reason keeps. Where the system cannot tell the working directories of other programs, it acts as `suggest`, and the plan says so with `automatic_available: false`.
+- The effective mode is the project's value, or the computer's for `inherit`. The pass reads mode, days and pin for each folder in the queue before admission, and once more in the last check, right before Git starts. A change therefore also stops a removal that has not begun to delete; once Git has started, it ends as usual. Settings that cannot be read count as `off`.
+
+**The pass** runs in the core, one at a time for all projects.
+
+- After a task closes, by `task.close` or `merge.record`, once the task's roles were put away (control.md 8): that project's folders.
+- Daily: a project is due when it has no stored pass, as after an update, or when that pass is over 24 hours old or lies in the future after a clock change. The core looks once a minute and not before 10 minutes after it became `ready`. So a computer that was off or asleep catches up by itself, and the disk is free while the person's agents come back after a start.
+- It takes the queue (4.4.7) for one folder at a time. Event: a project has a hundred folders, and an agent started meanwhile would wait past the queue's 60 s.
+- It never runs beside a start in the same folder: a start commits its terminal in the same queue, so the judgement sees it, and a start that comes later finds the folder gone or not `ready`.
+- Between folders it stops when the core is stopping. A folder that fails does not stop the others.
+- Its requests are the core's own receipts attributed to the owner, like `worktree.unlock` (4.4.6), so revoking a device does not stop them.
+- At the end it stores `{at, mode, removed, freed_bytes, removable, kept}` for the project, `kept` being counts by reason, and publishes `worktree.cleanup.passed`.
+
+**A removal by the list** is `worktree.remove` with `cleanup: {branch, head}`, the values the list showed (null for a detached or unborn one). It excludes `delete_branch`, `confirm_external` and `ignored_digest` (`invalid_argument`): the branch always stays. In the queue, after the identity checks of 4.4.5, step 2, the core walks the judgement in place of the other steps, whose proofs it uses. A reason that holds everybody, or for the pass any reason, refuses with `worktree_kept`, `details.reason` and that reason's details, not admitted; another branch or head than the request names is `worktree_kept` with `reason: "changed_since_plan"`. The last check of 4.4.5 then runs as written, except that the ignored files are judged by the table above in place of a digest; its refusal is an admitted `worktree_kept`. Right before that check the core reads the folder's branch, head and pin once more, and for the pass also the effective mode and the days. A pin refuses with `reason: "pinned"`, days that are no longer over with `waiting`, and a mode other than `automatic` with `mode_changed`, which only the pass can get; the mode never stops a removal that a person, a role or `ade` asked for. A refusal of the last check deletes nothing, so it does not count for row 22 and is not in the log. So an `.env` that appears after the list was shown keeps the folder. One request removes one folder, with its own `op_id`, approval and outcome; a client that removes ten sends ten, one after another, and shows each result.
+
+**`worktree.cleanup.plan`** `{project_id, worktree_ids?, after?}` returns `{mode, project_mode, days, automatic_available, default_branch, folders, next, last_pass}` and changes nothing, neither on disk nor in the registry. `worktree_ids` has 1 to 20 ids. Each folder has `worktree_id`, `branch`, `head`, `task_ids`, `reason` (null when nothing keeps it), `holds` (`all`, `automatic` or null), `details` and `partly_removed`, true for a removal that was cut off. A page ends after 20 folders or 10 s, whichever comes first; `next` is the cursor for `after`, or null. It takes one queue turn per folder and does not reconcile: where Git's list differs from the row, the folder is `not_checked`. A `failed` row is compared without branch and head, because reconciliation never renews them there: such a folder, one that is `partly_removed` (below) included, is judged by the branch and head that Git lists now. A paired device gets the same answer, because nothing is written. `last_pass` is the stored result, or null. Errors: `not_found`, `repository_identity_mismatch`, `unavailable`, `timeout`.
+
+**`worktree.cleanup.log`** `{project_id, before?, limit?}` (limit 1 to 100, default 20) returns `{entries, next}`, newest first, from the finished receipts of `worktree.remove`: `op_id`, `at`, `path`, `branch`, `task_ids`, `by` (`automatic`, `owner`, `phone`, `role` with its key, or `cli` with the session), `outcome` (`removed`, `leftover` with `leftover_path`, or `failed` with the error's code) and `freed_bytes`. A receipt lasts 30 days (6.6), and so does its entry. Removals from a row and by a role are in it too. Why the other folders stayed is not history: the plan answers it as of now, and `last_pass.kept` has the counts of the last pass.
+
+`freed_bytes` is measured after admission and before the last check, so that nothing slow stands between that check and Git: the disk blocks of the regular files below the folder, without following links and without files that have another name elsewhere, which a package store shares. It may take 10 s; then it is null and the entry has no size. It is an estimate, because a file system can share blocks between copies.
+
+**`worktree.pin`** `{worktree_id, pinned}` returns `{worktree}`; by value; the owner and a paired phone only (`owner_only` for others). `Worktree.pinned_at` carries the time or null, and `worktree.updated` announces it. A pinned folder is kept by the list, the pass and `ade worktree cleanup`, and a role, session or `ade` caller that names it in a plain `worktree.remove` gets `worktree_kept` with `reason: "pinned"`. A connection without the feature gets the existing `worktree_locked` with `reason: "pinned"` instead: the pin holds there too. The last check reads the pin again for these callers as well. The person can still remove the folder from its own row. The pin follows the row when the folder moves (4.4.6) and goes with it. Main worktrees take no pin (`worktree_is_main`). It is not Git's own lock: Git does not call a locked worktree `prunable` when somebody deletes its folder by hand, and the whole project's list would fail from then on.
+
+**A removal that was cut off.** Git deletes the files first and its own record last, so a power cut, a logout or the 120 s bound can leave a folder with part of its files. Settlement (4.4.5) marks it `failed` with `failure.details.finding: "partly_removed"` and with `branch`, `head` and `build_folders`, the paths of the ignored folders that the last check let go, all of which the operation's plan recorded before Git started. The next `worktree.remove` of that row, from any caller, finishes it: when the folder has the recorded file id and Git's record passes the proof of 4.1, the core runs `git worktree repair <path>` if the folder's `.git` file is gone, and judges it by reading Git's list again, since the command exits 1 also when it mended the link; then `git checkout-index` for the files that `git ls-files --deleted` names, which puts them back and never overwrites a file that is there. The two commands are a Git step with an internal `worktree.mend` receipt, which no client sees, like that of `worktree.unlock` (4.4.6). If one of them may still run (4.4.8 rule 3), the removal is not admitted and fails with `git_failed` and `details.survivors: "possible"`; the row keeps its failure, because the finish needs what it records. Until the flag clears, also after a restart of the core, the row has the holder `possible_git_survivors`, so the list shows `may_be_in_use` and no removal starts the finish a second time beside the first: by the list it fails with `worktree_kept`, from the row with `worktree_has_survivors`. A folder whose `.git` file is gone and which has the recorded file id gets the same answers while the first removal itself may still run, before the rest of its identity is checked (4.4.5, step 2): nobody replaced it. One with another file id stays `worktree_identity_mismatch`. Then the next removal starts the finish again. Once the finish is done, every check runs from the start, before admission and as the last check, and judges the folder as any other one: by the ignore rules that are there now, with a missing tracked file as a change. The record serves these checks in one point: a folder in `build_folders` that is still ignored needs no mark, because Git may have deleted it, `target/CACHEDIR.TAG` for example, and does not track it, so nothing puts it back. Someone's new file in the folder therefore still keeps it. So does a build folder that was ignored only by a `.gitignore` of its own, once Git deleted that file.
+
+The plan writes nothing, so it judges such a folder before the finish, for the list and the pass alike. Rows 1 to 17 apply, with two differences. Tracked files that are missing are Git's work and do not count for `uncommitted`, while a modified or untracked file does. And while a tracked `.gitignore` is missing, ignored files show as untracked: the ones in `build_folders` still count as ignored, because the finish brings the rules back, and any other one keeps the folder. With no tracked `.gitignore` missing, every untracked file keeps it, so the list offers no folder that the finish would then refuse for a rule that is gone for good. Rows 18 to 23 do not apply while branch and head are the recorded ones, because the removal was already decided; after a new commit or another branch they apply again. So something new keeps it, such as a file, a commit, a terminal or a pin; otherwise the list offers it ticked and an automatic pass finishes it. One thing that is not new keeps it too: an ignored file outside `build_folders` that the person had agreed to in the folder's own row, which has to be agreed to there again. A new file is better moved elsewhere than committed, since a commit there could record Git's deletions. Where the `.git` file is gone, the judgement reads the folder through Git's own record of it (`git --git-dir=<record> --work-tree=<path>`, with `GIT_OPTIONAL_LOCKS=0`), so the plan still writes nothing.
+
+| Protective measure | Ordinary event |
+| --- | --- |
+| Checks repeated in the queue, branch and head compared | an agent or the person goes on working in the folder while the list is open |
+| Working directories of other programs | a dev server or an editor was started in the folder from the person's own terminal; an agent changed into another task's folder |
+| A mark beside or inside each build folder | a person keeps their own files in an ignored folder that happens to be called `build` |
+| The receipt's head compared with the folder's | an agent commits once more after its task was merged |
+| Mode, days and pin read again right before Git starts | the person sees folders going and switches the automatic mode off, or pins one |
+| `will_resume` | after a restart of the computer the agents are not back yet and every folder looks free |
+| Env and key names | a build copies `.env` into `dist` |
+| One queue turn per folder, 10 minutes after a start | many old folders on a slow disk |
+| `partly_removed` | the computer is switched off during the daily pass |
+
+Not covered: a file written in the moment between the last check and Git's own walk (4.4.5), and a program without a working directory in the folder that only opens files there.
+
+#### 4.4.10 Changes that are not in Git yet
+
+Feature `worktree_changes` (2.7), operation `worktree.changes`, a read. It shows what an agent has changed in a folder since the folder's last commit. `task.diff` (tasks.md 1.3) cannot carry this: it compares two commits that a review and a line comment refer to, it needs a task, and it refuses a task without a commit, which is the usual state while an agent works. The shape of a file and its lines, the parser and the limits of `task.diff` are used again.
+
+**Request and answer.** `{worktree_id}` returns `{worktree_id, project_id, branch, head, merging, read_at, files, total, truncated}`. Any registered folder in state `ready` can be read, the main one included, with or without a task. `head` is the commit compared with, null before the first one (the comparison is then with Git's empty tree); `branch` is null when detached. `merging` is true while Git has a `MERGE_HEAD` there. Event: an agent resolves a conflict with main, and the list is full of other people's files. `total` is the number of changed files, also of those not listed, or null when they were too many to count.
+
+Each file has the six fields of `TaskDiffFile` and two more: `omitted`, why there is no content (below), or null, and `count`, only for a new folder shown as one row.
+
+**What is compared.**
+
+- Tracked files: the last commit with the files on disk. Staged and not staged changes are one list, since neither is saved and staging is only a step in the agent's work. A change that was staged and then undone on disk is no change. A file that was only touched is none either.
+- New files that Git does not ignore have `status: "added"`, like staged new ones. Ignored files and ADE's `.adehq/` are left out, also from `total`.
+- Renames are found among tracked and staged files, with the limits of `task.diff`. A file moved without `git mv` is one deleted and one added file, as in `git status`.
+- A file in conflict is `modified` and has Git's conflict marks in its text.
+- A deleted file has its old lines. A binary file has `binary: true` and no lines. Git also calls a tracked file over 4 MiB binary. Of a new file the core reads no more than the limit per file, whatever its size, and calls it binary when its first 8,000 bytes hold a NUL.
+- A link is never followed. Its content is the path it points to, one line.
+
+**Content that is not shown.** The row stays, with its path and status, `lines` empty and `omitted` set:
+
+| `omitted` | When |
+| --- | --- |
+| `key_name` | any part of the old or the new path is an env or key name of 4.4.9, compared without case. It holds for tracked, new and deleted files. The core drops such lines while it reads Git's answer, and does not open such a new file. |
+| `outside` | the canonical path of a new file is not inside the folder. Event: a Windows junction, which Git walks like a folder. |
+| `repository` | a new folder that is a Git repository of its own. Event: an agent clones a library to read it. |
+| `folder` | a new folder with more than 64 new files; `count` is their number, or null when unknown. Event: `npm install` in a project without a `.gitignore`. The agent's other new files stay visible. |
+| `unreadable` | the file cannot be opened: no permission, or another program holds it on Windows. |
+
+The path of a `repository` or `folder` row ends with a slash. The rule for `key_name` knows names only. A key in a file with another name is shown, as it is in the folder itself.
+
+**Limits.** What is left out sets `truncated` on the file and on the answer.
+
+| Limit | Value | Reason |
+| --- | --- | --- |
+| Rows | 128, tracked files first | as `task.diff`; a mass of new files cannot push out the changes |
+| Text in one answer | 8,192 lines, 384 KiB; 8 KiB a line | as `task.diff`: fits the 4 MiB frame, also on a phone |
+| Text of one file | 2,048 lines, 96 KiB | a rewritten `package-lock.json` comes before `src/` and would use up the whole answer |
+| Read from Git | 4 MiB of comparison, 4 MiB of new paths | as `task.diff`; past the second, `total` is null |
+| Wait for the queue | 5 s | a running `worktree.create` may hold it for 120 s, and a person looking at a screen should not wait for that |
+| Git and files together | 10 s | an agent's start waits behind this read and gives up after 60 s (4.4.7) |
+| At once | 4, shared with `task.diff` | the same Git processes and the same disk |
+
+**How it reads.** The core takes the project's queue (4.4.7), so ADE does not remove the folder meanwhile; on Windows an open file can make that removal fail half way. The agent's own Git knows nothing of the queue and never waits for this read. The core proves the folder by its recorded paths and Git's record, as `task.diff` does, without writing to the registry. A paired device therefore gets the same answer.
+
+It copies the folder's index to a private file in ADE's runtime folder, and every command reads that copy through `GIT_INDEX_FILE`: `git diff` against the pinned commit, `git status --untracked-files=normal` for new files and whole new folders, and `git ls-files --others --exclude-standard` for the files in them. Two reasons, both seen with Git 2.56.1: `git diff` rewrites the index in place even with `GIT_OPTIONAL_LOCKS=0`, while its plumbing form, which does not, lists files that were only touched and gives them no text, so names and texts no longer pair. The copy also keeps a file from being both tracked and new when the agent runs `git add` between two commands. It is deleted after the answer, and leftovers at the core's start.
+
+The owner's Git configuration applies, unlike in `task.diff`: without it Git LFS files and Windows line ends would show as changed. So clean filters can run, as they do in every `git status` (4.4.3); external diff programs and text converters are switched off. Two traces in `.git` stay, the same as after a `git status` there: a clean filter such as Git LFS can store the object of a changed file under `.git/lfs`, and with a split index Git renews the time of its shared file, not its content. File contents and paths are never logged or stored.
+
+**While the agent works.** The core takes no lock and does not ask the agent to pause. The answer is a look at `read_at`, not a snapshot: files are read one after another, and a file written at that moment may show a half-written state. A new file that is gone when its turn comes is left out. After reading, the core compares commit and branch with those at the start. If they moved, it answers `conflict` with `reason: "changed"`, and the client asks once more by itself. A commit between two looks needs no rule: the next answer has another `head` and no longer lists what was saved. Nothing announces a changed file, so the client reads on opening, on choosing a folder and on request, and shows `read_at`; it does not poll.
+
+A folder in another state is `conflict` with its `state`. One that disappears during the read, deleted by hand for example, is `conflict` with `state: "missing"`; the registry learns it at the next reconciliation.
+
+This answer is never a subject of review: its lines take no comments, and it does not count as an inspection of the task (tasks.md 5).
+
+**Who may read.** The local owner and a paired phone. `pm`, `lead` and `duty` in their project, and `ade` without a session everywhere, as for `task.diff`. `worker`, `reviewer` and `agent` only the folder their own role works in; another one is `permission_denied`, `outside_scope`. This is narrower than `task.diff`, because that shows what was handed in. Event: a reviewer reads the author's unfinished next step and judges it in place of the commit.
+
+Errors: `not_found`, `conflict`, `path_unsupported`, `path_too_long`, `unavailable`, `git_failed`, `timeout` (`what: "repo_queue"` or `"git"`), `too_many_requests`. Events: none. Store: nothing.
+
+**Systems.** Linux and macOS read alike. On Windows links may be plain files that hold the path (`core.symlinks`), so they show as text, and junctions are covered by `outside`. The core opens files so that the agent can still rename or delete them.
+
+| Protective measure | Ordinary event |
+| --- | --- |
+| Private copy of the index | the agent runs `git add` while the person looks, and Git finds `index.lock` |
+| `key_name` | an agent writes `.env`; its content would go to the phone, or through a lead's request to a model |
+| `outside` | a junction to a shared folder of pictures |
+| One row for a big new folder, limit per file | `npm install` |
+| Commit compared again after reading | the agent commits at that moment |
 
 ### 4.5 Terminals family (`terminals.schema.json`)
 
@@ -743,7 +974,7 @@ Errors: `not_found`, `cwd_invalid`, `path_unsupported`, `path_too_long`, `shell_
 
 #### 4.5.4 `terminal.attach` and `terminal.detach`
 
-**`terminal.attach`** `{terminal_id, mode?, resume?, window_bytes?}` returns `{stream, mode, mode_used, generation, state, size, size_owner, history_lines, output_epoch, seq_head}`. `size_owner` is true when this attachment owns the terminal's size (4.5.6). It is sent only to a connection that negotiated the feature `size-owner` (2.7); a client without it reads absent as true, as it was under last writer wins. `history_lines` is the terminal history of 5.1: the lines of scrollback the core keeps for a terminal and the most a snapshot carries. The view sets its own scrollback to it before it writes any frame of the attachment, so the window keeps exactly the history the core keeps (ADE-39). A core of an older build does not send it, and the view then keeps its terminal's default scrollback; a client that does not know the field ignores it. `mode` is `control` (may send input, resize and signals; the desktop default) or `view` (the phone default, 3.3). `mode_used` is `replay` or `snapshot`, and the stream frames of section 5 follow the response. Attaching to an `exited` or `lost` terminal gives its last screen while this core instance still has it, else an empty snapshot. Errors: `not_found`, `conflict` (`closed`), `permission_denied` (a phone `control` attachment without `terminal.input`). Events: `terminal.updated` (`attached`).
+**`terminal.attach`** `{terminal_id, mode?, resume?, window_bytes?}` returns `{stream, mode, mode_used, generation, state, size, size_owner, history_lines, output_epoch, seq_head}`. `size_owner` is true when this attachment owns the terminal's size (4.5.6). It is sent only to a connection that negotiated the feature `size-owner` (2.7); a client without it reads absent as true, as it was under last writer wins. `history_lines` is the terminal history of 5.1: the lines of scrollback the core keeps for this terminal and the most a snapshot carries. The view sets its own scrollback to it before it writes any frame of the attachment, so the window keeps exactly the history the core keeps (ADE-39). A core of an older build does not send it, and the view then keeps its terminal's default scrollback; a client that does not know the field ignores it. `mode` is `control` (may send input, resize and signals; the desktop default) or `view` (the phone default, 3.3). `mode_used` is `replay` or `snapshot`, and the stream frames of section 5 follow the response. Attaching to an `exited` or `lost` terminal gives its last screen while this core instance still has it, else an empty snapshot. Errors: `not_found`, `conflict` (`closed`), `permission_denied` (a phone `control` attachment without `terminal.input`). Events: `terminal.updated` (`attached`).
 
 **`terminal.detach`** `{stream}` returns `{stream}`. After its `res` no frame for that stream follows. Errors: `stream_not_found`. Events: `terminal.updated` (`attached`).
 
@@ -885,13 +1116,36 @@ Either credential pairs one device and ends the whole offer. The offer lives in 
 ### 4.9 Agent notifications (`session.schema.json`)
 
 The owner at the machine can read `notifications.status` and set the two
-switches with `notifications.configure`. Both channels start off. For each
-live agent generation, the core delivers a waiting notice once until the
-agent resumes activity, and a limit notice once when it records a limit.
-Five minutes without terminal output or input can open a waiting episode.
+switches with `notifications.configure`. Both channels start off. What a
+role's tab waits for the owner with, and when each wait and a finished turn
+are told, is in waiting.md. For an agent in a tab without a role, the core
+delivers a waiting notice once per generation until the agent resumes
+activity, and a limit notice once when it records a limit; five minutes
+without terminal output or input can open a waiting episode there.
 A notice contains the project, agent, reason, and a terminal link when a
 remote endpoint is configured. The link uses the existing phone session
 and carries the project and terminal IDs with no pairing credential.
+
+A question to the owner and a proposal round are announced once each, when
+the core stores them: a repeated request, a restart and a reconnect announce
+nothing again, and an import of proposals announces nothing. So is each wait of
+a role's tab (waiting.md 4). The notice names the project and who asks, never
+the text. Its link opens the row in the list of what waits over all projects
+(`?section=overview&waiting=<ID>`, with the ID of the message, of the proposal,
+or of the role's terminal; for a terminal `&wait=<ID>` names the one wait, which
+the row's mark follows). The notice of a finished turn opens the tab itself
+(`?project=<ID>&tab=worktree&terminal=<ID>`). These notices are in the language
+of the interface. The core reads the `language` setting, which the window and the phone save with
+`settings.set`; while it is `system` or was never saved, the core takes the
+desktop's message locale on Linux, by the rule the window uses, and English
+elsewhere. The other notices are in English.
+
+On Linux, where the desktop's notification service offers actions, a press on
+one of these notices or on an approval's opens the same row in ADE's window. The core
+listens for the press and hands the same address, without the link's origin and
+key, to the window over the session bus; without an open window it starts ADE
+on that address (platform.md 17). Nothing of this goes through this protocol,
+and a press answers nothing. A service without actions shows the notice alone.
 
 On Linux the desktop channel uses the session bus. Telegram setup is an
 owner-only operation. `notifications.connect_telegram` starts a pairing
@@ -923,13 +1177,15 @@ and from this provisioned-install implementation.
 | Operation | Caller | Args | Result |
 | --- | --- | --- | --- |
 | `core.set_close_behavior` | Local owner and paired phone | `{behavior}` with `keep`, `stop` or `ask` | The stored `{behavior}`. Idempotent by value. |
-| `core.prepare_window_close` | Local owner | `{}` with `op_id` | `{stopped, failures}`. Both arrays identify the role, project and title. Stopped entries say whether the turn was interrupted. Failures give the reason and say whether ADE sent the turn interrupt. |
+| `core.prepare_window_close` | Local owner | `{}` with `op_id` | `{stopped, failures}`. Both arrays identify the role, project and title. Stopped entries say whether the turn was interrupted. Failures give the reason and say whether ADE sent the turn interrupt. `draft_possible`: an unsent line may stand in the role's input (control.md 7.1), and nothing was sent to it. |
 | `core.cancel_window_close` | Local owner | `{}` | `{}` after attempting to restore the entries already stopped and clearing the pending restore list. |
 | `core.dismiss_restore_summary` | Local owner and paired phone | `{}` | `{}` after dismissing the summary. |
 
 Preparation writes the open tab IDs in order and the live role generations, vendor sessions, launch accounts, models, efforts, worktrees and working folders to the store with the request receipt. It waits for each agent to settle, sends its interactive interrupt if needed, and uses the existing orderly stop for the settled generations. For Claude Code, the interrupt settles once the verified transcript records it or terminal output stays quiet for two seconds after Escape reaches the client. The desktop runs the platform stop after preparation succeeds or the owner chooses **Закрыть всё равно** after a named failure. Ordered stop in 1.5 finishes the remaining generations and records them as interrupted for restore. If the platform must force the core to exit after preparation, the completed prepare receipt still marks the remaining entries for restore as interrupted. **Оставить работать** cancels the close, restores the stopped entries immediately, and reports any still-running agents whose turns received the interrupt. If the preparing connection closes while the core stays up, the core cancels after preparation settles.
 
-At the next start, after ordinary recovery, the core consumes the committed list once. It uses the same tab and the client's resume command with no prompt. It retains the account and never moves a role automatically. A role at its limit keeps its tab and session. A fresh account reading of Full or a current adapter limit with a future reset can defer launch. The role tab's optional `Terminal.restore_limit` records evidence for that generation, with `resets_at` nullable if the fresh reading gives no reset. The existing owner-authorized account move accepts that evidence. The field survives dismissal of the summary. A client with no resume starts a new session in the same tab. Removed roles and projects are reported as skipped. An ordinary crash or ordered stop with no prepared list creates no restore list.
+On macOS the app outlives its window (platform.md 8), and the stored choice holds for both ways to end. The close button closes the window under `close_behavior` and the app stays in the Dock: with `keep` the agents run on, with `stop` they and the core have stopped, and a click on the Dock icon opens the window, which starts the core as at any start. A quit (Cmd+Q, the Dock's menu, a quit Apple event) first closes the window the same way, with the question of `ask`, and the app ends once it has closed. A quit that comes while the window already closes joins that close: it asks nothing again and never ends the app before the close is over. Only a page that has not taken up the close for 2 s is passed by: a quit within 5 s of the request closes the window without it, as a second click on the close button does. **Оставить работать** and a cancelled question keep the window and take the quit back. With no window open the app quits at once, since the choice was made when the window closed. A logout, a restart or a shutdown asks nothing: it ends the core and the agents too.
+
+At the next start, after ordinary recovery, the core consumes the committed list once. It uses the same tab and the client's resume command with no prompt. It retains the account and never moves a role automatically. A role at its limit keeps its tab and session. A fresh account reading that is full by the start bound ([pick.md](pick.md#the-two-bounds-of-room), by default from 98%) or a current adapter limit with a future reset can defer launch. The role tab's optional `Terminal.restore_limit` records evidence for that generation, with `resets_at` nullable if the fresh reading gives no reset for a window that is full by that bound. The existing owner-authorized account move accepts that evidence. The field survives dismissal of the summary. A client with no resume starts a new session in the same tab. Removed roles and projects are reported as skipped. An ordinary crash or ordered stop with no prepared list creates no restore list.
 
 With the feature negotiated, `core.status` includes optional `close_behavior` and `restore_summary`. The summary describes each role's outcome and is available until dismissal or the next stop-all. The core also delivers one summary to enabled notification channels under 4.9, using the host's local time for reset dates.
 
@@ -941,13 +1197,13 @@ With the feature negotiated, `core.status` includes optional `close_behavior` an
 - Generation fence (platform.md 1.4.3). Each spawn gets a new sink. Before the core fixes a generation's `final_seq` (4.5.9, 4.5.10) it calls that spawn's `PtyControl::detach_output()`: when it returns, the platform is in no sink call and makes none afterwards, `closed` and `Settled` included, and it drops what it still reads (traced as `DroppedAfterDetach`). A spawn that returned `Timeout` is abandoned by the platform: its sink gets `closed(OutputEnd::Abandoned)` and never `bytes`, and the core has already failed that spawn (4.5.3). So no output of a generation lands after its `final_seq` or among the next generation's bytes.
 - Every terminal has one output position `seq`: the number of bytes read from its PTY since `output_epoch` began. `output_epoch` is the core's `instance_id`; positions restart at 0 in a new core instance and continue across generations within one.
 - The ring holds the last `ring_bytes` of output (default 2 MiB, configurable from 256 KiB to 64 MiB). `seq_base` is the position of its oldest byte, `seq_head` the position after its newest.
-- Each terminal has one headless terminal emulator (the MIT-licensed `vt100` crate, lead decision 62), fed from the ring in order: screen, modes, cursor and the terminal history, 1,000 lines of scrollback. The terminal history is one value (ADE-39): the emulator keeps that many lines, a snapshot carries at most that many (`snapshot_lines`, 5.2), and a view keeps that many lines in its own scrollback, which it takes from `history_lines` in the `terminal.attach` result (4.5.4) instead of holding its own copy of the number. So a reattach can restore every line the core holds, and the core holds no line a view cannot show. It records the last position at which its parser was in the ground state, with no escape sequence or UTF-8 character begun and unfinished. If the ring overwrites bytes it has not read, it resets, goes on from `seq_base`, and the core logs `emulator_overrun`; later snapshots show what the program draws after that. The PTY card measures that the emulator keeps up.
+- Each terminal has one headless terminal emulator (the MIT-licensed `vt100` crate, lead decision 62), fed from the ring in order: screen, modes, cursor and the terminal history, the lines of scrollback of the terminal's project (`Project.terminal_history_lines`, default 1,000, from 0 to 10,000, 24.1; ADE-193). The core reads the project's value when it creates the terminal's emulator, at the terminal's first start or restore in this core instance, and the emulator keeps that value until the terminal closes or the core stops; a terminal without a project keeps 1,000 lines. The terminal history is one value per terminal (ADE-39): the emulator keeps that many lines, a snapshot carries at most that many (`snapshot_lines`, 5.2), and a view keeps that many lines in its own scrollback, which it takes from `history_lines` in the `terminal.attach` result (4.5.4) instead of holding its own copy of the number. So a reattach restores up to the lines the core holds while the snapshot cap of 5.2 allows, newest lines first, and the core holds no line a view cannot show. It records the last position at which its parser was in the ground state, with no escape sequence or UTF-8 character begun and unfinished. If the ring overwrites bytes it has not read, it resets, goes on from `seq_base`, and the core logs `emulator_overrun`; later snapshots show what the program draws after that. The PTY card measures that the emulator keeps up.
 - Marks: beside the ring the core keeps the position of every size change and every generation start, up to 1,024 per terminal. `replay_base` is the oldest position replay can start from: `seq_base`, raised past any mark the core has dropped.
 
 ### 5.2 Snapshots
 
 - The client starts at home on a reset screen of `meta.rows` rows.
-- Encoding `vt-replay-1`: a byte string that, written into a terminal that was just reset and sized to `cols` x `rows`, reproduces the visible screen, the cursor, the active modes (alternate screen, bracketed paste, application cursor keys, mouse reporting) and up to `snapshot_lines` lines of scrollback (from 0 to the terminal history of 5.1; default the terminal history, 1,000). At most `max_snapshot_bytes` (2 MiB).
+- Encoding `vt-replay-1`: a byte string that, written into a terminal that was just reset and sized to `cols` x `rows`, reproduces the visible screen, the cursor, the active modes (alternate screen, bracketed paste, application cursor keys, mouse reporting) and up to `snapshot_lines` lines of scrollback and never more than the terminal history of 5.1 (`config.toml`, from 0 to 10,000; default 10,000, so by default a snapshot asks for the whole terminal history). At most `max_snapshot_bytes` (2 MiB): the visible screen and the newest lines of scrollback come first, and older lines that do not fit are left out. Event: 10,000 lines of 240-column output take about 2.4 MB, so a wide terminal near the bound restores fewer lines than it keeps.
 - Cut: a snapshot reflects position S, the latest ground-state position at or below `seq_head` that the emulator has processed. Output from S on follows as OUTPUT, so no escape sequence or UTF-8 character is split by the cut.
 - Delivery: `stream.snapshot {snap, seq: S, generation, cols, rows, encoding, bytes}`, then SNAPSHOT chunks carrying `seq` S, the last with flag bit 0. `snap` numbers the attachment's snapshots from 1. A snapshot of 0 bytes, such as an empty screen, has no chunk and is complete with its event (2.5).
 - Applying it in a view: reset the terminal, resize it to `cols` x `rows`, write the snapshot bytes, then write OUTPUT from S. Queries inside a snapshot are swallowed (5.5).
@@ -990,8 +1246,10 @@ Lead decision 7. The platform's `PtyInput` has one owner: it is not `Clone` and 
 
 Lead decision 7: the core's headless emulator is the only source of replies to terminal queries, whether views are attached or not.
 
-- The emulator answers, from its state at the query's position in the stream, at least four queries: cursor position `CSI 6 n`, status `CSI 5 n`, primary attributes `CSI c` and secondary attributes `CSI > c`. Other queries get no answer in S1, as from a terminal that does not support them; open choice O12 covers adding more. The PTY card fixes the reply strings in its tests.
+- The emulator answers, from its state at the query's position in the stream, at least five queries: cursor position `CSI 6 n`, status `CSI 5 n`, primary attributes `CSI c`, secondary attributes `CSI > c` and the state of mode 2026, synchronized output, `CSI ? 2026 $ p`. The last is answered `CSI ? 2026 ; 1 $ y` while the mode is set and `CSI ? 2026 ; 2 $ y` while it is not, so a program that asks before it uses the mode finds it supported. Other queries, the state of any other mode included, get no answer, as from a terminal that does not support them; open choice O12 covers adding more. Tests fix the reply strings.
+- A program may put text on the clipboard with `OSC 52`. The core passes it on like any other output. A view acts on it only when it arrives as live output, from `seq_head` of its attachment on, never from a snapshot or a replay, and only while it owns the terminal's size (4.5.6), so one device takes the copy. A request to read the clipboard, `OSC 52` with `?`, gets no answer from the core or from a view.
 - Each query in the live output is answered once, when the emulator processes it. Replay and snapshots go only to views and never cause a reply.
+- A reply is not input. It does not move the time of the terminal's last input, so a confirmed idle (adapters.md 6.1) stays and no draft becomes possible (control.md 7.1). Until it is written it counts as queued bytes, so a stop or a handover that needs an idle terminal waits for it. The byte of an `INT` (4.5.7) and an Escape the core sends are input.
 - Views never reply. The UI registers xterm.js parser handlers that return true for every query xterm.js would otherwise answer itself (CSI `n`; CSI `c` with and without `>`; CSI `q` with `>`; CSI `p` with `$`; the DCS and OSC query forms). xterm.js documents that a handler should "Return true if the sequence was handled, false if the parser should try a previous handler" and that "The most recently added handler is tried first" ([xterm.js IParser](https://xtermjs.org/docs/api/terminal/interfaces/iparser/)), so its built-in reply never runs. A view's only input is keyboard and paste.
 - The core marks each query it sees and each reply the writer has written in the platform's stage trace, `Stage::Core("query_seen")` and `Stage::Core("reply_written")` through `Trace::emit` (platform.md 1.7), so a CI run that hangs shows which side stopped.
 - Acceptance fixtures for the PTY card, with platform.md's fixture child: (a) no view attached, the child writes `CSI 6 n` and waits: exactly one reply within 200 ms; (b) two `control` views attached: exactly one reply; (c) a view detaches between the query and the reply: exactly one reply; (d) attaching by replay and by snapshot to a ring that holds a query sends nothing to the child; (e) on Windows, a cursor query in a terminal's first output is answered with no view attached (platform.md 11.1; the platform does not set `PSEUDOCONSOLE_INHERIT_CURSOR`, platform.md 1.4.1).
@@ -1019,6 +1277,7 @@ The state directory must be on a local file system. SQLite: with WAL "All proces
 2. Decide. `application_id` 0, `user_version` 0 and no schema object: an empty file, which is what a first start leaves when it is killed before its commit; the core deletes it with its `-wal` and `-shm` and goes to step 3. `application_id` ADE's and `user_version` greater than the newest the core knows: `store_too_new`, untouched; a downgraded core never writes to a newer store. Lower: migrate (6.4). Equal: open (step 4). Anything else: `foreign`, file untouched, core degraded.
 3. Initialize (lead decision 17). Create the database, migration backups and restore copies owner-only (0600 on Linux). SQLite's Unix VFS takes the WAL and SHM modes from the database file. Open a new `ade.sqlite3` read-write and set `PRAGMA journal_mode = WAL` outside any transaction: it must answer `wal`, and SQLite refuses to "change into wal mode from within a transaction" ([SQLite vdbe.c, journal mode](https://www3.sqlite.org/matrix/ev/src/vdbe.html#l7945)). Then one `BEGIN IMMEDIATE` transaction sets `application_id`, creates the current schema, inserts the installation id and sets `user_version = 2`. Killed anywhere before that commit, the core finds an empty file at the next start (step 2) and initializes again, so an interrupted first start always ends in a fresh store.
 4. Every read-write connection sets `foreign_keys = ON` and `synchronous = FULL` and checks that `journal_mode` is `wal`. All tables are `STRICT` (SQLite 3.37.0 and later, [STRICT tables](https://sqlite.org/stricttables.html)). Times are integer milliseconds since the Unix epoch. The core is the only writer.
+5. A held store. When SQLite answers that another connection holds the store (`SQLITE_BUSY` or `SQLITE_LOCKED`) before this open has changed the store or its backups, the core tries the whole open again: every 100 ms for 12 s, in state `starting` with `store.state` `opening`. That covers the read-only inspection of step 1, the settings of step 4, and taking and releasing the write lock once, which an open does before a migration's backup and before its own first write. On a store already at its version it also covers the change to WAL and reading which backups are recorded (6.4), because nothing is removed before that. 12 s is the bound of an ordered stop with the default grace (1.5), so any core still closing is waited out. After it the core is `degraded` with `store.state` `locked` and tries every 5 s. Once the store opens, the core is `starting` again while it recovers (1.7), then `ready`. An ordered stop ends the wait at once. The core never removes or goes round the other connection's lock. Any other failure answers at once, and so does a lock met later, by a migration that has begun, its backup or recovery: these are never repeated within one start. A repeat after a finished step could find the store at its version and remove backups that stay until the core next starts (6.4). Ordinary work does not wait for a lock either, because a second writer is an error.
 
 ### 6.3 Schema version 1
 
@@ -1089,7 +1348,8 @@ CREATE TABLE worktrees (
   created_op TEXT REFERENCES operations(op_id) ON DELETE SET NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
-  seen_at INTEGER                     -- last time Git listed it
+  seen_at INTEGER                     -- last time the row was stored with its checkout read; never before
+                                      -- the time of Git's record (4.1)
 ) STRICT;
 CREATE INDEX worktrees_project ON worktrees(project_id);
 CREATE UNIQUE INDEX worktrees_canonical ON worktrees(project_id, canonical_path) WHERE canonical_path IS NOT NULL;
@@ -1141,7 +1401,7 @@ CREATE TABLE backups (
   path TEXT PRIMARY KEY,              -- final name in backups/ (6.4)
   from_version INTEGER NOT NULL,
   to_version INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL         -- when the update run started, the same for all its steps (6.4)
 ) STRICT;
 PRAGMA user_version = 1;
 ```
@@ -1161,7 +1421,19 @@ The schema version is `PRAGMA user_version`, an integer SQLite keeps in the file
    The platform orders the rest: it settles temporary files an earlier run left, writes under a temporary name in the same directory, flushes the file (`sync_file`, which is `F_FULLFSYNC` on macOS), verifies it, and publishes it with `durable_rename`. A migration step starts only when `publish_backup` returned Ok. On `Backup`, `Conflict`, `Unsupported` or any other error there is no new backup under `final`, the step does not run, the database is untouched, the store is `migration_failed` and the core degraded. On `NotDurable` the backup exists under `final` but its name may not survive a power loss; the platform keeps it, the step does not run either, and the next start makes a new backup under a new name. A file system without a no-replace rename or a file flush gives `Unsupported`: the state directory has to be on a local file system that supports them (6.1).
 2. Migrate: one `BEGIN IMMEDIATE` transaction, which takes the write lock at once ([transactions](https://sqlite.org/lang_transaction.html)), ending with `PRAGMA foreign_key_check` returning no rows and `PRAGMA user_version = v+1`, then `COMMIT`. The same transaction inserts the backup's row into `backups`, so a later start can tell whether the newest recorded backup still exists: `store.last_backup` names it and `store.last_backup_missing` is true when its file is gone, which the UI shows (platform.md 4.9: on Windows a backup's final name is not documented as durable). `PRAGMA foreign_keys` is a no-op inside a transaction, so a step that rebuilds a table turns it off before `BEGIN` and back on after `COMMIT`. A failed step rolls back; the store is `migration_failed` and `store.last_backup` names the backup.
 
-A two-step upgrade leaves two backups. The five newest are kept, and never one made in the current run.
+Every step has its own backup and its own commit, so an update over six steps leaves six backups. All rows one run writes to `backups` carry the time that run started in `created_at`; the time in a file name is the moment of that backup. Ordered by `from_version`, neighbouring rows with the same `created_at` are one update, and the first of them names the backup the update began with, the only one the version before the update can open. Rows from builds before this rule carry the time of their own step, so each of them counts as an update of one step.
+
+Which backups stay:
+
+- After an update, finished or failed, every backup a finished step recorded stays, with the backup of the step that failed and those in `unconfirmed`.
+- When the core next starts on a store that is already at its version, the backups the two latest updates began with stay, and the newest recorded one. Where the file an update began with is gone, the oldest one left of that update stays in its place. So the backup an update began with goes at the earliest when a later update has gone through and the core has started again after it. Two updates and not one, because nothing in the store says whether an update stopped part way and went on at a later start: the second start is then an update of its own, and the version before is in the first backup of the start before it.
+- Of the other backups, those stay that are among the five newest files and fit, together with the ones above, into 1 GiB (`BACKUPS_TO_KEEP` and `BACKUP_BYTES_TO_KEEP` in `store/database.rs`). The oldest go first.
+
+A start without an update therefore leaves at most eight files, normally six or seven. They take 1 GiB at most, or the size of the up to three that always stay when those alone are larger. While an update runs, one file per step comes on top until that next start. Only names of the form `ade-v<v>-<UTC time>.sqlite3` in `backups/` are counted and removed: a copy made by hand under another name or in another folder, `daily-backups/` and the `restore-…` folders of 6.5 are left alone.
+
+When a step fails, for example the fourth of six, the first three stay committed: the store is at the version after the third, `migration_failed`, and holds the rows of the first three backups. The fourth backup exists as a file without a row. Each further start repeats the fourth step with a new backup, and the limits above remove the older repeats. The way back to the version before the update is the first backup, through 6.5; a start of a build that can do the fourth step goes on from there. A power loss leaves the same: the step it hit is rolled back by SQLite, the finished ones stand, a backup without its final name is settled by `publish_backup`, and the next start goes on with the step that was hit.
+
+One case is outside the rule: an update that stops part way twice, each time after at least one more finished step. It counts as three updates, and the first start on the finished version may remove the backup it began with.
 
 ### 6.5 Restore
 
@@ -1176,7 +1448,19 @@ The store card's CI case: take a backup written before a migration, restore it b
 
 ### 6.6 Retention
 
-Finished operations are deleted 30 days after they finish (2.8); running ones never. Closed terminals and their generations are deleted 90 days after closing. Survivor evidence is the exception to both: an operation whose `survivors` is not `none`, and a closed terminal with any generation whose `survivors` is not `none`, stay with their tree records and plans until every flag has cleared by 4.5.10; then the usual age applies. The receipt and the tab do not come back: the `op_id` still expires after 30 days (2.8), and a closed terminal stays out of `terminal.list` unless `include_closed`. Removed projects stay as soft-deleted rows.
+Finished operations are deleted 30 days after they finish (2.8); running ones never. Closed terminals and their generations are deleted 90 days after closing. Survivor evidence is the exception to both: an operation whose `survivors` is not `none`, and a closed terminal with any generation whose `survivors` is not `none`, stay with their tree records and plans until every flag has cleared by 4.5.10; then the usual age applies. The receipt and the tab do not come back: the `op_id` still expires after 30 days (2.8), and a closed terminal stays out of `terminal.list` unless `include_closed`. Removed projects stay as soft-deleted rows. The list of removed task folders (`worktree.cleanup.log`, 4.4.9) is read from the finished `worktree.remove` operations, so it reaches back the same 30 days.
+
+### 6.7 Store of the folder cleanup
+
+One migration step for 4.4.9. No table is new: a pin and a record belong to a folder's row and go with it, and a project has one last pass.
+
+```sql
+ALTER TABLE worktrees ADD COLUMN pinned_at INTEGER;   -- the person said not to remove it; null: no pin
+ALTER TABLE worktrees ADD COLUMN finished TEXT;       -- JSON {task_id, branch, head, at}: the folder as it was when its last task closed
+ALTER TABLE projects ADD COLUMN cleanup_pass TEXT;    -- JSON {at, mode, removed, freed_bytes, removable, kept} of the last pass
+```
+
+The step fills nothing in; the first pass writes the records. Who asked for a removal, `freed_bytes` and the task ids are in the operation's `plan` and stay there when it fails. The three settings are saved with the other preferences (section 20), not in the store.
 
 ## 7. Events and subscriptions
 
@@ -1195,6 +1479,7 @@ Subscription events carry whole entities, not deltas, so applying one twice is h
 | `projects` | `project.ci.updated` | `{project_id, ci}` | Overview CI status |
 | `worktrees` | `worktree.added`, `worktree.updated` | `{worktree}` | worktree row, collapsed by default: the project's `summary` gives its counts, and the list loads on expand |
 | `worktrees` | `worktree.removed` | `{worktree_id, project_id}` | worktree row |
+| `worktrees` | `worktree.cleanup.passed` | `{project_id, last_pass}` (feature `worktree_cleanup`) | the cleanup list reads its plan again (4.4.9) |
 | `terminals` | `terminal.added`, `terminal.updated` | `{terminal}` | terminal tabs and view |
 | `terminals` | `terminal.exited` | `{terminal_id, generation, exit, final_seq}` | exit banner in the view |
 | `terminals` | `terminal.dialogue_updated` | `{terminal_id, generation, size}` | role tab's dialogue (adapters.md 13.4) |
@@ -1336,15 +1621,15 @@ Each S1 requirement this contract covers is stated in the section that implement
 | O2 | Persist terminal output (last screen or scrollback) across a core restart. | Off in S1, since output can hold secrets. Later as an opt-in bounded history in the state directory, per terminal. |
 | O3 | Lingering, so agents keep running after logout. | ADE does not enable it. The UI says that logout stops terminals unless an administrator has turned lingering on (platform.md 3.3). The owner decides whether ADE offers it. |
 | O4 | Registering a repository outside the projects root. | Refused in S1 (`path_outside_root`), keeping one projects folder (`docs/product.md`); S5's "existing code" path can move or clone it in. |
-| O6 | "Pushed" judged from remote-tracking refs as last fetched (4.4.5). | S1 stays offline and names the ref and commit in the evidence. Removing a worktree on cached evidence keeps its branch, so no commit becomes unreachable; deleting the branch needs `merged` into the local default branch (4.4.5 step 8). A later card adds a fetch with the owner's Git credentials before removal; with it, "pushed" can be verified against the remote and could also allow branch deletion. |
+| O6 | "Pushed" judged from remote-tracking refs as last fetched (4.4.5). | S1 stays offline and names the ref and commit in the evidence. Removing a worktree on cached evidence keeps its branch, so no commit becomes unreachable; deleting the branch needs its commits in the project's main branch, the local one or the remote one as last fetched (4.4.5 step 8, with the way back). A later card adds a fetch with the owner's Git credentials before removal; with it, "pushed" can be verified against the remote and could also allow branch deletion. |
 | O8 | Who may resize a PTY two views share. | One size owner per terminal, a `control` attachment: the first to attach, then whoever last claimed the size by input or by `terminal.resize` with `claim`. Others store a wanted size and draw the PTY's size. When the owner leaves, the most recently active `control` attachment whose connection is open and whose device is not revoked takes over and its wanted size is applied. Attaching and reconnecting never claim. One lock per terminal orders every ownership change and resize (4.5.6). This replaces last writer wins, under which a phone and a desktop resized the PTY in turn and the phone's columns stayed after it left (ADE-72). |
 | O9 | Raw bytes across the Tauri bridge (2.2). | Raw request bodies into the bridge; raw channel messages out if the bridge card qualifies them in every webview engine, else base64 text inside the bridge only. The protocol does not change. |
-| O12 | Answering more terminal queries (colour queries OSC 10 and 11, mode reports, XTVERSION). | Only the four of 5.5 in S1; add each with a fixture when a program ADE runs needs it. |
+| O12 | Answering more terminal queries (colour queries OSC 10 and 11, mode reports, XTVERSION). | Only the five of 5.5: the four of S1 and the state of mode 2026, which Claude Code asks for at its start before it repaints in one piece (ADE-459; the fixture is in the tests of `pty/screen.rs`). Add each further one with a fixture when a program ADE runs needs it. |
 | O13 | With session containment (macOS, Linux without systemd) every generation ends `possible` (lead decision 16), so in S1 every worktree that had a terminal cannot be removed through ADE until the next proven reboot (lead decision 21), and on macOS the core kills no survivor (4.5.10). | Accept in S1, where macOS has no runtime lane and Linux runs under the user unit; revisit with platform.md 12.1 option (c) in S9. |
 
 O7 (the e2e transport) is settled in 2.1; O10 (`XDG_RUNTIME_DIR` unset) is settled by lead decision 2.
 
-Two rules stated here on purpose. Page events, terminal streams and requests share one connection, because the desktop path is a local socket through the Tauri bridge, where server-sent events do not apply, and one ordered connection is what gives guarantee 3 of 7.2; the three kinds stay separate inside it (`evt`, binary frames, `req` and `res`). A worktree is removed only when its branch is merged or pushed, judged offline in S1 (4.4.5, O6), while deleting the branch as well needs it merged into the local default branch, because cached push evidence could otherwise delete the last name of commits that were never published.
+Two rules stated here on purpose. Page events, terminal streams and requests share one connection, because the desktop path is a local socket through the Tauri bridge, where server-sent events do not apply, and one ordered connection is what gives guarantee 3 of 7.2; the three kinds stay separate inside it (`evt`, binary frames, `req` and `res`). A worktree is removed only when its branch is merged or pushed, judged offline in S1 (4.4.5, O6), while deleting the branch as well needs it merged into the project's main branch, here or as last fetched, because a working branch on the remote is rewritten and deleted freely, and cached evidence of it could otherwise delete the last name of its commits.
 
 ## 12. Open items
 
@@ -1384,6 +1669,7 @@ The feature name is `agents` (2.7). A core sends nothing of this section, and di
 | `agent.relaunch` | agents | write | role | `op_id` | `adapter_relaunch_args` / `adapter_relaunch_result` |
 | `agent.stop` | agents | write | role | `op_id` | `adapter_stop_args` / `adapter_stop_result` |
 | `agent.usage` | agents | read | project, role or none | none needed | `adapter_usage_args` / `adapter_usage_result` |
+| `agent.client_prompts` | agents | read | project | none needed | `agent_client_prompts_args` / `agent_client_prompts_result` (adapters.md 2.1.3) |
 | `dialogue.read` | agents | read | role (through its tab) | none needed | `dialogue_read_args` / `dialogue_read_result` (adapters.md 13) |
 | `dialogue.turn` | agents | read or write by action | role (through its tab), owner only | submission UUID | `dialogue_turn_request` / `dialogue_turn_response` in the agents schema (adapters.md 13.6) |
 | `role.list` | agents | read | project or none | none needed | `adapter_role_list_args` / `adapter_role_list_result` |
@@ -1543,10 +1829,10 @@ The protocol-1 feature `account_model_catalog` requires `accounts` and is availa
 
 | Operation | Family | Class | Target | Idempotency | Args / result |
 | --- | --- | --- | --- | --- | --- |
-| `account.model_options` | accounts | read | project or none | none needed | `account_resolve_args` / `account_model_options_result` |
+| `account.model_options` | accounts | read | project or none | none needed | `model_options_args` / `account_model_options_result` |
 | `account.model_options_refresh` | accounts | write (stores the catalogue) | account | by value | `account_model_options_refresh_args` / `account_model_options_result` |
 
-`account.model_options` uses the arguments and selection order of `account.resolve`, without launch admission, quota checks or fallback to another account. It reads local metadata and the last accepted snapshot. It starts no network discovery or sign-in. For a Codex cache candidate with an unverified executable it can run the local version check described below. With the feature enabled, a request with no resolved account returns an empty list and no account default. Existing account scope, client mismatch and authorization errors apply. Before negotiation, the response keeps the original three fields and refresh returns `unknown_op`. A new UI connected to an older core shows Default and custom input and omits live list status.
+`account.model_options` uses the selection arguments and precedence of `account.resolve` plus the optional negotiated `passive` flag, without launch admission, quota checks or fallback to another account. It reads local metadata and the last accepted snapshot. It starts no network discovery or sign-in. For a Codex cache candidate with an unverified executable it can run the local version check described below. The same check runs for a Codex account, created or kept, that lacks an approval of ADE's launch hooks: `codex_hooks_question: true` says that the next start there opens Codex's own question about them (homes.md 3.2). The field is absent when no question will come, so an account with all three hooks approved and a Codex older than 0.178 have none. An account whose folder was replaced has none either: nothing starts there, and the approval saved in that folder is not read. With `passive`, and in a refresh with `if_stale`, no check runs, and the field is also absent while the version of the executable is not known. With the feature enabled, a request with no resolved account returns an empty list and no account default. Existing account scope, client mismatch and authorization errors apply. Before negotiation, the response keeps the original three fields and refresh returns `unknown_op`. The legacy response projects the same scoped rows without catalogue metadata, display names or `codex_hooks_question`. When the core lacks catalogue support, the picker keeps Default and custom input available and treats the list as unavailable.
 
 `account.model_options_refresh` takes `{account_id, client, mode}`, with all three fields required. `mode` is `if_stale` or `force`. It refreshes the exact account shown in the read. It shares the read's account and client validation and returns the resulting snapshot in the same response. The account is the catalogue scope. Project and role arguments choose the account on reads. Project-local overrides belong to the vendor at launch. Run discovery with the account's launch provider and home in a neutral working directory. Where a supported source cannot establish account or provider scope, use `unsupported`.
 
@@ -1558,23 +1844,76 @@ With the feature enabled, `catalog` is required. Its fields are all required. It
 | --- | --- |
 | `account_id` | `Uuid7` or null if no account resolved |
 | `account_kind` | `AccountKind` of the resolved account, or null if there is none |
-| `source` | `vendor_api`, `vendor_client`, `vendor_cache`, `configured`, or `ade_builtin`, or null if there is no snapshot. `configured` identifies a client-supported local catalogue or provider list. |
+| `source` | `vendor_api`, `vendor_client`, `vendor_cache`, `configured`, or null if there is no snapshot. Readers also recognize the legacy `ade_builtin` value. `configured` identifies a client-supported local catalogue or provider list. |
 | `fetched_at` | UTC `Timestamp` of the last verified remote fetch or revalidation, including the recorded vendor timestamp of an eligible Codex cache entry, or null. File mtime, time of reading the cache and failed attempts never supply this value. |
 | `stale_at` | UTC `Timestamp` when the verified remote data becomes stale, or null when there is no applicable remote timestamp |
-| `published_on` | Calendar date `YYYY-MM-DD` of the packaged list when `source` is `ade_builtin`, otherwise null |
+| `published_on` | Always null on current responses. An older core may send a calendar date `YYYY-MM-DD` with `ade_builtin`. |
 | `refreshable` | Boolean. True when the selected account has a qualified refresh route or a rereadable configured source. |
 | `status` | `ready`, `stale`, `offline`, or `unavailable` |
 | `error` | null, or the last attempt's typed reason: `offline`, `timeout`, `rate_limited`, `auth_required`, `access_denied`, `unsupported`, `invalid_catalog`, or `source_failed` |
+
+**Profile status.** The optional `account_profile_status` feature requires both
+`accounts` and `account_model_catalog` and uses their existing owner and paired
+phone grants. With this feature, an otherwise generic authentication failure on
+either catalogue operation can identify a verified issue with the still-selected
+registration.
+
+| Error | Meaning |
+| --- | --- |
+| `profile_changed` | The directory's canonical path or file identity differs from the saved binding. |
+| `profile_missing` | The registered directory is absent. |
+| `profile_not_directory` | The registered path cannot resolve to a directory because a component or the target is not a directory. |
+| `profile_unreadable` | The core could not read the directory or verify its binding. |
+
+A profile error returns `unavailable` with an empty list, no default, no
+snapshot metadata and `refreshable: false`. The response carries no paths or
+file identities. If selection or registration changes before a negotiated reply,
+the core discards the old account's catalogue data. Sign-out, authorization
+refusals, unsupported sources and unresolved accounts keep their existing
+semantics. Clients that omit `account_profile_status` still receive
+`auth_required` for these binding failures. An older core can omit the feature
+in its welcome and continue to serve its existing catalogue response.
+
+**Passive catalogue reads.** The optional `account_model_catalog_passive`
+feature requires `account_model_catalog` and grants no additional operations.
+For a visible model menu, a negotiated caller may add `passive: true` to
+`account.model_options`. A Codex read then uses an already qualified executable
+and rechecks the matching home and native cache without starting or waiting
+for a client process. Missing qualification returns an unavailable catalogue.
+The vendor timestamp stays tied to the data. Without negotiation this argument
+is refused. Opening the effort menu never starts a polling loop.
+
+**Local profile recovery.** Only a local owner using peer authentication may
+negotiate `account_profile_recovery`. It requires `accounts`,
+`account_model_catalog` and `account_profile_status`. Without negotiation
+the three operations below return `unknown_op`. Paired devices keep the
+status explanation without gaining a recovery grant.
+
+- `account.profile.review {account_id}` inspects the recorded Codex directory
+  metadata and affected choices. It returns `{review_id, account_id, expires_at,
+  was_default, projects, roles}`. Each project or role carries only its ID
+  and name. A new review replaces the prior one and expires after five minutes.
+  The caller cannot supply a path.
+- `account.profile.cancel {review_id}` returns `{cancelled}` and invalidates a
+  matching outstanding review. Neither operation changes any registration.
+- `account.profile.confirm {review_id, accept_new_registration: true}` requires
+  a separate explicit decision and an operation ID. The core rechecks the
+  folder identity and affected choices, retires the old ID and records a new
+  registration in one transaction. It returns `{account_id, new_account_id,
+  label}`. A matching receipt replays the original result, including after a
+  restart. A new attempt with a cancelled, expired or superseded review fails
+  with `conflict`. A changed selection requires a fresh review. The UI never
+  retries a write automatically. See accounts 2.3 for the retained bindings.
 
 **Freshness and fallback.** For remote catalogues, `stale_at = fetched_at + 5 minutes` initially. This matches Codex’s 300-second TTL. Qwen’s native picker revalidates on open. A qualified subprocess route can start a process on each open after the TTL, subject to the refresh throttle. A validated remote snapshot is `ready` until that instant and `stale` from that instant. A qualified cache with unknown freshness is immediately `stale`. Future or invalid timestamps are unknown. A successful local read of a configured list is `ready` with no remote timestamp. A network failure explicitly identified as offline returns last good rows with `offline`. For the Anthropic Models API, connection failures caused by DNS lookup failure or an unreachable network or host qualify as offline. Other transient failures return last good rows with `stale` and their error. When no snapshot exists, return `unavailable` with no rows and the typed reason when known. A complete successful response may be empty. A partial, malformed or oversized result is a failed refresh. Sign-out, changes of account identity or provider, account removal, and confirmed credential rejection or access denial invalidate the affected snapshot. A snapshot may be reused only while the source can bind it to the same account and provider. Sources without reliable cross-session identity use session-scoped snapshots, dropping access on an unknown or changed binding. A late response may update only the scope and binding under which it started.
 
 **Codex vendor cache.** On a read, use the recorded `fetched_at` from the selected account home's `models_cache.json` when its `client_version` matches the value the installed Codex binary uses for its cache and its opaque `identity` is non-null. If ADE has no verified version for the resolved binary, the read can run or await the shared local `codex --version` probe with a 10-second budget. Bind the entry to the account through its home and ADE's existing sign-in checks (accounts.md 1.5). Compare the identity only in memory against the last accepted value for that account, when one exists. A difference counts as a changed binding and invalidates the previous snapshot. ADE never recomputes the identity, opens authentication files to check it, or persists it (accounts.md 1.3 and 1.5). Apply the same eligibility checks after a verified native update and take the timestamp from the updated entry. A missing or mismatched version, a missing or null identity, or Codex's invalidation marker makes the entry ineligible. A missing, invalid or future timestamp supplies no fetch time. Compute `stale_at` from the accepted timestamp with the usual five-minute window. A matching entry recorded at 15:37 local time therefore shows «Список на 15:37» on either path. A route without qualified refresh still shows the eligible cache with that timestamp and `refreshable: false`.
 
-**Claude subscription before qualification.** For a resolved Claude Code subscription whose native `/model` discovery route has yet to qualify, supply the dated ADE-bundled Claude list as `ade_builtin`, with `status: "ready"`, no remote timestamps and `refreshable: false`. Preserve the previous picker choices in a separate packaged catalogue with an explicit publication date. S4 data neither generates nor updates that catalogue. Its rows are suggestions without a live entitlement check. In both refresh modes, return the packaged list without starting discovery. Once the selected route qualifies, use the live and last-good rules above, including genuine offline and unavailable states. Confirmed sign-out, access denial or a changed account cannot substitute a packaged list for a failed live result.
+**Claude Code subscriptions.** Without a qualified source, an eligible subscription returns an empty `models` array, `status: "unavailable"`, `error: "unsupported"` and `refreshable: false`. The source, publication date and fetch timestamps are null. Both refresh modes report the same limitation without starting a client. The selected account’s configured default may appear in `default_model` independently of the list. Sign-out and invalid home bindings still take precedence. Managed routing and pick exceptions may consult existing offline policy support for eligible accounts. This conveys no vendor entitlement and supplies no picker rows. The checks on billing, installation, account scope and launch eligibility still apply.
 
 **Refresh.** On opening the picker for the current account, the UI reads the snapshot and calls `if_stale` for a stale or missing supported remote list. `force` requests source revalidation even when the snapshot is fresh. For a configured source, both modes re-read the authoritative local list on demand. A successful exit with an indistinguishable cached or bundled response cannot advance `fetched_at`. The core shares one in-flight refresh per scope across desktop and phone, applies a per-scope 30-second minimum between attempts in either mode, honors a longer vendor retry interval, and returns the current result with `refresh_throttled: true` when throttled. The picker announces the throttle for manual requests. Coalesced calls receive the result of the shared attempt. The attempt has a 10-second deadline covering transport, pagination and subprocess exit. No store lock spans discovery, and the core publishes only a complete result for the still-current binding. There are no events or operation receipts. Discovery is catalogue-only, with no prompt, inference, new sign-in, settings change or retry under a different account.
 
-**Picker.** In ADE-289's anchored Replace agent popover or dialog, use the model field's width and left edge for its menu. Put the status and action on the same footer line, for example “List as of 15:37 · ⟳ Refresh” / «Список на 15:37 · ⟳ Обновить». Use the same line directly below the closed field. Show the action only when `refreshable` is true. Format vendor time in the UI's locale and time zone, adding the date when it differs from today. For `ade_builtin`, use “adehq list from <date>” / «Список adehq от <дата>» and omit the refresh control. Label undated cached and configured lists in plain words. Keep the footer outside the scrollable rows. Its refresh button is separately focusable.
+**Picker.** In ADE-289's anchored Replace agent popover or dialog, use the model field's width and left edge for its menu. Put the status and action on the same footer line, for example “List as of 15:37 · ⟳ Refresh” / «Список на 15:37 · ⟳ Обновить». Use the same line directly below the closed field. Show the action only when `refreshable` is true. Format vendor time in the UI's locale and time zone, adding the date when it differs from today. For a legacy `ade_builtin` response, show that live choices are unavailable. Omit its suggestions, publication date and refresh control. Preserve the exact saved launch ID and effort as disabled selections when unsupported. Keep Default and manual entry available. Never resolve a saved alias to a different launch ID based on a display label or version. Label undated cached and configured lists in plain words. Keep the footer outside the scrollable rows. Its refresh button is separately focusable.
 
 Opening a stale refreshable list starts refresh automatically. While it runs, show “Refreshing…” / «Обновляем…» in the action slot, keep same-account rows selectable, and suppress duplicate refreshes. Keep the previous timestamp until a verified refresh changes it. The only warning line is for offline fallback. A stale list after another transient failure keeps its earlier timestamp and the refresh action. If no list exists, show an empty-list status and leave Default and custom text available. Announce refresh results in a status region and preserve the model draft and keyboard focus. Changing the account clears the previous rows and ignores late replies. A saved model that disappeared stays visible as the current selection. The vendor still accepts or refuses the selected launch ID.
 
@@ -1844,12 +2183,15 @@ Task ADE-139, 2026-12-12. `docs/contracts/tasks.md` gives the meaning of everyth
 
 ### 19.1 Feature and operations
 
+The additional feature `task_diff` requires both `agents` and `tasks`. It enables the read in tasks.md 1.3 with the scope of `task.get`, and the optional `mail.send` precondition in tasks.md 3.4 under the existing mail grants. Without it `task.diff` is `unknown_op` and `expected_task` is an invalid argument. The caller supplies only journal IDs and full commit IDs. The core accepts no path or revision expression.
+
 The feature name is `tasks` (2.7). A core enables it only on a connection that also negotiated `agents`; principals `owner`, `phone` (a paired device, by `phone-session` and by `remote-session`), `role` and `cli` may negotiate it, the last two as `docs/contracts/control.md` 3.1 says. A `pairing` connection may not. Without it the operations below stay `unknown_op` (2.6 step 2). The family is `tasks`; args and results are in tasks.md 7.2, and who may call each one in tasks.md 7.3.
 
 | Operations | Class | Target | Idempotency | Meaning |
 | --- | --- | --- | --- | --- |
 | `task.list`, `task.policy.get` | read | project | none needed | tasks.md 1, 5.6 |
 | `task.get`, `task.events`, `task.report` | read | task | none needed | tasks.md 1 |
+| `task.diff` | read | task | none needed | tasks.md 1.3, requires `task_diff` |
 | `task.create` | write | project | `op_id` | tasks.md 2.2 |
 | `task.update`, `task.dispatch`, `task.return`, `task.recall`, `task.close`, `task.reopen` | write | task | `op_id` | tasks.md 2 |
 | `task.comment`, `task.archive` | write | task | `op_id` | [Built-in task board](task-board.md) |
@@ -1924,6 +2266,23 @@ available in English and Russian.
   project ID. The first is an ordered array of paths. The other two accept
   a path or `null`. The core stores the policy in schema version 22.
   See [control 7.4](control.md#74-idle-compaction-and-reread-r7).
+- The local owner reads and writes `terminal_history_lines` under a project ID,
+  an integer from 0 to 10,000. Other seats receive `permission_denied` with
+  `owner_only`. See 24.
+- The local owner sets and resets `worktree_cleanup`, `worktree_cleanup_days` and
+  `worktree_cleanup_project`. Other callers receive `permission_denied` with
+  `owner_only`; those with `settings.get` read them. See 4.4.9.
+- `new_roles_permission` is `default` or `full`, `default` at first
+  ([control 4.1](control.md#41-fields-of-a-role)). The local owner and the paired phone
+  change it, and every other caller receives `permission_denied` with `owner_only`.
+  It is the one setting a phone may name in `settings.set` and `settings.reset`:
+  the phone's grants list no `settings.*`, and any other id is refused with
+  `owner_only`. `core.status`, the core snapshot and `core.updated` carry the
+  current value under the same name, which is where the window and the phone read
+  it; a core of an older build sends none, and the row is not drawn then. The core
+  keeps the value beside the other interface preferences in its state folder, not
+  in `config.toml`: an older core refuses to start on a key it does not know, and
+  a person who goes back a version must still get their projects.
 - Task review and CI policy, account records, subscription overage consent and
   catalogue workflows name their existing screens or commands. Their domain
   APIs retain their existing authorization and consent checks.
@@ -1965,24 +2324,32 @@ connections cannot invoke them. The desktop Settings dialog uses the native file
   same files, provide the earlier `previous_preview_id`. The call returns an opaque
   `preview_id`, readiness, account, pin and role rows, live projects and account selections.
   Role account selections use a live account UUID or `source:<zero-based account row>`.
-  The selected account determines the role client. A role key of `pm` or `lead` confirms the
+  The selected account determines the role client. `by_plan` takes the place of the account in a
+  project with a plan. `take_model` answers whether the role gets the file's model and effort
+  ([import](import.md), Model and effort). `rules` takes the router's selection rules into the
+  pick policy, by the `id` of each row in the preview's `rules`; a rule without an answer stays as
+  it is ([import](import.md#selection-rules)). `standing`, `reread` and the project answers in
+  `rereads` decide whether a role stands and which files come back to it after a compaction
+  ([import](import.md), Standing record and Rereading). A role key of `pm` or `lead` confirms the
   corresponding control set. A reduced pin requires both `apply` and `reduced`.
 - `account.import.confirm` takes only the `preview_id` of a ready preview. It re-reads the files,
   checks their byte digests and revalidates the destination under the immediate store transaction.
-  Its receipt counts changed accounts, project settings and roles. Retrying a committed token
-  returns that receipt. An identical repeat in a new preview produces zero changes and no
+  Its receipt counts changed accounts, project settings and roles. The rules taken are written to
+  the pick policy file after the commit, and `rules` in the receipt says whether they were. Retrying
+  a committed token returns that receipt, and first writes the rules it says are not saved. An identical repeat in a new preview produces zero changes and no
   additional persisted receipt.
 - `account.import.cancel` discards a pending `preview_id` and returns an empty result.
   Preview and cancellation perform no persistent writes. The core keeps up to eight previews
   for fifteen minutes. A restart discards these previews and retains committed receipts.
 
 Source profile errors return `invalid_argument` with a file name, a pointer over known field
-names and row indexes, and a stable reason such as `unknown_field`, `required_field`,
+names and row indexes, and a stable reason such as `required_field`, `unsupported_version`,
 `duplicate_key`, or `expected_number`. Confirmation can return `preview_expired`,
 `choices_required`, `source_changed`, or `destination_changed` as its reason. The core
 keeps pending session IDs, selected clients and accounts, languages, and ordered read paths
 in its private store. The local owner preview displays the pending session ID. Native role
-and event frames have no pending session or role read paths. The receipt contains counts only.
+and event frames have no pending session and no read list. The two files the owner takes for a
+role are its settings from then on, and the frames carry them as after `role.set_control`. The receipt contains counts only.
 
 ## 23. Project owner pages (ADE-309)
 
@@ -1993,3 +2360,25 @@ the decision log and a status view fed by existing role, terminal, Run and CI st
 The proposal round holds ADE-stored media with authenticated byte reads. Decision entries
 keep replacement and withdrawal history, including imported legacy IDs. Verdicts write
 a message through the role mailbox in the same commit as the answer or revision.
+
+## 24. Terminal history as a project setting (ADE-193)
+
+Task ADE-193, 2026-12-14. The terminal history of 5.1 becomes a setting of each project, which the owner changes on the project's «Настройки».
+
+### 24.1 The value and its bound
+
+- `Project.terminal_history_lines`: an integer from 0 to 10,000, default 1,000. `project.list`, `project.register` and `project.updated` carry it. A core of an older build does not send it, and the window then does not show the field.
+- Bound: the core keeps the history of every terminal in its own memory for as long as the terminal lives, one row of cells per line at the terminal's width, and a project can have many terminals. So the most a project can ask for is 10,000 lines per terminal, the history every terminal had before ADE-39, and the core's memory grows by at most that much for each terminal. Event: before ADE-39 each terminal held 10,000 lines while a view showed 1,000.
+- The settings registry (20) holds it as `terminal_history_lines`: scope `project`, kind `integer`, from 0 to 10,000, default 1,000, guard `owner_only`. `settings.set` and `settings.reset` change it; a value outside the range returns `invalid_argument` with `details.expected`. Only the local owner changes it. A role tab, a delegated seat and an external CLI session receive `permission_denied` with `owner_only`. A paired phone (4.7, 4.8) has no `settings.*` in its grants and may change only `new_roles_permission` (20), so the project's «Настройки» on the phone shows the value without the field and without «Сохранить». Event: the field on a paired phone sent `settings.set`, and every save failed. A change publishes `project.updated`.
+- A terminal that runs keeps its history; terminals whose emulator the core creates after the change get the new value (5.1). `snapshot_lines` (5.2) and the view's scrollback (4.5.4) follow the history of each terminal.
+
+### 24.2 Store
+
+One migration step to schema version 28 (6.4):
+
+```sql
+ALTER TABLE projects ADD COLUMN terminal_history_lines INTEGER NOT NULL DEFAULT 1000
+  CHECK (terminal_history_lines BETWEEN 0 AND 10000);
+```
+
+Every existing project gets 1,000, the history it had before the step. The core reads every project's value when the store opens, a removed project's included because `project.register` can restore it, before recovery restores any terminal, and keeps it in memory beside its terminals; `settings.set` writes the column and the value in memory together.

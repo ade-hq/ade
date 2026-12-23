@@ -33,6 +33,7 @@ import { ListPreview } from "../overview/parts";
 import { ChevronDown, ShieldIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
+import { NoticeMark } from "../waiting/NoticeMark";
 import {
   approvalTags,
   approvalWhat,
@@ -250,6 +251,13 @@ function ApprovalFacts(props: {
       <Show when={terms().set}>
         {(set) => <Fact label={facts.set}>{strings.control.sets[set()]}</Fact>}
       </Show>
+      <Show when={terms().sandbox}>
+        {(mode) => (
+          <Fact label={strings.worktreeSandbox.label}>
+            {strings.worktreeSandbox[mode()]}
+          </Fact>
+        )}
+      </Show>
       <Show when={terms().client}>
         {(client) => (
           <Fact label={facts.client}>
@@ -258,6 +266,11 @@ function ApprovalFacts(props: {
             </ClientName>
           </Fact>
         )}
+      </Show>
+      <Show when={terms().managed}>
+        <Fact label={strings.terminal.dialogue.composer.enable}>
+          {strings.worktreeSandbox.worktree}
+        </Fact>
       </Show>
       <Show when={terms().account_id}>
         <Fact label={facts.account}>
@@ -397,6 +410,13 @@ function ApprovalText(props: { text: string; truncated: boolean }) {
   );
 }
 
+/** Which rows are open, where the page keeps that: a notice opens one there. */
+interface Panels {
+  isOpen(id: string): boolean;
+  isMarked(id: string): boolean;
+  setOpen(id: string, open: boolean): void;
+}
+
 function ApprovalRow(props: {
   approval: Common_ControlApproval;
   actions: ControlActions;
@@ -405,11 +425,22 @@ function ApprovalRow(props: {
    * what it returns moves focus on once the row has left the list.
    */
   handOff: () => () => void;
+  /** Named on the row where the list holds several projects. */
+  project?: string;
+  /** The row's id for the page that keeps the focus in its lists. */
+  waiting?: string;
+  panels?: Panels;
 }) {
   const notice = useNotice();
   const panelId = createUniqueId();
   const hintId = createUniqueId();
-  const [open, setOpen] = createSignal(false);
+  const [own, setOwn] = createSignal(false);
+  const open = () => props.panels?.isOpen(props.approval.id) ?? own();
+  const marked = () => props.panels?.isMarked(props.approval.id) ?? false;
+  const toggle = () =>
+    props.panels
+      ? props.panels.setOpen(props.approval.id, !open())
+      : setOwn((value) => !value);
   const [busy, setBusy] = createSignal(false);
   // The core's error, or a line of this card's own.
   const [error, setError] = createSignal<{ cause: unknown } | string | null>(
@@ -507,14 +538,16 @@ function ApprovalRow(props: {
     <li
       class="approval"
       data-approval={props.approval.id}
+      data-waiting={props.waiting}
       data-open={open() ? "" : undefined}
+      data-from-notice={marked() ? "" : undefined}
     >
       <button
         type="button"
         class="ov-row approval-row"
         aria-expanded={open() ? "true" : "false"}
         aria-controls={panelId}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggle}
       >
         <ShieldIcon />
         <span class="approval-summary">
@@ -526,9 +559,15 @@ function ApprovalRow(props: {
               <For each={approvalTags(props.approval)}>
                 {(tag) => <span class="approval-tag">{tag}</span>}
               </For>
+              <Show when={marked()}>
+                <NoticeMark />
+              </Show>
             </span>
           </span>
           <span class="approval-what">{what()}</span>
+          <Show when={props.project}>
+            {(project) => <span class="approval-project">{project()}</span>}
+          </Show>
         </span>
         <span class="ov-row-meta">
           {text.asked(minutesSince(props.approval.created_at))}
@@ -561,14 +600,18 @@ function ApprovalRow(props: {
           )}
         </Show>
         <div class="approval-actions">
-          <button
-            type="button"
-            class="primary"
-            disabled={busy()}
-            onClick={() => void decide("approve")}
-          >
-            {text.approve}
-          </button>
+          {/* control.md 5.2: the core compares the terms again as the start
+              arrives and refuses it, so there is nothing to approve. */}
+          <Show when={!changed()}>
+            <button
+              type="button"
+              class="primary"
+              disabled={busy()}
+              onClick={() => void decide("approve")}
+            >
+              {text.approve}
+            </button>
+          </Show>
           <button
             type="button"
             class="quiet"
@@ -623,24 +666,30 @@ function ApprovalRow(props: {
  * row leaves the list, and focus goes to the row now in its place, else to
  * the heading of the block the list is in. Where that block leaves with its
  * last row, `afterLast` names the place: it is asked while the block is
- * still on the page and answers once it has gone.
+ * still on the page and answers once it has gone. With `projectName` the list
+ * is one of «Обзор»: each row names its project, and that page moves the focus.
  */
 export function ApprovalRows(props: {
   approvals: readonly Common_ControlApproval[];
   actions: ControlActions;
   initial?: number;
   afterLast?: (block: Element | null) => () => HTMLElement | null | undefined;
+  projectName?: (projectId: string | null) => string;
+  panels?: Panels;
 }) {
   let list: HTMLUListElement | undefined;
   let heading: HTMLElement | null | undefined;
   const count = createMemo(() => props.approvals.length);
   // Found once the list is on the page, while it still is.
   onSettled(() => {
-    heading = list?.closest("section")?.querySelector<HTMLElement>("h2, h3");
+    heading = list
+      ?.closest("section")
+      ?.querySelector<HTMLElement>("h2, h3, h4");
   });
   // Where focus goes is taken as the decision starts: the event that
   // removes the row can come before the reply, and with it the block.
   const handOff = (index: number) => {
+    if (props.projectName) return () => undefined;
     const elsewhere = props.afterLast?.(list?.closest("section") ?? null);
     return () =>
       onSettled(() => {
@@ -676,6 +725,9 @@ export function ApprovalRows(props: {
                 approval={item()}
                 actions={props.actions}
                 handOff={() => handOff(index())}
+                project={props.projectName?.(item().project_id)}
+                waiting={props.projectName && item().id}
+                panels={props.panels}
               />
             )}
           </For>

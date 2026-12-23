@@ -4,6 +4,7 @@ import type { CoreClient } from "../ipc/client";
 import { strings } from "../strings";
 import { TerminalAttachment } from "./attachment";
 import { suppressTerminalReplies } from "./queries";
+import { useWideSigns } from "./sign-width";
 
 function readRows(buffer: IBuffer): string {
   const rows = [];
@@ -27,6 +28,7 @@ export function TerminalTranscript(props: {
     // Decode the same snapshot as the live view without opening an xterm DOM.
     const emulator = new Terminal({ disableStdin: true });
     suppressTerminalReplies(emulator.parser);
+    useWideSigns(emulator);
     const stream = new TerminalAttachment(
       props.terminalId,
       emulator,

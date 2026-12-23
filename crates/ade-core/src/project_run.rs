@@ -39,6 +39,13 @@ pub struct Binding {
     consent: Option<Terms>,
 }
 
+impl Binding {
+    /// The task folder Run starts in. `None`: the project's own folder.
+    pub(crate) fn worktree(&self) -> Option<&str> {
+        self.worktree_id.as_deref()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum State {

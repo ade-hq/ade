@@ -151,6 +151,18 @@ pub fn take(
     })
 }
 
+/// The rules and skills of the folder `root` (canonical) with the checks of a snapshot, and what was
+/// left out. Nothing is written: a person's own copy ([`super::approved`]) is made from these bytes.
+pub(super) fn rules_and_skills(fs: &dyn HomeFs, root: &Path) -> (Vec<Copied>, Vec<RefusedItem>) {
+    let guard = Guard::new(fs, root);
+    let mut files = Vec::new();
+    let mut left_out = Vec::new();
+    undefined(fs, root, &mut left_out);
+    rules(&guard, fs, root, &mut files, &mut left_out);
+    skills(&guard, fs, root, &mut files, &mut left_out);
+    (files, left_out)
+}
+
 /// The top-level entries of his tree that are not copied: folders and files Rulesync does not
 /// define here (the reference setup's `antigravity/`, `projects/` and `gemini.jsonc`) are listed
 /// by name, and never opened. His `hooks.jsonc` is left alone without a listing (3.4).
@@ -174,7 +186,7 @@ fn undefined(fs: &dyn HomeFs, root: &Path, left_out: &mut Vec<RefusedItem>) {
     }
 }
 
-fn write(path: &Path, file: &Copied) -> io::Result<()> {
+pub(super) fn write(path: &Path, file: &Copied) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -309,7 +321,7 @@ fn skills(
             EntryKind::Link => left(left_out, item, RefusedWhy::Link),
             EntryKind::Dir => {
                 let path = dir.join(&entry.name);
-                if let Some(rule) = credential_inside(fs, &path, 0) {
+                if let Some((_, rule)) = credential_inside(fs, &path, 0) {
                     left(left_out, item, RefusedWhy::Credential(rule));
                     continue;
                 }
@@ -342,18 +354,24 @@ fn skills(
     }
 }
 
-/// The rule of the first credential name below `dir`, found by names alone: nothing is opened.
-fn credential_inside(fs: &dyn HomeFs, dir: &Path, depth: usize) -> Option<&'static str> {
+/// The first credential name below `dir`, as its path there, and its rule. Found by names alone:
+/// nothing is opened.
+pub(super) fn credential_inside(
+    fs: &dyn HomeFs,
+    dir: &Path,
+    depth: usize,
+) -> Option<(String, &'static str)> {
     let entries = fs.read_dir(dir).ok()?;
     for entry in entries {
-        if let Some(rule) = refused_name(&entry.text()) {
-            return Some(rule);
+        let name = entry.text();
+        if let Some(rule) = refused_name(&name) {
+            return Some((name, rule));
         }
         if entry.kind == EntryKind::Dir
             && depth < DEPTH_LIMIT
-            && let Some(rule) = credential_inside(fs, &dir.join(&entry.name), depth + 1)
+            && let Some((inner, rule)) = credential_inside(fs, &dir.join(&entry.name), depth + 1)
         {
-            return Some(rule);
+            return Some((format!("{name}/{inner}"), rule));
         }
     }
     None

@@ -180,9 +180,6 @@ impl Truster<'_> {
             }
             records.push((*record).clone());
         }
-        let forwarder = codex_hooks::forwarder(self.data)
-            .to_string_lossy()
-            .into_owned();
         let strays = listed
             .iter()
             .filter(|record| records.iter().all(|ours| ours.key != record.key))
@@ -190,7 +187,7 @@ impl Truster<'_> {
                 record
                     .command
                     .as_deref()
-                    .is_some_and(|command| command.contains(&forwarder))
+                    .is_some_and(|command| codex_hooks::names_forwarder(command, self.data))
             })
             .map(|record| record.key.clone())
             .collect();
@@ -350,7 +347,8 @@ impl AppServer for ChildServer {
 
 impl Launcher for ProcessLauncher {
     fn start(&self, home: &Path) -> Result<Box<dyn AppServer>, Unavailable> {
-        let mut child = std::process::Command::new(&self.program)
+        let mut command = std::process::Command::new(&self.program);
+        let mut child = ade_platform::without_console(&mut command)
             .arg("app-server")
             .env("CODEX_HOME", home)
             .stdin(std::process::Stdio::piped())

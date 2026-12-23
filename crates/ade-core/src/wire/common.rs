@@ -81,6 +81,7 @@ wire_enum!(ErrorCode {
     WorktreePathTaken,
     WorktreeIsMain,
     WorktreeLocked,
+    WorktreeKept,
     WorktreeDirty,
     WorktreeHasIgnored,
     WorktreeHasHolders,
@@ -148,6 +149,15 @@ pub struct Error<C = String> {
     pub details: JsonObject,
 }
 
+/// The schema's pattern of a code: `^[a-z][a-z0-9_]{0,63}$`.
+pub(crate) fn is_code(value: &str) -> bool {
+    value.len() <= 64
+        && value.starts_with(|first: char| first.is_ascii_lowercase())
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
 wire_enum!(CoreState {
     Starting,
     Ready,
@@ -161,6 +171,7 @@ wire_enum!(StoreState {
     StoreTooNew,
     MigrationFailed,
     Foreign,
+    Locked,
     Unavailable
 });
 wire_enum!(EnvironmentSource {

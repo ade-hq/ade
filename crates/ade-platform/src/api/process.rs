@@ -1,11 +1,13 @@
 //! Process trees, containment and survivors (contract 1.5).
 
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::api::ipc::UserId;
+use crate::api::paths::CanonicalPath;
 use crate::error::PlatformError;
 use crate::types::{BootId, Containment, ExitStatus, LaunchSpec, ProcessIdentity, Signal};
 
@@ -29,6 +31,10 @@ pub trait ProcessTree: Send + Sync {
     /// Blocking, bounded by 1 s. Live members, the root included while it lives. Past the bound:
     /// what was found so far, with `complete: false`.
     fn members(&self) -> Result<Members, PlatformError>;
+    /// The parent of a member, by the rules of `process_facts`.
+    fn parent(&self, pid: u32) -> Option<u32> {
+        process_facts(pid).map(|facts| facts.parent)
+    }
     /// To every member, mapped per 1.6.
     fn signal(&self, signal: Signal) -> Result<(), PlatformError>;
     /// The root's exit status, without blocking.
@@ -90,6 +96,119 @@ pub struct StopReport {
 /// (platform.md §1.5.2).
 pub const fn can_kill_recovery_survivors() -> bool {
     cfg!(any(target_os = "linux", target_os = "windows"))
+}
+
+/// What the OS shows about one process; both values belong to the same process (1.5.4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ProcessFacts {
+    pub parent: u32,
+    /// In the unit of `ProcessIdentity::started`, so a caller can compare the two.
+    pub start: u64,
+}
+
+/// The parent and start time of any process of this user. `None` when it is gone or the OS does not
+/// show it. On Linux and macOS an ended process that its parent has not reaped still has its facts.
+/// On Windows the parent may have ended long ago and its id may name another process by now, one
+/// that started after `pid` did.
+pub fn process_facts(pid: u32) -> Option<ProcessFacts> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::process_facts(pid)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::process_facts(pid)
+    }
+    #[cfg(windows)]
+    {
+        crate::windows::process_facts(pid)
+    }
+}
+
+/// Whether the process with this id and start time still runs, whatever became of its program file.
+/// One that has ended does not, even while its parent has not reaped it.
+pub fn process_runs(pid: u32, start: u64) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::process_runs(pid, start)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::process_runs(pid, start)
+    }
+    #[cfg(windows)]
+    {
+        crate::windows::process_runs(pid, start)
+    }
+}
+
+/// The executable a process runs, with links resolved. `None` as for `process_facts`, and for an
+/// ended process.
+pub fn process_program(pid: u32) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::process_program(pid)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::process_program(pid)
+    }
+    #[cfg(windows)]
+    {
+        crate::windows::process_program(pid)
+    }
+}
+
+/// Whether the program a process runs, as `process_program` names it, is the file at `expected`,
+/// a resolved path. macOS can name one file by two paths (letter case, hard links), so there the
+/// device and inode decide when the paths differ.
+pub fn is_same_program(running: &Path, expected: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        running == expected || crate::macos::is_same_file(running, expected)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        running == expected
+    }
+}
+
+/// The direct children of a process, in ascending order. Empty when they cannot be read.
+pub fn process_children(pid: u32) -> Vec<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::process_children(pid)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::process_children(pid)
+    }
+    #[cfg(windows)]
+    {
+        crate::windows::process_children(pid)
+    }
+}
+
+/// One process `processes_in` found. The name is the system's short name of it, for a person to
+/// recognise; it proves nothing about the program.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProcessIn {
+    pub pid: u32,
+    pub name: String,
+}
+
+/// This user's processes whose working directory is `dir` or below it (1.5.4). A process that
+/// hides its working directory is left out. `None`: this system cannot tell.
+pub fn processes_in(dir: &CanonicalPath) -> Option<Vec<ProcessIn>> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::processes_in(dir.as_path())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+        None
+    }
 }
 
 pub trait ProcessSupervisor: Send + Sync {
@@ -218,5 +337,108 @@ mod recovery_tests {
             "linux" | "windows" => assert!(super::can_kill_recovery_survivors()),
             _ => assert!(!super::can_kill_recovery_survivors()),
         }
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_is_found_by_its_folder_or_one_below_and_not_by_a_folder_with_a_longer_name() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("ade-processes-in-{}", std::process::id()));
+        let (inside, beside) = (root.join("task/sub"), root.join("task-2"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&beside).unwrap();
+        let sleep = |dir: &Path| {
+            std::process::Command::new("/bin/sleep")
+                .arg("30")
+                .current_dir(dir)
+                .spawn()
+                .unwrap()
+        };
+        let mut children = [sleep(&inside), sleep(&beside)];
+        let dir = CanonicalPath::new(root.join("task").to_str().unwrap().into());
+        let found = processes_in(&dir);
+        for child in &mut children {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        assert_eq!(
+            found,
+            Some(vec![ProcessIn {
+                pid: children[0].id(),
+                name: "sleep".into(),
+            }])
+        );
+        assert_eq!(processes_in(&dir), Some(Vec::new()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_system_that_cannot_tell_says_so() {
+        assert_eq!(processes_in(&CanonicalPath::new("/work".into())), None);
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod facts_tests {
+    use super::*;
+
+    #[test]
+    fn a_child_is_read_with_its_parent_start_and_program_until_it_is_reaped() {
+        let own = std::process::id();
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let facts = process_facts(pid);
+        let program = process_program(pid);
+        let children = process_children(own);
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let facts = facts.expect("facts of a live child");
+        assert_eq!(facts.parent, own);
+        assert!(facts.start >= process_facts(own).unwrap().start);
+        assert_eq!(program, std::fs::canonicalize("/bin/sleep").ok());
+        assert!(children.contains(&pid), "{children:?}");
+
+        assert_eq!(process_facts(pid), None);
+        assert_eq!(process_program(pid), None);
+        assert!(process_children(pid).is_empty());
+        assert!(!process_children(own).contains(&pid));
+    }
+
+    #[test]
+    fn an_ended_child_no_longer_runs_before_it_is_reaped() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let start = process_facts(pid).expect("facts of a live child").start;
+        let live = process_runs(pid, start);
+        let reused = process_runs(pid, start - 1);
+        child.kill().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while process_runs(pid, start) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ended = !process_runs(pid, start);
+        let facts = process_facts(pid);
+        child.wait().unwrap();
+
+        assert!(live);
+        assert!(!reused);
+        assert!(ended);
+        assert_eq!(facts.map(|facts| facts.start), Some(start));
+        assert!(!process_runs(pid, start));
     }
 }

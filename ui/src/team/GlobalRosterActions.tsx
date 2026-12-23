@@ -10,6 +10,7 @@ import {
   createProjectTerminals,
   type ProjectTerminalActions,
 } from "../core/ProjectTerminals";
+import { StartError } from "../core/StartError";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { ManagedLaunchNotice } from "../core/RoleTabHeader";
 import { StartForm } from "../core/SingleAgent";
@@ -21,6 +22,7 @@ import {
 } from "../data/projects-source";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { ChevronRight } from "../shell/icons";
+import { keepPlace } from "../shell/list-place";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { clientNames } from "../terminal/agents";
@@ -42,7 +44,7 @@ export function RosterOperation(props: { controls: ProjectTerminalActions }) {
         {(error) => (
           <Show
             when={adoptionReason(error())}
-            fallback={<ErrorMessage error={error()} />}
+            fallback={<StartError controls={props.controls} error={error()} />}
           >
             {(message) => (
               <p class="core-error" role="alert">
@@ -239,6 +241,7 @@ export function ProjectWithoutRoles(props: {
             onTerminals={() => {
               const url = new URL(overview(), location.href);
               url.searchParams.set("tab", "terminals");
+              keepPlace();
               history.pushState(null, "", url);
               window.dispatchEvent(new PopStateEvent("popstate"));
             }}

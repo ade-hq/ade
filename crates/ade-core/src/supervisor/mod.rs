@@ -1,11 +1,12 @@
 //! Owns the service lifetime, one store connection, and the recovery/shutdown order.
 
+mod continuation;
 #[cfg(test)]
 pub(crate) mod dispatch_tests;
 pub(crate) mod duty;
 mod machine;
 mod recovery;
-mod settings;
+pub(crate) mod settings;
 mod views;
 mod window_close;
 
@@ -14,8 +15,11 @@ use std::{
     fmt,
     net::Ipv4Addr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
-    time::Duration,
+    sync::{
+        Arc, Condvar, Mutex, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use ade_platform::{
@@ -32,8 +36,9 @@ use crate::{
     git::{self, GitContext, GitRunner, RepositoryQueue},
     ipc::{self, Authentication, Decoder, Local, connection},
     pty::Manager,
-    store::{Store, StoreError, UnitKind},
+    store::{Store, StoreError, UnitKind, daily},
     wire::{
+        agents::RolePermission,
         common::{CoreInfo, CoreState, EnvInfo, EnvironmentSource, GitInfo, StoreInfo, StoreState},
         events::{CoreData, SubscriptionData},
         session::Limits,
@@ -46,6 +51,14 @@ pub(crate) use views::{project as project_view, snapshot, terminal as terminal_v
 const REQUEST_DRAIN: Duration = Duration::from_secs(1);
 /// How long shutdown waits for a stopped installer to finish its cleanup.
 const INSTALL_STOP_BOUND: Duration = Duration::from_secs(5);
+const DAILY_BACKUP_BUDGET: Duration = Duration::from_secs(20);
+/// How long a start waits for a store that another connection holds (core-ipc 6.2): the bound of a
+/// whole ordered stop with the default grace (1.5), so that it waits out any core still closing.
+/// The longest of 60 stops of a core in daily use took 3.2 s.
+pub(crate) const HELD_STORE_BOUND: Duration = Duration::from_secs(12);
+const HELD_STORE_PAUSE: Duration = Duration::from_millis(100);
+/// The pause between tries once the core has said that its store is held.
+const HELD_STORE_LATER_PAUSE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Options {
@@ -168,7 +181,7 @@ pub(crate) struct Service {
     pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
     #[cfg(feature = "test-loopback")]
     pub(crate) claude_test_registry: std::sync::OnceLock<url::Url>,
-    #[cfg(feature = "test-loopback")]
+    #[cfg(any(test, feature = "test-loopback"))]
     codex_processes: std::sync::OnceLock<Arc<dyn crate::homes::codex_process::Procs + Send + Sync>>,
     pub(crate) approvals: crate::control::approvals::Approvals,
     pub(crate) approval_pending_ms: i64,
@@ -180,20 +193,31 @@ pub(crate) struct Service {
     pub(crate) recovery: duty::Duty,
     environment_reload: Mutex<()>,
     state: Mutex<CoreData>,
+    /// Wakes the opener that waits for a held store when the core stops.
+    state_changed: Condvar,
     // A blocking task can outlive the stop deadline. Keep the instance locked
-    // until every task using its store has dropped the service.
-    guard: InstanceGuard,
+    // until every such task has dropped the service and, as the store shares
+    // this guard, until the store's connection has closed.
+    guard: Arc<InstanceGuard>,
 }
 
 impl Service {
     pub(crate) fn codex_processes(
         &self,
     ) -> Arc<dyn crate::homes::codex_process::Procs + Send + Sync> {
-        #[cfg(feature = "test-loopback")]
+        #[cfg(any(test, feature = "test-loopback"))]
         if let Some(processes) = self.codex_processes.get() {
             return processes.clone();
         }
         Arc::new(crate::homes::codex_process::ProcProcs)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_codex_processes(
+        &self,
+        processes: Arc<dyn crate::homes::codex_process::Procs + Send + Sync>,
+    ) {
+        assert!(self.codex_processes.set(processes).is_ok(), "new service");
     }
 
     /// The core's Git runner, for the source repository's reads (homes.md 1.6).
@@ -252,6 +276,7 @@ impl Service {
             },
             projects_root: Some(projects_root),
             skip_folder_trust: Some(true),
+            new_roles_permission: Some(RolePermission::Default),
         };
         let decoder = Decoder::new().map_err(|_| StartError::internal())?;
         let lan = crate::lan::Lan::open(&platform.paths.dirs().state);
@@ -324,13 +349,14 @@ impl Service {
             hook_test_instance: std::sync::OnceLock::new(),
             #[cfg(feature = "test-loopback")]
             claude_test_registry: std::sync::OnceLock::new(),
-            #[cfg(feature = "test-loopback")]
+            #[cfg(any(test, feature = "test-loopback"))]
             codex_processes: std::sync::OnceLock::new(),
             unit_kind,
             recovery: duty::Duty::default(),
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
-            guard,
+            state_changed: Condvar::new(),
+            guard: Arc::new(guard),
         })
     }
 
@@ -371,6 +397,11 @@ impl Service {
         self.with_core_state(|state| state.skip_folder_trust == Some(true))
     }
 
+    /// The app-wide setting for new roles. It is read once, where a role is created.
+    pub(crate) fn new_roles_permission(&self) -> RolePermission {
+        self.with_core_state(|state| state.new_roles_permission.unwrap_or_default())
+    }
+
     pub(crate) fn with_core_state<T>(&self, read: impl FnOnce(&CoreData) -> T) -> T {
         read(&self.state.lock().expect("core state poisoned"))
     }
@@ -392,6 +423,7 @@ impl Service {
         }
         self.hub
             .publish(SubscriptionData::CoreUpdated(state.clone()), None);
+        self.state_changed.notify_all();
         true
     }
 
@@ -419,7 +451,7 @@ impl Service {
                             "The login-shell probe exited unsuccessfully"
                         }
                         ade_platform::EnvWarning::ProbeOutputMissing => {
-                            "The login-shell probe did not return an environment"
+                            "The user's environment could not be read"
                         }
                         ade_platform::EnvWarning::ProbeNoise { .. } => {
                             "The login-shell profile wrote output"
@@ -501,7 +533,52 @@ impl Service {
         }
     }
 
-    fn open(self: &Arc<Self>) {
+    /// Try a store that another connection holds until it opens or fails in another way, or give
+    /// None once the core stops. No try takes the holder's lock away or goes round it. After the
+    /// bound the core is degraded and says why, and the tries go on at a slower pace.
+    fn wait_for_store(&self) -> Option<Result<Store, StoreError>> {
+        self.trace("store.locked");
+        let since = Instant::now();
+        let mut pause = HELD_STORE_PAUSE;
+        loop {
+            let (state, _) = self
+                .state_changed
+                .wait_timeout_while(
+                    self.state.lock().expect("core state poisoned"),
+                    pause,
+                    |state| state.core.state != CoreState::Stopping,
+                )
+                .expect("core state poisoned");
+            if state.core.state == CoreState::Stopping {
+                return None;
+            }
+            let told = state.core.state == CoreState::Degraded;
+            drop(state);
+            match Store::open(self.platform.paths.as_ref(), &self.guard) {
+                Err(StoreError::Open { status, .. }) if status.state == StoreState::Locked => {
+                    if !told && since.elapsed() >= HELD_STORE_BOUND {
+                        pause = HELD_STORE_LATER_PAUSE;
+                        if self.set_state(CoreState::Degraded, Some(*status), None) {
+                            self.trace("core.degraded");
+                        }
+                    }
+                }
+                opened => {
+                    // Recovery follows, and until it ends the core is starting as in any start.
+                    if told && opened.is_ok() {
+                        let store = StoreInfo {
+                            state: StoreState::Opening,
+                            ..self.status_data().store
+                        };
+                        self.set_state(CoreState::Starting, Some(store), None);
+                    }
+                    return Some(opened);
+                }
+            }
+        }
+    }
+
+    fn open(self: &Arc<Self>) -> Option<daily::DailyBackup> {
         if self.meetings.recover().is_err() {
             self.trace("meeting.recovery_failed");
         }
@@ -510,21 +587,30 @@ impl Service {
         if self.usage.rates_invalid {
             self.trace("usage.rates_invalid");
         }
-        let opened = Store::open(self.platform.paths.as_ref(), &self.guard);
+        let mut opened = Store::open(self.platform.paths.as_ref(), &self.guard);
         let _ = self.reload_environment(false);
+        if matches!(&opened, Err(StoreError::Open { status, .. }) if status.state == StoreState::Locked)
+        {
+            opened = self.wait_for_store()?;
+        }
         let opened = opened.and_then(|mut store| {
+            store.hold_instance(self.guard.clone());
+            store.set_profile_paths(self.platform.paths.clone());
             store.fence_admissions(self.lan.fence.clone());
             store.set_usage_sink(self.usage_sink());
             let status = store.status()?;
             let installation_id = store.installation_id();
+            let backup = store.daily_backup();
             // Store recovery observes the same opened connection later lent to the dispatcher.
+            // Project terminal histories, before recovery restores a terminal (core-ipc 24.2).
+            self.pty.set_histories(store.terminal_histories()?);
             let store = Arc::new(Mutex::new(store));
             recovery::recover(self, &store)?;
             store.lock().expect("store poisoned").retain(now())?;
-            Ok((store, status, installation_id))
+            Ok((store, status, installation_id, backup))
         });
         match opened {
-            Ok((store, status, installation_id)) => {
+            Ok((store, status, installation_id, backup)) => {
                 let mut slot = self.store.write().expect("store slot poisoned");
                 *slot = Some(store.clone());
                 drop(slot);
@@ -540,11 +626,20 @@ impl Service {
                     self.trace("core.ready");
                     // A cancel of a new project that the last stop interrupted goes on (projects.md 7.4).
                     crate::projects::create::resume_cancels(self);
+                    Some(backup)
                 } else {
                     self.store.write().expect("store slot poisoned").take();
+                    None
                 }
             }
             Err(cause) => {
+                // The error itself can name a path, so the trace says only whether another
+                // connection's lock caused it.
+                self.trace(if cause.busy() {
+                    "store.locked"
+                } else {
+                    "store.failed"
+                });
                 let status = match cause {
                     StoreError::Open { status, .. } => *status,
                     _ => StoreInfo {
@@ -555,6 +650,7 @@ impl Service {
                 if self.set_state(CoreState::Degraded, Some(status), None) {
                     self.trace("core.degraded");
                 }
+                None
             }
         }
     }
@@ -565,7 +661,7 @@ struct Config {
     skip_folder_trust: bool,
     stop_grace: Duration,
     vendor_timeout: Duration,
-    limit_room_percent: u8,
+    limit_room_percent: crate::pick::Room,
     limit_fresh_ms: i64,
     reading_min_interval_ms: i64,
     usage_event_ms: i64,
@@ -734,20 +830,26 @@ impl Config {
                 1,
                 15_000,
             )? as u64),
-            limit_room_percent: number("limit_room_percent", 90, 0, 100)? as u8,
+            // An absent key stays absent: only then the two bounds of room differ (pick.md).
+            limit_room_percent: crate::pick::Room(
+                file.contains_key("limit_room_percent")
+                    .then(|| number("limit_room_percent", 0, 0, 100))
+                    .transpose()?
+                    .map(|percent| percent as u8),
+            ),
             limit_fresh_ms: number("limit_fresh_ms", 300_000, 1, i64::MAX)?,
             reading_min_interval_ms: number("reading_min_interval_ms", 60_000, 1, i64::MAX)?,
             usage_event_ms: number("usage_event_ms", 10_000, 1, i64::MAX)?,
             move_turn_wait_ms: number("move_turn_wait_ms", 600_000, 1, i64::MAX)?,
             move_confirm_ms: number("move_confirm_ms", 120_000, 1, i64::MAX)?,
             ring_bytes: number("ring_bytes", 2_097_152, 262_144, 67_108_864)? as usize,
-            // One terminal history (core-ipc 5.1, ADE-39): a snapshot carries
-            // at most the lines the emulator keeps, and by default all of them.
+            // A snapshot carries at most the lines the terminal's emulator
+            // keeps, and by default all of them (core-ipc 5.2, 24.1).
             snapshot_lines: number(
                 "snapshot_lines",
-                crate::pty::HISTORY as i64,
+                crate::pty::MAX_HISTORY as i64,
                 0,
-                crate::pty::HISTORY as i64,
+                crate::pty::MAX_HISTORY as i64,
             )? as usize,
             worker_ended_quiet_ms: number("worker_ended_quiet_ms", 300_000, 1, i64::MAX)?,
             approval_pending_ms: number(
@@ -899,6 +1001,8 @@ pub(crate) fn run_service(
     lan_addresses: Option<Vec<Ipv4Addr>>,
     serving: impl FnOnce(&Arc<Service>),
 ) -> Result<(), StartError> {
+    // Reads and keeps the path while the file is certainly the one this core runs from.
+    let _ = ade_platform::own_exe();
     let guard = platform
         .lifetime
         .acquire_instance()
@@ -945,6 +1049,7 @@ pub(crate) fn run_service(
         .get_mut()
         .expect("core state poisoned")
         .skip_folder_trust = Some(config.skip_folder_trust);
+    service.load_new_roles_permission();
     if crate::cli::install(&service.platform.paths.dirs().data).is_err() {
         service.trace("cli.install_failed");
     }
@@ -1047,6 +1152,12 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     let period = Duration::from_secs(3600);
     let mut retention = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     retention.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut daily_tick = tokio::time::interval(Duration::from_secs(60));
+    daily_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut daily_schedule = daily::Schedule::default();
+    let mut daily_backup = JoinSet::new();
+    let mut ready_backup = None;
+    let stop_daily = Arc::new(AtomicBool::new(false));
     service.lan.boot(&service);
     service.remote.boot(&service);
     let lan_period = crate::lan::REFRESH_PERIOD;
@@ -1072,16 +1183,17 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             _ = &mut stop => break Ok(()),
             result = &mut init, if !initialized => {
                 initialized = true;
-                if result.is_err() {
+                let Ok(backup) = result else {
                     break Err(StartError::internal());
-                }
+                };
+                ready_backup = backup;
             }
             result = io.local.accept() => {
                 match result {
                     Ok(peer) if peer.peer.user == io.user => {
                         clients.spawn(connection(service.clone(), Local::new(peer.stream), Authentication::LocalPeer {
                             pid: peer.peer.pid,
-                            parent: peer.peer.pid.and_then(crate::homes::codex_process::parent_of),
+                            parent: peer.peer.pid.and_then(crate::homes::codex_process::hook_host_of),
                         },
                             Duration::from_millis(service.limits.hello_timeout_ms)));
                     }
@@ -1106,6 +1218,30 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 let service = service.clone();
                 clients.spawn_blocking(move || service.prune_expired_records());
             }
+            _ = daily_tick.tick(), if ready_backup.is_some() && daily_backup.is_empty() => {
+                let at = Utc::now();
+                if let Some(backup) = ready_backup.as_ref()
+                    && daily_schedule.start(at.date_naive(), Instant::now())
+                {
+                    let backup = backup.clone();
+                    let service = service.clone();
+                    let stopping = stop_daily.clone();
+                    daily_backup.spawn_blocking(move || backup.run_until_stopped(
+                        service.platform.paths.as_ref(),
+                        &service.guard,
+                        at,
+                        DAILY_BACKUP_BUDGET,
+                        &stopping,
+                    ));
+                }
+            }
+            result = daily_backup.join_next(), if !daily_backup.is_empty() => {
+                if matches!(result, Some(Ok(Ok(_)))) {
+                    daily_schedule.complete();
+                } else {
+                    service.trace("store.daily_backup_failed");
+                }
+            }
             _ = lan_refresh.tick() => {
                 let service = service.clone();
                 clients.spawn_blocking(move || service.lan.refresh(&service));
@@ -1119,13 +1255,21 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 clients.spawn_blocking(move || service.mail_tick());
             }
             _ = recovery_tick.tick(), if initialized => {
+                // On a thread of its own: a vendor's reader can take seconds.
+                let standing = service.clone();
+                clients.spawn_blocking(move || standing.pty.look_at_limits(&standing));
                 let service = service.clone();
-                clients.spawn_blocking(move || duty::tick(&service));
+                clients.spawn_blocking(move || {
+                    crate::pty::lifecycle::managed_plan::follow_holds(&service);
+                    duty::tick(&service);
+                });
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }
     };
 
+    stop_daily.store(true, Ordering::Relaxed);
+    daily_backup.abort_all();
     machine.abort();
     ci.abort();
     dispatch_queue.abort();
@@ -1192,6 +1336,9 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             let _ = tokio::time::timeout(crate::remote::CLOSE_BOUND, endpoint.close()).await;
         }
 
+        // Terminal and client shutdown can proceed while a backup finishes its
+        // current filesystem operation. The store stays open until it joins.
+        while daily_backup.join_next().await.is_some() {}
         let closing = service.clone();
         tokio::task::spawn_blocking(move || {
             drop(io);

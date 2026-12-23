@@ -2,7 +2,7 @@ use std::{
     ffi::OsStr,
     fs,
     net::Ipv4Addr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak, mpsc},
     thread,
     time::Duration,
@@ -18,9 +18,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use uuid::Uuid;
 
 use crate::{
+    homes::codex_process::Procs,
     ipc::{self, Authentication, Local},
     store::{Change, ProjectRecord},
-    supervisor::{Options, Service, StartError, dispatch_tests::FixtureShells, now, run_service},
+    supervisor::{
+        HELD_STORE_BOUND, Options, Service, StartError, dispatch_tests::FixtureShells, now,
+        run_service,
+    },
     wire::{
         agents::AdapterAgentMode,
         projects::{ProjectOrigin, ProjectState},
@@ -28,13 +32,21 @@ use crate::{
 };
 
 mod account_plan;
+mod introduction;
 mod matrix;
+mod open_wait;
 mod owner_pages;
 mod project_run;
 mod prompt_context;
 mod return_dispatch;
+mod turn_end;
+mod waits;
+mod worktree_changes;
+mod worktree_cleanup;
 
 const BOUND: Duration = Duration::from_secs(10);
+/// More than a start has; a core that repeats a step must not fill the log.
+const START_STEPS: usize = 30;
 const FEATURES: &[&str] = &[
     "agents",
     "accounts",
@@ -69,7 +81,8 @@ struct Core {
     launches: mpsc::Receiver<Launch>,
     trace: Arc<Trace>,
     root: tempfile::TempDir,
-    machine: FakeHandle,
+    program_files: Option<PathBuf>,
+    machine: Arc<FakeHandle>,
     owner_pid: u32,
 }
 
@@ -79,8 +92,27 @@ impl Core {
     }
 
     fn start_with_config(containment: FakeContainment, contents: &str) -> Self {
+        Self::start_fixture(containment, contents, None)
+    }
+
+    fn start_with_claude_managed_settings(settings: &str) -> Self {
+        Self::start_fixture(FakeContainment::Cgroup, "", Some(settings))
+    }
+
+    fn start_fixture(
+        containment: FakeContainment,
+        contents: &str,
+        claude_managed_settings: Option<&str>,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
+        let program_files = claude_managed_settings.map(|settings| {
+            let program_files = path.join("ProgramFiles");
+            let settings_dir = program_files.join("ClaudeCode");
+            fs::create_dir_all(&settings_dir).unwrap();
+            fs::write(settings_dir.join("managed-settings.json"), settings).unwrap();
+            program_files
+        });
         let trace = Arc::new(Trace::default());
         let mut config = FakeConfig::new(&path);
         config.containment = containment;
@@ -160,7 +192,7 @@ impl Core {
         let client = machine.another_instance();
         let owner_pid = client.processes.current().unwrap().pid;
         let lifetime = client.lifetime;
-        let (service, thread) = Self::serve(platform, &bin);
+        let (service, thread) = Self::serve(platform, &bin, program_files.as_deref(), None);
         Self {
             service,
             lifetime,
@@ -168,17 +200,23 @@ impl Core {
             launches,
             trace,
             root,
-            machine,
+            program_files,
+            machine: Arc::new(machine),
             owner_pid,
         }
     }
 
     fn serve(
         mut platform: Platform,
-        bin: &std::path::Path,
+        bin: &Path,
+        program_files: Option<&Path>,
+        codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
     ) -> (Weak<Service>, thread::JoinHandle<Result<(), StartError>>) {
         let mut env = platform.shells.base_environment(false).unwrap().env;
         env.set("PATH", bin);
+        if let Some(program_files) = program_files {
+            env.set("ProgramFiles", program_files);
+        }
         platform.shells = Arc::new(FixtureShells {
             delegate: platform.shells,
             git: Some((bin.join("git"), env)),
@@ -191,7 +229,10 @@ impl Core {
                 Options::default(),
                 ipc::default_limits(),
                 Some(vec![Ipv4Addr::LOCALHOST]),
-                |service| {
+                move |service| {
+                    if let Some(processes) = codex_processes {
+                        service.set_test_codex_processes(processes);
+                    }
                     // The fixture must not retain the service's instance guard during stop.
                     send.send(Arc::downgrade(service)).unwrap();
                 },
@@ -206,10 +247,22 @@ impl Core {
     }
 
     fn restart(&mut self) {
+        self.restart_with_codex_processes(None);
+    }
+
+    fn restart_with_codex_processes(
+        &mut self,
+        codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
+    ) {
         assert_eq!(self.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
         self.thread.take().unwrap().join().unwrap().unwrap();
         let bin = self.root.path().canonicalize().unwrap().join("bin");
-        let (service, thread) = Self::serve(self.machine.another_instance(), &bin);
+        let (service, thread) = Self::serve(
+            self.machine.another_instance(),
+            &bin,
+            self.program_files.as_deref(),
+            codex_processes,
+        );
         self.service = service;
         self.thread = Some(thread);
     }
@@ -223,7 +276,7 @@ impl Core {
                 .unwrap()
                 .contains(&json!("create_project"))
         );
-        tokio::time::timeout(BOUND, async {
+        let ready = tokio::time::timeout(BOUND, async {
             loop {
                 let status = owner.req("core.status", json!({})).await;
                 if status["result"]["core"]["state"] == "ready" {
@@ -232,9 +285,44 @@ impl Core {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
-        .await
-        .unwrap();
+        .await;
+        if ready.is_err() {
+            panic!(
+                "the core was not ready in {BOUND:?}: {}",
+                self.start_steps()
+            );
+        }
         owner
+    }
+
+    /// The core's state and what its last start came through, each step with its time since the
+    /// platform was built. Only states and the core's own markers: no path and no value of the
+    /// environment, because the log of a run is public.
+    fn start_steps(&self) -> String {
+        let state = self.service.upgrade().map_or_else(
+            || String::from("the service is gone"),
+            |service| {
+                let status = service.status_data();
+                format!(
+                    "core {:?}, store {:?}",
+                    status.core.state, status.store.state
+                )
+            },
+        );
+        let trace = self.trace.0.lock().unwrap();
+        let start = trace
+            .iter()
+            .rposition(|event| event.stage == Stage::Core("endpoint.serving"))
+            .unwrap_or(0);
+        let steps: Vec<_> = trace[start..]
+            .iter()
+            .filter_map(|event| match event.stage {
+                Stage::Core(step) => Some(format!("{step} at {} ms", event.at.as_millis())),
+                _ => None,
+            })
+            .take(START_STEPS)
+            .collect();
+        format!("{state}; {}", steps.join(", "))
     }
 
     async fn hello(&self, pid: u32, auth: Option<Value>, features: &[&str]) -> (Client, Value) {
@@ -299,6 +387,20 @@ impl Core {
             ])
             .unwrap();
         id
+    }
+
+    /// The owner's policy with this project on pause (pick.md).
+    fn pause_project(&self, project: &str) {
+        let release = crate::pick::ActivePolicy::release();
+        let mut policy = serde_json::to_value(&*release).unwrap();
+        policy["projects"][project] = json!({"paused": true});
+        self.write_pick_policy(&policy.to_string());
+    }
+
+    fn write_pick_policy(&self, text: &str) {
+        let config = self.service().platform.paths.dirs().config.clone();
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join(crate::pick::POLICY_FILE), text).unwrap();
     }
 
     async fn account(&self, owner: &mut Client) -> String {
@@ -456,6 +558,160 @@ fn report(launch: &Value, session: &str, transcript: &std::path::Path) -> Value 
         "terminal_id":launch["terminal"]["id"], "generation":launch["terminal"]["generation"],
         "source":"claude_hook", "event":"SessionStart", "payload":payload, "truncated":false, "payload_bytes":payload.to_string().len()
     }})
+}
+
+/// How a closing connection holds the store. In WAL mode only the exclusive locking mode keeps
+/// readers out too.
+const CLOSING: &str = "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;";
+/// How a connection in the middle of a write holds it: others can still read.
+const WRITING: &str = "BEGIN IMMEDIATE;";
+
+fn hold_store(store: &Path, lock: &str) -> Connection {
+    let held = Connection::open(store).unwrap();
+    held.busy_timeout(BOUND).unwrap();
+    held.execute_batch(lock).unwrap();
+    held
+}
+
+/// A core that was ready once and has stopped, and its store.
+async fn stopped_core() -> (Core, PathBuf) {
+    let mut core = Core::start(FakeContainment::Cgroup);
+    drop(core.owner().await);
+    let store = core
+        .service()
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("ade.sqlite3");
+    stop_core(&mut core);
+    (core, store)
+}
+
+fn stop_core(core: &mut Core) {
+    assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+    core.thread.take().unwrap().join().unwrap().unwrap();
+}
+
+fn start_again(core: &mut Core) {
+    let bin = core.root.path().canonicalize().unwrap().join("bin");
+    let (service, thread) = Core::serve(core.machine.another_instance(), &bin, None, None);
+    core.service = service;
+    core.thread = Some(thread);
+}
+
+async fn start_reaches(core: &Core, step: &str, within: Duration) {
+    let reached = tokio::time::timeout(within, async {
+        while !core.start_steps().contains(&format!("{step} at ")) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        reached.is_ok(),
+        "no {step} in {within:?}: {}",
+        core.start_steps()
+    );
+}
+
+/// Event: the core starts again while the last connection of the one before it is still closing
+/// or writing, and the store is free a second later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_started_on_a_held_store_opens_it_once_it_is_free() {
+    let (mut core, store) = stopped_core().await;
+    for lock in [CLOSING, WRITING] {
+        let held = hold_store(&store, lock);
+        start_again(&mut core);
+        start_reaches(&core, "store.locked", BOUND).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let steps = core.start_steps();
+        assert!(
+            steps.starts_with("core Starting, store Opening; "),
+            "{steps}"
+        );
+        // A window that connects meanwhile sees a core that is starting.
+        let (mut window, welcome) = core.hello(core.owner_pid, None, FEATURES).await;
+        assert_eq!(welcome["core"]["state"], "starting");
+        let refused = window.req("project.list", json!({})).await;
+        assert_eq!(refused["error"]["code"], "not_ready", "{refused}");
+
+        drop(held);
+        drop(core.owner().await);
+        ok(&window.req("project.list", json!({})).await);
+        drop(window);
+        assert!(core.service().store_handle().is_some());
+        let steps = core.start_steps();
+        assert!(!steps.contains("core.degraded"), "{steps}");
+        stop_core(&mut core);
+    }
+}
+
+/// Event: another copy or program keeps the store open for longer than any core takes to close.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_store_held_beyond_the_bound_is_named_and_still_opens_without_a_restart() {
+    let (mut core, store) = stopped_core().await;
+    let held = hold_store(&store, CLOSING);
+    let started = std::time::Instant::now();
+    start_again(&mut core);
+    start_reaches(&core, "core.degraded", HELD_STORE_BOUND + BOUND).await;
+    assert!(started.elapsed() >= HELD_STORE_BOUND);
+    let steps = core.start_steps();
+    assert!(
+        steps.starts_with("core Degraded, store Locked; "),
+        "{steps}"
+    );
+    assert!(steps.contains(", store.locked at "), "{steps}");
+    let (mut window, _) = core.hello(core.owner_pid, None, FEATURES).await;
+    let refused = window.req("project.list", json!({})).await;
+    assert_eq!(refused["error"]["code"], "store_unavailable", "{refused}");
+    assert_eq!(refused["error"]["details"], json!({"state": "locked"}));
+
+    drop(held);
+    drop(core.owner().await);
+    ok(&window.req("project.list", json!({})).await);
+    assert!(core.service().store_handle().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_damaged_or_newer_store_is_answered_without_a_wait() {
+    let (mut core, store) = stopped_core().await;
+    let bytes = fs::read(&store).unwrap();
+    for state in ["Foreign", "StoreTooNew"] {
+        if state == "Foreign" {
+            fs::write(&store, vec![0x5a; bytes.len()]).unwrap();
+        } else {
+            fs::write(&store, &bytes).unwrap();
+            Connection::open(&store)
+                .unwrap()
+                .pragma_update(None, "user_version", 1_000_000)
+                .unwrap();
+        }
+        start_again(&mut core);
+        start_reaches(&core, "core.degraded", BOUND).await;
+        let steps = core.start_steps();
+        assert!(
+            steps.starts_with(&format!("core Degraded, store {state}; ")),
+            "{steps}"
+        );
+        assert!(steps.contains(", store.failed at "), "{steps}");
+        assert!(!steps.contains("store.locked"), "{steps}");
+        stop_core(&mut core);
+    }
+}
+
+/// Before the bound and after it, when the next try is seconds away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_the_wait_for_a_held_store_at_once() {
+    let (mut core, store) = stopped_core().await;
+    let _held = hold_store(&store, CLOSING);
+    for step in ["store.locked", "core.degraded"] {
+        start_again(&mut core);
+        start_reaches(&core, step, HELD_STORE_BOUND + BOUND).await;
+        stop_core(&mut core);
+        let steps = core.start_steps();
+        assert!(steps.contains(", store.closed at "), "{steps}");
+        assert!(!steps.contains("requests.drain_timeout"), "{steps}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -920,4 +1176,280 @@ async fn clients_without_control_receive_filtered_events_and_receipts() {
     let role = &ok(&response)["operation"]["result"]["role"];
     assert!(role.is_object());
     assert!(role.get("control").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegated_role_sandbox_authority_is_target_scoped_and_cannot_change_self() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let (pm, process) = core
+        .launch(&mut owner, &project, &account, "pm", "pm")
+        .await;
+    let (child, _) = core
+        .launch(&mut owner, &project, &account, "worker", "worker")
+        .await;
+    let (mut caller, welcome) = core.capability(&process).await;
+    assert!(welcome["grants"].as_array().unwrap().iter().any(|grant| {
+        grant["ops"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("role.set_sandbox"))
+    }));
+    let preference =
+        |target: &Value, mode: &str| json!({"role_id":target["role"]["id"],"sandbox":mode});
+    reason(
+        &caller
+            .req("role.set_sandbox", preference(&pm, "worktree"))
+            .await,
+        "self",
+    );
+    reason(
+        &caller
+            .mutation(
+                "agent.start",
+                json!({"project_id":project,"role":{"key":"pm","title":"PM"},
+        "client":"claude_code","sandbox":"off"}),
+                Uuid::now_v7(),
+            )
+            .await,
+        "self",
+    );
+    assert_eq!(
+        ok(&caller
+            .req("role.set_sandbox", preference(&child, "worktree"))
+            .await)["role"]["sandbox"],
+        "worktree"
+    );
+    assert_eq!(
+        ok(&caller
+            .req("role.set_sandbox", preference(&child, "off"))
+            .await)["role"]["sandbox"],
+        "off"
+    );
+    ok(&caller
+        .req("role.set_sandbox", preference(&child, "worktree"))
+        .await);
+    ok(&owner
+        .req("role.set_sandbox", preference(&child, "worktree"))
+        .await);
+    reason(
+        &caller
+            .req("role.set_sandbox", preference(&child, "off"))
+            .await,
+        "sandbox_set_by_owner",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sandbox_grants_follow_the_delegated_set_and_start_scope() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account,"overage":"none"}),
+        )
+        .await);
+    let (pm, pm_process) = core
+        .launch(&mut owner, &project, &account, "pm", "pm")
+        .await;
+    let (lead, lead_process) = core
+        .launch(&mut owner, &project, &account, "lead", "lead")
+        .await;
+    let (duty, duty_process) = core
+        .launch(&mut owner, &project, &account, "duty", "duty")
+        .await;
+    let (owner_worker, _) = core
+        .launch(&mut owner, &project, &account, "owner-worker", "worker")
+        .await;
+    let (mut pm_client, _) = core.capability(&pm_process).await;
+    let (mut lead_client, _) = core.capability(&lead_process).await;
+    let (mut duty_client, _) = core.capability(&duty_process).await;
+    let (worker, _) = core
+        .launch(
+            &mut lead_client,
+            &project,
+            &account,
+            "lead-worker",
+            "worker",
+        )
+        .await;
+    let set = |target: &Value, mode: &str| json!({"role_id":target["role"]["id"],"sandbox":mode});
+
+    for target in [&lead, &duty] {
+        reason(
+            &pm_client
+                .req("role.set_sandbox", set(target, "worktree"))
+                .await,
+            "outside_scope",
+        );
+    }
+    reason(
+        &lead_client
+            .req("role.set_sandbox", set(&owner_worker, "worktree"))
+            .await,
+        "outside_scope",
+    );
+    ok(&lead_client
+        .req("role.set_sandbox", set(&worker, "worktree"))
+        .await);
+    ok(&pm_client
+        .req("role.set_sandbox", set(&worker, "worktree"))
+        .await);
+    reason(
+        &pm_client.req("role.set_sandbox", set(&worker, "off")).await,
+        "sandbox_set_by_other",
+    );
+    ok(&lead_client
+        .req("role.set_sandbox", set(&worker, "off"))
+        .await);
+    reason(
+        &duty_client
+            .mutation(
+                "agent.relaunch",
+                json!({
+                    "role_id":pm["role"]["id"], "expect_generation":1, "session":"resume",
+                    "recovery_revision":1, "sandbox":"off",
+                }),
+                Uuid::now_v7(),
+            )
+            .await,
+        "not_in_set",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paired_phone_can_use_the_sandbox_preference_and_launch_arguments() {
+    use std::net::{TcpListener, TcpStream};
+    use tungstenite::{
+        Message, client,
+        client::IntoClientRequest,
+        http::{HeaderValue, header},
+    };
+
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let (_, pm_process) = core
+        .launch(&mut owner, &project, &account, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&pm_process).await;
+
+    // The fixture binds the actual LAN listener to loopback.
+    let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = reservation.local_addr().unwrap();
+    drop(reservation);
+    let lan = owner
+        .req(
+            "lan.configure",
+            json!({"enabled":true,"port":address.port()}),
+        )
+        .await;
+    assert_eq!(ok(&lan)["state"], "listening");
+    let code = ok(&owner.req("lan.pairing_code", json!({})).await)["code"].clone();
+    let connect = |auth: Value| {
+        let stream = TcpStream::connect_timeout(&address, BOUND).unwrap();
+        stream.set_read_timeout(Some(BOUND)).unwrap();
+        stream.set_write_timeout(Some(BOUND)).unwrap();
+        let mut request = format!("ws://{address}/core")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_str(&format!("http://{address}")).unwrap(),
+        );
+        request.headers_mut().insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_static("ade-core.1"),
+        );
+        let mut socket = client(request, stream).expect("WebSocket upgrade").0;
+        let hello = json!({"t":"hello","protocol":{"versions":[1]},"client":{"name":"phone-fixture","version":"1"},"features":["agents","control"],"auth":auth});
+        socket
+            .send(Message::Text(hello.to_string().into()))
+            .unwrap();
+        let welcome: Value =
+            serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(welcome["t"], "welcome");
+        (socket, welcome)
+    };
+    let call = |socket: &mut tungstenite::WebSocket<TcpStream>, id, op, args, mutate| {
+        let mut request = json!({"t":"req","id":id,"op":op,"args":args});
+        if mutate {
+            request["op_id"] = json!(Uuid::now_v7());
+        }
+        socket
+            .send(Message::Text(request.to_string().into()))
+            .unwrap();
+        serde_json::from_str::<Value>(socket.read().unwrap().to_text().unwrap()).unwrap()
+    };
+
+    let (mut pairing, welcome) = connect(json!({"scheme":"phone-pairing"}));
+    assert_eq!(welcome["principal"]["kind"], "pairing");
+    let pair = call(
+        &mut pairing,
+        1,
+        "device.pair",
+        json!({"code":code,"name":"Fixture phone"}),
+        false,
+    );
+    let proof = pair["result"]["token"]
+        .as_str()
+        .expect("pairing produced a token");
+    let (mut phone, welcome) = connect(json!({"scheme":"phone-session","proof":proof}));
+    assert_eq!(welcome["principal"]["kind"], "phone");
+    let status = call(&mut phone, 1, "core.status", json!({}), false);
+    assert_eq!(
+        ok(&status)["sandbox"]["worktree"],
+        ok(&owner.req("core.status", json!({})).await)["sandbox"]["worktree"]
+    );
+
+    let start = call(
+        &mut phone,
+        2,
+        "agent.start",
+        json!({
+            "project_id":project,"role":{"key":"phone-worker","title":"Phone worker"},
+            "client":"claude_code","account_id":account,"sandbox":"off",
+        }),
+        true,
+    );
+    let first = ok(&start);
+    let role = &first["role"]["id"];
+    assert_eq!(first["terminal"]["agent"]["sandbox"], "off");
+    let set = call(
+        &mut phone,
+        3,
+        "role.set_sandbox",
+        json!({"role_id":role,"sandbox":"worktree"}),
+        false,
+    );
+    assert_eq!(ok(&set)["role"]["sandbox"], "worktree");
+    reason(
+        &pm.req("role.set_sandbox", json!({"role_id":role,"sandbox":"off"}))
+            .await,
+        "sandbox_set_by_owner",
+    );
+
+    let mut replace =
+        json!({"role_id":role,"expect_generation":1,"session":"new","sandbox":"worktree"});
+    let refused = call(&mut phone, 4, "agent.relaunch", replace.clone(), true);
+    assert_eq!(refused["error"]["admitted"], false);
+    assert_eq!(
+        refused["error"]["code"],
+        if ade_platform::host_os() == ade_platform::HostOs::Linux {
+            "spawn_failed"
+        } else {
+            "unsupported"
+        }
+    );
+    replace["sandbox"] = json!("off");
+    let relaunched = call(&mut phone, 5, "agent.relaunch", replace, true);
+    assert_eq!(ok(&relaunched)["role"]["sandbox"], "off");
+    assert_eq!(ok(&relaunched)["terminal"]["generation"], 2);
+    assert_eq!(ok(&relaunched)["terminal"]["agent"]["sandbox"], "off");
 }

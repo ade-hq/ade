@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { writeFile } from "node:fs/promises";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import type { Args, ClientFrame, Result } from "../src/ipc/wire";
@@ -325,6 +326,8 @@ async function open(
     collide?: boolean;
     reviewerSignedOut?: boolean;
     holdEditedPreview?: boolean;
+    /** The only other account of the plan is on hold until this moment. */
+    heldUntil?: string;
   } = {},
 ) {
   const source = terminals[0];
@@ -420,14 +423,16 @@ async function open(
     },
     preview: {
       active: { account_id: active.id, client: active.client },
-      next: {
-        account_id: next.id,
-        client: next.client,
-        model: "gpt-5.6",
-        transition: "resume",
-      },
-      reason: null,
-      retry_at: null,
+      next: options.heldUntil
+        ? null
+        : {
+            account_id: next.id,
+            client: next.client,
+            model: "gpt-5.6",
+            transition: "resume",
+          },
+      reason: options.heldUntil ? "account_held" : null,
+      retry_at: options.heldUntil ?? null,
       limits: observed,
       auto_move: true,
       skipped: [],
@@ -547,6 +552,46 @@ for (const language of ["ru", "en"] as const) {
   }
 }
 
+for (const language of ["ru", "en"] as const) {
+  const text = catalogs[language];
+  for (const width of [390, 1440]) {
+    test(`The plan names the hold that keeps the next account out, ${language} ${width}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+      await open(page, language, projectSettings, {
+        heldUntil: new Date(Date.now() + 3_600_000).toISOString(),
+      });
+      const editor = page.locator(".account-plan");
+      await editor
+        .getByRole("button", { name: text.accounts.plan.edit })
+        .click();
+      const preview = editor.locator(".account-plan-preview");
+      await preview.locator("summary").click();
+      const blocked = preview.getByRole("status").filter({
+        hasText: text.accounts.plan.held,
+      });
+      await expect(blocked.first()).toContainText(
+        language === "ru" ? /До .*\d/ : /Until .*\d/,
+      );
+      await expect(
+        blocked
+          .first()
+          .getByRole("link", { name: text.core.pickPolicy.lift, exact: true }),
+      ).toHaveAttribute("href", /settings=pick_policy/);
+      await blocked.first().scrollIntoViewIfNeeded();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(page, {
+        path: info.outputPath(`ade-489-plan-${language}-${width}.png`),
+        animations: "disabled",
+      });
+    });
+  }
+}
+
 test("An edited share keeps the previous preview rows in place until the reply", async ({
   page,
 }) => {
@@ -597,9 +642,210 @@ test("An edited share keeps the previous preview rows in place until the reply",
   await expect(rows.last()).toContainText("gpt-5.6-updated");
 });
 
+function observePrimaryDrag(page: Page) {
+  const { primary, current, next: nextBadge } = en.accounts.plan;
+  return page.evaluateHandle(
+    ({ primary, current, nextBadge, fixtureIds, source, target }) => {
+      const selector = `#project-account-plan .account-plan-list[aria-label="${CSS.escape(primary)}"] > ol`;
+      const list = () => document.querySelector(selector);
+      const identities = new WeakMap<Element, number>();
+      const statuses = new WeakMap<
+        Element,
+        { text: string; revision: number }
+      >();
+      let nextIdentity = 0;
+      function identity(element: Element | null) {
+        if (!element) return null;
+        const id = identities.get(element) ?? ++nextIdentity;
+        identities.set(element, id);
+        return id;
+      }
+      function account(row: Element | null) {
+        const id = row?.getAttribute("data-account-id");
+        return id && fixtureIds.includes(id) ? id : null;
+      }
+      function statusRevision(status: Element | null) {
+        if (!status) return null;
+        const text = status.textContent ?? "";
+        const previous = statuses.get(status);
+        if (previous?.text === text) return previous.revision;
+        const revision = ++nextIdentity;
+        statuses.set(status, { text, revision });
+        return revision;
+      }
+      const grip = (row: Element | null) =>
+        row?.querySelector(".account-plan-grip") ?? null;
+      function rendered() {
+        const element = list();
+        return {
+          list: identity(element),
+          rows: Array.from(element?.children ?? [], (row) => {
+            const badges = Array.from(
+              row.querySelectorAll(
+                ":scope > .account-plan-row-head > .ov-badge",
+              ),
+              (badge) => badge.textContent,
+            );
+            return {
+              account: account(row),
+              row: identity(row),
+              grip: identity(grip(row)),
+              current: badges.includes(current),
+              next: badges.includes(nextBadge),
+              statusRevision: statusRevision(
+                row.querySelector(":scope > p.muted"),
+              ),
+            };
+          }),
+        };
+      }
+
+      let sequence = 0;
+      const stamp = () => ({ sequence: ++sequence, at: performance.now() });
+      function retain<T>(records: T[], record: T, limit: number) {
+        // Keep the first samples and the latest sample in each phase.
+        if (records.length < limit) records.push(record);
+        else records[limit - 1] = record;
+      }
+      function sample(event: MouseEvent, eventId: number) {
+        const element = event.target instanceof Element ? event.target : null;
+        const row =
+          element?.closest("#project-account-plan li[data-account-id]") ?? null;
+        const rowList = row?.parentElement ?? null;
+        const primaryList = list();
+        const order = Array.from(primaryList?.children ?? [], account);
+        return {
+          ...stamp(),
+          eventId,
+          xy: [event.clientX, event.clientY],
+          target: identity(element),
+          account: account(row),
+          row: identity(row),
+          grip: identity(grip(row)),
+          rowList: identity(rowList),
+          list: identity(primaryList),
+          rowIndex:
+            rowList && row ? Array.from(rowList.children).indexOf(row) : -1,
+          sourceIndex: order.indexOf(source),
+          targetIndex: order.indexOf(target),
+          order,
+          defaultPrevented: event.defaultPrevented,
+          cancelable: event.cancelable,
+        };
+      }
+
+      const initial = { ...stamp(), state: rendered() };
+      let previous = JSON.stringify(initial.state);
+      const changes: (typeof initial)[] = [];
+      let changesSeen = 0;
+      function recordChange() {
+        const state = rendered();
+        const key = JSON.stringify(state);
+        if (key !== previous) {
+          previous = key;
+          changesSeen++;
+          retain(changes, { ...stamp(), state }, 16);
+        }
+        return state;
+      }
+      const observer = new MutationObserver(recordChange);
+      const listeners = new AbortController();
+      const types = [
+        "pointerdown",
+        "pointercancel",
+        "dragstart",
+        "dragenter",
+        "dragover",
+        "dragleave",
+        "drop",
+        "dragend",
+      ] as const;
+      let nextEvent = 0;
+      try {
+        observer.observe(document.body, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ["aria-label", "data-account-id", "draggable"],
+        });
+        const phases = types.map((type) => {
+          const eventIds = new WeakMap<Event, number>();
+          let paired = 0;
+          const read = [true, false].map((capture) => {
+            const records: ReturnType<typeof sample>[] = [];
+            let seen = 0;
+            window.addEventListener(
+              type,
+              (event) => {
+                seen++;
+                let id = eventIds.get(event);
+                if (capture || id === undefined) {
+                  id = ++nextEvent;
+                  if (capture) eventIds.set(event, id);
+                } else {
+                  paired++;
+                }
+                retain(records, sample(event, id), 8);
+              },
+              { capture, passive: true, signal: listeners.signal },
+            );
+            return () => ({
+              phase: capture ? "capture" : "bubble",
+              seen,
+              lost: seen - records.length,
+              unmatched: seen - paired,
+              records,
+            });
+          });
+          return () => ({ type, phases: read.map((phase) => phase()) });
+        });
+        return (collect: boolean) => {
+          try {
+            if (!collect) return;
+            let final: typeof initial | null = null;
+            try {
+              observer.takeRecords();
+              const state = recordChange();
+              final = { ...stamp(), state };
+            } catch {
+              // Retain the event records even if the final DOM snapshot fails.
+            }
+            return {
+              collection: final ? "drained" : "partial",
+              source,
+              target,
+              initial,
+              events: phases.map((read) => read()),
+              changes,
+              changesLost: changesSeen - changes.length,
+              final,
+            };
+          } finally {
+            observer.disconnect();
+            listeners.abort();
+          }
+        };
+      } catch (error) {
+        observer.disconnect();
+        listeners.abort();
+        throw error;
+      }
+    },
+    {
+      primary,
+      current,
+      nextBadge,
+      source: next.id,
+      target: active.id,
+      fixtureIds: [claude.id, active.id, next.id, overflow.id, extra.id],
+    },
+  );
+}
+
 test("Keyboard and drag reorder, addition, removal and revision conflict", async ({
   page,
-}) => {
+}, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 960 });
   await open(page, "en", projectSettings, { collide: true });
   const text = en.accounts.plan;
@@ -608,23 +854,50 @@ test("Keyboard and drag reorder, addition, removal and revision conflict", async
   const row = (id: string) => primary.locator(`[data-account-id="${id}"]`);
   await editor.getByRole("button", { name: text.edit }).click();
   const up = row(active.id).getByRole("button", { name: text.up, exact: true });
-  await up.focus();
-  await page.keyboard.press("Enter");
-  await expect(primary.locator("li").first()).toHaveAttribute(
-    "data-account-id",
-    active.id,
-  );
-  const dropTarget = row(active.id);
-  await row(next.id).locator("[draggable]").hover();
-  await page.mouse.down();
-  // The first move can start the drag. Move again to deliver dragover.
-  await dropTarget.hover();
-  await dropTarget.hover();
-  await page.mouse.up();
-  await expect(primary.locator("li").first()).toHaveAttribute(
-    "data-account-id",
-    next.id,
-  );
+  const trace = await observePrimaryDrag(page).catch(() => null);
+  let failed = true;
+  try {
+    await up.focus();
+    await page.keyboard.press("Enter");
+    await expect(primary.locator("li").first()).toHaveAttribute(
+      "data-account-id",
+      active.id,
+    );
+    const dropTarget = row(active.id);
+    await primary
+      .locator("ol")
+      .evaluate((list) => list.scrollIntoView({ block: "center" }));
+    await expect(row(next.id).locator("[draggable]")).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(dropTarget).toBeInViewport({ ratio: 1 });
+    await row(next.id).locator("[draggable]").hover();
+    await page.mouse.down();
+    // The first move can start the drag. Move again to deliver dragover.
+    await dropTarget.hover();
+    await dropTarget.hover();
+    await page.mouse.up();
+    await expect(primary.locator("li").first()).toHaveAttribute(
+      "data-account-id",
+      next.id,
+    );
+    failed = false;
+  } finally {
+    const evidence = await trace
+      ?.evaluate((stop, collect) => stop(collect), failed)
+      .catch(() => null);
+    await trace?.dispose().catch(() => {});
+    if (failed) {
+      try {
+        await writeFile(
+          testInfo.outputPath("ade-319-drag.json"),
+          JSON.stringify(evidence ?? { collection: "unavailable" }),
+        );
+      } catch {
+        // Keep the original gesture or assertion failure.
+      }
+    }
+  }
   await primary.getByRole("combobox", { name: text.account }).click();
   await page.getByRole("option", { name: /Codex 4/ }).click();
   await primary.getByRole("button", { name: text.add, exact: true }).click();
@@ -717,3 +990,54 @@ test("Five-hour controls and the blocked account sign-in link", async ({
     target.getByRole("button", { name: ru.accounts.signInButton, exact: true }),
   ).toBeVisible();
 });
+
+// ADE-512: the plan's time and fields are those of the other forms.
+for (const language of ["ru", "en"] as const) {
+  const text = catalogs[language].accounts.plan;
+  for (const width of [390, 1024, 1200, 1440])
+    test(`The plan's time and fields look like the other forms, ${language} ${width}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+      await open(page, language, projectSettings, {
+        heldUntil: new Date(2030, 11, 24, 6, 17).toISOString(),
+      });
+      const editor = page.locator(".account-plan");
+      await editor.getByRole("button", { name: text.edit }).click();
+      const row = editor.locator(`[data-account-id="${active.id}"]`);
+      const unlimited = row.getByLabel(text.unlimited, { exact: true }).first();
+      await unlimited.uncheck();
+      const percent = row.getByRole("spinbutton", { name: text.weekly });
+      await percent.fill("100");
+      expect((await percent.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      expect((await unlimited.boundingBox())!.width).toBe(20);
+      expect(
+        await percent.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBeLessThanOrEqual(0);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await editor
+        .locator("h4")
+        .evaluate((node) => node.scrollIntoView({ block: "start" }));
+      const capture = (name: string) =>
+        shot(page, {
+          path: info.outputPath(
+            `ade-512-plan-${name}-${language}-${width}.png`,
+          ),
+          animations: "disabled",
+        });
+      await capture("fields");
+      const preview = editor.locator(".account-plan-preview");
+      await preview.locator("summary").click();
+      const blocked = preview.getByRole("status").filter({
+        hasText: text.held,
+      });
+      await expect(blocked.first()).toContainText(
+        language === "ru" ? "До 24 дек., 06:17" : "Until Dec 24, 06:17",
+      );
+      await blocked.first().scrollIntoViewIfNeeded();
+      await capture("time");
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+    });
+}

@@ -22,7 +22,7 @@ use std::{
     env,
     ffi::OsString,
     fs::File,
-    io::Read,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -48,7 +48,7 @@ pub const FLAG: &str = "--ade-cli";
 pub(crate) fn install(data: &Path) -> std::io::Result<PathBuf> {
     ade_memory::launcher::install_link(
         data,
-        &env::current_exe()?,
+        ade_platform::own_exe()?,
         if ade_platform::host_os() == ade_platform::HostOs::Windows {
             "ade.exe"
         } else {
@@ -70,6 +70,25 @@ pub fn main(raw: impl Iterator<Item = OsString>) -> ExitCode {
 }
 
 fn run(raw: Vec<OsString>, json: bool) -> Result<ExitCode, Failure> {
+    if let Some(brief) = args::offline_brief(&raw)? {
+        // Allow for JSON escapes and indentation independently of the output limit.
+        let input = tasks::read_file(brief.file, "brief input", 2 * 1024 * 1024)?;
+        let text = tasks::render_brief(input.as_bytes())?;
+        if brief.render {
+            let mut out = io::stdout().lock();
+            out.write_all(text.as_bytes())
+                .and_then(|()| out.flush())
+                .map_err(|_| {
+                    Failure::new(
+                        1,
+                        "output",
+                        "Could not write the brief",
+                        "Check standard output.",
+                    )
+                })?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let args = Args::parse(raw, json)?;
     match args.command {
         Command::Help => {
@@ -263,6 +282,15 @@ impl Failure {
                 (6, "Run the same command after the owner decides.")
             }
             "not_found" => (1, "Check the key or id and the selected project."),
+            // The core does not fetch, and `checked` cannot show a remote that was never fetched.
+            "branch_not_merged_or_pushed" => (
+                1,
+                "If the project has a remote, run git fetch --all and repeat the command: the commit may be merged or pushed already. Otherwise merge it into the main branch, or push it with git push -u REMOTE BRANCH. Once it is pushed, the folder can go without --delete-branch; deleting the branch too needs its commits in the main branch.",
+            ),
+            "branch_not_merged" => (
+                1,
+                "Run git fetch --all and repeat the command: the branch may be merged already. Otherwise leave out --delete-branch, and the folder goes while the branch stays. Deleting the branch needs its commits in the main branch.",
+            ),
             _ => (1, "Check the reported error before trying again."),
         };
         Self { exit, error, hint }
@@ -315,6 +343,9 @@ impl Failure {
                     }
                 }
             }
+            for (reference, commit) in compared(&self.error.details) {
+                eprintln!("  not in {reference} at {commit}");
+            }
             if let Some(id) = self
                 .error
                 .details
@@ -328,8 +359,89 @@ impl Failure {
     }
 }
 
+/// The refs a refused removal looked for the commit in (`checked`), each with its own commit.
+fn compared(details: &JsonObject) -> impl Iterator<Item = (&str, &str)> {
+    details
+        .get("checked")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| Some((item["ref"].as_str()?, item["commit"].as_str()?)))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::{ffi::OsString, io::Write as _};
+
+    use super::Args;
+
+    /// The commands a text names: each one stands between backticks and starts with `ade `.
+    fn commands(source: &str) -> Vec<&str> {
+        source
+            .lines()
+            .filter(|line| !line.starts_with("//"))
+            .flat_map(|line| line.split('`').skip(1).step_by(2))
+            .filter_map(|quoted| quoted.strip_prefix("ade "))
+            .collect()
+    }
+
+    /// Runs `line` through the parser of the command line, a word in capitals as a value.
+    fn parses(line: &str, file: &str) -> Result<(), String> {
+        let words = line
+            .split_whitespace()
+            .map(|word| {
+                OsString::from(match word {
+                    "FILE" => file,
+                    "ID" => "01a254bc-f780-7001-8001-5eed00000001",
+                    "CLIENT" => "claude_code",
+                    _ => word,
+                })
+            })
+            .collect();
+        Args::parse(words, false)
+            .map(|_| ())
+            .map_err(|failure| failure.error.message)
+    }
+
+    #[test]
+    fn every_command_of_the_introductions_exists() {
+        // The findings of a review are a JSON array, and any other file may hold one too.
+        let mut file = tempfile::NamedTempFile::new().expect("a file for FILE");
+        file.write_all(b"[]").expect("its content");
+        let file = file.path().to_str().expect("a UTF-8 path");
+        for (language, source) in [
+            (
+                "en",
+                include_str!("../../../../ui/src/i18n/introductions/en.ts"),
+            ),
+            (
+                "ru",
+                include_str!("../../../../ui/src/i18n/introductions/ru.ts"),
+            ),
+        ] {
+            let commands = commands(source);
+            for family in ["task", "role", "mail", "proposal", "decision", "review"] {
+                assert!(
+                    commands.iter().any(|line| line.starts_with(family)),
+                    "{language}: no {family} command found"
+                );
+            }
+            for line in commands {
+                if let Err(message) = parses(line, file) {
+                    panic!("{language}: ade {line}: {message}");
+                }
+            }
+        }
+        // A command, an action or a flag under another name turns the check red.
+        for renamed in [
+            "tasks list",
+            "task finish KEY --ready --summary TEXT",
+            "mail send --to ROLE --file FILE",
+        ] {
+            assert!(parses(renamed, file).is_err(), "ade {renamed}");
+        }
+    }
+
     #[test]
     fn rpm_overlay_installs_the_staged_cli_launcher() {
         let overlay: serde_json::Value = serde_json::from_str(include_str!(

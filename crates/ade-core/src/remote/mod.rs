@@ -190,6 +190,42 @@ struct Inner {
     stopped: bool,
 }
 
+/// `wait` tells one wait of the row from the next (docs/contracts/waiting.md).
+fn waiting_query<'a>(row: &'a str, wait: Option<&'a str>) -> Vec<(&'static str, &'a str)> {
+    let mut query = vec![("section", "overview"), ("waiting", row)];
+    query.extend(wait.map(|id| ("wait", id)));
+    query
+}
+
+fn terminal_query<'a>(terminal: &'a str, project_id: &'a str) -> [(&'static str, &'a str); 3] {
+    [
+        ("project", project_id),
+        ("tab", "worktree"),
+        ("terminal", terminal),
+    ]
+}
+
+/// An address of ADE's window: without a browser's origin and phone key.
+fn address(query: &[(&str, &str)]) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(query)
+        .finish();
+    format!("?{query}")
+}
+
+/// The same row as `Remote::waiting_link` names, for ADE's window.
+pub(crate) fn waiting_address(row: &str) -> String {
+    address(&waiting_query(row, None))
+}
+
+pub(crate) fn wait_address(row: &str, wait: &str) -> String {
+    address(&waiting_query(row, Some(wait)))
+}
+
+pub(crate) fn terminal_address(terminal: &str, project_id: &str) -> String {
+    address(&terminal_query(terminal, project_id))
+}
+
 impl Remote {
     /// Reads nothing yet: the key is read when the endpoint first starts.
     pub(crate) fn open(state_dir: &Path) -> Self {
@@ -272,13 +308,23 @@ impl Remote {
 
     /// A paired browser can open this terminal using its existing phone key.
     pub(crate) fn terminal_link(&self, terminal: &str, project_id: &str) -> Option<String> {
+        self.link_to(&terminal_query(terminal, project_id))
+    }
+
+    /// The same for a row of the list of what waits for the owner over all projects.
+    pub(crate) fn waiting_link(&self, row: &str) -> Option<String> {
+        self.link_to(&waiting_query(row, None))
+    }
+
+    pub(crate) fn wait_link(&self, row: &str, wait: &str) -> Option<String> {
+        self.link_to(&waiting_query(row, Some(wait)))
+    }
+
+    fn link_to(&self, query: &[(&str, &str)]) -> Option<String> {
         let inner = self.lock();
         let key = inner.key.as_ref()?;
         let mut url = Url::parse(&self.settings.app_origin).ok()?;
-        url.query_pairs_mut()
-            .append_pair("project", project_id)
-            .append_pair("tab", "worktree")
-            .append_pair("terminal", terminal);
+        url.query_pairs_mut().extend_pairs(query);
         url.set_fragment(Some(&format!(
             "v=1&n={}&r={}",
             key.public(),

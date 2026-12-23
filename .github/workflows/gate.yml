@@ -34,8 +34,16 @@ on:
           - cross
           - desktop-smoke
           - desktop-core
+          - desktop-macos
           - history-and-dependencies
           - native
+          - native-macos
+          - native-macos-loopback
+      shard:
+        description: One shard of a browser job, or the whole job
+        type: choice
+        default: all
+        options: [all, "1", "2", "3", "4", "5"]
 
 permissions:
   contents: read
@@ -43,13 +51,15 @@ permissions:
 concurrency:
   # One active run in each of four queues. The launcher assigns a stable
   # queue to the work branch and replaces only runs for that branch.
-  # Nightly and legacy full refs use queue 0; main and diagnostics are separate.
+  # Nightly and legacy full refs use queue 0; main and diagnostics are separate,
+  # and so is each shard of a manual browser run.
   group: >-
     ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/queue-1/') && 'ade-full-gates-1' ||
     github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/queue-2/') && 'ade-full-gates-2' ||
     github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/queue-3/') && 'ade-full-gates-3' ||
     (github.event_name == 'schedule' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/'))) && 'ade-full-gates-0' ||
-    format('ade-gate-{0}-{1}-{2}', github.event_name, github.ref, inputs.job || 'all') }}
+    format('ade-gate-{0}-{1}-{2}', github.event_name, github.ref, inputs.job || 'all') }}${{
+    inputs.shard && inputs.shard != 'all' && format('-shard-{0}', inputs.shard) || '' }}
   queue: max
 
 # Every Rust job builds from scratch, so incremental state is not kept, and
@@ -66,6 +76,8 @@ jobs:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      LINUX_PACKAGES: build
     permissions:
       contents: read
       actions: read
@@ -75,6 +87,7 @@ jobs:
       lane: ${{ steps.lane.outputs.lane }}
       green-run: ${{ steps.lane.outputs.green-run }}
       job: ${{ steps.lane.outputs.job }}
+      shards: ${{ steps.lane.outputs.shards }}
       job-plan: ${{ steps.lane.outputs.job-plan }}
       skip-browser: ${{ steps.lane.outputs.skip-browser }}
       skip-phone: ${{ steps.lane.outputs.skip-phone }}
@@ -108,6 +121,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           DIAGNOSTIC_JOB: ${{ inputs.job }}
+          DIAGNOSTIC_SHARD: ${{ inputs.shard }}
           BEFORE: ${{ github.event.before }}
         run: node scripts/ci/lane.mjs >> "$GITHUB_OUTPUT"
 
@@ -145,12 +159,33 @@ jobs:
           node scripts/check-inventory.mjs
 
       - name: Prove the gate path map and required job results
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,quick-evidence}.fixture.mjs
+        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,package-cache,quick-evidence,windows-tests}.fixture.mjs
+
+      # The Ubuntu packages come from GitHub's cache where they still fit, and
+      # apt downloads the rest: a slow path to the mirror once took 977 s of a
+      # job. One entry per package list, restored in every job that installs
+      # packages and saved only on main, at the end of a job that passed. A push
+      # to main installs no packages, so in practice the nightly run saves.
+      - name: Name the package cache entry
+        if: steps.lane.outputs.lane == 'full'
+        id: packages
+        shell: bash
+        run: &package-key bash scripts/ci/hosted-setup.sh package-key $LINUX_PACKAGES
+
+      - name: Restore the Ubuntu packages
+        if: steps.lane.outputs.lane == 'full'
+        id: package-cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &package-cache
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
 
       - name: Install the Linux build libraries
         if: steps.lane.outputs.lane == 'full'
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh build
+        run: bash scripts/ci/hosted-setup.sh $LINUX_PACKAGES
 
       - name: Restore the Cargo download cache
         if: steps.lane.outputs.lane == 'full'
@@ -168,8 +203,19 @@ jobs:
           bun run build
           cargo check --locked --workspace --all-targets
 
+      - name: Save the Ubuntu packages from main
+        if: >-
+          steps.lane.outputs.lane == 'full' && github.ref == 'refs/heads/main' &&
+          github.event_name != 'pull_request' && steps.package-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &package-entry
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.package-cache.outputs.cache-primary-key }}
+
+  # scripts/ci/browser-shards.mjs says how many shards each engine has, and
+  # scripts/check-policy.mjs holds the numbers below to it.
   browser-webkit:
-    name: Browser e2e (WebKit)${{ matrix.shard != 'all' && format(' shard {0}/3', matrix.shard) || '' }}
+    name: Browser e2e (WebKit)${{ matrix.shard != 'all' && format(' shard {0}/5', matrix.shard) || '' }}
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
@@ -178,12 +224,13 @@ jobs:
       needs.plan.outputs.job == 'browser-webkit')
     runs-on: ubuntu-24.04
     timeout-minutes: 21
-    strategy: &browser-strategy
+    strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.lane == 'full' && '["1","2","3"]' || '["all"]') }}
+        shard: ${{ fromJSON(needs.plan.outputs.lane == 'full' && '["1","2","3","4","5"]' || needs.plan.outputs.shards) }}
     env:
       PLAYWRIGHT_PROJECT: webkit
+      ADE_BROWSER_SHARD_TOTAL: "5"
       # The pinned Playwright container, as on the maintainers' machines, under Docker here.
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -209,7 +256,7 @@ jobs:
 
       # One Playwright worker per CPU of the runner.
       - name: Run browser e2e
-        timeout-minutes: ${{ env.PLAYWRIGHT_PROJECT == 'webkit' && 10 || 6 }}
+        timeout-minutes: ${{ env.PLAYWRIGHT_PROJECT == 'webkit' && 15 || 9 }}
         shell: bash
         env:
           LANE: ${{ needs.plan.outputs.lane }}
@@ -221,7 +268,7 @@ jobs:
             args+=('/(projects|(concept|research)-[^/]+)\.spec\.ts$')
           fi
           if [[ $ADE_BROWSER_SHARD != all ]]; then
-            args+=("--shard=$ADE_BROWSER_SHARD/3")
+            args+=("--shard=$ADE_BROWSER_SHARD/$ADE_BROWSER_SHARD_TOTAL")
           fi
           bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${args[@]}"
 
@@ -229,7 +276,7 @@ jobs:
         if: always()
         uses: &upload-browser-artifact actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-browser-${{ env.PLAYWRIGHT_PROJECT }}${{ matrix.shard != 'all' && format('-{0}', matrix.shard) || '' }}-attempt-${{ github.run_attempt }}
+          name: ade-browser-${{ env.PLAYWRIGHT_PROJECT }}${{ matrix.shard != 'all' && format('-{0}-of-{1}', matrix.shard, env.ADE_BROWSER_SHARD_TOTAL) || '' }}-attempt-${{ github.run_attempt }}
           path: |
             artifacts/
             !artifacts/browser-selection.json
@@ -240,14 +287,14 @@ jobs:
         if: matrix.shard != 'all'
         uses: *upload-browser-artifact
         with:
-          name: ade-shard-selection-${{ env.PLAYWRIGHT_PROJECT }}-${{ matrix.shard }}
+          name: ade-shard-selection-${{ env.PLAYWRIGHT_PROJECT }}-${{ matrix.shard }}-of-${{ env.ADE_BROWSER_SHARD_TOTAL }}
           path: artifacts/browser-selection.json
           if-no-files-found: error
           retention-days: 7
           overwrite: true
 
   browser-chromium:
-    name: Browser e2e (Chromium)${{ matrix.shard != 'all' && format(' shard {0}/3', matrix.shard) || '' }}
+    name: Browser e2e (Chromium)${{ matrix.shard != 'all' && format(' shard {0}/4', matrix.shard) || '' }}
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
@@ -257,9 +304,13 @@ jobs:
       needs.plan.outputs.job == 'browser-chromium')
     runs-on: ubuntu-24.04
     timeout-minutes: 17
-    strategy: *browser-strategy
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.lane == 'full' && '["1","2","3","4"]' || needs.plan.outputs.shards) }}
     env:
       PLAYWRIGHT_PROJECT: chromium
+      ADE_BROWSER_SHARD_TOTAL: "4"
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"
@@ -319,16 +370,35 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - suite: core-library
+            name: Unit tests (core library)
           - suite: workspace
             name: Unit tests
+          - suite: loopback-library
+            name: Unit tests (core library, loopback)
+          - suite: loopback-tasks
+            name: Unit tests (core library tasks, loopback)
           - suite: features
             name: Unit tests (loopback and desktop)
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
     steps:
       - *checkout
       - *setup-node
+      - &name-packages
+        name: Name the package cache entry
+        id: packages
+        shell: bash
+        run: *package-key
+      - &restore-packages
+        name: Restore the Ubuntu packages
+        id: package-cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *package-cache
       - name: Install pinned Bun, the build libraries, the keyring and a user bus
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
       - *restore-bun
       - *install
       - &restore-cargo
@@ -340,15 +410,28 @@ jobs:
         timeout-minutes: 1
         run: bun run test:ui
       - *build-web
-      - name: Run Rust workspace tests
+      # `test:rust` runs in two parts and `test:rust:loopback` in three, every test in one of them.
+      - name: Run the core library's Rust tests
+        if: matrix.suite == 'core-library'
+        timeout-minutes: 14
+        run: bun run test:rust:library
+      - name: Run the other Rust workspace tests
         if: matrix.suite == 'workspace'
         timeout-minutes: 17
-        run: bun run test:rust
-      - name: Run Rust loopback and desktop tests
+        run: bun run test:rust:rest
+      - name: Run the core library's Rust loopback tests
+        if: matrix.suite == 'loopback-library'
+        timeout-minutes: 13
+        run: bun run test:rust:loopback:library
+      - name: Run the core library's Rust loopback tests of tasks
+        if: matrix.suite == 'loopback-tasks'
+        timeout-minutes: 13
+        run: bun run test:rust:loopback:tasks
+      - name: Run the other Rust loopback tests and the desktop tests
         if: matrix.suite == 'features'
         timeout-minutes: 20
         run: |
-          bun run test:rust:loopback
+          bun run test:rust:loopback:rest
           bun run test:rust:desktop-e2e
       # ADE-86: with a marker file in a temporary HOME and CI unset, as on the owner's workstation,
       # every test entry point refuses, and the escape lets through one named script or spec.
@@ -356,6 +439,12 @@ jobs:
         if: matrix.suite == 'workspace'
         timeout-minutes: 1
         run: bash scripts/ci/check-local-test-guard.sh
+      - name: Save the Ubuntu packages from main
+        if: >-
+          matrix.suite == 'workspace' && github.ref == 'refs/heads/main' &&
+          github.event_name != 'pull_request' && steps.package-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *package-entry
       - name: Save the Cargo download cache from main
         if: matrix.suite == 'workspace' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -374,14 +463,16 @@ jobs:
     timeout-minutes: 15
     outputs:
       cross: ${{ steps.cross.outcome }}
+    env:
+      LINUX_PACKAGES: ${{ needs.plan.outputs.combined-cross == 'true' && 'build cross' || 'build' }}
     steps:
       - *checkout
       - *setup-node
+      - *name-packages
+      - *restore-packages
       - name: Install pinned Bun, build libraries and any cross toolchains
         shell: bash
-        env:
-          CROSS_TOOLS: ${{ needs.plan.outputs.combined-cross == 'true' && 'cross' || '' }}
-        run: bash scripts/ci/hosted-setup.sh bun build ${CROSS_TOOLS:+cross}
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
       - *restore-bun
       - *install
       - *restore-cargo
@@ -398,6 +489,13 @@ jobs:
         if: needs.plan.outputs.combined-cross == 'true'
         id: cross
         run: bun run check:targets
+      - &save-packages
+        name: Save the Ubuntu packages from main
+        if: >-
+          github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+          steps.package-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *package-entry
 
   cross:
     name: Check Windows and macOS targets
@@ -408,12 +506,16 @@ jobs:
       needs.plan.outputs.job == 'cross')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      LINUX_PACKAGES: cross
     steps:
       - *checkout
       - *setup-node
+      - *name-packages
+      - *restore-packages
       - name: Install pinned Bun and the cross toolchains
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun cross
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
       # ade-core embeds the built UI (crates/ade-core/build.rs), so the
       # targets need ui/dist as the Check job has it.
       - *restore-bun
@@ -422,6 +524,7 @@ jobs:
       - *restore-cargo
       - name: Check and lint the Windows GNU and both macOS targets
         run: bun run check:targets
+      - *save-packages
 
   desktop-smoke:
     name: Desktop smoke
@@ -433,16 +536,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     env: &desktop-env
+      LINUX_PACKAGES: build display keyring locales user-bus
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"
       WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps:
       - *checkout
       - *setup-node
+      - *name-packages
+      - *restore-packages
       - &desktop-setup
         name: Install pinned Bun, the build libraries, Weston, Xvfb, the keyring and locales
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build display keyring locales user-bus
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
       - *restore-bun
       - *install
       - *restore-cargo
@@ -458,6 +564,7 @@ jobs:
           path: artifacts/
           if-no-files-found: ignore
           retention-days: 7
+      - *save-packages
 
   desktop-core:
     name: Desktop real-core e2e (${{ matrix.suite }})
@@ -480,6 +587,8 @@ jobs:
     steps:
       - *checkout
       - *setup-node
+      - *name-packages
+      - *restore-packages
       - *desktop-setup
       - *restore-bun
       - *install
@@ -499,6 +608,50 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The release build as a person downloads it: unpacked from its archive and
+  # started, as in macos-app.yml, and here a red start makes the gate red.
+  desktop-macos:
+    name: Packaged macOS app
+    needs: plan
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      (needs.plan.outputs.lane == 'full' && needs.plan.outputs.skip-desktop != 'true') ||
+      needs.plan.outputs.job == 'desktop-macos')
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      ADE_BUILD_COMMIT: ${{ github.sha }}
+      ADE_BUILD_RELEASE: ${{ github.run_number }}
+    steps:
+      - *checkout
+      - *setup-node
+      - *bun
+      - *restore-bun
+      - *install
+      - *restore-cargo
+      - name: Build and inspect ADE.app
+        run: bash scripts/bundle-macos.sh aarch64-apple-darwin
+      - name: Start the packaged app and use a terminal in it
+        timeout-minutes: 6
+        # `exec`: a cancelled or timed-out step signals this process, and a
+        # shell in between would keep the signal from the check.
+        run: exec node scripts/macos-launch.mjs artifacts/desktop/ADE-macos-arm64.zip artifacts/macos-launch
+      - name: No process of the started app is left
+        if: always()
+        run: |
+          if pgrep -fl 'ADE\.app/Contents/MacOS/'; then
+            echo 'The check left processes of the app running' >&2
+            exit 1
+          fi
+      - name: Upload the screenshot and logs of the started app
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-macos-launch
+          path: artifacts/macos-launch/
           if-no-files-found: ignore
           retention-days: 7
 
@@ -537,31 +690,22 @@ jobs:
   # Windows and macOS run the OS-dependent part of the check (types, the web
   # build, Clippy for their own target) and the unit tests natively. The rest of
   # the check reads only the tree and runs once, on Linux.
+  # macOS has two jobs, so that its tests run side by side; scripts/ci/native-jobs.mjs says what
+  # each runs. A manual run of `native` takes all three.
   native:
-    name: ${{ matrix.name }} check and unit tests
+    name: Windows check and unit tests
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
       needs.plan.outputs.lane == 'full' ||
       needs.plan.outputs.job == 'native')
-    strategy:
-      # Each platform reports in the same run, whichever fails first.
-      fail-fast: false
-      matrix:
-        include:
-          - name: Windows
-            os: windows-2025
-            # Report-only unit tests until ADE-49 lands (the store tests' file locks on Windows).
-            required: false
-          - name: macOS
-            os: macos-15
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.name == 'macOS' && 47 || 30 }}
-    defaults:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults: &native-defaults
       run:
         shell: bash
     steps:
-      # Keep LF endings on Windows, as Prettier and rustfmt expect.
+      &native-steps # Keep LF endings on Windows, as Prettier and rustfmt expect.
       - name: Keep line endings
         run: git config --global core.autocrlf false
       - *checkout
@@ -571,94 +715,87 @@ jobs:
       - *install
       - *save-bun
       - *restore-cargo
-      - name: Set up the macOS compiler cache
-        if: matrix.name == 'macOS' && runner.arch == 'ARM64'
-        id: sccache
-        run: |
-          release=sccache-v0.21.0-aarch64-apple-darwin
-          archive="$RUNNER_TEMP/$release.tar.gz"
-          digest=64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1
-          if curl --fail --silent --show-error --location --retry 2 --max-time 30 \
-              --output "$archive" "https://github.com/mozilla/sccache/releases/download/v0.21.0/$release.tar.gz" &&
-            printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 --check &&
-            tar -xzf "$archive" -C "$RUNNER_TEMP" "$release/sccache"; then
-            {
-              printf 'RUSTC_WRAPPER=%s\n' "$RUNNER_TEMP/$release/sccache"
-              printf 'SCCACHE_DIR=%s\n' "$RUNNER_TEMP/ade-sccache"
-              printf 'SCCACHE_CACHE_SIZE=512M\nSCCACHE_IGNORE_SERVER_IO_ERROR=1\n'
-            } >> "$GITHUB_ENV"
-            printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
-          else
-            echo '::warning::macOS compiler cache setup unavailable. Using rustc directly.'
-          fi
-      - name: Restore macOS compiler outputs
-        if: steps.sccache.outputs.enabled == 'true'
-        id: macos-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ade-sccache
-          key: sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
-          restore-keys: sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
       - name: Check types and build web assets
         run: |
           bun run types
           bun run build
       - name: Run Clippy for the native target
+        if: env.MACOS_PART != 'workspace'
         run: bun run lint:rust
       # ADE-276: the Windows platform's own tests (process, PTY, IPC, paths) block the job, while
       # the workspace run below stays report-only until ADE-49. --no-fail-fast runs every test
       # binary of the crate before the step fails, so one failure does not hide the others.
       - name: Run the Windows platform tests
-        if: matrix.name == 'Windows'
+        if: runner.os == 'Windows'
         timeout-minutes: 8
         run: cargo test --locked -p ade-platform --no-fail-fast
+      # Only here may tests fail without failing the job, until ADE-49 lands (the store tests' file
+      # locks on Windows); types, the web build and Clippy stay blocking.
       - name: Run unit tests
         id: unit-tests
-        timeout-minutes: ${{ matrix.name == 'macOS' && 40 || 15 }}
-        # Only a row with required: false (ADE-49 above) lets its unit tests fail without
-        # failing the job; types, the web build and Clippy stay blocking. toJSON tells an explicit
-        # false from a missing field, which `==` would count as false too.
-        continue-on-error: ${{ toJSON(matrix.required) == 'false' }}
-        env:
-          NATIVE_OS: ${{ matrix.name }}
+        if: runner.os == 'Windows'
+        timeout-minutes: 22
+        continue-on-error: true
+        run: bun run test
+      # Check types and build web assets already wrote ui/dist on this runner.
+      - name: Run the workspace and desktop tests on macOS
+        if: env.MACOS_PART == 'workspace'
+        timeout-minutes: 40
         run: |
-          if [[ $NATIVE_OS != macOS ]]; then
-            bun run test
-            exit
-          fi
-          # Check types and build web assets already wrote ui/dist on this runner.
           time bun run test:ui
           result=0
           time bun run test:rust --no-fail-fast || result=1
-          time bun run test:rust:loopback --no-fail-fast || result=1
           time bun run test:rust:desktop-e2e --no-fail-fast || result=1
           exit "$result"
-      # The job stays green on a report-only row, so its red tests are printed here.
-      - name: Report the unit tests
+      - name: Run the loopback tests on macOS
+        if: env.MACOS_PART == 'loopback'
+        timeout-minutes: 40
+        run: time bun run test:rust:loopback --no-fail-fast
+      # The job stays green on red Windows tests, so they are printed here.
+      - name: Report the Windows unit tests
+        if: runner.os == 'Windows'
         env:
-          ROW: ${{ matrix.name }}
           OUTCOME: ${{ steps.unit-tests.outcome }}
         run: |
-          echo "$ROW unit tests: $OUTCOME"
+          echo "Windows unit tests: $OUTCOME"
           if [[ $OUTCOME != success ]]; then
-            echo "::warning title=$ROW unit tests::$OUTCOME (report-only until its task lands)"
+            echo "::warning title=Windows unit tests::$OUTCOME (report-only until its task lands)"
           fi
-      - name: Report macOS compiler cache statistics
-        if: ${{ !cancelled() && steps.sccache.outputs.enabled == 'true' }}
-        run: |
-          if ! "$RUSTC_WRAPPER" --show-stats; then
-            echo '::warning::macOS compiler cache statistics unavailable.'
-          fi
-      - name: Save macOS compiler outputs
-        if: steps.sccache.outputs.enabled == 'true' && steps.macos-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ade-sccache
-          key: ${{ steps.macos-cache.outputs.cache-primary-key }}
+      # One of the two macOS jobs saves it for both.
       - name: Save the Cargo download cache from main
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: env.MACOS_PART != 'loopback' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *cargo-cache
+
+  native-macos:
+    name: macOS check and unit tests
+    needs: plan
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.job == 'native' ||
+      needs.plan.outputs.job == 'native-macos')
+    runs-on: macos-15
+    timeout-minutes: 47
+    env:
+      MACOS_PART: workspace
+    defaults: *native-defaults
+    steps: *native-steps
+
+  native-macos-loopback:
+    name: macOS Clippy and loopback tests
+    needs: plan
+    if: >-
+      github.repository == 'ade-hq/ade' && (
+      needs.plan.outputs.lane == 'full' ||
+      needs.plan.outputs.job == 'native' ||
+      needs.plan.outputs.job == 'native-macos-loopback')
+    runs-on: macos-15
+    timeout-minutes: 47
+    env:
+      MACOS_PART: loopback
+    defaults: *native-defaults
+    steps: *native-steps
 
   gate:
     # A skipped check can satisfy branch protection. Only the counted push
@@ -675,8 +812,11 @@ jobs:
         cross,
         desktop-smoke,
         desktop-core,
+        desktop-macos,
         history-and-dependencies,
         native,
+        native-macos,
+        native-macos-loopback,
       ]
     if: >-
       ${{ always() && github.repository == 'ade-hq/ade' &&

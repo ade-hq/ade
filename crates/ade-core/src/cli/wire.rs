@@ -199,8 +199,11 @@ impl<'a> Client<'a> {
             extensions: JsonObject::new(),
         };
         let frame = serde_json::to_string(&request).expect("request serializes");
-        let write =
-            op_id.is_some() || matches!(op, "role.keep" | "role.reap" | "control.session.open");
+        let write = op_id.is_some()
+            || matches!(
+                op,
+                "role.keep" | "role.reap" | "role.set_sandbox" | "control.session.open"
+            );
         let first = self
             .exchange(&frame, request.id, Instant::now() + answer_bound, write)
             .await;

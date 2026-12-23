@@ -18,7 +18,11 @@ export type ClosePrompt =
   | { state: "restoring" }
   | {
       state: "failed";
-      failures: readonly { title: string; interrupted: boolean }[];
+      failures: readonly {
+        title: string;
+        interrupted: boolean;
+        reason: string;
+      }[];
     };
 
 const text = strings.windowClose;
@@ -161,6 +165,10 @@ export function WindowCloseDialog(props: {
                       {(failure) => (
                         <li>
                           {failure.title}
+                          <Show when={failure.reason === "draft_possible"}>
+                            {" · "}
+                            {text.unsentText}
+                          </Show>
                           <Show when={failure.interrupted}>
                             {" · "}
                             {text.interruptSent}

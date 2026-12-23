@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parse } from "yaml";
 import { chooseLane, diagnosticJobs, gateJobPlan } from "../lane.mjs";
+import { browserShards, receiptName } from "../browser-shards.mjs";
 import { requireGateResults } from "../gate-results.mjs";
 
 const workflow = parse(
@@ -14,7 +23,7 @@ const workflow = parse(
 );
 const fullRef = "refs/heads/full/queue-1/worker/task";
 const browser = ["browser-webkit", "browser-chromium"];
-const desktop = ["desktop-smoke", "desktop-core"];
+const desktop = ["desktop-smoke", "desktop-core", "desktop-macos"];
 const full = diagnosticJobs.filter((job) => job !== "cross");
 const core = ["crates/ade-core/src/lib.rs"];
 const ui = ["ui/e2e/projects.spec.ts"];
@@ -79,10 +88,11 @@ for (const [description, paths, expected, ref, event] of [
 test("a planned job must pass and the combined cross checks must run", () => {
   const plan = { ...planFor(core), combinedCross: "success" };
   const results = resultsFor(plan);
-  for (const result of [undefined, "skipped", "failure", "cancelled"])
-    assert.throws(() =>
-      requireGateResults(plan, { ...results, phone: result }),
-    );
+  for (const job of ["phone", "unit"])
+    for (const result of [undefined, "skipped", "failure", "cancelled"])
+      assert.throws(() =>
+        requireGateResults(plan, { ...results, [job]: result }),
+      );
   assert.throws(() =>
     requireGateResults({ ...plan, plan: undefined }, results),
   );
@@ -90,6 +100,72 @@ test("a planned job must pass and the combined cross checks must run", () => {
     requireGateResults({ ...plan, combinedCross: "skipped" }, results),
   );
 });
+
+// The real aggregate on a full plan in which every job passed: only the result
+// of desktop-macos changes. It is set by name here, not read from
+// diagnosticJobs, so the aggregate must know the job for these to pass.
+const macosPlan = {
+  ...planFor(["ui/src/main.tsx"]),
+  combinedCross: "success",
+};
+const otherResults = resultsFor(macosPlan);
+delete otherResults["desktop-macos"];
+
+for (const [description, changed, got] of [
+  ["failed", { "desktop-macos": "failure" }, "failure"],
+  ["was skipped", { "desktop-macos": "skipped" }, "skipped"],
+  ["was cancelled", { "desktop-macos": "cancelled" }, "cancelled"],
+  ["has no result", {}, "missing"],
+]) {
+  test(`a planned desktop-macos that ${description} fails the gate`, () => {
+    assert.throws(
+      () => requireGateResults(macosPlan, { ...otherResults, ...changed }),
+      { message: `desktop-macos: expected success, got ${got}` },
+    );
+  });
+}
+
+test("a planned desktop-macos that passed leaves the gate green", () => {
+  requireGateResults(macosPlan, {
+    ...otherResults,
+    "desktop-macos": "success",
+  });
+});
+
+test("a desktop-macos skipped with the desktop jobs leaves the gate green", () => {
+  const plan = { ...planFor(ui), combinedCross: "success" };
+  for (const job of desktop) assert.ok(plan.plan.skipped[job]);
+  requireGateResults(plan, {
+    ...resultsFor(plan),
+    "desktop-macos": "skipped",
+  });
+});
+
+// Set by name, like desktop-macos above.
+for (const job of ["native", "native-macos", "native-macos-loopback"]) {
+  for (const got of ["failure", "skipped", "cancelled", "missing"]) {
+    test(`a full gate with ${job} ${got} is red`, () => {
+      const results = resultsFor(macosPlan);
+      if (got === "missing") delete results[job];
+      else results[job] = got;
+      assert.throws(() => requireGateResults(macosPlan, results), {
+        message: `${job}: expected success, got ${got}`,
+      });
+    });
+  }
+
+  test(`no full plan skips ${job}, with a reused quick run either`, () => {
+    for (const paths of [ui, core, ["ui/src/main.tsx"], []])
+      for (const quickRun of ["", "123"]) {
+        const { skipped } = gateJobPlan(
+          { event: "push", ref: fullRef },
+          { lane: "full", paths, quickRun },
+        );
+        assert.equal(Boolean(skipped.unit), quickRun !== "");
+        assert.equal(skipped[job], undefined);
+      }
+  });
+}
 
 test("no prerequisites can be omitted from the aggregate", () => {
   assert.deepEqual(workflow.jobs.gate.needs, ["plan", ...diagnosticJobs]);
@@ -163,4 +239,302 @@ test("a browser suite that was planned fails on missing selections", () => {
     );
     assert.equal(result.status, status);
   }
+});
+
+// The receipts of a full run: every runner found the same ten tests, and
+// each took its share of them in order.
+const testIds = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+function fullReceipts() {
+  return Object.fromEntries(
+    Object.entries(browserShards).flatMap(([engine, total]) =>
+      Array.from({ length: total }, (_, index) => [
+        receiptName(engine, index + 1),
+        {
+          baseline: testIds,
+          selected: testIds.filter((_, at) => at % total === index),
+        },
+      ]),
+    ),
+  );
+}
+
+function verifyReceipts(receipts, paths = ui) {
+  const directory = mkdtempSync(join(tmpdir(), "ade-receipts-"));
+  try {
+    for (const [name, receipt] of Object.entries(receipts)) {
+      mkdirSync(join(directory, name));
+      writeFileSync(
+        join(directory, name, "browser-selection.json"),
+        JSON.stringify(receipt),
+      );
+    }
+    const { plan } = planFor(paths);
+    return spawnSync(
+      process.execPath,
+      [new URL("../browser-shards.mjs", import.meta.url).pathname, directory],
+      {
+        encoding: "utf8",
+        env: { ...process.env, GATE_JOB_PLAN: JSON.stringify(plan) },
+      },
+    );
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+}
+
+test("five WebKit and four Chromium receipts with every test once pass", () => {
+  assert.deepEqual(Object.keys(fullReceipts()), [
+    "ade-shard-selection-webkit-1-of-5",
+    "ade-shard-selection-webkit-2-of-5",
+    "ade-shard-selection-webkit-3-of-5",
+    "ade-shard-selection-webkit-4-of-5",
+    "ade-shard-selection-webkit-5-of-5",
+    "ade-shard-selection-chromium-1-of-4",
+    "ade-shard-selection-chromium-2-of-4",
+    "ade-shard-selection-chromium-3-of-4",
+    "ade-shard-selection-chromium-4-of-4",
+  ]);
+  const { status, stdout, stderr } = verifyReceipts(fullReceipts());
+  assert.equal(status, 0, stderr);
+  assert.equal(
+    stdout,
+    "webkit: 10 test IDs across 5 shards\nchromium: 10 test IDs across 4 shards\n",
+  );
+});
+
+const lastWebkit = "ade-shard-selection-webkit-5-of-5";
+const lastChromium = "ade-shard-selection-chromium-4-of-4";
+for (const [description, change, message] of [
+  [
+    "a missing fifth WebKit receipt",
+    (receipts) => delete receipts[lastWebkit],
+    `Missing browser receipts: ${lastWebkit}`,
+  ],
+  [
+    // Its tests are all in the other four, so only the count is wrong.
+    "a missing fifth WebKit receipt whose tests ran elsewhere",
+    (receipts) => {
+      const third = receipts["ade-shard-selection-webkit-3-of-5"];
+      const { selected } = receipts[lastWebkit];
+      third.selected = [...third.selected, ...selected].sort();
+      delete receipts[lastWebkit];
+    },
+    `Missing browser receipts: ${lastWebkit}`,
+  ],
+  [
+    "a missing fourth Chromium receipt",
+    (receipts) => delete receipts[lastChromium],
+    `Missing browser receipts: ${lastChromium}`,
+  ],
+  [
+    "a missing fourth Chromium receipt whose tests ran elsewhere",
+    (receipts) => {
+      const third = receipts["ade-shard-selection-chromium-3-of-4"];
+      const { selected } = receipts[lastChromium];
+      third.selected = [...third.selected, ...selected].sort();
+      delete receipts[lastChromium];
+    },
+    `Missing browser receipts: ${lastChromium}`,
+  ],
+  [
+    "a test in no Chromium shard",
+    (receipts) => {
+      receipts[lastChromium].selected = ["d"];
+    },
+    "Missing test IDs: h",
+  ],
+  [
+    "a fifth Chromium receipt",
+    (receipts) => {
+      receipts["ade-shard-selection-chromium-5-of-4"] =
+        receipts["ade-shard-selection-chromium-1-of-4"];
+    },
+    "Unexpected browser receipts: ade-shard-selection-chromium-5-of-4",
+  ],
+  [
+    "a receipt with the wrong total",
+    (receipts) => {
+      receipts["ade-shard-selection-webkit-5-of-4"] = receipts[lastWebkit];
+      delete receipts[lastWebkit];
+    },
+    `Missing browser receipts: ${lastWebkit}`,
+  ],
+  [
+    "a test in two WebKit shards",
+    (receipts) => {
+      receipts[lastWebkit].selected = ["c", "e", "j"];
+    },
+    "Duplicate test ID c",
+  ],
+  [
+    "a test in no WebKit shard",
+    (receipts) => {
+      receipts[lastWebkit].selected = ["e"];
+    },
+    "Missing test IDs: j",
+  ],
+  [
+    "an empty fifth WebKit shard",
+    (receipts) => {
+      receipts[lastWebkit].selected = [];
+    },
+    "Empty browser shard",
+  ],
+  [
+    "a fifth WebKit runner that found another list",
+    (receipts) => {
+      receipts[lastWebkit].baseline = testIds.toReversed();
+    },
+    "The runners discovered different unsharded test lists",
+  ],
+  [
+    "a fifth WebKit shard in another order",
+    (receipts) => {
+      receipts[lastWebkit].selected = ["j", "e"];
+    },
+    "Browser shard changed test order",
+  ],
+]) {
+  test(`${description} fails the gate`, () => {
+    const receipts = fullReceipts();
+    change(receipts);
+    const { status, stderr } = verifyReceipts(receipts);
+    assert.equal(status, 1);
+    assert.ok(stderr.includes(`Error: ${message}\n`), stderr);
+  });
+}
+
+// lane.mjs as the plan job runs it for a manual run.
+function manualRun(job, shard) {
+  const { status, stdout, stderr } = spawnSync(
+    process.execPath,
+    [new URL("../lane.mjs", import.meta.url).pathname],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        EVENT: "workflow_dispatch",
+        GITHUB_REF: "refs/heads/worker/task",
+        DIAGNOSTIC_JOB: job,
+        DIAGNOSTIC_SHARD: shard,
+      },
+    },
+  );
+  const outputs = Object.fromEntries(
+    stdout
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => [
+        line.slice(0, line.indexOf("=")),
+        line.slice(line.indexOf("=") + 1),
+      ]),
+  );
+  return { status, outputs, stderr };
+}
+
+test("a manual run refuses a shard that its job does not have", () => {
+  for (const [job, shard, message] of [
+    [
+      "phone",
+      "2",
+      "Shard 2 does not fit job phone: only browser-webkit and browser-chromium have shards",
+    ],
+    [
+      "browser-chromium",
+      "5",
+      "Shard 5 does not fit job browser-chromium: it has shards 1 to 4",
+    ],
+    [
+      "browser-webkit",
+      "6",
+      "Shard 6 does not fit job browser-webkit: it has shards 1 to 5",
+    ],
+  ]) {
+    const { status, outputs, stderr } = manualRun(job, shard);
+    assert.equal(status, 1, `${job} ${shard}`);
+    assert.deepEqual(outputs, {});
+    assert.ok(stderr.includes(`Error: ${message}\n`), stderr);
+  }
+});
+
+test("a manual run of any job without a shard choice runs as a whole", () => {
+  for (const job of diagnosticJobs) {
+    const { status, outputs } = manualRun(job, "all");
+    assert.equal(status, 0, job);
+    assert.equal(outputs.lane, "dispatch");
+    assert.equal(outputs.job, job);
+    assert.equal(outputs.shards, '["all"]');
+  }
+});
+
+// The run step itself, with a stub in place of bun: it prints its arguments.
+function runnerArguments(engine, shard) {
+  const { env, steps } = workflow.jobs[`browser-${engine}`];
+  const step = steps.find(({ name }) => name === "Run browser e2e");
+  assert.equal(step.env.ADE_BROWSER_SHARD, "${{ matrix.shard }}");
+  const { status, stdout, stderr } = spawnSync(
+    "bash",
+    ["-euo", "pipefail", "-c", `bun() { printf '%s\\n' "$@"; }\n${step.run}`],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ...env,
+        LANE: "dispatch",
+        ADE_BROWSER_SHARD: shard,
+      },
+    },
+  );
+  assert.equal(status, 0, stderr);
+  return stdout.split("\n");
+}
+
+test("the chosen shard reaches the browser runner and its receipt", () => {
+  const { plan } = workflow.jobs;
+  const choose = plan.steps.find(({ id }) => id === "lane");
+  assert.equal(choose.env.DIAGNOSTIC_SHARD, "${{ inputs.shard }}");
+  assert.equal(plan.outputs.shards, "${{ steps.lane.outputs.shards }}");
+
+  for (const [engine, total] of Object.entries(browserShards)) {
+    const { strategy, env, steps } = workflow.jobs[`browser-${engine}`];
+    assert.match(
+      strategy.matrix.shard,
+      /\|\| needs\.plan\.outputs\.shards\) \}\}$/,
+    );
+    const upload = steps.find(
+      ({ name }) => name === "Upload browser test selection",
+    );
+    assert.equal(upload.if, "matrix.shard != 'all'");
+    for (let shard = 1; shard <= total; shard++) {
+      const { status, outputs } = manualRun(`browser-${engine}`, `${shard}`);
+      assert.equal(status, 0);
+      const [chosen, ...others] = JSON.parse(outputs.shards);
+      assert.deepEqual(others, []);
+      const args = runnerArguments(engine, chosen);
+      assert.ok(args.includes(`--project=${engine}`));
+      assert.ok(args.includes(`--shard=${shard}/${total}`), args.join(" "));
+      assert.equal(
+        upload.with.name
+          .replace("${{ env.PLAYWRIGHT_PROJECT }}", env.PLAYWRIGHT_PROJECT)
+          .replace("${{ matrix.shard }}", chosen)
+          .replace(
+            "${{ env.ADE_BROWSER_SHARD_TOTAL }}",
+            env.ADE_BROWSER_SHARD_TOTAL,
+          ),
+        receiptName(engine, shard),
+      );
+    }
+    assert.ok(
+      !runnerArguments(engine, "all").some((arg) => arg.startsWith("--shard")),
+    );
+  }
+});
+
+test("two manual shards of one engine do not wait for each other", () => {
+  assert.ok(
+    workflow.concurrency.group.endsWith(
+      "}}${{ inputs.shard && inputs.shard != 'all' && format('-shard-{0}', inputs.shard) || '' }}",
+    ),
+    workflow.concurrency.group,
+  );
 });

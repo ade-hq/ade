@@ -41,12 +41,15 @@ import type {
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
+  Common_OwnSkillsVersion,
+  Common_RestartObstacle,
 } from "../ipc/wire.generated";
 import type { CiStatus, WaitingKind } from "../overview/overview-source";
 import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
+import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 
 const locale = "en-US";
@@ -66,6 +69,11 @@ const burnRate = new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 });
 const averageLoad = new Intl.NumberFormat(locale, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
+});
+const longDay = new Intl.DateTimeFormat(locale, {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
 });
 const {
   numbers,
@@ -90,6 +98,15 @@ const {
 
 /** "at 14:00" today, "Dec 12, 14:00" on another day. */
 const at = (iso: string) => (isToday(iso) ? `at ${moment(iso)}` : moment(iso));
+
+const skillsAndRules = (skills: number, rules: number) =>
+  `${counted(skills, { one: "skill", few: "skills", many: "skills", other: "skills" })}, ${counted(rules, { one: "rule", few: "rules", many: "rules", other: "rules" })}`;
+
+/** A person's own version: when they confirmed it, and what it holds. */
+const ownVersion = (version: Common_OwnSkillsVersion) => {
+  const day = new Date(version.approved_at);
+  return `${longDay.format(day)} at ${clock.format(day)}: ${skillsAndRules(version.skills, version.rules)}`;
+};
 
 /** The phases the core records for worktree operations (core-ipc.md 4.4.4, 4.4.5). */
 const phaseNames: Partial<Record<string, string>> = {
@@ -151,7 +168,8 @@ export const en = {
       count === 1
         ? "Stopping 1 agent…"
         : `Stopping ${numbers.format(count)} agents…`,
-    couldNotStop: "These agents could not be stopped in time.",
+    couldNotStop: "These agents were not stopped.",
+    unsentText: "Possibly unsent text in the terminal",
     interruptSent: "Turn interrupt sent",
     stopFailed: "Could not stop the core.",
     restoring: "Restoring the agents that stopped…",
@@ -209,11 +227,173 @@ export const en = {
   },
 
   /** The desktop window's real source: the core's connection, actions and errors. */
+  answerLanguage: {
+    label: "Answer language",
+    asClient: "As the client",
+    names: { ru: "Russian", en: "English" },
+    nextStart: "Applies on next start",
+    unavailable: "Not available for OpenCode yet",
+    openCode:
+      "Answer language is not applied in OpenCode yet. OpenCode runs with its own settings.",
+    notApplied:
+      "This launch did not set the answer language. The agent answers as its client is set up.",
+    willBe: (language: string) => `Answer language: ${language}`,
+  },
+  rolePermission: {
+    label: "Permissions",
+    asClient: "As the client",
+    full: "Full access",
+    nextStart: "Applies on next start",
+    unavailable: "Not available for OpenCode yet",
+    clientDoesNotAsk:
+      "The client will not ask for permission: its own settings say so.",
+    clientReviews:
+      "The client decides itself when to ask you: its own model reviews the actions.",
+    clientUnknown:
+      "adehq cannot tell whether the client will ask for permission.",
+    fullNote:
+      "The client will run commands and edit files without asking. With the worktree sandbox off, that reaches everything this user can reach.",
+    codexNote:
+      "Full access also removes Codex's own sandbox: commands run with no sandbox and no approvals.",
+    qwenTrust: "Qwen Code will ask for permission until it trusts this folder.",
+    openCode:
+      "Full access is not applied in OpenCode yet. OpenCode runs with its own settings.",
+    openCodeBoth:
+      "Answer language and full access are not applied in OpenCode yet. OpenCode runs with its own settings.",
+    blocked:
+      "Claude Code settings on this computer forbid the no-prompt mode. Change them, or choose As the client.",
+    launcher:
+      "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm, or choose As the client.",
+    willBe: (permission: string) => `Permissions: ${permission}`,
+    /** The header chip of a role that asks while new roles have full access. */
+    chipAsClient: "Permissions as the client",
+    newRoles: {
+      apply: "Apply to existing roles",
+      count: (roles: number, permission: string) =>
+        `Permissions will change to “${permission}” for ${counted(roles, { one: "role", few: "roles", many: "roles", other: "roles" })}.`,
+      nextStart: "Takes effect from each role's next start.",
+      confirm: "Apply",
+      notNow: "Not now",
+      changed: (roles: number) =>
+        `Permissions changed for ${counted(roles, { one: "role", few: "roles", many: "roles", other: "roles" })}.`,
+      none: "There are no roles to change.",
+      skipped: (roles: number) =>
+        `Roles on OpenCode left as they were: ${numbers.format(roles)}.`,
+    },
+  },
+  worktreeSandbox: {
+    label: "Worktree sandbox",
+    off: "Off",
+    worktree: "On",
+    mark: "Sandboxed",
+    unavailable: "Worktree sandboxing requires a newer core.",
+    platform: "Worktree sandboxing is unavailable on this platform.",
+    linux: "The worktree sandbox launcher is not available on Linux yet.",
+    windows: "Worktree sandboxing is not available on Windows yet.",
+    macos: "Worktree sandboxing is not available on macOS yet.",
+    linked:
+      "The sandbox works only in a separate worktree. Choose one in Agent working directory.",
+    sessionCheckout:
+      "This session has no ready linked worktree. Choose Off to continue here.",
+    bubblewrap:
+      "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
+    setupFailed:
+      "The sandbox did not start: usually this computer's system does not allow it. Look in the system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. You can also turn the sandbox off.",
+  },
   core: {
     connecting: "Connecting to the adehq core…",
-    failed: (seconds: number) =>
-      `Could not connect to the adehq core. Retrying in ${numbers.format(seconds)} sec.`,
+    nextTry: (seconds: number) => `Next try in ${numbers.format(seconds)} sec.`,
+    trying: "Trying again…",
     retry: "Retry now",
+    /** Why there is no core (ADE-507): what happened, then what to do. */
+    noCore: {
+      desktop: {
+        program_missing: [
+          "The adehq core file was not found.",
+          "Install adehq again. If the file disappears once more, look in your antivirus quarantine.",
+        ],
+        exited: [
+          "The adehq core started and closed at once.",
+          "adehq keeps trying. If this does not pass, restart the computer.",
+        ],
+        confined: [
+          "Windows did not let adehq start its core apart from this window.",
+          "Open adehq from the Start menu under your own account, not with “Run as different user” and not from another program.",
+        ],
+        pending: [
+          "The previous start of the adehq core has not finished yet.",
+          "Wait a little: adehq goes on by itself.",
+        ],
+        previous_core: [
+          "The previous adehq core is still closing.",
+          "Wait a minute. If this does not pass, restart the computer.",
+        ],
+        no_answer: [
+          "The adehq core is not answering.",
+          "adehq keeps trying. If this does not pass, close adehq and open it again. If that does not help, restart the computer.",
+        ],
+        start_timeout: [
+          "The adehq core did not start in time.",
+          "adehq keeps trying. If the computer is busy with an update or an antivirus scan, let it finish.",
+        ],
+        denied: [
+          "The system did not let adehq start its core or open its files.",
+          "Check whether your antivirus blocked adehq and whether your account may use its folders.",
+        ],
+        disk_full: [
+          "The disk is full, and the adehq core cannot write its files.",
+          "Free some space. adehq then goes on by itself.",
+        ],
+        session: [
+          "adehq could not prepare its folders.",
+          "Close adehq and open it again. If this does not help, sign out of the system and sign in again.",
+        ],
+        stopped: ["The adehq core was stopped.", "adehq is starting it again."],
+        still_starting: [
+          "The adehq core has been starting for more than 10 minutes.",
+          "After an update it prepares its data first, so do not switch the computer off yet. If it never finishes, restart the computer.",
+        ],
+        lost: [
+          "The connection to the adehq core was lost.",
+          "adehq is restoring it. If it keeps breaking, restart the computer.",
+        ],
+        other_version: [
+          "The adehq core is of another version than this window.",
+          "Restart the computer: adehq then starts the core of its own version.",
+        ],
+        unknown: [
+          "The adehq core did not start or is not answering.",
+          "adehq keeps trying. If this does not pass, restart the computer and add the line below to your problem report.",
+        ],
+      },
+      /** A browser has no core to start: what to do is at the computer. */
+      browser: {
+        no_answer: [
+          "adehq on the computer is not answering.",
+          "Check that the computer is on and awake and that adehq is running on it.",
+        ],
+        stopped: [
+          "adehq on the computer was stopped.",
+          "Open adehq on the computer. This page then connects by itself.",
+        ],
+        still_starting: [
+          "adehq on the computer has been starting for more than 10 minutes.",
+          "After an update adehq prepares its data first, so do not switch the computer off. Look at its screen.",
+        ],
+        lost: [
+          "The connection to adehq on the computer was lost.",
+          "This page is restoring it. If it keeps breaking, check the network here and on the computer.",
+        ],
+        other_version: [
+          "This page and adehq on the computer are of different versions.",
+          "Reload this page.",
+        ],
+        unknown: [
+          "There is no connection to adehq on the computer.",
+          "Check that the computer is on and awake, that adehq is running on it, and that this device is online.",
+        ],
+      },
+    },
     errorCode: (code: string) => `Response code: ${code}`,
     working: (what: string, phase: string | null) =>
       phase ? `${what}: ${phaseNames[phase] ?? phase}…` : `${what}…`,
@@ -253,6 +433,18 @@ export const en = {
       chooseClient: "Client…",
       chooseModel: "Choose a model",
       noModels: "No models in the catalog",
+      defaultSuggestions: (account: string) =>
+        `Suggestions from the client’s default account (${account}).`,
+      lastKnownSuggestions: (account: string) =>
+        `Last known suggestions from the client’s default account (${account}).`,
+      suggestionsUnavailable: "Default account suggestions are unavailable.",
+      enterModelId: "Enter model ID…",
+      useModelId: "Use model ID",
+      cancelModelId: "Cancel",
+      finishModelId: "Use the model ID or cancel to continue editing.",
+      invalidModelId: "Enter a valid model ID without spaces.",
+      savedModelId: "Saved model ID",
+      clearEffort: "Clear effort",
       fixedEffort: "Fixed by model",
       chosenEffort: "Chosen by adehq",
       noEffortOptions: "No effort options",
@@ -308,7 +500,7 @@ export const en = {
         stale_hold: "This hold was replaced. Refresh the list and try again.",
       },
       repairHint:
-        "The policy on disk is invalid. Edit the release defaults below or paste a corrected policy, then save the repair.",
+        "The rules file is damaged. Below are adehq's default rules, not yours. Saving them removes project pauses, model bans and effort limits. Make a copy of the file first.",
       repair: "Save repair",
       conflict:
         "The saved policy changed while you were editing. Your draft is still here.",
@@ -409,6 +601,20 @@ export const en = {
       create: "Create",
       creating: "Creating worktree",
       created: (folder: string) => `Created worktree ${folder}.`,
+      people: {
+        now: "Here now",
+        elsewhere: (title: string) =>
+          `${title}, a terminal from outside this project`,
+        nobody: "Nobody is here now",
+        offline: `No connection to ${appName}. Who is in the folder now is unknown.`,
+        unconfirmed: `Some programs may still be running here: ${appName} could not confirm that they ended.`,
+        last: "Worked here last",
+        lastFailed: "Could not find out who worked here before",
+        task: "Task",
+        more: (count: number) => `${numbers.format(count)} more`,
+        noTask: "No task",
+        tasksFailed: "Could not load the tasks",
+      },
     },
     sandbox: {
       create: "Create sandbox",
@@ -456,6 +662,8 @@ export const en = {
         "This window is a development build working with the installed core. There is no need to restart the core from here.",
       reopen:
         "There is no core of this window's build next to it. Close this window and open the installed adehq again; the core keeps running.",
+      replaced:
+        "The adehq files were updated, but the core still runs from the earlier build, so a new agent could not report what it is doing. Press “Restart core” at the top of the adehq window on the computer. If the button is not there, close the window and open adehq again.",
       failed: "The core did not restart.",
       reconnect: "Reconnect",
       incomplete: (reason: "timeout" | "other_build", build: string | null) =>
@@ -492,7 +700,75 @@ export const en = {
         "Usage in the account's overflow window is unknown.",
       vendor_limit_reached: "The account reached its vendor limit.",
       vendor_limit_unknown: "The account's current vendor limit is unknown.",
+      account_held: "The account is on hold",
     } as Partial<Record<string, string>>,
+    /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
+    launchAccount: {
+      byPlan: (account: string) => `By the project plan: “${account}”`,
+      byPlanNone: "By the project plan: no account has room now",
+      planPick: (client: string, model: string) =>
+        `The plan picks the client and the model: ${client}, ${model}.`,
+      newByPlan: (account: string) =>
+        `Starts on “${account}” by the project plan`,
+      newChosen: (account: string) =>
+        `Starts on “${account}”, the account you chose`,
+      chosenBlocked: (account: string, reason: string) =>
+        `You chose “${account}”, but ${reason}. Press to start by the plan or change the account.`,
+      same: (account: string) => `Continues on “${account}”`,
+      sameMoved: (account: string) =>
+        `Continues on “${account}”: the previous account has no room`,
+      sameChosen: (account: string) =>
+        `Continues on “${account}”, the account you chose`,
+      sameNotCarried: (account: string, chosen: string) =>
+        `Continues on “${account}”: this conversation cannot move to “${chosen}”. Your choice applies to the next new session.`,
+      refused: (account: string, reason: string) =>
+        `The agent did not start. You chose “${account}” for it, but ${reason}.`,
+      refusedRunning: (account: string, reason: string) =>
+        `The agent was not restarted and goes on as before. You chose “${account}” for it, but ${reason}.`,
+      reasons: {
+        limitUntil: (until: string) =>
+          `its subscription limit is used up until ${moment(until)}`,
+        limit: "its subscription limit is used up",
+        ceiling: "it reached the ceiling set for the subscription",
+        share: "the project used up its share of this subscription",
+        reserve: "it reached the limit set for the reserve list",
+        unread: "its remaining limit could not be read",
+        held: (until: string) => `it is on hold until ${moment(until)}`,
+        signedOut: "it is not signed in",
+        unavailable: "it is not available now",
+      },
+      startByPlan: (account: string) => `Start by the plan: “${account}”`,
+      startByPlanNote:
+        "This clears the account you chose. From then on the agent follows the project plan.",
+      planNoRoom: "The plan has no account with room now either.",
+      chooseAnother: "Choose another account",
+      changed: (from: string, to: string) =>
+        `The agent did not start: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
+      changedRunning: (from: string, to: string) =>
+        `The agent was not restarted and goes on as before: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
+    },
+    /** ADE-489: a start that an account's hold refused. */
+    held: {
+      account: (until: string) =>
+        `The account is on hold until ${moment(until)}. Lift the hold or choose another account.`,
+      afterChoice: (until: string) =>
+        `The account was put on hold until ${moment(until)} while the agent was starting. Start the agent again and ${appName} will choose another account.`,
+      noneFree: (until: string) =>
+        `No account is free: a suitable one is on hold until ${moment(until)}.`,
+    },
+    /** ADE-565: a project on pause, where only the person starts an agent. */
+    paused: {
+      refused:
+        "The project is paused. The pause can be lifted on the owner's computer: Settings → Model selection.",
+      starts: (line: string) => `The project is paused. ${line}`,
+      noPlan:
+        "The project is paused, so the plan starts no agent. To start one anyway, choose an account.",
+      /** Where no list of accounts is at hand. */
+      noPlanHere: "The project is paused, so the plan starts no agent.",
+      planItem: "By the project plan: the project is paused",
+    },
+    /** The refusal of a restart after a limit whose wait is over (ADE-484). */
+    waitOver: "The agent is no longer waiting, no restart is needed.",
     unusableFix: {
       install: "How to install the client",
       missing: (path: string) => `There is no folder at ${path}`,
@@ -604,6 +880,69 @@ export const en = {
       unknown: "could not check",
     },
     account: "Account",
+    profile: {
+      title: "Profile recovery",
+      changed: "Profile folder changed",
+      changedNext:
+        "Review the folder and the affected account choices before deciding whether to register it.",
+      missing: "Profile folder is missing",
+      missingNext:
+        "Restore the folder on the desktop or choose a different account.",
+      notDirectory: "Profile path is not a folder",
+      notDirectoryNext:
+        "Restore the folder at that location on the desktop or choose a different account.",
+      unreadable: "Access to the profile folder is denied",
+      unreadableNext:
+        "Check the folder permissions on the desktop or choose a different account.",
+      unsupported: "Model discovery is unavailable for this account",
+      unsupportedNext: "Use the default or enter a model ID manually.",
+      auth: "Account sign-in required",
+      authNext: "Check the sign-in in Accounts or choose a different account.",
+      denied: "Model list access denied",
+      deniedNext:
+        "Check account access in Accounts or choose a different account.",
+      desktop:
+        "Open adehq on the computer where this profile is registered to review it.",
+      upgrade:
+        "Update adehq and its desktop core to a build that supports profile review, or choose a different account.",
+      review: "Review profile",
+      reviewing: "Checking the profile and account choices…",
+      identity:
+        "adehq cannot verify that this folder belongs to the previous account.",
+      future:
+        "Registering this folder creates a separate account for future use. Existing sessions, history, limits and permissions stay with the original account. Defaults, projects and roles keep their existing selections until you change them.",
+      default: "Default for Codex",
+      defaultAffected:
+        "The default still points to the original account and needs review.",
+      projects: "Affected projects",
+      roles: "Affected roles",
+      none: "None",
+      cancel: "Cancel review",
+      register: "Register for future use",
+      registering: "Registering the folder…",
+      expired: "This review expired. Review the profile again.",
+      reviewAgain:
+        "The profile or its account choices may have changed. Review the profile again.",
+      reviewFailed:
+        "Could not review the profile. Try again or choose a different account.",
+      uncertain:
+        "Could not confirm the result. Check Accounts before attempting another registration.",
+      success: "Profile registered",
+      select: "Select new account",
+      waitingForAccount: "Waiting for the new account to appear in the list…",
+      freshSession:
+        "This registration is for future use. Start a new session to use it.",
+      chooseAccount: "Select an available account for the replacement.",
+      tryAccountOrRestoreFolder:
+        "Try another account or restore the original profile folder on the computer.",
+      restoreFolder:
+        "Restore the original profile folder on the computer where the account is registered.",
+      attention: "Needs attention",
+      chooseRegistration: "Choose the new registration in the account field.",
+      reviewFor: (label: string) => `Original registration “${label}”.`,
+      registered: (label: string) =>
+        `“${label}” is ready to select in this draft.`,
+    },
     defaultAccount: (label: string | null) =>
       label ? `Default · ${label}` : "Default",
     limitLine: (value: string) => `Limit: ${value}`,
@@ -662,9 +1001,9 @@ export const en = {
       client_mismatch: "This account belongs to another client.",
       same_account: "This is the same account.",
       plain_home:
-        "This account keeps its sessions in its own folder: the session cannot move.",
+        "The current or the chosen account keeps its sessions in its own folder: the session cannot move.",
       client_not_yet:
-        "Moving a Codex session to another account is not available yet.",
+        "The session can continue on another account only from the agent's tab, once the limit is reached.",
       move_in_progress: "This session is already moving.",
       history_conflict:
         "The chosen account already has a session with the same id.",
@@ -679,6 +1018,7 @@ export const en = {
       share_reached: "The project used up its share of this account's limit.",
       overflow_maximum_exceeded:
         "The chosen account exceeded its overflow maximum.",
+      account_held: "The chosen account is on hold.",
       unknown: "The session cannot be continued now.",
     } satisfies Record<Common_AdapterHandoverResumeReason | "unknown", string>,
     noteReasons: {
@@ -948,8 +1288,8 @@ export const en = {
     effort: "Effort",
     default: "Default",
     namedDefault: (model: string) => `Default · ${model}`,
-    latestFamily: (family: string) => `always the latest ${family}`,
     other: "Other model…",
+    notListed: "not in this account's list",
     custom: "Model ID",
     samePrice: "Same price",
     free: "Free",
@@ -963,10 +1303,12 @@ export const en = {
     outputRate: (usd: number) =>
       `${usd.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 6 })} per 1M output tokens`,
     listAsOf: (time: string) => `List as of ${time}`,
-    builtIn: (date: string) => `adehq list from ${date}`,
     configured: "From client settings",
     cached: "From client cache",
+    provider: "From the model provider",
+    client: "From the client",
     unavailable: "Model list unavailable",
+    fallback: "Use Default or enter a model ID.",
     refresh: "Refresh",
     refreshing: "Refreshing…",
     refreshed: "Model list refreshed",
@@ -995,7 +1337,19 @@ export const en = {
       start: "Start",
       changeAccount: "Switch account",
       limitLine: (account: string | null, reset: string | null) =>
-        `${account ? `Account ${account}` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
+        `${account ? `Account “${account}”` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
+      /** The role's state while its limit has reset and it stands (ADE-529). */
+      limitWasReset: "Limit reset",
+      /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
+      limitReset: (account: string | null, restart: boolean) =>
+        `The limit of ${account ? `account “${account}”` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
+      notRestarted: (reason: string) =>
+        `adehq did not restart it by itself: ${reason}.`,
+      goOn: "Restart and go on",
+      goOnWarning:
+        "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost.",
+      unsentHoldsMove:
+        "There may be unsent text in the terminal. The account changes by itself once you send it.",
       limitStartRefused:
         "Starting on this account is refused for now: switch accounts.",
       closeOptions: "Close options",
@@ -1003,7 +1357,26 @@ export const en = {
       stopNow: "Stop now",
       returnStopPending: "Stop pending",
       returnStopWarning: "Stopping now can discard a draft or a queued prompt.",
+      /** A lead or PM without an open wait (docs/contracts/tasks.md 9.2). */
+      deaf: "does not hear messages",
+      /** Under that mark in the role's own tab: what to do. */
+      deafAdvice: `The role is not waiting for team messages. Write to it in the terminal: after its answer ${appName} reminds it to listen.`,
       unreadMail: "Unread mail",
+      /** The mark by a role's name; its label names what is counted. */
+      unreadMailCount: (count: number) =>
+        counted(count, {
+          one: "unread",
+          few: "unread",
+          many: "unread",
+          other: "unread",
+        }),
+      unreadMailLabel: (count: number) =>
+        counted(count, {
+          one: "unread message",
+          few: "unread messages",
+          many: "unread messages",
+          other: "unread messages",
+        }),
       remove: "Remove role",
       more: "More actions",
       dialog: "Dialogue",
@@ -1018,11 +1391,24 @@ export const en = {
       dash: "—",
       default: "Default",
       limitReached: "Reached",
+      /** Always after its label "Limit". */
+      limitUnknown: "unknown",
+      limitUnread: `The limit is unknown: ${appName} could not connect its status line to Claude Code, and limit readings come through it.`,
       lost: "Interrupted",
       starting: "The agent is starting.",
       stopped: "The agent has stopped.",
       busy: "Wait for the current operation.",
       disconnected: "The core is disconnected.",
+      /** Once above the greyed items of the agent's menu (ADE-483). */
+      menuBusy: {
+        disconnected:
+          "The core is disconnected. These actions will be available once it reconnects.",
+        busy: "Another operation is running. These actions will be available when it finishes.",
+        handover:
+          "The agent is being handed over. These actions will be available when that ends or you stop the agent.",
+        starting:
+          "The agent is starting. These actions will be available once it has started.",
+      },
       pending: "The agent has yet to confirm the session.",
       unverified: "The session is unverified.",
       codexResumeUnavailable: "Resume is not available for Codex roles yet.",
@@ -1041,8 +1427,13 @@ export const en = {
       secondRole: "Add an agent",
       moveAction: "Move to another account",
       moveBlocked: (role: string) =>
-        `${role} is at its limit. No eligible account for an automatic move.`,
+        `${role}: limit reached. No eligible account for an automatic move.`,
+      moveHeld: (role: string, until: string) =>
+        `${role} cannot continue: the account is on hold until ${moment(until)}.`,
+      moveHoldEnded: (role: string) =>
+        `${role}: the account's hold has ended, start the agent again`,
       moveTo: "Account",
+      moveUnsentLoss: "Any unsent text left in the terminal will be lost.",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
       moveApply: "Move",
       moveClient: "Antigravity supports a single account.",
@@ -1051,14 +1442,17 @@ export const en = {
       moveFallback: (reason: string) =>
         `${reason} The account changes by replacing the agent with a handover.`,
       /** What “Change account…” does, under it in the menu. */
-      accountNote: {
-        move: "Moves the session to another account",
-        replace: "Opens the agent handover",
-      },
+      accountNote: "Moves the session to another account",
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
-      moveCodexTrustPending: `Open Codex on the target account and approve ${appName} hooks with /hooks, then retry.`,
+      moveSignedOut:
+        "No other account can take this session yet: sign in to one of those without extra charges first.",
+      /** For a session of Codex or Qwen Code; `moveFallback` adds what to do. */
+      moveFromPlainHome: `This session cannot move: its account was not created in ${appName} and keeps its sessions in its own folder.`,
+      moveOnlyCreated: `No other account can take this session: it moves only between accounts created in ${appName}.`,
+      movePlainHome: `The session cannot move: one of the two accounts keeps its sessions in its own folder, as an account not created in ${appName} does. To change the account, replace the agent: a new session gets the context.`,
+      moveCodexTrustPending: `The session cannot move yet: Codex has not approved ${appName}'s hooks in that account. Start an agent on that account, trust the hooks when Codex asks, then retry. If Codex does not ask, update it to 0.178 or later, or turn the hooks on with /hooks.`,
       moveSkipped: {
         home: "This account's folder is not available.",
         signed_out: "This account is signed out.",
@@ -1070,8 +1464,15 @@ export const en = {
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
         billing_route_unknown: "Subscription billing could not be verified.",
+        codex_trust_pending: `Codex has not approved ${appName}'s hooks in this account. Start an agent in it and trust the hooks when Codex asks.`,
+        account_held: "This account is on hold.",
+        slowed: "This account is close to its limit, and the rest is kept.",
         unavailable: "This account is unavailable for the move.",
       } as Partial<Record<string, string>>,
+      moveSkippedHeld: (until: string) =>
+        `This account is on hold until ${moment(until)}.`,
+      moveSkippedSlowed: (until: string) =>
+        `This account is close to its limit, and the rest is kept until ${moment(until)}.`,
       moving: "Input to the terminal is closed while the move runs.",
       moveStep: {
         waiting_turn_end: "Moving: waiting for the end of the turn",
@@ -1093,6 +1494,30 @@ export const en = {
       idle: "Idle",
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Waiting for the first message",
+      /** ADE-413: the consequence first, then the cause, then what to do. */
+      hookStatus: {
+        chip: "Work not visible",
+        reported: (time: string | null) =>
+          time ? `Session confirmed ${at(time)}` : "Session confirmed",
+        offInSettings: `${appName} cannot see what the agent is doing: hooks are off in Claude Code's settings. Turn them on and restart the agent.`,
+        off: (client: string) =>
+          `${appName} cannot see what the agent is doing: ${client} runs without the ${appName} hooks. Check the ${client} settings and restart the agent.`,
+        tooOld: (client: string) =>
+          `${appName} cannot see what the agent is doing: the ${client} version is too old or unknown. Update ${client} and restart the agent.`,
+        beforeStart: `At the start Codex will ask about ${appName}'s hooks: trust them, and ${appName} will see what the agent is doing and when it waits for you.`,
+        asks: `The agent waits for your answer: Codex asks whether to trust ${appName}'s hooks. Answer in the agent's tab: through the hooks ${appName} sees what the agent is doing.`,
+        asksShort: `Answer Codex about ${appName}'s hooks`,
+        notApproved: `${appName} cannot see what the agent is doing: Codex has not approved ${appName}'s hooks. Type /hooks in the agent's terminal, then turn the hooks on and trust them. If you have already sent a message, start a new session after that. If ${appName}'s hooks are not in the list, update Codex to 0.178 or later and restart the agent.`,
+        notRecognised: `${appName} cannot see what the agent is doing: it could not tell which Codex is running. Install Codex from the official site or through npm and restart the agent.`,
+        unmatched: `${appName} cannot see what the agent is doing: the agent reports another session, not the one ${appName} started. Restart it with a new session.`,
+        silent: `${appName} cannot see what the agent is doing: it has not reported yet. Check its tab.`,
+        causes: "Possible causes",
+        causeList: (client: string) => [
+          "The agent waits for an answer in the folder trust dialog.",
+          `Your organisation's rules or ${client} settings that ${appName} cannot read block the reports.`,
+          "The command that carries the agent's reports did not start.",
+        ],
+      },
       /** ADE-266 B2: the Dialogue's notice in short, while the state is unknown. */
       blocked: {
         missing: "Codex hooks missing",
@@ -1105,9 +1530,9 @@ export const en = {
       state: {
         starting: "Starting",
         running: "Running",
-        waiting_input: "Waiting for you",
+        waiting_input: "Idle",
         waiting_approval: "Waiting for approval",
-        at_limit: "At limit",
+        at_limit: "Limit reached",
         ended: "Stopped",
         unknown: "State unknown",
       },
@@ -1168,9 +1593,12 @@ export const en = {
         "You can start several roles in this project. Running agents will keep working.",
       teamConfirm: "Switch to team mode",
       waiting: {
-        waiting_input: "Answer the agent",
-        waiting_approval: "Approve the agent's action",
-        at_limit: "The agent hit its limit",
+        permission: "Approve the agent's action",
+        question: "Answer the agent",
+        limit: "Agent limit reached",
+        start_unconfirmed: "The agent's start is not confirmed",
+        resumed_idle: "Session resumed, write to the agent",
+        limit_reset: "Limit reset, write to the agent",
       },
       limits: "Agent limits",
       limitsLoading: "Finding the account…",
@@ -1224,6 +1652,10 @@ export const en = {
       partial: "Partial block",
       hostFile: "File on your computer",
       hostAddress: "Address on your computer",
+      table: "Table",
+      taskDone: "Done",
+      taskOpen: "Not done",
+      image: "Image",
     },
     screenReader: "Terminal screen reader",
     attach: "Attach",
@@ -1260,6 +1692,8 @@ export const en = {
     dialogue: {
       composer: {
         enable: "Write in Dialogue",
+        enableHint:
+          "Team messages wake the agent when it is running and idle. Idle compaction does not work in this mode.",
         versionMismatch:
           "This Claude Code version has not been verified for Dialogue yet. For now, you can write to the agent in the terminal.",
         preparing: "Preparing Claude Code for Dialogue…",
@@ -1279,6 +1713,8 @@ export const en = {
           start: "the copy did not start",
         },
         prepareAgain: "Retry",
+        otherClient:
+          "Write in Dialogue works only with Claude Code. Choose a Claude Code account or start the role in the terminal.",
         startsInTerminal:
           "The Claude Code copy for Dialogue is not ready, so the agent starts in the terminal.",
         label: "Message to agent",
@@ -1289,6 +1725,49 @@ export const en = {
         message: "Message",
         mail: "Inbox notice",
         permission: (tool: string) => `Allow ${tool}?`,
+        asksQuestion: "The agent asks a question",
+        requestMore: (fields: string) => `Also in the request: ${fields}`,
+        requestWhole: "Show the whole request",
+        requestLess: "Hide the whole request",
+        emptyText: "empty text",
+        onlySpaces: "only spaces and line breaks",
+        showWhole: "Show in full",
+        requestSize: (size: string) => `Request size: ${size}`,
+        startOf: (size: string) => `Only the start is shown, ${size} in all`,
+        loadingWhole: (done: string, all: string) =>
+          `Loading the request: ${done} of ${all}`,
+        wholeFailed:
+          "The whole request could not be loaded. Press “Show in full” to continue.",
+        requestEnded: "This request is already closed.",
+        openFirst: "To allow the request, open it in full first.",
+        outsideSandbox: "The command will run outside Claude Code’s sandbox.",
+        onlyBlanks: "only blank characters",
+        /** A blank's sign, its name and how many there are. */
+        blankCount: {
+          space: (sign: string, count: number) => `${sign} spaces: ${count}`,
+          tab: (sign: string, count: number) => `${sign} tabs: ${count}`,
+          line: (sign: string, count: number) =>
+            `${sign} line breaks: ${count}`,
+          return: (sign: string, count: number) =>
+            `${sign} carriage returns: ${count}`,
+          other: (sign: string, count: number) =>
+            `${sign} other invisible characters: ${count}`,
+        },
+        severalChoices: "You can choose more than one.",
+        ownAnswer: "Your own answer",
+        ownAnswerTo: (question: string) => `Your own answer to “${question}”`,
+        answerAll:
+          "Answer every question: choose an option or write your own answer.",
+        answer: "Answer",
+        /** Why a request can only be denied here. */
+        cannotAllow: {
+          cut: "The request is too large and is not shown in full, so it cannot be allowed here.",
+          large: "The request is too large, so it cannot be allowed here.",
+          limit:
+            "The request is over 1 MB, so it cannot be allowed here. Deny it and ask the agent to do this in parts.",
+          question:
+            "The agent’s question cannot be answered here: deny the request and write your answer as a message in the dialogue; the agent gets it after its current turn.",
+        },
         allow: "Allow once",
         deny: "Deny",
         sendFailed: "Send interrupted. Your draft is saved.",
@@ -1323,17 +1802,20 @@ export const en = {
       newBelow: "New messages",
       gap: "Part of the dialogue is shown: new messages are not added until you return to the latest.",
       user: "You",
+      fromRole: (title: string) => `Message from ${title}`,
+      fromSession: (name: string) => `Message from session ${name}`,
       agent: "Agent",
       call: "Call",
       callFailed: "The call failed",
       noResult: "No answer yet",
+      compacted: "Context compacted",
       result: "Result",
       error: "Error",
       truncated: "The text is cut.",
       codexSetup: {
         missing: `The ${appName} hooks are missing from this Codex home.`,
-        missingManaged: `The ${appName} hooks are missing from this Codex home. Open the account's projection in Accounts and check whether hooks.json was handed over to ${appName}.`,
-        approval_needed: `Open /hooks in Codex for this account and enable and approve the ${appName} hooks. Then start a new role session.`,
+        missingManaged: `${appName} cannot see this session: Codex runs without ${appName}'s hooks here. Update Codex to 0.178 or later and restart the agent: ${appName} passes its hooks to that Codex at the start.`,
+        approval_needed: `${appName} may not see what the agent is doing: Codex is not running all of ${appName}'s hooks. Start the agent if it is stopped, and trust the hooks when Codex asks in the terminal. If it does not ask, type /hooks, turn ${appName}'s hooks on, trust them and start a new session.`,
         approval_recorded: `Codex has saved an approval for the ${appName} hooks.`,
         unreadable: "The hook file could not be checked for this Codex home.",
         stopped: `The role is stopped. Dialogue will appear after you start the role and ${appName} confirms its session.`,
@@ -1365,6 +1847,13 @@ export const en = {
       },
     },
     inputError: "The terminal rejected input or a resize.",
+    /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
+    programCopy: {
+      offer: "The program in the terminal wants to copy text.",
+      copied: "Copied",
+      failed: "Could not copy: the browser did not allow it.",
+      tooLarge: "The program tried to copy more than 1 MB. Nothing was copied.",
+    },
   },
 
   projects: {
@@ -1519,11 +2008,125 @@ export const en = {
     dismissResult: "Dismiss run status",
     openOutput: "Open last run output",
   },
+  /** «Обзор»: what waits for the owner over all projects. */
+  waiting: {
+    kinds: {
+      proposals: "Proposals",
+      questions: "Questions",
+      permissions: "Agents waiting for you",
+      approvals: "Permissions: actions in adehq",
+      moves: "Blocked account moves",
+      merges: "Ready to merge",
+      ci: "Checks that need you",
+    },
+    /** Said where the kind's rows would stand. */
+    failed: {
+      proposals: (project: string) =>
+        `Could not read the proposals of “${project}”.`,
+      questions: (project: string) =>
+        `Could not read the questions of “${project}”.`,
+      permissions: () => "Could not read what agents ask permission for.",
+      approvals: () => "Could not read the approval requests.",
+      moves: () => "Could not read the blocked account moves.",
+      merges: (project: string) =>
+        `Could not check what is ready to merge in “${project}”.`,
+    },
+    /** On the row a pressed notification opened. */
+    fromNotice: "From the notification",
+    retry: "Retry",
+    loading: "Checking what is waiting for you…",
+    away: "Waiting for the adehq core.",
+    asksPermission: (role: string) => `${role}: your permission is needed`,
+    asksAnswer: (role: string) => `${role}: waiting for your answer`,
+    atLimit: (role: string) => `${role}: limit reached`,
+    startUnconfirmed: (role: string) => `${role}: start not confirmed`,
+    resumedIdle: (role: string) =>
+      `${role}: session resumed, write to the agent`,
+    limitReset: (role: string) => `${role}: limit reset, write to the agent`,
+    /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
+    restartObstacle: {
+      off: "restart after a limit reset is off in the role's settings",
+      other_authority: "adehq is not the one who brings this role back",
+      unsupported: "this client cannot be restarted with a message",
+      unverified: "the session is not confirmed",
+      metered: "the account can spend past its plan",
+      account_held: "the account is on hold",
+      home: "the account's folder is not usable",
+      already_restarted: "it was already restarted after this reset",
+      typed: "someone typed in the terminal after the agent stopped",
+      unsent: "the terminal may hold unsent text or a queued message",
+      background: "the agent's background command is still running",
+      background_unknown:
+        "it is not known whether background commands are left",
+      limit_again: "the account's limit is used up again",
+      no_reading: "there is no fresh limit reading",
+      gate: "the account's ceiling or the project's share is reached",
+      paused: "the project is paused",
+      refused: "a start is not allowed right now",
+    } satisfies Record<Common_RestartObstacle, string>,
+    asksAboutHooks: (role: string) =>
+      `${role}: Codex asks about ${appName}'s hooks`,
+    answerInTerminal: "Answer in the terminal",
+    openDialogue: "Open dialogue",
+    requestUnread: "Could not read the agent’s request.",
+    openTask: "Open task",
+    /** Why a task's checks need the owner. */
+    ciNeeds: {
+      failed: "checks failed, neither the author nor the PM is running",
+      not_started:
+        "a check has not started, neither the author nor the PM is running",
+      no_change:
+        "a check stands still, neither the author nor the PM is running",
+      approval: "a run waits for your approval",
+    },
+    /** «Обзор» under what waits: each project's agents and limits in short. */
+    now: {
+      title: "Projects right now",
+      stands: (count: number) => `${numbers.format(count)} stuck`,
+      works: (count: number) => `${numbers.format(count)} working`,
+      idle: (count: number) => `${numbers.format(count)} idle`,
+      stopped: "stopped",
+      lost: "interrupted",
+      noTask: "no task",
+      tasksLoading: "reading tasks…",
+      tasksFailed: "tasks not read",
+      openProject: "Open project",
+      openLimits: "Open the project’s limits",
+      left: (percent: string) => `${percent} left`,
+      reached: "limit reached",
+      unknown: "limit unknown",
+      noAccounts: "no accounts",
+      limitLoading: "reading limit…",
+      /** The rest of the card was read, so the line names the limits. */
+      limitsFailed: "Could not get the limits from the adehq core.",
+      others: (count: number) => `${numbers.format(count)} more`,
+      othersUnknown: (count: number) => `${numbers.format(count)} unknown`,
+      withoutAgents: (count: number) =>
+        `No agents: ${counted(count, {
+          one: "project",
+          few: "projects",
+          many: "projects",
+          other: "projects",
+        })}`,
+      noProjects: "No projects yet.",
+      /** Around the link to the section «Проекты». */
+      createIn: { before: "Create one in ", after: "." },
+      away: "No connection to the adehq core. Who is doing what is unknown for now.",
+      loading: "Loading projects…",
+    },
+    /** The count in the left panel, as it is read out. */
+    count: (count: number) => `Waiting for you: ${count}`,
+    countFailed: (count: number) =>
+      `Waiting for you: ${count}. Not everything could be read.`,
+  },
+
   ownerPages: {
     sections: "Agent sections",
     roles: "Roles",
     proposals: "Proposals",
     decisions: "Decisions",
+    /** An area of proposals and decisions that no role area names. */
+    product: "Product",
     status: "Status",
     open: "Open proposals",
     answered: "Answered proposals",
@@ -1655,7 +2258,7 @@ export const en = {
       starting: "Starting",
       running: "Running",
       waiting_approval: "Waiting for approval",
-      at_limit: "At limit",
+      at_limit: "Limit reached",
       ended: "Ended",
       exited: "Exited",
       lost: "Lost",
@@ -2077,6 +2680,9 @@ export const en = {
     task: {
       branch: "Branch",
       holder: "Currently with",
+      folder: "Folder",
+      noFolder: "No separate folder",
+      folderDeleted: "Folder deleted",
       updated: "Updated",
       path: "Task path",
       history: "Handoffs",
@@ -2243,6 +2849,23 @@ export const en = {
         failed: "failed",
         unavailable: "GitHub not answering",
       } satisfies Record<NonNullable<Task["ci"]>, string>,
+      /** Beside the CI state while a check stands still (tasks.md 5.3). */
+      standing: {
+        short: {
+          not_started: "not started",
+          no_change: "no change",
+          approval: "waiting for approval",
+        } satisfies Record<NonNullable<Task["ciStanding"]>["state"], string>,
+        not_started: (check: string, at: string) =>
+          `The check ${check} has not started. Nothing has changed since ${at}.`,
+        no_change: (check: string, at: string) =>
+          `The check ${check} started, but nothing has changed since ${at}.`,
+        approval: (check: string, at: string, yours: boolean) =>
+          yours
+            ? `GitHub holds ${check} until you approve it, since ${at}.`
+            : `GitHub holds ${check} until a person approves it, since ${at}.`,
+        open: "Open on GitHub",
+      },
       mergeItems: "Merge conditions",
       mergeWhole: "Conditions for the whole merge",
       memberItems: (key: string) => `Conditions of task ${key}`,
@@ -2567,6 +3190,8 @@ export const en = {
       handStarted: "Started by hand",
       makeAgent: "Make it the project agent",
       startNewAgent: "Start a new agent",
+      makeAgentReason:
+        "We couldn’t find a conversation to continue from this plain terminal.",
       makeAgentAlternative: "You can start a new session with the same client.",
       adoptionHint:
         "The terminal will stop, and the project agent will resume the conversation.",
@@ -2972,6 +3597,7 @@ export const en = {
       create: "Yes, create",
       demo: "This demo does not create a project.",
     },
+    introductions,
     core: {
       existingHint: "A folder with a Git repository on this computer",
       path: "Repository folder",
@@ -3099,6 +3725,20 @@ export const en = {
         approval: "approvals with you",
       } satisfies Record<StandingReason, string>,
       firstPrompt: "with a first task",
+      introduction: "Introduction",
+      introductionHint:
+        "It only chooses the text below. The role keeps the same rights.",
+      firstTaskHint:
+        "The role gets this text as its first message. You can edit it, add an assignment or clear it to send nothing.",
+      firstTaskNow: (name: string) =>
+        `The ${name} reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.`,
+      firstTaskNone: (name: string) =>
+        `The ${name} starts without a message and waits for you to write.`,
+      agentIntroduction: "Introduction for the agent",
+      agentIntroductionHint:
+        "The agent reads this text with your first message. Until then it does nothing and uses none of your limit. You can edit the text or clear it.",
+      agentIntroductionUnchecked:
+        "We have not yet checked whether Antigravity reads this introduction. Put anything important in your first message.",
       repository: {
         branch: (branch: string, head: string) =>
           `Repository: branch ${branch}, commit ${head}`,
@@ -3256,11 +3896,24 @@ export const en = {
       agentState: {
         starting: "starting",
         running: "working",
-        waiting_input: "waiting for you",
+        waiting_input: "idle",
         waiting_approval: "waiting for approval",
-        at_limit: "at its limit",
+        at_limit: "limit reached",
         ended: "stopped",
         unknown: "status unknown",
+      },
+      /** What a role waits for the owner with (docs/contracts/waiting.md). */
+      waits: {
+        permission: "waiting for approval",
+        question: "waiting for an answer",
+        hooks_question: "waiting for an answer",
+        limit: "limit reached",
+        move_blocked: "limit reached",
+        account_held: "account on hold",
+        hold_ended: "start again",
+        start_unconfirmed: "start not confirmed",
+        resumed_idle: "session resumed, needs a message",
+        limit_reset: "limit reset, needs a message",
       },
     },
     badge: {
@@ -3326,11 +3979,6 @@ export const en = {
       } satisfies Record<WaitingKind, string>,
       questions: "Questions for you",
       openTerminal: "Open terminal",
-      pm: {
-        waiting_input: "The PM is waiting for your input",
-        waiting_approval: "The PM is waiting for approval",
-        at_limit: "The PM reached a limit",
-      },
       question: (from: string, question: string) =>
         `Question from ${from}: ${question}`,
       openTask: (key: string) => `Open task ${key}`,
@@ -3376,7 +4024,6 @@ export const en = {
       stagesLabel: "Run stages",
       jobsEmpty: "No jobs reported yet.",
       jobsUnavailable: "Job details are unavailable.",
-      headline: (branch: string, run: string) => `${branch} ${run}`,
       state: {
         queued: "queued",
         running: "in progress",
@@ -3410,6 +4057,11 @@ export const en = {
         `${numbers.format(count)} of ${numbers.format(total)} failed`,
       took: (duration: string) => `in ${duration}`,
       moreLive: (count: number) => `${numbers.format(count)} more running`,
+      manual: "started manually",
+      old: "old, not counted",
+      more: (count: number) => `${numbers.format(count)} more`,
+      sameState: (count: number) =>
+        `${counted(count, { one: "more run", few: "more runs", many: "more runs", other: "more runs" })} in this state`,
       liveTitle: "Running now",
       allRuns: "All runs",
     },
@@ -3509,7 +4161,7 @@ export const en = {
     },
     ciTab: {
       title: "CI runs",
-      latest: "Latest run",
+      latest: "Branch status",
       history: "Default branch runs",
       duration: (value: string | null) => value ?? "in progress",
     },
@@ -3528,6 +4180,14 @@ export const en = {
       resetLayoutHint:
         "Restore the default order, size, and visibility of overview blocks.",
       layoutReset: "Overview layout reset.",
+      /** core-ipc 24.1: the terminal history of the project's terminals. */
+      terminals: "Terminals",
+      historyHint: (fallback: number, most: number) =>
+        `Default ${numbers.format(fallback)}, at most ${numbers.format(most)}: the core keeps each terminal's history in memory. A new value applies to terminals opened after the change.`,
+      historySave: "Save",
+      historySaved: "Terminal history length saved.",
+      historyLines: (lines: number) => numbers.format(lines),
+      historyOwnerOnly: "Only adehq on the computer changes it.",
       remove: "Remove the project from adehq",
       removeTitle: "The project in adehq",
       removeHint:
@@ -3918,7 +4578,7 @@ export const en = {
       forecast: {
         lasts_until_reset: "Lasts until reset",
         runs_out_before_reset: "Runs out before reset",
-        not_enough_data: "Not enough data",
+        not_enough_data: "Forecast: not enough data",
         riskShort: (time: string | null) =>
           time ? `runs out ${at(time)}` : "runs out before reset",
         pace: (rate: number, minutes: number) =>
@@ -4049,6 +4709,11 @@ export const en = {
         "the client is missing or outdated, the account folder is not suitable, the run failed, or the report is incomplete; adehq does not tell these apart",
       incomplete: "Not all windows were read",
       classes: { five_hour: "5h", week: "Week" },
+      /** The model groups Antigravity limits together, by its own names. */
+      groups: {
+        "Gemini Models": "Gemini",
+        "Claude and GPT models": "Claude and GPT",
+      } as Partial<Record<string, string>>,
       names: { quota: "Quota", spend_limit: "Spend limit", month: "Month" },
       resets: (time: string) => `resets ${moment(time)}`,
       notLater: (time: string) => `by ${moment(time)}`,
@@ -4087,6 +4752,42 @@ export const en = {
       noCurrentWindow: "windows have reset, no new data",
       unknown: "no data",
       qwenShare: "share not counted: the Qwen Code quota has no window start",
+      pace: {
+        slowed: "Slowed down",
+        room: (percent: string) => `${percent} left for new agents`,
+        noRoom: "No room for new agents",
+        here: "here",
+        onTheseModels: "on these models",
+        until: (time: string | null) =>
+          time ? `until ${moment(time)}` : "until the limit resets",
+        no_room: (window: string, used: string, until: string, place: string) =>
+          `${window}: ${used} used. New agents do not start ${place} ${until}.`,
+        reserve_reached: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: ${used} used, and you keep the rest in reserve. New agents do not start ${place} ${until}.`,
+        new_worker_room: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: ${used} used, and the rest is kept for work already started. New agents do not start ${place} ${until}.`,
+        high_risk_margin: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: ${used} used. Important tasks do not start ${place} ${until}: the limit may not be enough to finish them.`,
+        claude_week_spare: (used: string, until: string) =>
+          `Week: ${used} used. If another Claude account has used less than ${percentOf(50)}, new agents take that one first ${until}.`,
+        weekly_pace: (end: string, reset: string) =>
+          `At this rate the weekly limit runs out at about ${moment(end)}, before its reset ${at(reset)}. New agents take another suitable model first if there is one.`,
+      },
       until: (time: string) => `until ${moment(time)}`,
     },
     spend: {
@@ -4438,6 +5139,8 @@ export const en = {
       noModel: "Required model or effort unavailable",
       clientUnavailable: "Client or platform path unavailable",
       billing: "Subscription route unverified",
+      held: "Account on hold",
+      paused: "The project is paused",
       noCandidate: "No eligible account",
       noRoles: "Add a role to preview account selection.",
       resume: "Can continue the session if the client verifies the move",
@@ -4459,8 +5162,10 @@ export const en = {
       homePolicy:
         "Accounts use their existing folders. Keep those folders available after switching. Check sign-in separately.",
       deferred:
-        "API budgets, routing weights, credit rules, recovery and compaction are deferred. Imported sessions remain pending. The import starts no clients.",
+        "API budgets, account weights, credit rules and recovery are not imported. Imported sessions remain pending. The import starts no clients.",
       notImported: "Not imported",
+      withoutEffect: `These rules have no effect in ${appName}`,
+      withoutEffectHelp: `The files set budgets, limits or prohibitions that ${appName} does not apply. Set the ones you need before you switch.`,
       refreshed: "Preview refreshed. Choices for unchanged rows were kept.",
       removed: (rows: string) => `Removed from the preview: ${rows}`,
       rowChanged: "New or changed since the previous preview. Review this row.",
@@ -4497,12 +5202,8 @@ export const en = {
       makeDefault: "Use as this client's first default",
       default: "Client default",
       ceiling: "Subscription ceiling (%)",
-      ceilingHint: (
-        cap: number,
-        reserve: number | null,
-        threshold: number | null,
-      ) =>
-        `Suggested ${cap}%. Reserve ceiling ${reserve ?? "unset"}, Claude switch ceiling ${threshold ?? "unset"}.`,
+      ceilingHint: (cap: number) =>
+        `Suggested ${cap}%: at this usage the router switches Claude accounts.`,
       paused:
         "A zero ceiling is a persistent hold. Change it in Accounts to resume use.",
       change: (before: string, after: string) => `Preview ${before} → ${after}`,
@@ -4510,6 +5211,7 @@ export const en = {
         "Applying this order saves it as the project's account plan. Roles can start automatically only on accounts in the plan. A ceiling can stop a running generation. The import skips overflow rules, credit rules and timed holds.",
       adoptPlan: "Applying this list sets up the project's account plan",
       keepPlan: "The project keeps using its account plan",
+      proposedPlan: "Proposed account plan",
       oldShare: (share: string) =>
         `The old project share (${share}) also covered other windows. Check the separate 5-hour share.`,
       switchChange: (before: boolean, after: boolean): string =>
@@ -4520,18 +5222,24 @@ export const en = {
           : after
             ? "Automatic switching will turn on."
             : "Automatic switching will turn off.",
+      switchPreview: (enabled: boolean): string =>
+        enabled
+          ? "Automatic switching is on in this proposal."
+          : "Automatic switching is off in this proposal.",
       byKind: "First choices by task",
       candidateNote:
         "Accounts are listed in order for the first matching model. At launch, adehq checks model access, sign-in and available quota. Reviews also depend on the author.",
       noCandidate: "No matching account",
-      standingHelp: (clients: string) =>
-        `Confirmation saves the selected plan even without a match. To start these roles automatically, add an available account for ${clients} to the plan.`,
-      standingFallback:
-        "You can save the plan. Check the client in the model rules and add an available account for it.",
+      standingHelp: (clients: string, willSave = true) =>
+        `${willSave ? "Confirmation saves the selected plan even without a match. " : ""}To start these roles automatically, add an available account for ${clients} to the plan.`,
+      standingFallback: (willSave: boolean) =>
+        `${willSave ? "You can save the plan. " : ""}Check the client in the model rules and add an available account for it.`,
       pinUpdate: "The import will save this account plan for the project.",
       pinKeep:
         "The import will leave this project's account settings unchanged.",
       pinUnchanged: "This project's account plan already matches.",
+      pinPendingReview: (review: string) =>
+        `Draft changed. Select “${review}”.`,
       pinSkip: "The import will skip this project's account plan.",
       skipPlan: "Skip this project's account plan",
       sourceOrder: "Source order",
@@ -4552,10 +5260,112 @@ export const en = {
       share: "Project subscription share (%)",
       project: "Project",
       session: "Pending session",
-      effortDeferred:
-        "Source effort needs a supported native model. The native effort is kept.",
+      take: "Take from the router",
+      keepOwn: "Keep",
+      left: (count: number) => `Left to choose: ${count}`,
+      rules: {
+        title: "Model selection rules",
+        intro:
+          "The router has different rules. For each one, take the router's or keep yours.",
+        now: (value: string) => `In ${appName} now: ${value}`,
+        router: (value: string) => `In the router: ${value}`,
+        fable: "Fable models",
+        allowed: "allowed",
+        notAllowed: "not allowed",
+        effort: "Highest effort",
+        noLevel: (level: string) =>
+          `${appName} rules have no ${level} level; max is used instead.`,
+        claudeReserve: "Save the weekly Claude limit",
+        reserveOn: (kinds: string) =>
+          kinds ? `yes, staying on Claude: ${kinds}` : "yes",
+        reserveOff: "no",
+        burst: "New sessions per account in 20 minutes",
+        burstHelp: "If the number was changed for a while, keep yours.",
+        burstNone: `The router has 0, no new sessions. The lowest value in ${appName} is 1, so the rule is not imported.`,
+        accountReserve: (account: string) => `Reserve of “${account}”`,
+        accountReserveHelp: (percent: number) =>
+          `With ${percent}% or less left, no new work starts and started work goes on.`,
+        project: (project: string) => `Project “${project}”`,
+        paused: "paused",
+        active: "active",
+        pauseHelp: `While paused, ${appName} starts no agents by the plan.`,
+        createsFile: `The current list of models per kind of work is saved with the rules. New versions of ${appName} will not change it.`,
+        damaged:
+          "The selection rules file is damaged, so rules cannot be imported. Fix it in Settings.",
+        saved: (count: number) => `Selection rules saved: ${count}.`,
+        notSaved: `The selection rules are not saved. ${appName} still uses the old rules.`,
+        saveAgain: "Save the rules again",
+        changed:
+          "The selection rules changed during the import. Open the import again and compare them.",
+        expired: "Open the import again and compare the selection rules.",
+      },
+      /** What a rule without effect is about, beside its place in the files. */
+      fields: {
+        noClaudeReviews: "Claude does no reviews",
+        standingAstra: "Separate effort for standing roles on Astra",
+        grantOnly: "The API key spends its grant only",
+        ceiling: "Spending ceiling",
+        exclude: "Who gets no grant work",
+        dutyNotes: "Notes for the duty agent",
+      },
+      reread: {
+        title: "After the context is compacted",
+        corrections: "Corrections",
+        restart: "State",
+        notChosen: "Not chosen",
+        left: "Not reread:",
+        enabled: (setting: string) =>
+          `After its context is compacted, the role gets these files. The import turns on “${setting}”.`,
+        incomplete:
+          "The role gets no files after compaction until both are chosen.",
+        kept: "This role already has both files chosen. The import does not change them.",
+        client: (client: string) =>
+          `${appName} does not bring files back after compaction in ${client}.`,
+        standingOnly: "Only a standing role gets files after compaction.",
+        tooLong: (limit: number) =>
+          `More than ${limit} files to reread. The import leaves them out.`,
+        project: (project: string) => `Project “${project}”: rule files`,
+        none: "none",
+        decisions: "decisions",
+        noDecisions: "no decisions file",
+        projectHelp: (setting: string) =>
+          `Roles with “${setting}” turned on get these files.`,
+        whole:
+          "The whole file is used, not single sections. The role gets the beginning and is told to read the rest.",
+        outside: "outside the project folder, not imported.",
+        native: "Claude rereads it itself.",
+        missing: "the file is missing, not imported.",
+        notMarkdown: (file: string) =>
+          `The decisions file ${file} is not imported: ${appName} reads only .md.`,
+      },
+      model: {
+        question: (role: string) => `Model and effort of “${role}”`,
+        row: (model: string | null, effort: string | null) =>
+          model
+            ? `Model: ${model}${effort ? `, effort ${effort}` : ""}`
+            : `Effort: ${effort ?? "default"}`,
+        pair: (model: string | null, effort: string | null) =>
+          `${model ?? "default model"}${effort ? `, effort ${effort}` : ""}`,
+        now: (pair: string) => `Now: ${pair}`,
+        router: (pair: string) => `In the router: ${pair}`,
+        notListed: (client: string) =>
+          `${client} does not list this model for the account.`,
+        notChecked:
+          "The import did not check whether the account has this model.",
+        effortUnsupported: (client: string, effort: string) =>
+          `${client} has no ${effort} effort level; the default is used.`,
+        startWith: "Start with it",
+        clientDefault: (client: string) => `Default model of ${client}`,
+      },
+      byPlan: "By the project's plan",
+      byPlanHelp: "The plan picks the model and effort.",
+      ownAccount: (plan: boolean) =>
+        `The role will start on this account.${plan ? " You can return it to the plan when you start it." : ""}`,
       roleKey: "Role key (pm, lead or a worker slug)",
       useKey: "Confirm this role key",
+      standing: "Standing role",
+      standingRoleHelp:
+        "A standing role keeps running after it returns a task.",
       roleAccount: "Role account",
       suggested: "Suggested",
       seats: {
@@ -4566,8 +5376,38 @@ export const en = {
         reviewer: "Reviewer",
         agent: "Agent",
       },
-      receipt: (accounts: number, pins: number, roles: number) =>
-        `Saved ${accounts} accounts, ${pins} project settings and ${roles} roles.`,
+      language: {
+        copied: (language: string) => `Answer language: ${language}`,
+        kept: (language: string) =>
+          `Answer language: ${language}. The role already has it, and the import keeps it.`,
+        unknown: (role: string) =>
+          `compact.json, sessions[].language, role “${role}”: ${appName} does not know this language. The role's answer language stays as it is.`,
+        clientUnavailable:
+          "Answer language: not available for this client yet. The import does not save it.",
+        saved: "Answer language saved for these roles:",
+      },
+      permission: {
+        row: (permission: string) => `Permissions: ${permission}`,
+        saved: "Permissions of these roles:",
+      },
+      /** Names what was saved; an import that changed nothing names all three. */
+      receipt: (accounts: number, pins: number, roles: number) => {
+        const nothing = accounts + pins + roles === 0;
+        const saved = [
+          ...(nothing || accounts > 0
+            ? [`${accounts} ${accounts === 1 ? "account" : "accounts"}`]
+            : []),
+          ...(nothing || pins > 0
+            ? [`${pins} ${pins === 1 ? "project setting" : "project settings"}`]
+            : []),
+          ...(nothing || roles > 0
+            ? [`${roles} ${roles === 1 ? "role" : "roles"}`]
+            : []),
+        ];
+        return `Saved ${[saved.slice(0, -1).join(", "), saved.at(-1)]
+          .filter(Boolean)
+          .join(" and ")}.`;
+      },
       dispositions: {
         new: "New",
         reuse: "Reuse",
@@ -4583,7 +5423,6 @@ export const en = {
           "Choose the regular file with this exact name.",
         file_too_large: "The file exceeds the import size limit.",
         malformed_json: "Invalid JSON.",
-        unknown_field: "Unrecognized field.",
         unsupported_version: "This source version is unsupported.",
         duplicate_key: "Duplicate key.",
         duplicate_id: "Empty or duplicate source ID.",
@@ -4607,6 +5446,8 @@ export const en = {
         expected_path_string_or_object: "Expected a path string or object.",
         source_changed: "The selected files changed. Preview them again.",
         destination_changed: `${appName} settings or folder identities changed. Review a new preview.`,
+        rules_not_written:
+          "The rules file could not be written. Nothing was saved.",
         preview_expired: "This preview expired. Review it again.",
         choices_required:
           "Complete the required choices and review them again.",
@@ -4626,8 +5467,6 @@ export const en = {
           "Choose a zero subscription ceiling or skip this held account.",
         invalid_ceiling:
           "Use a whole-number subscription ceiling from 0 to 100.",
-        project_paused:
-          "The source project is paused. Skip this row or lift the source pause.",
         duplicate_project: "Multiple pins match this project.",
         project_unavailable: `Register or repair the project in ${appName}, then preview again.`,
         pin_empty:
@@ -4639,6 +5478,8 @@ export const en = {
         choose_role_project: "Choose the role’s project.",
         source_project_unavailable: `Register the role’s source project in ${appName}, then review again.`,
         choose_role_account: "Explicitly select the role’s account.",
+        choose_role_model: "Choose which model the role starts with.",
+        invalid_model: "The model name is not valid.",
         duplicate_role_key: "Multiple roles claim this project key.",
         ambiguous_seat: "Choose PM, lead or a worker key.",
         invalid_role_key: "Use pm, lead or a valid worker slug.",
@@ -4654,6 +5495,130 @@ export const en = {
         read_path_not_absolute:
           "Role read paths must be absolute or start with the home shorthand.",
       },
+    },
+    own: {
+      title: "Your skills and rules",
+      lead: `Choose one folder, and ${appName} copies its skills and rules into every Claude Code and Codex account it created. You confirm once for all of them. ${appName} never changes your folder.`,
+      unavailable:
+        "Copying your own skills and rules into accounts is not available on Windows yet.",
+      dialog: "Folder with your skills and rules",
+      choose: "Choose a folder",
+      chooseOther: "Choose another folder",
+      inUse: (skills: number, rules: number) =>
+        `Confirmed: ${skillsAndRules(skills, rules)} from`,
+      off: "Switched off. Last folder:",
+      folder: {
+        same: "The folder has not changed since you confirmed it.",
+        changed:
+          "The folder now differs from the version you confirmed. That version stays in force for the accounts until you look at the changes and confirm them.",
+        gone: "The folder is not there any more. The version you confirmed stays in force for the accounts.",
+        unusable:
+          "The folder cannot be read now. The version you confirmed stays in force for the accounts.",
+      },
+      review: "Look at the changes",
+      back: "Go back to the version before",
+      again: "Switch on again",
+      turnOff: "Switch off",
+      askBack: (version: Common_OwnSkillsVersion) =>
+        `All accounts go back to the version you confirmed on ${ownVersion(version)}. You can return to the present one the same way.`,
+      askAgain: (version: Common_OwnSkillsVersion) =>
+        `All accounts get the version you confirmed on ${ownVersion(version)}.`,
+      askOff: `${appName} removes only what it copied into the accounts. Your folder stays as it is.`,
+      waits:
+        "An account with open agents gets the change after all of its agents are closed.",
+      working: "Working…",
+      unread: "Could not read which skills and rules the accounts have.",
+      reviewTitle: "What will be copied from the folder",
+      changesTitle: "What will change in the accounts",
+      moved:
+        "The folder changed while you were looking. This is what it holds now.",
+      nothing: "There is nothing here that can be copied.",
+      noChanges:
+        "The skills and rules are the same as in the version you confirmed.",
+      copied: (count: number) => `Will be copied (${count})`,
+      change: {
+        added: (count: number) => `Added (${count})`,
+        changed: (count: number) => `Changed (${count})`,
+        removed: (count: number) => `Removed (${count})`,
+      },
+      same: (count: number) => `Without changes (${count})`,
+      leftOut: (count: number) => `Not copied (${count})`,
+      kinds: {
+        skill: (count: number) => `Skills (${count})`,
+        rule: (count: number) => `Rules (${count})`,
+      },
+      only: (client: string) => `only for ${client}`,
+      everywhere: {
+        all: "It was limited to some files. In the accounts it applies everywhere.",
+        codex:
+          "It is limited to some files. In Codex it applies everywhere, because Codex has no such limit.",
+      },
+      dropped: "These settings do not reach the copy:",
+      file: { added: "new file", changed: "changed", removed: "removed" },
+      inside: "File:",
+      setting: "Look at:",
+      stays: "Copied instead is the skill in the folder",
+      why: {
+        credential: "Has a file with the name of a key, a token or a sign-in.",
+        hooks: `Holds hooks. ${appName} does not copy hooks.`,
+        mcp: `Holds MCP servers. ${appName} does not copy them.`,
+        link: `Is a link to another place. ${appName} does not follow links.`,
+        no_skill_file: "Has no SKILL.md file.",
+        no_description: "SKILL.md has no name or no description at the top.",
+        same_name:
+          "Another skill has the same name, and an account can hold only one of them.",
+        unreadable: "The settings at the top of the file cannot be read.",
+        too_large: "Is too large.",
+        unsupported: `Asks for something ${appName} does not set up in accounts.`,
+        other_client: "Is meant for programs other than Claude Code and Codex.",
+        other: "Is neither a skill nor a rule.",
+      },
+      never:
+        "Hooks and MCP servers are never copied, and neither are keys, tokens and sign-in files.",
+      checked: `${appName} knows such files by their names. It does not find a key pasted into ordinary text, so look through your files yourself.`,
+      goesTo: (accounts: readonly string[]) =>
+        `The copy goes to every account ${appName} created: ${accounts.join(", ")}. Accounts you create later get it too.`,
+      noAccounts: `There is no Claude Code or Codex account ${appName} created yet. Each one you create gets the copy.`,
+      adopted: "Accounts you added from your own folders stay as they are.",
+      download: `The first copy downloads two programs ${appName} needs for it, Node and Rulesync, from their official sites.`,
+      copy: "Copy to all accounts",
+      apply: "Apply to all accounts",
+      accounts: "Your skills and rules in the accounts",
+      state: {
+        current: "Has the confirmed version",
+        applying: "The change is being written",
+        waiting: "Waits until all of these agents are closed:",
+        paused: `The copied files were changed in the account's folder. ${appName} writes nothing there until you decide.`,
+      },
+      outside: (client: string) =>
+        `Waits: ${client} runs with this account outside ${appName}. Close it there.`,
+      unnamed: "An agent without a name",
+      removeFirst: `${appName} does not open this and cannot replace it. Remove it yourself:`,
+      restore: `Put ${appName}'s copy back`,
+      askRestore: (label: string) =>
+        `Put ${appName}'s copy back into the account “${label}”? Everything that was changed in these files and folders will be lost: ${appName} does not save it.`,
+      askRestoreAgain:
+        "The files changed again, so the copy was not put back. This is what is changed now.",
+      restoreBusy:
+        "The copy was not put back. Close all agents of this account and try again.",
+      failed: (reason: string | null): string =>
+        reason === "rulesync"
+          ? "The copy could not be prepared. If Node and Rulesync were being downloaded, check the connection."
+          : "The copy could not be written into the account's folder.",
+      retry: "Try again",
+      refusedFolder: "The folder",
+      refusedWhy: "cannot be chosen:",
+      refused: {
+        gone: "it is not there.",
+        unreadable: "it cannot be read.",
+        client_home: `an agent program or ${appName} works in it. Choose a folder of your own.`,
+        nothing_there:
+          "it has no skills and no rules to copy. They are looked for in the folders skills and rules inside it.",
+        other_folders:
+          "its Rulesync settings read other folders as well. Choose the folder that holds the skills and rules themselves.",
+      },
+      copyFailed: `${appName} could not read or write its copy of your skills and rules.`,
+      noPrevious: "There is no earlier version to go back to.",
     },
     generator: {
       title: "Who updates this folder?",
@@ -4920,8 +5885,6 @@ export const en = {
       noAnswer: "No answer",
       toggle: (count: number) => `Found: ${count}`,
       about: "About found and new folders",
-      codexWrites:
-        "The check starts Codex in this folder: it writes its own state files there (state databases and logs).",
       codexWritesAll:
         "“Check sign-in” starts Codex in the folder: it writes its own state files there (state databases and logs).",
       shared:
@@ -5584,7 +6547,7 @@ export const en = {
         `The consent for “${account}” is saved; whether the request was approved is not known yet.`,
       keptDismiss: "Got it",
       termsChanged: (account: string, overage: string) =>
-        `The terms changed after the request: “${account}” now reads “${overage}”. This card gives no consent, and a start on it will not pass: the agent needs a new request.`,
+        `The terms changed after the request: “${account}” now reads “${overage}”. A start on this request will no longer go through. Deny it. If the start is still needed, ask for a new request: it will show the current terms.`,
       now: (value: string) => `now: ${value}`,
       unknownAccount: "account not found",
       allProjects: "All projects",
@@ -5619,7 +6582,7 @@ export const en = {
       contextUsed: (percent: number) => `Context ${percent}%`,
       restartPath: "Restart instructions file",
       correctionsPath: "Corrections file",
-      rereadHint: "Applies after relaunch on a qualified Claude Code session.",
+      rereadHint: "Takes effect after the role is restarted.",
       rereadSaved: "Compaction reread settings saved.",
     },
     projectCompaction: {
@@ -5677,6 +6640,9 @@ export const en = {
         settling: "for the old process to end",
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
+        account_held: "for the account's hold to end",
+        project_paused: "for the project's pause to be lifted",
+        invalid_pick_policy: "for the model selection rules to be fixed",
       } as Record<string, string>,
       nextCheck: (at: string) => `next check ${moment(at)}`,
       causes: {
@@ -5693,6 +6659,8 @@ export const en = {
         attempts: "three attempts failed",
         deadline: "eight days passed",
         no_evidence: "no limit reading for a day",
+        project_paused: "the project is paused",
+        invalid_pick_policy: "the model selection rules cannot be read",
         crash_budget: "three crash recoveries today",
         possible_survivors: "the old process may still run",
         unverified: "the session is not confirmed",
@@ -5724,6 +6692,8 @@ export const en = {
         reason: string | null,
         at: string,
       ) => `${outcome} ${cause}${reason ? `: ${reason}` : ""}, ${moment(at)}`,
+      restarted: (at: string) =>
+        `adehq restarted the role after a limit reset, ${moment(at)}`,
       saved: (title: string) => `“${title}”: recovery saved.`,
     },
     mode: {

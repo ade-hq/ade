@@ -1677,3 +1677,37 @@ fn qwen_without_a_reading_can_start_on_an_overflow_row_without_a_maximum() {
         assert_eq!(refusal.details["reason"], "overflow_maximum_unknown");
     });
 }
+
+/// accounts.md 4.2: the stored verdict goes by the move bound, and a start compares the windows.
+#[test]
+fn a_start_compares_the_windows_of_a_whole_reading() {
+    use crate::{accounts::limits::Policy, pick::Room};
+    let nothing_saved = Policy::default();
+    let mut saved = Policy::default();
+    saved.room_percent = Room(Some(90));
+    let reset = AS_OF + HOUR;
+    let read = |policy: &Policy, used: f64, complete: bool| {
+        let window = raw("five_hour", Some(used), Some(reset), None, used >= 100.0);
+        let reading = policy.reading(LimitSource::ClaudeStatusline, vec![window], complete, AS_OF);
+        let start = policy.start_verdict(Some(&reading), AS_OF);
+        (reading.verdict, reading.incomplete, start)
+    };
+    use LimitVerdict::{Full, Room as Open, Unknown};
+    assert_eq!(read(&nothing_saved, 90.0, true), (Open, false, Open));
+    assert_eq!(read(&nothing_saved, 93.0, true), (Full, false, Open));
+    assert_eq!(read(&nothing_saved, 98.0, true), (Full, false, Full));
+    assert_eq!(read(&saved, 90.0, true), (Open, false, Open));
+    assert_eq!(read(&saved, 93.0, true), (Full, false, Full));
+    // A window was left out: nothing says that it has room.
+    assert_eq!(read(&nothing_saved, 50.0, false), (Unknown, true, Unknown));
+    assert_eq!(read(&nothing_saved, 93.0, false), (Full, true, Unknown));
+    assert_eq!(read(&nothing_saved, 98.0, false), (Full, true, Full));
+
+    let window = raw("five_hour", Some(93.0), Some(reset), None, false);
+    let reading = nothing_saved.reading(LimitSource::ClaudeStatusline, vec![window], true, AS_OF);
+    assert_eq!(
+        nothing_saved.start_verdict(Some(&reading), reset + 1),
+        Unknown
+    );
+    assert_eq!(nothing_saved.start_verdict(None, AS_OF), Unknown);
+}

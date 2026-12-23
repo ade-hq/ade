@@ -8,13 +8,15 @@ use std::{
 };
 
 use ade_platform::{
-    Environment, ExitStatus, LaunchSpec, PipedStdio, Platform, Signal, Stage, quote_hook_argument,
+    Environment, ExitStatus, HostOs, LaunchSpec, PipedStdio, Platform, Signal, Stage, hook_entry,
+    host_os,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::Generation;
+use super::{Generation, status_line::first_choice};
 use crate::{
+    agents::checkout::main_checkout,
     ipc::{error, internal},
     supervisor::{Service, timestamp},
     wire::{
@@ -39,6 +41,9 @@ const EVENTS: &[&str] = &[
     "Notification",
     "SessionEnd",
 ];
+/// The first version with the `Interrupt` hook. An older one stops at a warning dialog for the
+/// name, before the session starts, so an unattended start would hang there.
+const INTERRUPT_VERSION: (u32, u32, u32) = (2, 1, 335);
 
 pub struct LaunchAccount {
     pub account_id: String,
@@ -99,11 +104,7 @@ impl LaunchAccount {
             let (program, version) = Self::qualified_opencode(platform, cwd, &scoped)?;
             (program, Some(version))
         } else {
-            // Kept Codex accounts use launch-scoped hooks on supported clients.
-            let probe = client.launch_version_probe
-                || (args.client == AccountClient::Codex
-                    && account.projection != crate::wire::accounts::Projection::Ade);
-            Self::program(service, args.client, cwd, env, probe)?
+            Self::program(service, args.client, cwd, env, client.launch_version_probe)?
         };
         Ok(Self {
             account_id: resolution.binding.account_id,
@@ -127,14 +128,7 @@ impl LaunchAccount {
             .then(|| service.preferred_codex_launcher())
             .flatten();
         let program = preferred
-            .map_or_else(
-                || {
-                    platform
-                        .shells
-                        .resolve_program(OsStr::new(client.program()), env)
-                },
-                Ok,
-            )
+            .map_or_else(|| crate::clients::start::find(platform, client, env), Ok)
             .map_err(|_| client_not_installed(client))?;
 
         let version = probe
@@ -216,6 +210,7 @@ pub(super) fn detect_version(
         tag: "role-client-version".into(),
         sandbox: None,
     };
+    let spec = crate::clients::start::expand(platform, &spec).ok()?;
     let child = platform
         .processes
         .spawn_piped(
@@ -275,6 +270,8 @@ pub struct LaunchPlan {
     /// More private files of the generation's directory (Antigravity CLI: the hooks plugin,
     /// adapters.md 4.5), by path relative to it.
     pub files: Vec<(PathBuf, Value)>,
+    /// Private text files of the same directory (Antigravity CLI: the introduction's rule).
+    pub texts: Vec<(PathBuf, String)>,
     pub recorded: Value,
     pub(crate) managed_prompt: Option<String>,
 }
@@ -370,15 +367,10 @@ impl LaunchPlan {
             .home
             .clone()
             .unwrap_or_else(|| owner_home.join(".claude"));
-        let paths = [
-            cwd.join(".claude/settings.local.json"),
-            cwd.join(".claude/settings.json"),
-            home.join("settings.json"),
-        ];
-        let user_settings: Vec<Value> = if scenario.is_some() {
+        let user_settings = if scenario.is_some() {
             Vec::new()
         } else {
-            paths.iter().filter_map(|path| load(path)).collect()
+            owner_settings(&home, cwd, &env)
         };
         let managed = scenario.is_none().then(|| managed_settings(&env)).flatten();
         let disabled = managed.as_ref().is_some_and(|settings| {
@@ -450,7 +442,15 @@ impl LaunchPlan {
             let settings_path = generation_dir.join(SETTINGS_FILE);
             args.extend(["--settings".into(), utf8(&settings_path)?.into()]);
             state = AdapterState::Starting;
-            Some(settings(utf8(forwarder)?, owner_line))
+            let mut settings = settings(host_os(), utf8(forwarder)?, owner_line);
+            if account
+                .client_version
+                .as_deref()
+                .is_some_and(|version| version_at_least(version, INTERRUPT_VERSION))
+            {
+                add_interrupt_hook(&mut settings, host_os(), utf8(forwarder)?);
+            }
+            Some(settings)
         };
         let mut recorded_args = args.clone();
         if let Some(prompt) = prompt {
@@ -507,6 +507,7 @@ impl LaunchPlan {
                     usage: None,
                     notes,
                     gate_stop: None,
+                    profile: None,
                 },
                 generation,
                 failback_plan: None,
@@ -515,6 +516,7 @@ impl LaunchPlan {
                 compaction_reread: None,
                 context_used_percent: None,
                 home,
+                profile: Default::default(),
                 codex_scoped_hooks: false,
                 codex_prompt_context_hook: false,
                 client_version: account.client_version.clone(),
@@ -534,13 +536,19 @@ impl LaunchPlan {
                 first_prompt_submit: None,
                 last_prompt_submit: None,
                 last_stop: None,
+                before_notice: None,
+                notice_limit: None,
+                turn: Default::default(),
                 last_status: None,
                 quota_reset: None,
                 limit_input: None,
                 quota_mark: None,
+                ended_in: None,
+                continuation: None,
             },
             settings,
             files: Vec::new(),
+            texts: Vec::new(),
             recorded,
             managed_prompt: None,
         })
@@ -555,22 +563,7 @@ impl LaunchPlan {
         let Some(settings) = &mut self.settings else {
             return Ok(());
         };
-        let command = format!(
-            "{} --ade-hook claude_hook",
-            quote_hook_argument(utf8(forwarder)?)
-        );
-        settings["hooks"]["SessionStart"][0]["matcher"] = json!("startup|resume|clear");
-        let compact_start = json!({
-            "matcher": "compact",
-            "hooks": [{"type": "command", "command": format!("{command} SessionStart compact")}]
-        });
-        if let Some(groups) = settings["hooks"]["SessionStart"].as_array_mut() {
-            groups.push(compact_start);
-        }
-        settings["hooks"]["PreCompact"] = json!([{
-            "matcher": "auto|manual",
-            "hooks": [{"type": "command", "command": format!("{command} PreCompact compact")}]
-        }]);
+        add_compaction_hooks(settings, host_os(), utf8(forwarder)?);
         self.generation.compaction_hooks = true;
         Ok(())
     }
@@ -588,6 +581,14 @@ impl LaunchPlan {
         for (path, content) in &self.files {
             crate::lan::records::save_json(platform.paths.as_ref(), &dir.join(path), content)
                 .map_err(|_| io::Error::other("could not write the private agent hooks file"))?;
+        }
+        for (path, text) in &self.texts {
+            crate::lan::records::write_private(
+                platform.paths.as_ref(),
+                &dir.join(path),
+                text.as_bytes(),
+            )
+            .map_err(|_| io::Error::other("could not write the private agent rule file"))?;
         }
         if let Some(settings) = &self.settings {
             crate::lan::records::save_json(platform.paths.as_ref(), &dir.join(file), settings)
@@ -658,13 +659,35 @@ pub(crate) fn version_at_least(value: &str, minimum: (u32, u32, u32)) -> bool {
     (major, minor, patch) >= minimum
 }
 
-fn settings(forwarder: &str, owner_line: Option<&Value>) -> Value {
-    let command = quote_hook_argument(forwarder);
+fn add_interrupt_hook(settings: &mut Value, os: HostOs, forwarder: &str) {
+    let hook = hook_entry(os, forwarder, &["--ade-hook", "claude_hook", "Interrupt"]);
+    settings["hooks"]["Interrupt"] = json!([{ "hooks": [hook] }]);
+}
+
+/// The synchronous compaction hooks, added to the launch overlay of `settings`.
+fn add_compaction_hooks(settings: &mut Value, os: HostOs, forwarder: &str) {
+    let hook = |event: &str| {
+        hook_entry(
+            os,
+            forwarder,
+            &["--ade-hook", "claude_hook", event, "compact"],
+        )
+    };
+    settings["hooks"]["SessionStart"][0]["matcher"] = json!("startup|resume|clear");
+    let compact_start = json!({"matcher": "compact", "hooks": [hook("SessionStart")]});
+    if let Some(groups) = settings["hooks"]["SessionStart"].as_array_mut() {
+        groups.push(compact_start);
+    }
+    settings["hooks"]["PreCompact"] =
+        json!([{"matcher": "auto|manual", "hooks": [hook("PreCompact")]}]);
+}
+
+fn settings(os: HostOs, forwarder: &str, owner_line: Option<&Value>) -> Value {
     let hooks = EVENTS
         .iter()
         .map(|event| {
-            let hook = format!("{command} --ade-hook claude_hook {event}");
-            let mut group = json!({ "hooks": [{ "type": "command", "command": hook }] });
+            let hook = hook_entry(os, forwarder, &["--ade-hook", "claude_hook", *event]);
+            let mut group = json!({ "hooks": [hook] });
             // Process exits are settled by the PTY. These reasons switch sessions
             // within the same process and still need ordered reports.
             if *event == "SessionEnd" {
@@ -673,8 +696,9 @@ fn settings(forwarder: &str, owner_line: Option<&Value>) -> Value {
             ((*event).into(), json!([group]))
         })
         .collect::<Map<_, _>>();
-    let mut line =
-        json!({ "type": "command", "command": format!("{command} --ade-hook claude_statusline") });
+    // The first choice here; `choose_status_line` settles it at launch (status_line.rs).
+    let command = first_choice(os, forwarder);
+    let mut line = json!({ "type": "command", "command": command });
     for field in ["padding", "refreshInterval"] {
         if let Some(value) = owner_line.and_then(|line| line.get(field)) {
             line[field] = value.clone();
@@ -683,43 +707,167 @@ fn settings(forwarder: &str, owner_line: Option<&Value>) -> Value {
     json!({ "hooks": hooks, "statusLine": line })
 }
 
+/// The settings files the person can write, the strongest first, and whether each lies in the
+/// project. A repository's own `settings.local.json` is the one at its main checkout's root, for a
+/// linked worktree too; one in the starting folder counts below it (Claude Code 2.1.211).
+fn owner_files(home: &Path, cwd: &Path, env: &Environment) -> Vec<(PathBuf, bool)> {
+    const LOCAL: &str = ".claude/settings.local.json";
+    // Not on Windows, and not for a repository that is the home directory itself.
+    let root = main_checkout(cwd).filter(|root| {
+        root != cwd
+            && host_os() != HostOs::Windows
+            && env.get(OsStr::new("HOME")).map(Path::new) != Some(root)
+    });
+    root.map(|root| (root.join(LOCAL), true))
+        .into_iter()
+        .chain([
+            (cwd.join(LOCAL), true),
+            (cwd.join(".claude/settings.json"), true),
+            (home.join("settings.json"), false),
+        ])
+        .collect()
+}
+
+fn owner_settings(home: &Path, cwd: &Path, env: &Environment) -> Vec<Value> {
+    owner_files(home, cwd, env)
+        .iter()
+        .filter_map(|(path, _)| load(path))
+        .collect()
+}
+
+const NO_BYPASS: &str = "disableBypassPermissionsMode";
+const MANAGED_FILE: &str = "managed-settings.json";
+
+pub(crate) fn forbids_bypass(settings: &Value) -> bool {
+    settings["permissions"][NO_BYPASS] == "disable"
+}
+
+/// Whether Claude Code's own settings forbid the mode that full access asks for. The key locks the
+/// mode from any of the files, so no file outweighs another here.
+pub(crate) fn forbids_full_access(home: &Path, cwd: &Path, env: &Environment) -> bool {
+    owner_settings(home, cwd, env)
+        .iter()
+        .chain(&managed_settings(env))
+        .any(forbids_bypass)
+}
+
+/// One settings file of a launch as its layer.
+pub(crate) struct Layer {
+    pub settings: Value,
+    /// It lies in the project, so Claude Code takes less from it.
+    pub project: bool,
+}
+
+/// Every settings file of a launch that is there, the strongest first. `None`: one of them cannot
+/// be read, or a policy that ADE does not read stands above them.
+pub(crate) fn settings_layers(home: &Path, cwd: &Path, env: &Environment) -> Option<Vec<Layer>> {
+    // What the company's server sent last, and the policies the system keeps outside files.
+    let mut elsewhere = vec![home.join("remote-settings.json")];
+    if host_os() == HostOs::Macos {
+        let profiles = Path::new("/Library/Managed Preferences");
+        let user = env.get(OsStr::new("USER")).map(|user| profiles.join(user));
+        elsewhere.extend(
+            [Some(profiles.into()), user]
+                .into_iter()
+                .flatten()
+                .map(|dir: PathBuf| dir.join("com.anthropic.claudecode.plist")),
+        );
+    }
+    if ade_platform::policy_value_exists(r"SOFTWARE\Policies\ClaudeCode", "Settings")
+        || !elsewhere
+            .iter()
+            .all(|path| matches!(path.try_exists(), Ok(false)))
+    {
+        return None;
+    }
+    layers_in(&managed_dir(env)?, home, cwd, env)
+}
+
+pub(in crate::agents) fn layers_in(
+    managed: &Path,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+) -> Option<Vec<Layer>> {
+    let mut machine = managed_files(managed).ok()?;
+    machine.reverse();
+    let files = machine.into_iter().map(|path| (path, false));
+    let mut layers = Vec::new();
+    for (path, project) in files.chain(owner_files(home, cwd, env)) {
+        if let Some(settings) = read(&path).ok()? {
+            layers.push(Layer { settings, project });
+        }
+    }
+    Some(layers)
+}
+
+/// The settings a file holds; `None` for no file. `Err`: it is there and cannot be read.
+fn read(path: &Path) -> io::Result<Option<Value>> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .filter(Value::is_object)
+            .map(Some)
+            .ok_or_else(|| io::ErrorKind::InvalidData.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn load(path: &Path) -> Option<Value> {
-    serde_json::from_slice::<Value>(&fs::read(path).ok()?)
-        .ok()
-        .filter(Value::is_object)
+    read(path).ok().flatten()
 }
 
 fn managed_settings(env: &Environment) -> Option<Value> {
-    let dir: PathBuf = match std::env::consts::OS {
-        "linux" => "/etc/claude-code".into(),
-        "macos" => "/Library/Application Support/ClaudeCode".into(),
-        "windows" => Path::new(env.get(OsStr::new("ProgramFiles"))?).join("ClaudeCode"),
-        _ => return None,
+    managed_dir(env).map(|dir| managed_settings_in(&dir))
+}
+
+fn managed_dir(env: &Environment) -> Option<PathBuf> {
+    match std::env::consts::OS {
+        "linux" => Some("/etc/claude-code".into()),
+        "macos" => Some("/Library/Application Support/ClaudeCode".into()),
+        "windows" => Some(Path::new(env.get(OsStr::new("ProgramFiles"))?).join("ClaudeCode")),
+        _ => None,
+    }
+}
+
+/// The machine's settings files in the order they apply, a later one over an earlier one.
+fn managed_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut files = match fs::read_dir(dir.join("managed-settings.d")) {
+        Ok(entries) => entries
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<io::Result<Vec<_>>>()?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
     };
-    let mut settings = load(&dir.join("managed-settings.json")).unwrap_or_else(|| json!({}));
-    let mut drop_ins: Vec<_> = fs::read_dir(dir.join("managed-settings.d"))
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(OsStr::to_str)
-                .is_some_and(|name| !name.starts_with('.') && name.ends_with(".json"))
-        })
-        .collect();
-    drop_ins.sort_unstable();
-    for file in drop_ins {
-        if let Some(overlay) = load(&file) {
+    files.retain(|path| {
+        path.file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| !name.starts_with('.') && name.ends_with(".json"))
+    });
+    files.sort_unstable();
+    files.insert(0, dir.join(MANAGED_FILE));
+    Ok(files)
+}
+
+fn managed_settings_in(dir: &Path) -> Value {
+    let base = dir.join(MANAGED_FILE);
+    let mut settings = load(&base).unwrap_or_else(|| json!({}));
+    for file in managed_files(dir).unwrap_or_default() {
+        if file != base
+            && let Some(overlay) = load(&file)
+        {
             for key in ["allowManagedHooksOnly", "disableAllHooks"] {
                 if let Some(value) = overlay.get(key) {
                     settings[key] = value.clone();
                 }
             }
+            if forbids_bypass(&overlay) {
+                settings["permissions"] = json!({ NO_BYPASS: "disable" });
+            }
         }
     }
-    Some(settings)
+    settings
 }
 
 fn utf8(path: &Path) -> io::Result<&str> {
@@ -730,3 +878,12 @@ fn utf8(path: &Path) -> io::Result<&str> {
         )
     })
 }
+
+#[cfg(test)]
+mod bypass_tests;
+#[cfg(test)]
+mod checkout_tests;
+#[cfg(test)]
+mod hook_shape_tests;
+#[cfg(test)]
+mod interrupt_tests;

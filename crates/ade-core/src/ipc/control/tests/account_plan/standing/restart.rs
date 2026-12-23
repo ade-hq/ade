@@ -1,0 +1,757 @@
+//! adehq restarts a role in a terminal by itself after its limit has reset, unless something
+//! stands in the way (docs/contracts/recovery.md, a terminal: a restart).
+use super::*;
+use crate::pty::tests_hook::Gate;
+
+/// The commands that the turns of the fixture's Claude start.
+struct Commands {
+    asked: Mutex<Vec<&'static str>>,
+    built: AtomicBool,
+    started: Mutex<mpsc::Receiver<u32>>,
+}
+
+impl Commands {
+    /// `build` runs until it is `built`. `shell` runs `wait` and stays for it, as a client's shell
+    /// does around `ade event wait`.
+    fn install(core: &mut Core) -> Arc<Self> {
+        let (started, pids) = mpsc::channel();
+        let commands = Arc::new(Self {
+            asked: Mutex::default(),
+            built: AtomicBool::new(false),
+            started: Mutex::new(pids),
+        });
+        let stays = |ctx: &ProcCtx| while ctx.sleep(Duration::from_millis(20)).is_ok() {};
+        let build = (commands.clone(), started.clone());
+        core.machine.register_program(
+            "build",
+            Arc::new(move |ctx: ProcCtx, _| {
+                build.1.send(ctx.pid()).unwrap();
+                while !build.0.built.load(Ordering::Acquire) {
+                    if ctx.sleep(Duration::from_millis(20)).is_err() {
+                        return;
+                    }
+                }
+                ctx.exit(0);
+            }),
+        );
+        core.machine.register_program(
+            "wait",
+            Arc::new(move |ctx: ProcCtx, _| {
+                started.send(ctx.pid()).unwrap();
+                stays(&ctx);
+            }),
+        );
+        core.machine.register_program(
+            "shell",
+            Arc::new(move |ctx: ProcCtx, _| {
+                ctx.spawn_child("wait".into(), Vec::new(), false).unwrap();
+                stays(&ctx);
+            }),
+        );
+        let (send, launches) = mpsc::channel();
+        core.launches = launches;
+        let asked = commands.clone();
+        core.machine.register_program(
+            core.root.path().canonicalize().unwrap().join("bin/claude"),
+            Arc::new(move |ctx: ProcCtx, args| {
+                let words: Vec<_> = args.iter().map(String::as_str).collect();
+                match words.as_slice() {
+                    ["--version"] => ctx.write_out(b"2.1.318 (Claude Code)\n").unwrap(),
+                    ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                        let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                        let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
+                                            "configDirectory": home.map(PathBuf::from)});
+                        ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    }
+                    ["--safe-mode", ..] => ctx.write_out(b"unreadable\n").unwrap(),
+                    _ => {
+                        let session = args
+                            .windows(2)
+                            .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
+                            .unwrap()[1]
+                            .clone();
+                        let launch = Launch {
+                            pid: ctx.pid(),
+                            env: ctx.environment().clone(),
+                            session,
+                            args,
+                            input_bytes: Default::default(),
+                        };
+                        send.send(launch).unwrap();
+                        loop {
+                            for name in asked.asked.lock().unwrap().drain(..) {
+                                ctx.spawn_child(name.into(), Vec::new(), false).unwrap();
+                            }
+                            match ctx.next_event(true, Duration::from_millis(20)) {
+                                Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) => {}
+                                Ok(Event::Eof | Event::Signal(_)) | Err(_) => break,
+                            }
+                        }
+                    }
+                }
+            }),
+        );
+        commands
+    }
+
+    /// The agent runs this command; the process that it is about.
+    fn run(&self, name: &'static str) -> u32 {
+        self.asked.lock().unwrap().push(name);
+        let started = self.started.lock().unwrap();
+        started.recv_timeout(BOUND).expect("the command started")
+    }
+
+    /// A role whose turn started these commands and was then cut by its limit.
+    async fn limited<const N: usize>(
+        &self,
+        core: &Core,
+        owner: &mut Client,
+        pair: &Pair,
+        names: [&'static str; N],
+    ) -> (Role, [u32; N]) {
+        let (started, launch) = core
+            .launch(owner, &pair.project, &pair.first.id, "worker", "worker")
+            .await;
+        let terminal = started["terminal"].clone();
+        let peer = verified_claude(core, &terminal, &launch, false).await;
+        let mut role = Role {
+            id: started["role"]["id"].clone(),
+            terminal,
+            launch,
+            peer,
+        };
+        role.reports("UserPromptSubmit", json!({"prompt": "Fix the build"}))
+            .await;
+        wait("the turn", || (role.state(core) == "running").then_some(())).await;
+        let pids = names.map(|name| self.run(name));
+        role.reports("StopFailure", json!({"error": "rate_limit"}))
+            .await;
+        wait("what the turn left", || {
+            (adapter(core, &role.terminal)?["turn"]["end"]["processes"] == "goes_on").then_some(())
+        })
+        .await;
+        (role, pids)
+    }
+}
+
+/// `has_room_after` for a tab that has had several generations.
+async fn has_room(core: &Core, pair: &Pair, role: &Role, reset: i64) {
+    let stood = traced(core, STANDS);
+    let moved = core
+        .db()
+        .execute(
+            "UPDATE generations
+             SET launch = json_set(launch, '$.adapter.binding.state_since', ?3)
+             WHERE terminal_id = ?1 AND n = ?2",
+            params![
+                role.terminal["id"].as_str(),
+                role.terminal["generation"].as_i64(),
+                timestamp(now() - 120 * MINUTE)
+            ],
+        )
+        .unwrap();
+    assert_eq!(moved, 1);
+    five_hour(core, &pair.first, (100, reset), now() - 110 * MINUTE);
+    two_looks(core).await;
+    assert_eq!(awaited(core, role), Some((reset, false)));
+    room(core, pair, MINUTE + 1000);
+    wait("the second look", || {
+        (traced(core, STANDS) > stood).then_some(())
+    })
+    .await;
+}
+
+/// The account was read `ago` and had room.
+fn room(core: &Core, pair: &Pair, ago: i64) {
+    let after = (2, now() + 300 * MINUTE);
+    five_hour(core, &pair.first, after, now() - ago);
+}
+
+/// The agent stands as it stood, and the tab says why adehq did not restart it.
+async fn held_back(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    role: &Role,
+    obstacle: &str,
+) -> Value {
+    let until = Instant::now() + BOUND;
+    loop {
+        let wait = waits(owner, pair, role).await;
+        if wait["reason"] == "limit_reset" && wait["obstacle"] == obstacle {
+            break;
+        }
+        assert!(Instant::now() < until, "waiting for {obstacle}: {wait}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    two_looks(core).await;
+    let wait = waits(owner, pair, role).await;
+    assert_eq!(wait["obstacle"], obstacle, "{wait}");
+    assert_eq!(role.state(core), "at_limit", "{obstacle}");
+    assert_no_launch(core);
+    wait
+}
+
+fn ended(core: &Core, role: &Role, generation: i64) -> Option<String> {
+    core.db()
+        .query_row(
+            "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = ?2",
+            params![role.terminal["id"].as_str(), generation],
+            |row| row.get(0),
+        )
+        .unwrap_or_default()
+}
+
+/// The next generation resumes the same session with adehq's line.
+fn goes_on_as(core: &Core, role: Role, generation: i64) -> Role {
+    let launch = last_launch(core);
+    assert_eq!(launch.session, role.launch.session);
+    assert!(launch.args.iter().any(|arg| arg == "--resume"));
+    let line = launch.args.iter().any(|arg| arg.starts_with("adehq: "));
+    assert!(line, "the agent is told to go on: {:?}", launch.args);
+    Role {
+        terminal: json!({"id": role.terminal["id"], "generation": generation}),
+        launch,
+        ..role
+    }
+}
+
+/// adehq restarted the role, and its history says so.
+pub(super) async fn restarted(core: &Core, role: Role, reset: i64) -> Role {
+    let before = role.terminal["generation"].as_i64().unwrap();
+    untyped(&role);
+    let role = goes_on_as(core, role, before + 1);
+    assert_eq!(ended(core, &role, before).as_deref(), Some("core_stop"));
+    let told: (String, String, i64) = core
+        .db()
+        .query_row(
+            "SELECT source, reason, due_at FROM recovery_history
+             WHERE role_id = ?1 AND to_generation = ?2 AND kind = 'continuation'
+             ORDER BY seq LIMIT 1",
+            params![role.id.as_str(), before + 1],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(told, ("core".into(), "sent".into(), reset));
+    assert_eq!(episodes(core, &role), 0, "it is no recovery after a stop");
+    role
+}
+
+fn episodes(core: &Core, role: &Role) -> i64 {
+    core.db()
+        .query_row(
+            "SELECT count(*) FROM recovery_episodes WHERE role_id = ?1",
+            [role.id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// One value of the generation's stored binding.
+fn bind(core: &Core, role: &Role, path: &str, value: &str) {
+    let moved = core
+        .db()
+        .execute(
+            "UPDATE generations SET launch = json_set(launch, ?2, ?3) WHERE terminal_id = ?1",
+            params![
+                role.terminal["id"].as_str(),
+                format!("$.adapter.binding.{path}"),
+                value
+            ],
+        )
+        .unwrap();
+    assert_eq!(moved, 1);
+}
+
+fn account(core: &Core, account: &Account, column: &str, value: Option<&str>) {
+    core.db()
+        .execute(
+            &format!("UPDATE accounts SET {column} = ?1 WHERE id = ?2"),
+            params![value, account.id],
+        )
+        .unwrap();
+}
+
+fn types(core: &Core, role: &Role, data: &[u8]) {
+    let terminal = role.terminal["id"].as_str().unwrap();
+    core.service().pty.test_type(terminal, data);
+}
+
+/// The core's own restart of the role, held between its last check and its stop. A case that fails
+/// lets it go on, since the core cannot stop before that.
+struct Parked(Arc<Gate>);
+
+impl Parked {
+    fn of(core: &Core, role: &Role) -> Self {
+        let terminal = role.terminal["id"].as_str().unwrap();
+        Self(core.service().pty.park_restart_of(terminal))
+    }
+
+    fn arrives(&self) {
+        assert!(self.0.parks_within(BOUND), "waiting for the restart");
+    }
+}
+
+impl Drop for Parked {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+/// Each step puts the next obstacle in place before it takes the last one away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whatever_stands_in_the_way_at_the_role_holds_the_restart_back_alone() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    core.launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
+        .await;
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    held_back(&core, &mut owner, &pair, &role, "off").await;
+    let revision = allow(&mut owner, &role, "ade", &["reboot", "crash"], 0).await;
+    held_back(&core, &mut owner, &pair, &role, "off").await;
+    let all = ["reset", "reboot", "crash"];
+    let revision = allow(&mut owner, &role, "duty", &all, revision).await;
+    held_back(&core, &mut owner, &pair, &role, "other_authority").await;
+
+    bind(&core, &role, "client", "antigravity");
+    allow(&mut owner, &role, "ade", &["reset"], revision).await;
+    held_back(&core, &mut owner, &pair, &role, "unsupported").await;
+    bind(&core, &role, "session.verification", "unverified");
+    bind(&core, &role, "client", "claude_code");
+    held_back(&core, &mut owner, &pair, &role, "unverified").await;
+    assert!(lines(&core, &role).is_empty());
+
+    bind(&core, &role, "session.verification", "verified");
+    restarted(&core, role, reset).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whatever_stands_in_the_way_at_the_account_holds_the_restart_back_alone() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    // The paid API and a plan that can be overrun.
+    account(&core, &pair.first, "kind", Some("api_key"));
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    held_back(&core, &mut owner, &pair, &role, "metered").await;
+    account(&core, &pair.first, "overage", Some("possible"));
+    account(&core, &pair.first, "kind", Some("subscription"));
+    held_back(&core, &mut owner, &pair, &role, "metered").await;
+
+    write_hold(&store(&core), &pair.first.id, now() + 60 * MINUTE);
+    account(&core, &pair.first, "overage", Some("none"));
+    held_back(&core, &mut owner, &pair, &role, "account_held").await;
+
+    let aside = pair.first.home.with_extension("aside");
+    fs::rename(&pair.first.home, &aside).unwrap();
+    write_hold(&store(&core), &pair.first.id, now() - 1);
+    held_back(&core, &mut owner, &pair, &role, "home").await;
+
+    // Another agent used the new window up.
+    let used_up = (100, now() + 300 * MINUTE);
+    five_hour(&core, &pair.first, used_up, now());
+    fs::rename(&aside, &pair.first.home).unwrap();
+    held_back(&core, &mut owner, &pair, &role, "limit_again").await;
+
+    // Too old for a start, and the account does not answer a new reading.
+    room(&core, &pair, 10 * MINUTE);
+    held_back(&core, &mut owner, &pair, &role, "no_reading").await;
+
+    // 2% is used.
+    account(&core, &pair.first, "limit_ceiling_percent", Some("1"));
+    room(&core, &pair, 0);
+    held_back(&core, &mut owner, &pair, &role, "gate").await;
+    assert!(lines(&core, &role).is_empty());
+
+    account(&core, &pair.first, "limit_ceiling_percent", None);
+    restarted(&core, role, reset).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_for_a_reading_leaves_the_one_restart_for_later() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    write_hold(&store(&core), &pair.first.id, now() + 60 * MINUTE);
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    held_back(&core, &mut owner, &pair, &role, "account_held").await;
+    room(&core, &pair, 10 * MINUTE);
+    write_hold(&store(&core), &pair.first.id, now() - 1);
+    held_back(&core, &mut owner, &pair, &role, "no_reading").await;
+    assert!(lines(&core, &role).is_empty());
+    assert_eq!(ended(&core, &role, 1), None);
+
+    room(&core, &pair, 0);
+    let role = restarted(&core, role, reset).await;
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    assert_eq!(reasons(&core, &role), ["sent"]);
+}
+
+/// Nobody else reads the account of a live role, so the core does, and not before that reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_used_up_again_is_read_once_after_its_reset_and_the_agent_goes_on() {
+    if !has_a_probe() {
+        return;
+    }
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "reading_min_interval_ms = 1\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let (core, vendor, mut owner, pair) = with_pair(core).await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    write_hold(&store(&core), &pair.first.id, now() + 60 * MINUTE);
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    held_back(&core, &mut owner, &pair, &role, "account_held").await;
+
+    let asked = vendor.asked();
+    vendor.says(2, now() + 300 * MINUTE);
+    let next = now() + 5000;
+    five_hour(&core, &pair.first, (100, next), now() - 10 * MINUTE);
+    write_hold(&store(&core), &pair.first.id, now() - 1);
+    let role = restarted(&core, role, reset).await;
+    let sent: i64 = core
+        .db()
+        .query_row(
+            "SELECT at FROM recovery_history WHERE role_id = ?1 AND reason = 'sent'",
+            [role.id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(sent >= next, "{} ms before the reset", next - sent);
+    assert_eq!(vendor.asked(), asked + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typing_after_the_stop_leaves_the_restart_to_the_person() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    types(&core, &role, b"h");
+    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = held_back(&core, &mut owner, &pair, &role, "typed").await;
+    // The button still does it.
+    let args = go_on(&role, &wait["id"]);
+    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    ok(&answer);
+    goes_on_as(&core, role, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unsent_line_from_before_the_stop_holds_the_restart_back() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    types(&core, &role, b"and then");
+    // The limit is moved two hours back.
+    let terminal = role.terminal["id"].as_str().unwrap();
+    core.service().pty.age_typing(terminal, 180 * MINUTE);
+    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    held_back(&core, &mut owner, &pair, &role, "unsent").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_sent_during_the_cut_turn_holds_the_restart_back() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let mut role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    for prompt in ["Go on", "And run the tests"] {
+        role.reports("UserPromptSubmit", json!({"prompt": prompt}))
+            .await;
+    }
+    wait("the turn", || {
+        (role.state(&core) == "running").then_some(())
+    })
+    .await;
+    role.reports("StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    wait("the limit", || {
+        (role.state(&core) == "at_limit").then_some(())
+    })
+    .await;
+    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    held_back(&core, &mut owner, &pair, &role, "unsent").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_that_still_runs_holds_the_restart_back_until_it_is_done() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let commands = Commands::install(&mut core);
+    let (role, _) = commands.limited(&core, &mut owner, &pair, ["build"]).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    held_back(&core, &mut owner, &pair, &role, "background").await;
+    commands.built.store(true, Ordering::Release);
+    restarted(&core, role, reset).await;
+}
+
+/// As on macOS, where the list of a tab's processes is never whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_of_processes_that_is_not_whole_holds_the_restart_back() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    core.machine
+        .set_faults(|faults| faults.members_check_hangs = true);
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    held_back(&core, &mut owner, &pair, &role, "background_unknown").await;
+}
+
+/// An open `event.wait` of the role, asked for by this process. It is the longest one there is.
+async fn waits_for_mail(core: &Core, role: &Role, pid: u32) -> Client {
+    let auth = json!({"scheme": "role-capability", "proof": read_proof(&role.launch)});
+    let (mut client, _) = core.hello(pid, Some(auth), FEATURES).await;
+    let args = json!({"for": [{"kind": "mail"}], "wait_ms": 60_000});
+    client
+        .send(&json!({"t": "req", "id": 1, "op": "event.wait", "args": args}))
+        .await;
+    let service = core.service();
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let generation = role.terminal["generation"].as_u64().unwrap();
+    let until = Instant::now() + BOUND;
+    loop {
+        let open = service.mail.waits.calls(terminal, generation);
+        let peers = service.control_roles.peers(terminal, generation, &open);
+        if peers.contains(&pid) {
+            return client;
+        }
+        assert!(Instant::now() < until, "no wait: {}", client.read().await);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A lead has one open at all times: it would never come back otherwise. The line that the
+/// restart brings tells it to open the wait again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_roles_own_open_wait_does_not_hold_the_restart_back() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let commands = Commands::install(&mut core);
+    let (role, [waiting, _]) = commands
+        .limited(&core, &mut owner, &pair, ["shell", "build"])
+        .await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    let _wait = waits_for_mail(&core, &role, waiting).await;
+    held_back(&core, &mut owner, &pair, &role, "background").await;
+    // Only the wait and the shell around it are left.
+    commands.built.store(true, Ordering::Release);
+    restarted(&core, role, reset).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_that_belongs_to_no_process_left_holds_the_restart_back() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let commands = Commands::install(&mut core);
+    let (role, [waiting]) = commands.limited(&core, &mut owner, &pair, ["shell"]).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    held_back(&core, &mut owner, &pair, &role, "background").await;
+    let _other = waits_for_mail(&core, &role, role.launch.pid).await;
+    held_back(&core, &mut owner, &pair, &role, "background").await;
+    let _wait = waits_for_mail(&core, &role, waiting).await;
+    restarted(&core, role, reset).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_between_the_last_check_and_the_stop_leaves_the_agent_running() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let stop = Parked::of(&core, &role);
+    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    stop.arrives();
+    types(&core, &role, b"h");
+    drop(stop);
+    held_back(&core, &mut owner, &pair, &role, "typed").await;
+    assert!(lines(&core, &role).is_empty());
+    assert_eq!(ended(&core, &role, 1), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_that_is_refused_is_tried_again_after_a_minute() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let record = transcript(&role.launch);
+    let aside = record.with_extension("aside");
+    fs::rename(&record, &aside).unwrap();
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    held_back(&core, &mut owner, &pair, &role, "refused").await;
+    fs::rename(&aside, &record).unwrap();
+    held_back(&core, &mut owner, &pair, &role, "refused").await;
+    core.service().pty.age_reset_proofs(MINUTE);
+    restarted(&core, role, reset).await;
+}
+
+fn quick_recovery() -> Core {
+    Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    )
+}
+
+/// The agent is down by then, so the role's recovery brings it back with the line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_that_is_refused_after_the_stop_is_left_to_the_recovery() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let stop = Parked::of(&core, &role);
+    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    stop.arrives();
+    account(&core, &pair.first, "limit_ceiling_percent", Some("1"));
+    drop(stop);
+    wait("the recovery", || {
+        (episodes(&core, &role) == 1).then_some(())
+    })
+    .await;
+    assert_eq!(ended(&core, &role, 1).as_deref(), Some("core_stop"));
+    assert_no_launch(&core);
+    account(&core, &pair.first, "limit_ceiling_percent", None);
+    room(&core, &pair, 0);
+    goes_on_as(&core, role, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_that_fails_after_the_stop_is_left_to_the_recovery() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let stop = Parked::of(&core, &role);
+    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    stop.arrives();
+    // Where the next generation keeps its settings.
+    let state = core.service().platform.paths.dirs().state.clone();
+    let terminal = role.terminal["id"].as_str().unwrap();
+    fs::write(state.join("agents").join(terminal).join("2"), "taken").unwrap();
+    drop(stop);
+    let role = goes_on_as(&core, role, 3);
+    assert_eq!(ended(&core, &role, 1).as_deref(), Some("core_stop"));
+    assert_eq!(ended(&core, &role, 2).as_deref(), Some("spawn_failed"));
+    assert_eq!(episodes(&core, &role), 1);
+}
+
+/// The restarted agent comes to its limit again.
+async fn limited_again(core: &Core, role: Role) -> Role {
+    let peer = verified_claude(core, &role.terminal, &role.launch, true).await;
+    let mut role = Role { peer, ..role };
+    role.reports("UserPromptSubmit", json!({"prompt": "Go on"}))
+        .await;
+    role.reports("StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    wait("the limit", || {
+        (role.state(core) == "at_limit").then_some(())
+    })
+    .await;
+    role
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_reset_gives_one_restart() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    let role = restarted(&core, role, reset).await;
+    let role = limited_again(&core, role).await;
+    has_room(&core, &pair, &role, reset).await;
+    held_back(&core, &mut owner, &pair, &role, "already_restarted").await;
+    // A later reset that was over before that restart gives no second one.
+    let later = reset + 10 * MINUTE;
+    has_room(&core, &pair, &role, later).await;
+    held_back(&core, &mut owner, &pair, &role, "already_restarted").await;
+    assert_eq!(awaited(&core, &role), Some((later, true)));
+    // As if the restart had come just after that reset: the next one is later than both.
+    let moved = core.db().execute(
+        "UPDATE recovery_history SET at = ?2 WHERE role_id = ?1",
+        params![role.id.as_str(), later + MINUTE],
+    );
+    assert!(moved.unwrap() > 0);
+    let next = later + 10 * MINUTE;
+    has_room(&core, &pair, &role, next).await;
+    restarted(&core, role, next).await;
+}
+
+/// The core stops after the reset and before it acts: the agent comes back once, with one line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_gives_one_restart_across_a_restart_of_the_core() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let reset = now() - 30 * MINUTE;
+    two_hours_ago(&core, &pair, &[&role], reset);
+    two_looks(&core).await;
+    room(&core, &pair, 0);
+    wait("the proof", || (traced(&core, PROVED) == 1).then_some(())).await;
+    assert_no_launch(&core);
+
+    drop(owner);
+    core.restart();
+    let mut owner = core.owner().await;
+    let role = goes_on_as(&core, role, 2);
+    let role = limited_again(&core, role).await;
+    has_room(&core, &pair, &role, reset).await;
+    held_back(&core, &mut owner, &pair, &role, "already_restarted").await;
+    let sent = reasons(&core, &role);
+    assert_eq!(sent.iter().filter(|reason| *reason == "sent").count(), 1);
+}

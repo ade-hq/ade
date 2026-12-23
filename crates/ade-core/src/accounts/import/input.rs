@@ -4,11 +4,12 @@ use std::{
     path::Path,
 };
 
-use serde::de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{ImportError, ImportResult};
+use super::{ImportError, ImportResult, rules::EffortCeilings};
+use crate::accounts::models::model_id;
 
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -45,7 +46,7 @@ macro_rules! fields {
 
 const STRINGS: Shape = Array(&Text, false);
 const PAUSE: Shape = Either(&Text, &Null);
-const GRANT_RULE: Shape = fields!(prefer: STRINGS, exclude: STRINGS);
+const GRANT_RULE: Shape = fields!(prefer: STRINGS, exclude: NotImported(&STRINGS));
 const ACCOUNT: Shape = fields!(
     id ! true: Text, client ! true: Text,
     configDir: Text, codexHome: Text, qwenHome: Text, plan: NotImported(&Text), priceUsd: NotImported(&Number),
@@ -55,13 +56,17 @@ const ACCOUNT: Shape = fields!(
     baseUrl: NotImported(&Text), usageUrl: NotImported(&Text), workersPerDay: NotImported(&PositiveInteger),
     newWorkerRoomPct: NotImported(&Number), weeklyUnits: NotImported(&Number), oneShot: NotImported(&Bool),
     hours: NotImported(&fields!(from: Text, to: Text, utcOffset: Text)),
-    credits: NotImported(&fields!(finishOnly: Bool, perTaskMax: Number, startKinds: STRINGS, weeklyMax: Number, note: Text)),
+    credits: NotImported(&fields!(
+        finishOnly: Bool, perTaskMax: NotImported(&Number), startKinds: STRINGS,
+        weeklyMax: NotImported(&Number), note: Text,
+    )),
     api: NotImported(&fields!(
-        budgetUsd: Number, cycleEnd: Text, grantExpiresAt: Text, grantOnly: Bool,
-        reservePct: Number, taskCapUsd: Number, budgetNote: Text, consoleNote: Text,
+        budgetUsd: NotImported(&Number), cycleEnd: Text, grantExpiresAt: Text,
+        grantOnly: NotImported(&Bool), reservePct: Number, taskCapUsd: NotImported(&Number),
+        budgetNote: Text, consoleNote: Text,
         haltsResetNote: Text, note: Text, keyFile: Text, haltsResetAt: Text,
         refusalsResetAt: Text, paused: Either(&Either(&Text, &Null), &False),
-        projectCaps: Map(&Number),
+        projectCaps: NotImported(&Map(&Number)),
     )),
 );
 const PIN: Shape = fields!(
@@ -70,10 +75,18 @@ const PIN: Shape = fields!(
     overflow: NotImported(&Either(&Text, &Array(&fields!(account: Text, window: Text, maxPercent: Number), false))),
     paused: PAUSE,
 );
+/// A ceiling for one model has the model's name here and is an unknown field.
+const MAX_EFFORT: Shape = fields!(
+    default: Text, fable: Text, claude: Text, codex: Text, agy: Text, qwen: Text,
+    standingAstra: NotImported(&Text),
+);
 const ACCOUNTS: Shape = fields!(
     accounts ! true: Array(&ACCOUNT, true), projects: Array(&PIN, false),
-    claudeSwitchAtPct: Number, claudeReserve: NotImported(&Bool), claudeReserveStays: NotImported(&STRINGS),
-    alertCommand: NotImported(&STRINGS), alertRoutes: NotImported(&fields!(info: Text)),
+    claudeSwitchAtPct: Number, claudeReserve: Bool, claudeReserveStays: STRINGS, burstMax: Number,
+    ownerPolicy: fields!(
+        fable: Bool, noClaudeReviews: NotImported(&Bool), maxEffort: Either(&Text, &MAX_EFFORT),
+    ),
+    alertCommand: NotImported(&STRINGS), alertRoutes: NotImported(&fields!(info: Either(&Text, &STRINGS))),
     modelArm: NotImported(&fields!(control: Text, enabled: Bool, start: Text, variant: Text)),
     effortPair: NotImported(&fields!(
         arms: STRINGS, budgetUsd: Number, client: Text, enabled: Bool,
@@ -96,8 +109,8 @@ const ACCOUNTS: Shape = fields!(
 );
 const COMPACT_PROJECT: Shape = fields!(
     root: Text,
-    rules: NotImported(&Array(&fields!(path ! true: Text, headings: STRINGS), false)),
-    decisions: NotImported(&Either(&Text, &False)),
+    rules: Array(&fields!(path ! true: Text, headings: NotImported(&STRINGS)), false),
+    decisions: Either(&Text, &False),
     idleWithRoom: NotImported(&fields!(
         backlog: fields!(command: STRINGS, timeoutSec: Number),
         lead: fields!(role: Text),
@@ -108,7 +121,7 @@ const COMPACT_PROJECT: Shape = fields!(
 const SESSION: Shape = fields!(
     role ! true: Text, sessionId ! true: Text, project: Text,
     read: Array(&Either(&Text, &fields!(path ! true: Text, note: NotImported(&Text))), false),
-    language: Text, effort: Text,
+    language: Either(&Text, &Null), model: Text, effort: Text,
     minTokens: NotImported(&Number), autocompactWindow: NotImported(&Number),
 );
 const COMPACT: Shape = fields!(
@@ -116,22 +129,56 @@ const COMPACT: Shape = fields!(
     minTokens: NotImported(&Number), cacheAgeFromMin: NotImported(&Number), cacheAgeToMin: NotImported(&Number),
     duty: NotImported(&fields!(
         effort: Text, kind: Text, raiseStopped: Bool, waitBusyMin: Number,
-        workspace: Text, rolesWorkspaces: Map(&Text), notes: STRINGS,
+        workspace: Text, rolesWorkspaces: Map(&Text), notes: NotImported(&Either(&Text, &STRINGS)),
     )),
     hungChild: NotImported(&fields!(quietMin: Number, waitQuietMin: Number, waits: STRINGS)),
     fanoutGuard: NotImported(&fields!(mode: Text)),
 );
 
+/// Fields about money, limits and prohibitions. ADE does not apply them, and the preview says so.
+/// A name that is not here is an ordinary field that is not imported.
+const RULES: &[&str] = &[
+    "api",
+    "billing",
+    "budgetUsd",
+    "claudeReserveFloorPct",
+    "claudeReserveMinHours",
+    "codexNewTaskMaxPct",
+    "credits",
+    "effortPair",
+    "exclude",
+    "fableStopPct",
+    "fanoutGuard",
+    "grantOnly",
+    "grantRouting",
+    "groups",
+    "hours",
+    "newWorkerRoomPct",
+    "oneShot",
+    "overflow",
+    "perTaskMax",
+    "priceUsd",
+    "projectCaps",
+    "taskCapUsd",
+    "weeklyMax",
+    "workersPerDay",
+    "wtClean",
+];
+
 pub(super) struct Inputs {
     pub accounts: Value,
     pub compact: Value,
     pub digest: [[u8; 32]; 2],
+    /// Schema paths of what the import leaves out, unknown fields included.
     pub not_imported: Vec<String>,
+    /// Those of `not_imported` that are rules.
+    pub without_effect: Vec<String>,
 }
 
 pub(super) fn read(accounts: &str, compact: &str) -> ImportResult<Inputs> {
-    let (accounts_hash, accounts) = load(accounts, "accounts.json", ACCOUNTS)?;
-    let (compact_hash, compact) = load(compact, "compact.json", COMPACT)?;
+    let mut not_imported = BTreeSet::new();
+    let (accounts_hash, accounts) = load(accounts, "accounts.json", ACCOUNTS, &mut not_imported)?;
+    let (compact_hash, compact) = load(compact, "compact.json", COMPACT, &mut not_imported)?;
     for (file, value, array, key) in [
         ("accounts.json", &accounts, "accounts", "id"),
         ("compact.json", &compact, "sessions", "sessionId"),
@@ -148,21 +195,56 @@ pub(super) fn read(accounts: &str, compact: &str) -> ImportResult<Inputs> {
             }
         }
     }
-    let mut not_imported = BTreeSet::new();
+    for (index, row) in rows(&compact, "sessions").iter().enumerate() {
+        // The name goes on the client's command line as it stands.
+        if row["model"]
+            .as_str()
+            .is_some_and(|name| model_id(name).is_none())
+        {
+            return Err(ImportError::source(
+                "compact.json",
+                format!("/sessions/{index}/model"),
+                "invalid_model",
+            ));
+        }
+    }
     collect_not_imported(ACCOUNTS, &accounts, "accounts.json", &mut not_imported);
     collect_not_imported(COMPACT, &compact, "compact.json", &mut not_imported);
+    let projects = rows(&compact, "projects");
+    if projects.iter().any(|row| row["decisions"] == false) {
+        not_imported.insert("compact.json/projects[]/decisions".into());
+    }
+    let max_effort = &accounts["ownerPolicy"]["maxEffort"];
+    if !max_effort.is_null() && EffortCeilings::of(max_effort).is_none() {
+        not_imported.insert("accounts.json/ownerPolicy/maxEffort".into());
+    }
+    let without_effect = not_imported
+        .iter()
+        .filter(|path| {
+            // Whatever the owner's policy has beyond the known names is a rule too.
+            path.contains("/ownerPolicy/")
+                || path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| RULES.contains(&name))
+        })
+        .cloned()
+        .collect();
     Ok(Inputs {
         accounts,
         compact,
         digest: [accounts_hash, compact_hash],
+        without_effect,
         not_imported: not_imported.into_iter().collect(),
     })
 }
 
 fn collect_not_imported(shape: Shape, value: &Value, path: &str, fields: &mut BTreeSet<String>) {
     match shape {
-        NotImported(_) => {
+        // A block that is not imported still names the rules inside it.
+        NotImported(inner) => {
             fields.insert(path.to_owned());
+            collect_not_imported(*inner, value, path, fields);
         }
         Object(members) => {
             for (name, shape, _) in members {
@@ -191,7 +273,12 @@ pub(super) fn rows<'a>(value: &'a Value, array: &str) -> &'a [Value] {
     value[array].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn load(path: &str, file: &'static str, shape: Shape) -> ImportResult<([u8; 32], Value)> {
+fn load(
+    path: &str,
+    file: &'static str,
+    shape: Shape,
+    not_imported: &mut BTreeSet<String>,
+) -> ImportResult<([u8; 32], Value)> {
     let bad_file = || ImportError::source(file, String::new(), "expected_readable_regular_file");
     let path = Path::new(path);
     if !path.is_absolute() || path.file_name().and_then(|name| name.to_str()) != Some(file) {
@@ -206,40 +293,65 @@ fn load(path: &str, file: &'static str, shape: Shape) -> ImportResult<([u8; 32],
     if bytes.len() as u64 > MAX_BYTES {
         return Err(ImportError::source(file, String::new(), "file_too_large"));
     }
-    let value =
+    let (value, unknown) =
         parse(&bytes, shape).map_err(|(path, reason)| ImportError::source(file, path, reason))?;
+    not_imported.extend(unknown.into_iter().map(|path| format!("{file}{path}")));
     Ok((Sha256::digest(bytes).into(), value))
 }
 
 /// One document without repeated keys, or the pointer and reason of what is wrong.
 pub(crate) fn parse_any(bytes: &[u8]) -> Result<Value, (String, &'static str)> {
-    parse(bytes, Any)
+    parse(bytes, Any).map(|(value, _)| value)
 }
 
-fn parse(bytes: &[u8], shape: Shape) -> Result<Value, (String, &'static str)> {
-    let mut diagnostic = None;
+/// The document and the schema paths of its unknown fields. Their values are not kept.
+fn parse(bytes: &[u8], shape: Shape) -> Result<(Value, BTreeSet<String>), (String, &'static str)> {
+    let mut notes = Notes::default();
     let mut decoder = serde_json::Deserializer::from_slice(bytes);
     let value = Node {
         shape,
         path: String::new(),
-        diagnostic: &mut diagnostic,
+        notes: &mut notes,
     }
     .deserialize(&mut decoder)
     .and_then(|value| decoder.end().map(|()| value));
-    value.map_err(|_| diagnostic.unwrap_or((String::new(), "malformed_json")))
+    match value {
+        Ok(value) => Ok((value, notes.unknown)),
+        Err(_) => Err(notes
+            .diagnostic
+            .unwrap_or((String::new(), "malformed_json"))),
+    }
 }
 
-type Diagnostic = Option<(String, &'static str)>;
+#[derive(Default)]
+struct Notes {
+    diagnostic: Option<(String, &'static str)>,
+    unknown: BTreeSet<String>,
+}
+
+/// `/accounts/0/api` as `/accounts[]/api`.
+fn schema_path(pointer: &str) -> String {
+    let mut path = String::new();
+    for part in pointer.split('/').skip(1) {
+        if part.bytes().all(|byte| byte.is_ascii_digit()) {
+            path.push_str("[]");
+        } else {
+            path.push('/');
+            path.push_str(part);
+        }
+    }
+    path
+}
 
 struct Node<'a> {
     shape: Shape,
     path: String,
-    diagnostic: &'a mut Diagnostic,
+    notes: &'a mut Notes,
 }
 
 impl Node<'_> {
     fn fail<E: Error>(&mut self, reason: &'static str) -> E {
-        *self.diagnostic = Some((self.path.clone(), reason));
+        self.notes.diagnostic = Some((self.path.clone(), reason));
         E::custom(reason)
     }
 }
@@ -357,7 +469,7 @@ impl<'de> Visitor<'de> for Node<'_> {
         while let Some(value) = seq.next_element_seed(Node {
             shape: *item,
             path: format!("{}/{}", self.path, values.len()),
-            diagnostic: self.diagnostic,
+            notes: self.notes,
         })? {
             values.push(value);
         }
@@ -389,18 +501,19 @@ impl<'de> Visitor<'de> for Node<'_> {
                 ("*", shape)
             } else if let Some((field, shape, _)) = fields.iter().find(|field| field.0 == key) {
                 (*field, *shape)
+            } else if self.path.is_empty() && matches!(key.as_str(), "version" | "schemaVersion") {
+                return Err(self.fail("unsupported_version"));
             } else {
-                let reason = if matches!(key.as_str(), "version" | "schemaVersion") {
-                    "unsupported_version"
-                } else {
-                    "unknown_field"
-                };
-                return Err(self.fail(reason));
+                map.next_value::<IgnoredAny>()?;
+                self.notes
+                    .unknown
+                    .insert(format!("{}/{key}", schema_path(&self.path)));
+                continue;
             };
             let mut node = Node {
                 shape,
                 path: format!("{}/{field}", self.path),
-                diagnostic: self.diagnostic,
+                notes: self.notes,
             };
             if values.contains_key(&key) {
                 return Err(node.fail("duplicate_key"));

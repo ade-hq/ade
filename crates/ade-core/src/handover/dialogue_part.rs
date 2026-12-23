@@ -26,6 +26,7 @@ fn read_page(
             limit: Some(if after.is_some() { 1 } else { 48 }),
         },
         ReadOptions {
+            senders: None,
             filter: Some(filter),
             message_chars: after.map(|_| usize::MAX),
             deadline: Some(deadline),
@@ -131,6 +132,8 @@ impl Turn {
                 return;
             }
             DialogueItem::Error { text, .. } => ("Error", text, 500),
+            // The record keeps what came before it, and the excerpt reads that.
+            DialogueItem::Compaction { .. } => return,
         };
         if self.items.len() >= MAX_ITEMS {
             return;

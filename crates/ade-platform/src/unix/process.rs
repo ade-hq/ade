@@ -20,7 +20,40 @@ pub(crate) fn command(spec: &LaunchSpec) -> Result<Command, PlatformError> {
         .current_dir(&spec.cwd)
         .env_clear()
         .envs(spec.env.iter());
+    #[cfg(target_os = "linux")]
+    inherit_files(&mut command, spec.sandbox.clone());
     Ok(command)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn inherit_files(command: &mut Command, launch: Option<crate::SandboxLaunch>) {
+    // SAFETY: only async-signal-safe descriptor operations after fork. Keep the
+    // files alive in Command, including while the PTY worker owns it.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                u32::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            ) == -1
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if let Some(launch) = &launch {
+                for file in &launch.files {
+                    cvt(libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0))?;
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn detached_session(command: &mut Command) -> Result<(), PlatformError> {
+    inherit_files(command, None);
+    session(command, false, || Ok(()))
 }
 
 pub(crate) fn spawn_error(error: io::Error) -> PlatformError {
@@ -71,16 +104,6 @@ pub(crate) fn session(
             }
             join()?;
             reset_signals()?;
-            #[cfg(target_os = "linux")]
-            if libc::syscall(
-                libc::SYS_close_range,
-                3u32,
-                u32::MAX,
-                libc::CLOSE_RANGE_CLOEXEC,
-            ) == -1
-            {
-                return Err(io::Error::last_os_error());
-            }
             #[cfg(target_os = "macos")]
             for fd in 3..descriptor_limit {
                 if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1 {
@@ -284,4 +307,41 @@ pub(crate) fn mailbox<T>() -> io::Result<(Mailbox<T>, Inbox<T>)> {
 pub(crate) fn cancellation() -> io::Result<(OwnedFd, OwnedFd)> {
     let (reader, writer) = io::pipe()?;
     Ok((reader.into(), writer.into()))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn detached_and_sandbox_children_inherit_only_explicit_files() {
+    use std::fs::File;
+    for wrapped in [false, true] {
+        let unrelated = File::open("/dev/null").unwrap();
+        let extra = unrelated.as_raw_fd();
+        let allowed = Arc::new(File::open("/dev/null").unwrap());
+        let fd = allowed.as_raw_fd();
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg(format!(
+            "test ! -e /proc/self/fd/{extra} && test {} -e /proc/self/fd/{fd}",
+            if wrapped { "" } else { "!" }
+        ));
+        // SAFETY: simulate an unrelated inheritable descriptor only in the
+        // forked child, before ADE sanitizes it. No other spawn can inherit it.
+        unsafe {
+            command.pre_exec(move || {
+                cvt(libc::fcntl(extra, libc::F_SETFD, 0))?;
+                Ok(())
+            });
+        }
+        if wrapped {
+            inherit_files(
+                &mut command,
+                Some(crate::SandboxLaunch {
+                    files: vec![allowed.clone()],
+                }),
+            );
+            session(&mut command, false, || Ok(())).unwrap();
+        } else {
+            detached_session(&mut command).unwrap();
+        }
+        assert!(command.status().unwrap().success());
+    }
 }

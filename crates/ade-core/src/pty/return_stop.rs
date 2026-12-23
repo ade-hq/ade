@@ -1,9 +1,11 @@
 //! Return stops use generation-scoped turn evidence and the PTY writer fence.
 use super::{
-    Manager, Result, Running, Session, input::OwnerInput, lifecycle::SharedStore, store_failure,
+    Manager, Result, Running, Session, input::OwnerInput, lifecycle::SharedStore,
+    same_codex_binding, store_failure,
 };
 use crate::{
     ipc::Caller,
+    notifications::Typed,
     store::{
         EndReason, Store,
         tasks::{TaskMutation, TaskWrite},
@@ -11,7 +13,9 @@ use crate::{
     supervisor::Service,
     wire::{
         accounts::AccountClient,
-        agents::{AdapterReportSource, AdapterState, ReportArgs},
+        agents::{
+            AdapterReportSource, AdapterSession, AdapterState, AdapterVerification, ReportArgs,
+        },
         control::ControlSet,
     },
 };
@@ -28,6 +32,7 @@ pub(super) struct Evidence {
     prompt: Option<(u64, Option<String>)>,
     active: bool,
     codex_end: Option<String>,
+    codex_session: Option<AdapterSession>,
 }
 
 impl Running {
@@ -45,10 +50,38 @@ impl Running {
             adapter.binding.state,
             |turn| crate::agents::codex_binding::completed_turn_started(adapter, turn),
         );
+        if report.source == AdapterReportSource::CodexNotify
+            && evidence.complete == Some(evidence.observation)
+        {
+            evidence.codex_session = Some(adapter.binding.session.clone());
+        }
+    }
+
+    pub(super) fn invalidate_codex_return_stop(&self) {
+        self.return_stop
+            .lock()
+            .expect("PTY return stop poisoned")
+            .invalidate_codex();
     }
 }
 
 impl Evidence {
+    fn invalidate_codex(&mut self) {
+        *self = Self {
+            armed: self.armed,
+            observation: self.observation,
+            ..Self::default()
+        };
+    }
+
+    fn codex_binding_current(&self, session: &AdapterSession) -> bool {
+        session.verification == AdapterVerification::Verified
+            && self
+                .codex_session
+                .as_ref()
+                .is_some_and(|bound| same_codex_binding(bound, session))
+    }
+
     fn observe(
         &mut self,
         report: &ReportArgs,
@@ -76,12 +109,7 @@ impl Evidence {
             ) => {
                 self.complete = None;
                 self.idle = None;
-                let text = report
-                    .payload
-                    .get("submitted_prompt")
-                    .or_else(|| report.payload.get("prompt"))
-                    .or_else(|| report.payload.get("lastUserInput"))
-                    .and_then(serde_json::Value::as_str);
+                let text = crate::agents::prompt_text(report);
                 self.prompt = (!self.active
                     && text.is_some_and(matches_prompt)
                     && input.submissions == self.submissions + 1)
@@ -168,6 +196,47 @@ impl Evidence {
 }
 
 impl Manager {
+    #[cfg(test)]
+    pub(crate) fn test_type(&self, terminal: &str, data: &[u8]) {
+        let process = self.get(terminal).unwrap().running().unwrap();
+        let input = process.writer.reserve_input(data.len()).unwrap();
+        drop(input.submit(data.to_vec()).unwrap());
+        process.agent.as_ref().unwrap().input();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_retry_return_stop(&self, service: &Service, id: &str) -> bool {
+        let session = self.get(id).unwrap();
+        let _fence = session.lifecycle.lock().unwrap();
+        let process = session.running().unwrap();
+        self.try_return_stop(
+            service,
+            &service.store_handle().unwrap(),
+            &session,
+            &process,
+        )
+    }
+
+    /// What the person has typed or sent to this generation, to tell who started a turn. ADE
+    /// writes no message into a terminal, so what comes from there is theirs.
+    pub(crate) fn typed(&self, terminal: &str, generation: u64) -> Option<Typed> {
+        let process = self
+            .get(terminal)?
+            .running()
+            .filter(|process| process.generation == generation)?;
+        let dialogue = process
+            .managed
+            .lock()
+            .expect("managed transport poisoned")
+            .as_ref()
+            .map(crate::agents::managed::Runtime::person_started);
+        Some(Typed {
+            submitted: process.writer.owner_input().submitted.map(|(text, _)| text),
+            entered: process.writer.entered(),
+            dialogue,
+        })
+    }
+
     pub(crate) fn record_return_stop(
         &self,
         store: &Store,
@@ -286,7 +355,8 @@ impl Manager {
                 return None;
             }
             if adapter.binding.client == AccountClient::Codex
-                && crate::agents::codex_binding::running_now(&adapter)
+                && (!evidence.codex_binding_current(&adapter.binding.session)
+                    || crate::agents::codex_binding::running_now(&adapter))
             {
                 return None;
             }

@@ -142,6 +142,8 @@ const pairs: readonly [Colour, Colour, number, string][] = [
     "the selected project's card",
   ],
   ["--accent-text", "--surface-raised", part, "the current section's icon"],
+  ["--accent-text", "--surface-raised", text, "the words on a notice's row"],
+  ["--accent", "--surface-raised", part, "the edge of a notice's row"],
   ["--text", { over: [...page, "--glass-bar"] }, text, "the top bar"],
   [
     "--text-muted",

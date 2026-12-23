@@ -46,6 +46,8 @@ fn main() -> ExitCode {
         Some(ENV_DUMP_FLAG) => ade_platform::env_dump_main(),
         Some("--ade-hook") => ade_core::hook_main(args),
         Some(ade_core::cli::FLAG) => return ade_core::cli::main(args),
+        Some("--desktop-daily") => return ade_core::desktop_daily::main(args),
+        Some(ade_core::installer::FLAG) => return ade_core::installer::main(args),
         Some("--version") => println!("ade-core {}", ade_platform::build_id()),
         Some("--health") => println!(r#"{{"status":"ok"}}"#),
         Some("--service") if args.len() == 0 => {

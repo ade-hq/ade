@@ -188,6 +188,19 @@ impl Store {
         )?
         .flatten())
     }
+
+    /// The introduction a launch of this role gets: only while the project has one agent
+    /// (projects.md 1.2). Never sent to a client of ADE.
+    pub fn introduction(&self, role_id: &str) -> Result<Option<String>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT r.introduction FROM roles r JOIN projects p ON p.id = r.project_id
+             WHERE r.id = ?1 AND r.removed_at IS NULL AND p.agent_mode = 'single'",
+            [role_id],
+            |row| Ok(row.get::<_, Option<String>>("introduction")?),
+        )?
+        .flatten())
+    }
 }
 
 pub(super) fn put(connection: &Connection, record: &CreationRecord) -> Result<(), StoreError> {
@@ -277,6 +290,22 @@ pub(super) fn put_waiting_role(
             enum_text(crate::wire::control::ControlSet::for_owner_key(&role.key))?,
         ],
     )?;
+    if let Some(profile) = role.profile {
+        super::entities::put_profile(connection, &role.id, profile)?;
+    }
+    Ok(())
+}
+
+/// `Change::PutRoleIntroduction`.
+pub(super) fn put_introduction(
+    connection: &Connection,
+    role: &str,
+    text: &str,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "UPDATE roles SET introduction = ?2 WHERE id = ?1 AND removed_at IS NULL",
+        params![role, text],
+    )?;
     Ok(())
 }
 
@@ -287,7 +316,8 @@ pub(super) fn remove_waiting_role(
     at: Millis,
 ) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL WHERE id = ?1",
+        "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL,
+           introduction = NULL WHERE id = ?1",
         params![role, at],
     )?;
     connection.execute("DELETE FROM role_accounts WHERE role_id = ?1", [role])?;

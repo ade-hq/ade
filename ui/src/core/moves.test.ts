@@ -2,14 +2,19 @@
 // that replaces a newer one shows a finished move at a step it has passed; a
 // refusal without its reason leaves the owner guessing why the account failed.
 import { describe, expect, test } from "vitest";
-import type { Common_AccountMove } from "../ipc/wire.generated";
+import type { Common_Account, Common_AccountMove } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
   keepsFollowing,
   moveErrorText,
   moveKey,
+  moveSkipText,
   moveStepText,
+  moveTargets,
+  originBars,
+  plainHome,
   settled,
+  signInBars,
   withMove,
 } from "./moves";
 
@@ -110,6 +115,52 @@ describe("the refusal of a target", () => {
     ]);
   });
 
+  test("an automatic move says that Codex has not approved the hooks", () => {
+    expect(moveSkipText("codex_trust_pending")).toBe(
+      strings.terminal.role.autoMoveSkipped.codex_trust_pending,
+    );
+    expect(moveSkipText("codex_trust_pending")).toContain("Codex");
+    // Its next step stands once: a move by hand has its own, longer text.
+    expect(moveSkipText("codex_trust_pending")).toMatch(
+      /Запустите в нём агента|Start an agent in it/,
+    );
+    expect(strings.terminal.role.moveCodexTrustPending).not.toContain(
+      moveSkipText("codex_trust_pending"),
+    );
+  });
+
+  test("a slowed account says until when, and only when that is known", () => {
+    const text = strings.terminal.role;
+    const until = "2026-12-10T10:00:00.000Z";
+    expect(moveSkipText("slowed", until)).toBe(text.moveSkippedSlowed(until));
+    expect(moveSkipText("slowed", until)).toMatch(
+      /остаток сохранён до |the rest is kept until /,
+    );
+    expect(moveSkipText("slowed")).toMatch(
+      /^(Лимит этого аккаунта на исходе, остаток сохранён\.|This account is close to its limit, and the rest is kept\.)$/,
+    );
+  });
+
+  test("a move by hand to an account without the approval says what to do", () => {
+    const said = moveErrorText("move_not_supported", {
+      reason: "codex_trust_pending",
+    });
+    expect(said).toBe(strings.terminal.role.moveCodexTrustPending);
+    expect(said).toContain("0.178");
+    expect(said).toContain("/hooks");
+  });
+
+  test("an account with its sessions in its own folder has its own line", () => {
+    const said = moveErrorText("move_not_supported", { reason: "plain_home" });
+    expect(said).toBe(strings.terminal.role.movePlainHome);
+    // The way that is left, in words that also fit the handover's own panel.
+    expect(said).toMatch(/замените агента|replace the agent/);
+    expect(moveErrorText("conflict", { reason: "plain_home" })).toBe(undefined);
+    expect(moveErrorText("move_not_supported", { reason: "no_resume" })).toBe(
+      undefined,
+    );
+  });
+
   test("leaves other refusals and unknown reasons to the general line", () => {
     expect(moveErrorText("conflict", { skipped: { reason: "home" } })).toBe(
       undefined,
@@ -130,5 +181,151 @@ describe("the refusal of a target", () => {
     expect(moveStepText({ ...qwen, state: "verifying" })).toBe(
       strings.terminal.role.moveStep.verifying,
     );
+  });
+});
+
+describe("the accounts a move offers", () => {
+  const account = (
+    id: string,
+    client: Common_Account["client"],
+    origin: Common_Account["home"]["origin"],
+    patch: Partial<Common_Account> = {},
+  ): Common_Account => ({
+    id,
+    client,
+    label: id,
+    kind: "subscription",
+    overage: "none",
+    home: {
+      path: `/accounts/${id}`,
+      canonical_path: `/accounts/${id}`,
+      location: origin === "created" ? "ade" : "elsewhere",
+      origin,
+      state: "ok",
+    },
+    is_default: false,
+    sign_in: {
+      state: "signed_in",
+      source: "vendor_status",
+      method: null,
+      checked_at: "2026-12-10T10:00:00.000Z",
+      identity: null,
+      plan: null,
+      expires_at: null,
+    },
+    limits: null,
+    projection: "none",
+    created_at: "2026-12-10T10:00:00.000Z",
+    updated_at: "2026-12-10T10:00:00.000Z",
+    ...patch,
+  });
+  const offered = (accounts: Common_Account[], current: string) =>
+    moveTargets(accounts, current).map(({ id }) => id);
+
+  for (const client of ["codex", "qwen_code"] as const) {
+    test(`${client}: an account the app did not create is not a target`, () => {
+      const accounts = [
+        account("current", client, "created"),
+        account("created", client, "created"),
+        account("adopted", client, "adopted"),
+      ];
+      expect(offered(accounts, "current")).toEqual(["created"]);
+      expect(accounts.map(plainHome)).toEqual([false, false, true]);
+    });
+
+    test(`${client}: a session on such an account has no target`, () => {
+      const accounts = [
+        account("adopted", client, "adopted"),
+        account("created", client, "created"),
+      ];
+      expect(offered(accounts, "adopted")).toEqual([]);
+    });
+  }
+
+  test("the origin is the reason when nothing else bars the account", () => {
+    const accounts = [
+      account("current", "codex", "created"),
+      account("overage", "codex", "created", { overage: "possible" }),
+      account("adopted", "codex", "adopted"),
+    ];
+    expect(offered(accounts, "current")).toEqual([]);
+    expect(originBars(accounts, "current")).toBe(true);
+  });
+
+  test("the origin is not the reason when each account has charges", () => {
+    const accounts = [
+      account("current", "codex", "created"),
+      account("created", "codex", "created", { overage: "possible" }),
+      account("adopted", "codex", "adopted", { overage: "possible" }),
+      account("key", "codex", "adopted", { kind: "api_key" }),
+    ];
+    expect(offered(accounts, "current")).toEqual([]);
+    expect(originBars(accounts, "current")).toBe(false);
+  });
+
+  test("a sign-in is named only where it would make a target", () => {
+    const signIn = account("any", "codex", "adopted").sign_in;
+    const current = account("current", "codex", "created");
+    const adopted = account("adopted", "codex", "adopted");
+    for (const state of ["signed_out", "expired"] as const) {
+      const sign_in = { ...signIn, state };
+      const out = account("out", "codex", "adopted", { sign_in });
+      expect(offered([current, out], "current")).toEqual([]);
+      expect(signInBars([current, out], "current")).toBe(false);
+      expect(originBars([current, out], "current")).toBe(true);
+
+      // Both reasons hold; the tab names the sign-in, which can be repaired.
+      const created = account("created", "codex", "created", { sign_in });
+      const all = [current, adopted, out, created];
+      expect(offered(all, "current")).toEqual([]);
+      expect(signInBars(all, "current")).toBe(true);
+    }
+  });
+
+  test("the sign-in is the reason when an account without charges is signed out", () => {
+    const signIn = account("any", "claude_code", "created").sign_in;
+    const current = account("current", "claude_code", "created");
+    const charged = account("overage", "claude_code", "created", {
+      overage: "possible",
+    });
+    for (const state of ["signed_out", "expired"] as const) {
+      const out = account("out", "claude_code", "created", {
+        sign_in: { ...signIn, state },
+      });
+      expect(offered([current, out], "current")).toEqual([]);
+      expect(signInBars([current, out], "current")).toBe(true);
+      expect(signInBars([current, charged, out], "current")).toBe(true);
+    }
+    // Neither the session's own account nor one with charges makes it so.
+    const own = {
+      ...current,
+      sign_in: { ...signIn, state: "expired" },
+    } as const;
+    const both = { ...charged, sign_in: own.sign_in };
+    expect(signInBars([own, charged, both], "current")).toBe(false);
+  });
+
+  test("Claude Code moves from and to an account the app did not create", () => {
+    const accounts = [
+      account("current", "claude_code", "adopted"),
+      account("other", "claude_code", "adopted"),
+    ];
+    expect(offered(accounts, "current")).toEqual(["other"]);
+  });
+
+  test("an account the core would refuse for its plan or sign-in is left out", () => {
+    const signIn = account("any", "codex", "created").sign_in;
+    const accounts = [
+      account("current", "codex", "created"),
+      account("key", "codex", "created", { kind: "api_key" }),
+      account("overage", "codex", "created", { overage: "possible" }),
+      account("out", "codex", "created", {
+        sign_in: { ...signIn, state: "signed_out" },
+      }),
+      account("expired", "codex", "created", {
+        sign_in: { ...signIn, state: "expired" },
+      }),
+    ];
+    expect(offered(accounts, "current")).toEqual([]);
   });
 });

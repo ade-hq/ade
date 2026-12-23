@@ -148,6 +148,7 @@ pub(crate) fn settlement_notice(
             assignment_id: dispatch.assignment_id.clone(),
             receipt_id: None,
             result: Some(result.into()),
+            run: None,
         },
     })
 }

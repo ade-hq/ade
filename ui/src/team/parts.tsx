@@ -4,6 +4,7 @@ import { For, Show, type ParentProps } from "solid-js";
 import { ChevronLeft } from "../components/icons";
 import { initial } from "../format";
 import { strings } from "../strings";
+import { PartyLink } from "./PartyLink";
 import { blockedStates, type TeamSession } from "./session";
 import {
   isClosed,
@@ -15,6 +16,7 @@ import {
   type ReviewVerdict,
   type Task,
   type TaskStatus,
+  type Party,
   type TaskStep,
 } from "./team-source";
 
@@ -114,16 +116,19 @@ export function agentShort(name: string): string {
   return `${initial(trimmed)}${number}`;
 }
 
+/** A row's name; `children` stand beside it and are read with it by `id`. */
 export function AgentRowName(props: ParentProps<{ id: string; name: string }>) {
   const number = () => /\s+\d+$/.exec(props.name);
   return (
-    <span id={props.id} class="agent-row-name" title={props.name}>
-      <span class="agent-row-name-text">
-        {props.name.slice(0, number()?.index ?? props.name.length)}
+    <span id={props.id} class="agent-row-title">
+      <span class="agent-row-name" title={props.name}>
+        <span class="agent-row-name-text">
+          {props.name.slice(0, number()?.index ?? props.name.length)}
+        </span>
+        <Show when={number()}>
+          {(suffix) => <span class="agent-row-number">{suffix()[0]}</span>}
+        </Show>
       </span>
-      <Show when={number()}>
-        {(suffix) => <span class="agent-row-number">{suffix()[0]}</span>}
-      </Show>
       {props.children}
     </span>
   );
@@ -204,10 +209,10 @@ export function StepperInline(props: { task: Task }) {
 }
 
 /** Who held each step last, from the task's handoffs. */
-function stepHolders(session: TeamSession, task: Task): Map<TaskStep, string> {
-  const holders = new Map<TaskStep, string>();
+function stepHolders(task: Task): Map<TaskStep, Party> {
+  const holders = new Map<TaskStep, Party>();
   for (const handoff of task.handoffs) {
-    if (handoff.to) holders.set(handoff.step, session.partyName(handoff.to));
+    if (handoff.to) holders.set(handoff.step, handoff.to);
   }
   return holders;
 }
@@ -218,7 +223,11 @@ export function PathSteps(props: {
   task: Task;
   label: string;
 }) {
-  const holders = () => stepHolders(props.session, props.task);
+  const holders = () => stepHolders(props.task);
+  const holderName = (step: TaskStep) => {
+    const holder = holders().get(step);
+    return holder ? props.session.partyName(holder) : undefined;
+  };
   return (
     <ol
       class="stepper large"
@@ -241,11 +250,19 @@ export function PathSteps(props: {
             <Show
               when={
                 stepState(props.task, step) !== "next" &&
-                holders().get(step) !== text.steps[step] &&
+                holderName(step) !== text.steps[step] &&
                 holders().get(step)
               }
             >
-              {(name) => <span class="stepper-holder">{name()}</span>}
+              {(holder) => (
+                <span class="stepper-holder">
+                  <PartyLink
+                    session={props.session}
+                    id={holder()}
+                    place={`step-${step}`}
+                  />
+                </span>
+              )}
             </Show>
           </li>
         )}

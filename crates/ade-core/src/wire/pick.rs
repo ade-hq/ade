@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::pick::{Candidate, Kind, Need, Revision, Risk, Selection, Tuple};
+use crate::pick::{Candidate, Kind, Need, Revision, Risk, Selection, SlowedFrom, Tuple};
 
 use super::{
     common::Uuid7,
@@ -159,6 +159,12 @@ pub struct DecisionRecord {
     pub journal_revision: Option<i64>,
     pub exception_id: Option<Uuid7>,
     pub result: DecisionResult,
+    /// The first candidate that slowing down near a limit kept from being chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slowed_from: Option<SlowedFrom>,
+    /// The agent's own pair, when another account took its work over with another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Tuple>,
     pub considered: Vec<Candidate<String>>,
     pub excluded_makers: Vec<TaskVendor>,
 }

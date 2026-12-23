@@ -13,8 +13,14 @@ use serde::Serialize;
 use tauri::async_runtime::JoinHandle;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
+#[cfg(not(feature = "e2e"))]
+use {
+    ade_platform::{HostOs, InstancePhase, START_BOUND, StartWait, Started, Stopped, host_os},
+    std::{sync::atomic::AtomicBool, time::Instant},
+};
 
 use crate::frames::{self, EndReason};
+use crate::start_cause;
 
 /// `LocalIpc::connect`'s bound (core-ipc.md 2.2).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -24,18 +30,39 @@ const CONNECTION_HEADER: &str = "ade-conn";
 type Stream = Box<dyn IpcStream>;
 type Writer = Arc<tokio::sync::Mutex<WriteHalf<Stream>>>;
 
-/// A bridge error, outside the protocol: `{code, detail}`.
+/// A bridge error, outside the protocol: `{code, detail}`, with `cause` where a failed open of the
+/// core has one of its own (`start_cause`).
 #[derive(Debug, Serialize)]
 pub struct BridgeError {
     code: &'static str,
     detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<&'static str>,
 }
 
 impl BridgeError {
+    /// The core did not start or could not be reached.
+    fn not_open(error: PlatformError) -> Self {
+        BridgeError {
+            cause: start_cause::of(&error),
+            ..Self::unreachable(error)
+        }
+    }
+
+    /// The window is closing and takes no new connection.
+    #[cfg(not(feature = "e2e"))]
+    fn closing() -> Self {
+        BridgeError {
+            cause: Some(start_cause::STOPPED),
+            ..Self::closed("the window is closing")
+        }
+    }
+
     pub(crate) fn unreachable(detail: impl Display) -> Self {
         BridgeError {
             code: "core_unreachable",
             detail: detail.to_string(),
+            cause: None,
         }
     }
 
@@ -43,6 +70,7 @@ impl BridgeError {
         BridgeError {
             code: "connection_closed",
             detail: detail.to_string(),
+            cause: None,
         }
     }
 
@@ -50,6 +78,7 @@ impl BridgeError {
         BridgeError {
             code: "invalid_request",
             detail: detail.to_string(),
+            cause: None,
         }
     }
 }
@@ -90,7 +119,8 @@ pub struct Bridge {
     /// One platform per process (platform.md 1.1), built when a window first opens the core.
     platform: OnceLock<Result<Arc<Platform>, String>>,
     next: AtomicU32,
-    pub(crate) closing_core: std::sync::atomic::AtomicBool,
+    #[cfg(not(feature = "e2e"))]
+    pub(crate) core_starts: Arc<CoreStarts>,
     connections: Connections,
 }
 
@@ -100,7 +130,8 @@ impl Bridge {
             config,
             platform: OnceLock::new(),
             next: AtomicU32::new(1),
-            closing_core: Default::default(),
+            #[cfg(not(feature = "e2e"))]
+            core_starts: Arc::default(),
             connections: Arc::default(),
         }
     }
@@ -113,7 +144,10 @@ impl Bridge {
                     .map_err(|error| error.to_string())
             })
             .clone()
-            .map_err(BridgeError::unreachable)
+            .map_err(|detail| BridgeError {
+                cause: Some(start_cause::SESSION),
+                ..BridgeError::unreachable(detail)
+            })
     }
 
     fn close(&self, conn: u32) {
@@ -146,10 +180,442 @@ impl Bridge {
     }
 }
 
-/// What `core_open` does before it connects: install and start the core beside this executable.
 #[cfg(not(feature = "e2e"))]
-fn prepare(platform: &Platform) -> Result<(), PlatformError> {
-    start_core(platform)
+#[derive(Default)]
+pub(crate) struct CoreStarts {
+    pub(crate) closing_core: AtomicBool,
+    slot: Mutex<StartSlot>,
+}
+
+#[cfg(not(feature = "e2e"))]
+#[derive(Default)]
+struct StartSlot {
+    epoch: u64,
+    replacing: bool,
+    launch_id: u64,
+    launch: Launch,
+}
+
+#[cfg(not(feature = "e2e"))]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Launch {
+    #[default]
+    Idle,
+    Submitting,
+    AwaitingInstance {
+        retry_at: Instant,
+        accepted: bool,
+    },
+}
+
+#[cfg(not(feature = "e2e"))]
+#[derive(Clone, Copy)]
+pub(crate) struct StartAdmission {
+    epoch: u64,
+    replacing: bool,
+}
+
+#[cfg(not(feature = "e2e"))]
+pub(crate) enum StartAttempt {
+    Started(Started),
+    Refused(PlatformError),
+    Uncertain(PlatformError),
+}
+
+#[cfg(not(feature = "e2e"))]
+impl StartAttempt {
+    pub(crate) fn from_native(os: HostOs, result: Result<Started, PlatformError>) -> Self {
+        match result {
+            Ok(started) => Self::Started(started),
+            // Both Unix implementations emit this timeout before reaching
+            // their service-manager or detached submission code.
+            Err(
+                error @ PlatformError::Timeout {
+                    what: "wait for the previous core",
+                    ..
+                },
+            ) => Self::Refused(error),
+            Err(error @ PlatformError::Unsupported { .. }) if os == HostOs::Windows => {
+                Self::Refused(error)
+            }
+            // Linux selects one launch path. On macOS even a detached
+            // spawn error can follow an attempted launchd kickstart.
+            Err(
+                error @ PlatformError::Io {
+                    op:
+                        "start systemctl --user"
+                        | "open detached core log"
+                        | "inspect detached core log"
+                        | "duplicate detached core log"
+                        | "start detached core",
+                    ..
+                },
+            ) if os == HostOs::Linux => Self::Refused(error),
+            // On this path try_wait has already reaped the child, and Linux
+            // never attempts a service-manager launch on the detached path.
+            Err(error)
+                if os == HostOs::Linux
+                    && matches!(&error, PlatformError::Conflict { what: "Linux core service", reason }
+                        if reason.starts_with("the detached core exited (")) =>
+            {
+                Self::Refused(error)
+            }
+            Err(error) => Self::Uncertain(error),
+        }
+    }
+}
+
+#[cfg(not(feature = "e2e"))]
+impl CoreStarts {
+    fn lock(&self) -> MutexGuard<'_, StartSlot> {
+        self.slot.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn check_open(&self) -> Result<(), PlatformError> {
+        if self.closing_core.load(Ordering::Acquire) {
+            return Err(PlatformError::Closed {
+                what: "the core start admission",
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn admit(&self) -> Result<StartAdmission, PlatformError> {
+        let slot = self.lock();
+        let admission = StartAdmission {
+            epoch: slot.epoch,
+            replacing: false,
+        };
+        self.check_admission(&slot, admission)?;
+        Ok(admission)
+    }
+
+    pub(crate) fn check(&self, admission: StartAdmission) -> Result<(), PlatformError> {
+        self.check_admission(&self.lock(), admission)
+    }
+
+    fn check_admission(
+        &self,
+        slot: &StartSlot,
+        admission: StartAdmission,
+    ) -> Result<(), PlatformError> {
+        self.check_open()?;
+        if admission.epoch != slot.epoch || admission.replacing != slot.replacing {
+            return Err(PlatformError::Closed {
+                what: "the prior core start admission",
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn begin_replacement(
+        &self,
+        admission: StartAdmission,
+    ) -> Result<Replacement<'_>, PlatformError> {
+        let mut slot = self.lock();
+        self.check_admission(&slot, admission)?;
+        if slot.replacing {
+            return Err(PlatformError::Conflict {
+                what: "core replacement",
+                reason: "another replacement is in progress".into(),
+            });
+        }
+        slot.epoch = slot.epoch.wrapping_add(1);
+        slot.replacing = true;
+        let ticket = StartAdmission {
+            epoch: slot.epoch,
+            replacing: true,
+        };
+        drop(slot);
+        let replacement = Replacement {
+            starts: self,
+            ticket,
+        };
+        replacement.wait_for_submission()?;
+        Ok(replacement)
+    }
+
+    pub(crate) fn start(
+        &self,
+        admission: StartAdmission,
+        prepare: impl FnOnce() -> Result<(), PlatformError>,
+        running: impl FnOnce() -> Result<bool, PlatformError>,
+        submit: impl FnOnce() -> StartAttempt,
+        now: impl Fn() -> Instant,
+    ) -> Result<(), PlatformError> {
+        let mut slot = self.lock();
+        self.check_admission(&slot, admission)?;
+        if !admission.replacing && matches!(slot.launch, Launch::AwaitingInstance { .. }) {
+            let id = slot.launch_id;
+            drop(slot);
+            let observed = self.observe_launch(admission, id, running)?;
+            slot = self.lock();
+            self.check_admission(&slot, admission)?;
+            if observed && slot.launch_id == id {
+                return Ok(());
+            }
+        }
+        if !Self::should_submit(&slot, admission, now())? {
+            return Ok(());
+        }
+        drop(slot);
+
+        prepare()?;
+        let mut slot = self.lock();
+        self.check_admission(&slot, admission)?;
+        if !Self::should_submit(&slot, admission, now())? {
+            return Ok(());
+        }
+        // Close can see the submission before the platform call returns.
+        let previous = slot.launch;
+        slot.launch_id = slot.launch_id.wrapping_add(1);
+        slot.launch = Launch::Submitting;
+        drop(slot);
+
+        let (launch, result) = match submit() {
+            StartAttempt::Started(Started::AlreadyRunning { .. } | Started::Detached { .. })
+                if previous == Launch::Idle =>
+            {
+                (Launch::Idle, Ok(()))
+            }
+            StartAttempt::Started(_) => (
+                Launch::AwaitingInstance {
+                    retry_at: now() + START_BOUND,
+                    accepted: true,
+                },
+                Ok(()),
+            ),
+            StartAttempt::Refused(error) => (previous, Err(error)),
+            StartAttempt::Uncertain(error) => (
+                Launch::AwaitingInstance {
+                    retry_at: now() + START_BOUND,
+                    accepted: matches!(previous, Launch::AwaitingInstance { accepted: true, .. }),
+                },
+                Err(error),
+            ),
+        };
+        self.lock().launch = launch;
+        result.and_then(|()| self.check(admission))
+    }
+
+    fn should_submit(
+        slot: &StartSlot,
+        admission: StartAdmission,
+        now: Instant,
+    ) -> Result<bool, PlatformError> {
+        match slot.launch {
+            Launch::Submitting => Err(PlatformError::Conflict {
+                what: "core startup",
+                reason: "another start is being submitted".into(),
+            }),
+            Launch::AwaitingInstance { retry_at, accepted }
+                if !admission.replacing && now < retry_at =>
+            {
+                if accepted {
+                    Ok(false)
+                } else {
+                    Err(PlatformError::Conflict {
+                        what: "core startup",
+                        reason: "a previous start is still within its instance observation window"
+                            .into(),
+                    })
+                }
+            }
+            _ => Ok(true),
+        }
+    }
+
+    fn observe_launch(
+        &self,
+        admission: StartAdmission,
+        id: u64,
+        running: impl FnOnce() -> Result<bool, PlatformError>,
+    ) -> Result<bool, PlatformError> {
+        self.check(admission)?;
+        if !running()? {
+            return Ok(false);
+        }
+        let mut slot = self.lock();
+        self.check_admission(&slot, admission)?;
+        if slot.launch_id != id {
+            return Ok(false);
+        }
+        if matches!(slot.launch, Launch::AwaitingInstance { .. }) {
+            slot.launch = Launch::Idle;
+        }
+        Ok(true)
+    }
+
+    fn awaiting_instance(&self) -> Option<u64> {
+        let slot = self.lock();
+        matches!(slot.launch, Launch::AwaitingInstance { .. }).then_some(slot.launch_id)
+    }
+
+    pub(crate) fn begin_close(self: &Arc<Self>) -> Result<ClosingCore, PlatformError> {
+        let mut slot = self.lock();
+        self.check_open()?;
+        self.closing_core.store(true, Ordering::Release);
+        slot.epoch = slot.epoch.wrapping_add(1);
+        Ok(ClosingCore {
+            starts: self.clone(),
+            reopen: true,
+        })
+    }
+
+    fn stop_after_starts(
+        &self,
+        wait: Duration,
+        check: impl Fn() -> Result<(), PlatformError>,
+        mut running: impl FnMut() -> Result<Option<InstancePhase>, PlatformError>,
+        mut stop: impl FnMut() -> Result<Stopped, PlatformError>,
+    ) -> Result<(), PlatformError> {
+        let deadline = Instant::now() + wait;
+        loop {
+            check()?;
+            let launch = self.lock().launch;
+            match launch {
+                Launch::Idle => return stop().map(drop),
+                // A stopping record is still a live instance. If it vanishes
+                // before stop takes hold, the submission remains unresolved.
+                Launch::AwaitingInstance { .. }
+                    if running()?.is_some() && stop()? != Stopped::NotRunning =>
+                {
+                    self.lock().launch = Launch::Idle;
+                    return Ok(());
+                }
+                Launch::Submitting | Launch::AwaitingInstance { .. } => {}
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(PlatformError::Timeout {
+                    what: "confirm the outstanding core start before stopping",
+                    after: wait,
+                });
+            }
+            std::thread::sleep(left.min(Duration::from_millis(20)));
+        }
+    }
+}
+
+/// Owns desktop replacement admission until the offline child or upgrade
+/// finishes, including its one opportunity to submit the replacement start.
+#[cfg(not(feature = "e2e"))]
+pub(crate) struct Replacement<'a> {
+    starts: &'a CoreStarts,
+    ticket: StartAdmission,
+}
+
+#[cfg(not(feature = "e2e"))]
+impl Replacement<'_> {
+    pub(crate) fn check(&self) -> Result<(), PlatformError> {
+        self.starts.check(self.ticket)
+    }
+
+    fn wait_for_submission(&self) -> Result<(), PlatformError> {
+        let deadline = Instant::now() + START_BOUND;
+        loop {
+            self.check()?;
+            if self.starts.lock().launch != Launch::Submitting {
+                return Ok(());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(PlatformError::Timeout {
+                    what: "finish submitting the previous core start before replacement",
+                    after: START_BOUND,
+                });
+            }
+            std::thread::sleep(left.min(Duration::from_millis(20)));
+        }
+    }
+
+    pub(crate) fn stop(&self, platform: &Platform) -> Result<(), PlatformError> {
+        self.stop_after_starts(
+            START_BOUND,
+            || core_phase(platform),
+            || platform.lifetime.stop(ade_platform::DEFAULT_STOP_BUDGET),
+        )
+    }
+
+    pub(crate) fn stop_after_starts(
+        &self,
+        wait: Duration,
+        running: impl FnMut() -> Result<Option<InstancePhase>, PlatformError>,
+        stop: impl FnMut() -> Result<Stopped, PlatformError>,
+    ) -> Result<(), PlatformError> {
+        self.starts
+            .stop_after_starts(wait, || self.check(), running, stop)
+    }
+
+    pub(crate) fn start(self, platform: &Platform) -> Result<(), PlatformError> {
+        self.start_with(|starts, admission| start_core(platform, starts, admission))
+    }
+
+    pub(crate) fn start_with(
+        self,
+        start: impl FnOnce(&CoreStarts, StartAdmission) -> Result<(), PlatformError>,
+    ) -> Result<(), PlatformError> {
+        self.check()?;
+        start(self.starts, self.ticket)
+    }
+}
+
+#[cfg(not(feature = "e2e"))]
+impl Drop for Replacement<'_> {
+    fn drop(&mut self) {
+        self.starts.lock().replacing = false;
+    }
+}
+
+/// Keeps start admission closed through the stop and window destruction.
+#[cfg(not(feature = "e2e"))]
+pub(crate) struct ClosingCore {
+    starts: Arc<CoreStarts>,
+    reopen: bool,
+}
+
+#[cfg(not(feature = "e2e"))]
+impl ClosingCore {
+    pub(crate) fn stop(&self, platform: &Platform) -> Result<(), PlatformError> {
+        self.stop_after_starts(
+            START_BOUND,
+            || core_phase(platform),
+            || platform.lifetime.stop(ade_platform::DEFAULT_STOP_BUDGET),
+        )
+    }
+
+    pub(crate) fn stop_after_starts(
+        &self,
+        wait: Duration,
+        running: impl FnMut() -> Result<Option<InstancePhase>, PlatformError>,
+        stop: impl FnMut() -> Result<Stopped, PlatformError>,
+    ) -> Result<(), PlatformError> {
+        self.starts
+            .stop_after_starts(wait, || Ok(()), running, stop)
+    }
+
+    pub(crate) fn keep_closed(mut self) {
+        self.reopen = false;
+    }
+}
+
+#[cfg(not(feature = "e2e"))]
+impl Drop for ClosingCore {
+    fn drop(&mut self) {
+        if self.reopen {
+            self.starts.closing_core.store(false, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(not(feature = "e2e"))]
+fn core_has_record(platform: &Platform) -> Result<bool, PlatformError> {
+    Ok(core_phase(platform)?.is_some_and(|phase| phase != InstancePhase::Stopping))
+}
+
+#[cfg(not(feature = "e2e"))]
+fn core_phase(platform: &Platform) -> Result<Option<InstancePhase>, PlatformError> {
+    Ok(platform.lifetime.running()?.map(|record| record.phase))
 }
 
 /// An e2e build only connects to the named endpoint of the test core its script started
@@ -162,24 +628,37 @@ fn prepare(_platform: &Platform) -> Result<(), PlatformError> {
 /// Makes the core startable and starts it without waiting for it (platform.md 3, 9.4): the core
 /// is the executable beside this one. A build without it can still reach a core that runs.
 #[cfg(not(feature = "e2e"))]
-pub(crate) fn start_core(platform: &Platform) -> Result<(), PlatformError> {
-    match platform
-        .paths
-        .bundled_exe(ade_platform::portable::names::CORE_EXE)
-    {
-        Ok(core) => {
-            platform.lifetime.install(&core)?;
-        }
-        Err(missing) => {
-            if platform.lifetime.running()?.is_none() {
+pub(crate) fn start_core(
+    platform: &Platform,
+    starts: &CoreStarts,
+    admission: StartAdmission,
+) -> Result<(), PlatformError> {
+    starts.start(
+        admission,
+        || {
+            let missing = match platform
+                .paths
+                .bundled_exe(ade_platform::portable::names::CORE_EXE)
+            {
+                Ok(core) => {
+                    platform.lifetime.install(&core)?;
+                    None
+                }
+                Err(missing) => Some(missing),
+            };
+            // A rendezvous lookup failure here occurs before native startup.
+            let phase = core_phase(platform)?;
+            if let Some(missing) = missing
+                && phase.is_none()
+            {
                 return Err(missing);
             }
-        }
-    }
-    platform
-        .lifetime
-        .start(ade_platform::StartWait::No)
-        .map(drop)
+            Ok(())
+        },
+        || core_has_record(platform),
+        || StartAttempt::from_native(host_os(), platform.lifetime.start(StartWait::No)),
+        Instant::now,
+    )
 }
 
 /// Forwards the core's frames to the channel until the stream ends, then sends the end message.
@@ -213,20 +692,45 @@ pub async fn core_open(
     bridge: tauri::State<'_, Bridge>,
     channel: Channel,
 ) -> Result<Opened, BridgeError> {
-    if bridge.closing_core.load(Ordering::Acquire) {
-        return Err(BridgeError::closed("the window is closing"));
-    }
+    #[cfg(not(feature = "e2e"))]
+    let admission = bridge
+        .core_starts
+        .admit()
+        .map_err(|_| BridgeError::closing())?;
     let platform = bridge.platform()?;
     let starter = platform.clone();
-    tauri::async_runtime::spawn_blocking(move || prepare(&starter))
+    #[cfg(not(feature = "e2e"))]
+    let prepare_core = {
+        let starts = bridge.core_starts.clone();
+        move || start_core(&starter, &starts, admission)
+    };
+    #[cfg(feature = "e2e")]
+    let prepare_core = move || prepare(&starter);
+    tauri::async_runtime::spawn_blocking(prepare_core)
         .await
         .map_err(BridgeError::unreachable)?
-        .map_err(BridgeError::unreachable)?;
+        .map_err(BridgeError::not_open)?;
     let connection = platform
         .ipc
         .connect(CONNECT_TIMEOUT)
         .await
-        .map_err(BridgeError::unreachable)?;
+        .map_err(BridgeError::not_open)?;
+    #[cfg(not(feature = "e2e"))]
+    {
+        let starts = bridge.core_starts.clone();
+        if let Some(id) = starts.awaiting_instance() {
+            // Let a successful connection settle its launch before callers can
+            // act on the connected core, including a later upgrade restart.
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                starts.observe_launch(admission, id, || core_has_record(&platform))
+            })
+            .await;
+        }
+        bridge
+            .core_starts
+            .check(admission)
+            .map_err(|_| BridgeError::closing())?;
+    }
     let (reader, writer) = tokio::io::split(connection.stream);
     let label = webview.label().to_owned();
     bridge.close_label(&label);

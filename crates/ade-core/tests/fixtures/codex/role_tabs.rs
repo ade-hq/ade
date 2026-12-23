@@ -27,7 +27,11 @@ struct Reports(Mutex<Vec<(String, &'static str)>>);
 impl TraceSink for Reports {
     fn event(&self, event: &TraceEvent) {
         if let Stage::Core(marker) = event.stage
-            && (marker.starts_with("adapter.report.") || marker == "notifications.episode_started")
+            && (marker.starts_with("adapter.report.")
+                || matches!(
+                    marker,
+                    "notifications.episode_started" | "notifications.report_consumed"
+                ))
         {
             self.0.lock().unwrap().push((event.tag.clone(), marker));
         }
@@ -218,6 +222,52 @@ fn codex_setup_requires_a_click_and_keeps_folder_trust_with_the_selected_launche
         trust["projects"].as_table().unwrap()[&key]["trust_level"].as_str(),
         Some("trusted")
     );
+    fixture.core.stop(&mut *fixture.connection);
+}
+
+#[test]
+fn codex_setup_writes_no_hooks_into_a_replaced_account_folder() {
+    let (mut fixture, home, _, started, recv) = start_fixture(Arc::default());
+    recv.recv_timeout(BOUND).unwrap();
+    let terminal = started["terminal"]["id"].clone();
+    let before = Instant::now();
+    let revision = loop {
+        let reply = ok(fixture.read("dialogue.read", json!({"terminal_id": terminal})));
+        let revision = reply["codex_setup"]["hook_revision"].clone();
+        if revision.is_string() {
+            break revision;
+        }
+        assert!(before.elapsed() < BOUND, "no hook revision: {reply}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let add_hooks = json!({"terminal_id": terminal,
+        "change":{"kind":"add_hooks","revision":revision}});
+    let hooks = home.join("hooks.json");
+    let original = home.with_extension("original");
+    fs::rename(&home, &original).unwrap();
+    fs::create_dir(&home).unwrap();
+    // On Windows the fakes derive the identity from the path, so the new folder is given one.
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        let id = serde_json::from_value(json!("fixture-replacement")).unwrap();
+        fixture
+            .machine
+            .set_faults(|faults| faults.paths.file_id_override = Some((home.clone(), id)));
+    }
+    // Neither folder has a hooks.json, so the reviewed revision itself still matches.
+    let refused = fixture.read("dialogue.configure_codex", add_hooks.clone());
+    assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+    assert_eq!(refused["error"]["details"]["state"], "codex_setup_changed");
+    assert!(!hooks.exists());
+
+    // The same request passes in the account's own folder.
+    fs::remove_dir(&home).unwrap();
+    fs::rename(&original, &home).unwrap();
+    fixture
+        .machine
+        .set_faults(|faults| faults.paths.file_id_override = None);
+    let added = ok(fixture.read("dialogue.configure_codex", add_hooks));
+    assert_eq!(added["state"], "approval_needed");
+    assert!(hooks.exists());
     fixture.core.stop(&mut *fixture.connection);
 }
 
@@ -604,7 +654,8 @@ fn a_codex_move_is_refused_without_a_verified_binding() {
 
 #[test]
 fn codex_notify_confirms_the_launch_and_turn_without_proving_rest() {
-    let (mut fixture, _, _, started, recv) = start_fixture(Arc::default());
+    let reports = Arc::<Reports>::default();
+    let (mut fixture, _, _, started, recv) = start_fixture(reports.clone());
     let _launch = recv.recv_timeout(BOUND).unwrap();
     super::wait::enable_control(&mut fixture);
     let roles = ok(fixture.read("role.list", json!({})));
@@ -624,14 +675,42 @@ fn codex_notify_confirms_the_launch_and_turn_without_proving_rest() {
     assert_eq!(result["error"]["code"], "unsupported");
     assert_eq!(result["error"]["details"]["what"], "at_rest");
 
+    for thread in [None, Some(json!(null)), Some(json!(7)), Some(json!(""))] {
+        let mut payload = json!({"type":"agent-turn-complete"});
+        if let Some(thread) = thread {
+            payload["thread-id"] = thread;
+        }
+        notify_turn(&mut fixture, &started["terminal"], payload);
+        let observed = ok(fixture.read(
+            "terminal.wait",
+            json!({"watch":watch, "until":["brief_running","turn_ended"], "wait_ms":0}),
+        ));
+        assert_eq!(observed["met"], json!([]), "{observed}");
+        assert!(observed["tabs"][0]["at_rest"].is_null());
+    }
+    assert_eq!(
+        reports
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(
+                |(tag, stage)| tag == started["terminal"]["id"].as_str().unwrap()
+                    && *stage == "adapter.report.accepted"
+            )
+            .count(),
+        4
+    );
+    assert!(!reports.0.lock().unwrap().iter().any(|(_, stage)| matches!(
+        *stage,
+        "notifications.episode_started" | "notifications.report_consumed"
+    )));
+
     let recording: Value = serde_json::from_str(NOTIFY).unwrap();
-    let payload = &recording["body"];
-    fixture.core.write(
-        &mut *fixture.connection,
-        &json!({"t":"ntf","op":"adapter.report","args":{
-            "terminal_id":started["terminal"]["id"],"generation":1,"source":"codex_notify",
-            "event":null,"payload":payload,"truncated":false,"payload_bytes":payload.to_string().len()
-        }}),
+    notify_turn(
+        &mut fixture,
+        &started["terminal"],
+        recording["body"].clone(),
     );
     let confirmed = ok(fixture.read(
         "terminal.wait",
@@ -648,4 +727,60 @@ fn codex_notify_confirms_the_launch_and_turn_without_proving_rest() {
         json!({"watch":watch, "until":["turn_ended"], "wait_ms":0}),
     ));
     assert_eq!(ended["met"][0]["condition"], "turn_ended");
+    assert!(reports.0.lock().unwrap().iter().any(|(tag, stage)| {
+        tag == started["terminal"]["id"].as_str().unwrap()
+            && *stage == "notifications.report_consumed"
+    }));
+
+    let mut connection = fixture.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts", "window_close"]);
+    fixture.core.write(&mut *connection, &greeting);
+    assert_eq!(
+        fixture.core.read(&mut *connection)["features"],
+        greeting["features"]
+    );
+    fixture.connection = connection;
+    let close = ok(fixture.write("core.prepare_window_close", json!({})));
+    assert_eq!(close["failures"], json!([]), "{close}");
+    assert_eq!(close["stopped"][0]["role_id"], started["role"]["id"]);
+    assert_eq!(close["stopped"][0]["interrupted"], false);
+}
+
+fn notify_turn(fixture: &mut Fixture, terminal: &Value, payload: Value) {
+    fixture.core.write(
+        &mut *fixture.connection,
+        &json!({"t":"ntf","op":"adapter.report","args":{
+            "terminal_id":terminal["id"],"generation":terminal["generation"],"source":"codex_notify",
+            "event":null,"payload":payload,"truncated":false,"payload_bytes":payload.to_string().len()
+        }}),
+    );
+}
+
+#[test]
+fn a_codex_completion_for_an_ended_generation_cannot_confirm_its_replacement() {
+    let reports = Arc::<Reports>::default();
+    let (mut fixture, _, _, started, recv) = start_fixture(reports.clone());
+    let _first = recv.recv_timeout(BOUND).unwrap();
+    super::wait::enable_control(&mut fixture);
+    let stopped = ok(fixture.write("agent.stop", target(&started)));
+    let next = ok(fixture.relaunch(&stopped, "new", json!({"prompt":"Replacement brief"})));
+    let _second = recv.recv_timeout(BOUND).unwrap();
+    fixture.assert_identity(&started, &next);
+    assert_eq!(next["terminal"]["generation"], 2);
+
+    let payload = json!({"type":"agent-turn-complete","thread-id":"shared-thread"});
+    notify_turn(&mut fixture, &started["terminal"], payload.clone());
+    let watch = json!([{"terminal_id":next["terminal"]["id"],"generation":2}]);
+    let probe = json!({"watch":watch,"until":["brief_running","turn_ended"],"wait_ms":0});
+    let observed = ok(fixture.read("terminal.wait", probe.clone()));
+    assert_eq!(observed["met"], json!([]), "{observed}");
+    assert!(reports.0.lock().unwrap().iter().any(|(tag, stage)| {
+        tag == next["terminal"]["id"].as_str().unwrap()
+            && *stage == "adapter.report.refused.foreign_generation"
+    }));
+
+    notify_turn(&mut fixture, &next["terminal"], payload);
+    let observed = ok(fixture.read("terminal.wait", probe));
+    assert_eq!(observed["met"].as_array().unwrap().len(), 2, "{observed}");
 }

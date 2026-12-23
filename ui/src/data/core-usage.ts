@@ -36,7 +36,7 @@ import type {
   UsageWatch,
 } from "../usage/usage-source";
 import type { CoreSource } from "./core-source";
-import type { BuildCheck } from "./projects-source";
+import { connectionProblem, type BuildCheck } from "./projects-source";
 
 type Subscribe = Pick<Args<"events.subscribe">, "topics" | "project_id">;
 
@@ -263,7 +263,7 @@ export function createCoreUsageSource(
           );
         return (
           found ??
-          (current() === undefined && core.core.connection().state === "failed"
+          (current() === undefined && connectionProblem(core.core.connection())
             ? "offline"
             : null)
         );

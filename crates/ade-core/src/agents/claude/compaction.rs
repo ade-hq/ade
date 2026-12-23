@@ -53,6 +53,27 @@ pub(crate) fn validate(
     Ok(())
 }
 
+/// How many of the files fit by their names, in the order a role gets them. `None` when all do.
+pub(crate) fn limit(
+    settings: &ProjectCompactionSettings,
+    role: Option<&ControlRole>,
+) -> Option<usize> {
+    let sources = sources(settings, role);
+    let fits = |count: &usize| pointer_units(&sources[..*count]) <= POINTER_BUDGET;
+    let most = (0..=sources.len()).rev().find(fits).unwrap_or_default();
+    (most < sources.len()).then_some(most)
+}
+
+/// Whether the project can name this file as a source.
+pub(crate) fn usable(
+    paths: &dyn Paths,
+    checkout: &CanonicalPath,
+    settings: &ProjectCompactionSettings,
+    name: &str,
+) -> bool {
+    open(paths, checkout, settings, name).is_ok()
+}
+
 pub(crate) fn approved_directory(paths: &dyn Paths, path: &str) -> io::Result<String> {
     let path = Path::new(path);
     if !path.is_absolute() {

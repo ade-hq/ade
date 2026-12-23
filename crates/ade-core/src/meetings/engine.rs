@@ -287,6 +287,7 @@ async fn run_track(
     let output = prefix.with_extension("json");
     let threads = std::thread::available_parallelism().map_or(1, |workers| workers.get().min(4));
     let mut command = Command::new(engine);
+    ade_platform::without_console(command.as_std_mut());
     command
         .env_clear()
         .current_dir(work)

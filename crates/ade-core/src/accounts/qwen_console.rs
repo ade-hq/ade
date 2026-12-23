@@ -56,6 +56,7 @@ fn month_reading(report: &QwenConsoleReport) -> Option<AccountLimitReading> {
     Some(AccountLimitReading {
         codex_credits: None,
         codex_reset_grants: None,
+        incomplete: false,
         source: LimitSource::QwenConsole,
         read_at: timestamp(*read_at_ms),
         verdict: LimitVerdict::Room,

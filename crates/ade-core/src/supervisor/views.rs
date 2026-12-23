@@ -20,7 +20,13 @@ pub(crate) fn snapshot(
     service: &Service,
     args: &SubscribeArgs,
     store: Option<&Store>,
-    (agents, accounts, create_project, window_close): (bool, bool, bool, bool),
+    (agents, accounts, create_project, window_close, profile_recovery): (
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+    ),
 ) -> Result<SubscriptionSnapshot, StoreError> {
     let includes = |topic| args.topics.contains(&topic);
     let mut result = SubscriptionSnapshot {
@@ -92,6 +98,9 @@ pub(crate) fn snapshot(
                     row.finished.is_none()
                         && (accounts
                             || !crate::wire::accounts::OPS.contains(&row.request.op.as_str()))
+                        && (profile_recovery
+                            || !crate::wire::accounts::PROFILE_RECOVERY_OPS
+                                .contains(&row.request.op.as_str()))
                         && (agents || !crate::wire::agents::OPS.contains(&row.request.op.as_str()))
                 })
                 .filter_map(ipc::operation_view)
@@ -132,6 +141,7 @@ pub(crate) fn project(
         .filter(|terminal| terminal.state == State::Running)
         .count() as u64;
     let (agent_mode, creation) = crate::projects::mode_and_creation(store, &row.id)?;
+    let terminal_history_lines = store.terminal_history(&row.id)?;
     Ok(Project {
         id: row.id,
         key: row.key,
@@ -143,6 +153,7 @@ pub(crate) fn project(
         state: row.state,
         agent_mode,
         creation,
+        terminal_history_lines,
         sandbox: row.origin.sandbox(),
         origin: Some(row.origin.public()),
         summary: ProjectSummary {
@@ -154,6 +165,7 @@ pub(crate) fn project(
 }
 
 fn worktree(service: &Service, store: &Store, row: WorktreeRecord) -> Result<Worktree, StoreError> {
+    let pinned_at = store.worktree_pin(&row.id)?.map(timestamp);
     let mut holders = Vec::new();
     if let Some(root) = &row.canonical_path {
         for terminal in store.terminals(Some(&row.project_id), false)? {
@@ -219,6 +231,7 @@ fn worktree(service: &Service, store: &Store, row: WorktreeRecord) -> Result<Wor
         failure: row.failure,
         holders,
         status: None,
+        pinned_at: Some(pinned_at),
         created_at: timestamp(row.created_at),
         updated_at: timestamp(row.updated_at),
     })
@@ -282,9 +295,13 @@ pub(crate) fn terminal(
     Ok(Terminal {
         accounts: None,
         account_move_blocked: None,
+        waits: None,
         restore_limit: None,
         return_stop_pending: false,
+        unsent_line: false,
         unread_mail: false,
+        unread_mail_count: None,
+        deaf: false,
         output_epoch: current.map_or_else(
             || row.id.clone(),
             |generation| generation.core_instance.clone(),

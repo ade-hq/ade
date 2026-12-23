@@ -42,6 +42,13 @@ pub struct HandoverSide {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HandoverRequestRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sandbox: Option<crate::wire::agents::SandboxPreference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sandbox_saved: Option<crate::wire::agents::SandboxPreference>,
+    /// The request's patch, put over the role's saved profile when the successor starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) profile: Option<crate::wire::agents::RoleProfileInput>,
     pub from: HandoverSide,
     pub to: HandoverSide,
     pub note: AdapterHandoverNoteMode,
@@ -50,6 +57,20 @@ pub struct HandoverRequestRecord {
     pub owner_note_set: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub explicit_account: bool,
+    /// Where the target's account comes from in a project with a plan. Absent: the request names
+    /// it, or the project has no plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account_from: Option<HandoverAccount>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HandoverAccount {
+    /// The person chose it for the role earlier.
+    Choice,
+    Plan,
+    /// The plan's, and the person's earlier choice goes.
+    BackToPlan,
 }
 
 impl HandoverRequestRecord {
@@ -70,6 +91,10 @@ impl HandoverRequestRecord {
             confirm: request.confirm.unwrap_or(confirm),
             owner_note_set: request.owner_note.is_some(),
             explicit_account: false,
+            account_from: None,
+            sandbox: None,
+            sandbox_saved: None,
+            profile: None,
         }
     }
 }
@@ -159,6 +184,7 @@ impl HandoverRecord {
                 model: self.request.to.model.clone(),
                 effort: self.request.to.effort.clone(),
                 account_id: self.request.to.account_id.clone(),
+                profile: self.request.profile,
             },
             note: self.note.clone(),
             parts: self.parts.clone(),

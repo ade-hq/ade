@@ -13,6 +13,9 @@ use crate::{
     },
 };
 
+#[path = "windows_terminal_tests.rs"]
+mod windows_terminal;
+
 const CREDIT: u64 = 65_536;
 const PEER_BOUND: Duration = Duration::from_secs(2);
 
@@ -852,6 +855,105 @@ fn native_terminal_reattach_restores_all_scrollback_rows() {
     restored.extend(display.screen().rows(0, cols.get()));
     let printed: Vec<_> = (0..96).map(|n| format!("row-{n:03}")).collect();
     assert_eq!(restored, printed, "reattach must restore every printed row");
+    let mut stopper = ready(&core);
+    assert_eq!(core.stop(&mut *stopper)["code"], "shutting_down");
+}
+
+fn set_history(id: u32, project: &str, lines: u32) -> Value {
+    let args = json!({"id": "terminal_history_lines", "project_id": project, "value": lines});
+    request(id, "settings.set", args)
+}
+
+/// The `history_lines` of a fresh `view` attachment (core-ipc 4.5.4).
+fn history_lines(core: &Core, terminal: &Value) -> Value {
+    let mut viewer = ready(core);
+    let args = json!({"terminal_id": terminal, "window_bytes": CREDIT, "mode": "view"});
+    core.write(&mut *viewer, &request(2, "terminal.attach", args));
+    success(core, &mut *viewer, 2)["history_lines"].clone()
+}
+
+#[test]
+fn native_terminal_keeps_the_history_its_project_had_when_it_started() {
+    let Some(fixture) = SocketGit::new() else {
+        return;
+    };
+    let path = fixture.repository("history");
+    let project = fixture.seed_project(&path, "history");
+    let (mut core, _scratch) = fixture.start("/usr/bin/git".into());
+    let mut owner = ready(&core);
+    core.write(&mut *owner, &request(2, "project.list", json!({})));
+    let listed = success(&core, &mut *owner, 2);
+    assert_eq!(listed["projects"][0]["terminal_history_lines"], 1000);
+
+    // Past the bound of core-ipc 24.1 the setting refuses it (core-ipc 20).
+    core.write(&mut *owner, &set_history(3, &project, 10_001));
+    let refused = loop {
+        if let Frame::Text(message) = read(&core, &mut *owner)
+            && message["t"] == "res"
+        {
+            break message;
+        }
+    };
+    assert_eq!(refused["id"], 3, "{refused}");
+    assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
+    core.write(&mut *owner, &set_history(4, &project, 40));
+    let set = success(&core, &mut *owner, 4);
+    assert_eq!(set["value"], 40);
+
+    core.write(&mut *owner, &create(5, &project, json!([
+        "-c", "stty -echo; printf 'row-000'; read -r start; i=1; while [ \"$i\" -lt 200 ]; do printf '\\nrow-%03d' \"$i\"; i=$((i+1)); done; read -r end"
+    ])));
+    let terminal = success(&core, &mut *owner, 5)["terminal"].clone();
+    let id = &terminal["id"];
+    let (stream, snap, seq, screen) = attach(&core, &mut *owner, 6, id, CREDIT);
+    let mut transcript = Transcript {
+        stream,
+        snap,
+        seq,
+        bytes: screen,
+    };
+    transcript.until(&core, &mut *owner, "row-000");
+    write(&core, &mut *owner, 7, stream, "start\n", |packet| {
+        transcript.accept(packet)
+    });
+    transcript.until(&core, &mut *owner, "row-199");
+
+    // A later value is for terminals started after it (core-ipc 24.1).
+    core.write(&mut *owner, &set_history(8, &project, 60));
+    success(&core, &mut *owner, 8);
+    assert_eq!(history_lines(&core, id), 40);
+    core.write(
+        &mut *owner,
+        &create(9, &project, json!(["-c", "read -r end"])),
+    );
+    let later = success(&core, &mut *owner, 9)["terminal"].clone();
+    assert_eq!(history_lines(&core, &later["id"]), 60);
+    drop(owner);
+
+    let mut returning = ready(&core);
+    let (_, _, cut, replay) = attach(&core, &mut *returning, 2, id, CREDIT);
+    assert_eq!(cut, transcript.seq);
+    let rows = NonZeroU16::new(terminal["size"]["rows"].as_u64().unwrap() as u16).unwrap();
+    let cols = NonZeroU16::new(terminal["size"]["cols"].as_u64().unwrap() as u16).unwrap();
+    let mut display = vt100::Parser::new(rows, cols, 1000);
+    display.process(&replay);
+    let mut restored = Vec::new();
+    let mut offset = display.screen().scrollback_len();
+    while offset > 0 {
+        display.screen_mut().set_scrollback(offset);
+        let count = offset.min(usize::from(rows.get()));
+        restored.extend(display.screen().rows(0, cols.get()).take(count));
+        offset -= count;
+    }
+    display.screen_mut().set_scrollback(0);
+    restored.extend(display.screen().rows(0, cols.get()));
+    let printed: Vec<_> = (0..200).map(|n| format!("row-{n:03}")).collect();
+    let kept = 40 + usize::from(rows.get());
+    assert_eq!(
+        restored,
+        printed[printed.len() - kept..],
+        "a reattach restores the 40 history rows of the project and the screen"
+    );
     let mut stopper = ready(&core);
     assert_eq!(core.stop(&mut *stopper)["code"], "shutting_down");
 }

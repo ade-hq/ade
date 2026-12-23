@@ -18,12 +18,13 @@ import type {
   Common_CodexDialogueSetup,
   Common_dialogue_configure_codex_args,
 } from "../ipc/wire.generated";
+import { appName } from "../i18n/app-name";
+import { Markdown } from "../output/Markdown";
 import { ChevronRight } from "../shell/icons";
 import { language, strings } from "../strings";
 import { createPhone } from "../team/TaskParts";
-import { AssistantReply } from "./AssistantReply";
 import { createDialogue } from "./reader";
-import type { Block, ToolBlock } from "./feed";
+import type { Block, MessageBlock, ToolBlock } from "./feed";
 import "./dialogue.css";
 
 const text = strings.terminal.dialogue;
@@ -520,6 +521,21 @@ function CodexSetup(props: {
   );
 }
 
+/** Whose words a message holds: never the person's when somebody else sent it. */
+function author(message: MessageBlock) {
+  if (message.role === "assistant") return text.agent;
+  switch (message.from?.kind) {
+    case "role":
+      return text.fromRole(message.from.title);
+    case "session":
+      return text.fromSession(message.from.session);
+    case "core":
+      return appName;
+    default:
+      return text.user;
+  }
+}
+
 function BlockView(props: { block: Block; phone: boolean }) {
   const block = props.block;
   return (
@@ -529,22 +545,21 @@ function BlockView(props: { block: Block; phone: boolean }) {
           <article
             class="dialogue-message"
             data-role={message().role}
-            aria-label={message().role === "user" ? text.user : text.agent}
+            aria-label={author(message())}
           >
             <header>
-              <strong>
-                {message().role === "user" ? text.user : text.agent}
-              </strong>
+              <strong>{author(message())}</strong>
               <time>{clock(message().at)}</time>
             </header>
             <Show
               when={message().role === "assistant"}
               fallback={<p>{message().text}</p>}
             >
-              <AssistantReply
+              <Markdown
                 body={message().text}
                 truncated={message().truncated}
                 phone={props.phone}
+                heading={6}
               />
             </Show>
             <Show when={message().truncated}>
@@ -581,6 +596,27 @@ function BlockView(props: { block: Block; phone: boolean }) {
             {(failure() as Extract<Block, { kind: "error" }>).text}
           </p>
         )}
+      </Match>
+      <Match when={block.kind === "compaction" && block}>
+        {(compaction) => {
+          const {
+            at,
+            text: summary,
+            truncated,
+          } = compaction() as Extract<Block, { kind: "compaction" }>;
+          return (
+            <details class="dialogue-tool">
+              <summary>
+                <span class="dialogue-tool-name">{text.compacted}</span>
+                <time class="dialogue-tool-summary">{clock(at)}</time>
+              </summary>
+              <pre>{summary}</pre>
+              <Show when={truncated}>
+                <p class="muted">{text.truncated}</p>
+              </Show>
+            </details>
+          );
+        }}
       </Match>
     </Switch>
   );

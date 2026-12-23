@@ -1,0 +1,768 @@
+//! What a role's tab waits for the person with (docs/contracts/waiting.md). One rule, read again
+//! each time and stored nowhere: the notices follow it, and so does what the window lists.
+
+use crate::{
+    store::{Store, StoreError},
+    supervisor::timestamp,
+    wire::{
+        accounts::{AccountClient, parse_limit_timestamp},
+        agents::{
+            AdapterBinding, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
+            RecoveryCause,
+        },
+        terminals::{RestartObstacle, State, WaitReason, Waits},
+    },
+};
+
+/// Several agents starting at once on a busy machine report late.
+const START_BOUND: i64 = 60_000;
+/// Codex reports nothing before its first turn, and its screen moves all through a turn. So a
+/// start with a first message that has drawn nothing for this long stands at a question.
+const SILENT_START_BOUND: i64 = 300_000;
+/// ADE tries its own move first where the project asks for it.
+const OWN_MOVE_BOUND: i64 = 60_000;
+/// Claude Code often goes on by itself at the reset.
+const RESUME_BOUND: i64 = 60_000;
+/// How long after a reset the core may take to prove it and to look whether the agent stands. No
+/// limit begins to wait meanwhile, so one reset gives one notice.
+const DECIDE_BOUND: i64 = 600_000;
+/// The core reads the account as soon as the limit is reached, and then knows the reset.
+const FIRST_READING_BOUND: i64 = 60_000;
+
+/// What the terminal shows beside the stored state: the permission request that is open now, where
+/// the state alone cannot tell it from the one before, and a start that stands still.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Asked {
+    /// The id that a managed dialogue has for its request.
+    pub request: Option<String>,
+    /// The request is Claude Code's question tool.
+    pub question: bool,
+    /// When a raw terminal asked again after the person had answered there.
+    pub again_at: Option<i64>,
+    /// For how many milliseconds a terminal with no turn yet has shown nothing.
+    pub silent: Option<i64>,
+    /// The person sent a message to this generation.
+    pub addressed: bool,
+    /// The reset of the limit it stands at, once the core knows one.
+    pub reset: Option<Reset>,
+    /// Why the core did not restart it after that reset.
+    pub obstacle: Option<RestartObstacle>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Reset {
+    pub at: i64,
+    /// The reset is proved, and the core does not make the agent go on.
+    pub stands: bool,
+    /// The person has written to it since.
+    pub written: bool,
+}
+
+pub(crate) struct Tab<'a> {
+    pub id: &'a str,
+    pub project: Option<&'a str>,
+    pub state: State,
+    pub generation: u64,
+    pub binding: &'a AdapterBinding,
+    /// The launch carried the first message.
+    pub prompted: bool,
+    pub asked: Asked,
+}
+
+/// What the store knows beside the tab itself.
+#[derive(Default)]
+struct Moves {
+    /// The id and the time of a move that was refused and still stands.
+    blocked: Option<(String, String)>,
+    running: bool,
+    automatic: bool,
+}
+
+pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, StoreError> {
+    let moves = Moves {
+        blocked: store
+            .active_move_block(tab.id)?
+            .map(|block| (block.block_id, block.created_at)),
+        running: store.running_move(&tab.binding.role_id)?.is_some(),
+        automatic: match tab.project {
+            Some(project) if tab.binding.state == AdapterState::AtLimit => {
+                store.moves_by_itself(project)?
+            }
+            _ => false,
+        },
+    };
+    let mut wait = rule(tab, &moves, now);
+    if wait
+        .as_ref()
+        .is_some_and(|wait| wait.reason == WaitReason::Limit)
+        && line_bound(tab).is_some_and(|bound| now < bound)
+        && store
+            .recovery_policy(&tab.binding.role_id)?
+            .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset))
+    {
+        wait = None;
+    }
+    if matches!(
+        &wait,
+        Some(Waits {
+            reason: WaitReason::Permission | WaitReason::Question | WaitReason::HooksQuestion,
+            ..
+        })
+    ) || moves.running
+    {
+        return Ok(wait);
+    }
+    Ok(resumed_idle(store, tab)?.or(wait))
+}
+
+/// A role ADE brought back by itself that should have gone on and stands (recovery.md, going on
+/// with the work).
+fn resumed_idle(store: &Store, tab: &Tab) -> Result<Option<Waits>, StoreError> {
+    if tab.binding.session_mode != AdapterSessionMode::Resume {
+        return Ok(None);
+    }
+    let Some((at, reason)) = store.continuation(&tab.binding.role_id, tab.generation)? else {
+        return Ok(None);
+    };
+    let began = store
+        .claude_generation(tab.id, tab.generation)?
+        .is_none_or(|state| state.began_turn());
+    Ok(stands_resumed(tab, (at, &reason), began))
+}
+
+/// `began` says that the client reported a message or a turn of this generation.
+fn stands_resumed(tab: &Tab, (at, reason): (i64, &str), began: bool) -> Option<Waits> {
+    let binding = tab.binding;
+    if began
+        || tab.state != State::Running
+        || tab.asked.addressed
+        || !super::continuation::leaves_standing(reason)
+        || !matches!(
+            binding.state,
+            AdapterState::Starting
+                | AdapterState::Unknown
+                | AdapterState::WaitingInput
+                | AdapterState::Running
+        )
+    {
+        return None;
+    }
+    // Claude Code is shown as running from a start with a message, before any turn. The others
+    // change their state only with a turn, and Antigravity CLI reports nothing else of one.
+    let moved = binding.client != AccountClient::ClaudeCode
+        && (binding.state == AdapterState::Running
+            || parse_limit_timestamp(&binding.state_since).is_some_and(|since| since > at));
+    (!moved).then(|| Waits {
+        id: format!("resumed_idle:{}", tab.generation),
+        reason: WaitReason::ResumedIdle,
+        since: timestamp(at),
+        obstacle: None,
+    })
+}
+
+impl Asked {
+    pub fn reason(&self) -> WaitReason {
+        if self.question {
+            WaitReason::Question
+        } else {
+            WaitReason::Permission
+        }
+    }
+}
+
+/// The id a notice and its row share for one request.
+pub(crate) fn permission_id(generation: u64, asked: &Asked, since: i64) -> String {
+    match &asked.request {
+        Some(request) => format!("permission:{generation}:{request}"),
+        None => format!("permission:{generation}:{since}"),
+    }
+}
+
+pub(crate) fn limit_reset_id(generation: u64, since: i64) -> String {
+    format!("limit_reset:{generation}:{since}")
+}
+
+/// Until when a dialogue at its limit goes on by adehq's line, where the person allowed that.
+fn line_bound(tab: &Tab) -> Option<i64> {
+    if !tab.binding.notes.contains(&AdapterNote::ManagedDialogue) {
+        return None;
+    }
+    match tab.asked.reset {
+        Some(reset) => (!reset.stands).then(|| reset.at.saturating_add(DECIDE_BOUND)),
+        None => parse_limit_timestamp(&tab.binding.state_since)
+            .map(|since| since.saturating_add(FIRST_READING_BOUND)),
+    }
+}
+
+fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
+    let binding = tab.binding;
+    let since = parse_limit_timestamp(&binding.state_since).unwrap_or(now);
+    let wait = |reason, name: &str| Waits {
+        id: format!("{name}:{}:{since}", tab.generation),
+        reason,
+        since: timestamp(since),
+        obstacle: None,
+    };
+    let runs = tab.state == State::Running;
+    let pending = binding.session.verification == AdapterVerification::Pending;
+    match binding.state {
+        // Before the binding Codex can only ask about ADE's hooks.
+        AdapterState::WaitingApproval
+            if runs && pending && binding.client == AccountClient::Codex =>
+        {
+            return Some(wait(WaitReason::HooksQuestion, "hooks_question"));
+        }
+        AdapterState::WaitingApproval if runs => {
+            let since = tab
+                .asked
+                .again_at
+                .map_or(since, |asked_at| asked_at.max(since));
+            return Some(Waits {
+                id: permission_id(tab.generation, &tab.asked, since),
+                reason: tab.asked.reason(),
+                since: timestamp(since),
+                obstacle: None,
+            });
+        }
+        AdapterState::Starting | AdapterState::Unknown
+            if runs
+                && pending
+                && (reports_at_start(binding) && now.saturating_sub(since) >= START_BOUND
+                    || silent_start(tab)) =>
+        {
+            return Some(wait(WaitReason::StartUnconfirmed, "start_unconfirmed"));
+        }
+        _ => {}
+    }
+    if moves.running {
+        return None;
+    }
+    let limited = runs && binding.state == AdapterState::AtLimit;
+    let reset = tab.asked.reset.filter(|_| limited);
+    if reset.is_some_and(|reset| reset.stands && !reset.written) {
+        return Some(Waits {
+            id: limit_reset_id(tab.generation, since),
+            reason: WaitReason::LimitReset,
+            since: timestamp(since),
+            obstacle: tab.asked.obstacle,
+        });
+    }
+    if let Some((id, at)) = &moves.blocked {
+        return Some(Waits {
+            id: id.clone(),
+            reason: WaitReason::MoveBlocked,
+            since: at.clone(),
+            obstacle: None,
+        });
+    }
+    let own_move = if moves.automatic { OWN_MOVE_BOUND } else { 0 };
+    let begins = stands_since(binding, since, now)
+        .filter(|_| limited)?
+        .saturating_add(own_move);
+    let over = reset.is_some_and(|reset| {
+        reset.stands || begins >= reset.at && now < reset.at.saturating_add(DECIDE_BOUND)
+    });
+    (now >= begins && !over).then(|| wait(WaitReason::Limit, "limit"))
+}
+
+fn silent_start(tab: &Tab) -> bool {
+    tab.prompted
+        && tab.binding.client == AccountClient::Codex
+        && tab
+            .asked
+            .silent
+            .is_some_and(|for_ms| for_ms >= SILENT_START_BOUND)
+}
+
+/// Only these clients report before the first message, so only their silence says something. A
+/// tab whose hooks are known to be off says so itself.
+fn reports_at_start(binding: &AdapterBinding) -> bool {
+    matches!(
+        binding.client,
+        AccountClient::ClaudeCode | AccountClient::QwenCode
+    ) && !binding.notes.iter().any(|note| {
+        matches!(
+            note,
+            AdapterNote::HooksDisabled | AdapterNote::UnsupportedVersion
+        )
+    })
+}
+
+/// Since when a limit will not pass without the person; `None` while the client may go on by
+/// itself, as Claude Code does in a terminal until it is idle or lets its own reset go by. In the
+/// managed dialogue it runs with `--print`, which has no such waiting.
+fn stands_since(binding: &AdapterBinding, since: i64, now: i64) -> Option<i64> {
+    if binding.client != AccountClient::ClaudeCode
+        || binding.notes.contains(&AdapterNote::ManagedDialogue)
+    {
+        return Some(since);
+    }
+    let idle = binding
+        .idle_confirmed_at
+        .as_deref()
+        .and_then(parse_limit_timestamp);
+    let let_go = || {
+        let reset = binding.limit.as_ref()?.resets_at.as_deref()?;
+        let at = parse_limit_timestamp(reset)?.saturating_add(RESUME_BOUND);
+        (at <= now).then_some(at)
+    };
+    idle.or_else(let_go).map(|at| at.max(since))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::agents::{
+        AdapterLimit, AdapterLimitKind, AdapterLimitSource, AdapterSession, AdapterSessionMode,
+    };
+    use AccountClient::{Antigravity, ClaudeCode, Codex, OpenCode2, QwenCode};
+    use AdapterState::{AtLimit, Ended, Running, Starting, Unknown, WaitingApproval, WaitingInput};
+    use AdapterVerification::{Pending, Unverified, Verified};
+
+    const AT: i64 = 1_797_000_000_000;
+    const CLIENTS: [AccountClient; 5] = [ClaudeCode, Codex, QwenCode, Antigravity, OpenCode2];
+
+    fn binding(
+        client: AccountClient,
+        state: AdapterState,
+        verification: AdapterVerification,
+    ) -> AdapterBinding {
+        AdapterBinding {
+            role_id: "role".into(),
+            client,
+            session_mode: AdapterSessionMode::New,
+            model: None,
+            effort: None,
+            session: AdapterSession {
+                client,
+                id: None,
+                bound_by: None,
+                verification,
+                resumable: false,
+                bound_at: None,
+            },
+            state,
+            state_since: timestamp(AT),
+            idle_confirmed_at: None,
+            limit: None,
+            last_error: None,
+            usage: None,
+            notes: vec![],
+            gate_stop: None,
+            profile: None,
+        }
+    }
+
+    fn tab(binding: &AdapterBinding) -> Tab<'_> {
+        Tab {
+            id: "tab",
+            project: Some("project"),
+            state: State::Running,
+            generation: 3,
+            binding,
+            prompted: false,
+            asked: Asked::default(),
+        }
+    }
+
+    /// The reason `after` milliseconds from the state's start.
+    fn reason(binding: &AdapterBinding, moves: &Moves, after: i64) -> Option<WaitReason> {
+        rule(&tab(binding), moves, AT + after).map(|wait| wait.reason)
+    }
+
+    #[test]
+    fn each_client_waits_by_one_table() {
+        let hour = 3_600_000;
+        for client in CLIENTS {
+            let starts = matches!(client, ClaudeCode | QwenCode);
+            let codex = client == Codex;
+            // Claude Code may go on by itself.
+            let limit = (client != ClaudeCode).then_some(WaitReason::Limit);
+            for (state, verification, after, expected) in [
+                (WaitingApproval, Verified, 0, Some(WaitReason::Permission)),
+                (
+                    WaitingApproval,
+                    Pending,
+                    0,
+                    Some(if codex {
+                        WaitReason::HooksQuestion
+                    } else {
+                        WaitReason::Permission
+                    }),
+                ),
+                (AtLimit, Verified, 0, limit),
+                (AtLimit, Verified, hour, limit),
+                (Starting, Pending, START_BOUND - 1, None),
+                (
+                    Starting,
+                    Pending,
+                    START_BOUND,
+                    starts.then_some(WaitReason::StartUnconfirmed),
+                ),
+                (
+                    Unknown,
+                    Pending,
+                    START_BOUND,
+                    starts.then_some(WaitReason::StartUnconfirmed),
+                ),
+                // The report came, and the wait goes with it.
+                (WaitingInput, Verified, START_BOUND, None),
+                (Running, Verified, hour, None),
+                // A finished turn is no wait, however long ago it was.
+                (WaitingInput, Verified, hour, None),
+                (Unknown, Unverified, hour, None),
+                (Ended, Verified, hour, None),
+            ] {
+                assert_eq!(
+                    reason(
+                        &binding(client, state, verification),
+                        &Moves::default(),
+                        after
+                    ),
+                    expected,
+                    "{client:?} {state:?} {verification:?} after {after} ms"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_codex_start_with_a_message_waits_once_its_screen_stands_still() {
+        let start = |state, verification, prompted, silent| {
+            let binding = binding(Codex, state, verification);
+            let tab = Tab {
+                prompted,
+                asked: Asked {
+                    silent,
+                    ..Asked::default()
+                },
+                ..tab(&binding)
+            };
+            rule(&tab, &Moves::default(), AT + 3_600_000).map(|wait| wait.reason)
+        };
+        let waits = Some(WaitReason::StartUnconfirmed);
+        let bound = Some(SILENT_START_BOUND);
+        assert_eq!(start(Starting, Pending, true, bound), waits);
+        assert_eq!(start(Unknown, Pending, true, bound), waits);
+        // Its screen moved, so a turn may run that no hook reports.
+        let moved = Some(SILENT_START_BOUND - 1);
+        assert_eq!(start(Starting, Pending, true, moved), None);
+        // A turn has ended.
+        assert_eq!(start(Starting, Pending, true, None), None);
+        // Nothing was asked of it, so it is right to be silent.
+        assert_eq!(start(Unknown, Pending, false, bound), None);
+        assert_eq!(start(WaitingInput, Verified, true, bound), None);
+    }
+
+    #[test]
+    fn a_start_with_its_hooks_off_is_not_a_wait() {
+        for note in [AdapterNote::HooksDisabled, AdapterNote::UnsupportedVersion] {
+            let mut binding = binding(ClaudeCode, Starting, Pending);
+            binding.notes.push(note);
+            assert_eq!(reason(&binding, &Moves::default(), START_BOUND), None);
+        }
+    }
+
+    #[test]
+    fn a_claude_limit_waits_once_claude_will_not_go_on() {
+        let mut idle = binding(ClaudeCode, AtLimit, Verified);
+        idle.idle_confirmed_at = Some(timestamp(AT + 5_000));
+        assert_eq!(
+            reason(&idle, &Moves::default(), 5_000),
+            Some(WaitReason::Limit)
+        );
+        let mut reset = binding(ClaudeCode, AtLimit, Verified);
+        reset.limit = Some(AdapterLimit {
+            kind: AdapterLimitKind::UsageLimit,
+            resets_at: Some(timestamp(AT + 10_000)),
+            source: AdapterLimitSource::Forwarder,
+        });
+        let passed = 10_000 + RESUME_BOUND;
+        assert_eq!(reason(&reset, &Moves::default(), passed - 1), None);
+        assert_eq!(
+            reason(&reset, &Moves::default(), passed),
+            Some(WaitReason::Limit)
+        );
+    }
+
+    #[test]
+    fn a_claude_limit_in_the_dialogue_waits_at_once_and_after_ades_own_move() {
+        let terminal = binding(ClaudeCode, AtLimit, Verified);
+        let mut dialogue = terminal.clone();
+        dialogue.notes.push(AdapterNote::ManagedDialogue);
+        let none = Moves::default();
+        assert_eq!(reason(&terminal, &none, 0), None);
+        assert_eq!(reason(&dialogue, &none, 0), Some(WaitReason::Limit));
+
+        let automatic = Moves {
+            automatic: true,
+            ..Moves::default()
+        };
+        assert_eq!(reason(&dialogue, &automatic, OWN_MOVE_BOUND - 1), None);
+        assert_eq!(
+            reason(&dialogue, &automatic, OWN_MOVE_BOUND),
+            Some(WaitReason::Limit)
+        );
+        let moving = Moves {
+            running: true,
+            ..Moves::default()
+        };
+        assert_eq!(reason(&dialogue, &moving, OWN_MOVE_BOUND), None);
+        // The wait that a move interrupted keeps its id, so it is told once.
+        let id = |after| rule(&tab(&dialogue), &none, AT + after).unwrap().id;
+        assert_eq!(id(0), id(OWN_MOVE_BOUND));
+
+        dialogue.state = Running;
+        assert_eq!(reason(&dialogue, &none, 0), None);
+    }
+
+    #[test]
+    fn a_limit_waits_after_the_move_ade_makes_itself() {
+        let codex = binding(Codex, AtLimit, Verified);
+        let automatic = Moves {
+            automatic: true,
+            ..Moves::default()
+        };
+        assert_eq!(reason(&codex, &automatic, OWN_MOVE_BOUND - 1), None);
+        assert_eq!(
+            reason(&codex, &automatic, OWN_MOVE_BOUND),
+            Some(WaitReason::Limit)
+        );
+        let moving = Moves {
+            running: true,
+            blocked: Some(("block".into(), timestamp(AT))),
+            automatic: true,
+        };
+        assert_eq!(reason(&codex, &moving, OWN_MOVE_BOUND), None);
+    }
+
+    #[test]
+    fn a_reset_takes_the_place_of_the_limit_until_the_person_writes() {
+        let codex = binding(Codex, AtLimit, Verified);
+        let at = |stands, written, after: i64| {
+            let reset = Some(Reset {
+                at: AT + 100_000,
+                stands,
+                written,
+            });
+            let tab = Tab {
+                asked: Asked {
+                    reset,
+                    ..Asked::default()
+                },
+                ..tab(&codex)
+            };
+            rule(&tab, &Moves::default(), AT + after)
+        };
+        let limit = |after| at(false, false, after).map(|wait| wait.reason);
+        // A limit that waited already goes on waiting while the core looks.
+        assert_eq!(limit(50_000), Some(WaitReason::Limit));
+        assert_eq!(limit(100_001), Some(WaitReason::Limit));
+        let wait = at(true, false, 160_000).unwrap();
+        assert_eq!(wait.reason, WaitReason::LimitReset);
+        assert_eq!(wait.id, limit_reset_id(3, AT));
+        assert_eq!(wait.since, timestamp(AT));
+        assert_eq!(at(true, false, 900_000).unwrap(), wait);
+        assert_eq!(at(true, true, 160_000), None);
+    }
+
+    #[test]
+    fn no_limit_begins_to_wait_between_a_reset_and_the_decision() {
+        let mut claude = binding(ClaudeCode, AtLimit, Verified);
+        claude.limit = Some(AdapterLimit {
+            kind: AdapterLimitKind::UsageLimit,
+            resets_at: Some(timestamp(AT + 10_000)),
+            source: AdapterLimitSource::Forwarder,
+        });
+        let reason = |after| {
+            let reset = Some(Reset {
+                at: AT + 10_000,
+                stands: false,
+                written: false,
+            });
+            let tab = Tab {
+                asked: Asked {
+                    reset,
+                    ..Asked::default()
+                },
+                ..tab(&claude)
+            };
+            rule(&tab, &Moves::default(), AT + after).map(|wait| wait.reason)
+        };
+        assert_eq!(reason(10_000 + RESUME_BOUND), None);
+        assert_eq!(reason(10_000 + DECIDE_BOUND - 1), None);
+        // The core could not decide, so the limit is what the person is told.
+        assert_eq!(reason(10_000 + DECIDE_BOUND), Some(WaitReason::Limit));
+    }
+
+    #[test]
+    fn only_a_dialogue_waits_for_adehqs_line() {
+        let mut dialogue = binding(ClaudeCode, AtLimit, Verified);
+        assert_eq!(line_bound(&tab(&dialogue)), None);
+        dialogue.notes.push(AdapterNote::ManagedDialogue);
+        let bound = |reset| {
+            line_bound(&Tab {
+                asked: Asked {
+                    reset,
+                    ..Asked::default()
+                },
+                ..tab(&dialogue)
+            })
+        };
+        assert_eq!(bound(None), Some(AT + FIRST_READING_BOUND));
+        let reset = Reset {
+            at: AT + 100_000,
+            stands: false,
+            written: false,
+        };
+        assert_eq!(bound(Some(reset)), Some(AT + 100_000 + DECIDE_BOUND));
+        let stands = Reset {
+            stands: true,
+            ..reset
+        };
+        assert_eq!(bound(Some(stands)), None);
+    }
+
+    #[test]
+    fn a_refused_move_stands_for_its_limit_and_yields_to_a_request() {
+        let moves = Moves {
+            blocked: Some(("block".into(), timestamp(AT + 7))),
+            ..Moves::default()
+        };
+        let limited = binding(Codex, AtLimit, Verified);
+        let wait = rule(&tab(&limited), &moves, AT + 10).unwrap();
+        assert_eq!(wait.reason, WaitReason::MoveBlocked);
+        assert_eq!((wait.id, wait.since), ("block".into(), timestamp(AT + 7)));
+        let asks = binding(Codex, WaitingApproval, Verified);
+        assert_eq!(reason(&asks, &moves, 10), Some(WaitReason::Permission));
+        assert_eq!(
+            reason(&binding(Codex, Running, Verified), &moves, 10),
+            Some(WaitReason::MoveBlocked)
+        );
+    }
+
+    #[test]
+    fn a_tab_that_does_not_run_asks_nothing() {
+        for state in [State::Starting, State::Exited, State::Lost, State::Closed] {
+            for shown in [WaitingApproval, AtLimit, Starting] {
+                let binding = binding(QwenCode, shown, Pending);
+                let stopped = Tab {
+                    state,
+                    ..tab(&binding)
+                };
+                assert_eq!(
+                    rule(&stopped, &Moves::default(), AT + 3_600_000),
+                    None,
+                    "{state:?} {shown:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_id_stays_for_one_wait_and_changes_with_the_next() {
+        let binding = binding(ClaudeCode, WaitingApproval, Verified);
+        let id = |asked: Asked, now: i64| {
+            rule(
+                &Tab {
+                    asked,
+                    ..tab(&binding)
+                },
+                &Moves::default(),
+                now,
+            )
+            .unwrap()
+            .id
+        };
+        let first = id(Asked::default(), AT);
+        assert_eq!(id(Asked::default(), AT + 60_000), first);
+        // After a denial the state stays, and only the next request says that it is another.
+        let again = Asked {
+            again_at: Some(AT + 9_000),
+            ..Asked::default()
+        };
+        assert_ne!(id(again, AT + 9_000), first);
+        let request = |name: &str| Asked {
+            request: Some(name.into()),
+            ..Asked::default()
+        };
+        assert_ne!(id(request("one"), AT), id(request("two"), AT));
+        let question = Tab {
+            asked: Asked {
+                question: true,
+                ..request("one")
+            },
+            ..tab(&binding)
+        };
+        let wait = rule(&question, &Moves::default(), AT).unwrap();
+        assert_eq!(wait.reason, WaitReason::Question);
+        assert_eq!(wait.id, id(request("one"), AT));
+        assert_eq!(id(request("one"), AT), id(request("one"), AT + 500));
+    }
+
+    #[test]
+    fn a_resumed_role_waits_only_while_it_stands() {
+        let stands = |binding: &AdapterBinding, reason: &str, began: bool| {
+            stands_resumed(&tab(binding), (AT + 1000, reason), began).map(|wait| wait.reason)
+        };
+        let waits = Some(WaitReason::ResumedIdle);
+        for client in CLIENTS {
+            let mut idle = binding(client, WaitingInput, Verified);
+            for (reason, expected) in [
+                ("unconfirmed", waits),
+                ("already_sent", waits),
+                ("no_transport", waits),
+                ("unconfirmed_turn", waits),
+                ("not_ready", waits),
+                ("policy", waits),
+                ("account", waits),
+                // It goes on, had nothing open, or somebody else has it.
+                ("sent", None),
+                ("delivered", None),
+                ("nothing_open", None),
+                ("person_wrote", None),
+                ("working", None),
+                ("waiting", None),
+                ("duty", None),
+                ("handover", None),
+            ] {
+                assert_eq!(
+                    stands(&idle, reason, false),
+                    expected,
+                    "{client:?} {reason}"
+                );
+            }
+            assert_eq!(stands(&idle, "unconfirmed", true), None, "{client:?}");
+            let mut addressed = tab(&idle);
+            addressed.asked.addressed = true;
+            assert!(stands_resumed(&addressed, (AT, "unconfirmed"), false).is_none());
+            let mut closed = tab(&idle);
+            closed.state = State::Exited;
+            assert!(stands_resumed(&closed, (AT, "unconfirmed"), false).is_none());
+            for state in [WaitingApproval, AtLimit, Ended] {
+                let other = binding(client, state, Verified);
+                assert_eq!(stands(&other, "unconfirmed", false), None, "{client:?}");
+            }
+            // A client that reports no turn shows one by a later state, or by running. Claude
+            // Code is shown as running from its start with a message.
+            let running = binding(client, Running, Verified);
+            let claude = client == ClaudeCode;
+            assert_eq!(
+                stands(&running, "unconfirmed", false),
+                claude.then_some(WaitReason::ResumedIdle),
+                "{client:?}"
+            );
+            idle.state_since = timestamp(AT + 2000);
+            assert_eq!(
+                stands(&idle, "no_transport", false),
+                claude.then_some(WaitReason::ResumedIdle),
+                "{client:?}"
+            );
+        }
+        // One wait per generation: its id does not move with the state.
+        let idle = binding(ClaudeCode, WaitingInput, Verified);
+        let wait = stands_resumed(&tab(&idle), (AT, "unconfirmed"), false).unwrap();
+        assert_eq!(wait.id, "resumed_idle:3");
+        assert_eq!(wait.since, timestamp(AT));
+    }
+}

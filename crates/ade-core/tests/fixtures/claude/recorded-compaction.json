@@ -1,0 +1,794 @@
+{
+  "client_version": "2.1.357",
+  "managed_version": "2.1.345",
+  "terminal_manual": [
+    {
+      "at_ms": 0,
+      "took_ms": 1,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "model": "claude-opus-5-6",
+        "session_title": "ADE recording"
+      }
+    },
+    {
+      "at_ms": 11316,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "A made-up prompt.",
+        "session_title": "ADE recording"
+      }
+    },
+    {
+      "at_ms": 19764,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "background_tasks": [],
+        "session_crons": []
+      }
+    },
+    {
+      "at_ms": 38580,
+      "took_ms": 1,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000002",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "A made-up prompt.",
+        "session_title": "ADE recording"
+      }
+    },
+    {
+      "at_ms": 40366,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000002",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "background_tasks": [],
+        "session_crons": []
+      }
+    },
+    {
+      "at_ms": 70154,
+      "took_ms": 88,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000003",
+        "hook_event_name": "PreCompact",
+        "trigger": "manual",
+        "custom_instructions": null
+      },
+      "answer": {
+        "status": "prepared",
+        "utf16_units": 143,
+        "bytes": 143
+      }
+    },
+    {
+      "at_ms": 78639,
+      "took_ms": 101,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000003",
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "model": "claude-opus-5-6",
+        "session_title": "ADE recording"
+      },
+      "answer": {
+        "status": "prepared",
+        "utf16_units": 284,
+        "bytes": 284
+      }
+    },
+    {
+      "at_ms": 115036,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000004",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "A made-up prompt.",
+        "session_title": "ADE recording"
+      }
+    },
+    {
+      "at_ms": 116259,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000004",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "background_tasks": [],
+        "session_crons": []
+      }
+    },
+    {
+      "at_ms": 125709,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000005",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "A made-up prompt.",
+        "session_title": "ADE recording"
+      }
+    },
+    {
+      "at_ms": 127941,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000005",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "background_tasks": [],
+        "session_crons": []
+      }
+    },
+    {
+      "at_ms": 132130,
+      "took_ms": 15,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000006",
+        "hook_event_name": "PreCompact",
+        "trigger": "manual",
+        "custom_instructions": null
+      },
+      "answer": {
+        "status": "prepared",
+        "utf16_units": 143,
+        "bytes": 143
+      }
+    },
+    {
+      "at_ms": 143347,
+      "took_ms": 1225,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000006",
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "model": "claude-opus-5-6",
+        "session_title": "ADE recording"
+      },
+      "answer": {
+        "status": "partial",
+        "utf16_units": 8868,
+        "bytes": 15151
+      }
+    },
+    {
+      "at_ms": 144699,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000007",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "A made-up prompt.",
+        "session_title": "ADE recording"
+      }
+    },
+    {
+      "at_ms": 149183,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000007",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "background_tasks": [],
+        "session_crons": []
+      }
+    }
+  ],
+  "terminal_auto": [
+    {
+      "at_ms": 0,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "model": "claude-opus-5-6",
+        "session_title": "ADE recording"
+      }
+    },
+    {
+      "at_ms": 18190,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "A made-up prompt.",
+        "session_title": "ADE recording"
+      }
+    },
+    {
+      "at_ms": 19702,
+      "took_ms": 1,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_use_id": "toolu_recorded",
+        "duration_ms": 9
+      }
+    },
+    {
+      "at_ms": 21208,
+      "took_ms": 1,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_use_id": "toolu_recorded",
+        "duration_ms": 11
+      }
+    },
+    {
+      "at_ms": 21283,
+      "took_ms": 16,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "hook_event_name": "PreCompact",
+        "trigger": "auto",
+        "custom_instructions": null
+      },
+      "answer": {
+        "status": "prepared",
+        "utf16_units": 143,
+        "bytes": 143
+      }
+    },
+    {
+      "at_ms": 32810,
+      "took_ms": 19,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "model": "claude-opus-5-6",
+        "session_title": "ADE recording"
+      },
+      "answer": {
+        "status": "prepared",
+        "utf16_units": 282,
+        "bytes": 282
+      }
+    },
+    {
+      "at_ms": 34739,
+      "took_ms": 1,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_use_id": "toolu_recorded",
+        "duration_ms": 16
+      }
+    },
+    {
+      "at_ms": 34803,
+      "took_ms": 17,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "hook_event_name": "PreCompact",
+        "trigger": "auto",
+        "custom_instructions": null
+      },
+      "answer": {
+        "status": "prepared",
+        "utf16_units": 143,
+        "bytes": 143
+      }
+    },
+    {
+      "at_ms": 48084,
+      "took_ms": 132,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "model": "claude-opus-5-6",
+        "session_title": "ADE recording"
+      },
+      "answer": {
+        "status": "partial",
+        "utf16_units": 8868,
+        "bytes": 15153
+      }
+    },
+    {
+      "at_ms": 53899,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "background_tasks": [],
+        "session_crons": []
+      }
+    }
+  ],
+  "dialogue": [
+    {
+      "at_ms": 0,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "session_title": "ADE recording"
+      }
+    },
+    {
+      "at_ms": 1892,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "A made-up prompt.",
+        "session_title": "ADE recording"
+      }
+    },
+    {
+      "at_ms": 4214,
+      "took_ms": 1,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_use_id": "toolu_recorded",
+        "duration_ms": 6
+      }
+    },
+    {
+      "at_ms": 6345,
+      "took_ms": 1,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_use_id": "toolu_recorded",
+        "duration_ms": 4
+      }
+    },
+    {
+      "at_ms": 6415,
+      "took_ms": 25,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "hook_event_name": "PreCompact",
+        "trigger": "auto",
+        "custom_instructions": null
+      },
+      "answer": {
+        "status": "prepared",
+        "utf16_units": 143,
+        "bytes": 143
+      }
+    },
+    {
+      "at_ms": 18997,
+      "took_ms": 14,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "model": "claude-opus-5-6",
+        "session_title": "ADE recording"
+      },
+      "answer": {
+        "status": "prepared",
+        "utf16_units": 282,
+        "bytes": 282
+      }
+    },
+    {
+      "at_ms": 20931,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_use_id": "toolu_recorded",
+        "duration_ms": 4
+      }
+    },
+    {
+      "at_ms": 20972,
+      "took_ms": 14,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "hook_event_name": "PreCompact",
+        "trigger": "auto",
+        "custom_instructions": null
+      },
+      "answer": {
+        "status": "prepared",
+        "utf16_units": 143,
+        "bytes": 143
+      }
+    },
+    {
+      "at_ms": 33163,
+      "took_ms": 13,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "model": "claude-opus-5-6",
+        "session_title": "ADE recording"
+      },
+      "answer": {
+        "status": "partial",
+        "utf16_units": 8868,
+        "bytes": 15153
+      }
+    },
+    {
+      "at_ms": 41228,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000001",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "background_tasks": [],
+        "session_crons": []
+      }
+    },
+    {
+      "at_ms": 41265,
+      "took_ms": 12,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000002",
+        "hook_event_name": "PreCompact",
+        "trigger": "manual",
+        "custom_instructions": null
+      },
+      "answer": {
+        "status": "prepared",
+        "utf16_units": 143,
+        "bytes": 143
+      }
+    },
+    {
+      "at_ms": 52951,
+      "took_ms": 12,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000002",
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "model": "claude-opus-5-6",
+        "session_title": "ADE recording"
+      },
+      "answer": {
+        "status": "partial",
+        "utf16_units": 8868,
+        "bytes": 15153
+      }
+    },
+    {
+      "at_ms": 53319,
+      "took_ms": 0,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000003",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "A made-up prompt.",
+        "session_title": "ADE recording"
+      }
+    },
+    {
+      "at_ms": 56661,
+      "took_ms": 1,
+      "stdin": {
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "prompt_id": "01a254bc-f780-7000-8000-000000000003",
+        "effort": {
+          "level": "high"
+        },
+        "model": "claude-opus-5-6",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "background_tasks": [],
+        "session_crons": []
+      }
+    }
+  ],
+  "command_frames": [
+    {
+      "at_ms": 1,
+      "frame": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "state": "running"
+      }
+    },
+    {
+      "at_ms": 5,
+      "frame": {
+        "type": "system",
+        "subtype": "status",
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "status": "compacting"
+      }
+    },
+    {
+      "at_ms": 12030,
+      "frame": {
+        "type": "system",
+        "subtype": "status",
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "status": null,
+        "compact_result": "success"
+      }
+    },
+    {
+      "at_ms": 12035,
+      "frame": {
+        "type": "system",
+        "subtype": "compact_boundary",
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "compact_metadata": {
+          "trigger": "manual"
+        }
+      }
+    },
+    {
+      "at_ms": 12035,
+      "frame": {
+        "type": "user",
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "isReplay": false,
+        "isSynthetic": true
+      }
+    },
+    {
+      "at_ms": 12036,
+      "frame": {
+        "type": "user",
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "isReplay": true
+      }
+    },
+    {
+      "at_ms": 12036,
+      "frame": {
+        "type": "user",
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "uuid": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37b",
+        "isReplay": true
+      }
+    },
+    {
+      "at_ms": 12038,
+      "frame": {
+        "type": "result",
+        "subtype": "success",
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "user_message_uuid": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37b",
+        "user_message_uuids": ["7d1908e8-0f34-4ec7-9435-f6c3e4ccb37b"],
+        "is_error": false,
+        "local_command": "compact"
+      }
+    },
+    {
+      "at_ms": 12038,
+      "frame": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        "state": "idle"
+      }
+    }
+  ],
+  "transcript_auto": [
+    {
+      "type": "system",
+      "subtype": "compact_boundary",
+      "content": "Conversation compacted",
+      "level": "info",
+      "compactMetadata": {
+        "trigger": "auto"
+      },
+      "isSidechain": false,
+      "timestamp": "2026-12-23T15:43:26.420Z"
+    },
+    {
+      "type": "user",
+      "isSidechain": false,
+      "isCompactSummary": true,
+      "isVisibleInTranscriptOnly": true,
+      "timestamp": "2026-12-23T15:43:26.039Z",
+      "message": {
+        "role": "user",
+        "content": "This session is being continued from a previous conversation. A made-up summary."
+      }
+    }
+  ],
+  "transcript_manual": [
+    {
+      "type": "system",
+      "subtype": "compact_boundary",
+      "content": "Conversation compacted",
+      "level": "info",
+      "compactMetadata": {
+        "trigger": "manual"
+      },
+      "isSidechain": false,
+      "isMeta": false,
+      "timestamp": "2026-12-23T15:43:59.993Z"
+    },
+    {
+      "type": "user",
+      "isSidechain": false,
+      "isCompactSummary": true,
+      "isVisibleInTranscriptOnly": true,
+      "timestamp": "2026-12-23T15:43:59.992Z",
+      "message": {
+        "role": "user",
+        "content": "This session is being continued from a previous conversation. A made-up summary."
+      }
+    },
+    {
+      "type": "user",
+      "isSidechain": false,
+      "isMeta": true,
+      "timestamp": "2026-12-23T15:43:48.323Z",
+      "message": {
+        "role": "user",
+        "content": "<local-command-caveat>Made-up words of the client.</local-command-caveat>"
+      }
+    },
+    {
+      "type": "user",
+      "isSidechain": false,
+      "timestamp": "2026-12-23T15:43:48.323Z",
+      "uuid": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37b",
+      "message": {
+        "role": "user",
+        "content": "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>"
+      }
+    },
+    {
+      "type": "user",
+      "isSidechain": false,
+      "repeatsCompactSummary": true,
+      "timestamp": "2026-12-23T15:44:00.449Z",
+      "message": {
+        "role": "user",
+        "content": "<local-command-stdout>Compacted PreCompact [/fixture/hook] completed successfully</local-command-stdout>"
+      }
+    }
+  ]
+}

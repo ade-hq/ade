@@ -489,6 +489,44 @@ pub(crate) fn set_agent_mode(
     Ok(SetAgentModeResult { project })
 }
 
+/// The `terminal_history_lines` setting (core-ipc 20, 24.1): the registry holds
+/// the value to its bound; terminals started after the change take it.
+pub(crate) fn set_terminal_history(
+    service: &crate::supervisor::Service,
+    context: &GitContext<'_>,
+    principal: &crate::wire::common::Principal,
+    project_id: &str,
+    lines: u32,
+) -> Result<(), Error> {
+    let common_dir = {
+        let store = lock(context.store)?;
+        live_project(&store, project_id)?.common_dir
+    };
+    let _turn = context.queue.enter(&common_dir)?;
+    let mut store = lock(context.store)?;
+    let _pass = service
+        .lan
+        .fence
+        .pass(principal)
+        .map_err(|_| error("capability_revoked", "The device was revoked", json!({})))?;
+    let row = live_project(&store, project_id)?;
+    let mut project = crate::supervisor::project_view(service, &store, row).map_err(store_error)?;
+    if project.terminal_history_lines != Some(lines) {
+        store
+            .apply(&[Change::SetTerminalHistory {
+                project: project_id,
+                lines,
+            }])
+            .map_err(store_error)?;
+        service.pty.set_history(project_id, lines);
+        project.terminal_history_lines = Some(lines);
+        (context.publish)(SubscriptionData::ProjectUpdated {
+            project: project.clone(),
+        });
+    }
+    Ok(())
+}
+
 fn live_project(store: &Store, id: &str) -> Result<ProjectRecord, Error> {
     store
         .project(id)
@@ -520,14 +558,22 @@ fn registration(
             json!({"kind": "project", "id": existing.id}),
         ));
     }
-    let same_id = |row: &&ProjectRecord| row.common_dir_file_id == repository.common_dir_file_id;
-    let restored = projects
+    let mut recorded = Vec::new();
+    for row in &projects {
+        if row.common_dir_file_id == repository.common_dir_file_id {
+            let worktrees = store.worktrees(&row.id).map_err(store_error)?;
+            if git::is_recorded_repository(row, &worktrees, repository.common_dir.as_path()) {
+                recorded.push(row);
+            }
+        }
+    }
+    let restored = recorded
         .iter()
+        .copied()
         .filter(same_path)
-        .filter(same_id)
         .filter(|row| row.removed_at.is_some() && row.origin != ProjectOrigin::Sandbox)
         .max_by_key(|row| row.removed_at);
-    let relocated = projects.iter().filter(live).filter(same_id).find(|row| {
+    let relocated = recorded.iter().copied().filter(live).find(|row| {
         row.common_dir != repository.common_dir
             && (row.state == ProjectState::Missing
                 || matches!(row.canonical_path.as_path().try_exists(), Ok(false)))
@@ -640,6 +686,7 @@ fn snapshot(store: &Store, row: ProjectRecord) -> Result<(Project, Vec<WorktreeR
         .filter(|row| row.state == terminals::State::Running)
         .count() as u64;
     let (agent_mode, creation) = mode_and_creation(store, &row.id).map_err(store_error)?;
+    let terminal_history_lines = store.terminal_history(&row.id).map_err(store_error)?;
     let project = Project {
         id: row.id,
         key: row.key,
@@ -651,6 +698,7 @@ fn snapshot(store: &Store, row: ProjectRecord) -> Result<(Project, Vec<WorktreeR
         state: row.state,
         agent_mode,
         creation,
+        terminal_history_lines,
         sandbox: row.origin.sandbox(),
         origin: Some(row.origin.public()),
         summary: ProjectSummary {

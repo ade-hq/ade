@@ -235,6 +235,9 @@ cat >"$home/bin/claude" <<EOF
   exit 1
 }
 for arg do case "\$arg" in --session-id|--resume)
+  if [ -f "\$PWD/.git/ade-e2e-keys" ]; then
+    exec "$(command -v node)" "$work/keys-program.mjs" "$out/lan/keys-role" "\$@"
+  fi
   if [ -f "\$PWD/.git/display-pass-replay.json" ]; then
     export ADE_REPLAY_SCENARIO="\$PWD/.git/display-pass-replay.json"
     exec "$target/debug/ade-replay" "\$@"
@@ -617,6 +620,7 @@ if ((status != 0)); then
 else
   # ADE-114 keeps the account's folder: the refused-start run signs it out there.
   claude_home=$(node --input-type=module -e '
+    const { writeFileSync } = await import("node:fs");
     const { ownerRequest } = await import(process.argv[1]);
     const { account } = await ownerRequest(process.argv[2], "http://127.0.0.1", "account.create", {
       client: "claude_code",
@@ -624,8 +628,9 @@ else
       kind: "subscription",
       make_default: true,
     }, ["accounts"]);
+    writeFileSync(process.argv[3], account.id);
     console.log(account.home.canonical_path);
-  ' "$repo/ui/e2e-phone/core.mjs" "$root/port.json")
+  ' "$repo/ui/e2e-phone/core.mjs" "$root/port.json" "$work/claude-account")
   single="$work/single.js"
   {
     printf '%s\n' 'globalThis.ADE_E2E_SINGLE = true;'
@@ -644,6 +649,125 @@ else
     echo "Weston did not start for the single-agent run" >&2
     status=1
   fi
+fi
+
+# ADE-459: real key presses in the terminal, through X, in the layouts "us,ru". A key event a script
+# makes carries whatever key code the script gives it; a pressed key carries what WebKitGTK found.
+# Weston takes no input from outside, so this window runs under Xvfb. The project has one role; its
+# agent, and each program started by hand, is keys-program.mjs, which records the bytes it gets.
+keys_window() {
+  local script="$work/keys.js" project="$projects/keys"
+  if ! command -v xdotool >/dev/null || ! command -v setxkbmap >/dev/null; then
+    echo "FAIL: the key presses need xdotool and setxkbmap" >&2
+    status=1
+    return
+  fi
+  cat >"$work/keys-program.mjs" <<'PROGRAM'
+// Stands in for a program in a tab: raw input, bracketed paste on, and every byte it receives goes
+// to the file it was given, in hex. As a role it first reports its session, as Claude Code does.
+import { execSync } from "node:child_process";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const [record, ...args] = process.argv.slice(2);
+const settings = args.indexOf("--settings");
+if (settings >= 0) {
+  const { hooks } = JSON.parse(readFileSync(args[settings + 1], "utf8"));
+  const session =
+    args[args.findIndex((arg) => arg === "--session-id" || arg === "--resume") + 1];
+  const home = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+  const folder = process.cwd().replace(/[^A-Za-z0-9]/g, "-");
+  execSync(hooks.SessionStart[0].hooks[0].command, {
+    input: JSON.stringify({
+      session_id: session,
+      transcript_path: join(home, "projects", folder, `${session}.jsonl`),
+      cwd: process.cwd(),
+      hook_event_name: "SessionStart",
+      source: "startup",
+    }),
+    stdio: ["pipe", "ignore", "inherit"],
+  });
+}
+let received = "";
+function save() {
+  writeFileSync(`${record}.tmp`, received);
+  renameSync(`${record}.tmp`, record);
+}
+process.stdin.setRawMode(true);
+process.stdout.write("\x1b[?2004hADE459-word\r\n");
+save();
+process.stdin.on("data", (bytes) => {
+  if (bytes.includes("ADE459-exit")) {
+    process.stdout.write("\x1b[?2004l");
+    process.exit(0);
+  }
+  received += bytes.toString("hex");
+  save();
+});
+PROGRAM
+  # Runs the window and presses the chords it asks for. xdotool takes the layout group from the key
+  # symbol, so ctrl+Cyrillic_es is the C key with the Russian layout active.
+  cat >"$work/keys-press.sh" <<'PRESS'
+#!/usr/bin/env bash
+notes=$1
+shift
+setxkbmap -layout us,ru || exit 1
+"$@" &
+app=$!
+window=
+next=1
+while kill -0 "$app" 2>/dev/null; do
+  if [[ -f $notes/keys-press-$next ]]; then
+    if [[ -z $window ]]; then
+      # Without a window manager nothing gives the window the keyboard.
+      window=$(xdotool search --onlyvisible --name '^adehq$' | tail -n 1)
+      xdotool windowfocus "$window"
+      sleep 0.3
+    fi
+    xdotool key "$(<"$notes/keys-press-$next")" && : >"$notes/keys-pressed-$next"
+    next=$((next + 1))
+  fi
+  sleep 0.05
+done
+wait "$app"
+PRESS
+  # The core knows a hand-started client by the name of its executable.
+  mkdir -p "$work/hand" "$out/lan"
+  ln "$(command -v node)" "$work/hand/claude" 2>/dev/null ||
+    cp "$(command -v node)" "$work/hand/claude"
+  git init -q -b main "$project"
+  git -C "$project" -c user.name='ADE e2e' -c user.email=e2e@example.invalid \
+    commit -q --allow-empty -m 'Start keys'
+  : >"$project/.git/ade-e2e-keys"
+  node --input-type=module -e '
+    const { ownerRequest } = await import(process.argv[1]);
+    const request = (op, args) =>
+      ownerRequest(process.argv[2], "http://127.0.0.1", op, args, ["agents", "accounts"]);
+    const { project } = await request("project.register", { path: process.argv[3], key: "keys" });
+    await request("agent.start", {
+      project_id: project.id,
+      role: { key: "agent", title: "Агент" },
+      client: "claude_code",
+      account_id: process.argv[4],
+      cwd: { kind: "project" },
+    });
+  ' "$repo/ui/e2e-phone/core.mjs" "$root/port.json" "$project" "$(<"$work/claude-account")"
+  {
+    printf 'globalThis.ADE_E2E_KEYS = { claude: "%s", node: "%s", program: "%s", notes: "%s" };\n' \
+      "$work/hand/claude" "$(command -v node)" "$work/keys-program.mjs" "$out/lan"
+    cat "$ADE_E2E_SCRIPT"
+  } >"$script"
+  ADE_E2E_SCRIPT="$script" window "$out/keys.log" \
+    xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24 -noreset' \
+    env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 \
+    bash "$work/keys-press.sh" "$out/lan" "$desktop"
+}
+if ((status != 0)); then
+  echo "Skipping the key presses after an earlier failure"
+else
+  echo "Key presses in the terminal under Xvfb"
+  keys_window
 fi
 
 # ADE-114: «Новый проект» on the real core at 1440 and 390, with a key per width and the account the
@@ -1189,9 +1313,33 @@ async function run() {
   }
 }
 
+// ADE-452: two questions to the owner once the window shows the notices. The second waits for
+// the first one's notice, so the notices come in the order of the questions.
+async function notices() {
+  const { project, roles } = JSON.parse(await readFile(state, "utf8"));
+  const client = await connect();
+  try {
+    await asked("notices-service");
+    await client.request("notifications.configure", { desktop: true, telegram: false });
+    const rows = [];
+    for (const text of ["Какой срок возврата указать?", "Нужна ли печать накладных?"]) {
+      if (rows.length > 0) await asked("notices-first");
+      const question = await file("notice-question.md", `${text}\n`);
+      const { message } = await ade(client, project, roles.pm, [
+        "mail", "send", "--to", "owner", "--question", "--text-file", question,
+      ]);
+      rows.push(message.id);
+    }
+    await done("notices-rows", JSON.stringify(rows));
+  } finally {
+    client.close();
+  }
+}
+
 try {
   if (action === "setup") await setup();
   else if (action === "run") await run();
+  else if (action === "notices") await notices();
   else throw new Error(`unknown action ${action}`);
 } catch (error) {
   console.error(`task path driver: ${error?.message ?? error}`);
@@ -1262,6 +1410,52 @@ overview_window() {
   stop_weston
 }
 
+# ADE-452: a window on the runner's user bus, where it stands in for the desktop's notification
+# service too. The task core sends its notices there and hands the presses back. The first run is
+# open when a notice is pressed; the second is started on a row, as the core starts ADE.
+notices_window() {
+  local mode=$1 script="$work/notices.js" socket="ade-e2e-notices-$1"
+  shift
+  {
+    printf 'globalThis.ADE_E2E_NOTICES = "%s";\n' "$mode"
+    cat "$ADE_E2E_SCRIPT"
+  } >"$script"
+  local display=(xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24"
+    env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11)
+  if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; then
+    start_weston 1440 900 "$socket" || {
+      echo "Weston did not start for the notices" >&2
+      status=1
+      return
+    }
+    display=(env -u DISPLAY "${russian[@]}" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh"
+      WAYLAND_DISPLAY="$socket" GDK_BACKEND=wayland)
+  fi
+  window "$out/notices-$mode.log" "${display[@]}" ADE_E2E_SCRIPT="$script" \
+    ADE_E2E_ROOT="$tasks_root" ADE_E2E_INSTANCE="$tasks_instance" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$user_runtime/bus" "$desktop" "$@"
+  stop_weston
+}
+
+notice_presses() {
+  local row
+  node "$tasks_driver" notices "$tasks_root/port.json" "$out/tasks" "$out/lan" "$tasks_state" \
+    >"$out/tasks-driver-notices.log" 2>&1 &
+  tasks_driver_pid=$!
+  notices_window press
+  ((status == 0)) || kill "$tasks_driver_pid" 2>/dev/null || true
+  if ! wait "$tasks_driver_pid"; then
+    echo "The notices driver failed" >&2
+    tail -n 20 "$out/tasks-driver-notices.log" >&2
+    status=1
+  fi
+  tasks_driver_pid=
+  ((status == 0)) || return 0
+  row=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))[0]' \
+    "$out/lan/notices-rows")
+  notices_window start --open "?section=overview&waiting=$row"
+}
+
 tasks_script="$work/tasks.js"
 {
   printf '%s\n' 'globalThis.ADE_E2E_TASKS = true;'
@@ -1301,6 +1495,7 @@ else
       tasks_window 390 844
     fi
     if ((tasks_failed == 0)); then overview_window; fi
+    if ((status == 0)); then notice_presses; fi
   fi
 fi
 # ADE-205 uses its own runtime-only user unit. The windows enable once,

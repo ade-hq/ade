@@ -349,6 +349,7 @@ impl Core {
                  \x20 printf '{{\"configDirectory\":\"%s\",\"authMethod\":\"claude.ai\"}}' \"$CLAUDE_CONFIG_DIR\"\n\
                  \x20 exit 0\n\
                  fi\n\
+                 printf '%s\\n' \"$@\" >> \"$state/arguments\"\n\
                  echo launched >> \"$state/launches\"\n\
                  exec sleep 600\n",
                 state = state.display()
@@ -577,7 +578,7 @@ fn clone_setup(server: &HttpsGit, askpass: Option<&Path>) -> Setup {
 #[test]
 fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     const PREVIOUS: u32 = 13;
-    const CURRENT: u32 = 27;
+    const CURRENT: u32 = 34;
     let root = tempfile::tempdir().unwrap();
     let (platform, _) =
         ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();
@@ -1089,6 +1090,42 @@ fn a_new_project_is_created_in_a_missing_root_with_one_commit_and_one_launch() {
     assert!(core.creations().is_empty(), "a done creation is not listed");
 }
 
+/// The first start and the waiting roles take the owner's setting for new roles; one on OpenCode
+/// takes the default.
+#[test]
+fn a_created_project_gives_its_roles_the_permission_of_the_setting() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let full = json!({"id": "new_roles_permission", "value": "full"});
+    assert_eq!(core.call("settings.set", full)["ok"], true);
+    let mut args = team("first", Some(&account));
+    let mut open = role("open", "later", None);
+    open["client"] = json!("open_code2");
+    args["roles"].as_array_mut().unwrap().push(open);
+    let response = core.create(&args);
+    assert_eq!(response["ok"], true, "{response}");
+    let project = response["result"]["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let roles = core.roles(&project);
+    let permission = |key: &str| {
+        let role = roles.iter().find(|role| role["key"] == key).unwrap();
+        role["profile"]["permission"].clone()
+    };
+    assert_eq!(permission("pm"), "full", "{roles:?}");
+    assert_eq!(permission("lead"), "full", "{roles:?}");
+    assert_eq!(permission("open"), Value::Null, "{roles:?}");
+    until_launches(&mut core, 1);
+    let arguments = fs::read_to_string(core.base.join("claude-state/arguments")).unwrap();
+    assert!(
+        arguments.contains("--permission-mode\nbypassPermissions\n"),
+        "{arguments}"
+    );
+}
+
 fn until_launches(core: &mut Core, wanted: usize) {
     core.until("the fixture client's launch", |core| {
         core.launches() == wanted
@@ -1282,6 +1319,110 @@ fn a_crash_after_the_fixture_counted_its_launch_continues_to_exactly_one_launch(
         ),
         "{tabs:?}"
     );
+}
+
+/// The introductions a wizard sends (projects.md 1.1): the PM's goes out with its one launch, also
+/// when the request is repeated, and the lead's waits in the store for its own first start.
+#[test]
+fn a_repeated_creation_sends_each_first_message_once() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let mut args = team("told", Some(&account));
+    args["roles"][0]["prompt"] = json!("You are the PM");
+    args["roles"][1]["prompt"] = json!("You are the lead");
+    let (_, hash) = core.plan(&args);
+    let request = json!({"args": args, "plan_hash": hash});
+    let op_id = Uuid::now_v7();
+    let first = core
+        .main
+        .call("project.create", request.clone(), Some(op_id));
+    assert_eq!(first["ok"], true, "{first}");
+    until_launches(&mut core, 1);
+    let again = core.main.call("project.create", request, Some(op_id));
+    assert_eq!(
+        again["result"]["creation"]["id"], first["result"]["creation"]["id"],
+        "{again}"
+    );
+    assert_eq!(core.launches(), 1);
+    let project = first["result"]["project"]["id"].as_str().unwrap();
+    assert_eq!(core.terminals(project).len(), 1);
+    let database = core.database();
+    let launches: Vec<String> = database
+        .prepare("SELECT launch FROM generations WHERE launch IS NOT NULL")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert_eq!(launches[0].matches("<prompt>").count(), 1, "{launches:?}");
+    let waiting: String = database
+        .query_row(
+            "SELECT first_prompt FROM roles WHERE key = 'lead' AND state = 'never_started'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(waiting, "You are the lead");
+}
+
+/// The introduction a wizard sends for a project's one agent (projects.md 1.2), through the whole
+/// creation: approved by its hash, kept with the role, and given to the client as instructions and
+/// no first message.
+#[test]
+fn a_creation_with_one_agent_gives_the_client_its_introduction() {
+    const TEXT: &str = "You are the only agent.\nСпроси в этом терминале, \"если\" надо.";
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let mut args = single_later("alone");
+    args["roles"][0] = role("agent", "now", Some(&account));
+    let (_, bare) = core.plan(&args);
+    args["roles"][0]["introduction"] = json!(TEXT);
+    let (plan, hash) = core.plan(&args);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    assert_ne!(hash, bare, "the approval covers the text");
+    assert_eq!(
+        plan["roles"][0]["introduction_sha256"],
+        json!(hex::encode(Sha256::digest(TEXT))),
+        "{plan}"
+    );
+    assert!(!plan.to_string().contains("only agent"), "{plan}");
+    let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["result"]["creation"]["state"], "done");
+    until_launches(&mut core, 1);
+
+    let arguments = fs::read_to_string(core.base.join("claude-state/arguments")).unwrap();
+    assert!(
+        arguments.contains(&format!("--append-system-prompt\n{TEXT}\n")),
+        "{arguments}"
+    );
+    assert_eq!(arguments.matches(TEXT).count(), 1, "{arguments}");
+    let (stored, prompt): (Option<String>, Option<String>) = core
+        .database()
+        .query_row(
+            "SELECT introduction, first_prompt FROM roles WHERE key = 'agent'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored.as_deref(), Some(TEXT));
+    assert_eq!(prompt, None);
+    let launch: String = core
+        .database()
+        .query_row(
+            "SELECT launch FROM generations WHERE launch IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(launch.matches("<introduction>").count(), 1, "{launch}");
+    assert!(!launch.contains("<prompt>"), "{launch}");
+    assert!(!launch.contains("only agent"), "{launch}");
 }
 
 /// The owner's Git environment: `GIT_DIR` and `GIT_OBJECT_DIRECTORY` in the login profile, a global

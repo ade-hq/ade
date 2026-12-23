@@ -477,6 +477,28 @@
   gap: var(--space-2) var(--space-3);
 }
 
-.wizard-add-prompt {
+.wizard-first-task-field {
   grid-column: 1 / -1;
+}
+
+/* A role's first message on the plan, folded under the role's line. */
+.wizard-first-task {
+  grid-column: 2;
+  min-inline-size: 0;
+  font-size: var(--text-sm);
+}
+
+.wizard-first-task > summary {
+  padding-block: var(--space-2);
+  color: var(--accent-text);
+  cursor: pointer;
+}
+
+.wizard-first-task > p {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--canvas);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }

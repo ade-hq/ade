@@ -4,8 +4,9 @@
 //!
 //! Two launch shapes bind: the native executable itself (N is the PTY's root process R), and the
 //! npm launcher `bin/codex.js`, which replaces itself with the native executable X (`execve`, N is
-//! R) or spawns X as R's only child (N is that child). Anything else records no N: the binding
-//! stays `pending` with the reason `launch_shape`.
+//! R) or spawns X as R's only child (N is that child, as always on Windows). npm's `codex.cmd`
+//! counts as that launcher, because ADE starts Node on its script. Anything else records
+//! no N: the binding stays `pending` with the reason `launch_shape`.
 
 use std::{
     ffi::OsStr,
@@ -13,9 +14,13 @@ use std::{
     time::Duration,
 };
 
+use ade_platform::{HostOs, ProcessFacts, host_os};
 use serde::{Deserialize, Serialize};
 
-/// A process by id and start time (`/proc/<pid>/stat` field 22), so a reused id never matches.
+use crate::{clients::start, wire::agents::AccountClient};
+
+/// A process by id and start time (`ade_platform::ProcessFacts::start`), so a reused id never
+/// matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessStamp {
     pub pid: u32,
@@ -27,6 +32,11 @@ pub trait Procs {
     fn exe(&self, pid: u32) -> Option<PathBuf>;
     fn children(&self, pid: u32) -> Vec<u32>;
     fn start_time(&self, pid: u32) -> Option<u64>;
+    /// Whether that process still runs. Its program is not asked: Codex can replace its own file
+    /// while it runs.
+    fn runs(&self, process: ProcessStamp) -> bool {
+        self.start_time(process.pid) == Some(process.start)
+    }
 }
 
 /// The native executable X a program runs, by its shape.
@@ -42,25 +52,28 @@ pub enum Shape {
 
 /// The platform package and target triple the npm launcher picks on this machine.
 pub fn platform_package() -> Option<(&'static str, &'static str)> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
+    package_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// The names in the npm registry's `optionalDependencies` of `@openai/codex` 0.179.0, and the
+/// triples of its launcher `bin/codex.js` (3.3).
+fn package_for(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
+    match (os, arch) {
         ("linux", "x86_64") => Some(("@openai/codex-linux-x64", "x86_64-unknown-linux-musl")),
         ("linux", "aarch64") => Some(("@openai/codex-linux-arm64", "aarch64-unknown-linux-musl")),
+        ("macos", "aarch64") => Some(("@openai/codex-darwin-arm64", "aarch64-apple-darwin")),
+        ("macos", "x86_64") => Some(("@openai/codex-darwin-x64", "x86_64-apple-darwin")),
+        ("windows", "x86_64") => Some(("@openai/codex-win32-x64", "x86_64-pc-windows-msvc")),
+        ("windows", "aarch64") => Some(("@openai/codex-win32-arm64", "aarch64-pc-windows-msvc")),
         _ => None,
     }
 }
 
-const PACKAGE_LIMIT: u64 = 64 * 1024;
-
 fn package_name(dir: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    std::fs::File::open(dir.join("package.json"))
-        .ok()?
-        .take(PACKAGE_LIMIT)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    value.get("name")?.as_str().map(str::to_owned)
+    start::manifest(dir)?
+        .get("name")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// Resolves X for the program `account.detect` resolved on PATH (3.3 steps 1 and 2).
@@ -77,10 +90,7 @@ pub(crate) fn alternative_launcher(
     platform: &ade_platform::Platform,
     env: &ade_platform::Environment,
 ) -> Option<PathBuf> {
-    let program = platform
-        .shells
-        .resolve_program(OsStr::new("codex"), env)
-        .ok()?;
+    let program = start::find(platform, AccountClient::Codex, env).ok()?;
     if shape(&program) != Shape::Unresolved {
         return None;
     }
@@ -105,7 +115,13 @@ pub(crate) fn alternative_launcher(
 
 pub fn shape_for(program: &Path, platform: Option<(&str, &str)>) -> Shape {
     use std::io::Read;
-    let Ok(real) = std::fs::canonicalize(program) else {
+    // npm's command file on Windows leads to the launcher that Node runs.
+    let program = if start::is_command_file(program) {
+        start::script(AccountClient::Codex, program)
+    } else {
+        Some(program.to_owned())
+    };
+    let Some(real) = program.and_then(|program| std::fs::canonicalize(program).ok()) else {
         return Shape::Unresolved;
     };
     let mut head = [0_u8; 2];
@@ -130,7 +146,12 @@ pub fn shape_for(program: &Path, platform: Option<(&str, &str)>) -> Shape {
     let Some((platform, triple)) = platform else {
         return Shape::Unresolved;
     };
-    let inside = |folder: &Path| folder.join("vendor").join(triple).join("bin").join("codex");
+    let native = if triple.contains("windows") {
+        "codex.exe"
+    } else {
+        "codex"
+    };
+    let inside = |folder: &Path| folder.join("vendor").join(triple).join("bin").join(native);
     package
         .ancestors()
         .map(|folder| inside(&folder.join("node_modules").join(platform)))
@@ -142,23 +163,22 @@ pub fn shape_for(program: &Path, platform: Option<(&str, &str)>) -> Shape {
 
 /// One look at the root process R: N, when the shape shows it now.
 pub fn observe(procs: &dyn Procs, root: u32, shape: &Shape) -> Option<ProcessStamp> {
-    let stamp = |pid| {
-        procs
-            .start_time(pid)
-            .map(|start| ProcessStamp { pid, start })
+    // The start time is read on both sides of the program, so the two belong to one process.
+    let running = |pid, native: &PathBuf| {
+        let start = procs.start_time(pid)?;
+        let runs_native = procs
+            .exe(pid)
+            .is_some_and(|exe| ade_platform::is_same_program(&exe, native));
+        (runs_native && procs.start_time(pid) == Some(start)).then_some(ProcessStamp { pid, start })
     };
     match shape {
         // R itself, once it runs X: a wrapper that execs something else never matches.
-        Shape::Native(native) if procs.exe(root).as_ref() == Some(native) => stamp(root),
-        Shape::Native(_) => None,
+        Shape::Native(native) => running(root, native),
         Shape::NpmLauncher(native) => {
-            if procs.exe(root).as_ref() == Some(native) {
-                return stamp(root);
-            }
-            match procs.children(root).as_slice() {
-                [child] if procs.exe(*child).as_ref() == Some(native) => stamp(*child),
+            running(root, native).or_else(|| match procs.children(root).as_slice() {
+                [child] => running(*child, native),
                 _ => None,
-            }
+            })
         }
         Shape::Unresolved => None,
     }
@@ -220,74 +240,83 @@ pub fn record_at_launch(root: u32, program: &Path) -> Recorded {
     record(&ProcProcs, root, &shape(program), &std::thread::sleep)
 }
 
-/// The parent of a process with its start time, from `/proc/<pid>/stat` (field 4).
+/// The parent of a process with its start time.
 pub fn parent_of(pid: u32) -> Option<ProcessStamp> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = &stat[stat.rfind(')')? + 1..];
-    let parent: u32 = rest.split_whitespace().nth(1)?.parse().ok()?;
+    let parent = ade_platform::process_facts(pid)?.parent;
     start_time(parent).map(|start| ProcessStamp { pid: parent, start })
 }
 
-/// A report on the core's socket: admitted only when the parent of the kernel's peer (the
+/// The hook host of a forwarder (3.3). On Linux and macOS that is its parent, because the `exec`
+/// in ADE's command makes the shell of the hook the forwarder itself. On Windows the shell stays
+/// between the two. `None` when a process on the way cannot be read.
+pub fn hook_host_of(forwarder: u32) -> Option<ProcessStamp> {
+    if host_os() == HostOs::Windows {
+        host_behind_shell(forwarder, &ade_platform::process_facts)
+    } else {
+        parent_of(forwarder)
+    }
+}
+
+/// Exactly two steps up: the shell, and the process that started it. No search for N further up,
+/// because a nested `codex` descends from N too. Windows can give the id of an ended parent to a
+/// new process, so a parent that started after its child ends the walk.
+fn host_behind_shell(
+    forwarder: u32,
+    facts: &dyn Fn(u32) -> Option<ProcessFacts>,
+) -> Option<ProcessStamp> {
+    let parent =
+        |child: ProcessFacts| facts(child.parent).filter(|parent| parent.start <= child.start);
+    let shell = parent(facts(forwarder)?)?;
+    let host = parent(shell)?;
+    Some(ProcessStamp {
+        pid: shell.parent,
+        start: host.start,
+    })
+}
+
+/// A report on the core's socket: admitted only when the hook host of the kernel's peer (the
 /// forwarder), read when the core accepted the connection, is the recorded N and the host the
 /// report names.
 pub fn admit_report(
     recorded: Option<Recorded>,
-    peer_parent: Option<ProcessStamp>,
+    peer_host: Option<ProcessStamp>,
     host: Option<ProcessStamp>,
 ) -> Admission {
     match admit(recorded, host) {
-        Admission::Admitted if peer_parent.is_some() && peer_parent == host => Admission::Admitted,
+        Admission::Admitted if peer_host.is_some() && peer_host == host => Admission::Admitted,
         Admission::Admitted => Admission::Dropped,
         other => other,
     }
 }
 
-/// `/proc` on Linux.
+/// The processes of this machine, as ade-platform reads them (platform.md 1.5.4).
 pub struct ProcProcs;
 
 impl Procs for ProcProcs {
     fn exe(&self, pid: u32) -> Option<PathBuf> {
-        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+        ade_platform::process_program(pid)
     }
 
     fn children(&self, pid: u32) -> Vec<u32> {
-        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
-            return Vec::new();
-        };
-        let mut children: Vec<u32> = tasks
-            .filter_map(Result::ok)
-            .filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok())
-            .flat_map(|line| {
-                line.split_whitespace()
-                    .filter_map(|pid| pid.parse().ok())
-                    .collect::<Vec<u32>>()
-            })
-            .collect();
-        children.sort_unstable();
-        children.dedup();
-        children
+        ade_platform::process_children(pid)
     }
 
     fn start_time(&self, pid: u32) -> Option<u64> {
         start_time(pid)
     }
+
+    fn runs(&self, process: ProcessStamp) -> bool {
+        ade_platform::process_runs(process.pid, process.start)
+    }
 }
 
-/// Field 22 of `/proc/<pid>/stat`, counted after the command name's closing parenthesis.
 pub fn start_time(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(19)?.parse().ok()
+    ade_platform::process_facts(pid).map(|facts| facts.start)
 }
 
-/// The hook host of the running forwarder: its parent, which the `exec` in ADE's command makes
-/// the Codex process that ran the hook. Read from `/proc/self/stat` (field 4); `None` elsewhere.
+/// The hook host of the running forwarder.
 pub fn hook_host() -> Option<ProcessStamp> {
-    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
-    let rest = &stat[stat.rfind(')')? + 1..];
-    let pid: u32 = rest.split_whitespace().nth(1)?.parse().ok()?;
-    start_time(pid).map(|start| ProcessStamp { pid, start })
+    hook_host_of(std::process::id())
 }
 
 #[cfg(test)]
@@ -496,5 +525,671 @@ mod tests {
             matches!(native, Recorded::Native(stamp) if stamp.pid == pid),
             "{native:?}"
         );
+    }
+
+    #[test]
+    fn the_npm_launcher_resolves_the_packages_of_windows() {
+        for (arch, package, triple) in [
+            (
+                "x86_64",
+                "@openai/codex-win32-x64",
+                "x86_64-pc-windows-msvc",
+            ),
+            (
+                "aarch64",
+                "@openai/codex-win32-arm64",
+                "aarch64-pc-windows-msvc",
+            ),
+        ] {
+            assert_eq!(package_for("windows", arch), Some((package, triple)));
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let (launcher, _) = launcher_tree(&root);
+            let bin = root
+                .join("lib/node_modules")
+                .join(package)
+                .join("vendor")
+                .join(triple)
+                .join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            // The program has its extension there, so a file without it is another one.
+            std::fs::write(bin.join("codex"), b"MZ").unwrap();
+            assert_eq!(
+                shape_for(&launcher, package_for("windows", arch)),
+                Shape::Unresolved
+            );
+            let native = bin.join("codex.exe");
+            std::fs::write(&native, b"MZ").unwrap();
+            assert_eq!(
+                shape_for(&launcher, package_for("windows", arch)),
+                Shape::NpmLauncher(native)
+            );
+        }
+    }
+
+    /// The walk of Windows, on a table of parents and start times, so every system checks it.
+    #[test]
+    fn the_hook_host_behind_a_shell_is_two_steps_up_and_never_a_later_process() {
+        // Node 10 started Codex 20, whose hook shell 30 started the forwarder 40. The nested Codex
+        // 50 of Codex 20 has the shell 60 and the forwarder 70.
+        let tree = BTreeMap::from([
+            (10, (1, 100)),
+            (20, (10, 200)),
+            (30, (20, 300)),
+            (40, (30, 400)),
+            (50, (20, 500)),
+            (60, (50, 600)),
+            (70, (60, 700)),
+        ]);
+        let host = |tree: &BTreeMap<u32, (u32, u64)>, forwarder| {
+            host_behind_shell(forwarder, &|pid| {
+                tree.get(&pid)
+                    .map(|&(parent, start)| ProcessFacts { parent, start })
+            })
+        };
+        let codex = ProcessStamp {
+            pid: 20,
+            start: 200,
+        };
+        assert_eq!(host(&tree, 40), Some(codex));
+        // The nested Codex is its own host, although the recorded one is further up.
+        assert_eq!(
+            host(&tree, 70),
+            Some(ProcessStamp {
+                pid: 50,
+                start: 500
+            })
+        );
+        // The shell or Codex has ended, and its id is a process that started after its child.
+        for (reused, parent, start) in [(30, 20, 401), (20, 10, 301)] {
+            let mut later = tree.clone();
+            later.insert(reused, (parent, start));
+            assert_eq!(host(&later, 40), None, "{reused}");
+        }
+        // Two processes of one clock tick are in order.
+        let mut same_tick = tree.clone();
+        same_tick.insert(30, (20, 400));
+        assert_eq!(host(&same_tick, 40), Some(codex));
+        // The forwarder, the shell or Codex cannot be read.
+        for gone in [40, 30, 20] {
+            let mut missing = tree.clone();
+            missing.remove(&gone);
+            assert_eq!(host(&missing, 40), None, "{gone}");
+        }
+    }
+
+    #[test]
+    fn the_npm_launcher_resolves_the_packages_of_apple_silicon_and_intel() {
+        for (arch, package, triple) in [
+            (
+                "aarch64",
+                "@openai/codex-darwin-arm64",
+                "aarch64-apple-darwin",
+            ),
+            ("x86_64", "@openai/codex-darwin-x64", "x86_64-apple-darwin"),
+        ] {
+            assert_eq!(package_for("macos", arch), Some((package, triple)));
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let (launcher, _) = launcher_tree(&root);
+            // Only another system's package is installed: X stays unresolved.
+            assert_eq!(
+                shape_for(&launcher, package_for("macos", arch)),
+                Shape::Unresolved
+            );
+            let native = root
+                .join("lib/node_modules")
+                .join(package)
+                .join("vendor")
+                .join(triple)
+                .join("bin/codex");
+            std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+            std::fs::write(&native, b"\xcf\xfa\xed\xfe").unwrap();
+            assert_eq!(
+                shape_for(&launcher, package_for("macos", arch)),
+                Shape::NpmLauncher(native)
+            );
+        }
+    }
+
+    /// A process id whose owner changes between two reads.
+    struct Changing {
+        native: PathBuf,
+        reads: std::cell::Cell<u64>,
+    }
+
+    impl Procs for Changing {
+        fn exe(&self, _: u32) -> Option<PathBuf> {
+            Some(self.native.clone())
+        }
+
+        fn children(&self, _: u32) -> Vec<u32> {
+            vec![11]
+        }
+
+        fn start_time(&self, _: u32) -> Option<u64> {
+            self.reads.set(self.reads.get() + 1);
+            Some(self.reads.get())
+        }
+    }
+
+    #[test]
+    fn a_process_that_changes_between_two_reads_is_not_confirmed() {
+        let native = PathBuf::from("/opt/codex");
+        let procs = Changing {
+            native: native.clone(),
+            reads: std::cell::Cell::new(0),
+        };
+        assert_eq!(observe(&procs, 10, &Shape::Native(native.clone())), None);
+        assert_eq!(observe(&procs, 10, &Shape::NpmLauncher(native)), None);
+    }
+
+    // Stand-ins for a real Codex and for ADE's forwarder: this test binary under the program's
+    // path, told its part by the environment. They run where ade-platform reads process facts.
+
+    const PART: &str = "ADE_TEST_CODEX_PART";
+    const FOLDER: &str = "ADE_TEST_CODEX_FOLDER";
+    const NATIVE: &str = "ADE_TEST_CODEX_NATIVE";
+    /// Set for a stand-in on Windows whose hooks run in `cmd.exe`, Codex's fallback.
+    const CMD: &str = "ADE_TEST_CODEX_CMD";
+    /// Every part of a stand-in ends once this file of its folder is gone.
+    const RUNNING: &str = "running";
+    const REPORT: &str = "report";
+    const WAIT: Duration = Duration::from_secs(30);
+
+    fn stand_in_args() -> [String; 2] {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        ["--exact".into(), format!("{module}::stand_in")]
+    }
+
+    /// Plays the part the environment names. An ordinary run of the tests names none.
+    #[test]
+    fn stand_in() {
+        let Some(part) = std::env::var_os(PART) else {
+            return;
+        };
+        let folder = PathBuf::from(std::env::var_os(FOLDER).unwrap());
+        let own = std::env::current_exe().unwrap();
+        let mut command = match part.to_str().unwrap() {
+            "codex" => {
+                let mut shell = hook_shell(&own, std::env::var_os(CMD).is_some());
+                shell.env(PART, "forwarder");
+                Some(shell)
+            }
+            // Node with an npm launcher that starts the native Codex as its child.
+            "node" => {
+                let mut codex = std::process::Command::new(std::env::var_os(NATIVE).unwrap());
+                codex.args(stand_in_args()).env(PART, "codex");
+                Some(codex)
+            }
+            // Codex whose tool starts a second Codex of the same installation.
+            "outer" => {
+                let mut nested = std::process::Command::new(&own);
+                nested.args(stand_in_args()).env(PART, "codex");
+                Some(nested)
+            }
+            "forwarder" => {
+                let report = serde_json::to_vec(&(std::process::id(), hook_host())).unwrap();
+                let unfinished = folder.join("unfinished");
+                std::fs::write(&unfinished, report).unwrap();
+                std::fs::rename(unfinished, folder.join(REPORT)).unwrap();
+                None
+            }
+            other => panic!("unknown part {other}"),
+        };
+        let child = command.as_mut().map(|command| command.spawn().unwrap());
+        let deadline = std::time::Instant::now() + 2 * WAIT;
+        while folder.join(RUNNING).exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(POLL);
+        }
+        if let Some(mut child) = child {
+            end(&mut child);
+        }
+    }
+
+    /// How Codex runs ADE's hook with `forwarder` as the program. On Linux and macOS the shell
+    /// replaces itself with the forwarder. On Windows it is Codex's PowerShell call with the lines
+    /// Codex adds, or `cmd.exe`, and the shell stays.
+    fn hook_shell(forwarder: &Path, cmd: bool) -> std::process::Command {
+        let [exact, name] = stand_in_args();
+        let forwarder = forwarder.to_string_lossy();
+        if host_os() != HostOs::Windows {
+            let mut shell = std::process::Command::new("/bin/sh");
+            shell.arg("-c").arg(format!(
+                "exec {} {exact} {name}",
+                ade_platform::quote_hook_argument(&forwarder)
+            ));
+            return shell;
+        }
+        let hook = ade_platform::windows_shell_hook_command(&forwarder, &[&exact, &name]);
+        if cmd {
+            return ade_platform::hook_shell_command(hook.into());
+        }
+        let mut shell = std::process::Command::new("powershell.exe");
+        shell.args(["-NoProfile", "-Command"]).arg(format!(
+            "{hook}\nif ($?) {{ exit 0 }}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\nexit 1"
+        ));
+        shell
+    }
+
+    /// Waits for a process that ends by itself, and ends it when it does not.
+    fn end(child: &mut std::process::Child) {
+        let deadline = std::time::Instant::now() + 3 * WAIT;
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    struct StandIn {
+        child: std::process::Child,
+        folder: PathBuf,
+    }
+
+    impl StandIn {
+        fn start(mut command: std::process::Command, part: &str, folder: PathBuf) -> Self {
+            command.args(stand_in_args());
+            Self::start_shell(command, part, folder)
+        }
+
+        /// `command` has the arguments of the stand-in already.
+        fn start_shell(mut command: std::process::Command, part: &str, folder: PathBuf) -> Self {
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join(RUNNING), "").unwrap();
+            let child = command
+                .env(PART, part)
+                .env(FOLDER, &folder)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            Self { child, folder }
+        }
+
+        fn pid(&self) -> u32 {
+            self.child.id()
+        }
+
+        /// What its forwarder sent: the forwarder's process id and the host it names.
+        fn report(&self) -> (u32, Option<ProcessStamp>) {
+            let deadline = std::time::Instant::now() + WAIT;
+            loop {
+                if let Ok(report) = std::fs::read(self.folder.join(REPORT)) {
+                    return serde_json::from_slice(&report).unwrap();
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no report from the stand-in"
+                );
+                std::thread::sleep(POLL);
+            }
+        }
+    }
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.folder.join(RUNNING));
+            end(&mut self.child);
+        }
+    }
+
+    /// A folder beside the test binary, so one file system holds both. The path is resolved, but
+    /// not on Windows, where that gives it the prefix `\\?\` and no shell starts a program by it.
+    fn stand_in_root() -> (tempfile::TempDir, PathBuf) {
+        let own = std::env::current_exe().unwrap();
+        let dir = tempfile::tempdir_in(own.parent().unwrap()).unwrap();
+        let root = if host_os() == HostOs::Windows {
+            dir.path().to_owned()
+        } else {
+            resolved(dir.path())
+        };
+        (dir, root)
+    }
+
+    fn resolved(path: &Path) -> PathBuf {
+        path.canonicalize().unwrap()
+    }
+
+    fn codex_file() -> String {
+        format!("codex{}", std::env::consts::EXE_SUFFIX)
+    }
+
+    /// Puts the stand-in at `path`. Linux gets a link, because a file another test's child still
+    /// holds open for writing does not start there. macOS may name a linked file by its other path.
+    fn install(path: &Path) {
+        let own = std::env::current_exe().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if ade_platform::host_os() == ade_platform::HostOs::Linux {
+            std::fs::hard_link(own, path).unwrap();
+        } else {
+            std::fs::copy(own, path).unwrap();
+        }
+        // macOS examines a new program at its first start. That must not use up the poll's 5 s.
+        let first = std::process::Command::new(path)
+            .args(stand_in_args())
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(first.success());
+    }
+
+    fn native_program(root: &Path) -> PathBuf {
+        let program = root.join(codex_file());
+        install(&program);
+        program
+    }
+
+    fn native(recorded: Recorded) -> ProcessStamp {
+        match recorded {
+            Recorded::Native(native) => native,
+            Recorded::LaunchShape => panic!("the stand-in was not recorded"),
+        }
+    }
+
+    /// The core's answer to a report, with the forwarder's hook host read as at a connection.
+    fn answer(recorded: ProcessStamp, (forwarder, host): (u32, Option<ProcessStamp>)) -> Admission {
+        admit_report(
+            Some(Recorded::Native(recorded)),
+            hook_host_of(forwarder),
+            host,
+        )
+    }
+
+    #[test]
+    fn a_native_stand_in_codex_is_confirmed() {
+        let (_dir, root) = stand_in_root();
+        let program = native_program(&root);
+        assert_eq!(shape(&program), Shape::Native(resolved(&program)));
+        let codex = StandIn::start(
+            std::process::Command::new(&program),
+            "codex",
+            root.join("tab"),
+        );
+        let recorded = native(record_at_launch(codex.pid(), &program));
+        assert_eq!(recorded.pid, codex.pid());
+        let report = codex.report();
+        assert_eq!(report.1, Some(recorded));
+        assert_eq!(answer(recorded, report), Admission::Admitted);
+    }
+
+    /// The hook string for a path that is not plain starts with PowerShell's `&`.
+    #[test]
+    fn a_native_stand_in_codex_in_a_folder_with_a_space_is_confirmed() {
+        let (_dir, root) = stand_in_root();
+        let program = root.join("with a space").join(codex_file());
+        install(&program);
+        let codex = StandIn::start(
+            std::process::Command::new(&program),
+            "codex",
+            root.join("tab"),
+        );
+        let recorded = native(record_at_launch(codex.pid(), &program));
+        assert_eq!(recorded.pid, codex.pid());
+        let report = codex.report();
+        assert_eq!(report.1, Some(recorded));
+        assert_eq!(answer(recorded, report), Admission::Admitted);
+    }
+
+    /// Codex runs hooks in `cmd.exe` when it finds no PowerShell.
+    #[test]
+    fn a_native_stand_in_codex_with_hooks_in_cmd_is_confirmed_on_windows() {
+        if host_os() != HostOs::Windows {
+            return;
+        }
+        let (_dir, root) = stand_in_root();
+        let program = native_program(&root);
+        let mut command = std::process::Command::new(&program);
+        command.env(CMD, "1");
+        let codex = StandIn::start(command, "codex", root.join("tab"));
+        let recorded = native(record_at_launch(codex.pid(), &program));
+        let report = codex.report();
+        // The shell is there: the forwarder's parent is not Codex, and Codex is the shell's.
+        let shell = parent_of(report.0).expect("the shell waits for the forwarder");
+        assert_ne!(shell, recorded);
+        assert_eq!(parent_of(shell.pid), Some(recorded));
+        assert_eq!(report.1, Some(recorded));
+        assert_eq!(answer(recorded, report), Admission::Admitted);
+    }
+
+    /// The npm launcher's tree with the platform package of this machine. A shell script stands
+    /// for `codex.js`, which Node would run. On Windows a stand-in for Node gets the launcher.
+    fn npm_stand_in(root: &Path, script: &str) -> (PathBuf, StandIn) {
+        let (platform, triple) = platform_package().expect("a platform package for this machine");
+        let package = root.join("lib/node_modules/@openai/codex");
+        let launcher = package.join("bin/codex.js");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::fs::write(package.join("package.json"), r#"{"name": "@openai/codex"}"#).unwrap();
+        std::fs::write(&launcher, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let program = package
+            .join("node_modules")
+            .join(platform)
+            .join("vendor")
+            .join(triple)
+            .join("bin")
+            .join(codex_file());
+        install(&program);
+        assert_eq!(shape(&launcher), Shape::NpmLauncher(resolved(&program)));
+        let (runner, part) = if host_os() == HostOs::Windows {
+            let node = root.join("node.exe");
+            install(&node);
+            (node, "node")
+        } else {
+            (PathBuf::from("/bin/sh"), "codex")
+        };
+        let mut command = std::process::Command::new(runner);
+        command.arg(&launcher).env(NATIVE, &program);
+        let codex = StandIn::start(command, part, root.join("tab"));
+        (launcher, codex)
+    }
+
+    /// Not on Windows, where Node cannot replace itself.
+    #[test]
+    fn an_npm_stand_in_codex_that_replaces_its_launcher_is_confirmed() {
+        if host_os() == HostOs::Windows {
+            return;
+        }
+        let (_dir, root) = stand_in_root();
+        let (launcher, codex) = npm_stand_in(&root, &format!("exec \"${NATIVE}\" \"$@\""));
+        let recorded = native(record_at_launch(codex.pid(), &launcher));
+        assert_eq!(recorded.pid, codex.pid());
+        let report = codex.report();
+        assert_eq!(report.1, Some(recorded));
+        assert_eq!(answer(recorded, report), Admission::Admitted);
+    }
+
+    #[test]
+    fn an_npm_stand_in_codex_that_is_its_launchers_child_is_confirmed() {
+        let (_dir, root) = stand_in_root();
+        let (launcher, codex) = npm_stand_in(&root, &format!("\"${NATIVE}\" \"$@\"\nexit $?"));
+        let recorded = native(record_at_launch(codex.pid(), &launcher));
+        assert_eq!(
+            parent_of(recorded.pid).map(|parent| parent.pid),
+            Some(codex.pid())
+        );
+        let report = codex.report();
+        assert_eq!(report.1, Some(recorded));
+        assert_eq!(answer(recorded, report), Admission::Admitted);
+    }
+
+    #[test]
+    fn a_nested_stand_in_codex_is_not_confirmed() {
+        let (_dir, root) = stand_in_root();
+        let program = native_program(&root);
+        let codex = StandIn::start(
+            std::process::Command::new(&program),
+            "outer",
+            root.join("tab"),
+        );
+        let recorded = native(record_at_launch(codex.pid(), &program));
+        let (forwarder, host) = codex.report();
+        // The nested process runs the same program and is a child of N, and is still not N.
+        let nested = host.expect("the nested codex is the hook host");
+        assert_eq!(parent_of(nested.pid), Some(recorded));
+        assert_eq!(ProcProcs.exe(nested.pid), Some(resolved(&program)));
+        assert_eq!(answer(recorded, (forwarder, host)), Admission::Dropped);
+        // Naming N does not help: the forwarder's own host is the nested process.
+        assert_eq!(
+            answer(recorded, (forwarder, Some(recorded))),
+            Admission::Dropped
+        );
+    }
+
+    #[test]
+    fn a_reused_process_id_is_not_confirmed() {
+        let (_dir, root) = stand_in_root();
+        let program = native_program(&root);
+        let codex = StandIn::start(
+            std::process::Command::new(&program),
+            "codex",
+            root.join("tab"),
+        );
+        let live = native(record_at_launch(codex.pid(), &program));
+        let report = codex.report();
+        // N was an earlier process with the id the live one has now.
+        let earlier = ProcessStamp {
+            start: live.start - 1,
+            ..live
+        };
+        assert_eq!(answer(earlier, report), Admission::Dropped);
+        assert_eq!(
+            answer(earlier, (report.0, Some(earlier))),
+            Admission::Dropped
+        );
+        assert_eq!(answer(live, report), Admission::Admitted);
+    }
+
+    #[test]
+    fn a_report_with_a_foreign_parent_is_not_confirmed() {
+        let (_dir, root) = stand_in_root();
+        let program = native_program(&root);
+        let codex = StandIn::start(
+            std::process::Command::new(&program),
+            "codex",
+            root.join("tab"),
+        );
+        let recorded = native(record_at_launch(codex.pid(), &program));
+        // A forwarder that this test started, not the recorded Codex. On Windows in a shell, as a
+        // hook, so the test is its host there too.
+        let folder = root.join("foreign");
+        let windows = host_os() == HostOs::Windows;
+        let foreign = if windows {
+            StandIn::start_shell(hook_shell(&program, false), "forwarder", folder)
+        } else {
+            StandIn::start(std::process::Command::new(&program), "forwarder", folder)
+        };
+        let (forwarder, host) = foreign.report();
+        let started = if windows {
+            parent_of(forwarder).unwrap().pid
+        } else {
+            forwarder
+        };
+        assert_eq!(started, foreign.pid());
+        assert_eq!(host.map(|host| host.pid), Some(std::process::id()));
+        assert_eq!(answer(recorded, (forwarder, host)), Admission::Dropped);
+        assert_eq!(
+            answer(recorded, (forwarder, Some(recorded))),
+            Admission::Dropped
+        );
+    }
+
+    #[test]
+    fn an_ended_stand_in_codex_is_not_confirmed() {
+        let (_dir, root) = stand_in_root();
+        let program = native_program(&root);
+        let codex = StandIn::start(
+            std::process::Command::new(&program),
+            "codex",
+            root.join("tab"),
+        );
+        let recorded = native(record_at_launch(codex.pid(), &program));
+        let report = codex.report();
+        drop(codex);
+        assert_eq!(start_time(recorded.pid), None);
+        assert_eq!(ProcProcs.exe(recorded.pid), None);
+        assert!(ProcProcs.children(recorded.pid).is_empty());
+        assert_eq!(observe(&ProcProcs, recorded.pid, &shape(&program)), None);
+        assert_eq!(answer(recorded, report), Admission::Dropped);
+    }
+
+    /// An update moves the running program away and deletes it where the system allows that.
+    #[test]
+    fn a_stand_in_codex_whose_program_was_replaced_still_runs() {
+        let (_dir, root) = stand_in_root();
+        let program = native_program(&root);
+        let codex = StandIn::start(
+            std::process::Command::new(&program),
+            "codex",
+            root.join("tab"),
+        );
+        let recorded = native(record_at_launch(codex.pid(), &program));
+        let _ = codex.report();
+        let old = root.join("old");
+        std::fs::rename(&program, &old).unwrap();
+        let _ = std::fs::remove_file(old);
+        assert!(ProcProcs.runs(recorded));
+        assert!(!ProcProcs.runs(ProcessStamp {
+            start: recorded.start - 1,
+            ..recorded
+        }));
+        drop(codex);
+        assert!(!ProcProcs.runs(recorded));
+    }
+
+    /// macOS can name the program by either path of the file, and both are the same program.
+    #[test]
+    fn a_hard_linked_stand_in_codex_is_confirmed_on_macos() {
+        if ade_platform::host_os() != ade_platform::HostOs::Macos {
+            return;
+        }
+        let (_dir, root) = stand_in_root();
+        let program = native_program(&root);
+        let linked = root.join("linked");
+        std::fs::hard_link(&program, &linked).unwrap();
+        assert_eq!(shape(&linked), Shape::Native(linked.clone()));
+        let codex = StandIn::start(
+            std::process::Command::new(&program),
+            "codex",
+            root.join("tab"),
+        );
+        // Whichever path the kernel reports, one of these two differs from it.
+        let recorded = native(record_at_launch(codex.pid(), &linked));
+        assert_eq!(native(record_at_launch(codex.pid(), &program)), recorded);
+        assert_eq!(recorded.pid, codex.pid());
+        assert_eq!(answer(recorded, codex.report()), Admission::Admitted);
+    }
+
+    #[test]
+    fn a_copy_of_the_stand_in_codex_is_not_confirmed() {
+        let (_dir, root) = stand_in_root();
+        let program = native_program(&root);
+        let copy = root.join("copy");
+        std::fs::copy(&program, &copy).unwrap();
+        let codex = StandIn::start(
+            std::process::Command::new(&program),
+            "codex",
+            root.join("tab"),
+        );
+        let recorded = native(record_at_launch(codex.pid(), &program));
+        assert_eq!(recorded.pid, codex.pid());
+        let copied = Shape::Native(resolved(&copy));
+        assert_eq!(shape(&copy), copied);
+        assert_eq!(observe(&ProcProcs, codex.pid(), &copied), None);
+        // A path that cannot be read is no match either.
+        std::fs::remove_file(&copy).unwrap();
+        assert_eq!(observe(&ProcProcs, codex.pid(), &copied), None);
+    }
+
+    /// macOS names the program of another user's process and hides its start time.
+    #[test]
+    fn a_process_of_another_user_is_not_confirmed_on_macos() {
+        if ade_platform::host_os() != ade_platform::HostOs::Macos {
+            return;
+        }
+        let launchd = Shape::Native(PathBuf::from("/sbin/launchd"));
+        assert_eq!(observe(&ProcProcs, 1, &launchd), None);
     }
 }

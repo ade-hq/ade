@@ -35,7 +35,8 @@ pub(crate) use dispatch::module_error;
 pub(crate) use local::Local;
 pub use receipts::Receipt;
 pub(crate) use receipts::{
-    WORKTREE_UNLOCK_OP, authorize as authorize_receipt, operation as operation_view,
+    WORKTREE_MEND_OP, WORKTREE_UNLOCK_OP, authorize as authorize_receipt, is_internal,
+    operation as operation_view,
 };
 
 pub(crate) const HELLO_BYTES: u64 = 65_536;
@@ -275,7 +276,8 @@ impl Decoder {
 
 pub(crate) enum Authentication {
     /// The local endpoint, with the parent of the kernel's peer process, read at accept time while
-    /// the peer runs (a hook forwarder's parent is the process that ran the hook, homes.md 3.3).
+    /// the peer runs (a hook forwarder's parent is the process that ran the hook, homes.md 3.3). On
+    /// Windows, where a shell stays between the two, it is the process that started that shell.
     LocalPeer {
         pid: Option<u32>,
         parent: Option<crate::homes::codex_process::ProcessStamp>,
@@ -318,6 +320,10 @@ pub(crate) const PHONE_OPS: &[&str] = &[
     "worktree.list",
     "worktree.create",
     "worktree.remove",
+    "worktree.pin",
+    "worktree.cleanup.plan",
+    "worktree.cleanup.log",
+    "worktree.changes",
     "terminal.list",
     "terminal.create",
     "terminal.attach",
@@ -350,14 +356,20 @@ struct Features {
     agents: bool,
     accounts: bool,
     account_model_catalog: bool,
+    account_model_catalog_passive: bool,
+    account_profile_recovery: bool,
+    account_profile_status: bool,
     account_plan: bool,
     create_project: bool,
     usage: bool,
     control: bool,
     tasks: bool,
+    task_diff: bool,
     window_close: bool,
     project_run: bool,
     owner_pages: bool,
+    worktree_cleanup: bool,
+    worktree_changes: bool,
 }
 
 impl Features {
@@ -368,14 +380,22 @@ impl Features {
             accounts: has(crate::wire::accounts::FEATURE),
             account_model_catalog: has(crate::wire::accounts::FEATURE)
                 && has(crate::wire::accounts::MODEL_CATALOG_FEATURE),
+            account_model_catalog_passive: has(crate::wire::accounts::PASSIVE_CATALOG_FEATURE),
+            account_profile_recovery: has(crate::wire::accounts::PROFILE_RECOVERY_FEATURE),
+            account_profile_status: has(crate::wire::accounts::FEATURE)
+                && has(crate::wire::accounts::MODEL_CATALOG_FEATURE)
+                && has(crate::wire::accounts::PROFILE_STATUS_FEATURE),
             account_plan: has(crate::wire::accounts::PLAN_FEATURE),
             create_project: has(crate::wire::projects::CREATE_FEATURE),
             usage: has(crate::wire::usage::FEATURE),
             control: has(crate::wire::control::FEATURE),
             tasks: has(crate::wire::tasks::FEATURE),
+            task_diff: has(crate::wire::tasks::DIFF_FEATURE),
             window_close: has(crate::wire::session::WINDOW_CLOSE_FEATURE),
             project_run: has(crate::wire::project_run::FEATURE),
             owner_pages: has("owner_pages"),
+            worktree_cleanup: has(crate::wire::worktrees::CLEANUP_FEATURE),
+            worktree_changes: has(crate::wire::worktrees::CHANGES_FEATURE),
         }
     }
 }
@@ -386,14 +406,20 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         agents,
         accounts,
         account_model_catalog,
+        account_model_catalog_passive: _,
+        account_profile_recovery: _,
+        account_profile_status: _,
         account_plan: _,
         create_project,
         usage,
         tasks,
+        task_diff,
         control,
         window_close,
         project_run,
         owner_pages,
+        worktree_cleanup,
+        worktree_changes,
     } = features;
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
@@ -439,6 +465,8 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                     )
             })
             .filter(|op| project_run || !crate::wire::project_run::OPS.contains(op))
+            .filter(|op| worktree_cleanup || !crate::wire::worktrees::CLEANUP_OPS.contains(op))
+            .filter(|op| worktree_changes || **op != crate::wire::worktrees::CHANGES_OP)
             .chain(
                 (owner_pages && principal.kind == PrincipalKind::Phone)
                     .then_some(dispatch::owner_pages::PHONE_OPS)
@@ -454,7 +482,9 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
             )
             .chain(agent_ops)
             .chain(create_ops)
-            .chain(task_ops.iter().filter(|op| task_phone_op(op)))
+            .chain(task_ops.iter().filter(|op| {
+                task_phone_op(op) && (task_diff || **op != crate::wire::tasks::DIFF_OP)
+            }))
             .chain(
                 (control && principal.kind == PrincipalKind::Phone)
                     .then_some(crate::wire::control::PHONE_OPS)
@@ -495,6 +525,13 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let agents = requested.agents && extension_caller;
     let accounts = requested.accounts && extension_caller;
     let account_model_catalog = requested.account_model_catalog && accounts && owner;
+    let account_model_catalog_passive =
+        requested.account_model_catalog_passive && account_model_catalog;
+    let account_profile_status = requested.account_profile_status && account_model_catalog;
+    let account_profile_recovery = requested.account_profile_recovery
+        && account_profile_status
+        && principal.kind == PrincipalKind::Owner
+        && principal.via == AuthScheme::Peer;
     let account_plan = requested.account_plan && accounts && owner;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
@@ -502,8 +539,11 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     // The core offers `usage` only with `agents` and `accounts`, as its results carry their types (usage.md 5.1).
     let usage = requested.usage && agents && accounts;
     let tasks = requested.tasks && agents;
+    let task_diff = tasks && requested.task_diff;
     let window_close = requested.window_close && owner;
     let project_run = requested.project_run;
+    let worktree_cleanup = requested.worktree_cleanup && extension_caller;
+    let worktree_changes = requested.worktree_changes && extension_caller;
     let control = requested.control
         && agents
         && accounts
@@ -525,13 +565,28 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 account_model_catalog
                     .then(|| crate::wire::accounts::MODEL_CATALOG_FEATURE.to_owned()),
             )
+            .chain(
+                account_model_catalog_passive
+                    .then(|| crate::wire::accounts::PASSIVE_CATALOG_FEATURE.to_owned()),
+            )
+            .chain(
+                account_profile_status
+                    .then(|| crate::wire::accounts::PROFILE_STATUS_FEATURE.to_owned()),
+            )
+            .chain(
+                account_profile_recovery
+                    .then(|| crate::wire::accounts::PROFILE_RECOVERY_FEATURE.to_owned()),
+            )
             .chain(account_plan.then(|| crate::wire::accounts::PLAN_FEATURE.to_owned()))
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
+            .chain(task_diff.then(|| crate::wire::tasks::DIFF_FEATURE.to_owned()))
             .chain(control.then(|| crate::wire::control::FEATURE.to_owned()))
             .chain(owner_pages.then(|| "owner_pages".to_owned()))
             .chain(project_run.then(|| crate::wire::project_run::FEATURE.to_owned()))
+            .chain(worktree_cleanup.then(|| crate::wire::worktrees::CLEANUP_FEATURE.to_owned()))
+            .chain(worktree_changes.then(|| crate::wire::worktrees::CHANGES_FEATURE.to_owned()))
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
@@ -542,14 +597,20 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 agents,
                 accounts,
                 account_model_catalog,
+                account_model_catalog_passive,
+                account_profile_recovery,
+                account_profile_status,
                 account_plan,
                 create_project,
                 usage,
                 tasks,
+                task_diff,
                 control,
                 window_close,
                 project_run,
                 owner_pages,
+                worktree_cleanup,
+                worktree_changes,
             },
         ),
         session: None,
@@ -740,7 +801,8 @@ pub(crate) async fn connection(
     let authenticating = service.clone();
     let negotiated = tokio::task::spawn_blocking(move || {
         hello.and_then(|hello| {
-            let requested = Features::requested(&hello.features);
+            let mut requested = Features::requested(&hello.features);
+            requested.account_profile_recovery &= local;
             let sandbox = local
                 && requested.agents
                 && hello.features.iter().any(|feature| feature == "sandbox")
@@ -789,6 +851,9 @@ pub(crate) async fn connection(
     let (id, wake) = service
         .hub
         .attach_with_features(features.agents, features.accounts);
+    if features.account_profile_recovery {
+        service.hub.enable_profile_recovery(id);
+    }
     if features.window_close {
         service.hub.enable_window_close(id);
     }
@@ -808,6 +873,9 @@ pub(crate) async fn connection(
     }
     if features.owner_pages {
         service.hub.enable_owner_pages(id);
+    }
+    if features.worktree_cleanup {
+        service.hub.enable_worktree_cleanup(id);
     }
     if features.create_project {
         service.hub.enable_create_project(id);

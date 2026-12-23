@@ -20,6 +20,7 @@ use crate::{
             HomeLocation, HomeState, LimitSource, LimitVerdict, MoveSkipReason, SignInState,
             parse_limit_timestamp,
         },
+        agents::RolePermission,
         common::ErrorCode,
     },
 };
@@ -53,6 +54,8 @@ pub(crate) struct TargetRequest<'a> {
     pub(crate) project: Option<&'a str>,
     pub(crate) confirm_spend: bool,
     pub(crate) billing: Option<BillingCheck<'a>>,
+    /// What the launch on the target will ask for, a request's own profile included.
+    pub(crate) permission: RolePermission,
 }
 
 #[derive(Clone, Copy)]
@@ -182,6 +185,7 @@ impl Service {
         let (row, source, departure) = {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
+            super::gate::refuse_held(&store, id)?;
             let departure = store
                 .departure(request.role_key, id)
                 .map_err(super::store_error)?;
@@ -197,6 +201,11 @@ impl Service {
         if id == request.source {
             return Err(invalid("/args/to_account_id", "same_account"));
         }
+        self.check_account_home(&row)
+            .map_err(|_| skipped(id, MoveSkipReason::Home))?;
+        if let Some(source) = &source {
+            self.require_account_home(source)?;
+        }
         if plain_home(&row.account)
             || source
                 .as_ref()
@@ -209,14 +218,32 @@ impl Service {
             if let Some(source) = &source {
                 self.check_codex_move_home(source)?;
             }
-            if !self.codex_hook_approved(&row) {
+            if !self.codex_hook_approved(&row, || self.codex_takes_launch_hooks())
+                // An automatic move would stop at Codex's question with nobody to answer it.
+                || (request.billing.is_some() && self.codex_needs_person(&row))
+            {
                 return Err(error(
                     ErrorCode::MoveNotSupported,
-                    "Open Codex on the target account and approve ADE hooks with /hooks, then retry.",
+                    "Codex has not approved ADE's hooks on the target account. Start an agent there and trust them, then retry.",
                     false,
                     json!({"reason": "codex_trust_pending"}),
                 ));
             }
+        }
+        if let Some(home) = self.account_home(&row) {
+            let env = self
+                .platform
+                .shells
+                .base_environment(false)
+                .map_err(|_| internal())?
+                .env;
+            crate::agents::role_profile::check_permission(
+                request.client,
+                request.permission,
+                &home,
+                request.cwd,
+                &env,
+            )?;
         }
         // 1. A live account whose home and stored sign-in can start a session.
         let view = self.account_view(row.clone());
@@ -310,6 +337,7 @@ impl Service {
     /// Where the client looks for a session's history under this account: its
     /// own home, or the client's default one (accounts.md 5.5).
     pub(crate) fn account_home(&self, row: &AccountRecord) -> Option<PathBuf> {
+        self.require_account_home(row).ok()?;
         if row.account.home.location == HomeLocation::ClientDefault {
             Some(self.platform.paths.home().join(".claude"))
         } else {
@@ -378,6 +406,18 @@ impl Service {
         self.move_verdict(row.account.limits.clone())
     }
 
+    /// Whether the account's own session may go on there, or its line start a turn: by the start
+    /// bound, since work already started goes on (pick.md, "The two bounds of room"). Another
+    /// account for a session goes by `recovery_verdict`.
+    pub(crate) fn start_verdict(&self, row: &AccountRecord) -> LimitVerdict {
+        if row.account.client == AccountClient::QwenCode {
+            return self.recovery_verdict(row);
+        }
+        self.accounts
+            .limits
+            .start_verdict(row.account.limits.as_ref(), now())
+    }
+
     /// The billing route and the sign-in an unattended launch on the saved
     /// account would use, by the checks a move applies to its target
     /// (accounts.md 5.3): a usable home, a subscription without overage, a
@@ -389,6 +429,8 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> std::result::Result<(), (bool, &'static str)> {
+        self.require_account_home(row)
+            .map_err(|_| (false, "home"))?;
         let view = self.account_view(row.clone());
         if view.home.state != HomeState::Ok {
             return Err((false, "home"));

@@ -14,13 +14,13 @@ use chrono::{DateTime, Datelike};
 use serde::Deserialize;
 use serde_json::{Number, Value};
 
-use super::{detection, home_state, launch::apply_environment, probe::STOP_GRACE};
+use super::{detection, home_binding, launch::apply_environment, probe::STOP_GRACE};
 use crate::{
     store::AccountRecord,
     supervisor::timestamp,
     wire::accounts::{
         AccountClient, AccountLimitWindow, AccountSignIn, CodexCredits, CodexResetGrants,
-        HomeState, SignInSource, SignInState,
+        SignInSource, SignInState,
     },
 };
 
@@ -238,10 +238,10 @@ fn probe(
     timeout: Duration,
     request: &'static str,
 ) -> Option<Value> {
-    let home = row.canonical.as_path();
-    if row.account.client != AccountClient::Codex || home_state(home) != HomeState::Ok {
+    if row.account.client != AccountClient::Codex {
         return None;
     }
+    home_binding::check(platform.paths.as_ref(), row).ok()?;
     let mut env = platform.shells.base_environment(false).ok()?.env;
     let program = detection::program(platform, AccountClient::Codex, &env)?;
     apply_environment(&mut env, row);
@@ -254,6 +254,8 @@ fn probe(
         sandbox: None,
     };
     let until = Instant::now() + timeout;
+    home_binding::check(platform.paths.as_ref(), row).ok()?;
+    let spec = crate::clients::start::expand(platform, &spec).ok()?;
     let mut child = platform
         .processes
         .spawn_piped(
@@ -271,6 +273,7 @@ fn probe(
         .zip(child.stdout.take())
         .and_then(|(input, output)| exchange(input, output, request, until));
     let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
+    home_binding::check(platform.paths.as_ref(), row).ok()?;
     result
 }
 

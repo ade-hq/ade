@@ -12,6 +12,7 @@ import type {
 } from "../overview/overview-source";
 import { strings } from "../strings";
 import type { CoreSource } from "./core-source";
+import { connectionProblem } from "./projects-source";
 
 const empty: ProjectOverview = {
   runs: [],
@@ -26,6 +27,9 @@ const CI_REFRESH_MS = 60_000;
 function toRun(run: Projects_ci_run): CiRun {
   return {
     workflow: run.workflow,
+    manual: run.manual,
+    old: run.old,
+    headline: run.headline,
     run: `#${run.number}`,
     head: run.head_sha.slice(0, 7),
     branch: run.branch,
@@ -147,7 +151,7 @@ export function createCoreOverviewSource(core: CoreSource): OverviewSource {
         return (
           (id === null ? undefined : ci().get(id)) ?? {
             state:
-              failed() || core.core.connection().state === "failed"
+              failed() || connectionProblem(core.core.connection())
                 ? "unavailable"
                 : "loading",
             runs: [],

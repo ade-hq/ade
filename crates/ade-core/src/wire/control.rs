@@ -102,6 +102,8 @@ pub enum ControlPermissionReason {
     OwnerOnly,
     CapabilityRequired,
     UiConfirmationRequired,
+    SandboxSetByOwner,
+    SandboxSetByOther,
 }
 wire_enum!(ControlAuthenticationReason {
     CapabilityUnknown,
@@ -268,9 +270,16 @@ wire_struct!(ControlSession {
 #[serde(deny_unknown_fields)]
 pub struct ControlTerms {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<super::agents::SandboxMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox_by: Option<super::agents::SandboxAuthority>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub set: Option<ControlSet>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<AccountClient>,
+    /// The role opens in "Write in Dialogue".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]

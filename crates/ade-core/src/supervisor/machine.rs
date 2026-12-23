@@ -13,6 +13,7 @@ use super::Service;
 use crate::{
     store::{ProjectRecord, TerminalRecord},
     wire::{
+        agents::AccountClient,
         common::Topic,
         events::SubscriptionData,
         telemetry::{
@@ -191,9 +192,9 @@ impl ProcessRoster {
 }
 
 fn launch_agent(program: &str) -> Option<LoadAgent> {
-    match Path::new(program).file_name()?.to_str()? {
-        "claude" => Some(LoadAgent::Claude),
-        "codex" => Some(LoadAgent::Codex),
+    match AccountClient::from_program(Path::new(program))? {
+        AccountClient::ClaudeCode => Some(LoadAgent::Claude),
+        AccountClient::Codex => Some(LoadAgent::Codex),
         _ => None,
     }
 }

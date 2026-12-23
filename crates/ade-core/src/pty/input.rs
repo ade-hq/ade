@@ -20,7 +20,7 @@ use crate::{
     wire::{common::ErrorCode, terminals::State},
 };
 
-use super::{Failure, InputCompletion};
+use super::{Failure, InputCompletion, line::Line};
 
 type Result = std::result::Result<u32, Failure>;
 
@@ -31,6 +31,7 @@ pub(super) struct Writer {
     state: Mutex<Queue>,
     ready: Condvar,
     limit: usize,
+    /// When input last reached the terminal. The core's own answers are no input.
     last_write: AtomicI64,
     wait_changed: Arc<tokio::sync::Notify>,
 }
@@ -46,6 +47,9 @@ struct Queue {
     owner: OwnerInput,
     draft: Sha256,
     edited: bool,
+    entered: Option<i64>,
+    typed: Option<i64>,
+    line: Line,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -59,6 +63,13 @@ impl Queue {
     fn owner_input(&mut self, data: &[u8]) {
         self.owner.position += 1;
         self.owner.submitted = None;
+        if self.line.typed(data) {
+            self.typed = Some(crate::supervisor::now());
+        }
+        // Escape and Enter together make a new line, not a message.
+        if data.ends_with(b"\r") && !data.ends_with(b"\x1b\r") {
+            self.entered = Some(crate::supervisor::now());
+        }
         for (index, &byte) in data.iter().enumerate() {
             match byte {
                 b'\r' | b'\n' => {
@@ -103,6 +114,7 @@ impl Reservation<'_> {
             queue.input.push_back(Item {
                 data,
                 response: Some(response),
+                answer: false,
             });
         }
         self.writer.ready.notify_one();
@@ -121,6 +133,8 @@ impl Drop for Reservation<'_> {
 struct Item {
     data: Vec<u8>,
     response: Option<oneshot::Sender<Result>>,
+    /// The core's own answer to the client.
+    answer: bool,
 }
 
 impl Writer {
@@ -200,12 +214,24 @@ impl Writer {
         }
     }
 
+    /// Input that goes before the queue: an interrupt or Escape.
     pub fn priority(&self, data: Vec<u8>) -> std::result::Result<(), Failure> {
+        self.put_first(data, false)
+    }
+
+    /// The screen's answer to a question of the client. Until it is written it is queued like
+    /// any other bytes, but it never counts as input (core-ipc.md 5.5).
+    pub fn answer(&self, data: Vec<u8>) -> std::result::Result<(), Failure> {
+        self.put_first(data, true)
+    }
+
+    fn put_first(&self, data: Vec<u8>, answer: bool) -> std::result::Result<(), Failure> {
         let mut queue = self.state.lock().expect("PTY input poisoned");
         self.reserve(&mut queue, data.len())?;
         queue.priority.push_back(Item {
             data,
             response: None,
+            answer,
         });
         self.ready.notify_one();
         Ok(())
@@ -242,6 +268,42 @@ impl Writer {
 
     pub fn owner_input(&self) -> OwnerInput {
         self.state.lock().expect("PTY input poisoned").owner
+    }
+
+    /// When the person last pressed Enter, also after a line edited beyond `submitted`.
+    pub fn entered(&self) -> Option<i64> {
+        self.state.lock().expect("PTY input poisoned").entered
+    }
+
+    /// When the person last pressed a key (`Line::typed`).
+    pub fn typed(&self) -> Option<i64> {
+        self.state.lock().expect("PTY input poisoned").typed
+    }
+
+    #[cfg(test)]
+    pub fn age_typing(&self, by: i64) {
+        let mut queue = self.state.lock().expect("PTY input poisoned");
+        queue.typed = queue.typed.map(|at| at - by);
+    }
+
+    /// Whether the client may still hold a message of the person's in its queue.
+    pub fn message_queued(&self) -> bool {
+        self.state.lock().expect("PTY input poisoned").line.queued()
+    }
+
+    /// Whether an unsent line may stand in the agent's input (control.md 7.1).
+    pub fn line_stands(&self) -> bool {
+        self.state.lock().expect("PTY input poisoned").line.stands()
+    }
+
+    /// Whether the person typed text after their last Enter.
+    pub fn line_begun(&self) -> bool {
+        self.state.lock().expect("PTY input poisoned").line.begun()
+    }
+
+    pub fn line_report(&self, report: &crate::wire::agents::ReportArgs) {
+        let mut queue = self.state.lock().expect("PTY input poisoned");
+        queue.line.report(report);
     }
 
     pub fn stop_after_return(&self, position: u64) -> bool {
@@ -309,7 +371,8 @@ impl Writer {
                 let Some(item) = item else { return };
                 item
             };
-            let result = write(input, &item.data, &self.last_write);
+            let last_write = (!item.answer).then_some(&self.last_write);
+            let result = write(input, &item.data, last_write);
             if let Err(cause) = &result {
                 if cause.details.contains_key("unsettled") {
                     self.finish(
@@ -344,7 +407,7 @@ pub(super) fn handover_conflict() -> Failure {
     )
 }
 
-fn write(input: &mut dyn PtyInput, data: &[u8], last_write: &AtomicI64) -> Result {
+fn write(input: &mut dyn PtyInput, data: &[u8], last_write: Option<&AtomicI64>) -> Result {
     let mut written = 0;
     let mut deadline = Instant::now() + NO_PROGRESS;
     while written < data.len() {
@@ -360,7 +423,9 @@ fn write(input: &mut dyn PtyInput, data: &[u8], last_write: &AtomicI64) -> Resul
         match input.write(&data[written..], remaining.min(SLICE)) {
             Ok(0) => {}
             Ok(count) => {
-                last_write.store(crate::supervisor::now(), Ordering::Release);
+                if let Some(last_write) = last_write {
+                    last_write.store(crate::supervisor::now(), Ordering::Release);
+                }
                 written += count;
                 deadline = Instant::now() + NO_PROGRESS;
             }
@@ -398,6 +463,25 @@ pub(super) fn ended(written: usize) -> Failure {
 #[cfg(test)]
 mod return_stop_tests {
     use super::*;
+
+    #[test]
+    fn an_answer_that_is_not_written_yet_keeps_the_terminal_busy() {
+        // Nothing empties this writer's queue.
+        let writer = Writer {
+            state: Mutex::default(),
+            ready: Condvar::new(),
+            limit: 16,
+            last_write: AtomicI64::new(i64::MIN),
+            wait_changed: Arc::new(tokio::sync::Notify::new()),
+        };
+        assert!(writer.resting_since(None));
+        writer.answer(b"\x1b[1;1R".to_vec()).unwrap();
+        assert!(!writer.resting_since(None));
+        assert!(!writer.check_handover_idle(None, false));
+        assert!(!writer.stop_if_unchanged(None));
+        assert!(!writer.stop_after_return(0));
+        assert_eq!(writer.owner_input().position, 0);
+    }
 
     #[test]
     fn owner_reservation_blocks_the_atomic_stop_even_before_submission() {

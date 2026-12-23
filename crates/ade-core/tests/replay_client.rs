@@ -84,7 +84,15 @@ impl PtySystem for ReplayPty {
         let to = quote_hook_argument(FORWARDER);
         let mut settings_json: Value =
             serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
+        let windows = ade_platform::host_os() == ade_platform::HostOs::Windows;
         let replace_forwarder = |hook: &mut Value| {
+            if windows {
+                // The exec form: the entry names the forwarder alone, its words are in `args`.
+                assert!(hook["args"].is_array());
+                assert_eq!(hook["command"], test_exe.to_str().unwrap());
+                hook["command"] = json!(FORWARDER);
+                return;
+            }
             let command = hook["command"].as_str().unwrap();
             let args = command.strip_prefix(&from).unwrap();
             hook["command"] = json!(format!("{to}{args}"));
@@ -92,7 +100,37 @@ impl PtySystem for ReplayPty {
         for event in settings_json["hooks"].as_object_mut().unwrap().values_mut() {
             replace_forwarder(&mut event[0]["hooks"][0]);
         }
-        replace_forwarder(&mut settings_json["statusLine"]);
+        if windows {
+            // The status line is one string for a shell, with no `args`: ADE names the forwarder
+            // by a path or the bare launcher name. ADE may also register none (the owner's stays).
+            // A missing line is right only when no path of its own was usable for this forwarder;
+            // a plain path overlay without the line is refused, and so is a `null`.
+            let test_exe = test_exe.to_str().unwrap();
+            let path_possible = ade_core::claude::status_line_programs(test_exe).len() > 1;
+            assert!(
+                settings_json.get("statusLine").is_some() || !path_possible,
+                "a plain or short path was usable, so the status line must be there"
+            );
+            assert!(
+                settings_json
+                    .get("statusLine")
+                    .is_none_or(|line| !line.is_null())
+            );
+            if let Some(line) = settings_json.get_mut("statusLine") {
+                assert!(
+                    line["command"]
+                        .as_str()
+                        .is_some_and(|command| command.ends_with(" --ade-hook claude_statusline"))
+                );
+                assert!(line.get("args").is_none());
+                line["command"] = json!(format!(
+                    "{} --ade-hook claude_statusline",
+                    FORWARDER.replace('\\', "/")
+                ));
+            }
+        } else {
+            replace_forwarder(&mut settings_json["statusLine"]);
+        }
         fs::write(settings, serde_json::to_vec(&settings_json).unwrap()).unwrap();
 
         self.native.pty.spawn(

@@ -3,12 +3,14 @@
 use std::ffi::CString;
 use std::ptr;
 
+use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::string::{CFString, CFStringRef};
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFLocaleCopyCurrent() -> CFTypeRef;
+    fn CFLocaleCopyPreferredLanguages() -> CFArrayRef;
     fn CFLocaleGetValue(locale: CFTypeRef, key: CFStringRef) -> CFTypeRef;
     static kCFLocaleLanguageCode: CFStringRef;
     static kCFLocaleCountryCode: CFStringRef;
@@ -60,6 +62,19 @@ fn current_language_and_region() -> Option<(String, String)> {
         };
         Some((value(kCFLocaleLanguageCode)?, value(kCFLocaleCountryCode)?))
     }
+}
+
+/// The first of the languages chosen in System Settings, as a BCP 47 tag.
+pub(crate) fn preferred_language() -> Option<String> {
+    // SAFETY: the Copy rule transfers ownership of a non-null array of CFString.
+    let languages = unsafe {
+        let languages = CFLocaleCopyPreferredLanguages();
+        if languages.is_null() {
+            return None;
+        }
+        CFArray::<CFString>::wrap_under_create_rule(languages)
+    };
+    languages.get(0).map(|language| language.to_string())
 }
 
 #[cfg(test)]

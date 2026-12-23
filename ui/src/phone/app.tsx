@@ -6,7 +6,7 @@ import { createCoreUsageSource } from "../data/core-usage";
 import { refusesToken } from "../data/lan";
 import { ProjectsSourceContext } from "../data/projects-source";
 import type { HandoffCarrier } from "../ipc/carriers";
-import { CoreClient } from "../ipc/client";
+import { ClosedHere, CoreClient } from "../ipc/client";
 import { irohCarrier, type RemoteCore } from "../ipc/iroh";
 import type { Wire } from "../ipc/wire.generated";
 import { OverviewSourceContext } from "../overview/overview-source";
@@ -47,12 +47,12 @@ export function mountPhoneApp(
   let suspended = false;
 
   async function connect(): Promise<CoreClient> {
-    if (suspended) throw new Error("ADE page is closing");
+    if (suspended) throw new ClosedHere("ADE page is closing");
     try {
       const client = await remoteSession(irohCarrier(core, key));
       if (disposed || suspended) {
         client.close();
-        throw new Error("ADE connection replaced");
+        throw new ClosedHere("ADE connection replaced");
       }
       try {
         if (buildPath(client.welcome.core.build) !== expected)

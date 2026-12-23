@@ -1,6 +1,6 @@
 use super::{Client, Core, FEATURES, Launch, ok, read_proof, reason};
 use crate::{store::Change, wire::agents::AdapterAgentMode};
-use ade_platform::fake::FakeContainment;
+use ade_platform::{Stage, fake::FakeContainment};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -121,6 +121,64 @@ async fn only_the_owner_answers_and_only_the_asking_role_resubmits() {
 }
 
 #[tokio::test]
+async fn each_proposal_round_is_announced_once_in_the_chosen_language() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut desktop = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut desktop).await;
+    let (_, pm) = core
+        .launch(&mut desktop, &project, &account, "pm", "pm")
+        .await;
+    drop(desktop);
+    let mut desktop = connect(&core, None).await;
+    let mut pm = connect(&core, Some(&pm)).await;
+    let announced = || {
+        let trace = core.trace.0.lock().unwrap();
+        trace
+            .iter()
+            .filter(|event| event.stage == Stage::Core("notifications.owner_proposal"))
+            .count()
+    };
+
+    let request = Uuid::now_v7();
+    let submitted = pm
+        .mutation("proposal.submit", proposal(&project), request)
+        .await;
+    let id = ok(&submitted)["proposal"]["id"].clone();
+    assert_eq!(announced(), 1);
+    // The answer was lost on the way and the same request comes again.
+    let repeated = pm
+        .mutation("proposal.submit", proposal(&project), request)
+        .await;
+    assert_eq!(ok(&repeated)["proposal"]["id"], id);
+    assert_eq!(announced(), 1);
+
+    let answer = json!({
+        "project_id":project,"proposal_id":id,"round":1,
+        "expected_verdict_revision":0,"option_id":"revise","words":"Shorten it"
+    });
+    ok(&write(&mut desktop, "proposal.verdict", answer).await);
+    assert_eq!(announced(), 1);
+    let mut next = proposal(&project);
+    next.as_object_mut().unwrap().remove("title");
+    next.as_object_mut().unwrap().remove("area");
+    next["proposal_id"] = id;
+    next["expected_round"] = json!(1);
+    next["expected_verdict_revision"] = json!(1);
+    ok(&write(&mut pm, "proposal.submit", next).await);
+    assert_eq!(announced(), 2);
+
+    // The core learns the language from the setting the window saves.
+    let service = core.service();
+    assert_eq!(service.chosen_language(), None);
+    for (value, chosen) in [("ru", Some("ru")), ("system", None)] {
+        let args = json!({"id":"language","value":value});
+        ok(&desktop.req("settings.set", args).await);
+        assert_eq!(service.chosen_language().as_deref(), chosen);
+    }
+}
+
+#[tokio::test]
 async fn an_agent_capability_can_read_but_cannot_write_owner_pages_in_either_mode() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut desktop = core.owner().await;
@@ -163,6 +221,50 @@ async fn an_agent_capability_can_read_but_cannot_write_owner_pages_in_either_mod
             )
             .await;
         assert_eq!(ok(&response)["proposals"], json!([]));
+    }
+}
+
+/// The list a role gets at connection names the writes the core takes from it and no others.
+#[tokio::test]
+async fn only_the_pm_and_the_lead_are_told_that_they_may_write_owner_pages() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut desktop = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut desktop).await;
+    let mut features = FEATURES.to_vec();
+    features.push("owner_pages");
+    let writes = ["proposal.submit", "decision.add", "decision.withdraw"];
+    for (mode, key, writer) in [
+        (AdapterAgentMode::Single, "agent", false),
+        (AdapterAgentMode::Team, "pm", true),
+        (AdapterAgentMode::Team, "lead", true),
+    ] {
+        core.service()
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .apply(&[Change::SetAgentMode {
+                project: &project,
+                mode,
+            }])
+            .unwrap();
+        let (_, launch) = core
+            .launch(&mut desktop, &project, &account, key, key)
+            .await;
+        let auth = json!({"scheme": "role-capability", "proof": read_proof(&launch)});
+        let (_client, welcome) = core.hello(launch.pid, Some(auth), &features).await;
+        let told: Vec<&str> = welcome["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|grant| grant["ops"].as_array().unwrap())
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(told.contains(&"proposal.list"), "{key}: {told:?}");
+        for op in writes {
+            assert_eq!(told.contains(&op), writer, "{key} {op}");
+        }
     }
 }
 

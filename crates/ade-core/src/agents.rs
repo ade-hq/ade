@@ -1,29 +1,41 @@
 //! The agent CLI forwarder and the core's local report intake.
 
 use std::{
+    collections::HashSet,
     ffi::OsString,
     io::{self, Read, stdin},
     process::{Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
 
 pub(crate) mod antigravity;
+mod checkout;
 pub mod claude;
+pub(crate) mod client_prompts;
 pub(crate) mod codex;
 pub(crate) mod codex_binding;
+pub(crate) mod continuation;
 pub(crate) mod folder_trust;
+pub mod introduction;
 pub(crate) mod managed;
 pub mod mcp;
 pub mod memory;
+pub(crate) mod open_wait;
 pub(crate) mod opencode;
+pub(crate) mod own_program;
 pub(crate) mod qwen;
+pub(crate) mod role_profile;
+pub(crate) mod standing;
+pub(crate) mod turn_end;
+pub(crate) mod waits;
 
 use ade_platform::{PlatformConfig, Stage, hook_shell_command};
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::{
     ipc::{Carrier, HELLO_BYTES, Local, Receive},
@@ -32,7 +44,8 @@ use crate::{
         JsonObject,
         agents::{
             AdapterReportSource, FEATURE, MAX_REPORT_BYTES, PROMPT_CONTEXT_OP, PromptContextArgs,
-            PromptContextResult, ReportArgs, ReportNotification, ReportOp,
+            PromptContextResult, ReportArgs, ReportNotification, ReportOp, STOP_CONTEXT_OP,
+            StopContextResult,
         },
         control::{self, CompactionContextArgs, CompactionContextResult, CompactionEvent},
         envelope::NotificationTag,
@@ -40,7 +53,41 @@ use crate::{
     },
 };
 
+/// The message a turn starts with, in the client's own field.
+pub(crate) fn prompt_text(report: &ReportArgs) -> Option<&str> {
+    ["submitted_prompt", "prompt", "lastUserInput"]
+        .into_iter()
+        .find_map(|field| report.payload.get(field))
+        .and_then(Value::as_str)
+}
+
+/// Whether Claude Code began this turn itself: a background command of the agent ended, and the
+/// client wakes the agent with a notice where a person's words would be. A prompt that holds
+/// anything beside notices is a person's.
+pub(crate) fn client_began(report: &ReportArgs) -> bool {
+    report.source == AdapterReportSource::ClaudeHook
+        && report.event.as_deref() == Some("UserPromptSubmit")
+        && prompt_text(report).is_some_and(only_notices)
+}
+
+fn only_notices(prompt: &str) -> bool {
+    let mut rest = prompt.trim();
+    while let Some((_, after)) = rest
+        .strip_prefix("<task-notification>")
+        .and_then(|block| block.split_once("</task-notification>"))
+    {
+        rest = after.trim_start();
+        if rest.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
 const FORWARD_BOUND: Duration = Duration::from_secs(2);
+/// For the core's words at a `Stop`. After it the turn ends as it would without ADE, and the
+/// report still has its own time.
+const STOP_BOUND: Duration = Duration::from_secs(1);
 #[cfg(feature = "test-loopback")]
 pub(crate) const TEST_HOOK_ROOT: &str = "ADE_TEST_HOOK_ROOT";
 #[cfg(feature = "test-loopback")]
@@ -189,8 +236,8 @@ fn send_report(
             payload,
             truncated,
             payload_bytes: bytes.len() as u64,
-            // The Codex process that ran the hook: ADE's command `exec`s the forwarder, so the
-            // parent is the hook host (homes.md 3.3).
+            // The Codex process that ran the hook: the forwarder's parent after the `exec` in
+            // ADE's command, and one shell further up on Windows (homes.md 3.3).
             host: (source == AdapterReportSource::CodexHook)
                 .then(crate::homes::codex_process::hook_host)
                 .flatten()
@@ -203,17 +250,10 @@ fn send_report(
     if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
+        && let Some(output) = runtime.block_on(hook_output(&report, || hook_connection(FEATURE)))
     {
-        let phone = runtime
-            .block_on(async { tokio::time::timeout(FORWARD_BOUND, forward(&report)).await })
-            .ok()
-            .flatten()
-            .unwrap_or(false);
-        if phone {
-            use std::io::Write;
-            let output = phone_hook_output();
-            let _ = writeln!(io::stdout().lock(), "{output}");
-        }
+        use std::io::Write;
+        let _ = writeln!(io::stdout().lock(), "{output}");
     }
 }
 
@@ -230,14 +270,55 @@ fn chain_statusline(command: OsString, mut payload: impl Read) {
     }
 }
 
+/// Hands the report to the core and gives what the hook prints for the client.
+async fn hook_output<S: AsyncRead + AsyncWrite + Send + Unpin>(
+    report: &ReportNotification,
+    connect: impl AsyncFn() -> Option<Local<S>>,
+) -> Option<Value> {
+    let mut wire = None;
+    if let Some(args) = stop_context_args(&report.args) {
+        let asked = tokio::time::timeout(STOP_BOUND, async {
+            let mut wire = connect().await?;
+            let text = stop_context(&mut wire, args).await?;
+            Some((wire, text))
+        });
+        match asked.await.ok().flatten() {
+            // The agent goes on in the same turn, so this `Stop` is no end to report.
+            Some((_, Some(text))) => return Some(stop_hook_output(&text)),
+            Some((open, None)) => wire = Some(open),
+            None => {}
+        }
+    }
+    let phone = tokio::time::timeout(FORWARD_BOUND, async {
+        let wire = match wire {
+            Some(wire) => wire,
+            None => connect().await?,
+        };
+        forward(wire, report).await
+    });
+    let phone = phone.await.ok().flatten().unwrap_or(false);
+    phone.then(phone_hook_output)
+}
+
 fn prompt_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
+    matches!(
+        report.source,
+        AdapterReportSource::ClaudeHook | AdapterReportSource::CodexHook
+    )
+    .then(|| root_hook_args(report, "UserPromptSubmit"))?
+}
+
+/// A `Stop` that names the agent's open wait has nothing to ask the core for (tasks.md 3.3).
+pub(crate) fn stop_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
+    (report.source == AdapterReportSource::ClaudeHook && !open_wait::named(&report.payload))
+        .then(|| root_hook_args(report, "Stop"))?
+}
+
+/// Only the session's own agent, not one that it started.
+fn root_hook_args(report: &ReportArgs, event: &str) -> Option<PromptContextArgs> {
     if report.truncated
-        || !matches!(
-            report.source,
-            AdapterReportSource::ClaudeHook | AdapterReportSource::CodexHook
-        )
-        || report.event.as_deref() != Some("UserPromptSubmit")
-        || report.payload.get("hook_event_name")?.as_str()? != "UserPromptSubmit"
+        || report.event.as_deref() != Some(event)
+        || report.payload.get("hook_event_name")?.as_str()? != event
         || report
             .payload
             .get("agent_id")
@@ -264,8 +345,29 @@ fn phone_hook_output() -> Value {
     })
 }
 
-async fn forward(report: &ReportNotification) -> Option<bool> {
-    let mut wire = hook_connection(FEATURE).await?;
+fn stop_hook_output(text: &str) -> Value {
+    json!({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": text}})
+}
+
+/// What the core says to a `Stop`, `Some(None)` when it has no words. A core that knows no such
+/// request has none.
+async fn stop_context<S: AsyncRead + AsyncWrite + Send + Unpin>(
+    wire: &mut Local<S>,
+    args: PromptContextArgs,
+) -> Option<Option<String>> {
+    let mut answer = hook_reply(
+        wire,
+        json!({"t": "req", "id": 2, "op": STOP_CONTEXT_OP, "args": args}),
+    )
+    .await?;
+    let result = serde_json::from_value::<StopContextResult>(answer["result"].take());
+    Some(result.ok().and_then(|result| result.text))
+}
+
+async fn forward<S: AsyncRead + AsyncWrite + Send + Unpin>(
+    mut wire: Local<S>,
+    report: &ReportNotification,
+) -> Option<bool> {
     let prompt = prompt_context_args(&report.args);
     // Claude's prompt report supplies lifecycle evidence. Codex's prompt hook
     // only asks for context and does not produce an adapter state report.
@@ -294,6 +396,10 @@ async fn forward(report: &ReportNotification) -> Option<bool> {
     .await?;
     Some(false)
 }
+
+#[cfg(test)]
+#[path = "agents/stop_context_tests.rs"]
+mod stop_context_tests;
 
 #[cfg(test)]
 mod prompt_context_tests {
@@ -388,14 +494,18 @@ async fn hook_connection(feature: &str) -> Option<Local> {
         .then_some(wire)
 }
 
-async fn hook_reply(wire: &mut Local, request: Value) -> Option<Value> {
+async fn hook_reply<S: AsyncRead + AsyncWrite + Send + Unpin>(
+    wire: &mut Local<S>,
+    request: Value,
+) -> Option<Value> {
     wire.send(&request.to_string()).await.ok()?;
+    let id = &request["id"];
     loop {
         let Receive::Text(text) = wire.receive(DISPOSITION_BYTES).await else {
             return None;
         };
         let answer: serde_json::Value = serde_json::from_str(&text).ok()?;
-        if answer["t"] == "res" && answer["id"] == 1 {
+        if answer["t"] == "res" && answer["id"] == *id {
             return Some(answer);
         }
     }
@@ -528,11 +638,28 @@ impl ReportOutcome {
 #[derive(Default)]
 pub(crate) struct ReportDiagnostics {
     counts: [AtomicU64; ReportOutcome::StoreUnavailable as usize + 1],
+    /// The terminal ids of the test reports `own_program` waits for.
+    awaited: Mutex<HashSet<String>>,
+    /// The file at the core's path whose test report arrived last.
+    serving: Mutex<Option<ade_platform::FileIdentity>>,
 }
 
 impl ReportDiagnostics {
     pub(crate) fn record(&self, outcome: ReportOutcome) {
         self.counts[outcome as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn await_test(&self, id: &str) {
+        let mut awaited = self.awaited.lock().expect("test reports poisoned");
+        awaited.insert(id.to_owned());
+    }
+
+    /// Ends the wait for `id`. False when nothing waited for it, or no longer.
+    fn end_test(&self, id: &str) -> bool {
+        self.awaited
+            .lock()
+            .expect("test reports poisoned")
+            .remove(id)
     }
 }
 
@@ -553,6 +680,9 @@ impl Service {
             return;
         };
         let args = report.args;
+        if self.adapter_reports.end_test(&args.terminal_id) {
+            return;
+        }
         if generation.is_some_and(|(terminal, generation)| {
             *terminal != args.terminal_id || *generation != args.generation
         }) {

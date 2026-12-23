@@ -23,11 +23,16 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   project run show | clear | set --label TEXT --command COMMAND [--cwd main|worktree]
   role list | show ROLE
   role start KEY [--as SET] [--title TEXT] (--worktree WORKTREE | --main)
-    --client CLIENT [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT]
-    [--brief FILE] [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY]]
+    --client CLIENT [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] [--sandbox off|worktree]
+    [--dialogue] [--brief FILE]
+    [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY]]
+    --dialogue opens the role in Write in Dialogue: a team message wakes it while it runs and
+    is idle. Claude Code only, for a PM or lead. Idle compaction works only in an ordinary
+    terminal.
   role relaunch ROLE (--resume | --new) [--account LABEL_OR_ID] [--model MODEL]
-    [--effort EFFORT] [--brief FILE] [--wait-rest SECONDS]
+    [--effort EFFORT] [--sandbox off|worktree] [--brief FILE] [--wait-rest SECONDS]
   role stop ROLE [--generation N] | remove ROLE | keep ROLE [--until TIME | --off]
+  role set-sandbox ROLE off|worktree
   role reap [ROLE...] [--dry-run] [--remove-worktree]
   terminal list | read TAB [--lines N]
   terminal wait TAB... [--until CONDITION[,CONDITION...]] [--after TIME] [--timeout SECONDS]
@@ -35,6 +40,14 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   worktree list
   worktree create TASK [--branch NAME | --existing-branch NAME] [--base REF]
   worktree remove WORKTREE [--delete-branch] [--accept-ignored DIGEST] [--external]
+  task brief render --file FILE | task brief lint --file FILE
+    Offline, without global options. Use - for stdin. Lint is silent on success.
+    Supply one UTF-8 JSON object (up to 2 MiB). The rendered brief must fit in 64 KiB.
+    Strings: task, kind (implementation|critical|design|research|routine), purpose
+      (work|review), branch, base, destination, base_rules, area_rules, request, scope, acceptance.
+    Booleans: read_only, commit. Research and review require read_only=true.
+    Set commit=false for read-only work. For review only, include report_id and
+    report_sha256 (64 hex digits). The destination is printed, never written.
   task list [--mine] [--closed] | show [KEY] | events [KEY] | report ID
     Board filters: [--board-status STATUS] [--assignee person:UUID|role:UUID]
       [--label LABEL] [--sprint UUID] [--active|--archived]
@@ -78,6 +91,36 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   operation OP_ID
   session open NAME --project KEY --set pm|lead|duty [--timeout SECONDS]
   --help | --version";
+
+pub(super) struct OfflineBrief<'a> {
+    pub file: &'a str,
+    pub render: bool,
+}
+
+// Parse this local command before global options can consume the file name.
+pub(super) fn offline_brief(raw: &[OsString]) -> Result<Option<OfflineBrief<'_>>, Failure> {
+    let [group, command, rest @ ..] = raw else {
+        return Ok(None);
+    };
+    if group != "task" || command != "brief" {
+        return Ok(None);
+    }
+    let [action, flag, file] = rest else {
+        return Err(Failure::usage(
+            "Expected task brief render|lint --file FILE",
+        ));
+    };
+    let render = match action.to_str() {
+        Some("render") => true,
+        Some("lint") => false,
+        _ => return Err(Failure::usage("Expected task brief render or lint")),
+    };
+    let file = file
+        .to_str()
+        .filter(|path| flag == "--file" && !path.is_empty())
+        .ok_or_else(|| Failure::usage("Expected --file followed by a UTF-8 path or -"))?;
+    Ok(Some(OfflineBrief { file, render }))
+}
 
 pub(super) struct Args {
     pub json: bool,
@@ -231,7 +274,8 @@ impl Args {
             ["role", "show", role] if key(role) => Command::RoleShow((*role).into()),
             [
                 "role",
-                action @ ("start" | "relaunch" | "stop" | "remove" | "keep" | "reap"),
+                action @ ("start" | "relaunch" | "stop" | "remove" | "keep" | "reap"
+                | "set-sandbox"),
                 rest @ ..,
             ] => Command::RoleWrite(roles::Write::parse(action, rest, &mut until)?),
             ["terminal", "list"] => Command::TerminalList,

@@ -12,6 +12,7 @@ import { CoreError, prepareOperation } from "../ipc/client";
 import type { Args } from "../ipc/wire";
 import type { Pick_hold, Pick_revision } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
+import { createPress } from "../shell/press";
 import { language, strings } from "../strings";
 import { ErrorMessage, createAction } from "./parts";
 import {
@@ -200,16 +201,29 @@ function PickError(props: { error: unknown }) {
   );
 }
 
-function PolicyEditor(props: { core: CoreActions }) {
+type Press = ReturnType<typeof createPress>;
+
+function PolicyEditor(props: { core: CoreActions; press: Press }) {
   const action = createAction(props.core);
+  const { hold } = props.press;
   const [draft, setDraft] = createSignal("");
   const [base, setBase] = createSignal<PolicySnapshot>();
-  const [loadError, setLoadError] = createSignal<{ cause: unknown }>();
-  const [conflict, setConflict] = createSignal<{ latest?: PolicySnapshot }>();
-  const [review, setReview] = createSignal<string[]>([]);
+  const [loadFailure, setLoadError] = createSignal<{ cause: unknown }>();
+  const [collision, setConflict] = createSignal<{ latest?: PolicySnapshot }>();
+  const [overlaps, setReview] = createSignal<string[]>([]);
   const [discarding, setDiscarding] = createSignal(false);
-  const [saved, setSaved] = createSignal(false);
+  const [savedNow, setSaved] = createSignal(false);
+  // The core's answers stand over the buttons.
+  const loadError = hold(loadFailure);
+  const conflict = hold(collision);
+  const review = hold(overlaps);
+  const saved = hold(savedNow);
+  const actionError = hold(action.error);
+  const working = hold(action.running);
   const [advanced, setAdvanced] = createSignal(false);
+  const [manualEditorId, setManualEditorId] = createSignal<string>();
+  // Event handlers need the current editor before Solid flushes the view.
+  let activeManualEditorId: string | undefined;
   const parsed = createMemo(() => {
     try {
       return parsePolicy(draft());
@@ -217,9 +231,27 @@ function PolicyEditor(props: { core: CoreActions }) {
       return undefined;
     }
   });
-  const issue = createMemo(() => ruleIssue(action.error()));
+  const issue = createMemo(() => ruleIssue(actionError()));
   const locked = () => action.running() || discarding();
+  const manualEditing = () => !!manualEditorId() || !!activeManualEditorId;
+  const blocked = () => locked() || manualEditing();
+  const manualEditor = {
+    activeId: manualEditorId,
+    open(id: string) {
+      if (blocked() || advanced()) return false;
+      activeManualEditorId = id;
+      setManualEditorId(id);
+      return true;
+    },
+    close(id: string) {
+      if (activeManualEditorId !== id) return;
+      activeManualEditorId = undefined;
+      setManualEditorId(undefined);
+    },
+  };
   function edit(document: string) {
+    // Apply releases the editor and updates the draft in the same turn.
+    if (locked() || activeManualEditorId) return;
     setSaved(false);
     action.clear();
     setDraft(document);
@@ -240,7 +272,7 @@ function PolicyEditor(props: { core: CoreActions }) {
   createEffect(
     () => loadError() ?? diagnostic() ?? conflict(),
     (issue) => {
-      if (issue) setAdvanced(true);
+      if (issue && !manualEditing()) setAdvanced(true);
     },
   );
 
@@ -254,6 +286,7 @@ function PolicyEditor(props: { core: CoreActions }) {
   }
 
   function load() {
+    if (manualEditing() || action.running()) return;
     setDiscarding(false);
     return action.run(async () => {
       const current = await loadPolicy();
@@ -271,6 +304,7 @@ function PolicyEditor(props: { core: CoreActions }) {
   });
 
   function loadLatest() {
+    if (blocked()) return;
     void action.run(async () => {
       const latest = await loadPolicy();
       if (latest) setConflict({ latest });
@@ -280,7 +314,7 @@ function PolicyEditor(props: { core: CoreActions }) {
   function rebase() {
     const initial = base();
     const latest = conflict()?.latest;
-    if (!initial || !latest || action.running()) return;
+    if (!initial || !latest || blocked()) return;
     void action.run(async () => {
       const policy = parsePolicy(draft());
       if (latest.diagnostic) {
@@ -298,7 +332,7 @@ function PolicyEditor(props: { core: CoreActions }) {
   function save(event: SubmitEvent) {
     event.preventDefault();
     const initial = base();
-    if (!initial || action.running() || conflict() || discarding()) return;
+    if (!initial || conflict() || blocked()) return;
     void action.run(async (track) => {
       const policy = parsePolicy(draft());
       const client = requiredClient(props.core.terminalClient());
@@ -333,7 +367,12 @@ function PolicyEditor(props: { core: CoreActions }) {
   }
 
   const form = (
-    <form class="core-form pick-form" novalidate onSubmit={save}>
+    <form
+      class="core-form pick-form"
+      novalidate
+      onPointerDown={props.press.begin}
+      onSubmit={save}
+    >
       <Show when={conflict()}>
         <p class="pick-conflict" role="status" id="pick-policy-conflict">
           {text.conflict}
@@ -347,7 +386,9 @@ function PolicyEditor(props: { core: CoreActions }) {
                 policy={policy()}
                 accounts={props.core.accounts}
                 disabled={locked()}
+                manualEditor={manualEditor}
                 issue={issue()}
+                hold={hold}
                 onChange={(next) => edit(formatted(next))}
               />
             )}
@@ -373,9 +414,22 @@ function PolicyEditor(props: { core: CoreActions }) {
       <details
         class="pick-policy-advanced"
         open={advanced()}
-        onToggle={(event) => setAdvanced(event.currentTarget.open)}
+        onToggle={(event) => {
+          if (manualEditing()) {
+            event.currentTarget.open = false;
+            return;
+          }
+          setAdvanced(event.currentTarget.open);
+        }}
       >
-        <summary>{text.advanced}</summary>
+        <summary
+          aria-disabled={manualEditorId() ? "true" : undefined}
+          onClick={(event) => {
+            if (manualEditing()) event.preventDefault();
+          }}
+        >
+          {text.advanced}
+        </summary>
         <div>
           <Show when={base()}>
             <p class="muted">{text.returnToForm}</p>
@@ -395,7 +449,7 @@ function PolicyEditor(props: { core: CoreActions }) {
                   autocomplete="off"
                   translate="no"
                   value={draft()}
-                  readonly={locked()}
+                  readonly={blocked()}
                   onInput={(event) => edit(event.currentTarget.value)}
                 />
               </div>
@@ -443,18 +497,16 @@ function PolicyEditor(props: { core: CoreActions }) {
         </div>
       </Show>
       <Show when={advanced() || !parsed() || !issue()}>
-        <Show when={action.error()} keyed>
+        <Show when={actionError()} keyed>
           {(error) => <PickError error={error} />}
         </Show>
       </Show>
-      <Show when={action.running() || saved()}>
+      <Show when={working() || (saved() && !manualEditorId())}>
         <p class="muted" role="status" id="pick-policy-status">
-          {action.running() ? text.working : text.saved}
+          {working() ? text.working : text.saved}
         </p>
       </Show>
-      <Show
-        when={unchanged() && !conflict() && !action.running() && !discarding()}
-      >
+      <Show when={unchanged() && !conflict() && !working() && !discarding()}>
         <p class="muted" id="pick-policy-unchanged">
           {text.unchanged}
         </p>
@@ -467,15 +519,16 @@ function PolicyEditor(props: { core: CoreActions }) {
               <button
                 class="primary"
                 type="submit"
-                disabled={action.running() || !!conflict() || unchanged()}
+                disabled={blocked() || !!conflict() || unchanged()}
                 aria-describedby={
-                  action.running()
+                  manualEditorId() ??
+                  (working()
                     ? "pick-policy-status"
                     : conflict()
                       ? "pick-policy-conflict"
                       : unchanged()
                         ? "pick-policy-unchanged"
-                        : undefined
+                        : undefined)
                 }
               >
                 {base()?.diagnostic ? text.repair : text.save}
@@ -487,18 +540,14 @@ function PolicyEditor(props: { core: CoreActions }) {
                 fallback={
                   <button
                     type="button"
-                    disabled={action.running()}
+                    disabled={blocked()}
                     onClick={loadLatest}
                   >
                     {text.loadLatest}
                   </button>
                 }
               >
-                <button
-                  type="button"
-                  disabled={action.running()}
-                  onClick={rebase}
-                >
+                <button type="button" disabled={blocked()} onClick={rebase}>
                   {text.rebase}
                 </button>
               </Show>
@@ -506,8 +555,9 @@ function PolicyEditor(props: { core: CoreActions }) {
             <button
               class="quiet"
               type="button"
-              disabled={action.running()}
+              disabled={blocked()}
               onClick={() => {
+                if (blocked()) return;
                 if (changed() || conflict()) setDiscarding(true);
                 else void load();
               }}
@@ -590,9 +640,14 @@ function parseLocalExpiry(value: string): Date | undefined {
     return date;
 }
 
-function HoldsEditor(props: { core: CoreActions }) {
+function HoldsEditor(props: { core: CoreActions; press: Press }) {
   const action = createAction(props.core);
-  const [holds, setHolds] = createSignal<Pick_hold[]>();
+  const { hold: held } = props.press;
+  const [listed, setHolds] = createSignal<Pick_hold[]>();
+  // The list and the lines under it stand over the policy's buttons too.
+  const holds = held(listed);
+  const actionError = held(action.error);
+  const working = held(action.running);
   const [projects, setProjects] = createSignal<{ id: string; name: string }[]>(
     [],
   );
@@ -709,6 +764,7 @@ function HoldsEditor(props: { core: CoreActions }) {
     <section
       class="pick-holds"
       aria-labelledby="pick-holds-title"
+      onPointerDown={props.press.begin}
       data-pick-holds=""
     >
       <h4 id="pick-holds-title">{text.holds}</h4>
@@ -980,10 +1036,10 @@ function HoldsEditor(props: { core: CoreActions }) {
           )}
         </Show>
       </Show>
-      <Show when={action.error()} keyed>
+      <Show when={actionError()} keyed>
         {(error) => <PickError error={error} />}
       </Show>
-      <Show when={action.running()}>
+      <Show when={working()}>
         <p class="muted" role="status">
           {text.working}
         </p>
@@ -993,12 +1049,13 @@ function HoldsEditor(props: { core: CoreActions }) {
 }
 
 export function PickPolicySettings(props: { core: CoreActions }) {
+  const press = createPress();
   return (
     <>
       <h3>{settingText(pickPolicySetting, "label")}</h3>
       <p class="muted">{settingText(pickPolicySetting, "description")}</p>
-      <HoldsEditor core={props.core} />
-      <PolicyEditor core={props.core} />
+      <HoldsEditor core={props.core} press={press} />
+      <PolicyEditor core={props.core} press={press} />
     </>
   );
 }

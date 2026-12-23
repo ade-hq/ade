@@ -357,7 +357,8 @@ impl Activator<'_> {
                         }
                     }
                 } else {
-                    ade_platform::exchange_entries(&fresh, path).map_err(io)?;
+                    // One step on Linux and macOS: a reader never finds the folder missing.
+                    ade_platform::exchange_directories(&fresh, path).map_err(io)?;
                     self.landed(seam, id)?;
                     std::fs::remove_dir_all(&fresh).map_err(io)?;
                 }
@@ -702,5 +703,77 @@ mod tests {
             document,
             json!({"userID": "x", "mcpServers": {"mine": {"command": "a"}, "alpha": {"command": "npx"}}})
         );
+    }
+
+    /// Runs on every OS that can replace a folder in one step (Linux and macOS).
+    #[test]
+    fn a_live_folder_is_replaced_whole_and_nothing_is_left_beside_it() {
+        if !ade_platform::has_atomic_exchange() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let paths = ade_platform::fake::test_paths(&root, "swap").unwrap();
+        let home = root.join("client");
+        let skill = home.join("skills/marker");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "one\n").unwrap();
+        std::fs::write(skill.join("gone.txt"), "old\n").unwrap();
+        let fs = crate::homes::StdFs::new(std::sync::Arc::clone(&paths));
+        let roots = Roots {
+            home: home.clone(),
+            user_home: paths.home().to_owned(),
+        };
+        let journal = JournalStore::new(
+            paths.dirs().data.join("projection"),
+            std::sync::Arc::clone(&paths),
+        );
+        let activator = Activator {
+            fs: &fs,
+            paths: &*paths,
+            roots: &roots,
+            journal: &journal,
+            seam: &NoSeam,
+        };
+        let id = TargetId::file(skill.to_str().unwrap());
+        let pre = Content::from_probe(&activator.observe(TargetKind::Dir, &id, Scope::CreatedHome))
+            .unwrap();
+        let post = Content::Present {
+            hash: crate::homes::hashing::dir_hash(&[crate::homes::hashing::FileDigest {
+                path: "SKILL.md".into(),
+                mode: 0o644,
+                sha256: crate::homes::hashing::sha256_hex(b"two\n"),
+            }]),
+            mode: None,
+        };
+        let done = activator
+            .activate(
+                "0193f0e8-1111-7222-8333-444455556666",
+                1,
+                &[Step {
+                    id,
+                    kind: TargetKind::Dir,
+                    scope: Scope::CreatedHome,
+                    pre,
+                    write: Some(Payload::Dir(vec![DirFile {
+                        path: "SKILL.md".into(),
+                        mode: 0o644,
+                        bytes: b"two\n".to_vec(),
+                    }])),
+                    post,
+                }],
+            )
+            .unwrap();
+        assert_eq!(done, Activated::Done);
+        assert_eq!(
+            std::fs::read_to_string(skill.join("SKILL.md")).unwrap(),
+            "two\n"
+        );
+        assert!(!skill.join("gone.txt").exists());
+        let beside: Vec<_> = std::fs::read_dir(home.join("skills"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(beside, ["marker"]);
     }
 }

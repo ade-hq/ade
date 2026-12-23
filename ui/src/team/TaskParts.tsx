@@ -20,8 +20,11 @@ import { ChevronDown } from "../components/icons";
 import { ErrorMessage } from "../core/parts";
 import { CoreNotReady } from "../data/core-source";
 import { isRendered } from "../format";
+import { Markdown } from "../output/Markdown";
 import { useNotice } from "../shell/notice";
+import { PHONE_QUERY } from "../shell/phone";
 import { strings } from "../strings";
+import { PartyLink } from "./PartyLink";
 import { Badge, RichText, type Tone } from "./parts";
 import type { TeamSession } from "./session";
 import type {
@@ -58,8 +61,6 @@ export interface MessageAsk {
 }
 
 /** A phone's width: the task's parts fold to a line each. */
-export const PHONE_QUERY = "(max-width: 43.99rem)";
-
 export function createPhone(): () => boolean {
   const media = window.matchMedia(PHONE_QUERY);
   const [phone, setPhone] = createSignal(media.matches);
@@ -219,9 +220,11 @@ const deliveryTone: Record<
 
 /** The owner's answer to a question, under it or in «Ждёт вас». */
 export function AnswerForm(props: {
-  session: TeamSession;
+  session: Pick<TeamSession, "answer">;
   questionId: string;
   asker: string;
+  /** Holds what is typed, by question, for a form that may leave the page. */
+  drafts?: Map<string, string>;
   /** Move focus into the field once shown. */
   focus?: boolean;
 }) {
@@ -241,6 +244,7 @@ export function AnswerForm(props: {
     try {
       await props.session.answer(props.questionId, body);
       if (field) field.value = "";
+      props.drafts?.delete(props.questionId);
       notice.say(detail.answer.sent(props.asker));
     } catch (cause) {
       setError({ cause });
@@ -264,7 +268,13 @@ export function AnswerForm(props: {
           id={fieldId}
           rows="2"
           data-answer={props.questionId}
-          ref={(element) => (field = element)}
+          ref={(element) => {
+            field = element;
+            element.value = props.drafts?.get(props.questionId) ?? "";
+          }}
+          onInput={(event) =>
+            props.drafts?.set(props.questionId, event.currentTarget.value)
+          }
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
               event.preventDefault();
@@ -546,6 +556,7 @@ function ReportButton(props: {
   const regionId = createUniqueId();
   const [shown, setShown] = createSignal(false);
   const [body, setBody] = createSignal<string | null | undefined>(undefined);
+  const phone = createPhone();
   const [failed, setFailed] = createSignal(false);
   const toggle = () => {
     const next = !shown();
@@ -581,7 +592,11 @@ function ReportButton(props: {
                 when={body()}
                 fallback={<p class="muted">{detail.reportGone}</p>}
               >
-                {(report) => <p class="review-report-text">{report()}</p>}
+                {(report) => (
+                  <div class="review-report-text">
+                    <Markdown body={report()} phone={phone()} heading={5} />
+                  </div>
+                )}
               </Show>
             </Show>
           </Show>
@@ -605,7 +620,11 @@ function RoundItem(props: { session: TeamSession; entry: ReviewRound }) {
         <span class="review-entry-name">
           {detail.roundOf(props.entry.round)}
         </span>
-        <span>{props.session.partyName(props.entry.reviewer)}</span>
+        <PartyLink
+          session={props.session}
+          id={props.entry.reviewer}
+          place={`review-${props.entry.id}`}
+        />
         <Show when={makers()}>
           {(names) => <span class="muted">{detail.makers(names())}</span>}
         </Show>
@@ -883,7 +902,7 @@ function MergeItemRow(props: { item: MergeItem; target: string | null }) {
   );
 }
 
-function MergeItems(props: {
+export function MergeItems(props: {
   items: MergeItem[];
   label: string;
   target?: string | null;

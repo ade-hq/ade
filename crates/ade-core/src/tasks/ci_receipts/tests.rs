@@ -1,9 +1,4 @@
-use std::{
-    ffi::OsStr,
-    net::Ipv4Addr,
-    sync::mpsc::sync_channel,
-    thread::{self, JoinHandle},
-};
+use std::{ffi::OsStr, net::Ipv4Addr, sync::mpsc::sync_channel, thread};
 
 use ade_platform::{
     CoreLifetime, Paths, Platform, TraceEvent, TraceSink,
@@ -14,7 +9,8 @@ use serde_json::Value;
 use super::*;
 use crate::{
     store::{Change, ProjectRecord},
-    supervisor::{Options, StartError, dispatch_tests::FixtureShells, run_service},
+    supervisor::{Options, dispatch_tests::FixtureShells, run_service},
+    tasks::tests::Running,
     wire::{
         events::SubscriptionData,
         projects::{ProjectOrigin, ProjectState},
@@ -24,6 +20,7 @@ use crate::{
 use rusqlite::params;
 
 mod event_wait;
+mod stalls;
 
 pub(crate) const REPOSITORY: &str = "ade-hq/ade";
 const PROJECT: &str = "0194abde-d200-7000-8000-000000000001";
@@ -45,6 +42,8 @@ pub(crate) struct FakeGh {
     pub(crate) platform: Platform,
     trace: Arc<Traces>,
     answers: Arc<Mutex<HashMap<String, String>>>,
+    /// Every endpoint that was asked for, answered or not.
+    asked: Arc<Mutex<Vec<String>>>,
     controller: Arc<dyn CoreLifetime>,
     _root: tempfile::TempDir,
 }
@@ -90,6 +89,8 @@ impl FakeGh {
         });
         let answers = Arc::new(Mutex::new(answers.into_iter().collect::<HashMap<_, _>>()));
         let replies = answers.clone();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let requests = asked.clone();
         machine.register_program(
             bin.join("gh"),
             Arc::new(move |ctx: ProcCtx, args| {
@@ -111,6 +112,7 @@ impl FakeGh {
                 assert!(vars.get(OsStr::new("GH_TOKEN")) == Some(OsStr::new(FAKE_AUTH)));
                 assert!(args.iter().all(|arg| !arg.contains(FAKE_AUTH)));
                 let endpoint = args.iter().find(|arg| arg.starts_with("repos/")).unwrap();
+                requests.lock().unwrap().push(endpoint.clone());
                 if endpoint.contains("/check-runs") {
                     assert_eq!(endpoint, &checks_endpoint());
                     assert!(args.iter().any(|arg| arg == "--paginate"));
@@ -118,7 +120,7 @@ impl FakeGh {
                 }
                 if endpoint.ends_with("/actions/runs") {
                     assert!(args.iter().any(|arg| arg == "branch=main"));
-                    assert!(args.iter().any(|arg| arg == "per_page=5"));
+                    assert!(args.iter().any(|arg| arg == "per_page=30"));
                 }
                 if let Some(answer) = replies.lock().unwrap().get(endpoint) {
                     ctx.write_out(answer.as_bytes()).unwrap();
@@ -132,6 +134,7 @@ impl FakeGh {
             platform,
             trace,
             answers,
+            asked,
             controller: machine.another_instance().lifetime,
             _root: root,
         }
@@ -977,11 +980,12 @@ fn due_respects_the_failure_window_and_retries_read_errors() {
     }
 }
 
+/// The service goes first, as in `tasks::tests::Core`.
 struct RunningCore {
     service: Arc<Service>,
     answers: Arc<Mutex<HashMap<String, String>>>,
-    controller: Arc<dyn CoreLifetime>,
-    thread: Option<JoinHandle<Result<(), StartError>>>,
+    asked: Arc<Mutex<Vec<String>>>,
+    _running: Running,
     _root: tempfile::TempDir,
 }
 
@@ -1000,8 +1004,8 @@ impl RunningCore {
         let core = Self {
             service: receive.recv_timeout(BOUND).unwrap(),
             answers: fixture.answers,
-            controller: fixture.controller,
-            thread: Some(thread),
+            asked: fixture.asked,
+            _running: Running::new(fixture.controller, thread),
             _root: fixture._root,
         };
         let deadline = Instant::now() + BOUND;
@@ -1010,15 +1014,6 @@ impl RunningCore {
             thread::sleep(Duration::from_millis(10));
         }
         core
-    }
-}
-
-impl Drop for RunningCore {
-    fn drop(&mut self) {
-        self.controller.stop(BOUND).unwrap();
-        if let Some(thread) = self.thread.take() {
-            thread.join().unwrap().unwrap();
-        }
     }
 }
 

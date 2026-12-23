@@ -1,6 +1,31 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+
+// How many shards each browser engine has in a full run. gate.yml cannot import
+// this, so scripts/check-policy.mjs compares its numbers with these.
+export const browserShards = { webkit: 5, chromium: 4 };
+
+export function shardNumbers(engine) {
+  return Array.from({ length: browserShards[engine] }, (_, index) =>
+    String(index + 1),
+  );
+}
+
+export const engineNames = { webkit: "WebKit", chromium: "Chromium" };
+
+// The names of an engine's jobs in a full run, as GitHub lists them.
+export function browserJobNames(engine) {
+  return shardNumbers(engine).map(
+    (shard) =>
+      `Browser e2e (${engineNames[engine]}) shard ${shard}/${browserShards[engine]}`,
+  );
+}
+
+// The artifact in which a shard's runner reports the tests it selected.
+export function receiptName(engine, shard) {
+  return `ade-shard-selection-${engine}-${shard}-of-${browserShards[engine]}`;
+}
 
 export function verifyBrowserShards(first, ...rest) {
   const { baseline } = first;
@@ -44,22 +69,30 @@ if (
   // The aggregate already checked that both browser jobs were skipped as planned.
   const plan =
     process.env.GATE_JOB_PLAN && JSON.parse(process.env.GATE_JOB_PLAN);
-  for (const browser of ["webkit", "chromium"]) {
-    if (plan?.skipped[`browser-${browser}`]) continue;
-    const shards = [1, 2, 3].map((shard) =>
+  const receipts = Object.keys(browserShards)
+    .filter((engine) => !plan?.skipped[`browser-${engine}`])
+    .map((engine) => [
+      engine,
+      shardNumbers(engine).map((shard) => receiptName(engine, shard)),
+    ]);
+  if (receipts.length) {
+    const expected = receipts.flatMap(([, names]) => names);
+    const found = existsSync(directory) ? readdirSync(directory) : [];
+    const missing = expected.filter((name) => !found.includes(name));
+    if (missing.length)
+      throw new Error(`Missing browser receipts: ${missing.join(", ")}`);
+    const extra = found.filter((name) => !expected.includes(name));
+    if (extra.length)
+      throw new Error(`Unexpected browser receipts: ${extra.join(", ")}`);
+  }
+  for (const [engine, names] of receipts) {
+    const shards = names.map((name) =>
       JSON.parse(
-        readFileSync(
-          join(
-            directory,
-            `ade-shard-selection-${browser}-${shard}`,
-            "browser-selection.json",
-          ),
-          "utf8",
-        ),
+        readFileSync(join(directory, name, "browser-selection.json"), "utf8"),
       ),
     );
     console.log(
-      `${browser}: ${verifyBrowserShards(...shards)} test IDs across ${shards.length} shards`,
+      `${engine}: ${verifyBrowserShards(...shards)} test IDs across ${shards.length} shards`,
     );
   }
 }

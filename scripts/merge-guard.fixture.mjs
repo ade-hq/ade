@@ -42,7 +42,8 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
   const fixture = JSON.parse(process.env.ADE_FIXTURE);
   console.log(JSON.stringify([{ check_runs: fixture.checks.map((check) => ({
     id: check.id, name: check.name, head_sha: "${sha}", status: "completed",
-    conclusion: "success", app: { slug: "github-actions" },
+    conclusion: check.conclusion ?? "success", app: { slug: "github-actions" },
+    check_suite: { id: check.suite ?? 1 },
   })) }]));
 } else if (endpoint === "repos/ade-hq/ade/actions/jobs/1") {
   const fixture = JSON.parse(process.env.ADE_FIXTURE);
@@ -69,6 +70,32 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
   );
 
   const guard = fileURLToPath(new URL("./merge-guard.mjs", import.meta.url));
+  const libraryJobs = [
+    "Unit tests (core library)",
+    "Unit tests (core library, loopback)",
+    "Unit tests (core library tasks, loopback)",
+  ];
+  const gateCheck = { id: 1, name: "gate" };
+  const unitChecks = [
+    { id: 2, name: "Unit tests" },
+    { id: 3, name: libraryJobs[0] },
+    { id: 4, name: libraryJobs[1] },
+    { id: 5, name: libraryJobs[2] },
+    { id: 6, name: "Unit tests (loopback and desktop)" },
+  ];
+  const shardChecks = (engine, total, id) =>
+    Array.from({ length: total }, (_, index) => ({
+      id: id + index,
+      name: `Browser e2e (${engine}) shard ${index + 1}/${total}`,
+    }));
+  const webkitChecks = shardChecks("WebKit", 5, 30);
+  const chromiumChecks = shardChecks("Chromium", 4, 40);
+  const browserChecks = [...webkitChecks, ...chromiumChecks];
+  const nativeChecks = [
+    { id: 50, name: "Windows check and unit tests" },
+    { id: 51, name: "macOS check and unit tests" },
+    { id: 52, name: "macOS Clippy and loopback tests" },
+  ];
   const hosted = {
     labels: ["ubuntu-24.04"],
     runner: "GitHub Actions 7",
@@ -78,7 +105,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     path: ".github/workflows/gate.yml",
     repository: "ade-hq/ade",
     // The check runs of the head, as the API lists them.
-    checks: [{ id: 1, name: "gate" }],
+    checks: [gateCheck, ...unitChecks, ...browserChecks, ...nativeChecks],
   };
   const cases = [
     { name: "a push run on a hosted runner", fixture: hosted, error: null },
@@ -137,6 +164,145 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
       error: "merge-guard: no gate check run on exact head: run the full gate",
     },
   ];
+  const lacks = (name) =>
+    `merge-guard: gate run has no successful job "${name}"`;
+  const quickUnits = unitChecks.map((check) => ({
+    ...check,
+    id: check.id + 10,
+    suite: 2,
+  }));
+  const jobCases = [
+    [
+      "a gate that skipped the unit jobs: the quick run has them",
+      [
+        gateCheck,
+        { id: 2, name: "matrix.name", conclusion: "skipped" },
+        ...quickUnits,
+      ],
+      null,
+    ],
+    [
+      "a gate run from before the core library had its own jobs",
+      [
+        gateCheck,
+        ...unitChecks.filter(({ name }) => !libraryJobs.includes(name)),
+      ],
+      lacks(libraryJobs[0]),
+    ],
+    [
+      "a gate run with only the core library's job",
+      [gateCheck, unitChecks[1]],
+      lacks("Unit tests"),
+    ],
+  ];
+  for (const library of libraryJobs) {
+    const own = unitChecks.find(({ name }) => name === library);
+    const others = [gateCheck, ...unitChecks.filter((check) => check !== own)];
+    jobCases.push(
+      [`${library} is missing`, others, lacks(library)],
+      [
+        `${library} is missing and passed in another run only`,
+        [...others, ...quickUnits],
+        lacks(library),
+      ],
+      ...["failure", "cancelled", "skipped"].map((conclusion) => [
+        `${library} ended as ${conclusion}`,
+        [...others, { ...own, conclusion }],
+        lacks(library),
+      ]),
+    );
+  }
+  const unexpanded = (engine, total) =>
+    `Browser e2e (${engine})\${{ (((matrix.shard != 'all') && format(' shard {0}/${total}', matrix.shard)) || '') }}`;
+  jobCases.push(
+    [
+      "a gate that skipped the browser jobs",
+      [
+        gateCheck,
+        ...unitChecks,
+        { id: 30, name: unexpanded("WebKit", 5), conclusion: "skipped" },
+        { id: 40, name: unexpanded("Chromium", 4), conclusion: "skipped" },
+      ],
+      null,
+    ],
+    [
+      "a gate run from before Chromium had four shards",
+      [
+        gateCheck,
+        ...unitChecks,
+        ...webkitChecks,
+        ...shardChecks("Chromium", 3, 40),
+      ],
+      lacks("Browser e2e (Chromium) shard 1/4"),
+    ],
+    [
+      // Jobs without a matrix keep their names when the plan skips them.
+      "a gate that skipped the native jobs",
+      [
+        gateCheck,
+        ...nativeChecks.map((check) => ({ ...check, conclusion: "skipped" })),
+      ],
+      null,
+    ],
+    [
+      "a gate run from before macOS had two jobs",
+      [gateCheck, ...unitChecks, ...browserChecks, ...nativeChecks.slice(0, 2)],
+      lacks("macOS Clippy and loopback tests"),
+    ],
+    [
+      "a gate run from before WebKit had five shards",
+      [
+        gateCheck,
+        ...unitChecks,
+        ...shardChecks("WebKit", 4, 30),
+        ...chromiumChecks,
+      ],
+      lacks("Browser e2e (WebKit) shard 1/5"),
+    ],
+  );
+  for (const native of nativeChecks) {
+    const others = [
+      gateCheck,
+      ...unitChecks,
+      ...browserChecks,
+      ...nativeChecks.filter((check) => check !== native),
+    ];
+    jobCases.push(
+      [`${native.name} is missing`, others, lacks(native.name)],
+      [
+        `${native.name} is missing and passed in another run only`,
+        [...others, { ...native, id: native.id + 10, suite: 2 }],
+        lacks(native.name),
+      ],
+      ...["failure", "cancelled", "skipped", "timed_out"].map((conclusion) => [
+        `${native.name} ended as ${conclusion}`,
+        [...others, { ...native, conclusion }],
+        lacks(native.name),
+      ]),
+    );
+  }
+  for (const shard of browserChecks) {
+    const others = [
+      gateCheck,
+      ...unitChecks,
+      ...browserChecks.filter((check) => check !== shard),
+    ];
+    jobCases.push(
+      [`${shard.name} is missing`, others, lacks(shard.name)],
+      [
+        `${shard.name} is missing and passed in another run only`,
+        [...others, { ...shard, id: shard.id + 20, suite: 2 }],
+        lacks(shard.name),
+      ],
+      [
+        `${shard.name} ended as cancelled`,
+        [...others, { ...shard, conclusion: "cancelled" }],
+        lacks(shard.name),
+      ],
+    );
+  }
+  for (const [name, checks, error] of jobCases)
+    cases.push({ name, fixture: { ...hosted, checks }, error });
   for (const { name, fixture, error } of cases) {
     await t.test(name, () => {
       const result = spawnSync(

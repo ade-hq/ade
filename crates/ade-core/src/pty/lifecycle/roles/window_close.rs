@@ -33,16 +33,18 @@ struct CloseInterrupt {
 }
 
 impl CloseInterrupt {
-    fn recorded_by_claude(&self) -> bool {
+    fn recorded_by_claude(&self, adapter: &crate::claude::Generation) -> bool {
         let Some((path, before)) = &self.transcript else {
             return false;
         };
         let read = || -> std::io::Result<Vec<u8>> {
-            let mut file = std::fs::File::open(path)?;
+            adapter.profile.require_current()?;
+            let mut file = ade_platform::open_regular_nofollow(path)?;
             let start = file.metadata()?.len().saturating_sub(INTERRUPT_TAIL_BYTES);
             file.seek(SeekFrom::Start(start.max(*before)))?;
             let mut bytes = Vec::new();
             file.take(INTERRUPT_TAIL_BYTES).read_to_end(&mut bytes)?;
+            adapter.profile.require_current()?;
             Ok(bytes)
         };
         read().is_ok_and(|bytes| {
@@ -140,8 +142,11 @@ impl Manager {
             Err(failure) => {
                 entry.stopped = Some(StopState::Failed);
                 entry.problem = Some(
-                    serde_json::to_value(failure.code)
-                        .ok()
+                    failure
+                        .details
+                        .get("reason")
+                        .cloned()
+                        .or_else(|| serde_json::to_value(failure.code).ok())
                         .and_then(|value| value.as_str().map(str::to_owned))
                         .unwrap_or_else(|| "stop_failed".into()),
                 );
@@ -183,12 +188,11 @@ impl Manager {
                         .expect("store poisoned")
                         .claude_generation(&entry.terminal_id, entry.generation)
                         .map_err(store_failure)?;
-                    adapter
-                        .and_then(|adapter| adapter.transcript().ok().flatten())
-                        .and_then(|transcript| {
-                            let len = std::fs::metadata(&transcript.path).ok()?.len();
-                            Some((transcript.path, len))
-                        })
+                    adapter.and_then(|adapter| {
+                        let transcript = adapter.transcript().ok().flatten()?;
+                        let len = std::fs::metadata(&transcript.path).ok()?.len();
+                        adapter.profile.current().then_some((transcript.path, len))
+                    })
                 } else {
                     None
                 };
@@ -254,6 +258,7 @@ impl Manager {
         wait_ms: u32,
         interrupt: Option<&CloseInterrupt>,
     ) -> Result<Option<MutexGuard<'a, ()>>> {
+        let _pending = session.pending_stop();
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
         loop {
             self.check_stopping()?;
@@ -267,6 +272,13 @@ impl Manager {
                     .claude_generation(&session.id, process.generation)
                     .map_err(store_failure)?;
                 if let Some(adapter) = adapter {
+                    // The person closes the window without looking into each tab, so they are
+                    // asked about an unsent line before anything reaches it (control.md 7.1).
+                    if adapter.binding.client == AccountClient::ClaudeCode
+                        && process.writer.line_stands()
+                    {
+                        return Err(crate::pty::rest::refused(true));
+                    }
                     let last_write = process.writer.last_write();
                     let waiting = adapter.binding.state == AdapterState::WaitingInput;
                     let waiting_since_write = waiting
@@ -275,14 +287,14 @@ impl Manager {
                                 .is_some_and(|since| since >= write)
                         });
                     let ordinary_idle = adapter.confirmed_idle(last_write)
-                        || process.turn_ended(last_write)
+                        || process.turn_ended(last_write, &adapter.binding.session)
                         || adapter.quiet_since_limit(last_write)
                         || waiting && last_write.is_none();
                     let idle = match interrupt {
                         Some(interrupt) if adapter.binding.client == AccountClient::ClaudeCode => {
                             last_write.is_some_and(|write| {
                                 write >= interrupt.sent_at
-                                    && (interrupt.recorded_by_claude()
+                                    && (interrupt.recorded_by_claude(&adapter)
                                         || now().saturating_sub(
                                             write.max(session.ring.last_output().unwrap_or(write)),
                                         ) >= CLAUDE_QUIET_MS)
@@ -400,6 +412,8 @@ impl Manager {
         )?;
         // Reusing the actual account need not change the role's saved preference.
         launch.saves_account = false;
+        // The person closed the window with this agent in it and has opened it again.
+        launch.by_person = true;
         self.launch_role(service, store, None, &session, (launch, turn), false)?;
         Ok(if resume.is_none() {
             RestoreOutcome::StartedNew
@@ -432,7 +446,11 @@ pub(in crate::pty::lifecycle) fn check_resume_limit(
                 Some(binding) => store.account(&binding.account_id).map_err(store_failure)?,
                 None => None,
             };
-            if service.move_verdict(account.and_then(|row| row.account.limits))
+            let reading = account.and_then(|row| row.account.limits);
+            if service
+                .accounts
+                .limits
+                .start_verdict(reading.as_ref(), now())
                 != LimitVerdict::Full
             {
                 return Ok(());
@@ -461,18 +479,13 @@ fn waiting_limit(
     if let Some(account_id) = &entry.account_id
         && let Some(account) = store.account(account_id).map_err(store_failure)?
     {
-        match service.move_verdict(account.account.limits.clone()) {
+        let limits = &service.accounts.limits;
+        match limits.start_verdict(account.account.limits.as_ref(), now()) {
             LimitVerdict::Room => return Ok(None),
             LimitVerdict::Full => {
-                let reset = account.account.limits.and_then(|reading| {
-                    reading
-                        .windows
-                        .into_iter()
-                        .filter(|window| window.reached && future(window.resets_at.as_deref()))
-                        .filter_map(|window| window.resets_at)
-                        .max()
-                });
-                return Ok(Some(reset));
+                let reading = account.account.limits.as_ref();
+                let reset = reading.and_then(|reading| limits.closed_until(reading));
+                return Ok(Some(reset.map(timestamp)));
             }
             _ => {}
         }

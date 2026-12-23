@@ -9,22 +9,26 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
+    claude::compaction,
     pick,
     store::{
         AccountRecord, ProjectRecord, Store,
-        account_import::{PendingRole, PinWrite, RoleWrite},
+        account_import::{PendingRole, PinWrite, RoleWrite, SeatWrite},
         account_plan::{AccountPlan, AccountPlanEntry, AccountPlanMode},
+        control::ProjectCompactionSettings,
     },
     wire::{
         accounts::{
-            AccountBinding, AccountClient, AccountKind, AccountProjectEntry, ImportAccountChoice,
-            ImportAccountOption, ImportAccountRow, ImportCandidates, ImportChoices, ImportOmission,
-            ImportPinChoice, ImportPinPlan, ImportPinRow, ImportPreview, ImportProject,
-            ImportQuota, ImportRoleChoice, ImportRoleRow, ResolvedBy,
+            AccountBinding, AccountClient, AccountKind, AccountModelOption, AccountProjectEntry,
+            ImportAccountChoice, ImportAccountOption, ImportAccountRow, ImportCandidates,
+            ImportChoices, ImportLanguageStatus, ImportModelOutcome, ImportModelStatus,
+            ImportOmission, ImportPinChoice, ImportPinPlan, ImportPinRow, ImportPreview,
+            ImportProject, ImportQuota, ImportRoleChoice, ImportRoleLanguage, ImportRoleModel,
+            ImportRoleRow, ImportRuleChoice, ImportedLanguage, ResolvedBy,
         },
-        agents::{AdapterRole, AdapterRoleState},
+        agents::{AdapterRole, AdapterRoleState, AnswerLanguage, RoleProfile},
         control::{ControlRole, ControlSet},
-        projects::ProjectState,
+        projects::{CreateStanding, ProjectState, StandingArea, StandingReason},
     },
 };
 
@@ -32,6 +36,7 @@ use super::super::{Home, Service, new_account, now, timestamp};
 use super::{
     ImportError, ImportResult,
     input::{Inputs, rows},
+    reread, rules,
 };
 
 pub(super) struct Ids {
@@ -51,6 +56,15 @@ impl Ids {
     }
 }
 
+/// What clients list, by the ID of a registered account. Without a list a model stays unchecked.
+pub(super) type ModelLists = HashMap<String, ModelList>;
+
+pub(super) struct ModelList {
+    pub models: Vec<AccountModelOption>,
+    /// Only a current list can say that a model is missing.
+    pub current: bool,
+}
+
 pub(super) struct Plan {
     pub at: i64,
     pub view: ImportPreview,
@@ -58,6 +72,12 @@ pub(super) struct Plan {
     pub accounts: Vec<(AccountRecord, bool)>,
     pub pins: Vec<PinWrite>,
     pub roles: Vec<RoleWrite>,
+    /// Roles that have no language and get the file's, the otherwise unchanged ones included.
+    pub languages: Vec<ImportedLanguage>,
+    /// Roles whose reread or standing changes, the otherwise unchanged ones included.
+    pub seats: Vec<SeatWrite>,
+    pub project_rereads: Vec<(String, ProjectCompactionSettings)>,
+    pub rules: Option<rules::Taken>,
 }
 
 pub(super) fn build(
@@ -66,6 +86,8 @@ pub(super) fn build(
     inputs: &Inputs,
     ids: &Ids,
     choices: &ImportChoices,
+    models: &ModelLists,
+    policy: &rules::Current,
 ) -> ImportResult<Plan> {
     let source_accounts = rows(&inputs.accounts, "accounts");
     let source_pins = rows(&inputs.accounts, "projects");
@@ -100,6 +122,9 @@ pub(super) fn build(
                 .collect(),
             account_options: vec![],
             not_imported: inputs.not_imported.clone(),
+            without_effect: inputs.without_effect.clone(),
+            rules: None,
+            rereads: vec![],
         },
         paths: projects
             .iter()
@@ -108,6 +133,10 @@ pub(super) fn build(
         accounts: vec![],
         pins: vec![],
         roles: vec![],
+        languages: vec![],
+        seats: vec![],
+        project_rereads: vec![],
+        rules: None,
     };
     let mut accounts = Accounts {
         service,
@@ -125,15 +154,32 @@ pub(super) fn build(
         .filter(|row| paused(row))
         .filter_map(|row| row["id"].as_str())
         .collect();
+    let pin_matches: Vec<_> = source_pins
+        .iter()
+        .map(|row| match_project(service, &projects, row["root"].as_str()?))
+        .collect();
+    let rules = rules::build(
+        policy,
+        &inputs.accounts,
+        &plan.view.accounts,
+        &accounts
+            .iter()
+            .map(|(source, account)| (*source, account.id.clone()))
+            .collect(),
+        &live,
+        &pin_matches,
+        &choices.rules,
+    )?;
+    plan.view.rules = rules.view;
+    plan.rules = rules.taken;
     let pins = Pins {
         live: &live,
-        policy: pick::load(&service.platform.paths.dirs().config, store).ok(),
+        policy: rules.shown,
         service,
         store,
-        projects: &projects,
         accounts: &accounts,
     };
-    let pin_matches = pins.build(source_pins, &choices.pins, &mut plan)?;
+    pins.build(source_pins, &pin_matches, &choices.pins, &mut plan)?;
 
     // Unavailable, held or explicitly skipped source accounts cannot become role preferences.
     let unavailable: HashSet<_> = accounts
@@ -162,20 +208,16 @@ pub(super) fn build(
         store,
         projects: &projects,
         compact_projects: rows(&inputs.compact, "projects"),
-        paused_projects: source_pins
-            .iter()
-            .zip(&pin_matches)
-            .filter(|(row, _)| paused(row))
-            .filter_map(|(_, project)| *project)
-            .collect(),
         options: &options,
         ids: &ids.roles,
         pin_matches: &pin_matches,
         source_pins,
         accounts: &accounts,
+        models,
         at,
     };
     roles.build(source_roles, &choices.roles, &mut plan)?;
+    roles.projects(&choices.rereads, &mut plan)?;
     plan.view.account_options = options
         .into_values()
         .map(|candidate| ImportAccountOption {
@@ -286,9 +328,6 @@ impl<'a> Accounts<'a> {
                 kind: choice.kind,
                 overage: choice.overage,
                 current_ceiling: None,
-                reserve_ceiling: percent(&source["reservePct"])
-                    .filter(|value| *value > 0.0)
-                    .map(|value| (100.0 - value).floor() as u8),
                 switch_ceiling: (client == AccountClient::ClaudeCode)
                     .then_some(self.switch_at)
                     .flatten(),
@@ -475,7 +514,7 @@ impl<'a> Accounts<'a> {
     }
 }
 
-fn absolute_path(value: &str, home: &Path) -> Option<std::path::PathBuf> {
+pub(super) fn absolute_path(value: &str, home: &Path) -> Option<std::path::PathBuf> {
     if value == "~" {
         return Some(home.to_owned());
     }
@@ -488,11 +527,11 @@ fn absolute_path(value: &str, home: &Path) -> Option<std::path::PathBuf> {
     Path::new(value).is_absolute().then(|| value.into())
 }
 
-fn percent(value: &Value) -> Option<f64> {
+pub(super) fn percent(value: &Value) -> Option<f64> {
     value.as_f64().filter(|value| (0.0..=100.0).contains(value))
 }
 
-fn paused(value: &Value) -> bool {
+pub(super) fn paused(value: &Value) -> bool {
     value["paused"]
         .as_str()
         .is_some_and(|reason| !reason.is_empty())
@@ -526,35 +565,27 @@ struct Pins<'a, 'b> {
     policy: Option<pick::ActivePolicy>,
     service: &'a Service,
     store: &'a Store,
-    projects: &'a [ProjectRecord],
     accounts: &'b SourceAccounts<'a>,
 }
 
-impl<'a> Pins<'a, '_> {
+impl Pins<'_, '_> {
     fn build(
         &self,
         source: &[Value],
+        matches: &[Option<&ProjectRecord>],
         choices: &[ImportPinChoice],
         plan: &mut Plan,
-    ) -> ImportResult<Vec<Option<&'a ProjectRecord>>> {
+    ) -> ImportResult<()> {
         let mut counts = HashMap::new();
-        let matches: Vec<_> = source
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let project = row["root"]
-                    .as_str()
-                    .and_then(|root| match_project(self.service, self.projects, root));
-                if let Some(project) = project
-                    && !choices.get(index).is_some_and(|choice| choice.skip)
-                {
-                    *counts.entry(project.id.as_str()).or_insert(0) += 1;
-                }
-                project
-            })
-            .collect();
+        for (index, project) in matches.iter().enumerate() {
+            if let Some(project) = project
+                && !choices.get(index).is_some_and(|choice| choice.skip)
+            {
+                *counts.entry(project.id.as_str()).or_insert(0) += 1;
+            }
+        }
         let default = ImportPinChoice::default();
-        for (index, (row, project)) in source.iter().zip(&matches).enumerate() {
+        for (index, (row, project)) in source.iter().zip(matches).enumerate() {
             let choice = choices.get(index).unwrap_or(&default);
             let mut pin = ImportPinRow {
                 name: row["name"].as_str().expect("validated name").into(),
@@ -575,8 +606,6 @@ impl<'a> Pins<'a, '_> {
             };
             if choice.skip || row.get("root").is_none() {
                 pin.disposition = "skipped".into();
-            } else if paused(row) {
-                pin.issue = Some("project_paused".into());
             } else if let Some(project) = project {
                 if counts[project.id.as_str()] > 1 {
                     pin.issue = Some("duplicate_project".into());
@@ -588,7 +617,7 @@ impl<'a> Pins<'a, '_> {
             }
             plan.view.pins.push(pin);
         }
-        Ok(matches)
+        Ok(())
     }
 
     fn settings(
@@ -809,6 +838,7 @@ impl<'a> Pins<'a, '_> {
                     intent: pick::Intent::New {
                         unbound_worker: kind != pick::Kind::Standing,
                     },
+                    purpose: pick::Purpose::Start,
                     limit_stops: Vec::new(),
                 };
                 let decision = pick::evaluate(policy, &request, &snapshot);
@@ -884,12 +914,12 @@ struct Roles<'a, 'b> {
     store: &'a Store,
     projects: &'a [ProjectRecord],
     compact_projects: &'a [Value],
-    paused_projects: Vec<&'a ProjectRecord>,
     options: &'a HashMap<String, Candidate>,
     ids: &'a [String],
     pin_matches: &'a [Option<&'a ProjectRecord>],
     source_pins: &'a [Value],
     accounts: &'b SourceAccounts<'a>,
+    models: &'a ModelLists,
     at: i64,
 }
 
@@ -934,7 +964,17 @@ impl Roles<'_, '_> {
                     issue: (ambiguous && choice.key.is_none()).then(|| "ambiguous_seat".into()),
                     suggested_account: None,
                     selected_account: choice.account.clone(),
-                    effort_deferred: source.get("effort").is_some(),
+                    by_plan: None,
+                    standing: None,
+                    model: source_model(source),
+                    reread: None,
+                    language: (!choice.skip && answer_language(source) == Some(None)).then_some(
+                        ImportRoleLanguage {
+                            status: ImportLanguageStatus::Unknown,
+                            answer_language: None,
+                        },
+                    ),
+                    permission: None,
                 },
             ));
         }
@@ -945,13 +985,31 @@ impl Roles<'_, '_> {
                 view.issue = None;
             } else if let Some(project) = project {
                 view.suggested_account = self.suggest(project);
-                if self
-                    .paused_projects
+                let old = existing
                     .iter()
-                    .any(|item| item.id == project.id)
-                {
-                    view.issue = Some("project_paused".into());
-                } else if view.issue.is_none() {
+                    .find(|role| role.project_id == project.id && role.key == view.key);
+                view.permission = Some(old.map_or_else(
+                    || self.service.new_roles_permission(),
+                    AdapterRole::permission,
+                ));
+                // A PM and a lead stand by their set. A role that ADE has stays as it is until the
+                // owner says otherwise.
+                view.standing = (!compaction::standing(
+                    &ControlRole::owner(view.seat),
+                    old.is_some_and(|role| role.standing.is_some()),
+                ))
+                .then(|| choice.standing.unwrap_or(old.is_none()));
+                if let Some((model, role)) = view.model.as_mut().zip(old) {
+                    model.current_model.clone_from(&role.model);
+                    model.current_effort.clone_from(&role.effort);
+                }
+                let accounts = self.plan_accounts(&project.id, plan)?;
+                view.by_plan = accounts.as_ref().map(|_| choice.by_plan);
+                // A word the import does not know leaves the role the language it has.
+                if let Some(language) = &mut view.language {
+                    language.answer_language = old.and_then(saved_language);
+                }
+                if view.issue.is_none() {
                     view.issue = (if counts[&(project.id.as_str(), view.key.clone())] > 1 {
                         Some("duplicate_role_key")
                     } else if view.key == "agent"
@@ -963,15 +1021,8 @@ impl Roles<'_, '_> {
                         || view.title.chars().count() > 100
                     {
                         Some("confirm_role_key")
-                    } else if let Some(account) = choice
-                        .account
-                        .as_ref()
-                        .and_then(|key| self.options.get(key))
-                    {
-                        let old = existing
-                            .iter()
-                            .find(|role| role.project_id == project.id && role.key == view.key);
-                        self.record(index, &mut view, source, old, account, plan)?
+                    } else if let Some(account) = self.account(choice, old, accounts.as_deref()) {
+                        self.record(index, &mut view, (source, choice), old, account, plan)?
                     } else {
                         Some("choose_role_account")
                     })
@@ -1006,13 +1057,108 @@ impl Roles<'_, '_> {
         }
     }
 
+    /// The files each project's roles reread, for the projects of the file that ADE has.
+    fn projects(&self, choices: &[ImportRuleChoice], plan: &mut Plan) -> ImportResult<()> {
+        for row in self.compact_projects {
+            let repeated = self
+                .compact_projects
+                .iter()
+                .filter(|other| other["root"] == row["root"])
+                .count();
+            let project = row["root"]
+                .as_str()
+                .filter(|_| repeated == 1)
+                .and_then(|root| match_project(self.service, self.projects, root));
+            let Some(project) = project else {
+                for name in ["rules", "decisions"] {
+                    let field = format!("compact.json/projects[]/{name}");
+                    if (row[name].is_string() || !rows(row, name).is_empty())
+                        && !plan.view.not_imported.contains(&field)
+                    {
+                        plan.view.not_imported.push(field);
+                    }
+                }
+                continue;
+            };
+            let settings = self.store.compaction_settings(&project.id)?;
+            let changed = plan.seats.iter();
+            let changed: Vec<_> = changed
+                .filter(|role| role.project_id == project.id)
+                .collect();
+            let mut controls: Vec<_> = changed.iter().map(|role| role.control.clone()).collect();
+            for role in self.store.roles(Some(&project.id), false)? {
+                if changed.iter().all(|write| write.role_id != role.id) {
+                    controls.extend(role.control);
+                }
+            }
+            controls.retain(|control| control.idle_compaction);
+            let checkout = self.checkout(project, &settings);
+            let Some((view, next)) = reread::project(&checkout, row, project, &controls) else {
+                continue;
+            };
+            let take = choices
+                .iter()
+                .any(|choice| choice.take && choice.id == project.id);
+            if take && view.differs && view.limit.is_none() {
+                plan.project_rereads.push((project.id.clone(), next));
+            }
+            plan.view.rereads.push(view);
+        }
+        plan.view.not_imported.sort();
+        Ok(())
+    }
+
+    fn checkout<'b>(
+        &'b self,
+        project: &'b ProjectRecord,
+        settings: &'b ProjectCompactionSettings,
+    ) -> reread::Checkout<'b> {
+        reread::Checkout {
+            paths: self.service.platform.paths.as_ref(),
+            root: &project.canonical_path,
+            settings,
+        }
+    }
+
+    /// The primary accounts of the project's plan after this import, in order. `None` without a
+    /// plan.
+    fn plan_accounts(&self, project: &str, plan: &Plan) -> ImportResult<Option<Vec<String>>> {
+        let ids = |plan: &AccountPlan| -> Vec<String> {
+            let entries = plan.allowed.iter();
+            entries
+                .map(|entry| entry.account.account_id.clone())
+                .collect()
+        };
+        if let Some(pin) = plan.pins.iter().find(|pin| pin.project_id == project) {
+            return Ok(Some(ids(&pin.plan)));
+        }
+        let saved = self.store.project_account_plan_in_snapshot(project)?;
+        Ok((saved.mode == AccountPlanMode::Managed).then(|| ids(&saved.plan)))
+    }
+
+    /// The account the owner named, or the one a plan's role waits on: the first of the plan that
+    /// this import can use.
+    fn account(
+        &self,
+        choice: &ImportRoleChoice,
+        role: Option<&AdapterRole>,
+        plan: Option<&[String]>,
+    ) -> Option<&Candidate> {
+        if !choice.by_plan {
+            return self.options.get(choice.account.as_ref()?);
+        }
+        plan?.iter().find_map(|id| {
+            self.options.values().find(|account| {
+                account.id == *id && role.is_none_or(|role| role.client == account.client)
+            })
+        })
+    }
+
     fn suggest(&self, project: &ProjectRecord) -> Option<String> {
         self.source_pins
             .iter()
             .zip(self.pin_matches)
-            .filter(|(pin, matches)| {
-                !paused(pin) && matches.is_some_and(|candidate| candidate.id == project.id)
-            })
+            .filter(|(_, matches)| matches.is_some_and(|candidate| candidate.id == project.id))
             .flat_map(|(pin, _)| rows(pin, "accounts"))
             .filter_map(Value::as_str)
             .filter_map(|source| self.accounts.get(source))
@@ -1024,7 +1170,7 @@ impl Roles<'_, '_> {
         &self,
         index: usize,
         view: &mut ImportRoleRow,
-        source: &Value,
+        (source, choice): (&Value, &ImportRoleChoice),
         existing: Option<&AdapterRole>,
         account: &Candidate,
         plan: &mut Plan,
@@ -1053,6 +1199,9 @@ impl Roles<'_, '_> {
         let project_id = view.project_id.clone().expect("matched project");
         let at = timestamp(self.at);
         let mut row = existing.cloned().unwrap_or_else(|| AdapterRole {
+            sandbox: None,
+            sandbox_by: None,
+            profile: self.service.new_role_profile(account.client, None),
             id: self.ids[index].clone(),
             project_id,
             key: view.key.clone(),
@@ -1074,7 +1223,10 @@ impl Roles<'_, '_> {
             handover: None,
             control: Some(ControlRole::owner(view.seat)),
             recovery: None,
+            unread_mail: false,
+            unread_mail_count: None,
         });
+        view.permission = Some(row.permission());
         if self
             .store
             .import_session_holder(&pending.session_id)?
@@ -1082,9 +1234,9 @@ impl Roles<'_, '_> {
         {
             return Ok(Some("session_already_pending"));
         }
+        let mut same = false;
         if let Some(existing) = existing {
             let saved = self.store.import_pending_role(&existing.id)?;
-            let preference = self.store.role_account(&row.id, account.client)?;
             if row.client != account.client
                 || row
                     .control
@@ -1100,23 +1252,64 @@ impl Roles<'_, '_> {
             }) {
                 return Ok(Some("role_session_conflict"));
             }
-            if row.model.is_some()
-                && row.effort.as_deref().is_some_and(|effort| {
-                    source["effort"] == effort
-                        && row
-                            .client
-                            .definition()
-                            .capabilities
-                            .effort_options
-                            .contains(&effort)
-                })
-            {
-                view.effort_deferred = false;
-            }
-            if saved.as_ref() == Some(&pending) && preference.as_ref() == Some(&account.id) {
-                view.disposition = "unchanged".into();
-                return Ok(None);
-            }
+            let chosen = self.store.role_choice(&row.id)?;
+            let account_same = if choice.by_plan {
+                chosen.is_none()
+                    && self.store.role_account(&row.id, account.client)?.as_ref()
+                        == Some(&account.id)
+            } else {
+                chosen.is_some_and(|(client, id)| client == account.client && id == account.id)
+            };
+            same = saved.as_ref() == Some(&pending) && account_same;
+        }
+        let stands = view.standing == Some(true);
+        if stands {
+            row.standing = Some(standing(&row.key));
+        }
+        let mut control = row
+            .control
+            .clone()
+            .unwrap_or_else(|| ControlRole::owner(view.seat));
+        if let Some(project) = self.projects.iter().find(|item| item.id == row.project_id) {
+            let settings = self.store.compaction_settings(&project.id)?;
+            view.reread = reread::role(
+                &self.checkout(project, &settings),
+                source,
+                choice.reread.as_ref(),
+                &row,
+                &mut control,
+            );
+        }
+        let seat = (stands || row.control.as_ref() != Some(&control)).then(|| SeatWrite {
+            role_id: row.id.clone(),
+            project_id: row.project_id.clone(),
+            control: control.clone(),
+            standing: row.standing,
+        });
+        if seat.is_some() {
+            row.control = Some(control);
+        }
+        if let Some(shown) = &mut view.model {
+            let take = if choice.by_plan {
+                Some(false)
+            } else {
+                choice.take_model
+            };
+            let list = self.models.get(&account.id);
+            settle_model(shown, &mut row, existing.is_none(), take, list);
+        }
+        let outcome = view.model.as_ref().map(|model| model.outcome);
+        if existing.is_none() && outcome == Some(ImportModelOutcome::Choose) {
+            return Ok(Some("choose_role_model"));
+        }
+        if same && outcome != Some(ImportModelOutcome::Take) {
+            view.disposition = (if seat.is_some() { "reuse" } else { "unchanged" }).into();
+            copy_language(view, source, &mut row, plan);
+            plan.seats.extend(seat);
+            return Ok(None);
+        }
+        if existing.is_some() {
+            view.disposition = "reuse".into();
             if row.terminal_id.is_some()
                 || !matches!(
                     row.state,
@@ -1125,9 +1318,15 @@ impl Roles<'_, '_> {
             {
                 return Ok(Some("role_occupied"));
             }
-            view.disposition = "reuse".into();
+        }
+        if choice.by_plan {
+            // The plan picks both at each start. A pair left here would come back without a plan.
+            row.model = None;
+            row.effort = None;
         }
         row.updated_at = at;
+        copy_language(view, source, &mut row, plan);
+        plan.seats.extend(seat);
         plan.roles.push(RoleWrite {
             row,
             new: existing.is_none(),
@@ -1135,11 +1334,132 @@ impl Roles<'_, '_> {
             binding: AccountBinding {
                 client: account.client,
                 account_id: account.id.clone(),
-                resolved_by: ResolvedBy::Role,
+                resolved_by: if choice.by_plan {
+                    ResolvedBy::Role
+                } else {
+                    ResolvedBy::Explicit
+                },
             },
+            by_plan: choice.by_plan,
         });
         Ok(None)
     }
+}
+
+/// The record of a role that the router kept as standing. Its area is known only where the key
+/// names one.
+fn standing(key: &str) -> CreateStanding {
+    CreateStanding {
+        area: serde_json::from_value(json!(key)).unwrap_or(StandingArea::Other),
+        reason: StandingReason::Router,
+    }
+}
+
+/// The file's pair before the row has an account to check it against.
+fn source_model(source: &Value) -> Option<ImportRoleModel> {
+    let text = |name: &str| source[name].as_str().map(str::to_owned);
+    let (model, effort) = (text("model"), text("effort"));
+    if model.is_none() && effort.is_none() {
+        return None;
+    }
+    Some(ImportRoleModel {
+        model,
+        effort,
+        status: ImportModelStatus::NotChecked,
+        effort_unsupported: false,
+        current_model: None,
+        current_effort: None,
+        outcome: ImportModelOutcome::Keep,
+    })
+}
+
+/// Check the file's pair and give it to the role when the owner takes it. ADE never puts another
+/// model in its place (import.md, Model and effort).
+fn settle_model(
+    shown: &mut ImportRoleModel,
+    row: &mut AdapterRole,
+    new: bool,
+    take: Option<bool>,
+    list: Option<&ModelList>,
+) {
+    let model = shown.model.clone().or_else(|| row.model.clone());
+    let entry = model
+        .as_ref()
+        .zip(list)
+        .and_then(|(id, list)| list.models.iter().find(|item| item.id == *id));
+    shown.status = match (entry, list) {
+        _ if shown.model.is_none() => ImportModelStatus::NotChecked,
+        (Some(_), _) => ImportModelStatus::Listed,
+        (None, Some(list)) if list.current => ImportModelStatus::NotListed,
+        _ => ImportModelStatus::NotChecked,
+    };
+    let known = row.client.definition().capabilities.effort_options;
+    shown.effort_unsupported = shown.effort.as_ref().is_some_and(|effort| {
+        !known.contains(&effort.as_str())
+            || entry
+                .and_then(|entry| entry.efforts.as_ref())
+                .is_some_and(|efforts| !efforts.contains(effort))
+    });
+    // An effort belongs to its model: the role's own one stays only with the model it has.
+    let effort = match &shown.effort {
+        Some(_) if shown.effort_unsupported => None,
+        Some(effort) => Some(effort.clone()),
+        None => row.effort.clone().filter(|_| model == row.model),
+    };
+    shown.outcome = match take {
+        _ if model == row.model && effort == row.effort => ImportModelOutcome::Unchanged,
+        Some(true) => ImportModelOutcome::Take,
+        Some(false) => ImportModelOutcome::Keep,
+        None if !new || shown.status == ImportModelStatus::NotListed => ImportModelOutcome::Choose,
+        None => ImportModelOutcome::Take,
+    };
+    if shown.outcome == ImportModelOutcome::Take {
+        row.model = model;
+        row.effort = effort;
+    }
+}
+
+/// The file's language, `Some(None)` for a word that is not one of these (import.md).
+fn answer_language(source: &Value) -> Option<Option<AnswerLanguage>> {
+    let text = source["language"].as_str()?.trim().to_lowercase();
+    match text.as_str() {
+        "" => None,
+        "ru" | "russian" | "русский" => Some(Some(AnswerLanguage::Ru)),
+        "en" | "english" => Some(Some(AnswerLanguage::En)),
+        _ => Some(None),
+    }
+}
+
+fn saved_language(role: &AdapterRole) -> Option<AnswerLanguage> {
+    role.profile.and_then(|profile| profile.answer_language)
+}
+
+/// Give the role the file's language when it has none of its own and its client can take one.
+fn copy_language(view: &mut ImportRoleRow, source: &Value, row: &mut AdapterRole, plan: &mut Plan) {
+    let Some(Some(language)) = answer_language(source) else {
+        return;
+    };
+    let kept = saved_language(row);
+    let (status, answer_language) = if row.client == AccountClient::OpenCode2 {
+        (ImportLanguageStatus::ClientUnavailable, kept)
+    } else if kept.is_some() {
+        (ImportLanguageStatus::Kept, kept)
+    } else {
+        row.profile = Some(RoleProfile {
+            answer_language: Some(language),
+            ..row.profile.unwrap_or_default()
+        });
+        plan.languages.push(ImportedLanguage {
+            role_id: row.id.clone(),
+            title: row.title.clone(),
+            answer_language: language,
+        });
+        (ImportLanguageStatus::Copied, Some(language))
+    };
+    view.language = Some(ImportRoleLanguage {
+        status,
+        answer_language,
+    });
 }
 
 fn role_source_revision(source: &Value) -> String {
@@ -1151,6 +1471,7 @@ fn role_source_revision(source: &Value) -> String {
         source["role"],
         source["project"],
         source["language"],
+        source["model"],
         source["effort"],
         read_paths,
     ]);

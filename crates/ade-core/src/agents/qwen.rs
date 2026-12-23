@@ -11,14 +11,18 @@ use ade_platform::{Environment, LaunchSpec};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::claude::{
-    Generation, LaunchPlan, LaunchRequest, LaunchedGeneration, UsageRecord, random_uuid,
-    version_at_least,
+use super::{
+    claude::{
+        Generation, LaunchPlan, LaunchRequest, LaunchedGeneration, UsageRecord, random_uuid,
+        version_at_least,
+    },
+    turn_end::{Named, OwnTask, TaskKind, TurnOutcome, WakeUp},
 };
 use crate::{
     supervisor::timestamp,
     wire::{
-        accounts::AccountKind,
+        JsonObject,
+        accounts::{AccountKind, parse_limit_timestamp},
         agents::{
             AccountClient, AdapterBinding, AdapterLimit, AdapterLimitKind, AdapterLimitSource,
             AdapterNote, AdapterSession, AdapterSessionMode, AdapterState, AdapterTokens,
@@ -225,6 +229,7 @@ pub(crate) fn launch(
         usage: None,
         notes,
         gate_stop: None,
+        profile: None,
     };
     let reports_enabled = settings.is_some();
     Ok(LaunchPlan {
@@ -247,6 +252,7 @@ pub(crate) fn launch(
         }),
         settings,
         files: Vec::new(),
+        texts: Vec::new(),
         recorded,
     })
 }
@@ -339,7 +345,7 @@ fn default_system_settings() -> PathBuf {
 /// comments are accepted (`JSON.parse(stripJsonComments(stripUtf8Bom(content)))`, qw-src
 /// `settings.ts` `loadAndMigrate`). A file that is absent is `Ok(None)`; one that exists and
 /// does not read as a JSON object is `Err`.
-fn read_settings(path: &Path) -> Result<Option<Value>, ()> {
+pub(super) fn read_settings(path: &Path) -> Result<Option<Value>, ()> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -445,6 +451,27 @@ impl Sources {
             load(&self.defaults),
         ]
     }
+}
+
+/// Whether a layer of this launch's settings already names the language of the output: the
+/// person's choice stands. ADE's defaults file starts as a copy of theirs and is not written yet.
+pub(super) fn sets_output_language(plan: &LaunchPlan, owner_home: &Path) -> bool {
+    let account_home = plan
+        .spec
+        .env
+        .get(OsStr::new("QWEN_HOME"))
+        .map(PathBuf::from);
+    let global = global_dir(owner_home, account_home.as_deref());
+    Sources::new(&plan.spec.env, &plan.spec.cwd, &global)
+        .layers()
+        .iter()
+        .flatten()
+        .chain(&plan.settings)
+        .any(|settings| !settings["general"]["outputLanguage"].is_null())
+}
+
+pub(super) fn set_output_language(settings: &mut Map<String, Value>, name: &str) {
+    object(settings, "general").insert("outputLanguage".into(), name.into());
 }
 
 pub(crate) fn billing_settings(env: &Environment, cwd: &Path, home: &Path) -> [PathBuf; 4] {
@@ -616,6 +643,8 @@ impl Generation {
                 Running
             }
             Some("Stop") => {
+                self.turn
+                    .ended(at, TurnOutcome::Done, None, named_work(body, at));
                 self.quota_prompt = None;
                 // The turn succeeded when the session file says its last request did.
                 self.success_prompt = prompt();
@@ -634,6 +663,13 @@ impl Generation {
                         self.note_limit_input();
                     }
                 }
+                let code = self.binding.last_error.clone();
+                let outcome = match code.as_deref() {
+                    Some("authentication_failed") => TurnOutcome::SignedOut,
+                    _ => TurnOutcome::Failed,
+                };
+                self.turn
+                    .ended(at, outcome, code.as_deref(), Named::default());
                 self.resolve_evidence(at);
                 if self.binding.state == AtLimit {
                     return;
@@ -650,6 +686,9 @@ impl Generation {
                 return;
             }
             _ => {
+                if matches!(event, Some("PostToolUse" | "PostToolUseFailure")) {
+                    self.turn.began();
+                }
                 // The next report after a `billing_error` is another chance to find the record.
                 self.resolve_evidence(at);
                 return;
@@ -679,7 +718,11 @@ impl Generation {
             return;
         };
         if let Some(prompt) = self.quota_prompt.clone() {
-            match prompt_evidence(&transcript.path, &prompt).error {
+            let evidence = prompt_evidence(&transcript.path, &prompt);
+            if !self.profile.current() {
+                return;
+            }
+            match evidence.error {
                 Some(error) if error.status == PAYMENT_REQUIRED => {
                     self.quota_prompt = None;
                     // The mark of this very failure, when nothing came after it.
@@ -707,7 +750,9 @@ impl Generation {
             }
         }
         if let Some(prompt) = self.success_prompt.clone()
+            && self.profile.current()
             && let Some(auth) = prompt_evidence(&transcript.path, &prompt).success_auth
+            && self.profile.current()
         {
             self.success_prompt = None;
             // The reading and the sign-in mark are the subscription's: a turn of an API-key
@@ -720,6 +765,41 @@ impl Generation {
 
     pub fn take_effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.effects)
+    }
+}
+
+/// What a `Stop` of Qwen Code 0.31.0 names: subagents and scheduled jobs, never a shell command
+/// in the background, so empty lists do not say that nothing goes on. The list keeps subagents
+/// that have finished
+/// (https://github.com/QwenLM/qwen-code/blob/v0.31.0/packages/core/src/hooks/hookEventHandler.ts).
+fn named_work(body: &JsonObject, at: i64) -> Named {
+    let list = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+    };
+    Named {
+        tasks: list("background_tasks")
+            .filter(|row| {
+                !matches!(
+                    row["status"].as_str(),
+                    Some("completed" | "failed" | "cancelled")
+                )
+            })
+            .map(|row| OwnTask {
+                id: row["id"].as_str().map(str::to_owned),
+                kind: TaskKind::Subagent,
+                since: at,
+            })
+            .collect(),
+        wake_ups: list("crons")
+            .filter(|row| row["enabled"] != false)
+            .map(|row| WakeUp {
+                at: row["next_run"].as_str().and_then(parse_limit_timestamp),
+            })
+            .collect(),
+        whole: false,
     }
 }
 

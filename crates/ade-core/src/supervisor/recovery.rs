@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{Service, now, views};
 use crate::{
-    ipc::{WORKTREE_UNLOCK_OP, operation_view},
+    ipc::{WORKTREE_MEND_OP, WORKTREE_UNLOCK_OP, operation_view},
     store::{
         Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
         OperationRecord, Store, StoreError, UnitKind,
@@ -40,7 +40,8 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
                 project,
             );
         }
-        for generation in store.generations(None)? {
+        let generations = store.generations(None)?;
+        for generation in &generations {
             let state = &service.platform.paths.dirs().state;
             if generation.ended_at.is_some() && store.role_id(&generation.terminal_id)?.is_some() {
                 let _ = std::fs::remove_file(
@@ -67,6 +68,10 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
                 );
             }
         }
+        drop(store);
+        service
+            .control_roles
+            .recover_sandboxes(service, &generations);
     }
 
     service.trace("projects.reconcile");
@@ -297,6 +302,7 @@ fn is_git(operation: &OperationRecord) -> bool {
         "worktree.create"
             | "worktree.remove"
             | WORKTREE_UNLOCK_OP
+            | WORKTREE_MEND_OP
             | crate::git::CREATE_PROJECT_OPERATION
     )
 }
@@ -371,7 +377,7 @@ fn settle_remaining_operation(
     let id = operation.request.op_id;
     let mut progress = operation.progress;
     match operation.request.op.as_str() {
-        "worktree.create" | "worktree.remove" | WORKTREE_UNLOCK_OP => {
+        "worktree.create" | "worktree.remove" | WORKTREE_UNLOCK_OP | WORKTREE_MEND_OP => {
             // These receipts need the Git list and its settlement table.
             Ok(())
         }

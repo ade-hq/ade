@@ -247,7 +247,6 @@
               "kind": "subscription",
               "overage": "none",
               "current_ceiling": null,
-              "reserve_ceiling": 95,
               "switch_ceiling": null,
               "ceiling": null,
               "is_default": false
@@ -291,6 +290,28 @@
       }
     },
     {
+      "name": "a permission of an imported role is one of the two",
+      "ref": "accounts.schema.json#/$defs/import_confirm_response",
+      "message": {
+        "t": "res",
+        "id": 172,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "accounts": 0,
+          "pins": 0,
+          "roles": 1,
+          "permissions": [
+            {
+              "role_id": "01a254bc-f780-7000-8000-5eed00000003",
+              "title": "Fixture lead",
+              "permission": null
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "import cancellation rejects invalid preview ID",
       "ref": "accounts.schema.json#/$defs/import_cancel_request",
       "message": {
@@ -318,26 +339,77 @@
     {
       "name": "model options requires a client",
       "ref": "accounts.schema.json#/$defs/model_options_request",
-      "message": { "t": "req", "id": 146, "op": "account.model_options", "args": {} }
+      "message": {
+        "t": "req",
+        "id": 146,
+        "op": "account.model_options",
+        "args": {}
+      }
     },
     {
       "name": "each model option must say whether it has a price",
       "ref": "accounts.schema.json#/$defs/model_options_response",
-      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
-        "result": { "default_model": null, "efforts": [],
-          "models": [{ "id": "example-model", "efforts": null }] } }
+      "message": {
+        "t": "res",
+        "id": 146,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "default_model": null,
+          "efforts": [],
+          "models": [{ "id": "example-model", "efforts": null }]
+        }
+      }
     },
     {
       "name": "model options refresh requires a mode",
       "ref": "accounts.schema.json#/$defs/model_options_refresh_request",
-      "message": { "t": "req", "id": 147, "op": "account.model_options_refresh",
-        "args": { "account_id": "01a254bc-f780-7006-8006-5eed00000006", "client": "claude_code" } }
+      "message": {
+        "t": "req",
+        "id": 147,
+        "op": "account.model_options_refresh",
+        "args": {
+          "account_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "client": "claude_code"
+        }
+      }
     },
     {
       "name": "model options refresh success requires a catalogue",
       "ref": "accounts.schema.json#/$defs/model_options_refresh_response",
-      "message": { "t": "res", "id": 147, "ev": 1, "ok": true,
-        "result": { "default_model": null, "models": [], "efforts": [] } }
+      "message": {
+        "t": "res",
+        "id": 147,
+        "ev": 1,
+        "ok": true,
+        "result": { "default_model": null, "models": [], "efforts": [] }
+      }
+    },
+    {
+      "name": "unavailable catalogue with profile_unknown",
+      "ref": "accounts.schema.json#/$defs/model_options_response",
+      "message": {
+        "t": "res",
+        "id": 146,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "default_model": null,
+          "efforts": ["low", "high"],
+          "models": [],
+          "catalog": {
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "account_kind": "subscription",
+            "source": null,
+            "fetched_at": null,
+            "stale_at": null,
+            "published_on": null,
+            "refreshable": false,
+            "status": "unavailable",
+            "error": "profile_unknown"
+          }
+        }
+      }
     },
     {
       "name": "invalid account detect request",
@@ -355,14 +427,25 @@
       "name": "client detection home variables must be an array",
       "ref": "accounts.schema.json#/$defs/detect_response",
       "message": {
-        "t": "res", "id": 1, "ev": 1, "ok": true,
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
         "result": {
-          "clients": [{
-            "client": "open_code2", "installed": false, "program": null, "version": null,
-            "home_variable": null, "home_variables": "XDG_CONFIG_HOME", "launch_available": false,
-            "default_home": "/fixture/.config/opencode", "multi_account": true,
-            "checked_at": "2026-01-01T00:00:00.000Z"
-          }],
+          "clients": [
+            {
+              "client": "open_code2",
+              "installed": false,
+              "program": null,
+              "version": null,
+              "home_variable": null,
+              "home_variables": "XDG_CONFIG_HOME",
+              "launch_available": false,
+              "default_home": "/fixture/.config/opencode",
+              "multi_account": true,
+              "checked_at": "2026-01-01T00:00:00.000Z"
+            }
+          ],
           "candidates": []
         }
       }
@@ -385,9 +468,7 @@
               "account_id": "019c0000-0000-7000-8000-000000000001",
               "generator": {
                 "name": "rulesync",
-                "evidence": [
-                  "CLAUDE.md: <!-- Generated by Rulesync -->"
-                ]
+                "evidence": ["CLAUDE.md: <!-- Generated by Rulesync -->"]
               }
             }
           ]
@@ -1178,7 +1259,7 @@
         "id": 1,
         "ev": 1,
         "ok": true,
-        "result": {"state": "closed"}
+        "result": { "state": "closed" }
       }
     },
     {
@@ -1477,10 +1558,7 @@
                 "script_url": "http://chatgpt.com/codex/install.sh",
                 "source_host": "chatgpt.com",
                 "other_hosts": [],
-                "files": [
-                  "~/.local/bin/codex",
-                  "~/.codex/packages/standalone"
-                ],
+                "files": ["~/.local/bin/codex", "~/.codex/packages/standalone"],
                 "profile_edit": "shell_profile",
                 "profile_files": ["~/.bashrc"],
                 "notes": []
@@ -1697,6 +1775,425 @@
           }
         }
       }
+    },
+    {
+      "name": "own skills get takes no account",
+      "ref": "accounts.schema.json#/$defs/own_skills_get_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.get",
+        "args": { "account_id": "019c0000-0000-7000-8000-000000000001" }
+      }
+    },
+    {
+      "name": "own skills folder state is known",
+      "ref": "accounts.schema.json#/$defs/own_skills_get_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "available": true,
+          "on": true,
+          "folder": "/fixture/orchard",
+          "folder_state": "new",
+          "previous": {
+            "skills": 1,
+            "rules": 2,
+            "approved_at": "2026-12-23T04:00:00.000Z"
+          },
+          "skills": 1,
+          "rules": 1,
+          "accounts": [
+            {
+              "account_id": "019c0000-0000-7000-8000-000000000001",
+              "label": "fixture",
+              "client": "codex",
+              "state": "waiting",
+              "agents": [
+                { "name": "fixture agent", "project": "fixture" },
+                { "name": null, "project": null }
+              ],
+              "outside": false,
+              "projection": {
+                "state": "waiting",
+                "reason": "client_running",
+                "paths": []
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "own skills preview takes a path",
+      "ref": "accounts.schema.json#/$defs/own_skills_preview_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.preview",
+        "args": { "folder": 7 }
+      }
+    },
+    {
+      "name": "own skills left out needs a known reason",
+      "ref": "accounts.schema.json#/$defs/own_skills_preview_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "folder": "/fixture/orchard",
+          "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "items": [
+            {
+              "kind": "skill",
+              "name": "marker",
+              "change": "changed",
+              "files": [{ "path": "SKILL.md", "change": "changed" }],
+              "everywhere": null,
+              "dropped": ["model"],
+              "only": null
+            },
+            {
+              "kind": "rule",
+              "name": "fruit.md",
+              "change": "added",
+              "files": [],
+              "everywhere": "codex",
+              "dropped": [],
+              "only": "claude_code"
+            }
+          ],
+          "left_out": [{ "item": "a", "why": "because", "detail": null }],
+          "needs_download": true
+        }
+      }
+    },
+    {
+      "name": "own skills set needs a known action",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": { "action": "replace" }
+      }
+    },
+    {
+      "name": "own skills retry names its account",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": { "action": "retry" }
+      }
+    },
+    {
+      "name": "own skills apply names its folder",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": {
+          "action": "apply",
+          "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "name": "own skills apply names its hash",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": { "action": "apply", "folder": "/fixture/orchard" }
+      }
+    },
+    {
+      "name": "own skills apply takes no account",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": {
+          "action": "apply",
+          "folder": "/fixture/orchard",
+          "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "own skills back takes no account",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": {
+          "action": "back",
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "own skills off takes no account",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": {
+          "action": "off",
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "own skills version has its time",
+      "ref": "accounts.schema.json#/$defs/own_skills_get_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "available": true,
+          "on": false,
+          "folder": "/fixture/orchard",
+          "folder_state": null,
+          "previous": { "skills": 1, "rules": 2 },
+          "skills": 0,
+          "rules": 0,
+          "accounts": []
+        }
+      }
+    },
+    {
+      "name": "own skills set answers with the whole state",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": { "on": false }
+      }
+    },
+    {
+      "name": "reject invalid profile review arguments",
+      "ref": "accounts.schema.json#/$defs/profile_review_request",
+      "message": {
+        "t": "req",
+        "id": 921,
+        "op": "account.profile.review",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000502",
+          "path": "/fixture/untrusted"
+        }
+      }
+    },
+    {
+      "name": "reject profile review without was_default",
+      "ref": "accounts.schema.json#/$defs/profile_review_response",
+      "message": {
+        "t": "res",
+        "id": 921,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "review_id": "019c0000-0000-7000-8000-000000000501",
+          "account_id": "019c0000-0000-7000-8000-000000000502",
+          "expires_at": "2026-12-21T17:00:00.000Z",
+          "projects": [
+            {
+              "id": "019c0000-0000-7000-8000-000000000503",
+              "name": "Example"
+            }
+          ],
+          "roles": [
+            {
+              "id": "019c0000-0000-7000-8000-000000000504",
+              "name": "Developer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "reject invalid profile confirm arguments",
+      "ref": "accounts.schema.json#/$defs/profile_confirm_request",
+      "message": {
+        "t": "req",
+        "id": 922,
+        "op": "account.profile.confirm",
+        "op_id": "019c0000-0000-7000-8000-000000000506",
+        "args": {
+          "review_id": "019c0000-0000-7000-8000-000000000501",
+          "accept_new_registration": false
+        }
+      }
+    },
+    {
+      "name": "reject profile confirm without new_account_id",
+      "ref": "accounts.schema.json#/$defs/profile_confirm_response",
+      "message": {
+        "t": "res",
+        "id": 922,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account_id": "019c0000-0000-7000-8000-000000000502",
+          "label": "New registration"
+        }
+      }
+    },
+    {
+      "name": "reject confirmation without operation ID",
+      "ref": "accounts.schema.json#/$defs/profile_confirm_request",
+      "message": {
+        "t": "req",
+        "id": 922,
+        "op": "account.profile.confirm",
+        "args": {
+          "review_id": "019c0000-0000-7000-8000-000000000501",
+          "accept_new_registration": true
+        }
+      }
+    },
+    {
+      "name": "reject invalid profile cancel arguments",
+      "ref": "accounts.schema.json#/$defs/profile_cancel_request",
+      "message": {
+        "t": "req",
+        "id": 923,
+        "op": "account.profile.cancel",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000502"
+        }
+      }
+    },
+    {
+      "name": "reject profile cancel without cancelled",
+      "ref": "accounts.schema.json#/$defs/profile_cancel_response",
+      "message": {
+        "t": "res",
+        "id": 923,
+        "ev": 1,
+        "ok": true,
+        "result": {}
+      }
+    },
+    {
+      "name": "reject a passive flag that permits probing",
+      "ref": "accounts.schema.json#/$defs/model_options_request",
+      "message": {
+        "t": "req",
+        "id": 924,
+        "op": "account.model_options",
+        "args": {
+          "client": "codex",
+          "passive": false
+        }
+      }
+    },
+    {
+      "name": "reject a wait with a reason outside the list",
+      "ref": "events.schema.json#/$defs/terminal_upserted",
+      "message": {
+        "t": "evt",
+        "sub": 2,
+        "ev": 73,
+        "name": "terminal.updated",
+        "data": {
+          "terminal": {
+            "id": "01a254bc-f780-7006-8006-5eed00000006",
+            "project_id": "01a254bc-f780-7001-8001-5eed00000001",
+            "worktree_id": "01a254bc-f780-7002-8002-5eed00000002",
+            "cwd": "/home/user/project/demo",
+            "shell": {
+              "program": "/usr/bin/claude",
+              "args": []
+            },
+            "title": "fish demo",
+            "title_user": null,
+            "title_program": null,
+            "size": {
+              "cols": 100,
+              "rows": 30
+            },
+            "state": "running",
+            "generation": 2,
+            "process": {
+              "pid": 41237,
+              "started": "8812345",
+              "boot": "6b0f6d2e-61b1-4b8d-9d0f-3c9f0e3f4a11"
+            },
+            "exit": null,
+            "survivors": "none",
+            "output_epoch": "01a254bc-f780-7000-8000-5eed00000000",
+            "seq_head": 0,
+            "attached": 0,
+            "position": 0,
+            "created_at": "2026-12-08T08:25:00.000Z",
+            "agent": {
+              "role_id": "01a254bc-f780-7009-8009-5eed00000009",
+              "client": "claude_code",
+              "session_mode": "resume",
+              "model": null,
+              "effort": null,
+              "session": {
+                "client": "claude_code",
+                "id": "test-session-1",
+                "bound_by": "launch",
+                "verification": "verified",
+                "resumable": true,
+                "bound_at": null
+              },
+              "state": "waiting_input",
+              "state_since": "2026-12-08T08:25:00.000Z",
+              "idle_confirmed_at": null,
+              "limit": null,
+              "last_error": null,
+              "usage": null,
+              "notes": []
+            },
+            "waits": {
+              "id": "resumed_idle:2",
+              "reason": "resumed",
+              "since": "2026-12-08T08:25:30.000Z"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "the preview of a press takes no draft plan",
+      "ref": "accounts.schema.json#/$defs/plan_preview_request",
+      "message": {
+        "t": "req",
+        "id": 804,
+        "op": "account.plan.preview",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "role_id": "01a254bc-f780-7000-8000-5eed00000002",
+          "session": "new",
+          "plan": {
+            "auto_move": true,
+            "allowed": [],
+            "overflow": []
+          }
+        }
+      },
+      "why": "the preview of a press reads the saved plan"
     }
   ]
 }

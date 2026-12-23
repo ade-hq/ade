@@ -232,6 +232,7 @@ type LiveRoleFormProps = {
   busy: boolean;
   fixedName?: string;
   submitLabel?: string;
+  submitDisabled?: boolean;
   children: JSX.Element;
   onSubmit: (role: { area: RoleArea; name: string }) => void;
   onCancel: () => void;
@@ -279,7 +280,7 @@ function LiveRoleForm(props: LiveRoleFormProps) {
       aria-labelledby={props.labelledBy}
       onSubmit={(event) => {
         event.preventDefault();
-        if (props.busy) return;
+        if (props.busy || props.submitDisabled) return;
         if (props.fixedName) {
           props.onSubmit({ area: "other", name: props.fixedName });
           return;
@@ -310,7 +311,11 @@ function LiveRoleForm(props: LiveRoleFormProps) {
         <button type="button" disabled={props.busy} onClick={props.onCancel}>
           {text.cancel}
         </button>
-        <button type="submit" class="team-confirm" disabled={props.busy}>
+        <button
+          type="submit"
+          class="team-confirm"
+          disabled={props.busy || props.submitDisabled}
+        >
           {props.submitLabel ?? strings.team.roster.live.startShort}
         </button>
       </div>

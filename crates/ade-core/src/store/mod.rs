@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ade_platform::{
-    BootId, CanonicalPath, ExitStatus, FileId, PlatformError, ProcessIdentity, RecordedTree,
+    BootId, CanonicalPath, ExitStatus, FileId, InstanceGuard, PlatformError, ProcessIdentity,
+    RecordedTree,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -17,8 +18,10 @@ mod arguments;
 #[cfg(feature = "write-census")]
 mod census;
 mod claude;
+mod cleanup;
 pub(crate) mod control;
 mod creations;
+pub mod daily;
 mod database;
 mod entities;
 mod handovers;
@@ -38,14 +41,17 @@ pub(crate) mod window_close;
 pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;
 pub(crate) use claude::PreparedLaunch;
+pub(crate) use cleanup::FolderTasks;
 pub use creations::{CreationRecord, Journal, Substep};
+pub(crate) use handovers::HandoverAccount;
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};
 pub(crate) use operations::{TERMINAL_LIFETIME, USAGE_LIFETIME};
 pub(crate) use recovery::{
     Episode, EpisodeState, HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, held_limit,
 };
-pub use restoration::restore;
+pub(crate) use restoration::desktop_pending_daily;
+pub use restoration::{pending_daily_restore, restore, restore_daily};
 pub(crate) use usage::{
     AccountName, AccountScope, ClosedUsageTask, LaunchRow, LedgerFilter, LedgerRow,
     TaskModelEvidence, UsageCommit, UsageSink, WeightRow, weighted_sums,
@@ -86,6 +92,21 @@ pub enum StoreError {
         revision: i64,
     },
     ManagedAccountPlan,
+}
+
+impl StoreError {
+    /// Whether another connection's lock on the store caused this.
+    pub(crate) fn busy(&self) -> bool {
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        match self {
+            Self::Open { cause, .. } => cause.busy(),
+            Self::Sqlite(error) => matches!(
+                error.sqlite_error_code(),
+                Some(DatabaseBusy | DatabaseLocked)
+            ),
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Display for StoreError {
@@ -386,10 +407,19 @@ pub enum Change<'a> {
         terminal: &'a str,
         role: &'a str,
     },
+    /// The role's saved account by a writer that is not the person. In a project with a plan it
+    /// leaves the person's choice alone (accounts.md 3.4).
     PutRoleAccount {
         role: &'a str,
         binding: &'a crate::wire::accounts::AccountBinding,
     },
+    /// The account the person named for the role: the only one that counts as their choice.
+    ChooseRoleAccount {
+        role: &'a str,
+        binding: &'a crate::wire::accounts::AccountBinding,
+    },
+    /// The person went back to the project's plan.
+    ClearRoleAccounts(&'a str),
     RemoveRole {
         role: &'a str,
         by: Option<&'a crate::wire::tasks::TaskHolder>,
@@ -404,6 +434,11 @@ pub enum Change<'a> {
         first_prompt: Option<&'a str>,
         at: Millis,
     },
+    /// The introduction of a project's one agent, written with its role (projects.md 1.2).
+    PutRoleIntroduction {
+        role: &'a str,
+        text: &'a str,
+    },
     /// The removal of a role that never started: `removed_at`, its account rows and its first prompt
     /// in one transaction (projects.md 7.5).
     RemoveWaitingRole {
@@ -416,8 +451,22 @@ pub enum Change<'a> {
         project: &'a str,
         mode: crate::wire::agents::AdapterAgentMode,
     },
+    /// A project's terminal history (core-ipc 24.1).
+    SetTerminalHistory {
+        project: &'a str,
+        lines: u32,
+    },
+    /// The person's pin on a task folder (core-ipc 4.4.9). `PutWorktree` leaves it alone, so a
+    /// writer that holds an older copy of the row cannot lose it.
+    SetWorktreePin {
+        worktree: &'a str,
+        pinned_at: Option<Millis>,
+    },
     /// A handover row, inserted or updated with the writes that go with it (core-ipc 16.4).
     PutHandover(&'a HandoverRecord),
+    SetRoleSandbox(&'a str, &'a crate::wire::agents::SandboxPreference, Millis),
+    /// Only the values the profile names. The permission column keeps what it holds.
+    SetRoleProfile(&'a str, crate::wire::agents::RoleProfile, Millis),
     PutClaudeLaunch(&'a claude::PreparedLaunch),
     PutMove(&'a MoveRecord),
     PutDeparture(Departure<'a>),
@@ -467,8 +516,8 @@ pub struct Retention {
     pub terminals: usize,
 }
 
-/// The core's SQLite connection (§6.2). The supervisor holds the instance
-/// guard while the store is in use.
+/// The core's SQLite connection (§6.2). It shares the supervisor's instance
+/// guard, so the lock outlives the connection whoever drops the store last.
 pub struct Store {
     connection: rusqlite::Connection,
     installation_id: Uuid,
@@ -477,6 +526,16 @@ pub struct Store {
     fence: Option<Arc<Fence>>,
     /// Cursors that moved over bytes without usage records, not yet stored.
     pending_cursors: std::collections::HashMap<claude::CursorKey, (u64, std::time::Instant)>,
+    /// The service's directory identity provider for saved generation reads.
+    profile_paths: Option<Arc<dyn ade_platform::Paths>>,
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
+    /// Fields drop in order: the instance lock goes only after `connection` has closed.
+    _instance: Option<Arc<InstanceGuard>>,
+}
+
+impl Store {
+    pub(crate) fn hold_instance(&mut self, guard: Arc<InstanceGuard>) {
+        self._instance = Some(guard);
+    }
 }

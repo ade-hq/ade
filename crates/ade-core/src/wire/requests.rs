@@ -86,9 +86,13 @@ requests! {
     ControlSessionOpen(Call<control::SessionOpenArgs>) => "control.session.open", "control", "session_open_request";
     ControlSessionList(Call<EmptyArgs>) => "control.session.list", "control", "session_list_request";
     ControlSessionEnd(Call<control::SessionEndArgs>) => "control.session.end", "control", "session_end_request";
+    RoleSetSandbox(Call<agents::SetSandboxArgs>) => "role.set_sandbox", "agents", "role_set_sandbox_request";
+    RoleSetProfile(Call<agents::SetProfileArgs>) => "role.set_profile", "agents", "role_set_profile_request";
+    RoleApplyPermissionDefault(Call<agents::ApplyPermissionDefaultArgs>) => "role.apply_permission_default", "agents", "role_apply_permission_default_request";
     RoleSetControl(Call<control::SetControlArgs>) => "role.set_control", "control", "role_set_control_request";
     AdapterCompactionContext(Call<control::CompactionContextArgs>) => "adapter.compaction_context", "control", "adapter_compaction_context_request";
     AdapterPromptContext(Call<agents::PromptContextArgs>) => "adapter.prompt_context", "agents", "adapter_prompt_context_request";
+    AdapterStopContext(Call<agents::PromptContextArgs>) => "adapter.stop_context", "agents", "adapter_stop_context_request";
     RoleKeep(Call<control::KeepArgs>) => "role.keep", "control", "role_keep_request";
     RoleReap(Call<control::ReapArgs>) => "role.reap", "control", "role_reap_request";
     ProjectSetAgentMode(Call<control::SetAgentModeArgs>) => "project.set_agent_mode", "control", "project_set_agent_mode_request";
@@ -99,9 +103,15 @@ requests! {
     AccountProbeHome(Call<accounts::ProbeHomeArgs>) => "account.probe_home", "accounts", "probe_home_request";
     AccountList(Call<accounts::ListArgs>) => "account.list", "accounts", "list_request";
     AccountRegister(IdempotentCall<accounts::RegisterArgs>) => "account.register", "accounts", "register_request";
+    AccountProfileReview(Call<accounts::AccountIdArgs>) => "account.profile.review", "accounts", "profile_review_request";
+    AccountProfileConfirm(IdempotentCall<accounts::ProfileConfirmArgs>) => "account.profile.confirm", "accounts", "profile_confirm_request";
+    AccountProfileCancel(Call<accounts::ProfileCancelArgs>) => "account.profile.cancel", "accounts", "profile_cancel_request";
     AccountImportPreview(Call<accounts::ImportPreviewArgs>) => "account.import.preview", "accounts", "import_preview_request";
     AccountImportConfirm(Call<accounts::ImportTokenArgs>) => "account.import.confirm", "accounts", "import_confirm_request";
     AccountImportCancel(Call<accounts::ImportTokenArgs>) => "account.import.cancel", "accounts", "import_cancel_request";
+    AccountOwnSkillsGet(Call<EmptyArgs>) => "account.own_skills.get", "accounts", "own_skills_get_request";
+    AccountOwnSkillsPreview(Call<accounts::OwnSkillsPreviewArgs>) => "account.own_skills.preview", "accounts", "own_skills_preview_request";
+    AccountOwnSkillsSet(Call<accounts::OwnSkillsSetArgs>) => "account.own_skills.set", "accounts", "own_skills_set_request";
     AccountCreate(IdempotentCall<accounts::CreateArgs>) => "account.create", "accounts", "create_request";
     AccountUpdate(Call<accounts::UpdateArgs>) => "account.update", "accounts", "update_request";
     AccountGeneratorGet(Call<accounts::GeneratorGetArgs>) => "account.generator.get", "accounts", "generator_get_request";
@@ -113,7 +123,7 @@ requests! {
     AccountReadLimits(Call<accounts::AccountIdArgs>) => "account.read_limits", "accounts", "read_limits_request";
     AccountQwenConsoleReport(Call<accounts::QwenConsoleArgs>) => "account.qwen_console_report", "accounts", "qwen_console_report_request";
     AccountSignIn(IdempotentCall<accounts::AccountIdArgs>) => "account.sign_in", "accounts", "sign_in_request";
-    AccountModelOptions(Call<accounts::ResolveArgs>) => "account.model_options", "accounts", "model_options_request";
+    AccountModelOptions(Call<accounts::ModelOptionsArgs>) => "account.model_options", "accounts", "model_options_request";
     AccountModelOptionsRefresh(Call<accounts::ModelOptionsRefreshArgs>) => "account.model_options_refresh", "accounts", "model_options_refresh_request";
     AccountResolve(Call<accounts::ResolveArgs>) => "account.resolve", "accounts", "resolve_request";
     AccountProjectGet(Call<accounts::AccountProjectGetArgs>) => "account.project.get", "accounts", "project_get_request";
@@ -135,6 +145,7 @@ requests! {
     AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";
     AgentUsage(Call<agents::UsageArgs>) => "agent.usage", "agents", "usage_request";
+    AgentClientPrompts(Call<agents::ClientPromptsArgs>) => "agent.client_prompts", "agents", "client_prompts_request";
     DialogueTurn(Call<agents::DialogueTurnArgs>) => "dialogue.turn", "agents", "dialogue_turn_request";
     DialogueRead(Call<agents::DialogueReadArgs>) => "dialogue.read", "agents", "dialogue_read_request";
     DialogueConfigureCodex(Call<agents::ConfigureCodexArgs>) => "dialogue.configure_codex", "agents", "dialogue_configure_codex_request";
@@ -146,6 +157,7 @@ requests! {
     RoleRecoveryHistory(Call<agents::RecoveryHistoryArgs>) => "role.recovery.history", "agents", "role_recovery_history_request";
     TaskList(Call<tasks::TaskListArgs>) => "task.list", "tasks", "task_list_request";
     TaskGet(Call<tasks::TaskGetArgs>) => "task.get", "tasks", "task_get_request";
+    TaskDiff(Call<tasks::TaskDiffArgs>) => "task.diff", "tasks", "task_diff_request";
     TaskEvents(Call<tasks::TaskEventsArgs>) => "task.events", "tasks", "task_events_request";
     TaskReport(Call<tasks::TaskReportArgs>) => "task.report", "tasks", "task_report_request";
     TaskCreate(IdempotentCall<tasks::TaskCreateArgs>) => "task.create", "tasks", "task_create_request";
@@ -225,6 +237,10 @@ requests! {
     ProjectCreationDismiss(Call<projects::CreationArgs>) => "project.creation_dismiss", "projects", "creation_dismiss_request";
     SandboxCreate(IdempotentCall<EmptyArgs>) => "project.create_sandbox", "projects", "sandbox_create_request";
     SandboxRemove(IdempotentCall<projects::SandboxRemoveArgs>) => "project.remove_sandbox", "projects", "sandbox_remove_request";
+    WorktreePin(Call<worktrees::PinArgs>) => "worktree.pin", "worktrees", "pin_request";
+    WorktreeCleanupPlan(Call<worktrees::CleanupPlanArgs>) => "worktree.cleanup.plan", "worktrees", "cleanup_plan_request";
+    WorktreeCleanupLog(Call<worktrees::CleanupLogArgs>) => "worktree.cleanup.log", "worktrees", "cleanup_log_request";
+    WorktreeChanges(Call<worktrees::ChangesArgs>) => "worktree.changes", "worktrees", "changes_request";
     WorktreeList(Call<worktrees::ListArgs>) => "worktree.list", "worktrees", "list_request";
     WorktreeCreate(IdempotentCall<worktrees::CreateArgs>) => "worktree.create", "worktrees", "create_request";
     WorktreeRemove(IdempotentCall<worktrees::RemoveArgs>) => "worktree.remove", "worktrees", "remove_request";

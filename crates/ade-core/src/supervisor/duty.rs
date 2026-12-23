@@ -15,7 +15,11 @@ use std::{
 use ade_platform::ExitStatus;
 use uuid::Uuid;
 
-use super::{Service, now};
+use super::{
+    Service,
+    continuation::{self, GoingOn},
+    now,
+};
 use crate::{
     ipc::receipts::Receipt,
     pty::RecoveryAttempt as Attempt,
@@ -65,6 +69,9 @@ pub(crate) struct Duty {
     scan: AtomicBool,
     ready: AtomicBool,
     running: Mutex<()>,
+    /// The proved generations whose line is still on its way (recovery.md, going on with the
+    /// work). They end with this instance, so nothing of this is saved.
+    pub(super) going_on: Mutex<Vec<GoingOn>>,
 }
 
 impl Default for Duty {
@@ -77,6 +84,7 @@ impl Default for Duty {
             scan: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             running: Mutex::new(()),
+            going_on: Mutex::default(),
         }
     }
 }
@@ -186,6 +194,7 @@ pub(crate) fn tick(service: &Arc<Service>) {
             }
         }
     }
+    continuation::tick(service, &store);
     if stepped {
         // Publish the PM notices the steps committed.
         crate::tasks::mail::flush(service, &store.lock().expect("store poisoned"));
@@ -194,12 +203,15 @@ pub(crate) fn tick(service: &Arc<Service>) {
 }
 
 /// A wait on the account wakes before its due time when the account has a
-/// newer reading or the owner changed it since the wait last looked
-/// (recovery.md, account eligibility).
+/// newer reading or the owner changed it since the wait last looked, and a
+/// wait on a hold when it is lifted (recovery.md, account eligibility).
 fn newer_evidence(store: &Store, episode: &Episode) -> bool {
     let (Some(account), Some(checked)) = (episode.account_id.as_deref(), episode.checked_at) else {
         return false;
     };
+    if episode.wait_reason.as_deref() == Some("account_held") {
+        return matches!(crate::pick::Hold::on(store, account, now()), Ok(None));
+    }
     if !matches!(
         episode.wait_reason.as_deref(),
         Some("limit" | "reading" | "gate" | "sign_in_check")
@@ -253,7 +265,11 @@ fn scan(
         let Some(generation) = store.generation(terminal, row.generation)? else {
             continue;
         };
-        if generation.ended_at.is_none() || store.episode_of(&role.id, generation.n)?.is_some() {
+        // Between its stop and its start a role that the core restarts is down on purpose.
+        if generation.ended_at.is_none()
+            || store.episode_of(&role.id, generation.n)?.is_some()
+            || service.pty.restarts(terminal)
+        {
             continue;
         }
         // An attempt's own end belongs to the episode that launched it: a
@@ -307,8 +323,11 @@ fn classify(
     // and an owner's stop of a role sitting at its limit is still the owner's.
     // The limit is the one the generation held when it ended, recorded before
     // the adapter's end cleared it, or when an orderly drain began.
-    let limit =
-        gate_stop || (reason != EndReason::Closed && (mark.at_limit || drain == Some(&true)));
+    let limit = gate_stop
+        || (reason != EndReason::Closed && (mark.at_limit || drain == Some(&true)))
+        // The core stopped the role at its limit to restart it, and the start failed.
+        || (reason == EndReason::SpawnFailed
+            && store.restarted_by_core(&policy.role_id, generation.n)?);
     let drained = drain.is_some();
     let cause = if limit {
         RecoveryCause::Reset
@@ -601,10 +620,12 @@ pub(crate) fn duty_relaunch(
     let plain = [
         ("/args/client", args.client.is_some()),
         ("/args/account_id", args.account_id.is_some()),
+        ("/args/by_plan", args.by_plan),
         ("/args/model", args.model.is_some()),
         ("/args/effort", args.effort.is_some()),
         ("/args/prompt", args.prompt.is_some()),
         ("/args/handover", args.handover.is_some()),
+        ("/args/go_on", args.go_on.is_some()),
     ];
     if let Some((pointer, _)) = plain.iter().find(|(_, given)| *given) {
         // A recovery resumes the saved session as it was: no prompt, no
@@ -749,7 +770,12 @@ fn schedule_wait(
         // No usable evidence: probe at 1, 5, then 15 minutes for a day at most.
         let started = *episode.wait_started_at.get_or_insert(at);
         if at.saturating_sub(started) >= DAY_MS {
-            return finish_failed(service, store, &mut episode, "no_evidence", Vec::new(), at);
+            // A day on pause or with an invalid policy says nothing about a reading.
+            let why = match reason {
+                "project_paused" | crate::pick::PolicyError::CODE => reason,
+                _ => "no_evidence",
+            };
+            return finish_failed(service, store, &mut episode, why, Vec::new(), at);
         }
         let step = (episode.probe as usize).min(PROBE_DELAYS_MS.len() - 1);
         episode.probe = episode
@@ -902,7 +928,11 @@ fn verify(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -
             row.reason = Some("verified".into());
             row.op_id = current.op_id.clone();
             service.trace("recovery.verified");
-            write(&mut guard, &current, vec![row])?;
+            let mut rows = vec![row];
+            rows.extend(continuation::at_proof(
+                service, &guard, &current, target, at,
+            )?);
+            write(&mut guard, &current, rows)?;
             drop(guard);
             publish_role(service, store, &current);
             Ok(())
@@ -1149,11 +1179,7 @@ fn pm_notice(
     at: i64,
     history: &mut Vec<HistoryRow>,
 ) -> Result<Option<RecoveryMail>> {
-    let policy = store.recovery_policy(&episode.role_id)?;
-    let pm = match policy.and_then(|policy| policy.pm_role_id) {
-        Some(pm) => store.role(&pm)?.map(|role| role.id),
-        None => project_pm(store, &episode.project_id)?.ok().flatten(),
-    };
+    let pm = pm_of(store, &episode.project_id, Some(&episode.role_id))?;
     let mut row = HistoryRow::of(episode, RecoveryHistoryKind::PmNotice, at);
     let Some(pm) = pm else {
         row.reason = Some("no_recipient".into());
@@ -1188,6 +1214,19 @@ fn pm_notice(
         text,
         at,
     }))
+}
+
+/// The PM who hears about a role: the one its recovery policy names, else the
+/// project's one PM.
+pub(crate) fn pm_of(store: &Store, project: &str, role: Option<&str>) -> Result<Option<String>> {
+    let policy = match role {
+        Some(role) => store.recovery_policy(role)?,
+        None => None,
+    };
+    Ok(match policy.and_then(|policy| policy.pm_role_id) {
+        Some(pm) => store.role(&pm)?.map(|role| role.id),
+        None => project_pm(store, project)?.ok().flatten(),
+    })
 }
 
 /// The project's one PM role. `Err(())` when several are configured.
@@ -1259,7 +1298,7 @@ fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
     }
 }
 
-fn publish_role(service: &Service, store: &Arc<Mutex<Store>>, episode: &Episode) {
+pub(super) fn publish_role(service: &Service, store: &Arc<Mutex<Store>>, episode: &Episode) {
     publish_roles(
         service,
         store,
@@ -1267,7 +1306,7 @@ fn publish_role(service: &Service, store: &Arc<Mutex<Store>>, episode: &Episode)
     );
 }
 
-fn publish_roles(
+pub(crate) fn publish_roles(
     service: &Service,
     store: &Arc<Mutex<Store>>,
     roles: impl IntoIterator<Item = (String, String)>,

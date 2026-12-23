@@ -3,7 +3,10 @@
 // grows, so a keyed list renders only the blocks that are new. A tool call takes its
 // result when it arrives, in place, through a signal of its own.
 import { createSignal, type Accessor } from "solid-js";
-import type { Common_DialogueItem } from "../ipc/wire.generated";
+import type {
+  Common_DialogueItem,
+  Common_DialogueSender,
+} from "../ipc/wire.generated";
 
 export type Item = Common_DialogueItem;
 
@@ -23,6 +26,8 @@ interface Base {
 export type MessageBlock = Base & {
   kind: "message";
   role: "user" | "assistant";
+  /** Who sent a user message that the person did not write. */
+  from?: Common_DialogueSender;
   text: string;
   truncated: boolean;
 };
@@ -40,7 +45,14 @@ export type ResultBlock = Base & {
   result: ToolResult;
 };
 export type ErrorBlock = Base & { kind: "error"; text: string };
-export type Block = MessageBlock | ToolBlock | ResultBlock | ErrorBlock;
+/** The client compacted the session's context here; `text` is its own summary. */
+export type CompactionBlock = Base & {
+  kind: "compaction";
+  text: string;
+  truncated: boolean;
+};
+export type Block =
+  MessageBlock | ToolBlock | ResultBlock | ErrorBlock | CompactionBlock;
 
 /** How a change happened, for the view's scroll. */
 export type Change = { kind: "reset" | "append" | "prepend"; count: number };
@@ -81,17 +93,37 @@ export function createFeed() {
         at: item.at,
       };
       switch (item.kind) {
-        case "message":
-          folded.push({
+        case "message": {
+          const block: MessageBlock = {
             ...base,
             kind: "message",
             role: item.role,
+            from: item.from,
+            text: item.text,
+            truncated: item.truncated,
+          };
+          const last = folded.at(-1);
+          if (
+            last?.kind === "compaction" &&
+            item.role === "user" &&
+            /^\/compact(\s|$)/.test(item.text)
+          ) {
+            // Claude Code records the command after what it did. With one offset
+            // for both, a trim keeps or drops them together.
+            folded.splice(-1, 0, { ...block, offset: last.offset });
+          } else folded.push(block);
+          break;
+        }
+        case "error":
+          folded.push({ ...base, kind: "error", text: item.text });
+          break;
+        case "compaction":
+          folded.push({
+            ...base,
+            kind: "compaction",
             text: item.text,
             truncated: item.truncated,
           });
-          break;
-        case "error":
-          folded.push({ ...base, kind: "error", text: item.text });
           break;
         case "tool_call": {
           const [result, setResult] = createSignal<ToolResult | undefined>();

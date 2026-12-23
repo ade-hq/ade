@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+#[cfg(not(feature = "e2e"))]
+mod daily_backup;
 mod editors;
+mod failed_start;
 // Like ade-core's test-loopback: the e2e harness never reaches a release build.
 #[cfg(all(feature = "e2e", not(debug_assertions)))]
 compile_error!("the e2e feature cannot be enabled in a release build");
@@ -9,8 +12,10 @@ compile_error!("the e2e feature cannot be enabled in a release build");
 #[cfg(feature = "e2e")]
 mod e2e;
 mod frames;
+mod opens;
 mod qwen_console;
 mod repositories;
+mod start_cause;
 mod upgrade;
 #[cfg(not(feature = "e2e"))]
 mod window_close;
@@ -24,6 +29,7 @@ use bridge::Bridge;
 
 #[tauri::command]
 fn ui_ready(app: tauri::AppHandle, webview: tauri::Webview) {
+    failed_start::opened();
     if std::env::var("ADE_SMOKE_TEST").as_deref() == Ok("1") {
         println!("ADE_UI_READY");
         app.exit(0);
@@ -80,6 +86,7 @@ fn platform_config() -> PlatformConfig {
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
+        failed_start::core_not_reached,
         open_output_url,
         editors::editor_options,
         editors::open_editor,
@@ -87,6 +94,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         bridge::core_send,
         bridge::core_close,
         upgrade::core_restart,
+        daily_backup::daily_backup_status,
+        daily_backup::daily_backup_list,
+        daily_backup::daily_backup_restore,
         window_close::window_watch_close,
         window_close::window_close_response,
         window_close::window_finish_close,
@@ -96,6 +106,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        opens::window_watch_opens,
     ]
 }
 
@@ -103,6 +114,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
+        failed_start::core_not_reached,
         open_output_url,
         editors::editor_options,
         editors::open_editor,
@@ -116,6 +128,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        opens::window_watch_opens,
         e2e::e2e_log,
         e2e::e2e_finish,
         e2e::e2e_hidden_webview,
@@ -123,24 +136,60 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         e2e::e2e_window_actions,
         e2e::e2e_note,
         e2e::e2e_wait,
+        e2e::e2e_notices_start,
+        e2e::e2e_notices,
+        e2e::e2e_press_notice,
     ]
 }
 
 fn main() {
+    let first = std::env::args_os().nth(1);
+    // Names the build and opens no window, like `ade-core --version`.
+    if first
+        .as_ref()
+        .is_some_and(|argument| argument == "--version")
+    {
+        println!("ade-desktop {}", ade_platform::build_id());
+        return;
+    }
+    if first.is_some_and(|argument| argument == failed_start::MESSAGE_FLAG) {
+        failed_start::show_message(std::env::args_os().nth(2));
+        return;
+    }
+    failed_start::watch(platform_config());
+    let started_on = ade_platform::Opening::from_process();
     let builder = tauri::Builder::default();
     #[cfg(not(feature = "e2e"))]
     let builder = builder.manage(window_close::CloseRequests::default());
     #[cfg(feature = "e2e")]
     let builder = builder
         .register_uri_scheme_protocol(e2e::WEBVIEW_FIXTURE_SCHEME, |_, _| e2e::webview_fixture());
-    builder
+    let app = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Bridge::new(platform_config()))
         .manage(qwen_console::Consoles::default())
+        .manage(opens::Opens::default())
         .invoke_handler(handlers())
-        .setup(|app| {
-            window_frame::open(app.handle())?;
+        .setup(move |app| {
+            if opens::serve(app.handle(), started_on) {
+                std::process::exit(0);
+            }
+            // Without WebView2, Tauri on Windows opens a message box of its own and waits for a
+            // press before it returns the error, on a machine nobody sits at too.
+            if ade_platform::WEBVIEW_MUST_BE_FOUND
+                && let Err(error) = tauri::webview_version()
+            {
+                failed_start::end(&std::io::Error::other(format!(
+                    "no web view runtime was found: {error}"
+                )));
+            }
+            // Returned from here, an error would become a panic that names only its last cause.
+            if let Err(error) = window_frame::open_waiting(app.handle()) {
+                failed_start::end(error.as_ref());
+            }
+            #[cfg(not(feature = "e2e"))]
+            window_close::watch_quit(app.handle());
             qwen_console::start(app.handle());
             Ok(())
         })
@@ -158,6 +207,7 @@ fn main() {
                     && window.state::<window_close::CloseRequests>().ask_webview(
                         window
                             .state::<Bridge>()
+                            .core_starts
                             .closing_core
                             .load(std::sync::atomic::Ordering::Acquire),
                     ) =>
@@ -170,6 +220,17 @@ fn main() {
             }
             _ => {}
         })
-        .run(tauri::generate_context!())
-        .expect("start adehq");
+        .build(tauri::generate_context!())
+        .unwrap_or_else(|error| failed_start::end(&error));
+    app.run(|app, event| {
+        #[cfg(not(feature = "e2e"))]
+        {
+            if matches!(event, tauri::RunEvent::Exit) {
+                daily_backup::shutdown();
+            }
+            window_close::run_event(app, &event);
+        }
+        #[cfg(feature = "e2e")]
+        let _ = (app, event);
+    });
 }

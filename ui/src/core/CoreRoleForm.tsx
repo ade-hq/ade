@@ -1,15 +1,58 @@
-import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
-import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
+import {
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  onSettled,
+} from "solid-js";
+import {
+  createModelOptions,
+  heldModelOptions,
+  ModelPicker,
+} from "../clients/ModelPicker";
 import { ClientMark } from "../clients/ClientMark";
+import { HooksQuestion } from "../clients/HooksQuestion";
 import { CoreError, newOpId } from "../ipc/client";
 import type { Args } from "../ipc/wire";
-import type { Common_AccountClient } from "../ipc/wire.generated";
+import type {
+  Common_AccountClient,
+  Common_RolePermission,
+} from "../ipc/wire.generated";
+import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
+import { createPress } from "../shell/press";
 import { strings } from "../strings";
 import { RoleForm } from "../team/RoleForm";
 import type { RoleMember } from "../team/roles";
 import { clientNames } from "../terminal/agents";
-import { ErrorMessage, Progress } from "./parts";
+import {
+  PermissionWarning,
+  RoleProfileFields,
+  WorktreeSandboxField,
+} from "./RoleControl";
+import { shownLanguage, type RoleLanguage } from "./answer-language";
+import {
+  profilePatch,
+  shownPermission,
+  type RoleProfileValues,
+} from "./role-permission";
+import { ManagedLaunchNotice } from "./RoleTabHeader";
+import { usePlanMode } from "../accounts/AccountPlanStatus";
+import {
+  accountName,
+  changedAccount,
+  createLaunchPreview,
+  createUnnamedPress,
+  isPaused,
+  planClient,
+  planItem,
+  planPick,
+  shownAccount,
+  unnamedReason,
+} from "./launch-account";
+import { createClientPrompts } from "./client-prompts";
+import { StartError } from "./StartError";
+import { PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 // Match the clients the core can launch as managed roles.
@@ -19,6 +62,14 @@ const clients: readonly Common_AccountClient[] = [
   "qwen_code",
   "antigravity",
 ];
+
+// The clients «Писать в диалоге» is offered for, as the core's
+// `check_launch_client` admits them. A client that gets the mode joins both.
+const dialogueClients: readonly Common_AccountClient[] = ["claude_code"];
+
+export function writesInDialogue(client: Common_AccountClient) {
+  return dialogueClients.includes(client);
+}
 
 export type RoleLaunchDefaults = {
   client: Common_AccountClient;
@@ -58,14 +109,40 @@ export function CoreRoleForm(props: {
   const title = createUniqueId();
   const clientId = createUniqueId();
   const accountId = createUniqueId();
+  const planPickId = createUniqueId();
   const confirmStopHintId = createUniqueId();
+  const warningId = createUniqueId();
   const [client, setClient] = createSignal<Common_AccountClient>(
     props.defaults?.client ?? "claude_code",
   );
   const [account, setAccount] = createSignal(props.defaults?.account_id ?? "");
   const [model, setModel] = createSignal(props.defaults?.model ?? "");
   const [effort, setEffort] = createSignal(props.defaults?.effort ?? "");
+  const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
+  const [language, setLanguage] = createSignal<RoleLanguage>();
+  const [permission, setPermission] = createSignal<Common_RolePermission>();
+  const saved = (): RoleProfileValues =>
+    props.single
+      ? props.controls.savedProfile("agent", startClient())
+      : props.controls.newRoleProfile(startClient());
+  const [managed, setManaged] = createSignal(false);
+  const [folder, setFolder] = createSignal("");
+  const folderId = createUniqueId();
+  const mode = () =>
+    sandbox() ?? (props.single ? props.controls.savedSandbox("agent") : "off");
   const resume = () => props.defaults?.resume;
+  const linkedFolder = () => {
+    const source = resume();
+    const id = source
+      ? props.controls.terminals().find((tab) => tab.id === source.terminal_id)
+          ?.worktree_id
+      : folder();
+    return props.controls.worktrees().find((tree) => tree.id === id)?.id;
+  };
+  const linked = () => linkedFolder() !== undefined;
+  const sandboxBlocked = () =>
+    mode() === "worktree" &&
+    (!props.controls.worktreeSandbox()?.available || !linked());
   const startsFresh = () => resume()?.session_id === null;
   const submitLabel = () => {
     if (props.single)
@@ -79,17 +156,130 @@ export function CoreRoleForm(props: {
     (props.controls.accounts()?.list() ?? []).filter(
       (entry) => entry.client === client(),
     );
-  const selectedAccount = () =>
-    accounts().find((entry) => entry.id === account())?.id ?? "";
+  const selectedAccount = (listed = accounts()) =>
+    listed.find((entry) => entry.id === account())?.id ?? "";
   const busy = () => props.controls.busy();
-  const options = createModelOptions(props.controls.accounts, () =>
-    resume()
-      ? undefined
-      : {
-          client: client(),
+  // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
+  const [asked, setAsked] = createSignal(0);
+  const planMode = usePlanMode({
+    actions: props.controls.accounts,
+    projectId: props.controls.projectId,
+    asked,
+  });
+  const planned = () => planMode() === "managed";
+  const launch = createLaunchPreview({
+    actions: props.controls.accounts,
+    args: () =>
+      planned() && !resume()
+        ? { project_id: props.controls.projectId(), target: "new_agent" }
+        : undefined,
+    version: () => [
+      props.controls.accounts()?.list(),
+      props.controls.accounts()?.projectRevision(props.controls.projectId()),
+      props.controls.operationError(),
+      asked(),
+    ],
+  });
+  /** The first item has no account yet, so the form starts nothing on it. */
+  const naming = () =>
+    !resume() &&
+    !selectedAccount() &&
+    (planMode() === "loading" || launch.loading());
+  /** The core's own answer to the last press is newer than the list's. */
+  const changed = () => changedAccount(props.controls.operationError());
+  const nameOf = (id: string) => accountName(props.controls.accounts(), id);
+  const firstAccount = () => {
+    if (!planned()) return text.launchOrder;
+    const now = changed();
+    return now
+      ? strings.core.launchAccount.byPlan(nameOf(now))
+      : planItem(launch.preview(), nameOf);
+  };
+  /** The account the plan's item names. */
+  const planAccount = () =>
+    planned() ? (changed() ?? shownAccount(launch.preview())) : undefined;
+  const press = createPress();
+  // The press sends the account the form showed; the core refuses a changed one.
+  const shownAccounts = press.hold(accounts);
+  const shownPlanAccount = press.hold(planAccount);
+  const shownPaused = press.hold(() => isPaused(launch.preview()));
+  const unnamed = createUnnamedPress(
+    () =>
+      planMode() !== "none" &&
+      !resume() &&
+      !selectedAccount() &&
+      !planAccount(),
+  );
+  const unnamedWhy = press.hold(() =>
+    unnamed.waiting() && !naming()
+      ? unnamedReason(launch.preview())
+      : undefined,
+  );
+  /** On the plan's item the plan sets the client, the model and the effort. */
+  const byPlan = press.hold(() => planned() && !resume() && !selectedAccount());
+  /** The client a press starts, which the rest of the form follows. */
+  const startClient = press.hold(
+    () =>
+      (byPlan() &&
+        planClient(
+          launch.preview()?.next,
+          planAccount(),
+          props.controls.accounts()?.list(),
+        )) ||
+      client(),
+  );
+  // ADE-550: what «Как у клиента» means for the start that a press would make.
+  const clientPrompts = press.hold(
+    createClientPrompts({
+      client: props.controls.client,
+      resumes: () => Boolean(resume()) && !startsFresh(),
+      args: () => {
+        if (naming()) return undefined;
+        const account = resume()
+          ? props.defaults?.account_id
+          : selectedAccount() || shownPlanAccount();
+        const worktree = linkedFolder();
+        return {
+          client: startClient(),
           project_id: props.controls.projectId(),
-          account_id: selectedAccount() || undefined,
-        },
+          ...(account ? { account_id: account } : {}),
+          cwd: worktree
+            ? { kind: "worktree", worktree_id: worktree }
+            : { kind: "project" },
+          ...(!resume() && managed() && writesInDialogue(startClient())
+            ? { managed: true }
+            : {}),
+        };
+      },
+    }),
+  );
+  // A session taken over keeps its account; its models are not chosen here.
+  const options = heldModelOptions(
+    createModelOptions(props.controls.accounts, () =>
+      resume()
+        ? props.defaults?.account_id
+          ? { client: client(), account_id: props.defaults.account_id }
+          : undefined
+        : {
+            ...(byPlan() && shownPlanAccount()
+              ? { client: startClient(), account_id: shownPlanAccount() }
+              : {
+                  client: client(),
+                  account_id: selectedAccount() || undefined,
+                }),
+            project_id: props.controls.projectId(),
+          },
+    ),
+    press.hold,
+  );
+  const planLine = press.hold(() =>
+    byPlan()
+      ? planPick(
+          launch.preview()?.next,
+          planAccount(),
+          options.options()?.models,
+        )
+      : undefined,
   );
   const accountLabel = () =>
     accounts().find((entry) => entry.id === props.defaults?.account_id)?.label;
@@ -97,9 +287,22 @@ export function CoreRoleForm(props: {
   let key: string | undefined;
   let heading: HTMLHeadingElement | undefined;
   onSettled(() => heading?.focus());
+  // The refusal stands below the form, past a phone's edge: the person who
+  // pressed the button sees it at once. Focus stays where it is, and an error
+  // of another operation of the project moves nothing.
+  let pressed = false;
+  let refusal: HTMLDivElement | undefined;
+  createEffect(
+    () => props.controls.operationError(),
+    (error) => {
+      if (!error || !pressed) return;
+      pressed = false;
+      refusal?.scrollIntoView({ block: "nearest" });
+    },
+  );
 
   return (
-    <div class="core-role-form">
+    <div class="core-role-form" onPointerDown={press.begin}>
       <h4 id={title} tabindex="-1" ref={(element) => (heading = element)}>
         {props.single
           ? strings.team.global.makeAgent
@@ -114,27 +317,52 @@ export function CoreRoleForm(props: {
         busy={busy()}
         fixedName={props.single ? strings.terminal.role.title : undefined}
         submitLabel={submitLabel()}
+        submitDisabled={sandboxBlocked() || naming()}
         onCancel={props.onClose}
         onSubmit={({ area, name }) => {
           key ??= `role-${area}-${newOpId()}`;
           const source = resume();
           if (source && !confirmed()) return;
-          const id = selectedAccount();
-          const chosenModel = model().trim();
-          const chosenEffort = effort();
+          // A pause that came during the press is drawn after it.
+          if (isPaused(launch.preview()) && !shownPaused()) return;
+          const id = selectedAccount(shownAccounts());
+          const expected = shownPlanAccount();
+          // The plan may give an account by now, with a client nobody saw: this press only asks.
+          if (!source && !id && planMode() !== "none" && !expected) {
+            setAsked((times) => times + 1);
+            unnamed.made();
+            return;
+          }
+          const chosenModel = byPlan() ? "" : model().trim();
+          const chosenEffort = byPlan() ? "" : effort();
+          pressed = true;
           props.controls.mutateRole(
             "agent.start",
             {
               project_id: props.controls.projectId(),
               role: { key: props.single ? "agent" : key, title: name },
-              client: client(),
+              client: startClient(),
+              ...(sandbox() ? { sandbox: mode() } : {}),
+              ...profilePatch(startClient(), saved(), {
+                language: language(),
+                permission: permission(),
+              }),
               ...(source
                 ? { resume_from_session: { ...source, confirm_stop: true } }
                 : {
-                    cwd: { kind: "project" },
-                    ...(id ? { account_id: id } : {}),
+                    cwd: folder()
+                      ? { kind: "worktree", worktree_id: folder() }
+                      : { kind: "project" },
+                    ...(id
+                      ? { account_id: id }
+                      : expected
+                        ? { expect_account_id: expected }
+                        : {}),
                     ...(chosenModel ? { model: chosenModel } : {}),
                     ...(chosenEffort ? { effort: chosenEffort } : {}),
+                    ...(managed() && writesInDialogue(startClient())
+                      ? { managed: true }
+                      : {}),
                   }),
             },
             () => props.onClose(),
@@ -177,8 +405,8 @@ export function CoreRoleForm(props: {
             <p id={confirmStopHintId}>{live.confirmStopHint}</p>
           </div>
         </Show>
-        <Show when={!resume()}>
-          <div class="single-agent-fields">
+        <div class="single-agent-fields">
+          <Show when={!resume()}>
             <div class="single-agent-field">
               <label for={clientId}>{text.client}</label>
               <Dropdown
@@ -204,10 +432,11 @@ export function CoreRoleForm(props: {
               <Dropdown
                 id={accountId}
                 label={text.account}
+                describedBy={planLine() ? planPickId : undefined}
                 value={selectedAccount()}
                 disabled={busy()}
                 options={[
-                  { value: "", label: text.launchOrder },
+                  { value: "", label: firstAccount() },
                   ...accounts().map((entry) => ({
                     value: entry.id,
                     label: entry.label,
@@ -215,40 +444,145 @@ export function CoreRoleForm(props: {
                 ]}
                 onChange={setAccount}
               />
+              <Show when={planLine()}>
+                {(line) => (
+                  <small id={planPickId} class="handover-why">
+                    {line()}
+                  </small>
+                )}
+              </Show>
+              {/* The plan's item says it itself. */}
+              <Show when={selectedAccount() && shownPaused()}>
+                <small class="handover-why">
+                  {strings.accounts.plan.paused}
+                </small>
+              </Show>
             </div>
             <ModelPicker
               live={options}
               model={model()}
               effort={effort()}
               disabled={busy()}
+              planned={byPlan()}
               onModel={(value) => {
                 setModel(value);
                 setEffort("");
               }}
               onEffort={setEffort}
             />
+          </Show>
+          <HooksQuestion live={options} />
+          <div class="worktree-sandbox-row">
+            <WorktreeSandboxField
+              value={mode()}
+              busy={busy()}
+              capability={props.controls.worktreeSandbox()}
+              linked={linked()}
+              fixedCheckout={Boolean(resume())}
+              change={setSandbox}
+            />
+            <Show
+              when={
+                mode() === "worktree" &&
+                !resume() &&
+                props.controls.worktreeSandbox()?.available
+              }
+            >
+              <div class="single-agent-field">
+                <label for={folderId}>{strings.terminal.checkout}</label>
+                <Dropdown
+                  id={folderId}
+                  label={strings.terminal.checkout}
+                  value={folder()}
+                  disabled={busy()}
+                  options={[
+                    { value: "", label: strings.terminal.mainCheckout },
+                    ...props.controls
+                      .worktrees()
+                      .map((tree) => ({ value: tree.id, label: tree.path })),
+                  ]}
+                  onChange={setFolder}
+                />
+              </div>
+            </Show>
+            <RoleProfileFields
+              client={startClient()}
+              language={shownLanguage(
+                startClient(),
+                saved().language,
+                language(),
+              )}
+              permission={shownPermission(
+                startClient(),
+                saved().permission,
+                permission(),
+              )}
+              busy={busy()}
+              folderTrustOff={props.controls.folderTrustOff()}
+              clientPrompts={clientPrompts()}
+              warningId={warningId}
+              changeLanguage={setLanguage}
+              changePermission={setPermission}
+            />
           </div>
-        </Show>
+          <PermissionWarning
+            id={warningId}
+            client={startClient()}
+            value={shownPermission(
+              startClient(),
+              saved().permission,
+              permission(),
+            )}
+            folderTrustOff={props.controls.folderTrustOff()}
+            clientPrompts={clientPrompts()}
+          />
+          <Show when={!resume() && writesInDialogue(startClient())}>
+            <SettingsSwitch
+              class="single-agent-managed"
+              label={strings.terminal.dialogue.composer.enable}
+              hint={strings.terminal.dialogue.composer.enableHint}
+              checked={managed()}
+              onChange={setManaged}
+              disabled={busy()}
+            />
+          </Show>
+        </div>
       </RoleForm>
+      <Show when={unnamedWhy()}>
+        {(why) => <PressNote presses={asked()}>{why()}</PressNote>}
+      </Show>
       <Show when={!props.hideOperation}>
-        <Show when={props.controls.action.running()}>
+        <ManagedLaunchNotice controls={props.controls} />
+        <Show
+          when={
+            props.controls.action.running() &&
+            !props.controls.managedPreparing()
+          }
+        >
           <Progress
             action={props.controls.action}
             what={strings.team.roster.live.starting}
           />
         </Show>
-        <Show when={props.controls.action.error()}>
+        <Show when={props.controls.operationError()}>
           {(error) => (
-            <Show
-              when={resume() && adoptionReason(error())}
-              fallback={<ErrorMessage error={error()} />}
+            <div
+              class="core-role-refusal"
+              ref={(element) => (refusal = element)}
             >
-              {(message) => (
-                <p class="core-error" role="alert">
-                  {message()}
-                </p>
-              )}
-            </Show>
+              <Show
+                when={resume() && adoptionReason(error())}
+                fallback={
+                  <StartError controls={props.controls} error={error()} />
+                }
+              >
+                {(message) => (
+                  <p class="core-error" role="alert">
+                    {message()}
+                  </p>
+                )}
+              </Show>
+            </div>
           )}
         </Show>
       </Show>

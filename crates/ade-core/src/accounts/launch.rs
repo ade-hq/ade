@@ -6,14 +6,14 @@ use std::{
     sync::Mutex,
 };
 
-use super::{Result, detection, get, home_state, invalid, select, store_error, unusable};
+use super::{Result, detection, get, invalid, select, store_error, unusable};
 use crate::{
     store::{AccountRecord, Store},
     supervisor::Service,
     wire::{
         accounts::{
             Account, AccountBinding, AccountClient, AccountKind, HomeLocation, HomeOrigin,
-            HomeState, ResolveArgs, ResolvedBy, SignInState,
+            ResolveArgs, ResolvedBy, SignInState,
         },
         common::{ErrorCode, Principal},
     },
@@ -112,7 +112,7 @@ impl Service {
         explicit: Option<&[AccountBinding]>,
         previous: Option<Vec<AccountBinding>>,
     ) -> Result<Vec<AccountBinding>> {
-        let live = store.accounts().map_err(store_error)?;
+        let live = store.registered_accounts().map_err(store_error)?;
         let mut bindings = Vec::new();
         for choice in explicit.unwrap_or_default() {
             if bindings
@@ -173,12 +173,15 @@ impl Service {
                 .iter()
                 .filter_map(|binding| match self.bound_account(&store, env, binding) {
                     Err(error) if skip_unusable(binding, error.code) => None,
-                    result => Some(result),
+                    result => Some(result.map(|row| (binding, row))),
                 })
                 .collect::<Result<Vec<_>>>()?
         };
-        for row in rows {
-            self.refresh_before_launch(row, Some(principal))?;
+        for (binding, row) in rows {
+            match self.refresh_before_launch(row, Some(principal)) {
+                Err(error) if skip_unusable(binding, error.code) => {}
+                result => result?,
+            }
         }
         Ok(())
     }
@@ -290,6 +293,7 @@ impl Service {
     pub(crate) fn apply_qwen_runtime(&self, env: &mut Environment, account_id: &str) -> Result<()> {
         let store = self.store_handle().ok_or_else(crate::ipc::internal)?;
         let row = get(&store.lock().expect("store poisoned"), account_id)?;
+        self.require_account_home(&row)?;
         self.set_qwen_runtime(env, &row.account)
     }
 
@@ -385,6 +389,9 @@ impl Service {
     /// refused with `store_unavailable`: it would otherwise run on its own database and split
     /// the history.
     pub(crate) fn codex_sqlite(&self, row: &AccountRecord) -> Result<Option<PathBuf>> {
+        if row.account.client == AccountClient::Codex {
+            self.require_account_home(row)?;
+        }
         let unavailable = || unusable(&row.account.id, "store_unavailable");
         if !self.codex_store_home(row).map_err(|()| unavailable())? {
             return Ok(None);
@@ -422,16 +429,32 @@ impl Service {
         if detection::program(&self.platform, binding.client, env).is_none() {
             return Err(unusable(&binding.account_id, "client_not_installed"));
         }
-        if home_state(row.canonical.as_path()) != HomeState::Ok {
-            return Err(unusable(&binding.account_id, "home_missing"));
-        }
+        self.require_account_home(&row)?;
         Ok(row)
     }
 }
 
 impl Service {
+    pub(crate) fn history_session_allowed(
+        &self,
+        store: &Store,
+        client: AccountClient,
+        session: &str,
+    ) -> Result<bool> {
+        let Some(id) = store
+            .history_session_account(client, session)
+            .map_err(store_error)?
+        else {
+            return Ok(true);
+        };
+        Ok(store.account(&id).map_err(store_error)?.is_some_and(|row| {
+            row.account.client == client && self.check_account_home(&row).is_ok()
+        }))
+    }
+
     /// Resolve shared history without provisioning folders during discovery.
     pub(crate) fn shared_history(&self, row: &AccountRecord) -> Option<PathBuf> {
+        self.require_account_home(row).ok()?;
         let folder = match row.account.client {
             AccountClient::Codex
                 if self.codex_store_home(row).ok()? && self.codex_links_intact(row) =>
@@ -442,5 +465,172 @@ impl Service {
             _ => return None,
         };
         Some(self.accounts_dir().join(folder))
+    }
+
+    /// A plain transcript lookup must not read through a known broken registration.
+    /// An independently verified account can still use its own or shared history.
+    pub(crate) fn plain_history_allowed(
+        &self,
+        accounts: &[AccountRecord],
+        client: AccountClient,
+        home: &Path,
+    ) -> bool {
+        let paths = self.platform.paths.as_ref();
+        let canonical = paths.canonicalize(home).ok();
+        let file_id = paths.file_id(home).ok();
+        !accounts.iter().any(|row| {
+            let same_identity = file_id.as_ref() == Some(&row.file_id);
+            if row.profile_retired && same_identity {
+                return true;
+            }
+            if row.account.client != client || (row.removed_at.is_some() && !row.profile_retired) {
+                return false;
+            }
+            let registered_path = Path::new(&row.account.home.path);
+            let same_path = registered_path == home
+                || row.canonical.as_path() == home
+                || canonical.as_ref() == Some(&row.canonical)
+                || (canonical.is_some() && paths.canonicalize(registered_path).ok() == canonical);
+            if row.profile_retired {
+                return same_path && file_id.is_none();
+            }
+            (same_path || same_identity) && self.check_account_home(row).is_err()
+        })
+    }
+}
+
+impl AccountRecord {
+    /// Recheck the recorded identity after selection. Only ADE-managed storage may
+    /// extend a writable home. An inherited runtime or SQLite setting is not a grant.
+    pub fn sandbox_storage(
+        &self,
+        paths: &dyn ade_platform::Paths,
+        env: &Environment,
+        shared_history: Option<&Path>,
+    ) -> std::io::Result<Vec<PathBuf>> {
+        let moved = || std::io::Error::other("The selected client home or shared storage changed");
+        let home = self.canonical.as_path();
+        if paths.file_id(home).ok().as_ref() != Some(&self.file_id)
+            || paths
+                .canonicalize(Path::new(&self.account.home.path))
+                .ok()
+                .as_ref()
+                != Some(&self.canonical)
+        {
+            return Err(moved());
+        }
+        let mut grants = vec![home.to_owned()];
+        let Some(store) = shared_history else {
+            return Ok(grants);
+        };
+        // An ancestor such as XDG_DATA_HOME can be a link. The managed
+        // directory itself must still be a directory, as at provisioning.
+        if !store.symlink_metadata()?.is_dir() {
+            return Err(moved());
+        }
+        let store = store.canonicalize()?;
+        let (key, runtime) = match self.account.client {
+            AccountClient::Codex => {
+                for name in CODEX_LINKED {
+                    let expected = store.join(name);
+                    if home.join(name).canonicalize()? != expected {
+                        return Err(moved());
+                    }
+                    grants.push(expected);
+                }
+                (CODEX_SQLITE_VARIABLE, store.join(CODEX_SQLITE_FOLDER))
+            }
+            AccountClient::QwenCode => (QWEN_RUNTIME_VARIABLE, store),
+            _ => return Err(moved()),
+        };
+        if env.get(OsStr::new(key)) != Some(runtime.as_os_str()) {
+            return Err(moved());
+        }
+        grants.push(runtime);
+        Ok(grants)
+    }
+}
+
+#[test]
+fn sandbox_storage_checks_canonical_managed_history_and_runtime() {
+    use std::fs;
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let paths = ade_platform::fake::test_paths(&root, "storage").unwrap();
+    let data = root.join("data");
+    let alias = root.join("alias");
+    fs::create_dir(&data).unwrap();
+    paths.link_directory(&data, &alias).unwrap();
+    for (client, folder, variable) in [
+        (
+            AccountClient::Codex,
+            CODEX_STORE_FOLDER,
+            CODEX_SQLITE_VARIABLE,
+        ),
+        (
+            AccountClient::QwenCode,
+            QWEN_RUNTIME_FOLDER,
+            QWEN_RUNTIME_VARIABLE,
+        ),
+    ] {
+        let home = root.join("homes").join(folder);
+        let store = data.join(folder);
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir(&store).unwrap();
+        let mut record = super::new_account(
+            client,
+            "fixture".into(),
+            AccountKind::Subscription,
+            super::Home {
+                path: home.to_str().unwrap().to_owned(),
+                canonical: paths.canonicalize(&home).unwrap(),
+                file_id: paths.file_id(&home).unwrap(),
+                location: HomeLocation::Ade,
+            },
+            1,
+        );
+        record.account.home.origin = HomeOrigin::Created;
+        let mut expected = vec![home.clone()];
+        let runtime = if client == AccountClient::Codex {
+            for name in CODEX_LINKED {
+                fs::create_dir(store.join(name)).unwrap();
+                paths
+                    .link_directory(&store.join(name), &home.join(name))
+                    .unwrap();
+                expected.push(store.join(name));
+            }
+            let sqlite = store.join(CODEX_SQLITE_FOLDER);
+            fs::create_dir(&sqlite).unwrap();
+            sqlite
+        } else {
+            store
+        };
+        let mut env = Environment::new();
+        env.set(variable, &runtime);
+        expected.push(runtime);
+        let grants = |env: &Environment| {
+            record.sandbox_storage(paths.as_ref(), env, Some(&alias.join(folder)))
+        };
+        assert_eq!(grants(&env).unwrap(), expected);
+        env.set(variable, &root);
+        assert!(grants(&env).is_err());
+        env.set(variable, expected.last().unwrap());
+        if client == AccountClient::QwenCode {
+            let managed = data.join(folder);
+            let redirected = managed.with_extension("redirected");
+            fs::rename(&managed, &redirected).unwrap();
+            paths.link_directory(&redirected, &managed).unwrap();
+            env.set(variable, &redirected);
+            assert!(grants(&env).is_err());
+            fs::remove_file(&managed).unwrap();
+            fs::rename(&redirected, &managed).unwrap();
+            env.set(variable, expected.last().unwrap());
+        }
+        fs::rename(&home, home.with_extension("old")).unwrap();
+        fs::create_dir(&home).unwrap();
+        assert!(grants(&env).is_err());
     }
 }

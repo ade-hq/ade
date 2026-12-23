@@ -40,6 +40,7 @@ import {
   createSingleStartSelection,
 } from "../core/SingleAgent";
 import { CoreWorktreeTab } from "../core/WorktreePanel";
+import { taskFolder } from "../core/worktree-people";
 import {
   ProjectsSourceContext,
   leadingAgentTerminal,
@@ -63,6 +64,7 @@ import { TabSlot } from "../overview/TabSlot";
 import { WorktreeTab } from "../overview/WorktreeTab";
 import { ProjectHeader } from "../shell/ProjectHeader";
 import { strings } from "../strings";
+import type { TaskPlaces } from "../team/PartyLink";
 import { createProjectTeam, roleTask } from "../team/project-team";
 import { OwnerPages } from "../team/OwnerPages";
 import { ProjectTabBar, createProjectTabs } from "../team/ProjectTabs";
@@ -192,6 +194,52 @@ export function ProjectPage(props: {
     terminals.setChosen(id);
     if (view) terminals.setRoleView(view);
     tabs.select("terminals");
+  };
+  // ADE-486: a task, its roles' terminals and its folder lead to each other.
+  // The control that was pressed is on a tab hidden by then, so the focus
+  // goes to where the press led.
+  const showTerminal = (id: string) => {
+    openTerminal(id, "terminal");
+    focusWhen(() =>
+      article?.querySelector<HTMLElement>(
+        `[role="tab"][data-terminal="${CSS.escape(id)}"]`,
+      ),
+    );
+  };
+  const taskPlaces: TaskPlaces = {
+    terminal(roleId) {
+      const id = roster
+        ?.terminals()
+        .find((terminal) => terminal.agent?.role_id === roleId)?.id;
+      return id ? () => showTerminal(id) : undefined;
+    },
+    folder(task) {
+      if (!core) return null;
+      const found = taskFolder(task, core.worktrees(projectId));
+      if (!found || typeof found === "string") return found;
+      return {
+        name: folderName(found),
+        open() {
+          tabs.select("worktree");
+          focusWhen(() => {
+            const row = article?.querySelector<HTMLElement>(
+              `[data-worktree="${CSS.escape(found.id)}"]`,
+            );
+            // Only while it is where the press led: a click in a row that
+            // could always take the focus would outline it.
+            if (row && !row.hasAttribute("tabindex")) {
+              row.tabIndex = -1;
+              row.addEventListener(
+                "blur",
+                () => row.removeAttribute("tabindex"),
+                { once: true },
+              );
+            }
+            return row;
+          });
+        },
+      };
+    },
   };
   function renderAgentSections(roles: () => JSX.Element) {
     if (!core) return roles();
@@ -465,11 +513,13 @@ export function ProjectPage(props: {
           onLink={(open) => (openTeam = open)}
           agentsLayout={hasOwnerPages() ? renderAgentSections : undefined}
           rolesOpen={rolesOpen()}
+          places={taskPlaces}
           agentsLive={
             terminals && roster && roleAdoption ? (
               <CoreRoster
                 controls={terminals}
                 roster={roster}
+                sandbox={props.project.sandbox}
                 adoption={roleAdoption}
                 onOpen={openTerminal}
                 adding={adding()}
@@ -612,6 +662,10 @@ export function ProjectPage(props: {
               core={core}
               project={props.project}
               open={props.active && tabs.selected() === "worktree"}
+              tasks={
+                team.failed() ? "failed" : (team.settled()?.team.tasks ?? null)
+              }
+              links={{ terminal: showTerminal, task: links.onTask }}
             />
           ) : (
             <WorktreeTab project={props.project} />

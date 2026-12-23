@@ -148,6 +148,7 @@ pub(crate) fn launch(
             vec![AdapterNote::SessionPending]
         },
         gate_stop: None,
+        profile: None,
     };
     let generation = Generation::launched(LaunchedGeneration {
         binding,
@@ -175,6 +176,7 @@ pub(crate) fn launch(
         generation,
         settings: None,
         files: Vec::new(),
+        texts: Vec::new(),
         recorded,
     })
 }
@@ -204,6 +206,31 @@ pub(crate) fn install_notify(spec: &mut LaunchSpec, owner_home: &Path, executabl
         .splice(0..0, ["-c".into(), format!("notify={array}").into()]);
 }
 
+const INSTRUCTIONS: &str = "developer_instructions=";
+
+/// The one key ADE adds to, in the person's `config.toml` or in ADE's own argument.
+#[derive(serde::Deserialize)]
+struct Instructions {
+    developer_instructions: Option<String>,
+}
+
+/// The person's own `developer_instructions` in the `config.toml` of this launch's home, which a
+/// value on the command line hides. `Err`: the file is there and cannot be read, or its value is
+/// no text.
+fn owner_instructions(spec: &LaunchSpec, owner_home: &Path) -> io::Result<Option<String>> {
+    let path = spec
+        .cwd
+        .join(codex_home(spec, owner_home))
+        .join("config.toml");
+    match std::fs::read_to_string(path) {
+        Ok(source) => toml::from_str::<Instructions>(&source)
+            .map(|config| config.developer_instructions)
+            .map_err(io::Error::other),
+        Err(failure) if failure.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(failure) => Err(failure),
+    }
+}
+
 fn codex_home(spec: &LaunchSpec, owner_home: &Path) -> PathBuf {
     spec.env
         .get(OsStr::new("CODEX_HOME"))
@@ -212,6 +239,60 @@ fn codex_home(spec: &LaunchSpec, owner_home: &Path) -> PathBuf {
 }
 
 impl LaunchPlan {
+    /// Add `text` to the one `developer_instructions` of this launch: Codex reads the last value
+    /// only, so the person's own, the answer language and the introduction share it, in this
+    /// order. The record shows `shown` for the text and nothing of the person's. `Err`: theirs
+    /// cannot be read, and nothing was changed.
+    pub(super) fn add_instructions(
+        &mut self,
+        text: &str,
+        shown: &str,
+        owner_home: &Path,
+    ) -> io::Result<()> {
+        let ours = self
+            .spec
+            .args
+            .windows(2)
+            .position(|pair| {
+                pair[0] == "-c"
+                    && pair[1]
+                        .to_str()
+                        .is_some_and(|value| value.starts_with(INSTRUCTIONS))
+            })
+            .map(|at| at + 1);
+        let before = match ours.and_then(|at| self.spec.args[at].to_str()) {
+            Some(value) => {
+                toml::from_str::<Instructions>(value)
+                    .map_err(io::Error::other)?
+                    .developer_instructions
+            }
+            None => owner_instructions(&self.spec, owner_home)?,
+        };
+        let joined = match before.filter(|before| !before.trim().is_empty()) {
+            Some(before) => format!("{before}\n\n{text}"),
+            None => text.to_owned(),
+        };
+        let value = format!("{INSTRUCTIONS}{}", toml::Value::String(joined));
+        let Some(at) = ours else {
+            self.insert_args(
+                0,
+                ["-c".into(), value.into()],
+                ["-c", &format!("{INSTRUCTIONS}{shown}")],
+            );
+            return Ok(());
+        };
+        self.spec.args[at] = value.into();
+        if let Some(recorded) = self.recorded["args"].as_array_mut().and_then(|args| {
+            args.iter_mut().find(|arg| {
+                arg.as_str()
+                    .is_some_and(|value| value.starts_with(INSTRUCTIONS))
+            })
+        }) {
+            *recorded = format!("{}{shown}", recorded.as_str().unwrap_or(INSTRUCTIONS)).into();
+        }
+        Ok(())
+    }
+
     /// A Codex launch (adapters.md 4.3).
     pub fn build_codex(request: LaunchRequest<'_>, env: Environment, at: i64) -> io::Result<Self> {
         launch(request, env, at)
@@ -232,10 +313,10 @@ impl LaunchPlan {
     }
 }
 
-fn supports_scoped_hooks(version: &str) -> bool {
-    let Some(number) = version.trim().strip_prefix("codex-cli ") else {
-        return false;
-    };
+/// Takes Codex's own version line and the bare number the version cache keeps.
+pub(crate) fn supports_scoped_hooks(version: &str) -> bool {
+    let version = version.trim();
+    let number = version.strip_prefix("codex-cli ").unwrap_or(version);
     let mut parts = number.split('.');
     matches!(
         (

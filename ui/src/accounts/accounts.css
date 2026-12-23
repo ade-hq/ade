@@ -12,7 +12,8 @@
 
 .accounts h3,
 .accounts h4,
-.accounts h5 {
+.accounts h5,
+.accounts h6 {
   margin: 0;
   font-weight: 650;
 }
@@ -21,7 +22,7 @@
   font-size: var(--text-md);
 }
 
-.accounts h5 {
+.accounts :is(h5, h6) {
   font-size: var(--text-sm);
 }
 
@@ -330,6 +331,80 @@
   user-select: all;
 }
 
+/* The person's own skills and rules */
+
+.own-skills {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding-block-start: var(--space-3);
+  border-block-start: 1px solid var(--border);
+}
+
+.own-skills p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+/* A name breaks at its own hyphens, dots and slashes; only a single part
+   longer than the whole line breaks inside. */
+.own-skills-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.own-skills :is(.muted, .path) > .own-skills-name {
+  font-weight: inherit;
+}
+
+.own-skills-items,
+.own-skills-accounts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  gap: var(--space-2) var(--space-4);
+  align-items: start;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.own-skills-accounts {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.own-skills-group {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.own-skills-warning {
+  display: grid;
+  flex: 1 1 100%;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.own-skills-group > h6 {
+  color: var(--text-muted);
+}
+
+.own-skills-accounts {
+  gap: var(--space-3);
+}
+
+.own-skills-accounts > li > .account-actions,
+.own-skills-accounts > li > .core-confirm {
+  margin-block-start: var(--space-2);
+}
+
+.own-skills-items > li,
+.own-skills-accounts > li {
+  display: grid;
+  min-inline-size: 0;
+}
+
 /* The add, create and edit form (core.css .core-form) */
 
 .accounts-form {
@@ -374,8 +449,8 @@
   font-weight: 600;
 }
 
-.accounts-form .accounts-choice label,
-.accounts-form .accounts-check {
+:is(.accounts-form, .accounts-generator) .accounts-choice label,
+:is(.accounts-form, .accounts-generator) .accounts-check {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -384,17 +459,6 @@
   font-size: var(--text-sm);
   font-weight: 400;
   cursor: pointer;
-}
-
-.accounts-form input[type="radio"],
-.accounts-form input[type="checkbox"] {
-  flex-shrink: 0;
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
-  min-block-size: 0;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent-primary);
 }
 
 /* The project page: the accounts a start uses, and the open tab's */
@@ -535,7 +599,7 @@
 }
 
 .project-account-fields .check > input {
-  width: auto;
+  width: 1.25rem;
 }
 
 /* The found folders (FoundHomes), folded under «Найдено: N»: a folder is one
@@ -556,6 +620,12 @@
   padding-inline: var(--space-1);
   font-size: var(--text-sm);
   font-weight: 600;
+}
+
+.accounts-found-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
 }
 
 .accounts-found .candidates[hidden] {
@@ -824,7 +894,7 @@
   overflow: auto;
 }
 
-.account-import :is(fieldset, article, label, code, p, h4, select) {
+.account-import :is(fieldset, article, label, code, p, h4) {
   min-inline-size: 0;
 }
 
@@ -843,6 +913,21 @@
   gap: var(--space-2);
 }
 
+.account-import .import-fields :is(p, ul) {
+  margin: 0;
+}
+
+.account-import .import-fields ul {
+  display: grid;
+  gap: var(--space-1);
+  padding-inline-start: var(--space-4);
+}
+
+.account-import section.import-fields {
+  display: grid;
+  gap: var(--space-2);
+}
+
 .account-import .import-row {
   padding: var(--space-3);
   border: 1px solid var(--border);
@@ -854,13 +939,31 @@
 }
 
 .account-import input[type="checkbox"] {
-  min-block-size: 0;
   margin-inline-end: var(--space-2);
 }
 
-.account-import :is(input:not([type="checkbox"]), select) {
+.account-import .import-answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+}
+
+.account-import .import-answer label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: var(--touch-target);
+  cursor: pointer;
+}
+
+.account-import input:not([type="checkbox"], [type="radio"]) {
   display: block;
   max-inline-size: 100%;
+}
+
+/* Saving the rules again stands on a line of its own, as wide as the button under it. */
+.account-import button.primary {
+  justify-content: center;
 }
 
 .account-import .core-form-actions {
