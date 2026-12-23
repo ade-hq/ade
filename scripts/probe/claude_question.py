@@ -15,7 +15,7 @@ INPUT = {"questions": [{"question": QUESTION, "header": "Colour", "multiSelect":
     {"label": "Amber", "description": "Warm yellow"}]}]}
 EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PermissionDenied",
           "Notification", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "Elicitation",
-          "Stop", "StopFailure", "SessionEnd"]
+          "Stop", "StopFailure", "SessionEnd", "Interrupt"]
 START = time.monotonic()
 asked = threading.Event()
 
@@ -134,7 +134,8 @@ env = {"HOME": str(home), "PATH": os.environ["PATH"], "TERM": "xterm-256color", 
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(work)
-    os.execve(CLAUDE, [CLAUDE, "--settings", str(root / "settings.json")], env)
+    os.execve(CLAUDE, [CLAUDE, "--settings", str(root / "settings.json")]
+              + (["--permission-mode", "default"] if CASE.endswith("-default") else []), env)
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
 screen = pyte.Screen(120, 40)
 stream = pyte.ByteStream(screen)
@@ -200,7 +201,7 @@ else:
     # No key for 15 s: the permission_prompt notification is timed from the last key.
     pump(15)
     show("question left alone for 15 s")
-    if CASE == "esc":
+    if CASE.startswith("esc"):
         key("Escape", b"\x1b")
     else:
         key("Down", b"\x1b[B")
