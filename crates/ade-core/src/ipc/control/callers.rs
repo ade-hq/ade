@@ -1,7 +1,7 @@
 //! Local caller identity and the lifetime of a role capability.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -62,7 +62,8 @@ struct Generation {
     project_id: String,
     tree: Arc<dyn ProcessTree>,
     capability: Option<Capability>,
-    connections: HashSet<ConnectionId>,
+    /// With the process behind each.
+    connections: HashMap<ConnectionId, u32>,
 }
 
 struct Capability {
@@ -82,6 +83,7 @@ pub(in crate::ipc) struct Binding {
     pub(in crate::ipc) peer_parent: Option<crate::homes::codex_process::ProcessStamp>,
     session: Option<[u8; 32]>,
     starting_peer: Option<u32>,
+    peer: u32,
 }
 
 pub(crate) fn availability(pty: &dyn PtySystem) -> ControlAvailability {
@@ -159,7 +161,7 @@ impl Roles {
                 project_id: project_id.to_owned(),
                 tree: child.tree.clone(),
                 capability: Some(capability),
-                connections: HashSet::new(),
+                connections: HashMap::new(),
             },
         );
         Ok(child)
@@ -226,7 +228,7 @@ impl Roles {
         let key = (terminal.to_owned(), generation);
         if let Some(entry) = roles.get_mut(&key) {
             entry.capability = None;
-            for conn in entry.connections.drain() {
+            for (conn, _) in entry.connections.drain() {
                 service.hub.close(conn, Fault::CapabilityRevoked);
             }
         }
@@ -297,7 +299,7 @@ impl Roles {
                 .get_mut(key)
                 .filter(|entry| entry.capability.is_some())
                 .ok_or(Fault::CapabilityRevoked)?;
-            entry.connections.insert(conn);
+            entry.connections.insert(conn, binding.peer);
         }
         Ok(())
     }
@@ -312,6 +314,21 @@ impl Roles {
         {
             entry.connections.remove(&conn);
         }
+    }
+
+    /// The processes behind these connections of a tab.
+    pub(crate) fn peers(
+        &self,
+        terminal: &str,
+        generation: u64,
+        connections: &[ConnectionId],
+    ) -> Vec<u32> {
+        let live = self.live.lock().expect("role capabilities poisoned");
+        let Some(entry) = live.get(&(terminal.to_owned(), generation)) else {
+            return Vec::new();
+        };
+        let peer = |conn| entry.connections.get(conn).copied();
+        connections.iter().filter_map(peer).collect()
     }
 
     fn authenticated_role(
@@ -385,12 +402,16 @@ pub(in crate::ipc) fn local(
         };
     }
     let pid = pid.ok_or_else(|| unauthenticated(Reason::PeerGone))?;
+    // Before `ready` recovery has not named the surviving roles yet, so each request looks again. A
+    // degraded core can still get there: it opens a held store once it is free (core-ipc 6.2).
+    // The state is read before the check. Read after it, it could already be `ready` although the
+    // check came too early to find the role, and the peer would keep the owner's rights.
+    if service.status_data().core.state != crate::wire::common::CoreState::Ready {
+        binding.starting_peer = Some(pid);
+    }
     service
         .control_roles
         .check_recovered(service, pid, scheme)?;
-    if service.status_data().core.state == crate::wire::common::CoreState::Starting {
-        binding.starting_peer = Some(pid);
-    }
     if let Some((key, role_id, project_id)) = service
         .control_roles
         .authenticated_role(pid, scheme, proof)?
@@ -414,6 +435,7 @@ pub(in crate::ipc) fn local(
         principal.project_id = Some(project_id);
         principal.generation = Some(key.1);
         binding.generation = Some(key);
+        binding.peer = pid;
     } else if scheme == AuthScheme::CliApproval {
         principal.kind = PrincipalKind::Cli;
         if let Some(proof) = proof {
@@ -557,4 +579,140 @@ fn sandbox_is_visible_during_spawn_and_removed_on_failure() {
         .unwrap();
     assert!(roles.sandboxed(&key));
     assert!(!roles.sandboxed(&("tab".into(), 3)));
+}
+
+/// Event: the core opens a held store while an agent that outlived the previous core says hello.
+/// The hello looks for the agent's role before recovery has named it, and the core is ready before
+/// the hello ends.
+#[test]
+fn a_peer_checked_just_before_the_core_is_ready_is_checked_again() {
+    use std::{
+        net::Ipv4Addr,
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use ade_platform::{
+        BootId, ExactSurvivor, KillOutcome, PipedChild, PipedStdio, PlatformError, ProcessIdentity,
+        ProcessSupervisor, RecordedTree, Survivors, UserId,
+        fake::{self, FakeConfig},
+    };
+
+    use crate::{
+        ipc,
+        store::Store,
+        supervisor::{Options, run_service},
+        wire::common::CoreState,
+    };
+
+    const BOUND: Duration = Duration::from_secs(10);
+
+    /// Runs `during_first` inside the first check and answers it as before recovery, and every
+    /// later one as after it.
+    struct Processes {
+        delegate: Arc<dyn ProcessSupervisor>,
+        during_first: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    impl ProcessSupervisor for Processes {
+        fn recorded_cgroup_contains(&self, _path: &str, _pid: u32) -> Option<bool> {
+            let first = self.during_first.lock().unwrap().take();
+            let Some(during) = first else {
+                return Some(true);
+            };
+            during();
+            Some(false)
+        }
+
+        fn spawn_piped(
+            &self,
+            spec: &LaunchSpec,
+            stdio: PipedStdio,
+        ) -> Result<PipedChild, PlatformError> {
+            self.delegate.spawn_piped(spec, stdio)
+        }
+
+        fn find_survivors(
+            &self,
+            recorded: &[RecordedTree],
+        ) -> Result<Vec<Survivors>, PlatformError> {
+            self.delegate.find_survivors(recorded)
+        }
+
+        fn kill_survivor(&self, survivor: &ExactSurvivor) -> Result<KillOutcome, PlatformError> {
+            self.delegate.kill_survivor(survivor)
+        }
+
+        fn current(&self) -> Result<ProcessIdentity, PlatformError> {
+            self.delegate.current()
+        }
+
+        fn boot_id(&self) -> BootId {
+            self.delegate.boot_id()
+        }
+
+        fn current_user(&self) -> UserId {
+            self.delegate.current_user()
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let config = FakeConfig::new(root.path().canonicalize().unwrap());
+    let (mut platform, machine) = fake::platform(config).unwrap();
+    let previous = machine.another_instance();
+    let guard = previous.lifetime.acquire_instance().unwrap();
+    drop(Store::open(previous.paths.as_ref(), &guard).unwrap());
+    drop(guard);
+    let held = rusqlite::Connection::open(previous.paths.dirs().state.join("ade.sqlite3")).unwrap();
+    held.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+    let processes = Arc::new(Processes {
+        delegate: platform.processes.clone(),
+        during_first: Mutex::new(None),
+    });
+    platform.processes = processes.clone();
+    let (send, receive) = mpsc::sync_channel(1);
+    let core = thread::spawn(move || {
+        run_service(
+            platform,
+            Options::default(),
+            ipc::default_limits(),
+            Some(vec![Ipv4Addr::LOCALHOST]),
+            |service| send.send(service.clone()).unwrap(),
+        )
+    });
+    let service = receive.recv_timeout(BOUND).unwrap();
+    service.control_roles.recover("tab", 1, "survived");
+    let opening = service.clone();
+    *processes.during_first.lock().unwrap() = Some(Box::new(move || {
+        assert_eq!(opening.status_data().core.state, CoreState::Starting);
+        drop(held);
+        let deadline = Instant::now() + BOUND;
+        while opening.status_data().core.state != CoreState::Ready {
+            assert!(Instant::now() < deadline, "the core did not open its store");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }));
+
+    let hello: Hello = serde_json::from_value(serde_json::json!({
+        "t": "hello",
+        "protocol": {"versions": [1]},
+        "client": {"name": "test", "version": "1"},
+        "features": [],
+    }))
+    .unwrap();
+    let (principal, binding) = local(&service, &hello, Some(4242)).unwrap();
+    assert_eq!(service.status_data().core.state, CoreState::Ready);
+    assert!(matches!(
+        binding.caller(&service, &principal),
+        Err(Fault::ControlAuthentication(
+            Reason::CapabilityRequired,
+            None
+        ))
+    ));
+
+    drop(service);
+    machine.another_instance().lifetime.stop(BOUND).unwrap();
+    core.join().unwrap().unwrap();
 }

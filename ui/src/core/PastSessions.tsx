@@ -13,6 +13,7 @@ import type {
   Common_AccountClient,
   Terminals_PastSession,
 } from "../ipc/wire.generated";
+import { createPress, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { agents, type AgentProgram } from "../terminal/agents";
 import { plainHome } from "./moves";
@@ -23,10 +24,13 @@ type History = NonNullable<Result<"terminal.list">["past_sessions"]>;
 const text = strings.terminal.past;
 
 /** Scope a read to one opening of the form. A late answer for a different
- * client, project or connection must never select a session for this start. */
+ * client, project or connection must never select a session for this start.
+ * One that comes during a press is taken after it: the press starts what the
+ * form shows. */
 export function createPastSessions(
   controls: ProjectTerminalActions,
   client: () => Common_AccountClient | undefined,
+  hold: Hold,
 ) {
   const [revision, refresh] = createSignal(0);
   const scope = createMemo(() => {
@@ -85,9 +89,16 @@ export function createPastSessions(
       current = false;
     };
   });
-  const result = () => (answer()?.request === scope() ? answer() : undefined);
+  const shown = hold(() => ({
+    result: answer()?.request === scope() ? answer() : undefined,
+    chosen: chosen(),
+    fresh: fresh(),
+    carry: carry(),
+  }));
+  const result = () => shown().result;
   const history = () => result()?.history;
-  const selected = () => (history() && !fresh() ? chosen() : undefined);
+  const selected = () =>
+    history() && !shown().fresh ? shown().chosen : undefined;
   const plan = () => {
     const id = history()?.plan_account_id;
     return id !== selected()?.account_id ? id : undefined;
@@ -110,7 +121,7 @@ export function createPastSessions(
     failed: () => result()?.failed,
     rows: () => history()?.sessions,
     selected,
-    available: () => Boolean(history() && chosen()),
+    available: () => Boolean(history() && shown().chosen),
     setFresh(value: boolean) {
       setFresh(value);
       setCarry(false);
@@ -130,7 +141,7 @@ export function createPastSessions(
     plan,
     target,
     setCarry,
-    destination: () => (carry() ? target() : undefined),
+    destination: () => (shown().carry ? target() : undefined),
     resume() {
       const row = selected();
       if (!row) return;
@@ -315,7 +326,8 @@ export function TerminalSessionDialog(props: {
 }) {
   const heading = createUniqueId();
   const client = () => agents[props.program].client;
-  const picker = createPastSessions(props.controls, client);
+  const press = createPress();
+  const picker = createPastSessions(props.controls, client, press.hold);
   const [refused, setRefused] = createSignal(false);
   let dialog: HTMLDialogElement | undefined;
 
@@ -359,6 +371,7 @@ export function TerminalSessionDialog(props: {
   });
   const gateError = () =>
     gate() && checked()?.request === gate() ? checked()?.error : undefined;
+  const shownError = press.hold(gateError);
   const blocked = () =>
     !picker.ready() ||
     props.controls.busy() ||
@@ -411,6 +424,7 @@ export function TerminalSessionDialog(props: {
     >
       <form
         class="core-form"
+        onPointerDown={press.begin}
         onSubmit={(event) => {
           event.preventDefault();
           void submit();
@@ -428,7 +442,10 @@ export function TerminalSessionDialog(props: {
         <Show when={props.programBlock}>
           {(message) => <p role="alert">{message()}</p>}
         </Show>
-        <Show when={gateError()} fallback={refused() && props.operationError()}>
+        <Show
+          when={shownError()}
+          fallback={refused() && props.operationError()}
+        >
           {(error) => <ErrorMessage error={error()} />}
         </Show>
         <div class="core-form-actions">

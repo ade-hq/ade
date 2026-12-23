@@ -8,7 +8,7 @@ use crate::{
     claude::{Confirmation, StartSource},
     homes::codex_process::Recorded,
     ipc::receipts::Receipt,
-    pick::{Hold, Purpose},
+    pick::{Hold, PolicyError, Purpose},
     store::{
         AccountRecord, Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite,
         account_plan::EffectiveAccountPlan,
@@ -28,6 +28,7 @@ use crate::{
 const CRASH_EPISODES: u32 = 3;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
+use super::super::managed_plan::PAUSED;
 use super::*;
 
 /// What one due check of a waiting episode came to.
@@ -105,6 +106,7 @@ fn go_on(
     service: &Service,
     store: &SharedStore,
     episode: &Episode,
+    role: &AdapterRole,
     duty: bool,
 ) -> Result<(Choice, Option<String>)> {
     let (before, managed, line) = {
@@ -124,7 +126,8 @@ fn go_on(
                 .map_err(store_failure)?,
         )
     };
-    let mut choice = before.choose(service, episode, managed, duty);
+    let keeps_wait = crate::agents::open_wait::keeps(role, managed);
+    let mut choice = before.choose(service, episode, managed, duty, keeps_wait);
     if let Some((generation, at, turn)) = &line {
         let line = (*generation, *at, turn.as_deref());
         choice = before.after_line(service, episode, line, choice);
@@ -638,7 +641,7 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             role_location(service, &db, &project.id, &role_cwd(row))?
         };
-        let (choice, line) = go_on(service, store, episode, duty.is_some())?;
+        let (choice, line) = go_on(service, store, episode, role, duty.is_some())?;
         let mut launch = match plan_role(
             service,
             role.clone(),
@@ -728,7 +731,14 @@ impl Manager {
                 if admitted {
                     return Ok(Attempt::Failed(reason.map_or(code, str::to_owned)));
                 }
+                let policy = failure
+                    .details
+                    .get("reason")
+                    .and_then(|value| value.as_str());
                 Ok(match reason {
+                    _ if policy == Some(PAUSED) => wait(PAUSED, None, false),
+                    // Whether the project is paused is unknown until the file is repaired.
+                    _ if policy == Some(PolicyError::CODE) => wait(PolicyError::CODE, None, false),
                     Some("changed") => Attempt::Cancel("superseded"),
                     Some("stopped") => Attempt::Cancel("stopped"),
                     Some("policy") => Attempt::Cancel("authority_changed"),
@@ -772,18 +782,23 @@ impl Manager {
         let mut excluded = std::collections::BTreeSet::from([exact.source.clone()]);
         excluded.extend(managed_plan::needing_person(service, store, plan)?);
         let (kind, review) = managed_plan::active_route(store, &exact.role)?;
-        let asked = managed_plan::history::Asked::recovery(
-            &store.lock().expect("store poisoned"),
-            duty.map(|(_, receipt)| &receipt.request.principal),
-            op_id,
-            &exact.role,
-        )?;
+        let (asked, mut request) = {
+            let db = store.lock().expect("store poisoned");
+            let asked = managed_plan::history::Asked::recovery(
+                &db,
+                duty.map(|(_, receipt)| &receipt.request.principal),
+                op_id,
+                &exact.role,
+            )?;
+            let request = managed_plan::successor(&db, &exact.role, kind, &exact.source)?;
+            (asked, request)
+        };
         loop {
             let pick = match managed_plan::choose(
                 service,
                 store,
                 plan.clone(),
-                managed_plan::successor(&exact.role, kind, &exact.source, true),
+                request.clone(),
                 review.clone(),
                 exact.location.cwd.as_path(),
                 (excluded.clone(), Some(asked.clone())),
@@ -830,6 +845,9 @@ impl Manager {
                     if cause.code == ErrorCode::MoveNotSupported
                         || cause.code == ErrorCode::NotResumable =>
                 {
+                    if managed_plan::start_fresh_on(&mut request, &pick) {
+                        continue;
+                    }
                     self.managed_handover(
                         service,
                         store,
@@ -928,7 +946,7 @@ impl Manager {
             return Ok(Err(cause));
         }
         pick.apply(&mut role);
-        let (choice, line) = go_on(service, store, &admission.episode, duty.is_some())?;
+        let (choice, line) = go_on(service, store, &admission.episode, &role, duty.is_some())?;
         admission.line = line.is_some();
         let mut launch = match plan_role(
             service,

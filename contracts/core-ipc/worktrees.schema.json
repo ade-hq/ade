@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ade.invalid/core-ipc/v1/worktrees.schema.json",
   "title": "ADE core IPC v1: worktrees family",
-  "description": "worktree.list, worktree.create, worktree.remove (section 4.4), and with feature worktree_cleanup worktree.pin and worktree.cleanup.plan (section 4.4.9).",
+  "description": "worktree.list, worktree.create, worktree.remove (section 4.4), and with feature worktree_cleanup worktree.pin and worktree.cleanup.plan (section 4.4.9), and with feature worktree_changes worktree.changes (section 4.4.10).",
   "$defs": {
     "list_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
@@ -92,8 +92,20 @@
         "worktree_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
         "delete_branch": { "type": "boolean" },
         "confirm_external": { "type": "boolean" },
-        "ignored_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        "ignored_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "cleanup": {
+          "description": "A removal by the list: the branch and commit that the list showed, null for a detached or unborn folder. Only with feature worktree_cleanup (section 4.4.9).",
+          "type": "object",
+          "required": ["branch", "head"],
+          "properties": {
+            "branch": { "oneOf": [{ "$ref": "common.schema.json#/$defs/BranchName" }, { "type": "null" }] },
+            "head": { "oneOf": [{ "$ref": "common.schema.json#/$defs/CommitId" }, { "type": "null" }] }
+          },
+          "additionalProperties": false
+        }
       },
+      "if": { "required": ["cleanup"] },
+      "then": { "properties": { "delete_branch": false, "confirm_external": false, "ignored_digest": false } },
       "additionalProperties": false
     },
     "remove_request": {
@@ -106,13 +118,16 @@
       "type": "object",
       "required": ["kind", "ref", "commit"],
       "properties": {
-        "kind": { "enum": ["merged", "pushed", "unborn"] },
+        "kind": {
+          "description": "squashed comes only for a removal with cleanup: a merge receipt names this commit, and the main branch has the merge.",
+          "enum": ["merged", "pushed", "unborn", "squashed"]
+        },
         "ref": { "type": ["string", "null"], "maxLength": 255 },
         "commit": { "oneOf": [{ "$ref": "common.schema.json#/$defs/CommitId" }, { "type": "null" }] }
       },
       "allOf": [
         {
-          "if": { "properties": { "kind": { "enum": ["merged", "pushed"] } } },
+          "if": { "properties": { "kind": { "enum": ["merged", "pushed", "squashed"] } } },
           "then": {
             "properties": { "ref": { "type": "string", "minLength": 1 }, "commit": { "$ref": "common.schema.json#/$defs/CommitId" } }
           }
@@ -327,6 +342,92 @@
           }
         }
       }
+    },
+    "cleanup_log_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "worktree.cleanup.log" },
+        "args": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": {
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "before": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "RemovedBy": {
+      "description": "Who asked for a removal. automatic is the core's own pass. A role's key is null when its record is gone.",
+      "oneOf": [
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "enum": ["automatic", "owner", "phone"] } } },
+        {
+          "type": "object",
+          "required": ["kind", "key"],
+          "properties": { "kind": { "const": "role" }, "key": { "type": ["string", "null"] } }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "session"],
+          "properties": { "kind": { "const": "cli" }, "session": { "type": ["string", "null"] } }
+        }
+      ]
+    },
+    "CleanupLogEntry": {
+      "type": "object",
+      "required": ["op_id", "at", "path", "branch", "task_ids", "by", "outcome", "freed_bytes"],
+      "properties": {
+        "op_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "at": { "$ref": "common.schema.json#/$defs/Timestamp" },
+        "path": { "$ref": "common.schema.json#/$defs/DisplayPath" },
+        "branch": { "oneOf": [{ "$ref": "common.schema.json#/$defs/BranchName" }, { "type": "null" }] },
+        "task_ids": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+        "by": { "$ref": "#/$defs/RemovedBy" },
+        "outcome": { "enum": ["removed", "leftover", "failed"] },
+        "leftover_path": { "$ref": "common.schema.json#/$defs/DisplayPath" },
+        "code": { "description": "The error code of a removal that failed.", "type": "string", "minLength": 1 },
+        "freed_bytes": { "type": ["integer", "null"], "minimum": 0 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "outcome": { "const": "leftover" } } },
+          "then": { "required": ["leftover_path"] }
+        },
+        {
+          "if": { "properties": { "outcome": { "const": "failed" } } },
+          "then": { "required": ["code"] }
+        }
+      ]
+    },
+    "cleanup_log_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["entries", "next"],
+          "properties": {
+            "entries": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/CleanupLogEntry" } },
+            "next": { "oneOf": [{ "$ref": "common.schema.json#/$defs/Uuid7" }, { "type": "null" }] }
+          }
+        }
+      }
+    },
+    "changes_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "worktree.changes" },
+        "args": { "$ref": "common.schema.json#/$defs/worktree_changes_args" },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "changes_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "common.schema.json#/$defs/worktree_changes_result" } }
     }
   }
 }

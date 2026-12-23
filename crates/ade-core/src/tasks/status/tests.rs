@@ -5,14 +5,11 @@
 use std::{
     net::Ipv4Addr,
     sync::{Arc, mpsc::sync_channel},
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 
-use ade_platform::{
-    CoreLifetime,
-    fake::{self, FakeConfig},
-};
+use ade_platform::fake::{self, FakeConfig};
 use rusqlite::{Connection, params};
 use serde_json::Value;
 use uuid::Uuid;
@@ -21,7 +18,8 @@ use super::{flush_at, terminal_changed, terminal_changed_at};
 use crate::{
     events::{ConnectionId, Output},
     store::{Change, ProjectRecord},
-    supervisor::{Options, Service, StartError, now, run_service},
+    supervisor::{Options, Service, now, run_service},
+    tasks::tests::Running,
     wire::{
         agents::AdapterAgentMode,
         common::Topic,
@@ -32,10 +30,10 @@ use crate::{
 
 const BOUND: Duration = Duration::from_secs(10);
 
+/// The service goes first, as in `tasks::tests::Core`.
 struct Core {
     service: Arc<Service>,
-    lifetime: Arc<dyn CoreLifetime>,
-    thread: Option<JoinHandle<Result<(), StartError>>>,
+    _running: Running,
     _root: tempfile::TempDir,
 }
 
@@ -63,23 +61,13 @@ impl Core {
         }
         Self {
             service,
-            lifetime,
-            thread: Some(thread),
+            _running: Running::new(lifetime, thread),
             _root: root,
         }
     }
 
     fn database(&self) -> Connection {
         Connection::open(self.service.platform.paths.dirs().state.join("ade.sqlite3")).unwrap()
-    }
-}
-
-impl Drop for Core {
-    fn drop(&mut self) {
-        self.lifetime.stop(BOUND).unwrap();
-        if let Some(thread) = self.thread.take() {
-            thread.join().unwrap().unwrap();
-        }
     }
 }
 

@@ -114,8 +114,10 @@
   block-size: 0.875rem;
   margin: 0;
   margin-inline: -1.25rem 0.375rem;
-  accent-color: var(--accent-primary);
+  /* Always disabled: it shows the text's own state and is no control. */
+  border-style: solid;
   vertical-align: -0.125em;
+  cursor: inherit;
 }
 
 .markdown blockquote {

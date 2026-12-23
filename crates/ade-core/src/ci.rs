@@ -20,7 +20,31 @@ pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 #[derive(Default)]
 pub(crate) struct Cache {
     projects: Mutex<CacheState>,
-    next_read: Mutex<Option<Instant>>,
+    spacing: Mutex<ReadSpacing>,
+}
+
+/// The time between two CI reads of one core.
+struct ReadSpacing {
+    interval: Duration,
+    next: Option<Instant>,
+}
+
+impl Default for ReadSpacing {
+    fn default() -> Self {
+        Self {
+            interval: REFRESH_INTERVAL,
+            next: None,
+        }
+    }
+}
+
+impl ReadSpacing {
+    /// Takes the next turn: when the read may start.
+    fn take(&mut self, now: Instant) -> Instant {
+        let at = self.next.map_or(now, |next| next.max(now));
+        self.next = Some(at + self.interval);
+        at
+    }
 }
 
 #[derive(Default)]
@@ -66,9 +90,10 @@ impl Cache {
             return None;
         };
         let wait = self
-            .next_read
+            .spacing
             .lock()
             .expect("CI read spacing poisoned")
+            .next
             .map_or(Duration::ZERO, |at| {
                 at.saturating_duration_since(Instant::now())
             });
@@ -77,13 +102,21 @@ impl Cache {
 
     /// Both readers share the same spacing between refreshes, including across projects.
     pub(crate) fn wait_for_read(&self) {
-        let at = {
-            let mut next = self.next_read.lock().expect("CI read spacing poisoned");
-            let at = next.unwrap_or_else(Instant::now).max(Instant::now());
-            *next = Some(at + REFRESH_INTERVAL);
-            at
-        };
+        let at = self
+            .spacing
+            .lock()
+            .expect("CI read spacing poisoned")
+            .take(Instant::now());
         std::thread::sleep(at.saturating_duration_since(Instant::now()));
+    }
+
+    /// The cases that read CI many times from a fixture do not wait for GitHub's sake.
+    #[cfg(test)]
+    pub(crate) fn set_test_read_interval(&self, interval: Duration) {
+        self.spacing
+            .lock()
+            .expect("CI read spacing poisoned")
+            .interval = interval;
     }
 
     fn complete(
@@ -277,6 +310,19 @@ mod tests {
         assert_eq!(runs[0].branch, "main");
         assert_eq!(runs[0].status, CiStatus::Passed);
         assert_eq!(runs[0].duration_seconds, Some(120));
+    }
+
+    #[test]
+    fn a_core_keeps_three_seconds_between_two_ci_reads() {
+        let cache = Cache::default();
+        let mut spacing = cache.spacing.lock().unwrap();
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!(spacing.take(start), start);
+        assert_eq!(spacing.take(start), after(3));
+        assert_eq!(spacing.take(after(1)), after(6));
+        assert_eq!(spacing.take(after(20)), after(20));
+        assert_eq!(spacing.take(after(20)), after(23));
     }
 
     #[test]

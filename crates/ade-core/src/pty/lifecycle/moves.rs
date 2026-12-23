@@ -476,14 +476,30 @@ impl Manager {
         }
         excluded.extend(managed_plan::needing_person(service, store, &plan)?);
         let (kind, review) = managed_plan::active_route(store, &role)?;
-        let asked =
-            managed_plan::history::Asked::core(&store.lock().expect("store poisoned"), &role)?;
+        let (asked, mut request) = {
+            let db = store.lock().expect("store poisoned");
+            let from = source.account_id.as_str();
+            let request = match &boundary {
+                ManagedBoundary::Gate { .. } => managed_plan::successor(&db, &role, kind, from)?,
+                ManagedBoundary::Failback { account, left, .. } => {
+                    let to = (account.as_str(), *left);
+                    let back = managed_plan::failback(&db, &plan, &role, kind, from, to)?;
+                    let Some((request, others)) = back else {
+                        return Ok(false);
+                    };
+                    excluded.extend(others);
+                    request
+                }
+            };
+            let asked = managed_plan::history::Asked::core(&db, &role)?;
+            (asked, request)
+        };
         loop {
             let pick = match managed_plan::choose(
                 service,
                 store,
                 plan.clone(),
-                managed_plan::successor(&role, kind, &source.account_id, at_limit),
+                request.clone(),
                 review.clone(),
                 row.cwd_canonical.as_path(),
                 (excluded.clone(), Some(asked.clone())),
@@ -529,6 +545,9 @@ impl Manager {
                         check_resume_history(service, &adapter, &target, id).is_ok()
                     });
             if !same {
+                if managed_plan::start_fresh_on(&mut request, &pick) {
+                    continue;
+                }
                 let source = match boundary {
                     ManagedBoundary::Gate { .. } => super::handovers::ManagedSource::Gate,
                     ManagedBoundary::Failback { input, .. } => {
@@ -1006,16 +1025,19 @@ impl Manager {
                     }
                 }
                 let (kind, review) = managed_plan::active_route(store, &role)?;
-                let asked = managed_plan::history::Asked::core(
-                    &store.lock().expect("store poisoned"),
-                    &role,
-                )?;
+                let (asked, mut request) = {
+                    let db = store.lock().expect("store poisoned");
+                    (
+                        managed_plan::history::Asked::core(&db, &role)?,
+                        managed_plan::successor(&db, &role, kind, &source.account_id)?,
+                    )
+                };
                 loop {
                     let pick = match managed_plan::choose(
                         service,
                         store,
                         plan.clone(),
-                        managed_plan::successor(&role, kind, &source.account_id, true),
+                        request.clone(),
                         review.clone(),
                         row.cwd_canonical.as_path(),
                         (excluded.clone(), Some(asked.clone())),
@@ -1044,6 +1066,9 @@ impl Manager {
                         }
                         Err(error) if error.code == ErrorCode::Internal => return Err(error),
                         Ok(None) | Err(_) => {
+                            if managed_plan::start_fresh_on(&mut request, &pick) {
+                                continue;
+                            }
                             let account_id = account_id.clone();
                             let result = self.managed_handover(
                                 service,
@@ -1424,6 +1449,8 @@ pub(super) enum ManagedBoundary {
     },
     Failback {
         account: String,
+        /// The generation that left the account.
+        left: u64,
         input: Option<i64>,
         revision: crate::store::account_plan::AccountPlanRevision,
     },
@@ -1798,6 +1825,10 @@ impl Run {
         let started = Instant::now();
         {
             let db = self.store.lock().expect("store poisoned");
+            if !self.by_person() {
+                managed_plan::refuse_paused(&self.service, &db, &self.project)
+                    .map_err(Exit::Failed)?;
+            }
             let mut role = live_role(&db, &self.record.role_key).map_err(Exit::Failed)?;
             let row = role_terminal(&db, &role).map_err(Exit::Failed)?;
             let mode = if let Some(relaunch) = &self.relaunch {
@@ -2031,6 +2062,7 @@ impl Run {
         }
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Move;
         launch.saves_account = false;
+        launch.by_person = self.by_person();
         launch.rollback = rollback;
         launch.non_metered = !rollback;
         launch.move_preferences = saved_preferences;
@@ -2055,6 +2087,14 @@ impl Run {
             .map_err(Exit::Failed)?;
         self.spawned = Some(generation);
         Ok(generation)
+    }
+
+    /// The person asked for this move, by `account.move` or by a relaunch on another account.
+    fn by_person(&self) -> bool {
+        match &self.relaunch {
+            Some(relaunch) => managed_plan::is_person(&relaunch.receipt.request.principal),
+            None => self.record.trigger == MoveTrigger::Manual,
+        }
     }
 
     /// The plan moves the session with nobody there. A person's relaunch by the plan goes back to

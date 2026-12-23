@@ -16,9 +16,14 @@ export const tests = [
     systems: ["linux"],
   },
   {
+    engine: "Ollama",
+    name: "local_models::managed::tests::real_pinned_install_and_serve_on_macos_and_windows",
+    systems: ["macos", "windows"],
+  },
+  {
     engine: "llama.cpp",
     name: "local_models::llama::tests::real_small_pinned_gguf_streams_an_answer_on_the_cpu",
-    systems: ["linux"],
+    systems: ["linux", "macos", "windows"],
   },
 ];
 export const systems = { linux: "Linux", macos: "macOS", windows: "Windows" };

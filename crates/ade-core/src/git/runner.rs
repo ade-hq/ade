@@ -35,11 +35,13 @@ const CONFIG_HOOKS_OFF: [&str; 3] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum GitMode {
+enum GitMode<'a> {
     Normal,
     Isolated,
     Comparison,
     Patch,
+    /// The files of a checkout against this copy of its index (§4.4.10).
+    Checkout(&'a Path),
     Clone,
 }
 
@@ -151,7 +153,7 @@ impl GitRunner {
         tag: String,
         timeout: Duration,
         record: Option<F>,
-        mode: GitMode,
+        mode: GitMode<'_>,
     ) -> CommandResult
     where
         F: FnOnce(&dyn ProcessTree) -> Result<(), Error>,
@@ -191,7 +193,7 @@ impl GitRunner {
                     child.stdout.take(),
                     STDOUT_BYTES,
                     false,
-                    mode == GitMode::Patch,
+                    matches!(mode, GitMode::Patch | GitMode::Checkout(_)),
                 )?;
                 let stderr = read_pipe(child.stderr.take(), STDERR_BYTES, true, false)?;
                 let status = child
@@ -213,7 +215,7 @@ impl GitRunner {
             });
 
         let possible = match &result {
-            Ok(output) if output.exit_code() == Some(0) => false,
+            Ok(output) if says_it_ended(args, output.exit_code()) => false,
             Ok(_) => !child.tree.unit().is_ok_and(|state| state.proves_empty()),
             Err(_) => !child
                 .tree
@@ -235,7 +237,7 @@ impl GitRunner {
         args: &[OsString],
         tag: &str,
         write: bool,
-        mode: GitMode,
+        mode: GitMode<'_>,
     ) -> Result<ade_platform::PipedChild, Error> {
         let command = self
             .command
@@ -286,7 +288,7 @@ impl GitRunner {
         .chain(args.iter().cloned())
         .collect();
         let mut env = command.environment;
-        if mode != GitMode::Normal {
+        if !matches!(mode, GitMode::Normal | GitMode::Checkout(_)) {
             let git_variables: Vec<_> = env
                 .names()
                 .filter(|name| {
@@ -302,6 +304,11 @@ impl GitRunner {
         }
         match mode {
             GitMode::Normal => {}
+            GitMode::Checkout(index) => {
+                env.set("GIT_INDEX_FILE", index);
+                // A fetched object would be written into the repository.
+                env.set("GIT_NO_LAZY_FETCH", "1");
+            }
             GitMode::Isolated | GitMode::Comparison | GitMode::Patch => {
                 env.set("GIT_CONFIG_NOSYSTEM", "1");
                 env.set("GIT_CONFIG_GLOBAL", hooks.join("config").as_os_str());
@@ -375,6 +382,24 @@ impl GitRunner {
                 _ => git_failure("Git could not be started"),
             })
     }
+}
+
+/// Whether Git's exit alone says that nothing it started still runs, whatever the system can prove
+/// (§4.4.8). Each named exit comes from a `return` that Git reaches only when its work is over; the
+/// lines are those of Git 2.56.1. Any other says nothing: `die` can leave a child running.
+///
+/// - `worktree repair`, 1 (builtin/worktree.c:1487, 1509): a link that one step could not repair,
+///   also when a later step did. It starts no program.
+/// - `worktree remove`, 255 (builtin/worktree.c:1419, 1473, 1477): something could not be deleted.
+///   Its only child, `git status`, was waited for before (1405).
+fn says_it_ended(args: &[OsString], code: Option<i64>) -> bool {
+    let word = |at: usize| args.get(at).and_then(|word| word.to_str());
+    matches!(
+        (word(0), word(1), code),
+        (_, _, Some(0))
+            | (Some("worktree"), Some("repair"), Some(1))
+            | (Some("worktree"), Some("remove"), Some(255))
+    )
 }
 
 /// A completed Git read (§4.4.3). Callers interpret command-specific exit codes.
@@ -458,7 +483,32 @@ pub(crate) struct ComparisonReads(Option<Instant>);
 
 impl ComparisonReads {
     pub(crate) fn enter() -> Self {
-        Self(COMPARISON.replace(Some(Instant::now() + READ_TIMEOUT)))
+        Self::within(READ_TIMEOUT)
+    }
+
+    pub(super) fn within(bound: Duration) -> Self {
+        Self(COMPARISON.replace(Some(Instant::now() + bound)))
+    }
+
+    /// The time that is left for Git and for what the core reads itself.
+    pub(super) fn left(&self, runner: &GitRunner) -> Result<Duration, Error> {
+        let left = remaining(COMPARISON.get().ok_or_else(internal)?).min(runner.read_timeout);
+        if left.is_zero() {
+            return Err(git_timeout(left));
+        }
+        Ok(left)
+    }
+
+    /// Compare or list the files of a checkout through a copy of its index. The owner's Git settings
+    /// apply: without them files of Git LFS and Windows line ends show as changed (§4.4.10).
+    pub(super) fn checkout(
+        &self,
+        runner: &GitRunner,
+        cwd: &Path,
+        index: &Path,
+        args: &[OsString],
+    ) -> Result<GitOutput, Error> {
+        self.read(runner, cwd, args, GitMode::Checkout(index))
     }
 
     pub(super) fn patch(
@@ -467,21 +517,26 @@ impl ComparisonReads {
         cwd: &Path,
         args: &[OsString],
     ) -> Result<Vec<u8>, Error> {
-        let timeout = remaining(COMPARISON.get().ok_or_else(internal)?).min(runner.read_timeout);
-        if timeout.is_zero() {
-            return Err(git_timeout(timeout));
-        }
+        self.read(runner, cwd, args, GitMode::Patch)?.checked()
+    }
+
+    fn read(
+        &self,
+        runner: &GitRunner,
+        cwd: &Path,
+        args: &[OsString],
+        mode: GitMode<'_>,
+    ) -> Result<GitOutput, Error> {
         runner
             .execute::<fn(&dyn ProcessTree) -> Result<(), Error>>(
                 cwd,
                 args,
                 format!("git:read:{}", Uuid::now_v7()),
-                timeout,
+                self.left(runner)?,
                 None,
-                GitMode::Patch,
+                mode,
             )
-            .result?
-            .checked()
+            .result
     }
 }
 
@@ -664,7 +719,7 @@ fn receive(
     }
 }
 
-fn sanitize_stderr(bytes: &[u8], home: &Path, mode: GitMode) -> String {
+fn sanitize_stderr(bytes: &[u8], home: &Path, mode: GitMode<'_>) -> String {
     // A full clone buffer may start partway through a URL. Drop its first partial line
     // before looking for URLs, then truncate the redacted text.
     let bytes = if mode == GitMode::Clone && bytes.len() == STDERR_BYTES {

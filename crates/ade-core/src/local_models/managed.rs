@@ -1,7 +1,7 @@
 //! Reviewed runtime pins and the Ollama adapter for its owned package slot.
 
 use std::{
-    net::{Ipv4Addr, TcpListener},
+    net::{Ipv4Addr, SocketAddr, TcpListener},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -79,36 +79,67 @@ pub(super) fn llama_pin() -> Option<PackagePin> {
 
 const SLOT: &str = "ollama";
 const VERSION: &str = "0.40.22";
-// Space for filesystem allocation and package metadata above the measured tar stream.
+const LINUX_AMD64_SHA256: &str = "6145ff43ff5238ad5ff4ddec271f45ab87e6f068dd6be8c288b95417e78c4bc2";
+const LINUX_ARM64_SHA256: &str = "4bb660af9bfc4314f88ee6645860b95c261be56a1c8eaf1614cc97330dbaad1a";
+const DARWIN_SHA256: &str = "52d17a0e4611b998c30aab437361a93503e0a9d0c9dc89e8f7eec21794aaa042";
+const WINDOWS_AMD64_SHA256: &str =
+    "8c07d3b7cdc20d8d5a5e129b44f2001e1bd55a06623c448ddcfa91673103f0a8";
+const WINDOWS_ARM64_SHA256: &str =
+    "5365065ba4c90299453726ad209fbe018afca1f135e120ba0b2a3461e11797b7";
+// Space for filesystem allocation and package metadata above the measured tar stream or the
+// zip's file sizes.
 const INSTALL_MARGIN: u64 = 128 * 1024 * 1024;
 
+/// The reviewed base archive of the pinned release for this OS and architecture.
 fn reviewed_pin() -> Option<PackagePin> {
-    if host_os() != HostOs::Linux {
-        return None;
-    }
+    let os = host_os();
     let arch = std::env::consts::ARCH;
-    let (asset, sha256, download_bytes, unpacked_bytes) = match arch {
-        "x86_64" => (
-            "amd64",
-            "6145ff43ff5238ad5ff4ddec271f45ab87e6f068dd6be8c288b95417e78c4bc2",
+    let (asset, sha256, download_bytes, unpacked_bytes, executable) = match (os, arch) {
+        (HostOs::Linux, "x86_64") => (
+            "linux-amd64.tar.zst",
+            LINUX_AMD64_SHA256,
             1_681_162_041,
             2_714_685_440,
+            "bin/ollama",
         ),
-        "aarch64" => (
-            "arm64",
-            "4bb660af9bfc4314f88ee6645860b95c261be56a1c8eaf1614cc97330dbaad1a",
+        (HostOs::Linux, "aarch64") => (
+            "linux-arm64.tar.zst",
+            LINUX_ARM64_SHA256,
             1_739_627_593,
             2_493_696_000,
+            "bin/ollama",
+        ),
+        // One archive with a universal binary serves Apple Silicon and Intel Macs.
+        (HostOs::Macos, "aarch64" | "x86_64") => (
+            "darwin.tgz",
+            DARWIN_SHA256,
+            193_525_367,
+            629_196_800,
+            "ollama",
+        ),
+        (HostOs::Windows, "x86_64") => (
+            "windows-amd64.zip",
+            WINDOWS_AMD64_SHA256,
+            1_770_695_005,
+            2_428_098_063,
+            "ollama.exe",
+        ),
+        (HostOs::Windows, "aarch64") => (
+            "windows-arm64.zip",
+            WINDOWS_ARM64_SHA256,
+            463_763_163,
+            619_631_791,
+            "ollama.exe",
         ),
         _ => return None,
     };
     Some(PackagePin {
         runtime: SLOT.into(),
         version: VERSION.into(),
-        os: HostOs::Linux,
+        os,
         arch: arch.into(),
         url: format!(
-            "https://github.com/ollama/ollama/releases/download/v{VERSION}/ollama-linux-{asset}.tar.zst"
+            "https://github.com/ollama/ollama/releases/download/v{VERSION}/ollama-{asset}"
         )
         .parse()
         .expect("reviewed Ollama URL"),
@@ -118,7 +149,7 @@ fn reviewed_pin() -> Option<PackagePin> {
             .expect("SHA-256 length"),
         download_bytes,
         unpacked_limit: unpacked_bytes + INSTALL_MARGIN,
-        executable: "bin/ollama".into(),
+        executable: executable.into(),
     })
 }
 
@@ -176,6 +207,11 @@ pub(super) struct Managed {
 
 impl Managed {
     pub(super) fn new(platform: &Platform) -> Option<Self> {
+        // Core reports Ollama as unsupported on macOS and Windows until it turns their pins on
+        // (ADE-23 part B), so the page offers no managed install there before that.
+        if host_os() != HostOs::Linux {
+            return None;
+        }
         reviewed_pin().map(|pin| Self::with_pin(platform, pin))
     }
 
@@ -284,7 +320,8 @@ impl Managed {
         if *action == Action::InstallManaged {
             if snapshot.can_install {
                 activity.install = None;
-                match self.store.install(runtime, self.pin.clone()) {
+                // The macOS archive links its libraries within the archive.
+                match self.store.install_linked_archive(runtime, self.pin.clone()) {
                     Ok(job) => activity.install = Some(job),
                     Err(failure) => activity.failure = Some(failure),
                 }
@@ -384,6 +421,25 @@ impl Managed {
     }
 }
 
+/// A private home, the shared model store, a loopback port and no cloud models. Windows reads
+/// the home from `USERPROFILE` and loads its system libraries through `SystemRoot`.
+fn launch_environment(home: &Path, models: &Path, address: SocketAddr) -> Environment {
+    let mut env = Environment::new();
+    env.set("HOME", home.as_os_str());
+    if host_os() == HostOs::Windows {
+        env.set("USERPROFILE", home.as_os_str());
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            env.set("SystemRoot", root);
+        }
+    } else {
+        env.set("PATH", "/usr/bin:/bin");
+    }
+    env.set("OLLAMA_MODELS", models.as_os_str());
+    env.set("OLLAMA_HOST", address.to_string());
+    env.set("OLLAMA_NO_CLOUD", "1");
+    env
+}
+
 type Probe = (String, Vec<crate::wire::local_models::InstalledModel>);
 
 async fn start(
@@ -402,12 +458,7 @@ async fn start(
     paths
         .ensure_private_dir(&models)
         .map_err(|_| Failure::Storage)?;
-    let mut env = Environment::new();
-    env.set("HOME", home.as_os_str());
-    env.set("PATH", "/usr/bin:/bin");
-    env.set("OLLAMA_MODELS", models.as_os_str());
-    env.set("OLLAMA_HOST", address.to_string());
-    env.set("OLLAMA_NO_CLOUD", "1");
+    let env = launch_environment(home, &models, address);
     let client = Ollama::new(format!("http://{address}"));
     let mut probe = None;
     let response = &mut probe;

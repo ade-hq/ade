@@ -146,6 +146,13 @@ export function RecoveryForm(props: {
       <p id={statusId} class="role-recovery-status" role="status">
         {recoveryStatus(current()) ?? text().states.idle}
       </p>
+      <Show when={current()?.restarted_at}>
+        {(at) => (
+          <p class="role-recovery-status" data-restarted="">
+            {text().restarted(at())}
+          </p>
+        )}
+      </Show>
       <div class="role-recovery-switches">
         <SettingsSwitch
           label={text().onReboot}

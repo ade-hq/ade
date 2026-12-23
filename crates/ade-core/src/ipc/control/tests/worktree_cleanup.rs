@@ -66,18 +66,29 @@ async fn the_pin_is_shown_and_named_only_where_the_feature_was_negotiated() {
     let id = folder(&core, &project);
     let pin = |pinned: bool| json!({"worktree_id": id, "pinned": pinned});
     let plan = json!({"project_id": project});
+    let by_list = json!({"worktree_id": id, "cleanup": {"branch": "fix-login", "head": null}});
 
     let (mut plain, welcome) = connect(&core, None, false).await;
-    for op in ["worktree.pin", "worktree.cleanup.plan"] {
+    for op in [
+        "worktree.pin",
+        "worktree.cleanup.plan",
+        "worktree.cleanup.log",
+    ] {
         assert!(!granted(&welcome, op), "{op}");
     }
     for (op, args) in [
         ("worktree.pin", pin(true)),
         ("worktree.cleanup.plan", plan.clone()),
+        ("worktree.cleanup.log", plan.clone()),
     ] {
         let refused = plain.req(op, args).await;
         assert_eq!(refused["error"]["code"], "unknown_op", "{refused}");
     }
+    let refused = plain
+        .mutation("worktree.remove", by_list.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
+    assert_eq!(refused["error"]["details"]["pointer"], "/args/cleanup");
     let shown = subscribe(&mut plain).await;
     assert_eq!(shown["id"], id.as_str());
     assert_eq!(shown.get("pinned_at"), None);
@@ -97,12 +108,21 @@ async fn the_pin_is_shown_and_named_only_where_the_feature_was_negotiated() {
         assert_eq!(event["data"]["worktree"].get("pinned_at"), expected);
     }
 
+    // By the list the pin stops the person too.
+    let refused = person
+        .mutation("worktree.remove", by_list, Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "worktree_kept", "{refused}");
+    assert_eq!(refused["error"]["details"], json!({"reason": "pinned"}));
+
     // The pin holds for both; each is told in a code it knows.
     let remove = json!({"worktree_id": id});
     for (cleanup, code) in [(false, "worktree_locked"), (true, "worktree_kept")] {
         let (mut role, welcome) = connect(&core, Some(&lead), cleanup).await;
         assert!(!granted(&welcome, "worktree.pin"));
-        assert_eq!(granted(&welcome, "worktree.cleanup.plan"), cleanup);
+        for op in ["worktree.cleanup.plan", "worktree.cleanup.log"] {
+            assert_eq!(granted(&welcome, op), cleanup, "{op}");
+        }
         let refused = role
             .mutation("worktree.remove", remove.clone(), Uuid::now_v7())
             .await;
@@ -110,6 +130,8 @@ async fn the_pin_is_shown_and_named_only_where_the_feature_was_negotiated() {
         assert_eq!(refused["error"]["details"], json!({"reason": "pinned"}));
         assert_eq!(refused["error"]["admitted"], false);
         if cleanup {
+            let log = role.req("worktree.cleanup.log", plan.clone()).await;
+            assert_eq!(*ok(&log), json!({"entries": [], "next": null}));
             reason(&role.req("worktree.pin", pin(false)).await, "owner_only");
         }
     }

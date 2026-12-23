@@ -1,9 +1,4 @@
-use std::{
-    ffi::OsStr,
-    net::Ipv4Addr,
-    sync::mpsc::sync_channel,
-    thread::{self, JoinHandle},
-};
+use std::{ffi::OsStr, net::Ipv4Addr, sync::mpsc::sync_channel, thread};
 
 use ade_platform::{
     CoreLifetime, Paths, Platform, TraceEvent, TraceSink,
@@ -14,7 +9,8 @@ use serde_json::Value;
 use super::*;
 use crate::{
     store::{Change, ProjectRecord},
-    supervisor::{Options, StartError, dispatch_tests::FixtureShells, run_service},
+    supervisor::{Options, dispatch_tests::FixtureShells, run_service},
+    tasks::tests::Running,
     wire::{
         events::SubscriptionData,
         projects::{ProjectOrigin, ProjectState},
@@ -984,12 +980,12 @@ fn due_respects_the_failure_window_and_retries_read_errors() {
     }
 }
 
+/// The service goes first, as in `tasks::tests::Core`.
 struct RunningCore {
     service: Arc<Service>,
     answers: Arc<Mutex<HashMap<String, String>>>,
     asked: Arc<Mutex<Vec<String>>>,
-    controller: Arc<dyn CoreLifetime>,
-    thread: Option<JoinHandle<Result<(), StartError>>>,
+    _running: Running,
     _root: tempfile::TempDir,
 }
 
@@ -1009,8 +1005,7 @@ impl RunningCore {
             service: receive.recv_timeout(BOUND).unwrap(),
             answers: fixture.answers,
             asked: fixture.asked,
-            controller: fixture.controller,
-            thread: Some(thread),
+            _running: Running::new(fixture.controller, thread),
             _root: fixture._root,
         };
         let deadline = Instant::now() + BOUND;
@@ -1019,15 +1014,6 @@ impl RunningCore {
             thread::sleep(Duration::from_millis(10));
         }
         core
-    }
-}
-
-impl Drop for RunningCore {
-    fn drop(&mut self) {
-        self.controller.stop(BOUND).unwrap();
-        if let Some(thread) = self.thread.take() {
-            thread.join().unwrap().unwrap();
-        }
     }
 }
 

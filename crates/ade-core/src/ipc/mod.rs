@@ -35,7 +35,8 @@ pub(crate) use dispatch::module_error;
 pub(crate) use local::Local;
 pub use receipts::Receipt;
 pub(crate) use receipts::{
-    WORKTREE_UNLOCK_OP, authorize as authorize_receipt, operation as operation_view,
+    WORKTREE_MEND_OP, WORKTREE_UNLOCK_OP, authorize as authorize_receipt, is_internal,
+    operation as operation_view,
 };
 
 pub(crate) const HELLO_BYTES: u64 = 65_536;
@@ -321,6 +322,8 @@ pub(crate) const PHONE_OPS: &[&str] = &[
     "worktree.remove",
     "worktree.pin",
     "worktree.cleanup.plan",
+    "worktree.cleanup.log",
+    "worktree.changes",
     "terminal.list",
     "terminal.create",
     "terminal.attach",
@@ -366,6 +369,7 @@ struct Features {
     project_run: bool,
     owner_pages: bool,
     worktree_cleanup: bool,
+    worktree_changes: bool,
 }
 
 impl Features {
@@ -391,6 +395,7 @@ impl Features {
             project_run: has(crate::wire::project_run::FEATURE),
             owner_pages: has("owner_pages"),
             worktree_cleanup: has(crate::wire::worktrees::CLEANUP_FEATURE),
+            worktree_changes: has(crate::wire::worktrees::CHANGES_FEATURE),
         }
     }
 }
@@ -414,6 +419,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         project_run,
         owner_pages,
         worktree_cleanup,
+        worktree_changes,
     } = features;
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
@@ -460,6 +466,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
             })
             .filter(|op| project_run || !crate::wire::project_run::OPS.contains(op))
             .filter(|op| worktree_cleanup || !crate::wire::worktrees::CLEANUP_OPS.contains(op))
+            .filter(|op| worktree_changes || **op != crate::wire::worktrees::CHANGES_OP)
             .chain(
                 (owner_pages && principal.kind == PrincipalKind::Phone)
                     .then_some(dispatch::owner_pages::PHONE_OPS)
@@ -536,6 +543,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let window_close = requested.window_close && owner;
     let project_run = requested.project_run;
     let worktree_cleanup = requested.worktree_cleanup && extension_caller;
+    let worktree_changes = requested.worktree_changes && extension_caller;
     let control = requested.control
         && agents
         && accounts
@@ -578,6 +586,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(owner_pages.then(|| "owner_pages".to_owned()))
             .chain(project_run.then(|| crate::wire::project_run::FEATURE.to_owned()))
             .chain(worktree_cleanup.then(|| crate::wire::worktrees::CLEANUP_FEATURE.to_owned()))
+            .chain(worktree_changes.then(|| crate::wire::worktrees::CHANGES_FEATURE.to_owned()))
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
@@ -601,6 +610,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 project_run,
                 owner_pages,
                 worktree_cleanup,
+                worktree_changes,
             },
         ),
         session: None,

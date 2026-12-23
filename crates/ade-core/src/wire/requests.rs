@@ -92,6 +92,7 @@ requests! {
     RoleSetControl(Call<control::SetControlArgs>) => "role.set_control", "control", "role_set_control_request";
     AdapterCompactionContext(Call<control::CompactionContextArgs>) => "adapter.compaction_context", "control", "adapter_compaction_context_request";
     AdapterPromptContext(Call<agents::PromptContextArgs>) => "adapter.prompt_context", "agents", "adapter_prompt_context_request";
+    AdapterStopContext(Call<agents::PromptContextArgs>) => "adapter.stop_context", "agents", "adapter_stop_context_request";
     RoleKeep(Call<control::KeepArgs>) => "role.keep", "control", "role_keep_request";
     RoleReap(Call<control::ReapArgs>) => "role.reap", "control", "role_reap_request";
     ProjectSetAgentMode(Call<control::SetAgentModeArgs>) => "project.set_agent_mode", "control", "project_set_agent_mode_request";
@@ -144,6 +145,7 @@ requests! {
     AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";
     AgentUsage(Call<agents::UsageArgs>) => "agent.usage", "agents", "usage_request";
+    AgentClientPrompts(Call<agents::ClientPromptsArgs>) => "agent.client_prompts", "agents", "client_prompts_request";
     DialogueTurn(Call<agents::DialogueTurnArgs>) => "dialogue.turn", "agents", "dialogue_turn_request";
     DialogueRead(Call<agents::DialogueReadArgs>) => "dialogue.read", "agents", "dialogue_read_request";
     DialogueConfigureCodex(Call<agents::ConfigureCodexArgs>) => "dialogue.configure_codex", "agents", "dialogue_configure_codex_request";
@@ -237,6 +239,8 @@ requests! {
     SandboxRemove(IdempotentCall<projects::SandboxRemoveArgs>) => "project.remove_sandbox", "projects", "sandbox_remove_request";
     WorktreePin(Call<worktrees::PinArgs>) => "worktree.pin", "worktrees", "pin_request";
     WorktreeCleanupPlan(Call<worktrees::CleanupPlanArgs>) => "worktree.cleanup.plan", "worktrees", "cleanup_plan_request";
+    WorktreeCleanupLog(Call<worktrees::CleanupLogArgs>) => "worktree.cleanup.log", "worktrees", "cleanup_log_request";
+    WorktreeChanges(Call<worktrees::ChangesArgs>) => "worktree.changes", "worktrees", "changes_request";
     WorktreeList(Call<worktrees::ListArgs>) => "worktree.list", "worktrees", "list_request";
     WorktreeCreate(IdempotentCall<worktrees::CreateArgs>) => "worktree.create", "worktrees", "create_request";
     WorktreeRemove(IdempotentCall<worktrees::RemoveArgs>) => "worktree.remove", "worktrees", "remove_request";
