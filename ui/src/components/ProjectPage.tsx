@@ -55,6 +55,7 @@ import { MeetingsPanel } from "../meetings/MeetingsPanel";
 import type { Navigation } from "../navigation";
 import { CiTab } from "../overview/CiTab";
 import { CodeTab } from "../overview/CodeTab";
+import { agentsFirst } from "../overview/folder-changes";
 import { syncDeployPreference } from "../overview/deploy-preference";
 import { createOverviewLinks } from "../overview/links";
 import { Overview } from "../overview/Overview";
@@ -260,24 +261,43 @@ export function ProjectPage(props: {
       />
     );
   }
-  const [editorCheckout, setEditorCheckout] = createSignal("");
+  // The folder «Код» reads, and opens in an editor: the last one a person
+  // came to by the list, a task or an agent; the main folder before that.
+  const [codeFolder, setCodeFolder] = createSignal("");
   const projectEditorFolder = () =>
     editorSupported() && props.project.state === "ok"
       ? props.project.path
       : undefined;
-  const editorWorktrees = createMemo(() =>
-    projectEditorFolder() ? (terminals?.worktrees() ?? []) : [],
-  );
   const selectedCheckout = () =>
-    editorWorktrees().find((tree) => tree.id === editorCheckout());
-  const editorFolders = () => [
+    terminals?.worktrees().find((tree) => tree.id === codeFolder());
+  const codeFolders = createMemo(() => [
     { value: "", label: strings.editor.projectFolder },
-    ...editorWorktrees().map((tree) => ({
-      value: tree.id,
-      label: folderName(tree),
-      description: tree.path,
+    ...agentsFirst(
+      terminals?.worktrees() ?? [],
+      terminals?.terminals() ?? [],
+    ).map(({ folder, agents }) => ({
+      value: folder.id,
+      label: folderName(folder),
+      description: folder.path,
+      hint: agents.join(", ") || undefined,
     })),
-  ];
+  ]);
+  const codeWorktree = () => {
+    const tree =
+      selectedCheckout() ??
+      core?.worktrees(projectId)?.find((tree) => tree.location === "main");
+    return tree && { id: tree.id, name: folderName(tree) };
+  };
+  const selectTaskFolder = (id: string | null) => {
+    const tree = core?.worktrees(projectId)?.find((tree) => tree.id === id);
+    if (tree?.location === "main") setCodeFolder("");
+    else if (tree?.state === "ready") setCodeFolder(tree.id);
+  };
+  // Only a new choice moves the folder, not a change of that terminal.
+  const chosenTerminal = createMemo(() => terminals?.chosen()?.id);
+  createEffect(chosenTerminal, (id) => {
+    if (id) setCodeFolder(terminals?.chosen()?.worktree_id ?? "");
+  });
   const run =
     core &&
     createProjectRun(
@@ -650,10 +670,15 @@ export function ProjectPage(props: {
         <TabSlot tab="code" tabs={tabs}>
           <CodeTab
             project={props.project}
-            editorFolder={selectedCheckout()?.path ?? projectEditorFolder()}
-            folders={editorFolders()}
+            editorFolder={
+              projectEditorFolder() &&
+              (selectedCheckout()?.path ?? projectEditorFolder())
+            }
+            folders={codeFolders()}
             checkout={selectedCheckout()?.id ?? ""}
-            selectCheckout={setEditorCheckout}
+            selectCheckout={setCodeFolder}
+            worktree={codeWorktree()}
+            selectTaskFolder={selectTaskFolder}
           />
         </TabSlot>
         <TabSlot tab="worktree" tabs={tabs}>

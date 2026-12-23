@@ -150,7 +150,7 @@ export const ru: typeof en = {
     saveFailed: "Не удалось сохранить редактор.",
     openFailed:
       "Не удалось открыть папку. Проверьте редактор в общих настройках.",
-    folder: "Папка для открытия",
+    folder: "Папка",
     projectFolder: "Папка проекта",
   },
   windowClose: {

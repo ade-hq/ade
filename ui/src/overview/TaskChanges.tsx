@@ -30,6 +30,7 @@ import {
 import { changesClient, watchChanges } from "./task-changes-client";
 import { changesText as t } from "./task-changes-text";
 import { ChangesView } from "./task-changes-view";
+import { createShown } from "./shown";
 
 export { ChangesView } from "./task-changes-view";
 
@@ -50,14 +51,19 @@ function roleTitle(
     return title;
 }
 
-export function TaskChanges(props: { project: string }) {
+export function TaskChanges(props: {
+  project: string;
+  /** The person chose this task in the list. */
+  onTask?: (task: Common_TaskSummary) => void;
+}) {
   const core = useCore();
   if (!core) return null;
   const project = props.project;
   const title = createUniqueId();
   const revisionId = createUniqueId();
   const [node, setNode] = createSignal<HTMLElement>();
-  const [active, setActive] = createSignal(false);
+  // Only load on entry or refresh.
+  const active = createShown(node);
   const [tasks, setTasks] = createSignal<Common_TaskSummary[]>([]);
   const [next, setNext] = createSignal<string | null>(null);
   const [selected, select] = createSignal("");
@@ -97,14 +103,6 @@ export function TaskChanges(props: { project: string }) {
   let writing = false;
   let opener: HTMLElement | undefined;
   let field: HTMLTextAreaElement | undefined;
-
-  // Project tabs stay mounted when hidden. Only load on entry or refresh.
-  createEffect(node, (root) => {
-    if (!root) return;
-    const observer = new ResizeObserver(() => setActive(isRendered(root)));
-    observer.observe(root);
-    onCleanup(() => observer.disconnect());
-  });
 
   function invalidate(reason?: Issue) {
     generation++;
@@ -286,7 +284,7 @@ export function TaskChanges(props: { project: string }) {
   const problem = () => blocked() ?? issue();
 
   return (
-    <section class="task-changes" ref={setNode} aria-labelledby={title}>
+    <section class="task-changes tc" ref={setNode} aria-labelledby={title}>
       <div class="tc-controls">
         <h4 id={title}>{t().title}</h4>
         <Show when={!blocked()}>
@@ -305,7 +303,11 @@ export function TaskChanges(props: { project: string }) {
           options={options()}
           value={selected()}
           disabled={!!anchor()}
-          onChange={(id) => void load(id)}
+          onChange={(id) => {
+            const task = tasks().find((task) => task.id === id);
+            if (task) props.onTask?.(task);
+            void load(id);
+          }}
         />
       </Show>
       <Show when={next() && !selected() && !blocked()}>
@@ -554,7 +556,7 @@ export function TaskInspection(
   }
 
   return (
-    <section class="task-changes" ref={(element) => (root = element)}>
+    <section class="task-changes tc" ref={(element) => (root = element)}>
       <button type="button" disabled={loading()} onClick={() => void inspect()}>
         {loading() ? t().loading : view() ? t().refresh : t().open}
       </button>

@@ -824,6 +824,8 @@ export function createProjectTerminals(
     worktrees,
     worktreeId,
     setWorktree,
+    /** The terminal a person or an address chose, not the first one shown. */
+    chosen: () => terminals().find((item) => item.id === chosen()),
     // Review B42: a terminal chosen after the owner's key or pointer is
     // their own move, which a palette action's late reply leaves alone.
     setChosen: (id: string) => {
