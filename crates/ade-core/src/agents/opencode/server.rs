@@ -50,6 +50,8 @@ pub(crate) struct Attached {
     pub lease: Lease,
     pub endpoint: Endpoint,
     pub session: String,
+    /// The client answers permission requests itself (`--auto`).
+    pub auto: bool,
 }
 
 #[derive(Deserialize)]
@@ -226,6 +228,7 @@ pub(crate) fn attach(
         lease,
         endpoint,
         session,
+        auto: spec.args.iter().any(|arg| arg == "--auto"),
     })
 }
 
@@ -357,8 +360,21 @@ impl Endpoint {
             && self.matches_location(&response.data.location.directory)
     }
 
-    pub(crate) async fn permissions(&self, id: &str) -> io::Result<Value> {
-        body(self.request(Method::GET, &format!("/api/session/{id}/permission"))).await
+    /// Open permission requests of the tab's worktree. The server belongs to this tab, and the
+    /// client shows a subagent's request in the parent session, so none is left out.
+    pub(crate) async fn permissions(&self) -> io::Result<Value> {
+        self.pending("/api/permission/request").await
+    }
+
+    /// Open forms: a question of the model, or an MCP server's request for input.
+    pub(crate) async fn forms(&self) -> io::Result<Value> {
+        self.pending("/api/form").await
+    }
+
+    async fn pending(&self, route: &str) -> io::Result<Value> {
+        let directory = self.cwd.to_str().ok_or_else(unavailable)?;
+        let query = [("location[directory]", directory)];
+        body(self.request_with_query(Method::GET, route, &query)).await
     }
 
     pub(crate) async fn active(&self) -> io::Result<Value> {
