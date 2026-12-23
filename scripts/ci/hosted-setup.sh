@@ -4,6 +4,10 @@
 # packages the builds and the desktop runs need.
 #
 #   bash scripts/ci/hosted-setup.sh <step>...
+#   bash scripts/ci/hosted-setup.sh package-key <step>...
+#
+# The second form installs nothing. It names the entry of GitHub's cache that holds the Ubuntu
+# packages of these steps, for the restore step that follows it (outputs `list` and `week`).
 #
 # Steps:
 #   bun          Bun 1.4.5 for this OS and CPU
@@ -75,8 +79,81 @@ apt_part() {
   return "$status"
 }
 
+# The Ubuntu packages of a job in GitHub's cache. The workflow restores this folder before the
+# install and saves it on main.
+package_dir="$RUNNER_TEMP/ade-packages"
+restore_start="$tools/package-restore-start"
+
+# One entry per package list and Ubuntu release. GitHub never overwrites an entry, so the week is
+# part of its key: a new week starts from the newest older entry of the same list.
+name_package_entry() {
+  local release sum
+  release=$(. /etc/os-release && echo "$VERSION_ID")
+  sum=$(printf '%s\n' "$@" | LC_ALL=C sort -u | sha256sum)
+  package_list="apt-ubuntu-$release-${sum:0:16}"
+  package_week=$(date -u +%G-W%V)
+}
+
+# Gives apt the restored files that fit. apt checks the hash of what it downloads, but only the
+# size of a file it finds in its archives, so each file is first compared with the SHA-256 in
+# apt's signed index. A file that does not fit stays out, and apt downloads that package. Nothing
+# that goes wrong here fails the job: apt then downloads everything, as with a miss.
+reuse_packages() {
+  local archives=$1 uris=$2 restored=$3 start=$SECONDS state=miss
+  local uri name size hash sums='' bytes=0 fit_bytes=0
+  local -A sizes=()
+  local -a fit=()
+  package_entry=''
+  [[ ! -f $package_dir/entry ]] || package_entry=$(<"$package_dir/entry") || package_entry=''
+  if [[ $package_entry == "$package_list-$package_week" ]]; then
+    state=hit
+  elif [[ -n $package_entry ]]; then
+    state="older entry $package_entry"
+  fi
+  while read -r uri name size hash; do
+    [[ $uri == \'* ]] || continue
+    sizes[$name]=$size
+    bytes=$((bytes + size))
+    sums+="${hash#SHA256:}  $name"$'\n'
+  done < <(printf '%s\n' "$uris")
+  package_files=("${!sizes[@]}")
+  mapfile -t fit < <(cd "$package_dir" 2>/dev/null &&
+    LC_ALL=C sha256sum --check --ignore-missing 2>/dev/null <<<"$sums" | sed -n 's/: OK$//p')
+  if [[ ${#fit[@]} -gt 0 ]] &&
+    ! sudo install -o root -g root -m 0644 -t "$archives" "${fit[@]/#/$package_dir/}"; then
+    sudo rm -f "${fit[@]/#/$archives}" || true
+    state='miss (the restored packages could not be copied to apt)'
+    fit=()
+  fi
+  for name in "${fit[@]}"; do
+    fit_bytes=$((fit_bytes + ${sizes[$name]}))
+  done
+  echo "Package cache: $state, ${#fit[@]} of ${#package_files[@]} packages fit" \
+    "($((fit_bytes / 1000000)) of $((bytes / 1000000)) MB)," \
+    "restored in $restored s, checked in $((SECONDS - start)) s"
+}
+
+# Leaves in the folder what this job installs, for the save step: the packages alone, without
+# apt's lock and partial downloads or the older versions of the restored entry. If that fails, the
+# folder goes, so that the save step finds nothing to store, and the install goes on.
+keep_packages() {
+  local archives=$1 error
+  [[ $package_entry != "$package_list-$package_week" && ${#package_files[@]} -gt 0 ]] || return 0
+  if ! error=$({
+    rm -rf "$package_dir" && mkdir "$package_dir" &&
+      cp "${package_files[@]/#/$archives}" "$package_dir" &&
+      echo "$package_list-$package_week" >"$package_dir/entry"
+  } 2>&1); then
+    rm -rf "$package_dir" || true
+    echo "Package cache: the entry is not saved: ${error%%$'\n'*}"
+  fi
+}
+
 apt_install() {
   linux_only apt
+  # Set only in a job with the cache steps; without them apt downloads everything.
+  local restored=''
+  [[ ! -f $restore_start ]] || restored=$((EPOCHSECONDS - $(<"$restore_start")))
   local ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
   local -a sources=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o Dir::Etc::sourceparts=-)
   echo 'Runner apt sources before restriction:'
@@ -86,7 +163,14 @@ apt_install() {
   sudo apt-get "${sources[@]}" -o APT::Update::Error-Mode=any update
   # Not -qq: the last lines of a failed download then show what it was fetching.
   local -a install=("${sources[@]}" install -y -q --no-install-recommends) limit
-  local attempt status reason
+  local attempt status reason archives='' uris
+  if [[ -n $restored ]]; then
+    name_package_entry "$@"
+    eval "$(apt-config shell archives Dir::Cache::archives/d)"
+    # An error here comes back in the download below, which reports it.
+    uris=$(sudo apt-get "${install[@]}" -o Acquire::ForceHash=SHA256 --print-uris "$@") || uris=''
+    reuse_packages "$archives" "$uris" "$restored"
+  fi
   # Download alone first: it is safe to stop, and the cache keeps what has arrived. The limit is
   # inside sudo, so apt-get itself ends and frees its lock. The last attempt has none, so that a
   # slow download that works still passes; the job's limit bounds it.
@@ -107,6 +191,7 @@ apt_install() {
     echo 'apt could not download the ADE system packages in 3 attempts' >&2
     exit 1
   }
+  [[ -z $archives ]] || keep_packages "$archives"
   # No time limit here: a stopped dpkg leaves the system half installed.
   apt_part install \
     sudo DEBIAN_FRONTEND=noninteractive apt-get "${install[@]}" --no-download "$@" || {
@@ -224,6 +309,12 @@ install_fedora() {
   echo 'Usage: hosted-setup.sh <step>...' >&2
   exit 2
 }
+package_key=''
+if [[ $1 == package-key ]]; then
+  linux_only package-key
+  package_key=1
+  shift
+fi
 # The system packages of all steps go in one apt run.
 packages=()
 for step in "$@"; do
@@ -243,6 +334,13 @@ for step in "$@"; do
       ;;
   esac
 done
+if [[ -n $package_key ]]; then
+  name_package_entry "${packages[@]}"
+  printf 'list=%s\nweek=%s\n' "$package_list" "$package_week" >>"$GITHUB_OUTPUT"
+  # The restore step comes next, and the install after it prints how long it took.
+  echo "$EPOCHSECONDS" >"$restore_start"
+  exit
+fi
 [[ ${#packages[@]} -eq 0 ]] || apt_install "${packages[@]}"
 for step in "$@"; do
   case $step in

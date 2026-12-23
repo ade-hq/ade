@@ -74,6 +74,8 @@ jobs:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      LINUX_PACKAGES: build
     permissions:
       contents: read
       actions: read
@@ -155,12 +157,33 @@ jobs:
           node scripts/check-inventory.mjs
 
       - name: Prove the gate path map and required job results
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,quick-evidence}.fixture.mjs
+        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,package-cache,quick-evidence}.fixture.mjs
+
+      # The Ubuntu packages come from GitHub's cache where they still fit, and
+      # apt downloads the rest: a slow path to the mirror once took 977 s of a
+      # job. One entry per package list, restored in every job that installs
+      # packages and saved only on main, at the end of a job that passed. A push
+      # to main installs no packages, so in practice the nightly run saves.
+      - name: Name the package cache entry
+        if: steps.lane.outputs.lane == 'full'
+        id: packages
+        shell: bash
+        run: &package-key bash scripts/ci/hosted-setup.sh package-key $LINUX_PACKAGES
+
+      - name: Restore the Ubuntu packages
+        if: steps.lane.outputs.lane == 'full'
+        id: package-cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &package-cache
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
 
       - name: Install the Linux build libraries
         if: steps.lane.outputs.lane == 'full'
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh build
+        run: bash scripts/ci/hosted-setup.sh $LINUX_PACKAGES
 
       - name: Restore the Cargo download cache
         if: steps.lane.outputs.lane == 'full'
@@ -177,6 +200,15 @@ jobs:
         run: |
           bun run build
           cargo check --locked --workspace --all-targets
+
+      - name: Save the Ubuntu packages from main
+        if: >-
+          steps.lane.outputs.lane == 'full' && github.ref == 'refs/heads/main' &&
+          github.event_name != 'pull_request' && steps.package-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &package-entry
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.package-cache.outputs.cache-primary-key }}
 
   # scripts/ci/browser-shards.mjs says how many shards each engine has, and
   # scripts/check-policy.mjs holds the numbers below to it.
@@ -344,12 +376,25 @@ jobs:
             name: Unit tests (core library, loopback)
           - suite: features
             name: Unit tests (loopback and desktop)
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
     steps:
       - *checkout
       - *setup-node
+      - &name-packages
+        name: Name the package cache entry
+        id: packages
+        shell: bash
+        run: *package-key
+      - &restore-packages
+        name: Restore the Ubuntu packages
+        id: package-cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *package-cache
       - name: Install pinned Bun, the build libraries, the keyring and a user bus
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
       - *restore-bun
       - *install
       - &restore-cargo
@@ -386,6 +431,12 @@ jobs:
         if: matrix.suite == 'workspace'
         timeout-minutes: 1
         run: bash scripts/ci/check-local-test-guard.sh
+      - name: Save the Ubuntu packages from main
+        if: >-
+          matrix.suite == 'workspace' && github.ref == 'refs/heads/main' &&
+          github.event_name != 'pull_request' && steps.package-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *package-entry
       - name: Save the Cargo download cache from main
         if: matrix.suite == 'workspace' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -404,14 +455,16 @@ jobs:
     timeout-minutes: 15
     outputs:
       cross: ${{ steps.cross.outcome }}
+    env:
+      LINUX_PACKAGES: ${{ needs.plan.outputs.combined-cross == 'true' && 'build cross' || 'build' }}
     steps:
       - *checkout
       - *setup-node
+      - *name-packages
+      - *restore-packages
       - name: Install pinned Bun, build libraries and any cross toolchains
         shell: bash
-        env:
-          CROSS_TOOLS: ${{ needs.plan.outputs.combined-cross == 'true' && 'cross' || '' }}
-        run: bash scripts/ci/hosted-setup.sh bun build ${CROSS_TOOLS:+cross}
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
       - *restore-bun
       - *install
       - *restore-cargo
@@ -428,6 +481,13 @@ jobs:
         if: needs.plan.outputs.combined-cross == 'true'
         id: cross
         run: bun run check:targets
+      - &save-packages
+        name: Save the Ubuntu packages from main
+        if: >-
+          github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+          steps.package-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *package-entry
 
   cross:
     name: Check Windows and macOS targets
@@ -438,12 +498,16 @@ jobs:
       needs.plan.outputs.job == 'cross')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      LINUX_PACKAGES: cross
     steps:
       - *checkout
       - *setup-node
+      - *name-packages
+      - *restore-packages
       - name: Install pinned Bun and the cross toolchains
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun cross
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
       # ade-core embeds the built UI (crates/ade-core/build.rs), so the
       # targets need ui/dist as the Check job has it.
       - *restore-bun
@@ -452,6 +516,7 @@ jobs:
       - *restore-cargo
       - name: Check and lint the Windows GNU and both macOS targets
         run: bun run check:targets
+      - *save-packages
 
   desktop-smoke:
     name: Desktop smoke
@@ -463,16 +528,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     env: &desktop-env
+      LINUX_PACKAGES: build display keyring locales user-bus
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"
       WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps:
       - *checkout
       - *setup-node
+      - *name-packages
+      - *restore-packages
       - &desktop-setup
         name: Install pinned Bun, the build libraries, Weston, Xvfb, the keyring and locales
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build display keyring locales user-bus
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
       - *restore-bun
       - *install
       - *restore-cargo
@@ -488,6 +556,7 @@ jobs:
           path: artifacts/
           if-no-files-found: ignore
           retention-days: 7
+      - *save-packages
 
   desktop-core:
     name: Desktop real-core e2e (${{ matrix.suite }})
@@ -510,6 +579,8 @@ jobs:
     steps:
       - *checkout
       - *setup-node
+      - *name-packages
+      - *restore-packages
       - *desktop-setup
       - *restore-bun
       - *install
@@ -665,14 +736,21 @@ jobs:
           else
             echo '::warning::macOS compiler cache setup unavailable. Using rustc directly.'
           fi
+      # Without an entry of this commit: the newest one with the same toolchain
+      # and lock file, then with the same toolchain, so that a changed lock file
+      # does not start empty. The last fallback is the key's form before its hash
+      # was split; remove it once main has an entry under the new name.
       - name: Restore macOS compiler outputs
         if: steps.sccache.outputs.enabled == 'true'
         id: macos-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ade-sccache
-          key: sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
-          restore-keys: sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+          key: sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+            sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
       - name: Check types and build web assets
         run: |
           bun run types
@@ -723,8 +801,12 @@ jobs:
           if ! "$RUSTC_WRAPPER" --show-stats; then
             echo '::warning::macOS compiler cache statistics unavailable.'
           fi
-      - name: Save macOS compiler outputs
-        if: steps.sccache.outputs.enabled == 'true' && steps.macos-cache.outputs.cache-hit != 'true'
+      # An entry is about 510 MB of the repository's 10 GB, and an entry saved
+      # from a branch or a full/ ref serves only that ref.
+      - name: Save macOS compiler outputs from main
+        if: >-
+          github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+          steps.sccache.outputs.enabled == 'true' && steps.macos-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ade-sccache
