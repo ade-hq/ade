@@ -290,7 +290,6 @@ const pmRole = {
   project_id: project,
   suggested_account: "source:0",
   selected_account: "source:0",
-  effort_deferred: true,
 };
 const preview = {
   preview_id: "01a254bc-f780-7000-8000-5eed00000002",
@@ -309,7 +308,6 @@ const preview = {
       kind: "subscription",
       overage: "none",
       current_ceiling: 95,
-      reserve_ceiling: 95,
       switch_ceiling: null,
       ceiling: 95,
       is_default: true,
@@ -638,14 +636,14 @@ for (const locale of ["en", "ru"] as const) {
 
 const rules = [
   "accounts.json/accounts[]/api/billing",
-  "accounts.json/burstMax",
-  "accounts.json/limits",
-  "accounts.json/ownerPolicy",
+  "accounts.json/accounts[]/api/grantOnly",
+  "accounts.json/ownerPolicy/noClaudeReviews",
 ];
 const skipped = [
   "accounts.json/accounts[]/usageConfigDir",
+  "accounts.json/limits",
   "compact.json/duty/restoreWaitMin",
-  "compact.json/sessions[]/model",
+  "compact.json/sessions[]/client",
 ];
 const manySkipped = Array.from(
   { length: 40 },
@@ -698,9 +696,7 @@ for (const locale of ["en", "ru"] as const) {
       });
       await expect(withoutEffect.locator("code")).toHaveText(rules);
       await expect(withoutEffect).toContainText(
-        ru
-          ? "Настройки → Выбор моделей → «Правила в JSON, для опытных»"
-          : "Settings → Model selection → “Rules as JSON, for advanced users”",
+        ru ? "Claude не делает ревью" : "Claude does no reviews",
       );
       const notImported = dialog.locator("details").filter({
         has: page.getByText(ru ? "Не переносится" : "Not imported", {

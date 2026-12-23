@@ -8,7 +8,8 @@ use serde::de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visito
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{ImportError, ImportResult};
+use super::{ImportError, ImportResult, rules::EffortCeilings};
+use crate::accounts::models::model_id;
 
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -45,7 +46,7 @@ macro_rules! fields {
 
 const STRINGS: Shape = Array(&Text, false);
 const PAUSE: Shape = Either(&Text, &Null);
-const GRANT_RULE: Shape = fields!(prefer: STRINGS, exclude: STRINGS);
+const GRANT_RULE: Shape = fields!(prefer: STRINGS, exclude: NotImported(&STRINGS));
 const ACCOUNT: Shape = fields!(
     id ! true: Text, client ! true: Text,
     configDir: Text, codexHome: Text, qwenHome: Text, plan: NotImported(&Text), priceUsd: NotImported(&Number),
@@ -55,13 +56,17 @@ const ACCOUNT: Shape = fields!(
     baseUrl: NotImported(&Text), usageUrl: NotImported(&Text), workersPerDay: NotImported(&PositiveInteger),
     newWorkerRoomPct: NotImported(&Number), weeklyUnits: NotImported(&Number), oneShot: NotImported(&Bool),
     hours: NotImported(&fields!(from: Text, to: Text, utcOffset: Text)),
-    credits: NotImported(&fields!(finishOnly: Bool, perTaskMax: Number, startKinds: STRINGS, weeklyMax: Number, note: Text)),
+    credits: NotImported(&fields!(
+        finishOnly: Bool, perTaskMax: NotImported(&Number), startKinds: STRINGS,
+        weeklyMax: NotImported(&Number), note: Text,
+    )),
     api: NotImported(&fields!(
-        budgetUsd: Number, cycleEnd: Text, grantExpiresAt: Text, grantOnly: Bool,
-        reservePct: Number, taskCapUsd: Number, budgetNote: Text, consoleNote: Text,
+        budgetUsd: NotImported(&Number), cycleEnd: Text, grantExpiresAt: Text,
+        grantOnly: NotImported(&Bool), reservePct: Number, taskCapUsd: NotImported(&Number),
+        budgetNote: Text, consoleNote: Text,
         haltsResetNote: Text, note: Text, keyFile: Text, haltsResetAt: Text,
         refusalsResetAt: Text, paused: Either(&Either(&Text, &Null), &False),
-        projectCaps: Map(&Number),
+        projectCaps: NotImported(&Map(&Number)),
     )),
 );
 const PIN: Shape = fields!(
@@ -70,9 +75,17 @@ const PIN: Shape = fields!(
     overflow: NotImported(&Either(&Text, &Array(&fields!(account: Text, window: Text, maxPercent: Number), false))),
     paused: PAUSE,
 );
+/// A ceiling for one model has the model's name here and is an unknown field.
+const MAX_EFFORT: Shape = fields!(
+    default: Text, fable: Text, claude: Text, codex: Text, agy: Text, qwen: Text,
+    standingAstra: NotImported(&Text),
+);
 const ACCOUNTS: Shape = fields!(
     accounts ! true: Array(&ACCOUNT, true), projects: Array(&PIN, false),
-    claudeSwitchAtPct: Number, claudeReserve: NotImported(&Bool), claudeReserveStays: NotImported(&STRINGS),
+    claudeSwitchAtPct: Number, claudeReserve: Bool, claudeReserveStays: STRINGS, burstMax: Number,
+    ownerPolicy: fields!(
+        fable: Bool, noClaudeReviews: NotImported(&Bool), maxEffort: Either(&Text, &MAX_EFFORT),
+    ),
     alertCommand: NotImported(&STRINGS), alertRoutes: NotImported(&fields!(info: Either(&Text, &STRINGS))),
     modelArm: NotImported(&fields!(control: Text, enabled: Bool, start: Text, variant: Text)),
     effortPair: NotImported(&fields!(
@@ -96,8 +109,8 @@ const ACCOUNTS: Shape = fields!(
 );
 const COMPACT_PROJECT: Shape = fields!(
     root: Text,
-    rules: NotImported(&Array(&fields!(path ! true: Text, headings: STRINGS), false)),
-    decisions: NotImported(&Either(&Text, &False)),
+    rules: Array(&fields!(path ! true: Text, headings: NotImported(&STRINGS)), false),
+    decisions: Either(&Text, &False),
     idleWithRoom: NotImported(&fields!(
         backlog: fields!(command: STRINGS, timeoutSec: Number),
         lead: fields!(role: Text),
@@ -108,7 +121,7 @@ const COMPACT_PROJECT: Shape = fields!(
 const SESSION: Shape = fields!(
     role ! true: Text, sessionId ! true: Text, project: Text,
     read: Array(&Either(&Text, &fields!(path ! true: Text, note: NotImported(&Text))), false),
-    language: Either(&Text, &Null), effort: Text,
+    language: Either(&Text, &Null), model: Text, effort: Text,
     minTokens: NotImported(&Number), autocompactWindow: NotImported(&Number),
 );
 const COMPACT: Shape = fields!(
@@ -116,7 +129,7 @@ const COMPACT: Shape = fields!(
     minTokens: NotImported(&Number), cacheAgeFromMin: NotImported(&Number), cacheAgeToMin: NotImported(&Number),
     duty: NotImported(&fields!(
         effort: Text, kind: Text, raiseStopped: Bool, waitBusyMin: Number,
-        workspace: Text, rolesWorkspaces: Map(&Text), notes: Either(&Text, &STRINGS),
+        workspace: Text, rolesWorkspaces: Map(&Text), notes: NotImported(&Either(&Text, &STRINGS)),
     )),
     hungChild: NotImported(&fields!(quietMin: Number, waitQuietMin: Number, waits: STRINGS)),
     fanoutGuard: NotImported(&fields!(mode: Text)),
@@ -127,25 +140,27 @@ const COMPACT: Shape = fields!(
 const RULES: &[&str] = &[
     "api",
     "billing",
-    "burstMax",
-    "claudeReserve",
+    "budgetUsd",
     "claudeReserveFloorPct",
     "claudeReserveMinHours",
-    "claudeReserveStays",
     "codexNewTaskMaxPct",
     "credits",
     "effortPair",
+    "exclude",
     "fableStopPct",
     "fanoutGuard",
+    "grantOnly",
     "grantRouting",
     "groups",
     "hours",
-    "limits",
     "newWorkerRoomPct",
     "oneShot",
     "overflow",
-    "ownerPolicy",
+    "perTaskMax",
     "priceUsd",
+    "projectCaps",
+    "taskCapUsd",
+    "weeklyMax",
     "workersPerDay",
     "wtClean",
 ];
@@ -180,14 +195,38 @@ pub(super) fn read(accounts: &str, compact: &str) -> ImportResult<Inputs> {
             }
         }
     }
+    for (index, row) in rows(&compact, "sessions").iter().enumerate() {
+        // The name goes on the client's command line as it stands.
+        if row["model"]
+            .as_str()
+            .is_some_and(|name| model_id(name).is_none())
+        {
+            return Err(ImportError::source(
+                "compact.json",
+                format!("/sessions/{index}/model"),
+                "invalid_model",
+            ));
+        }
+    }
     collect_not_imported(ACCOUNTS, &accounts, "accounts.json", &mut not_imported);
     collect_not_imported(COMPACT, &compact, "compact.json", &mut not_imported);
+    let projects = rows(&compact, "projects");
+    if projects.iter().any(|row| row["decisions"] == false) {
+        not_imported.insert("compact.json/projects[]/decisions".into());
+    }
+    let max_effort = &accounts["ownerPolicy"]["maxEffort"];
+    if !max_effort.is_null() && EffortCeilings::of(max_effort).is_none() {
+        not_imported.insert("accounts.json/ownerPolicy/maxEffort".into());
+    }
     let without_effect = not_imported
         .iter()
         .filter(|path| {
-            path.rsplit('/')
-                .next()
-                .is_some_and(|name| RULES.contains(&name))
+            // Whatever the owner's policy has beyond the known names is a rule too.
+            path.contains("/ownerPolicy/")
+                || path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| RULES.contains(&name))
         })
         .cloned()
         .collect();
@@ -202,8 +241,10 @@ pub(super) fn read(accounts: &str, compact: &str) -> ImportResult<Inputs> {
 
 fn collect_not_imported(shape: Shape, value: &Value, path: &str, fields: &mut BTreeSet<String>) {
     match shape {
-        NotImported(_) => {
+        // A block that is not imported still names the rules inside it.
+        NotImported(inner) => {
             fields.insert(path.to_owned());
+            collect_not_imported(*inner, value, path, fields);
         }
         Object(members) => {
             for (name, shape, _) in members {

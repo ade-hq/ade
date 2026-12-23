@@ -5088,12 +5088,10 @@ export const en = {
       homePolicy:
         "Accounts use their existing folders. Keep those folders available after switching. Check sign-in separately.",
       deferred:
-        "API budgets, routing weights, credit rules, recovery and compaction are deferred. Imported sessions remain pending. The import starts no clients.",
+        "API budgets, account weights, credit rules and recovery are not imported. Imported sessions remain pending. The import starts no clients.",
       notImported: "Not imported",
       withoutEffect: `These rules have no effect in ${appName}`,
       withoutEffectHelp: `The files set budgets, limits or prohibitions that ${appName} does not apply. Set the ones you need before you switch.`,
-      burstPlace: (section: string, json: string) =>
-        `${appName} limits new sessions per account: Settings → ${section} → “${json}”, burst_max in account_rules.`,
       refreshed: "Preview refreshed. Choices for unchanged rows were kept.",
       removed: (rows: string) => `Removed from the preview: ${rows}`,
       rowChanged: "New or changed since the previous preview. Review this row.",
@@ -5130,12 +5128,8 @@ export const en = {
       makeDefault: "Use as this client's first default",
       default: "Client default",
       ceiling: "Subscription ceiling (%)",
-      ceilingHint: (
-        cap: number,
-        reserve: number | null,
-        threshold: number | null,
-      ) =>
-        `Suggested ${cap}%. Reserve ceiling ${reserve ?? "unset"}, Claude switch ceiling ${threshold ?? "unset"}.`,
+      ceilingHint: (cap: number) =>
+        `Suggested ${cap}%: at this usage the router switches Claude accounts.`,
       paused:
         "A zero ceiling is a persistent hold. Change it in Accounts to resume use.",
       change: (before: string, after: string) => `Preview ${before} → ${after}`,
@@ -5192,10 +5186,112 @@ export const en = {
       share: "Project subscription share (%)",
       project: "Project",
       session: "Pending session",
-      effortDeferred:
-        "Source effort needs a supported native model. The native effort is kept.",
+      take: "Take from the router",
+      keepOwn: "Keep",
+      left: (count: number) => `Left to choose: ${count}`,
+      rules: {
+        title: "Model selection rules",
+        intro:
+          "The router has different rules. For each one, take the router's or keep yours.",
+        now: (value: string) => `In ${appName} now: ${value}`,
+        router: (value: string) => `In the router: ${value}`,
+        fable: "Fable models",
+        allowed: "allowed",
+        notAllowed: "not allowed",
+        effort: "Highest effort",
+        noLevel: (level: string) =>
+          `${appName} rules have no ${level} level; max is used instead.`,
+        claudeReserve: "Save the weekly Claude limit",
+        reserveOn: (kinds: string) =>
+          kinds ? `yes, staying on Claude: ${kinds}` : "yes",
+        reserveOff: "no",
+        burst: "New sessions per account in 20 minutes",
+        burstHelp: "If the number was changed for a while, keep yours.",
+        burstNone: `The router has 0, no new sessions. The lowest value in ${appName} is 1, so the rule is not imported.`,
+        accountReserve: (account: string) => `Reserve of “${account}”`,
+        accountReserveHelp: (percent: number) =>
+          `With ${percent}% or less left, no new work starts and started work goes on.`,
+        project: (project: string) => `Project “${project}”`,
+        paused: "paused",
+        active: "active",
+        pauseHelp: `While paused, ${appName} starts no agents by the plan.`,
+        createsFile: `The current list of models per kind of work is saved with the rules. New versions of ${appName} will not change it.`,
+        damaged:
+          "The selection rules file is damaged, so rules cannot be imported. Fix it in Settings.",
+        saved: (count: number) => `Selection rules saved: ${count}.`,
+        notSaved: `The selection rules are not saved. ${appName} still uses the old rules.`,
+        saveAgain: "Save the rules again",
+        changed:
+          "The selection rules changed during the import. Open the import again and compare them.",
+        expired: "Open the import again and compare the selection rules.",
+      },
+      /** What a rule without effect is about, beside its place in the files. */
+      fields: {
+        noClaudeReviews: "Claude does no reviews",
+        standingAstra: "Separate effort for standing roles on Astra",
+        grantOnly: "The API key spends its grant only",
+        ceiling: "Spending ceiling",
+        exclude: "Who gets no grant work",
+        dutyNotes: "Notes for the duty agent",
+      },
+      reread: {
+        title: "After the context is compacted",
+        corrections: "Corrections",
+        restart: "State",
+        notChosen: "Not chosen",
+        left: "Not reread:",
+        enabled: (setting: string) =>
+          `After its context is compacted, the role gets these files. The import turns on “${setting}”.`,
+        incomplete:
+          "The role gets no files after compaction until both are chosen.",
+        kept: "This role already has both files chosen. The import does not change them.",
+        client: (client: string) =>
+          `${appName} does not bring files back after compaction in ${client}.`,
+        standingOnly: "Only a standing role gets files after compaction.",
+        tooLong: (limit: number) =>
+          `More than ${limit} files to reread. The import leaves them out.`,
+        project: (project: string) => `Project “${project}”: rule files`,
+        none: "none",
+        decisions: "decisions",
+        noDecisions: "no decisions file",
+        projectHelp: (setting: string) =>
+          `Roles with “${setting}” turned on get these files.`,
+        whole:
+          "The whole file is used, not single sections. The role gets the beginning and is told to read the rest.",
+        outside: "outside the project folder, not imported.",
+        native: "Claude rereads it itself.",
+        missing: "the file is missing, not imported.",
+        notMarkdown: (file: string) =>
+          `The decisions file ${file} is not imported: ${appName} reads only .md.`,
+      },
+      model: {
+        question: (role: string) => `Model and effort of “${role}”`,
+        row: (model: string | null, effort: string | null) =>
+          model
+            ? `Model: ${model}${effort ? `, effort ${effort}` : ""}`
+            : `Effort: ${effort ?? "default"}`,
+        pair: (model: string | null, effort: string | null) =>
+          `${model ?? "default model"}${effort ? `, effort ${effort}` : ""}`,
+        now: (pair: string) => `Now: ${pair}`,
+        router: (pair: string) => `In the router: ${pair}`,
+        notListed: (client: string) =>
+          `${client} does not list this model for the account.`,
+        notChecked:
+          "The import did not check whether the account has this model.",
+        effortUnsupported: (client: string, effort: string) =>
+          `${client} has no ${effort} effort level; the default is used.`,
+        startWith: "Start with it",
+        clientDefault: (client: string) => `Default model of ${client}`,
+      },
+      byPlan: "By the project's plan",
+      byPlanHelp: "The plan picks the model and effort.",
+      ownAccount: (plan: boolean) =>
+        `The role will start on this account.${plan ? " You can return it to the plan when you start it." : ""}`,
       roleKey: "Role key (pm, lead or a worker slug)",
       useKey: "Confirm this role key",
+      standing: "Standing role",
+      standingRoleHelp:
+        "A standing role keeps running after it returns a task.",
       roleAccount: "Role account",
       suggested: "Suggested",
       seats: {
@@ -5220,8 +5316,24 @@ export const en = {
         row: (permission: string) => `Permissions: ${permission}`,
         saved: "Permissions of these roles:",
       },
-      receipt: (accounts: number, pins: number, roles: number) =>
-        `Saved ${accounts} accounts, ${pins} project settings and ${roles} roles.`,
+      /** Names what was saved; an import that changed nothing names all three. */
+      receipt: (accounts: number, pins: number, roles: number) => {
+        const nothing = accounts + pins + roles === 0;
+        const saved = [
+          ...(nothing || accounts > 0
+            ? [`${accounts} ${accounts === 1 ? "account" : "accounts"}`]
+            : []),
+          ...(nothing || pins > 0
+            ? [`${pins} ${pins === 1 ? "project setting" : "project settings"}`]
+            : []),
+          ...(nothing || roles > 0
+            ? [`${roles} ${roles === 1 ? "role" : "roles"}`]
+            : []),
+        ];
+        return `Saved ${[saved.slice(0, -1).join(", "), saved.at(-1)]
+          .filter(Boolean)
+          .join(" and ")}.`;
+      },
       dispositions: {
         new: "New",
         reuse: "Reuse",
@@ -5260,6 +5372,8 @@ export const en = {
         expected_path_string_or_object: "Expected a path string or object.",
         source_changed: "The selected files changed. Preview them again.",
         destination_changed: `${appName} settings or folder identities changed. Review a new preview.`,
+        rules_not_written:
+          "The rules file could not be written. Nothing was saved.",
         preview_expired: "This preview expired. Review it again.",
         choices_required:
           "Complete the required choices and review them again.",
@@ -5279,8 +5393,6 @@ export const en = {
           "Choose a zero subscription ceiling or skip this held account.",
         invalid_ceiling:
           "Use a whole-number subscription ceiling from 0 to 100.",
-        project_paused:
-          "The source project is paused. Skip this row or lift the source pause.",
         duplicate_project: "Multiple pins match this project.",
         project_unavailable: `Register or repair the project in ${appName}, then preview again.`,
         pin_empty:
@@ -5292,6 +5404,8 @@ export const en = {
         choose_role_project: "Choose the role’s project.",
         source_project_unavailable: `Register the role’s source project in ${appName}, then review again.`,
         choose_role_account: "Explicitly select the role’s account.",
+        choose_role_model: "Choose which model the role starts with.",
+        invalid_model: "The model name is not valid.",
         duplicate_role_key: "Multiple roles claim this project key.",
         ambiguous_seat: "Choose PM, lead or a worker key.",
         invalid_role_key: "Use pm, lead or a valid worker slug.",

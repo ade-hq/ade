@@ -2,15 +2,16 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt,
+    fmt, fs,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
     sync::LazyLock,
 };
 
 use boon::{ErrorKind, SchemaIndex, Schemas, ValidationError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::{
     accounts::import::parse_any,
@@ -347,7 +348,7 @@ impl ActivePolicy {
 /// The owner's policy from ADE's configuration folder, or the release default without a file. A
 /// file that exists and does not validate is an error: routed picks stay off until it is repaired.
 pub fn load(config: &Path, store: &Store) -> Result<ActivePolicy, PolicyError> {
-    let file = match std::fs::File::open(config.join(POLICY_FILE)) {
+    let file = match fs::File::open(config.join(POLICY_FILE)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ActivePolicy::release()),
         Err(_) => return Err(PolicyError::new("", "unreadable")),
@@ -488,7 +489,7 @@ pub(crate) fn for_edit(
 ) -> io::Result<Result<ActivePolicy, (PolicyError, Revision)>> {
     use sha2::{Digest, Sha256};
 
-    let mut file = match std::fs::File::open(config.join(POLICY_FILE)) {
+    let mut file = match fs::File::open(config.join(POLICY_FILE)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(Ok(ActivePolicy::release()));
@@ -528,5 +529,61 @@ pub(crate) fn for_edit(
                 },
             )))
         }
+    }
+}
+
+pub(crate) enum PublishError {
+    Io,
+    /// The file is no longer the one the new policy was made from.
+    Changed(Revision),
+}
+
+/// A policy written and synced beside the owner's file. Nothing reads it before it is published,
+/// and an unpublished one goes with this value.
+pub(crate) struct StagedPolicy(PathBuf);
+
+pub(crate) fn stage(
+    paths: &dyn ade_platform::Paths,
+    policy: &Policy,
+) -> Result<StagedPolicy, PublishError> {
+    let dir = &paths.dirs().config;
+    paths
+        .ensure_private_dir(dir)
+        .map_err(|_| PublishError::Io)?;
+    let staged = StagedPolicy(dir.join(format!(".pick-policy-{}.tmp", Uuid::now_v7())));
+    let mut file = paths
+        .create_private_file(&staged.0)
+        .map_err(|_| PublishError::Io)?;
+    serde_json::to_writer(&mut file, policy).map_err(|_| PublishError::Io)?;
+    paths.sync_file(&file).map_err(|_| PublishError::Io)?;
+    Ok(staged)
+}
+
+impl StagedPolicy {
+    /// Put the policy in force. A file edited since `expected` was read keeps its bytes.
+    pub(crate) fn publish(
+        self,
+        paths: &dyn ade_platform::Paths,
+        store: &Store,
+        expected: &Revision,
+    ) -> Result<(), PublishError> {
+        let config = &paths.dirs().config;
+        let current = match for_edit(config, store).map_err(|_| PublishError::Io)? {
+            Ok(policy) => policy.revision,
+            Err((_, revision)) => revision,
+        };
+        if current != *expected {
+            return Err(PublishError::Changed(current));
+        }
+        fs::rename(&self.0, config.join(POLICY_FILE)).map_err(|_| PublishError::Io)?;
+        // Keeps the rename through a power loss. A failure is no error: the policy is in force already.
+        let _ = paths.sync_dir(config);
+        Ok(())
+    }
+}
+
+impl Drop for StagedPolicy {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
 }
