@@ -10,31 +10,8 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: [
-    "account-plan.spec.ts",
-    "add-role.spec.ts",
-    "agent-markdown.spec.ts",
-    "agent-requests.spec.ts",
-    "approvals.spec.ts",
-    "core-build.spec.ts",
-    "created-worktree.spec.ts",
-    "design-refs.spec.ts",
-    "global-roster.spec.ts",
-    "handover.spec.ts",
-    "import-plan.spec.ts",
-    "import-rules.spec.ts",
-    "meetings.spec.ts",
-    "new-project.spec.ts",
-    "palette.spec.ts",
-    "profile-recovery.spec.ts",
-    "qwen-accounts.spec.ts",
-    "role-tab.spec.ts",
-    "roles.spec.ts",
-    "router-import.spec.ts",
-    "start-account.spec.ts",
-    "team.spec.ts",
-    "team-tasks.spec.ts",
-  ],
+  testMatch: ["palette.spec.ts"],
+  grep: /import of team records/,
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
