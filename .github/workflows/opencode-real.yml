@@ -5,8 +5,8 @@ name: real opencode
 # no sign-in, no key and nothing to pay. The network is used for the downloads and the build; the
 # cases themselves run in a network namespace that has only loopback. Not part of the merge gate.
 # Only a push to real/<branch> that changes the OpenCode code, the pins or the case file starts it.
-# A push to the branch itself starts nothing here, so a reviewed head is pushed to real/<branch>
-# once.
+# A push to the branch itself starts nothing here. The push that creates real/<branch> starts
+# nothing either, so a fresh real/<branch> gets main first and then, once, the reviewed head.
 on:
   push:
     branches: ["real/**"]

@@ -9,25 +9,28 @@
 //! sign-in and no key.
 //!
 //! `.github/workflows/opencode-real.yml` downloads both programs, checks their hashes and runs
-//! these cases without a network, on Linux. They are ignored in every other run.
+//! these cases without a network, on Linux. They are ignored in every other run. The first case
+//! needs neither program and runs with the ordinary tests: it holds what the others ask of the
+//! core against the core.
 #![cfg(feature = "test-loopback")]
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{LazyLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
-use ade_platform::{IpcStream, Platform, PlatformConfig};
+use ade_core::wire::RequestDecoder;
+use ade_platform::{HostOs, IpcStream, Platform, PlatformConfig, host_os};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     runtime::{Builder, Runtime},
     time::timeout,
 };
@@ -42,6 +45,14 @@ const SETTLED: Duration = Duration::from_secs(10);
 const OWNER_EMAIL: &str = "owner@example.invalid";
 /// The managed policy the workflow installs for the release that has such policies.
 const MANAGED_CONFIG: &str = "/etc/opencode/opencode.json";
+/// The core's own trace of its terminals, in the scratch home.
+const TRACE: &str = "trace.jsonl";
+/// What this file asks the core for. `control` is not among it: the core grants it only with a
+/// delegated cgroup, which a hosted runner does not have.
+const FEATURES: [&str; 2] = ["agents", "accounts"];
+
+/// The core's own reading of requests.
+static DECODER: LazyLock<RequestDecoder> = LazyLock::new(|| RequestDecoder::new().unwrap());
 
 fn required(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} is set by opencode-real.yml"))
@@ -90,10 +101,28 @@ fn holds(prompt: &str) -> Value {
     })
 }
 
+async fn send_frame(stream: &mut (impl AsyncWrite + Unpin), frame: &Value) {
+    let body = serde_json::to_vec(frame).unwrap();
+    let size = u32::try_from(body.len() + 1).unwrap();
+    stream.write_u32(size).await.unwrap();
+    stream.write_u8(0).await.unwrap();
+    stream.write_all(&body).await.unwrap();
+}
+
+/// The next frame of the core: its type, 0 for JSON, and its body.
+async fn next_frame(stream: &mut (impl AsyncRead + Unpin)) -> (u8, Vec<u8>) {
+    let size = stream.read_u32().await.unwrap() as usize;
+    let kind = stream.read_u8().await.unwrap();
+    let mut body = vec![0; size - 1];
+    stream.read_exact(&mut body).await.unwrap();
+    (kind, body)
+}
+
 /// One connection to the core.
 struct Link {
     stream: Box<dyn IpcStream>,
     runtime: Runtime,
+    granted: Vec<String>,
 }
 
 impl Link {
@@ -105,35 +134,40 @@ impl Link {
         let mut link = Self {
             stream: connection.stream,
             runtime,
+            granted: Vec::new(),
         };
         let welcome = link.exchange(&json!({
             "t": "hello", "protocol": {"versions": [1]},
             "client": {"name": "opencode-real", "version": "1"},
-            "features": ["agents", "accounts", "control"]
+            "features": FEATURES,
         }));
         assert_eq!(welcome["t"], "welcome", "{welcome}");
+        link.granted = serde_json::from_value(welcome["features"].clone()).unwrap();
+        for asked in FEATURES {
+            assert!(
+                link.has(asked),
+                "the core does not grant {asked}: {welcome}"
+            );
+        }
         Ok(link)
+    }
+
+    fn has(&self, feature: &str) -> bool {
+        self.granted.iter().any(|granted| granted == feature)
     }
 
     /// Sends one frame and returns its answer, past any terminal output in between.
     fn exchange(&mut self, frame: &Value) -> Value {
-        let body = serde_json::to_vec(frame).unwrap();
-        let size = u32::try_from(body.len() + 1).unwrap();
         let stream = &mut self.stream;
         self.runtime.block_on(async {
             timeout(IPC_BOUND, async {
-                stream.write_u32(size).await.unwrap();
-                stream.write_u8(0).await.unwrap();
-                stream.write_all(&body).await.unwrap();
+                send_frame(stream, frame).await;
                 loop {
-                    let size = stream.read_u32().await.unwrap() as usize;
-                    let kind = stream.read_u8().await.unwrap();
-                    let mut reply = vec![0; size - 1];
-                    stream.read_exact(&mut reply).await.unwrap();
+                    let (kind, body) = next_frame(stream).await;
                     if kind != 0 {
                         continue;
                     }
-                    let reply: Value = serde_json::from_slice(&reply).unwrap();
+                    let reply: Value = serde_json::from_slice(&body).unwrap();
                     if reply["t"] == "res" || reply["t"] == "welcome" {
                         return reply;
                     }
@@ -144,11 +178,29 @@ impl Link {
         })
     }
 
-    fn ask(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
+    /// A request as it goes to the core. One that the core's schemas do not take, or whose feature
+    /// is not granted, is a mistake of this file: it is not sent.
+    fn request(&self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
         let mut frame = json!({"t": "req", "id": 1, "op": op, "args": args});
         if let Some(op_id) = op_id {
             frame["op_id"] = json!(op_id);
         }
+        let read = DECODER.decode_with_extensions(
+            frame.clone(),
+            self.has("agents"),
+            self.has("accounts"),
+            false,
+            false,
+            (false, false),
+        );
+        if let Err(error) = read {
+            panic!("{op} is not sent: {error:?}\n{frame:#}");
+        }
+        frame
+    }
+
+    fn ask(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
+        let frame = self.request(op, args, op_id);
         self.exchange(&frame)
     }
 
@@ -181,12 +233,251 @@ struct Project {
     path: PathBuf,
 }
 
-/// The core, the stand-in and one OpenCode account in a scratch home.
-struct Bench {
-    link: Link,
+impl Project {
+    fn make(link: &mut Link, root: &Path, name: &str) -> Self {
+        let (path, home) = (root.join("projects").join(name), root.join("home"));
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("README.md"), "A made-up project.\n").unwrap();
+        fs::write(path.join(".env"), "COLOUR=green\n").unwrap();
+        fs::write(path.join("guarded.txt"), "behind the policy\n").unwrap();
+        for args in [
+            &["init", "--quiet", "--initial-branch=main"][..],
+            &["add", "README.md"],
+            &["commit", "--quiet", "--message=Start"],
+        ] {
+            let status = Command::new("git")
+                .current_dir(&path)
+                .env("HOME", &home)
+                .env("XDG_CONFIG_HOME", home.join(".config"))
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+        let registered = link.write("project.register", json!({"path": path}));
+        Self {
+            id: registered["project"]["id"].clone(),
+            path,
+        }
+    }
+
+    fn tab(&self, link: &mut Link) -> Value {
+        link.read("terminal.list", json!({"project_id": self.id}))["terminals"][0].clone()
+    }
+}
+
+fn with(mut args: Value, more: Value) -> Value {
+    let more: serde_json::Map<String, Value> = serde_json::from_value(more).unwrap();
+    args.as_object_mut().unwrap().extend(more);
+    args
+}
+
+fn account_args() -> Value {
+    json!({"client": "open_code2", "label": "Stand-in", "kind": "subscription"})
+}
+
+fn limits_args(account: &Value) -> Value {
+    json!({"account_id": account})
+}
+
+fn usage_args(project: &Value) -> Value {
+    json!({"from": "2026-12-01T00:00:00.000Z", "project_id": project})
+}
+
+fn start_args(project: &Value, account: &Value, prompt: &str, more: Value) -> Value {
+    let args = json!({
+        "project_id": project, "role": {"key": "agent", "title": "Agent"},
+        "client": "open_code2", "account_id": account, "prompt": prompt,
+    });
+    with(args, more)
+}
+
+fn resume_args(role: &Value, generation: &Value, prompt: &str, more: Value) -> Value {
+    let args = json!({
+        "role_id": role, "expect_generation": generation,
+        "session": "resume", "prompt": prompt,
+    });
+    with(args, more)
+}
+
+fn stop_args(role: &Value, generation: &Value) -> Value {
+    json!({"role_id": role, "expect_generation": generation})
+}
+
+/// Types into a tab, as the person does.
+fn type_into(platform: &Platform, tab: &Value, keys: &str) {
+    let mut link = Link::open(platform).unwrap();
+    let attached = link.read(
+        "terminal.attach",
+        json!({
+            "terminal_id": tab["id"], "mode": "control",
+            "resume": {"epoch": tab["output_epoch"], "seq": tab["seq_head"]},
+        }),
+    );
+    link.read(
+        "terminal.input",
+        json!({
+            "stream": attached["stream"], "expect_generation": tab["generation"],
+            "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, keys),
+        }),
+    );
+}
+
+/// The rows of a tab's screen, drawn as a window draws them: from the snapshot that every
+/// attachment without a resume point starts with (core-ipc 5.2).
+fn screen(platform: &Platform, tab: &Value) -> Vec<String> {
+    let mut link = Link::open(platform).unwrap();
+    let args = json!({"terminal_id": tab["id"], "mode": "view"});
+    let request = link.request("terminal.attach", args, None);
+    let stream = &mut link.stream;
+    let (size, bytes) = link.runtime.block_on(async {
+        timeout(IPC_BOUND, async {
+            send_frame(stream, &request).await;
+            let (mut size, mut bytes) = (Value::Null, Vec::new());
+            loop {
+                let (kind, body) = next_frame(stream).await;
+                // Behind 16 bytes of header (core-ipc 2.5): 2 is a part of a snapshot, and bit 0
+                // of the flags marks the last one.
+                if kind != 0 {
+                    if body[0] == 2 {
+                        bytes.extend_from_slice(&body[16..]);
+                        if body[1] & 1 == 1 {
+                            return (size, bytes);
+                        }
+                    }
+                    continue;
+                }
+                let frame: Value = serde_json::from_slice(&body).unwrap();
+                assert_ne!(frame["ok"], false, "terminal.attach: {frame}");
+                if frame["name"] == "stream.snapshot" {
+                    size = frame["data"].clone();
+                    if size["bytes"] == 0 {
+                        return (size, bytes);
+                    }
+                }
+            }
+        })
+        .await
+        .expect("bounded local IPC")
+    });
+    let side = |name: &str| u16::try_from(size[name].as_u64().unwrap()).unwrap();
+    let (rows, cols) = (side("rows"), side("cols"));
+    let mut parser = vt100::Parser::new(rows, cols, 0);
+    parser.process(&bytes);
+    let screen = parser.screen();
+    screen.rows(0, cols).collect()
+}
+
+/// How often the screen of the project's tab has `text`.
+fn shown(platform: &Platform, link: &mut Link, project: &Project, text: &str) -> usize {
+    let tab = project.tab(link);
+    screen(platform, &tab)
+        .iter()
+        .map(|row| row.matches(text).count())
+        .sum()
+}
+
+/// The folders of a scratch home, and the platform of the core that will live in it.
+fn scratch_home(root: &Path) -> (Platform, String) {
+    let suffix = Uuid::now_v7().simple().to_string()[16..].to_owned();
+    let platform = ade_platform::native(PlatformConfig {
+        root_override: Some(root.to_owned()),
+        instance_suffix: Some(suffix.clone()),
+        ..PlatformConfig::default()
+    })
+    .unwrap();
+    for dir in ["home", "xdg", "bin", "config", "projects"] {
+        platform.paths.ensure_private_dir(&root.join(dir)).unwrap();
+    }
+    fs::write(
+        root.join("config/config.toml"),
+        format!(
+            "config_version = 1\nprojects_root = {}\n",
+            json!(root.join("projects"))
+        ),
+    )
+    .unwrap();
+    // The owner's Git identity where only the owner's own XDG folder leads to it.
+    let git = root.join("home/.config/git");
+    fs::create_dir_all(&git).unwrap();
+    fs::write(
+        git.join("config"),
+        format!("[user]\n\tname = Owner\n\temail = {OWNER_EMAIL}\n"),
+    )
+    .unwrap();
+    (platform, suffix)
+}
+
+/// The core of a scratch home. It stops with this value.
+struct Core {
+    child: Child,
     platform: Platform,
-    core: Child,
-    provider: Child,
+}
+
+impl Core {
+    /// In a home that `scratch_home` made. `content`: settings of the person's own in the
+    /// environment of their shell.
+    fn start(
+        root: &Path,
+        (platform, suffix): (Platform, String),
+        content: Option<&Value>,
+    ) -> (Self, Link) {
+        let home = root.join("home");
+        let path = std::env::join_paths(
+            std::iter::once(root.join("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_ade-core"))
+            .args(["--service", "--test-loopback"])
+            .arg(root.join("port.json"))
+            .args(["--test-origin", "http://127.0.0.1", "--test-root"])
+            .arg(root)
+            .args(["--test-instance", &suffix])
+            .env("HOME", &home)
+            .env("PATH", path)
+            .envs(content.map(|content| ("OPENCODE_CONFIG_CONTENT", content.to_string())))
+            .env("SHELL", "/bin/bash")
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_RUNTIME_DIR", root.join("xdg"))
+            .env("ADE_PLATFORM_TRACE", root.join(TRACE))
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let core = Self { child, platform };
+        let link = Link::open(&core.platform)
+            .unwrap_or_else(|error| panic!("the core did not bind its socket: {error}"));
+        (core, link)
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        let _ = self.platform.lifetime.stop(Duration::from_secs(8));
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+    }
+}
+
+/// The stand-in for the model provider. It stops with this value.
+struct Provider(Child);
+
+impl Drop for Provider {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The core, the stand-in and one OpenCode account in a scratch home. The fields go in this
+/// order: the core stops before its provider, and both before their folder.
+struct Bench {
+    core: Core,
+    link: Link,
+    _provider: Provider,
     provider_url: String,
     /// This bench's own name for the client, so its processes can be told from another's.
     client: PathBuf,
@@ -206,40 +497,8 @@ impl Bench {
     fn start_with(answers: Vec<Value>, content: Option<Value>) -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
-        let home = root.join("home");
-        let runtime_dir = root.join("xdg");
-        let bin = root.join("bin");
-        let suffix = Uuid::now_v7().simple().to_string()[16..].to_owned();
-        let platform = ade_platform::native(PlatformConfig {
-            root_override: Some(root.clone()),
-            instance_suffix: Some(suffix.clone()),
-            ..PlatformConfig::default()
-        })
-        .unwrap();
-        for dir in [
-            &home,
-            &runtime_dir,
-            &bin,
-            &root.join("config"),
-            &root.join("projects"),
-        ] {
-            platform.paths.ensure_private_dir(dir).unwrap();
-        }
-        fs::write(
-            root.join("config/config.toml"),
-            format!(
-                "config_version = 1\nprojects_root = {}\n",
-                json!(root.join("projects"))
-            ),
-        )
-        .unwrap();
-        // The owner's Git identity where only the owner's own XDG folder leads to it.
-        fs::create_dir_all(home.join(".config/git")).unwrap();
-        fs::write(
-            home.join(".config/git/config"),
-            format!("[user]\n\tname = Owner\n\temail = {OWNER_EMAIL}\n"),
-        )
-        .unwrap();
+        let instance = scratch_home(&root);
+        let (home, bin) = (root.join("home"), root.join("bin"));
         let client = bin.join("opencode");
         let vendor = required("ADE_OPENCODE");
         if fs::hard_link(&vendor, &client).is_err() {
@@ -252,40 +511,11 @@ impl Bench {
         fs::write(home.join(".profile"), profile).unwrap();
 
         let (provider, provider_url) = start_provider(&root, answers);
-        let path = std::env::join_paths(
-            std::iter::once(bin.clone())
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-        )
-        .unwrap();
-        let mut core = Command::new(env!("CARGO_BIN_EXE_ade-core"))
-            .args(["--service", "--test-loopback"])
-            .arg(root.join("port.json"))
-            .args(["--test-origin", "http://127.0.0.1", "--test-root"])
-            .arg(&root)
-            .args(["--test-instance", &suffix])
-            .env("HOME", &home)
-            .env("PATH", path)
-            .envs(content.map(|content| ("OPENCODE_CONFIG_CONTENT", content.to_string())))
-            .env("SHELL", "/bin/bash")
-            .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("XDG_RUNTIME_DIR", &runtime_dir)
-            .env_remove("DBUS_SESSION_BUS_ADDRESS")
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap();
-        let link = match Link::open(&platform) {
-            Ok(link) => link,
-            Err(error) => {
-                let _ = core.kill();
-                let _ = core.wait();
-                panic!("the core did not bind its socket: {error}");
-            }
-        };
+        let (core, link) = Core::start(&root, instance, content.as_ref());
         let mut bench = Self {
-            link,
-            platform,
             core,
-            provider,
+            link,
+            _provider: provider,
             provider_url,
             client,
             root,
@@ -303,10 +533,7 @@ impl Bench {
 
     /// An account of ADE's own, with the stand-in as the only provider of its settings.
     fn add_account(&mut self) {
-        let created = self.link.write(
-            "account.create",
-            json!({"client": "open_code2", "label": "Stand-in", "kind": "subscription"}),
-        );
+        let created = self.link.write("account.create", account_args());
         self.account = created["account"]["id"].clone();
         self.account_home = PathBuf::from(created["account"]["home"]["path"].as_str().unwrap());
         let model = json!({
@@ -344,41 +571,11 @@ impl Bench {
     }
 
     fn project(&mut self, name: &str) -> Project {
-        let path = self.root.join("projects").join(name);
-        fs::create_dir(&path).unwrap();
-        fs::write(path.join("README.md"), "A made-up project.\n").unwrap();
-        fs::write(path.join(".env"), "COLOUR=green\n").unwrap();
-        fs::write(path.join("guarded.txt"), "behind the policy\n").unwrap();
-        for args in [
-            &["init", "--quiet", "--initial-branch=main"][..],
-            &["add", "README.md"],
-            &["commit", "--quiet", "--message=Start"],
-        ] {
-            let status = Command::new("git")
-                .current_dir(&path)
-                .env("HOME", &self.home)
-                .env("XDG_CONFIG_HOME", self.home.join(".config"))
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(status.success(), "git {args:?}");
-        }
-        let registered = self.link.write("project.register", json!({"path": path}));
-        Project {
-            id: registered["project"]["id"].clone(),
-            path,
-        }
+        Project::make(&mut self.link, &self.root, name)
     }
 
     fn start_args(&self, project: &Project, prompt: &str, more: Value) -> Value {
-        let mut args = json!({
-            "project_id": project.id, "role": {"key": "agent", "title": "Agent"},
-            "client": "open_code2", "account_id": self.account, "prompt": prompt,
-        });
-        args.as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
-        args
+        start_args(&project.id, &self.account, prompt, more)
     }
 
     fn launch(&mut self, project: &Project, prompt: &str, more: Value) {
@@ -387,15 +584,8 @@ impl Bench {
     }
 
     fn resume_args(&mut self, project: &Project, prompt: &str, more: Value) -> Value {
-        let mut args = json!({
-            "role_id": self.role(project)["id"],
-            "expect_generation": self.tab(project)["generation"],
-            "session": "resume", "prompt": prompt,
-        });
-        args.as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
-        args
+        let (role, tab) = (self.role(project), self.tab(project));
+        resume_args(&role["id"], &tab["generation"], prompt, more)
     }
 
     fn resume(&mut self, project: &Project, prompt: &str, more: Value) {
@@ -404,11 +594,9 @@ impl Bench {
     }
 
     fn stop(&mut self, project: &Project) {
-        let args = json!({
-            "role_id": self.role(project)["id"],
-            "expect_generation": self.tab(project)["generation"],
-        });
-        self.link.write("agent.stop", args);
+        let (role, tab) = (self.role(project), self.tab(project));
+        self.link
+            .write("agent.stop", stop_args(&role["id"], &tab["generation"]));
         self.until("the stopped tab has exited", |bench| {
             bench.tab(project)["state"] == "exited"
         });
@@ -421,9 +609,7 @@ impl Bench {
     }
 
     fn tab(&mut self, project: &Project) -> Value {
-        self.link
-            .read("terminal.list", json!({"project_id": project.id}))["terminals"][0]
-            .clone()
+        project.tab(&mut self.link)
     }
 
     fn state(&mut self, project: &Project) -> String {
@@ -462,8 +648,7 @@ impl Bench {
 
     /// Everything counted for the project's session, over all its launches.
     fn counted(&mut self, project: &Project) -> Tokens {
-        let args = json!({"from": "2026-12-01T00:00:00.000Z", "project_id": project.id});
-        let usage = self.link.read("agent.usage", args);
+        let usage = self.link.read("agent.usage", usage_args(&project.id));
         let mut sum = Tokens::default();
         for bucket in usage["buckets"].as_array().unwrap() {
             let tokens = &bucket["tokens"];
@@ -555,31 +740,12 @@ impl Bench {
     /// Types into the project's tab, as the person does.
     fn types(&mut self, project: &Project, keys: &str) {
         let tab = self.tab(project);
-        let mut link = Link::open(&self.platform).unwrap();
-        let attached = link.read(
-            "terminal.attach",
-            json!({
-                "terminal_id": tab["id"], "mode": "control",
-                "resume": {"epoch": tab["output_epoch"], "seq": tab["seq_head"]},
-            }),
-        );
-        link.read(
-            "terminal.input",
-            json!({
-                "stream": attached["stream"], "expect_generation": tab["generation"],
-                "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, keys),
-            }),
-        );
+        type_into(&self.core.platform, &tab, keys);
     }
 
     /// How often the client's screen has `text`.
     fn shown(&mut self, project: &Project, text: &str) -> usize {
-        let args = json!({"terminal_id": self.tab(project)["id"]});
-        let read = self.link.read("terminal.read", args);
-        let lines = read["lines"].as_array().unwrap().iter();
-        lines
-            .map(|line| line.as_str().unwrap().matches(text).count())
-            .sum()
+        shown(&self.core.platform, &mut self.link, project, text)
     }
 
     /// Whether the screen gets more of `text` than `before` within `bound`.
@@ -678,25 +844,28 @@ impl Bench {
 
     /// The client's processes that work in `path`: its terminal client and its private server.
     fn processes(&self, path: &Path) -> BTreeSet<u32> {
-        processes_of(&self.client, path)
+        without_forks(&processes_of(&self.client, path))
     }
 
     /// The private servers that ran in `path` at any moment while `act` did its work. The
     /// shortest-lived one is there for as long as OpenCode takes to start, which is seconds.
-    fn servers_during(&mut self, path: &Path, act: impl FnOnce(&mut Self)) -> BTreeSet<u32> {
+    fn servers_during(&mut self, path: &Path, act: impl FnOnce(&mut Self)) -> Servers {
         let (client, path) = (self.client.clone(), path.to_owned());
         let (over, watched) = mpsc::channel::<()>();
         let watch = thread::spawn(move || {
-            let mut seen = BTreeSet::new();
+            let (started, mut servers) = (Instant::now(), Servers::default());
             loop {
-                seen.extend(processes_of(&client, &path).into_iter().filter(|pid| {
-                    let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-                    line.split(|byte| *byte == 0).any(|arg| arg == b"serve")
-                }));
+                let mut found = processes_of(&client, &path);
+                found.retain(|_, one| one.args.iter().any(|arg| arg == "serve"));
+                let now = started.elapsed();
+                for (pid, one) in found {
+                    servers.seen.entry(pid).or_insert((now, now)).1 = now;
+                    servers.processes.entry(pid).or_insert(one);
+                }
                 if watched.recv_timeout(Duration::from_millis(20))
                     != Err(mpsc::RecvTimeoutError::Timeout)
                 {
-                    return seen;
+                    return servers;
                 }
             }
         });
@@ -788,7 +957,19 @@ impl Bench {
 }
 
 /// What a failed case leaves to be read by. All of it is made up, and nothing here may panic.
-fn left_behind(account_home: &Path, provider_url: &str) {
+fn left_behind(root: &Path, account_home: &Path, provider_url: &str) {
+    let trace = fs::read_to_string(root.join(TRACE)).unwrap_or_default();
+    let mut tabs = BTreeMap::<String, Vec<&str>>::new();
+    for line in trace.lines() {
+        let event: Value = serde_json::from_str(line).unwrap_or_default();
+        tabs.entry(event["tag"].to_string()).or_default().push(line);
+    }
+    for (tag, lines) in tabs {
+        eprintln!("core trace of {tag}:");
+        for line in &lines[lines.len().saturating_sub(80)..] {
+            eprintln!("  {}", line.chars().take(400).collect::<String>());
+        }
+    }
     let journal = Command::new("curl")
         .args(["--silent", "--max-time", "10"])
         .arg(format!("{provider_url}/v1/_requests"))
@@ -817,7 +998,11 @@ fn left_behind(account_home: &Path, provider_url: &str) {
     for file in logs.into_iter().flatten().flatten() {
         let bytes = fs::read(file.path()).unwrap_or_default();
         let text = String::from_utf8_lossy(&bytes);
-        let lines: Vec<_> = text.lines().collect();
+        // The folders it watches are most of the log.
+        let lines: Vec<_> = text
+            .lines()
+            .filter(|line| !line.contains("message=\"watcher "))
+            .collect();
         eprintln!("client log {}:", file.path().display());
         for line in &lines[lines.len().saturating_sub(60)..] {
             eprintln!("  {}", line.chars().take(400).collect::<String>());
@@ -828,19 +1013,12 @@ fn left_behind(account_home: &Path, provider_url: &str) {
 impl Drop for Bench {
     fn drop(&mut self) {
         if thread::panicking() {
-            left_behind(&self.account_home, &self.provider_url);
+            left_behind(&self.root, &self.account_home, &self.provider_url);
         }
-        let _ = self.platform.lifetime.stop(Duration::from_secs(8));
-        if self.core.try_wait().ok().flatten().is_none() {
-            let _ = self.core.kill();
-        }
-        let _ = self.core.wait();
-        let _ = self.provider.kill();
-        let _ = self.provider.wait();
     }
 }
 
-fn start_provider(root: &Path, answers: Vec<Value>) -> (Child, String) {
+fn start_provider(root: &Path, answers: Vec<Value>) -> (Provider, String) {
     let mut fixtures = vec![json!({
         "match": {"systemMessage": "You name conversations"},
         "response": {"content": "A made-up title"},
@@ -853,7 +1031,7 @@ fn start_provider(root: &Path, answers: Vec<Value>) -> (Child, String) {
         .local_addr()
         .unwrap()
         .port();
-    let mut provider = Command::new("node")
+    let provider = Command::new("node")
         .arg(required("ADE_AIMOCK"))
         .args(["--host", "127.0.0.1", "--port", &port.to_string()])
         .args(["--strict", "--log-level", "warn", "--journal-body-cap", "0"])
@@ -862,9 +1040,10 @@ fn start_provider(root: &Path, answers: Vec<Value>) -> (Child, String) {
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
+    let mut provider = Provider(provider);
     let deadline = Instant::now() + BOUND;
     while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        if let Some(status) = provider.try_wait().unwrap() {
+        if let Some(status) = provider.0.try_wait().unwrap() {
             panic!("the stand-in did not start: {status}");
         }
         assert!(Instant::now() < deadline, "the stand-in does not listen");
@@ -873,7 +1052,13 @@ fn start_provider(root: &Path, answers: Vec<Value>) -> (Child, String) {
     (provider, format!("http://127.0.0.1:{port}"))
 }
 
-fn processes_of(client: &Path, path: &Path) -> BTreeSet<u32> {
+#[derive(Debug)]
+struct Process {
+    parent: u32,
+    args: Vec<String>,
+}
+
+fn processes_of(client: &Path, path: &Path) -> BTreeMap<u32, Process> {
     fs::read_dir("/proc")
         .unwrap()
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
@@ -882,7 +1067,47 @@ fn processes_of(client: &Path, path: &Path) -> BTreeSet<u32> {
             link("exe").is_some_and(|exe| exe == client)
                 && link("cwd").is_some_and(|cwd| cwd.starts_with(path))
         })
+        .filter_map(|pid| {
+            let line = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            // Behind the name, which can hold anything: the state, then the parent.
+            let parent = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?;
+            let process = Process {
+                parent: parent.parse().ok()?,
+                args: String::from_utf8_lossy(&line)
+                    .split_terminator('\0')
+                    .map(str::to_owned)
+                    .collect(),
+            };
+            Some((pid, process))
+        })
         .collect()
+}
+
+/// A process that starts a program is two until the program runs, and the second one still looks
+/// like the first. So one whose parent is here with the same command line is not another one.
+fn without_forks(all: &BTreeMap<u32, Process>) -> BTreeSet<u32> {
+    let fork = |one: &Process| {
+        all.get(&one.parent)
+            .is_some_and(|parent| parent.args == one.args)
+    };
+    all.iter()
+        .filter(|(_, one)| !fork(one))
+        .map(|(pid, _)| *pid)
+        .collect()
+}
+
+/// Every private server that a watch saw, and from when to when. A failure prints all of it.
+#[derive(Debug, Default)]
+struct Servers {
+    processes: BTreeMap<u32, Process>,
+    seen: BTreeMap<u32, (Duration, Duration)>,
+}
+
+impl Servers {
+    fn pids(&self) -> BTreeSet<u32> {
+        without_forks(&self.processes)
+    }
 }
 
 fn names_a_conversation(body: &Value) -> bool {
@@ -893,6 +1118,66 @@ fn names_a_conversation(body: &Value) -> bool {
 
 fn add(left: Tokens, right: Tokens) -> Tokens {
     std::array::from_fn(|at| left[at] + right[at])
+}
+
+/// What the cases below need of the core before OpenCode comes into play, on a machine like theirs:
+/// it grants what this file asks for, its schemas take each request that this file sends, and a
+/// tab's screen can be read and typed into.
+#[test]
+fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
+    // The others run on Linux only.
+    if host_os() != HostOs::Linux {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let (core, mut link) = Core::start(&root, scratch_home(&root), None);
+    let wait = |label: &str, ready: &mut dyn FnMut() -> bool| {
+        let deadline = Instant::now() + BOUND;
+        while !ready() {
+            assert!(Instant::now() < deadline, "timed out waiting: {label}");
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait("the core is ready", &mut || {
+        link.read("core.status", json!({}))["core"]["state"] == "ready"
+    });
+
+    // These need the client, so they are read and not sent.
+    let (id, generation) = (json!(Uuid::now_v7()), json!(1));
+    let more = json!({
+        "model": "standin/chosen", "effort": "deep",
+        "profile": {"permission": "full", "answer_language": "ru"},
+    });
+    link.request("account.read_limits", limits_args(&id), None);
+    for (op, args) in [
+        ("account.create", account_args()),
+        ("agent.start", start_args(&id, &id, "ALPHA", more.clone())),
+        (
+            "agent.relaunch",
+            resume_args(&id, &generation, "BRAVO", more),
+        ),
+        ("agent.stop", stop_args(&id, &generation)),
+    ] {
+        link.request(op, args, Some(Uuid::now_v7()));
+    }
+
+    let project = Project::make(&mut link, &root, "one");
+    link.read("role.list", json!({"project_id": project.id}));
+    link.read("agent.usage", usage_args(&project.id));
+    let shell = json!({"program": "/bin/sh", "args": ["-c", "echo ready to read; exec cat"]});
+    link.write(
+        "terminal.create",
+        json!({"cwd": {"kind": "project", "project_id": project.id}, "shell": shell}),
+    );
+    wait("the words of the program", &mut || {
+        shown(&core.platform, &mut link, &project, "ready to read") == 1
+    });
+    type_into(&core.platform, &project.tab(&mut link), "typed words\r");
+    // Once as they are typed, once as the program gives them back.
+    wait("the words that were typed", &mut || {
+        shown(&core.platform, &mut link, &project, "typed words") == 2
+    });
 }
 
 #[test]
@@ -934,10 +1219,9 @@ fn a_turn_uses_the_chosen_model_and_the_owners_tools_and_is_counted_once() {
     }
 
     // Nobody is signed in, so what is left of a plan is not known, and is not zero.
-    let limits = bench.link.read(
-        "account.read_limits",
-        json!({"account_id": bench.account.clone()}),
-    );
+    let limits = bench
+        .link
+        .read("account.read_limits", limits_args(&bench.account));
     assert_eq!(limits["reading"], Value::Null, "{limits}");
 
     let port = bench.port(&project);
@@ -1208,14 +1492,21 @@ fn a_launch_without_its_model_is_refused_and_a_running_agent_goes_on() {
     let servers = bench.servers_during(&two.path, |bench| {
         bench.link.refused("agent.start", args, &unnamed);
     });
-    assert!(servers.is_empty(), "nothing starts without a model");
+    assert!(
+        servers.pids().is_empty(),
+        "nothing starts without a model: {servers:#?}"
+    );
     bench.settings(|settings| settings["model"] = json!("standin/preset"));
     // Only a server knows its models, and here it is the launch's own.
     let args = bench.start_args(&two, "LOST begin", absent.clone());
     let servers = bench.servers_during(&two.path, |bench| {
         bench.link.refused("agent.start", args, &missing);
     });
-    assert_eq!(servers.len(), 1, "one server for a launch");
+    assert_eq!(
+        servers.pids().len(),
+        1,
+        "one server for a launch: {servers:#?}"
+    );
     bench.until("nothing runs after a refused start", |bench| {
         bench.processes(&two.path).is_empty()
     });
@@ -1224,14 +1515,22 @@ fn a_launch_without_its_model_is_refused_and_a_running_agent_goes_on() {
         bench.launch(&one, "ALPHA begin", json!({}));
         bench.finished(&one, "ALPHA", 1);
     });
-    assert_eq!(servers.len(), 1, "one server for a launch");
+    assert_eq!(
+        servers.pids().len(),
+        1,
+        "one server for a launch: {servers:#?}"
+    );
     let session = bench.session(&one);
     let (before, running) = (bench.tab(&one), bench.processes(&one.path));
     let args = bench.resume_args(&one, "LOST go on", absent);
     let now = bench.servers_during(&one.path, |bench| {
         bench.link.refused("agent.relaunch", args, &missing);
     });
-    assert_eq!(now, servers, "the role's own server answers");
+    assert_eq!(
+        now.pids(),
+        servers.pids(),
+        "the role's own server answers: {now:#?}"
+    );
     assert_eq!(bench.processes(&one.path), running, "nothing else runs");
     let after = bench.tab(&one);
     for name in ["state", "generation", "process"] {
