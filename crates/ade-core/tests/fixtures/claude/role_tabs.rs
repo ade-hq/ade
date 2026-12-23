@@ -636,21 +636,24 @@ fn model_options_follows_account_selection_without_starting_an_agent() {
     ))["account"]["id"]
         .clone();
 
-    let launch_order = ok(fixture.read("account.model_options", json!({"client":"claude_code"})));
-    assert_eq!(launch_order["default_model"], "default-fixture");
-    let models = launch_order["models"].as_array().unwrap();
-    let position = |id: &str| models.iter().position(|model| model["id"] == id).unwrap();
-    assert!(position("claude-sonnet-5-5") < position("claude-opus-5-5"));
-    assert!(
-        launch_order["models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|model| {
-                model["id"] == "claude-opus-5-5" && model["output_micros_per_mtok"].is_number()
-            })
+    let legacy = ok(fixture.read("account.model_options", json!({"client":"claude_code"})));
+    assert_eq!(
+        legacy,
+        json!({"default_model":"default-fixture","models":[],"efforts":legacy["efforts"]})
     );
-    assert!(launch_order.get("catalog").is_none());
+    assert!(
+        legacy["efforts"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+    );
+    let legacy_other = ok(fixture.read(
+        "account.model_options",
+        json!({"client":"claude_code","account_id":other}),
+    ));
+    assert_eq!(
+        legacy_other,
+        json!({"default_model":"other-fixture","models":[],"efforts":legacy["efforts"]})
+    );
     let refresh = json!({ "client": "claude_code", "account_id": other, "mode": "force" });
     let unnegotiated = fixture.read("account.model_options_refresh", refresh.clone());
     assert_eq!(unnegotiated["error"]["code"], "unknown_op");
@@ -672,36 +675,103 @@ fn model_options_follows_account_selection_without_starting_an_agent() {
     let catalog = &selected["catalog"];
     assert_eq!(catalog["account_id"], other);
     assert_eq!(catalog["account_kind"], "subscription");
-    assert_eq!(catalog["source"], "ade_builtin");
-    assert_eq!(catalog["published_on"], "2026-12-17");
-    assert_eq!(catalog["status"], "ready");
+    assert_eq!(catalog["source"], Value::Null);
+    assert_eq!(catalog["published_on"], Value::Null);
+    assert_eq!(catalog["status"], "unavailable");
+    assert_eq!(catalog["error"], "unsupported");
     assert_eq!(catalog["refreshable"], false);
     assert_eq!(catalog["fetched_at"], Value::Null);
-    let rows = selected["models"].as_array().unwrap();
-    assert!(rows.iter().all(|model| model["id"] != "other-fixture"));
+    assert_eq!(catalog["stale_at"], Value::Null);
+    assert_eq!(selected["models"], json!([]));
+    assert_eq!(selected["efforts"], legacy["efforts"]);
     assert_eq!(
         ok(fixture
             .core
             .request(&mut *conn, 11, "account.model_options_refresh", refresh)),
         selected,
     );
+    assert_eq!(
+        ok(fixture.core.request(
+            &mut *conn,
+            12,
+            "account.model_options_refresh",
+            json!({"client":"claude_code","account_id":other,"mode":"if_stale"}),
+        )),
+        selected,
+    );
     let missing = ok(fixture.core.request(
         &mut *conn,
-        12,
+        13,
         "account.model_options",
         json!({"client":"antigravity"}),
     ));
     assert_eq!(missing["models"], json!([]));
     assert_eq!(missing["catalog"]["account_id"], Value::Null);
+    assert_eq!(
+        ok(fixture.read("account.model_options", json!({"client":"antigravity"}))),
+        json!({"default_model":null,"models":[],"efforts":missing["efforts"]}),
+    );
     assert!(fixture.listed().is_empty());
 }
 
 #[test]
 fn codex_model_options_exclude_hidden_and_pricing_only_models() {
-    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    struct CatalogueShells(Arc<dyn Shells>);
+
+    impl Shells for CatalogueShells {
+        fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
+            let mut base = self.0.base_environment(refresh)?;
+            for key in ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY"] {
+                base.env.remove(OsStr::new(key));
+            }
+            Ok(base)
+        }
+
+        fn resolve_program(
+            &self,
+            name: &OsStr,
+            env: &Environment,
+        ) -> Result<PathBuf, PlatformError> {
+            self.0.resolve_program(name, env)
+        }
+
+        fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
+            self.0.default_shell()
+        }
+
+        fn available(&self) -> Result<Vec<ShellInfo>, PlatformError> {
+            self.0.available()
+        }
+    }
+
+    let mut fixture = Fixture::with_core(
+        FakeContainment::Cgroup,
+        None,
+        |_| {},
+        None,
+        |mut platform, machine, bin| {
+            platform.shells = Arc::new(CatalogueShells(platform.shells));
+            fs::create_dir_all(bin).unwrap();
+            let program = bin.join("codex");
+            fs::write(&program, b"fixture executable").unwrap();
+            machine.register_program(
+                program,
+                Arc::new(|ctx, args| {
+                    if args == ["--version"] {
+                        ctx.write_out(b"codex-cli 0.178.0\n").unwrap();
+                    }
+                }),
+            );
+            Core::start(platform, machine.another_instance())
+        },
+    );
     let home = fixture.account_home.with_file_name(".codex");
     fs::create_dir(&home).unwrap();
-    let catalogue = json!({"models": [
+    let catalogue = json!({
+        "client_version": "0.178.0",
+        "identity": "synthetic-api-scope",
+        "fetched_at": "2026-12-10T15:37:00Z",
+        "models": [
         {"slug":"gpt-6.2-sol","visibility":"list","supported_in_api":true,
          "supported_reasoning_levels":[{"effort":"xhigh"},{"effort":"persistent"}]},
         {"slug":"hidden-fixture","visibility":"hide","supported_in_api":true},
@@ -709,10 +779,14 @@ fn codex_model_options_exclude_hidden_and_pricing_only_models() {
         {"slug":"subscription-only-fixture","visibility":"list","supported_in_api":false},
     ]});
     fs::write(home.join("models_cache.json"), catalogue.to_string()).unwrap();
-    ok(fixture.write(
+    let registered = ok(fixture.write(
         "account.register",
         json!({"client":"codex","path":home,"kind":"api_key"}),
     ));
+    fixture.db().execute(
+        "UPDATE accounts SET sign_in=json_set(sign_in, '$.state', 'signed_in', '$.method', 'apiKey') WHERE id=?1",
+        [registered["account"]["id"].as_str().unwrap()],
+    ).unwrap();
     let options = ok(fixture.read("account.model_options", json!({"client":"codex"})));
     let models = options["models"].as_array().unwrap();
     assert_eq!(models.len(), 2);

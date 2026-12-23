@@ -4,18 +4,19 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
-use ade_platform::{ForegroundClient, ForegroundSession, is_link, open_regular_nofollow};
+use ade_platform::{ForegroundClient, ForegroundSession, Paths, is_link, open_regular_nofollow};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use crate::{
-    store::{AccountRecord, Store},
+    claude::{ProfileDirectory, ProfileScope},
+    store::{AccountRecord, Store, StoreError},
     supervisor::{Service, now},
     wire::{
-        accounts::parse_limit_timestamp,
+        accounts::{AccountBinding, parse_limit_timestamp},
         agents::{AccountClient, DialogueUpdated},
         events::SubscriptionData,
         terminals::HandSession,
@@ -25,6 +26,8 @@ use crate::{
 use super::{Running, Session};
 
 pub(super) mod adoption;
+#[cfg(test)]
+pub(super) mod profile_tests;
 
 // Claude creates the transcript on first use. Ignore older sessions in the
 // same cwd and leave new sessions outside this startup window unassociated.
@@ -40,6 +43,8 @@ const MAX_LINE: usize = 8 * 1024 * 1024;
 pub(super) struct Observation {
     pub(super) client: AccountClient,
     home: PathBuf,
+    directory: ProfileScope,
+    registration: Option<(String, ProfileDirectory)>,
     pub(super) file: Option<SessionFile>,
     model: Option<String>,
     effort: Option<String>,
@@ -47,36 +52,127 @@ pub(super) struct Observation {
 }
 
 impl Observation {
-    pub(super) fn wire(&self, store: &Store) -> Result<HandSession, crate::store::StoreError> {
+    pub(super) fn wire(&self, store: &Store) -> Result<HandSession, StoreError> {
+        let current = self.current();
+        let file = current.then_some(self.file.as_ref()).flatten();
         Ok(HandSession {
             client: Some(self.client),
-            model: self.model.clone(),
-            effort: self.effort.clone(),
-            account_id: account_for_home(self.client, &self.home, &store.accounts()?),
-            transcript_path: self
-                .file
-                .as_ref()
-                .and_then(|file| file.path.to_str())
-                .map(str::to_owned),
-            session_id: self
-                .file
-                .as_ref()
+            model: self.model.clone().filter(|_| current),
+            effort: self.effort.clone().filter(|_| current),
+            account_id: self.account(store)?,
+            transcript_path: file.and_then(|file| file.path.to_str()).map(str::to_owned),
+            session_id: file
                 .filter(|file| uuid::Uuid::parse_str(&file.id).is_ok())
                 .map(|file| file.id.clone()),
         })
     }
+
+    fn account(&self, store: &Store) -> Result<Option<String>, StoreError> {
+        registered_account(
+            store,
+            self.client,
+            &self.directory,
+            self.registration.as_ref(),
+        )
+    }
+
+    pub(super) fn current(&self) -> bool {
+        self.directory
+            .current_with(self.registration.as_ref().map(|(_, directory)| directory))
+    }
+
+    fn capture(
+        process: &ForegroundSession,
+        paths: Arc<dyn Paths>,
+        accounts: &[AccountRecord],
+        selected: &[AccountBinding],
+    ) -> Self {
+        let client = match process.client {
+            ForegroundClient::ClaudeCode => AccountClient::ClaudeCode,
+            ForegroundClient::Codex => AccountClient::Codex,
+        };
+        let path = process.home.as_ref().map_or_else(
+            || paths.home().join(client.plain_home()),
+            |path| process.cwd.join(path),
+        );
+        let observed = ProfileDirectory::capture(paths.as_ref(), &path);
+        let home = observed
+            .as_ref()
+            .map_or_else(|| path.clone(), |dir| dir.canonical().into());
+        let selected = selected.iter().find(|binding| binding.client == client);
+        let overlaps: Vec<_> = accounts
+            .iter()
+            .filter(|row| row.account.client == client)
+            .map(|row| (row, ProfileDirectory::registered(row)))
+            .filter(|(row, dir)| {
+                dir.matches(&path, observed.as_ref())
+                    || observed.as_ref().is_some_and(|observed| {
+                        paths
+                            .canonicalize(Path::new(&row.account.home.path))
+                            .is_ok_and(|canonical| canonical.as_path() == observed.canonical())
+                    })
+            })
+            .collect();
+        let intact = |dir: &ProfileDirectory| {
+            observed
+                .as_ref()
+                .is_some_and(|home| dir.same_directory(home))
+                && dir.current(paths.as_ref())
+        };
+        let mut eligible = overlaps.iter().filter(|(row, dir)| {
+            !row.profile_retired
+                && row.removed_at.is_none()
+                // The applied binding precedes the shell. Without it, equal or
+                // earlier process times cannot establish which registration ran.
+                && selected.map_or(row.created_at < process.started_ms, |binding| {
+                    binding.account_id == row.account.id
+                })
+                && intact(dir)
+        });
+        let registration = eligible
+            .next()
+            .filter(|_| eligible.next().is_none())
+            .map(|(row, dir)| (row.account.id.clone(), dir.clone()));
+        let plain = match overlaps.as_slice() {
+            [] => true,
+            [(row, dir)] => row.removed_at.is_some() && !row.profile_retired && intact(dir),
+            _ => false,
+        };
+        let directory = match observed {
+            Some(dir) if plain || registration.is_some() => ProfileScope::Bound(paths, dir),
+            _ => ProfileScope::Unavailable,
+        };
+        Self {
+            client,
+            home,
+            directory,
+            registration,
+            file: None,
+            model: None,
+            effort: None,
+            size: None,
+        }
+    }
 }
 
-fn account_for_home(
+fn registered_account(
+    store: &Store,
     client: AccountClient,
-    home: &Path,
-    accounts: &[AccountRecord],
-) -> Option<String> {
-    let mut matches = accounts
-        .iter()
-        .filter(|record| record.account.client == client && record.canonical.as_path() == home);
-    let account = matches.next()?;
-    matches.next().is_none().then(|| account.account.id.clone())
+    directory: &ProfileScope,
+    registration: Option<&(String, ProfileDirectory)>,
+) -> Result<Option<String>, StoreError> {
+    let Some((id, expected)) = registration else {
+        return Ok(None);
+    };
+    Ok(store
+        .account(id)?
+        .filter(|row| {
+            !row.profile_retired
+                && row.account.client == client
+                && ProfileDirectory::registered(row) == *expected
+                && directory.current_with(Some(expected))
+        })
+        .map(|_| id.clone()))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -120,34 +216,27 @@ struct Watch {
 }
 
 impl Watch {
-    fn refresh(&mut self, process: Option<ForegroundSession>, default_home: &Path, at: i64) {
+    fn refresh(
+        &mut self,
+        process: Option<ForegroundSession>,
+        observation: Option<Observation>,
+        at: i64,
+    ) {
         if self.process != process {
             self.process = process;
-            self.current = None;
+            self.current = observation;
             self.reader = FileFacts::default();
             self.search_at = 0;
         }
-        let Some(process) = &self.process else {
+        let (Some(process), Some(current)) = (&self.process, &mut self.current) else {
             return;
         };
-        let client = match process.client {
-            ForegroundClient::ClaudeCode => AccountClient::ClaudeCode,
-            ForegroundClient::Codex => AccountClient::Codex,
-        };
-        let current = self.current.get_or_insert_with(|| {
-            let home = process.home.as_ref().map_or_else(
-                || default_home.join(client.plain_home()),
-                |path| process.cwd.join(path),
-            );
-            Observation {
-                client,
-                home: fs::canonicalize(&home).unwrap_or(home),
-                file: None,
-                model: None,
-                effort: None,
-                size: None,
-            }
-        });
+        if !current.current() {
+            current.invalidate();
+            self.reader = FileFacts::default();
+            return;
+        }
+        let client = current.client;
         // Recheck for a competing transcript while the start window is open.
         // Discover once even if the first observation comes after that window.
         let search_until = process.started_ms + START_WINDOW_MS + SEARCH_INTERVAL_MS;
@@ -159,6 +248,11 @@ impl Watch {
                 self.reader = FileFacts::default();
             }
         }
+        if !current.current() {
+            current.invalidate();
+            self.reader = FileFacts::default();
+            return;
+        }
         current.size = current
             .file
             .as_ref()
@@ -169,24 +263,88 @@ impl Watch {
         }
         current.model.clone_from(&self.reader.model);
         current.effort.clone_from(&self.reader.effort);
+        if !current.current() {
+            current.invalidate();
+            self.reader = FileFacts::default();
+        }
+    }
+}
+
+impl Observation {
+    fn invalidate(&mut self) {
+        self.directory = ProfileScope::Unavailable;
+        self.file = None;
+        self.size = None;
+        self.model = None;
+        self.effort = None;
     }
 }
 
 pub(super) fn tick(service: &Service, store: &Mutex<Store>, session: &Session, process: &Running) {
+    sample(service, store, session, process, false);
+}
+
+pub(in crate::pty) fn refresh_for_adoption(
+    service: &Service,
+    session: &Session,
+    process: &Running,
+) {
+    if let Ok(_lifecycle) = session.lifecycle.try_lock()
+        && session
+            .running()
+            .is_some_and(|current| current.generation == process.generation)
+        && let Some(store) = service.store_handle()
+    {
+        sample(service, &store, session, process, true);
+    }
+}
+
+fn sample(
+    service: &Service,
+    store: &Mutex<Store>,
+    session: &Session,
+    process: &Running,
+    force: bool,
+) {
     let Some(monitor) = &process.hand_session else {
         return;
     };
-    let mut watch = monitor.watch.lock().expect("hand session watch poisoned");
     let at = now();
-    if at < watch.poll_at {
-        return;
+    {
+        let mut watch = monitor.watch.lock().expect("hand session watch poisoned");
+        if !force && at < watch.poll_at {
+            return;
+        }
+        watch.poll_at = at + POLL_INTERVAL_MS;
     }
-    watch.poll_at = at + POLL_INTERVAL_MS;
-    watch.refresh(
-        process.control.foreground_session(),
-        service.platform.paths.home(),
-        at,
-    );
+    let foreground = process.control.foreground_session();
+    let capture = monitor
+        .watch
+        .lock()
+        .expect("hand session watch poisoned")
+        .process
+        != foreground;
+    let observation = if let Some(foreground) = foreground.as_ref().filter(|_| capture) {
+        let inputs = {
+            let store = store.lock().expect("store poisoned");
+            store
+                .history_accounts()
+                .and_then(|accounts| Ok((accounts, store.terminal_accounts(&session.id)?)))
+        };
+        let Ok((accounts, selected)) = inputs else {
+            return;
+        };
+        Some(Observation::capture(
+            foreground,
+            service.platform.paths.clone(),
+            &accounts,
+            &selected,
+        ))
+    } else {
+        None
+    };
+    let mut watch = monitor.watch.lock().expect("hand session watch poisoned");
+    watch.refresh(foreground, observation, at);
     let (changed, growth) = {
         let mut current = monitor
             .current
@@ -198,6 +356,8 @@ pub(super) fn tick(service: &Service, store: &Mutex<Store>, session: &Session, p
             (Some(previous), Some(next)) => {
                 previous.client != next.client
                     || previous.home != next.home
+                    || previous.directory != next.directory
+                    || previous.registration != next.registration
                     || previous.file != next.file
                     || previous.model != next.model
                     || previous.effort != next.effort
@@ -214,12 +374,26 @@ pub(super) fn tick(service: &Service, store: &Mutex<Store>, session: &Session, p
     drop(watch);
     if changed || growth.is_some() {
         let store = store.lock().expect("store poisoned");
-        if let Ok(Some(row)) = store.terminal(&session.id) {
+        if let Ok(Some(row)) = store.terminal(&session.id)
+            && row.generation == process.generation
+        {
             let project = row.project_id.clone();
             if changed {
                 let _ = service.pty.publish_updated(service, &store, row);
             }
-            if let Some(size) = growth {
+            if let Some(size) = growth
+                && monitor
+                    .current
+                    .lock()
+                    .expect("hand session snapshot poisoned")
+                    .clone()
+                    .is_some_and(|observation| {
+                        observation.current()
+                            && observation.size == Some(size)
+                            && (observation.registration.is_none()
+                                || observation.account(&store).is_ok_and(|id| id.is_some()))
+                    })
+            {
                 service.hub.publish(
                     SubscriptionData::TerminalDialogueUpdated(DialogueUpdated {
                         terminal_id: session.id.clone(),
@@ -523,15 +697,29 @@ mod tests {
 
     #[test]
     fn absent_facts_and_unknown_home_are_omitted() {
-        let client = AccountClient::Codex;
-        let facts = HandSession {
-            client: Some(client),
-            model: None,
-            effort: None,
-            account_id: account_for_home(client, Path::new("/workspace/unknown"), &[]),
-            transcript_path: None,
-            session_id: None,
+        use ade_platform::fake;
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(fake::FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let home = root.path().join("unknown");
+        fs::create_dir(&home).unwrap();
+        let foreground = ForegroundSession {
+            client: ForegroundClient::Codex,
+            pid: 12,
+            started_ms: 1,
+            cwd: root.path().into(),
+            home: Some(home),
         };
+        let facts = Observation::capture(
+            &foreground,
+            platform.paths.clone(),
+            &store.history_accounts().unwrap(),
+            &[],
+        )
+        .wire(&store)
+        .unwrap();
         assert_eq!(
             serde_json::to_value(facts).unwrap(),
             serde_json::json!({"client": "codex"})

@@ -265,6 +265,82 @@
   const rowMeta = (key) =>
     text(taskRow(key)?.querySelector(".board-card-state"));
 
+  /** As `live`, for a window started on a row: «Обзор» has no project list. */
+  async function liveOnRow() {
+    await until(
+      "the core connection",
+      () =>
+        shown(document.querySelector(".waiting-page")) &&
+        !document.querySelector("[data-core]"),
+      30_000,
+    );
+  }
+
+  // ADE-452: the task core's own notices, pressed as the desktop reports a
+  // press. Whether the desktop then lets the window forward is not shown
+  // here: this display has one window and no other in front of it.
+  async function noticePresses(mode) {
+    const waitingRow = (id) =>
+      document.querySelector(`[data-waiting="${CSS.escape(id)}"]`);
+    const opened = (id) =>
+      until(`the row ${id} open and focused`, () => {
+        const row = waitingRow(id);
+        const opener = row?.querySelector("button");
+        return shown(row) &&
+          opener.getAttribute("aria-expanded") === "true" &&
+          document.activeElement === opener
+          ? row
+          : null;
+      });
+    const ids = async () =>
+      JSON.parse(
+        await call("e2e_wait", { name: "notices-rows", timeoutMs: 60_000 }),
+      );
+    if (mode === "start") {
+      const [first, second] = await ids();
+      await check("a window started on a row opens it", async () => {
+        await opened(first);
+        const other = waitingRow(second)?.querySelector("button");
+        if (other?.getAttribute("aria-expanded") !== "false")
+          throw new Error("the other question is not there closed");
+      });
+      await shot("notice-start");
+      return;
+    }
+    // An agent's own notices have no row and offer no press.
+    const pressable = async (count) => {
+      const end = Date.now() + 60_000;
+      for (;;) {
+        const notices = (await call("e2e_notices")).filter(
+          ({ actions }) => actions[0] === "default" && actions[1],
+        );
+        if (notices.length >= count) return notices;
+        if (Date.now() > end)
+          throw new Error(`${notices.length} of ${count} notices came`);
+        await sleep(200);
+      }
+    };
+    await call("e2e_notices_start");
+    await call("e2e_note", { name: "notices-service", text: "" });
+    await check("a press on each notice opens its own row", async () => {
+      await pressable(1);
+      await call("e2e_note", { name: "notices-first", text: "" });
+      const [first, second] = await pressable(2);
+      const [firstRow, secondRow] = await ids();
+      await call("e2e_press_notice", { id: second.id, token: "ade-e2e" });
+      await opened(secondRow);
+      if (
+        waitingRow(firstRow)
+          ?.querySelector("button")
+          ?.getAttribute("aria-expanded") !== "false"
+      )
+        throw new Error("the other question is not there closed");
+      await call("e2e_press_notice", { id: first.id, token: null });
+      await opened(firstRow);
+    });
+    await shot("notice-row");
+  }
+
   async function overviewTeam(width) {
     await enableTerminalScreenReader();
     await openProject("Overview team");
@@ -3883,7 +3959,8 @@
     await log(
       `window ${window.innerWidth}x${window.innerHeight} navigator.language=${navigator.language}`,
     );
-    await live();
+    if (globalThis.ADE_E2E_NOTICES === "start") await liveOnRow();
+    else await live();
     if (messagesRun)
       await check("WebKit's own language is English (LC_CTYPE)", () => {
         if (!navigator.language.startsWith("en"))
@@ -3931,6 +4008,8 @@
       await sandboxProject(window.innerWidth);
     else if (globalThis.ADE_E2E_OVERVIEW) await overviewTeam(window.innerWidth);
     else if (globalThis.ADE_E2E_TASKS) await tasksFlow(window.innerWidth);
+    else if (globalThis.ADE_E2E_NOTICES)
+      await noticePresses(globalThis.ADE_E2E_NOTICES);
     else if (messagesRun) await messages();
     else if (expectedLanguage === "en") await english();
     else if (globalThis.ADE_E2E_REOPEN_ONLY) {

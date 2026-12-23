@@ -916,6 +916,13 @@ reads the `language` setting, which the window and the phone save with
 desktop's message locale on Linux, by the rule the window uses, and English
 elsewhere. The other notices are in English.
 
+On Linux, where the desktop's notification service offers actions, a press on
+one of these notices or on an approval's opens the same row in ADE's window. The core
+listens for the press and hands the same address, without the link's origin and
+key, to the window over the session bus; without an open window it starts ADE
+on that address (platform.md 17). Nothing of this goes through this protocol,
+and a press answers nothing. A service without actions shows the notice alone.
+
 On Linux the desktop channel uses the session bus. Telegram setup is an
 owner-only operation. `notifications.connect_telegram` starts a pairing
 attempt and `notifications.status` supplies its state and one-time Start
@@ -1567,10 +1574,10 @@ The protocol-1 feature `account_model_catalog` requires `accounts` and is availa
 
 | Operation | Family | Class | Target | Idempotency | Args / result |
 | --- | --- | --- | --- | --- | --- |
-| `account.model_options` | accounts | read | project or none | none needed | `account_resolve_args` / `account_model_options_result` |
+| `account.model_options` | accounts | read | project or none | none needed | `model_options_args` / `account_model_options_result` |
 | `account.model_options_refresh` | accounts | write (stores the catalogue) | account | by value | `account_model_options_refresh_args` / `account_model_options_result` |
 
-`account.model_options` uses the arguments and selection order of `account.resolve`, without launch admission, quota checks or fallback to another account. It reads local metadata and the last accepted snapshot. It starts no network discovery or sign-in. For a Codex cache candidate with an unverified executable it can run the local version check described below. With the feature enabled, a request with no resolved account returns an empty list and no account default. Existing account scope, client mismatch and authorization errors apply. Before negotiation, the response keeps the original three fields and refresh returns `unknown_op`. A new UI connected to an older core shows Default and custom input and omits live list status.
+`account.model_options` uses the selection arguments and precedence of `account.resolve` plus the optional negotiated `passive` flag, without launch admission, quota checks or fallback to another account. It reads local metadata and the last accepted snapshot. It starts no network discovery or sign-in. For a Codex cache candidate with an unverified executable it can run the local version check described below. The same check runs for a Codex account, created or kept, that lacks an approval of ADE's launch hooks: `codex_hooks_question: true` says that the next start there opens Codex's own question about them (homes.md 3.2). The field is absent when no question will come, so an account with all three hooks approved and a Codex older than 0.178 have none. An account whose folder was replaced has none either: nothing starts there, and the approval saved in that folder is not read. With `passive`, and in a refresh with `if_stale`, no check runs, and the field is also absent while the version of the executable is not known. With the feature enabled, a request with no resolved account returns an empty list and no account default. Existing account scope, client mismatch and authorization errors apply. Before negotiation, the response keeps the original three fields and refresh returns `unknown_op`. The legacy response projects the same scoped rows without catalogue metadata, display names or `codex_hooks_question`. When the core lacks catalogue support, the picker keeps Default and custom input available and treats the list as unavailable.
 
 `account.model_options_refresh` takes `{account_id, client, mode}`, with all three fields required. `mode` is `if_stale` or `force`. It refreshes the exact account shown in the read. It shares the read's account and client validation and returns the resulting snapshot in the same response. The account is the catalogue scope. Project and role arguments choose the account on reads. Project-local overrides belong to the vendor at launch. Run discovery with the account's launch provider and home in a neutral working directory. Where a supported source cannot establish account or provider scope, use `unsupported`.
 
@@ -1582,23 +1589,76 @@ With the feature enabled, `catalog` is required. Its fields are all required. It
 | --- | --- |
 | `account_id` | `Uuid7` or null if no account resolved |
 | `account_kind` | `AccountKind` of the resolved account, or null if there is none |
-| `source` | `vendor_api`, `vendor_client`, `vendor_cache`, `configured`, or `ade_builtin`, or null if there is no snapshot. `configured` identifies a client-supported local catalogue or provider list. |
+| `source` | `vendor_api`, `vendor_client`, `vendor_cache`, `configured`, or null if there is no snapshot. Readers also recognize the legacy `ade_builtin` value. `configured` identifies a client-supported local catalogue or provider list. |
 | `fetched_at` | UTC `Timestamp` of the last verified remote fetch or revalidation, including the recorded vendor timestamp of an eligible Codex cache entry, or null. File mtime, time of reading the cache and failed attempts never supply this value. |
 | `stale_at` | UTC `Timestamp` when the verified remote data becomes stale, or null when there is no applicable remote timestamp |
-| `published_on` | Calendar date `YYYY-MM-DD` of the packaged list when `source` is `ade_builtin`, otherwise null |
+| `published_on` | Always null on current responses. An older core may send a calendar date `YYYY-MM-DD` with `ade_builtin`. |
 | `refreshable` | Boolean. True when the selected account has a qualified refresh route or a rereadable configured source. |
 | `status` | `ready`, `stale`, `offline`, or `unavailable` |
 | `error` | null, or the last attempt's typed reason: `offline`, `timeout`, `rate_limited`, `auth_required`, `access_denied`, `unsupported`, `invalid_catalog`, or `source_failed` |
+
+**Profile status.** The optional `account_profile_status` feature requires both
+`accounts` and `account_model_catalog` and uses their existing owner and paired
+phone grants. With this feature, an otherwise generic authentication failure on
+either catalogue operation can identify a verified issue with the still-selected
+registration.
+
+| Error | Meaning |
+| --- | --- |
+| `profile_changed` | The directory's canonical path or file identity differs from the saved binding. |
+| `profile_missing` | The registered directory is absent. |
+| `profile_not_directory` | The registered path cannot resolve to a directory because a component or the target is not a directory. |
+| `profile_unreadable` | The core could not read the directory or verify its binding. |
+
+A profile error returns `unavailable` with an empty list, no default, no
+snapshot metadata and `refreshable: false`. The response carries no paths or
+file identities. If selection or registration changes before a negotiated reply,
+the core discards the old account's catalogue data. Sign-out, authorization
+refusals, unsupported sources and unresolved accounts keep their existing
+semantics. Clients that omit `account_profile_status` still receive
+`auth_required` for these binding failures. An older core can omit the feature
+in its welcome and continue to serve its existing catalogue response.
+
+**Passive catalogue reads.** The optional `account_model_catalog_passive`
+feature requires `account_model_catalog` and grants no additional operations.
+For a visible model menu, a negotiated caller may add `passive: true` to
+`account.model_options`. A Codex read then uses an already qualified executable
+and rechecks the matching home and native cache without starting or waiting
+for a client process. Missing qualification returns an unavailable catalogue.
+The vendor timestamp stays tied to the data. Without negotiation this argument
+is refused. Opening the effort menu never starts a polling loop.
+
+**Local profile recovery.** Only a local owner using peer authentication may
+negotiate `account_profile_recovery`. It requires `accounts`,
+`account_model_catalog` and `account_profile_status`. Without negotiation
+the three operations below return `unknown_op`. Paired devices keep the
+status explanation without gaining a recovery grant.
+
+- `account.profile.review {account_id}` inspects the recorded Codex directory
+  metadata and affected choices. It returns `{review_id, account_id, expires_at,
+  was_default, projects, roles}`. Each project or role carries only its ID
+  and name. A new review replaces the prior one and expires after five minutes.
+  The caller cannot supply a path.
+- `account.profile.cancel {review_id}` returns `{cancelled}` and invalidates a
+  matching outstanding review. Neither operation changes any registration.
+- `account.profile.confirm {review_id, accept_new_registration: true}` requires
+  a separate explicit decision and an operation ID. The core rechecks the
+  folder identity and affected choices, retires the old ID and records a new
+  registration in one transaction. It returns `{account_id, new_account_id,
+  label}`. A matching receipt replays the original result, including after a
+  restart. A new attempt with a cancelled, expired or superseded review fails
+  with `conflict`. A changed selection requires a fresh review. The UI never
+  retries a write automatically. See accounts 2.3 for the retained bindings.
 
 **Freshness and fallback.** For remote catalogues, `stale_at = fetched_at + 5 minutes` initially. This matches Codex’s 300-second TTL. Qwen’s native picker revalidates on open. A qualified subprocess route can start a process on each open after the TTL, subject to the refresh throttle. A validated remote snapshot is `ready` until that instant and `stale` from that instant. A qualified cache with unknown freshness is immediately `stale`. Future or invalid timestamps are unknown. A successful local read of a configured list is `ready` with no remote timestamp. A network failure explicitly identified as offline returns last good rows with `offline`. For the Anthropic Models API, connection failures caused by DNS lookup failure or an unreachable network or host qualify as offline. Other transient failures return last good rows with `stale` and their error. When no snapshot exists, return `unavailable` with no rows and the typed reason when known. A complete successful response may be empty. A partial, malformed or oversized result is a failed refresh. Sign-out, changes of account identity or provider, account removal, and confirmed credential rejection or access denial invalidate the affected snapshot. A snapshot may be reused only while the source can bind it to the same account and provider. Sources without reliable cross-session identity use session-scoped snapshots, dropping access on an unknown or changed binding. A late response may update only the scope and binding under which it started.
 
 **Codex vendor cache.** On a read, use the recorded `fetched_at` from the selected account home's `models_cache.json` when its `client_version` matches the value the installed Codex binary uses for its cache and its opaque `identity` is non-null. If ADE has no verified version for the resolved binary, the read can run or await the shared local `codex --version` probe with a 10-second budget. Bind the entry to the account through its home and ADE's existing sign-in checks (accounts.md 1.5). Compare the identity only in memory against the last accepted value for that account, when one exists. A difference counts as a changed binding and invalidates the previous snapshot. ADE never recomputes the identity, opens authentication files to check it, or persists it (accounts.md 1.3 and 1.5). Apply the same eligibility checks after a verified native update and take the timestamp from the updated entry. A missing or mismatched version, a missing or null identity, or Codex's invalidation marker makes the entry ineligible. A missing, invalid or future timestamp supplies no fetch time. Compute `stale_at` from the accepted timestamp with the usual five-minute window. A matching entry recorded at 15:37 local time therefore shows «Список на 15:37» on either path. A route without qualified refresh still shows the eligible cache with that timestamp and `refreshable: false`.
 
-**Claude subscription before qualification.** For a resolved Claude Code subscription whose native `/model` discovery route has yet to qualify, supply the dated ADE-bundled Claude list as `ade_builtin`, with `status: "ready"`, no remote timestamps and `refreshable: false`. Preserve the previous picker choices in a separate packaged catalogue with an explicit publication date. S4 data neither generates nor updates that catalogue. Its rows are suggestions without a live entitlement check. In both refresh modes, return the packaged list without starting discovery. Once the selected route qualifies, use the live and last-good rules above, including genuine offline and unavailable states. Confirmed sign-out, access denial or a changed account cannot substitute a packaged list for a failed live result.
+**Claude Code subscriptions.** Without a qualified source, an eligible subscription returns an empty `models` array, `status: "unavailable"`, `error: "unsupported"` and `refreshable: false`. The source, publication date and fetch timestamps are null. Both refresh modes report the same limitation without starting a client. The selected account’s configured default may appear in `default_model` independently of the list. Sign-out and invalid home bindings still take precedence. Managed routing and pick exceptions may consult existing offline policy support for eligible accounts. This conveys no vendor entitlement and supplies no picker rows. The checks on billing, installation, account scope and launch eligibility still apply.
 
 **Refresh.** On opening the picker for the current account, the UI reads the snapshot and calls `if_stale` for a stale or missing supported remote list. `force` requests source revalidation even when the snapshot is fresh. For a configured source, both modes re-read the authoritative local list on demand. A successful exit with an indistinguishable cached or bundled response cannot advance `fetched_at`. The core shares one in-flight refresh per scope across desktop and phone, applies a per-scope 30-second minimum between attempts in either mode, honors a longer vendor retry interval, and returns the current result with `refresh_throttled: true` when throttled. The picker announces the throttle for manual requests. Coalesced calls receive the result of the shared attempt. The attempt has a 10-second deadline covering transport, pagination and subprocess exit. No store lock spans discovery, and the core publishes only a complete result for the still-current binding. There are no events or operation receipts. Discovery is catalogue-only, with no prompt, inference, new sign-in, settings change or retry under a different account.
 
-**Picker.** In ADE-289's anchored Replace agent popover or dialog, use the model field's width and left edge for its menu. Put the status and action on the same footer line, for example “List as of 15:37 · ⟳ Refresh” / «Список на 15:37 · ⟳ Обновить». Use the same line directly below the closed field. Show the action only when `refreshable` is true. Format vendor time in the UI's locale and time zone, adding the date when it differs from today. For `ade_builtin`, use “adehq list from <date>” / «Список adehq от <дата>» and omit the refresh control. Label undated cached and configured lists in plain words. Keep the footer outside the scrollable rows. Its refresh button is separately focusable.
+**Picker.** In ADE-289's anchored Replace agent popover or dialog, use the model field's width and left edge for its menu. Put the status and action on the same footer line, for example “List as of 15:37 · ⟳ Refresh” / «Список на 15:37 · ⟳ Обновить». Use the same line directly below the closed field. Show the action only when `refreshable` is true. Format vendor time in the UI's locale and time zone, adding the date when it differs from today. For a legacy `ade_builtin` response, show that live choices are unavailable. Omit its suggestions, publication date and refresh control. Preserve the exact saved launch ID and effort as disabled selections when unsupported. Keep Default and manual entry available. Never resolve a saved alias to a different launch ID based on a display label or version. Label undated cached and configured lists in plain words. Keep the footer outside the scrollable rows. Its refresh button is separately focusable.
 
 Opening a stale refreshable list starts refresh automatically. While it runs, show “Refreshing…” / «Обновляем…» in the action slot, keep same-account rows selectable, and suppress duplicate refreshes. Keep the previous timestamp until a verified refresh changes it. The only warning line is for offline fallback. A stale list after another transient failure keeps its earlier timestamp and the refresh action. If no list exists, show an empty-list status and leave Default and custom text available. Announce refresh results in a status region and preserve the model draft and keyboard focus. Changing the account clears the previous rows and ignores late replies. A saved model that disappeared stays visible as the current selection. The vendor still accepts or refuses the selected launch ID.
 

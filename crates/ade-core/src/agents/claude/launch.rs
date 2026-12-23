@@ -100,11 +100,7 @@ impl LaunchAccount {
             let (program, version) = Self::qualified_opencode(platform, cwd, &scoped)?;
             (program, Some(version))
         } else {
-            // Kept Codex accounts use launch-scoped hooks on supported clients.
-            let probe = client.launch_version_probe
-                || (args.client == AccountClient::Codex
-                    && account.projection != crate::wire::accounts::Projection::Ade);
-            Self::program(service, args.client, cwd, env, probe)?
+            Self::program(service, args.client, cwd, env, client.launch_version_probe)?
         };
         Ok(Self {
             account_id: resolution.binding.account_id,
@@ -512,6 +508,7 @@ impl LaunchPlan {
                 compaction_reread: None,
                 context_used_percent: None,
                 home,
+                profile: Default::default(),
                 codex_scoped_hooks: false,
                 codex_prompt_context_hook: false,
                 client_version: account.client_version.clone(),

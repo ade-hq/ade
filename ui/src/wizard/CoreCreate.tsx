@@ -17,6 +17,7 @@ import {
 import { ceilingText } from "../accounts/gates";
 import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
+import { HooksQuestion } from "../clients/HooksQuestion";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { ErrorMessage } from "../core/parts";
 import type {
@@ -184,7 +185,8 @@ function AgentRow(props: {
   const options = createModelOptions(
     () => props.actions,
     () =>
-      open()
+      // A closed row that starts Codex now still says what Codex will ask.
+      open() || (props.now && props.pick.client === "codex")
         ? {
             client: props.pick.client,
             account_id: props.pick.account || undefined,
@@ -239,6 +241,7 @@ function AgentRow(props: {
           )}
         </Show>
       </span>
+      <HooksQuestion live={options} />
       <div id={ids.fields} class="wizard-agent-fields" hidden={!open()}>
         <div class="single-agent-field">
           <label for={ids.client}>{text.client}</label>

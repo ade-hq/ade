@@ -409,6 +409,12 @@ function ApprovalText(props: { text: string; truncated: boolean }) {
   );
 }
 
+/** Which rows are open, where the page keeps that: a notice opens one there. */
+interface Panels {
+  isOpen(id: string): boolean;
+  setOpen(id: string, open: boolean): void;
+}
+
 function ApprovalRow(props: {
   approval: Common_ControlApproval;
   actions: ControlActions;
@@ -421,11 +427,17 @@ function ApprovalRow(props: {
   project?: string;
   /** The row's id for the page that keeps the focus in its lists. */
   waiting?: string;
+  panels?: Panels;
 }) {
   const notice = useNotice();
   const panelId = createUniqueId();
   const hintId = createUniqueId();
-  const [open, setOpen] = createSignal(false);
+  const [own, setOwn] = createSignal(false);
+  const open = () => props.panels?.isOpen(props.approval.id) ?? own();
+  const toggle = () =>
+    props.panels
+      ? props.panels.setOpen(props.approval.id, !open())
+      : setOwn((value) => !value);
   const [busy, setBusy] = createSignal(false);
   // The core's error, or a line of this card's own.
   const [error, setError] = createSignal<{ cause: unknown } | string | null>(
@@ -531,7 +543,7 @@ function ApprovalRow(props: {
         class="ov-row approval-row"
         aria-expanded={open() ? "true" : "false"}
         aria-controls={panelId}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggle}
       >
         <ShieldIcon />
         <span class="approval-summary">
@@ -656,6 +668,7 @@ export function ApprovalRows(props: {
   initial?: number;
   afterLast?: (block: Element | null) => () => HTMLElement | null | undefined;
   projectName?: (projectId: string | null) => string;
+  panels?: Panels;
 }) {
   let list: HTMLUListElement | undefined;
   let heading: HTMLElement | null | undefined;
@@ -707,6 +720,7 @@ export function ApprovalRows(props: {
                 handOff={() => handOff(index())}
                 project={props.projectName?.(item().project_id)}
                 waiting={props.projectName && item().id}
+                panels={props.panels}
               />
             )}
           </For>

@@ -680,7 +680,11 @@ impl Generation {
             return;
         };
         if let Some(prompt) = self.quota_prompt.clone() {
-            match prompt_evidence(&transcript.path, &prompt).error {
+            let evidence = prompt_evidence(&transcript.path, &prompt);
+            if !self.profile.current() {
+                return;
+            }
+            match evidence.error {
                 Some(error) if error.status == PAYMENT_REQUIRED => {
                     self.quota_prompt = None;
                     // The mark of this very failure, when nothing came after it.
@@ -708,7 +712,9 @@ impl Generation {
             }
         }
         if let Some(prompt) = self.success_prompt.clone()
+            && self.profile.current()
             && let Some(auth) = prompt_evidence(&transcript.path, &prompt).success_auth
+            && self.profile.current()
         {
             self.success_prompt = None;
             // The reading and the sign-in mark are the subscription's: a turn of an API-key

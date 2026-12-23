@@ -2,6 +2,8 @@
 
 pub(crate) mod owner_pages;
 mod pick_calls;
+#[cfg(test)]
+mod profile_visibility_tests;
 pub(crate) use pick_calls::recover_policy;
 
 mod codex_setup;
@@ -32,7 +34,7 @@ use crate::{
     supervisor::{Service, snapshot},
     wire::{
         DecodeError, JsonObject,
-        accounts::ClientIconsResult,
+        accounts::{ClientIconsResult, ResolveArgs},
         agents::{
             AccountClient, AdapterVerification, DialogueUnavailable, REPORT_OP, RoleListResult,
         },
@@ -146,6 +148,9 @@ impl Call {
                 | Request::AccountPlanPreview(_)
                 | Request::AccountModelOptionsRefresh(_)
                 | Request::AccountCreate(_)
+                | Request::AccountProfileReview(_)
+                | Request::AccountProfileConfirm(_)
+                | Request::AccountProfileCancel(_)
                 | Request::AccountRegister(_)
                 | Request::AccountImportPreview(_)
                 | Request::AccountImportConfirm(_)
@@ -281,6 +286,8 @@ impl Service {
             .unwrap_or_default();
         let decoded = if (op == crate::wire::accounts::MODEL_CATALOG_REFRESH
             && !features.account_model_catalog)
+            || (crate::wire::accounts::PROFILE_RECOVERY_OPS.contains(&op.as_str())
+                && !features.account_profile_recovery)
             || (crate::wire::accounts::PLAN_OPS.contains(&op.as_str()) && !features.account_plan)
             || (op == crate::wire::tasks::DIFF_OP && !features.task_diff)
         {
@@ -313,6 +320,16 @@ impl Service {
                         )
                     {
                         return Err(DecodeError::UnknownOp { id, op: op.clone() });
+                    }
+                    if let Request::AccountModelOptions(call) = &request
+                        && call.args.passive.is_some()
+                        && (!features.account_model_catalog_passive
+                            || call.args.client != AccountClient::Codex)
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: "/args/passive".into(),
+                        });
                     }
                     if let Request::EventsSubscribe(call) = &request
                         && let Some(index) = call.args.topics.iter().position(|topic| {
@@ -673,6 +690,7 @@ impl Service {
     ) -> Result<Execution, Error<ErrorCode>> {
         let (id, op) = (call.id, call.trace.op.as_str());
         let accounts = call.accounts;
+        let profile_recovery = call.features.account_profile_recovery;
         let call_control = call.control;
         if !accounts
             && (matches!(request, Request::TerminalCreate(call) if call.args.accounts.is_some())
@@ -780,6 +798,9 @@ impl Service {
                 | Request::MeetingDelete(_)
                 | Request::AccountImportPreview(_)
                 | Request::AccountImportConfirm(_)
+                | Request::AccountProfileReview(_)
+                | Request::AccountProfileConfirm(_)
+                | Request::AccountProfileCancel(_)
                 | Request::AccountImportCancel(_)
                 | Request::AccountOwnSkillsGet(_)
                 | Request::AccountOwnSkillsPreview(_)
@@ -935,13 +956,7 @@ impl Service {
             | Request::PickExceptionRecord(_)
             | Request::PickHistory(_) => {
                 let store = self.store_handle().ok_or_else(internal)?;
-                let result = pick_calls::dispatch(
-                    self,
-                    &mut store.lock().expect("store poisoned"),
-                    caller,
-                    request,
-                    receipt.as_ref(),
-                );
+                let result = pick_calls::dispatch(self, &store, caller, request, receipt.as_ref());
                 self.trace_control_refusal(principal, op, result)?
             }
             Request::SettingsList(_) => object(json!({"settings": &*crate::settings::REGISTRY})),
@@ -1000,7 +1015,13 @@ impl Service {
                             self,
                             &call.args,
                             store.as_deref(),
-                            (agents, accounts, create_project, window_close),
+                            (
+                                agents,
+                                accounts,
+                                create_project,
+                                window_close,
+                                profile_recovery,
+                            ),
                         )
                         .map_err(|_| internal())?,
                     )
@@ -1075,6 +1096,7 @@ impl Service {
                     agents,
                     accounts,
                     create_project,
+                    profile_recovery,
                 );
                 drop(store);
                 drop(slot);
@@ -1143,14 +1165,42 @@ impl Service {
                 icons: self.client_icons.clone(),
             }),
             Request::AccountModelOptions(request) => {
+                let args = &request.args;
+                let selection = ResolveArgs {
+                    client: args.client,
+                    account_id: args.account_id.clone(),
+                    role_id: args.role_id.clone(),
+                    project_id: args.project_id.clone(),
+                };
                 if call.features.account_model_catalog {
-                    object(self.read_model_catalog(&request.args)?)
+                    object(self.model_catalog_with_profile_status(
+                        call.features.account_profile_status,
+                        &selection,
+                        || {
+                            if args.passive == Some(true) {
+                                self.read_model_catalog_passive(&selection)
+                            } else {
+                                self.read_model_catalog(&selection)
+                            }
+                        },
+                    )?)
                 } else {
-                    object(self.account_model_options(&request.args)?)
+                    object(self.account_model_options(&selection)?)
                 }
             }
-            Request::AccountModelOptionsRefresh(call) => {
-                object(self.refresh_model_catalog(principal, &call.args)?)
+            Request::AccountModelOptionsRefresh(request) => {
+                let args = &request.args;
+                let selection = ResolveArgs {
+                    client: args.client,
+                    account_id: Some(args.account_id.clone()),
+                    role_id: None,
+                    project_id: None,
+                };
+                object(self.model_catalog_with_profile_status(
+                    call.features.account_profile_status,
+                    &selection,
+                    || self.refresh_model_catalog(principal, args),
+                )?)
             }
             Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
             Request::AccountCheckSignIn(call) => {
@@ -1709,6 +1759,13 @@ fn dispatch_module(
                 );
                 object(result)
             }),
+        Request::AccountProfileReview(call) => service.profile_review(&call.args.account_id),
+        Request::AccountProfileConfirm(call) => service.profile_confirm(
+            receipt.ok_or_else(internal)?,
+            &call.args.review_id,
+            call.args.accept_new_registration,
+        ),
+        Request::AccountProfileCancel(call) => service.profile_cancel(&call.args.review_id),
         Request::AccountImportPreview(call) => service.import_preview(&call.args).map(object),
         Request::AccountImportConfirm(call) => {
             service.import_confirm(&call.args.preview_id).map(object)

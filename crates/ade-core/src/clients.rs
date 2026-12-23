@@ -356,7 +356,8 @@ const CODEX: ClientDefinition = ClientDefinition {
         "codex.exe",
     ]),
     npm_package: Some("@openai/codex"),
-    launch_version_probe: false,
+    // Launch-scoped hooks depend on the version (homes.md 3.2).
+    launch_version_probe: true,
     storage_name: "codex",
     default_home: ".codex",
     home_layout: HomeLayout::Vendor("CODEX_HOME"),

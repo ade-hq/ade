@@ -801,6 +801,196 @@
       },
       "additionalProperties": false
     },
+    "profile_choice": {
+      "type": "object",
+      "required": [
+        "id",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "profile_review_args": {
+      "type": "object",
+      "required": [
+        "account_id"
+      ],
+      "properties": {
+        "account_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "additionalProperties": false
+    },
+    "profile_review_result": {
+      "type": "object",
+      "required": [
+        "review_id",
+        "account_id",
+        "expires_at",
+        "was_default",
+        "projects",
+        "roles"
+      ],
+      "properties": {
+        "review_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "account_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "expires_at": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        },
+        "was_default": {
+          "type": "boolean"
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/profile_choice"
+          }
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/profile_choice"
+          }
+        }
+      }
+    },
+    "profile_review_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.profile.review"
+        },
+        "args": {
+          "$ref": "#/$defs/profile_review_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "profile_review_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/profile_review_result"
+        }
+      }
+    },
+    "profile_confirm_args": {
+      "type": "object",
+      "required": [
+        "review_id",
+        "accept_new_registration"
+      ],
+      "properties": {
+        "review_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "accept_new_registration": {
+          "const": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "profile_confirm_result": {
+      "type": "object",
+      "required": [
+        "account_id",
+        "new_account_id",
+        "label"
+      ],
+      "properties": {
+        "account_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "new_account_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "label": {
+          "type": "string"
+        }
+      }
+    },
+    "profile_confirm_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.profile.confirm"
+        },
+        "args": {
+          "$ref": "#/$defs/profile_confirm_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "profile_confirm_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/profile_confirm_result"
+        }
+      }
+    },
+    "profile_cancel_args": {
+      "type": "object",
+      "required": [
+        "review_id"
+      ],
+      "properties": {
+        "review_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "additionalProperties": false
+    },
+    "profile_cancel_result": {
+      "type": "object",
+      "required": [
+        "cancelled"
+      ],
+      "properties": {
+        "cancelled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "profile_cancel_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.profile.cancel"
+        },
+        "args": {
+          "$ref": "#/$defs/profile_cancel_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "profile_cancel_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/profile_cancel_result"
+        }
+      }
+    },
     "import_preview_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {
@@ -1306,11 +1496,23 @@
         }
       }
     },
+    "model_options_args": {
+      "type": "object",
+      "required": ["client"],
+      "properties": {
+        "client": { "$ref": "common.schema.json#/$defs/AccountClient" },
+        "account_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "role_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "passive": { "const": true }
+      },
+      "additionalProperties": false
+    },
     "model_options_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {
         "op": { "const": "account.model_options" },
-        "args": { "$ref": "common.schema.json#/$defs/account_resolve_args" },
+        "args": { "$ref": "#/$defs/model_options_args" },
         "op_id": false
       },
       "unevaluatedProperties": false

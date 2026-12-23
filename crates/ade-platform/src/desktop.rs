@@ -112,65 +112,141 @@ pub fn interface_locale() -> Option<String> {
     }
 }
 
-/// Show an owner notification via the running desktop session. `link` is an address and the
-/// words that name it.
-#[cfg(target_os = "linux")]
-pub async fn desktop_notification(title: &str, body: &str, link: Option<(&str, &str)>) -> bool {
-    use std::{collections::HashMap, time::Duration};
+/// What a press on a notice opens: an address of ADE's interface, with the activation token the
+/// desktop gave for that press.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opening {
+    pub address: String,
+    pub token: Option<String>,
+}
 
-    use zbus::Variant;
+/// The window's argument before the address it opens on.
+const OPEN_FLAG: &str = "--open";
+/// Where GTK 3 looks for the token of its start, on Wayland as on X11.
+const TOKEN_ENV: &str = "DESKTOP_STARTUP_ID";
 
-    fn escape(text: &str) -> String {
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
+impl Opening {
+    /// The address this process was started on, if any. Read before GTK starts: it takes the token
+    /// out of the environment.
+    pub fn from_process() -> Option<Self> {
+        let token = std::env::var(TOKEN_ENV).ok();
+        Self::from_args(std::env::args_os().skip(1), token)
     }
 
-    let result = tokio::time::timeout(Duration::from_secs(3), async {
-        let bus = zbus::Connection::session().await?;
-        let proxy = zbus::Proxy::new(
-            &bus,
-            "org.freedesktop.Notifications",
-            "/org/freedesktop/Notifications",
-            "org.freedesktop.Notifications",
-        )
-        .await?;
-        let capabilities: Vec<String> = proxy.call("GetCapabilities", &()).await?;
-        let has = |name| capabilities.iter().any(|item| item == name);
-        let mut body = if has("body-markup") {
-            escape(body)
-        } else {
-            body.into()
-        };
-        if let Some((link, label)) = link {
-            body.push('\n');
-            if has("body-markup") && has("body-hyperlinks") {
-                body.push_str(&format!(
-                    "<a href=\"{}\">{}</a>",
-                    escape(link),
-                    escape(label)
-                ));
-            } else if has("body-markup") {
-                body.push_str(&escape(link));
-            } else {
-                body.push_str(link);
-            }
+    fn from_args(
+        mut args: impl Iterator<Item = std::ffi::OsString>,
+        token: Option<String>,
+    ) -> Option<Self> {
+        if args.next()? != OPEN_FLAG {
+            return None;
         }
-        let actions: Vec<&str> = Vec::new();
-        let hints: HashMap<&str, Variant<'_>> = HashMap::new();
-        proxy
-            .call::<_, _, u32>(
-                "Notify",
-                &("adehq", 0_u32, "", title, body, actions, hints, -1_i32),
-            )
-            .await
-    })
-    .await;
-    result.is_ok_and(|result| result.is_ok())
+        Some(Self {
+            address: args.next()?.into_string().ok()?,
+            token: token.filter(|token| !token.is_empty()),
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod notices;
+
+#[cfg(target_os = "linux")]
+pub use notices::{DesktopLink, desktop_notification};
+
+/// The core's notices and the window they open: nothing here yet outside Linux.
+#[cfg(not(target_os = "linux"))]
+pub struct DesktopLink;
+
+#[cfg(not(target_os = "linux"))]
+impl DesktopLink {
+    pub(crate) fn new(_instance: Option<&str>) -> Self {
+        Self
+    }
+
+    pub async fn notify(
+        &self,
+        _title: &str,
+        _body: &str,
+        _link: Option<&str>,
+        _label: &str,
+        _address: &str,
+    ) -> bool {
+        false
+    }
+
+    pub async fn serve_window(
+        &self,
+        _started_on: Option<&Opening>,
+        _open: impl Fn(Opening) -> bool + Send + Sync + 'static,
+    ) -> bool {
+        false
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
 pub async fn desktop_notification(_title: &str, _body: &str, _link: Option<(&str, &str)>) -> bool {
     false
+}
+
+/// Brings a Tauri window forward with the activation token of a press. A macro for the reason of
+/// `remove_wkwebview_profile`: the core must not link GTK. Runs on the main thread. The desktop may
+/// decline, so nothing depends on it.
+#[macro_export]
+#[cfg(target_os = "linux")]
+macro_rules! raise_window {
+    ($window:expr, $token:expr) => {{
+        use $crate::gtk::prelude::*;
+        let token: Option<String> = $token;
+        if let Ok(window) = $window.gtk_window() {
+            if let Some(token) = &token {
+                window.set_startup_id(token);
+            }
+            // On Wayland the token has already asked. Presenting would ask again with a token of
+            // GTK's own, which the compositor has no reason to accept.
+            if token.is_none() || !window.display().backend().is_wayland() {
+                window.deiconify();
+                window.present();
+            }
+        }
+    }};
+}
+
+/// Brings a Tauri window forward.
+#[macro_export]
+#[cfg(not(target_os = "linux"))]
+macro_rules! raise_window {
+    ($window:expr, $token:expr) => {{
+        let _: Option<String> = $token;
+        let _ = $window.unminimize();
+        let _ = $window.set_focus();
+    }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Opening;
+
+    fn started(args: &[&str], token: Option<&str>) -> Option<Opening> {
+        Opening::from_args(args.iter().map(Into::into), token.map(Into::into))
+    }
+
+    #[test]
+    fn a_start_names_its_address_only_after_the_flag() {
+        let address = "?section=overview&waiting=01a254bc";
+        assert_eq!(
+            started(&["--open", address], Some("token")),
+            Some(Opening {
+                address: address.into(),
+                token: Some("token".into()),
+            })
+        );
+        assert_eq!(
+            started(&["--open", address], Some("")).unwrap().token,
+            None,
+            "an empty variable is no token"
+        );
+        assert_eq!(started(&["--open"], None), None);
+        assert_eq!(started(&[address], None), None);
+        assert_eq!(started(&[], Some("token")), None);
+    }
 }

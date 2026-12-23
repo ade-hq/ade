@@ -371,6 +371,12 @@
           "models": [{ "id": "example-model", "output_micros_per_mtok": 1000000, "efforts": ["high"] }] } }
     },
     {
+      "name": "model options of a Codex account where the next start asks about ADE's hooks",
+      "ref": "accounts.schema.json#/$defs/model_options_response",
+      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
+        "result": { "default_model": null, "efforts": ["low", "high"], "models": [], "codex_hooks_question": true } }
+    },
+    {
       "name": "refresh the selected account catalogue by value",
       "ref": "accounts.schema.json#/$defs/model_options_refresh_request",
       "message": { "t": "req", "id": 147, "op": "account.model_options_refresh",
@@ -387,6 +393,62 @@
             "account_id": "01a254bc-f780-7006-8006-5eed00000006", "account_kind": "api_key",
             "source": "vendor_api", "fetched_at": "2026-12-17T15:37:00.000Z", "stale_at": "2026-12-17T15:42:00.000Z",
             "published_on": null, "refreshable": true, "status": "ready", "error": null
+          }
+        }
+      }
+    },
+    {
+      "name": "unavailable catalogue with profile_changed",
+      "ref": "accounts.schema.json#/$defs/model_options_response",
+      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
+        "result": {
+          "default_model": null, "efforts": ["low", "high"], "models": [],
+          "catalog": {
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006", "account_kind": "subscription",
+            "source": null, "fetched_at": null, "stale_at": null, "published_on": null,
+            "refreshable": false, "status": "unavailable", "error": "profile_changed"
+          }
+        }
+      }
+    },
+    {
+      "name": "unavailable catalogue with profile_missing",
+      "ref": "accounts.schema.json#/$defs/model_options_refresh_response",
+      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
+        "result": {
+          "default_model": null, "efforts": ["low", "high"], "models": [],
+          "catalog": {
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006", "account_kind": "subscription",
+            "source": null, "fetched_at": null, "stale_at": null, "published_on": null,
+            "refreshable": false, "status": "unavailable", "error": "profile_missing"
+          }
+        }
+      }
+    },
+    {
+      "name": "unavailable catalogue with profile_not_directory",
+      "ref": "accounts.schema.json#/$defs/model_options_response",
+      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
+        "result": {
+          "default_model": null, "efforts": ["low", "high"], "models": [],
+          "catalog": {
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006", "account_kind": "subscription",
+            "source": null, "fetched_at": null, "stale_at": null, "published_on": null,
+            "refreshable": false, "status": "unavailable", "error": "profile_not_directory"
+          }
+        }
+      }
+    },
+    {
+      "name": "unavailable catalogue with profile_unreadable",
+      "ref": "accounts.schema.json#/$defs/model_options_refresh_response",
+      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
+        "result": {
+          "default_model": null, "efforts": ["low", "high"], "models": [],
+          "catalog": {
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006", "account_kind": "subscription",
+            "source": null, "fetched_at": null, "stale_at": null, "published_on": null,
+            "refreshable": false, "status": "unavailable", "error": "profile_unreadable"
           }
         }
       }
@@ -1356,7 +1418,9 @@
               "detail": "Fixture limit reached",
               "reading": null
             },
-            "skipped": [],
+            "skipped": [
+              { "account_id": "019c0000-0000-7000-8000-000000000004", "reason": "codex_trust_pending" }
+            ],
             "created_at": "2026-01-01T00:00:00.000Z"
           }
         }
@@ -2414,6 +2478,113 @@
     {"name": "own skills applied by the content shown", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "apply", "folder": "/fixture/orchard", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
     {"name": "own skills retry of one account", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "retry", "account_id": "019c0000-0000-7000-8000-000000000001"}}},
     {"name": "own skills back to the version before", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "back"}}},
-    {"name": "own skills after they were switched off", "ref": "accounts.schema.json#/$defs/own_skills_set_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"available": true, "on": false, "folder": "/fixture/orchard", "folder_state": null, "previous": {"skills": 1, "rules": 2, "approved_at": "2026-12-23T04:00:00.000Z"}, "skills": 0, "rules": 0, "accounts": []}}}
+    {"name": "own skills after they were switched off", "ref": "accounts.schema.json#/$defs/own_skills_set_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"available": true, "on": false, "folder": "/fixture/orchard", "folder_state": null, "previous": {"skills": 1, "rules": 2, "approved_at": "2026-12-23T04:00:00.000Z"}, "skills": 0, "rules": 0, "accounts": []}}},
+    {
+      "name": "request profile review",
+      "ref": "accounts.schema.json#/$defs/profile_review_request",
+      "message": {
+        "t": "req",
+        "id": 921,
+        "op": "account.profile.review",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000502"
+        }
+      }
+    },
+    {
+      "name": "return profile review",
+      "ref": "accounts.schema.json#/$defs/profile_review_response",
+      "message": {
+        "t": "res",
+        "id": 921,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "review_id": "019c0000-0000-7000-8000-000000000501",
+          "account_id": "019c0000-0000-7000-8000-000000000502",
+          "expires_at": "2026-12-21T17:00:00.000Z",
+          "was_default": true,
+          "projects": [
+            {
+              "id": "019c0000-0000-7000-8000-000000000503",
+              "name": "Example"
+            }
+          ],
+          "roles": [
+            {
+              "id": "019c0000-0000-7000-8000-000000000504",
+              "name": "Developer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "request profile confirm",
+      "ref": "accounts.schema.json#/$defs/profile_confirm_request",
+      "message": {
+        "t": "req",
+        "id": 922,
+        "op": "account.profile.confirm",
+        "op_id": "019c0000-0000-7000-8000-000000000506",
+        "args": {
+          "review_id": "019c0000-0000-7000-8000-000000000501",
+          "accept_new_registration": true
+        }
+      }
+    },
+    {
+      "name": "return profile confirm",
+      "ref": "accounts.schema.json#/$defs/profile_confirm_response",
+      "message": {
+        "t": "res",
+        "id": 922,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account_id": "019c0000-0000-7000-8000-000000000502",
+          "new_account_id": "019c0000-0000-7000-8000-000000000505",
+          "label": "New registration"
+        }
+      }
+    },
+    {
+      "name": "request profile cancel",
+      "ref": "accounts.schema.json#/$defs/profile_cancel_request",
+      "message": {
+        "t": "req",
+        "id": 923,
+        "op": "account.profile.cancel",
+        "args": {
+          "review_id": "019c0000-0000-7000-8000-000000000507"
+        }
+      }
+    },
+    {
+      "name": "return profile cancel",
+      "ref": "accounts.schema.json#/$defs/profile_cancel_response",
+      "message": {
+        "t": "res",
+        "id": 923,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "cancelled": true
+        }
+      }
+    },
+    {
+      "name": "read a Codex model snapshot without probing",
+      "ref": "accounts.schema.json#/$defs/model_options_request",
+      "message": {
+        "t": "req",
+        "id": 924,
+        "op": "account.model_options",
+        "args": {
+          "client": "codex",
+          "passive": true
+        }
+      }
+    }
   ]
 }

@@ -258,10 +258,10 @@ impl LaunchPlan {
     }
 }
 
-fn supports_scoped_hooks(version: &str) -> bool {
-    let Some(number) = version.trim().strip_prefix("codex-cli ") else {
-        return false;
-    };
+/// Takes Codex's own version line and the bare number the version cache keeps.
+pub(crate) fn supports_scoped_hooks(version: &str) -> bool {
+    let version = version.trim();
+    let number = version.strip_prefix("codex-cli ").unwrap_or(version);
     let mut parts = number.split('.');
     matches!(
         (

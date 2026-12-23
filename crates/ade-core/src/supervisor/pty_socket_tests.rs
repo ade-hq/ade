@@ -13,6 +13,9 @@ use crate::{
     },
 };
 
+#[path = "windows_terminal_tests.rs"]
+mod windows_terminal;
+
 const CREDIT: u64 = 65_536;
 const PEER_BOUND: Duration = Duration::from_secs(2);
 

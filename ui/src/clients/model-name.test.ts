@@ -1,6 +1,6 @@
 // The display label uses the vendor's name and preserves unrecognized IDs.
 import { describe, expect, test } from "vitest";
-import { modelName, resolveClaudeAlias } from "./model-name";
+import { modelIdAttributes, modelName } from "./model-name";
 
 describe("model names", () => {
   test("name Claude ids by family and version", () => {
@@ -58,20 +58,20 @@ describe("model names", () => {
   });
 });
 
-test("a Claude alias selects the newest listed row for its family and context", () => {
-  const models = [
-    "claude-opus-5-4",
-    "claude-opus-5-5-20261101",
-    "claude-sonnet-6",
+test("model ID attributes retain aliases, context, versions and unknown IDs", () => {
+  for (const id of [
+    "opus",
+    "claude-opus",
+    "opus[1m]",
     "claude-opus-6[1m]",
+    "opusplan",
+    "opusplan[1m]",
     "claude-opus-5-5-20261201",
-  ];
-  expect(resolveClaudeAlias("opus", models)?.id).toBe(
-    "claude-opus-5-5-20261201",
-  );
-  expect(resolveClaudeAlias("claude-opus[1m]", models)?.id).toBe(
-    "claude-opus-6[1m]",
-  );
-  expect(resolveClaudeAlias("opusplan", models)).toBeUndefined();
-  expect(resolveClaudeAlias("haiku", models)).toBeUndefined();
+    "provider/custom@v2",
+  ]) {
+    expect(modelIdAttributes(id)).toEqual({
+      title: id,
+      "aria-description": id,
+    });
+  }
 });

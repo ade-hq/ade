@@ -522,13 +522,27 @@ export type WaitingFixture = {
   checks: Record<string, Common_TaskMergeCheck>;
   /** What a tab in «Писать в диалоге» asks to allow, by terminal id. */
   permissions: Record<string, DialogueApproval>;
+  /** The whole input of a request its status carries cut, by terminal id. */
+  wholeInputs?: Record<string, WholeInput>;
+  /** An allow finds the request gone, as when its turn ended a moment before. */
+  endedOnAllow?: boolean;
   /** Reads refused until `waitingCore(page, "recover")`, as `op:project_id`. */
   failing: string[];
 };
 
+/** Read in parts of `partBytes`; past `stopAfter` bytes a read is refused, or
+    left without a reply, until `waitingCore(page, "recover")`. */
+export type WholeInput = {
+  text: string;
+  partBytes: number;
+  stopAfter?: number;
+  stop?: "refuse" | "hold";
+};
+
 /** What a test does in the page's core, as another window or the core would. */
-type WaitingAction = "answer" | "recover";
+type WaitingAction = "answer" | "next" | "recover";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
+type TerminalProbe = (terminal: Common_Terminal) => void;
 
 export type ControlSetup = {
   waiting?: WaitingFixture;
@@ -575,6 +589,19 @@ export type ControlSetup = {
   launches?: ("started" | "package_unavailable")[];
   /** The turn a tab in «Писать в диалоге» shows; `null` for none. */
   dialogueTurn?: Result<"dialogue.turn">["current"];
+  /** The whole answer to `dialogue.read`, in place of the two around it. */
+  dialogueRead?: Result<"dialogue.read">;
+  /** The core offers «Новый проект» (projects.md): the wizard reads its accounts. */
+  createProject?: boolean;
+  /** The accounts of this core, in place of the shared ones. */
+  accounts?: Common_Account[];
+  /**
+   * Where Codex will ask about ADE's hooks at the next start: accounts, and
+   * the waiting roles that start on one, by id.
+   */
+  hooksQuestion?: string[];
+  /** The last limit readings of these accounts, by account id. */
+  limits?: Partial<Record<string, Common_Account["limits"]>>;
   /** What the session's record says; without it the record is missing. */
   dialogueItems?: Result<"dialogue.read">["items"];
   /** Observe these searches and hold the first refusal for the first text. */
@@ -822,6 +849,9 @@ function controlBridge(setup: BridgeSetup) {
     ...(setup.available ? ["control"] : []),
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
     ...(waiting ? ["tasks"] : []),
+    ...(setup.createProject ? ["create_project"] : []),
+    // Without it the page does not ask for an account's model options.
+    ...(setup.hooksQuestion ? ["account_model_catalog"] : []),
   ];
 
   /** The owner's verdict or answer, recorded and published. */
@@ -867,6 +897,29 @@ function controlBridge(setup: BridgeSetup) {
     terminal.agent.state = "running";
     publish("terminal.updated", { terminal });
     return true;
+  }
+
+  /** A part of a cut request's input, as the core gives it (adapters.md 13.6). */
+  function inputPart(
+    tab: string,
+    action: { request_id?: string; offset?: number },
+  ) {
+    const whole = waiting?.wholeInputs?.[tab];
+    const { request_id, offset = 0 } = action;
+    if (!whole || waiting.permissions[tab]?.request_id !== request_id)
+      return "gone";
+    if (whole.stopAfter !== undefined && offset >= whole.stopAfter)
+      return whole.stop ?? "refuse";
+    const bytes = encoder.encode(whole.text);
+    let end = Math.min(offset + whole.partBytes, bytes.length);
+    // Never inside a character.
+    while (((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+    return {
+      request_id,
+      offset,
+      text: decoder.decode(bytes.subarray(offset, end)),
+      next: end < bytes.length ? end : null,
+    };
   }
 
   /** An approval denied in another window. */
@@ -922,9 +975,28 @@ function controlBridge(setup: BridgeSetup) {
             next: null,
           });
       case "dialogue.turn": {
-        const { kind } = args.action as { kind: string };
+        const action = args.action as {
+          kind: string;
+          request_id?: string;
+          offset?: number;
+        };
+        const { kind } = action;
         const tab = String(args.terminal_id);
-        if (kind === "decide") {
+        let input_part: object | undefined;
+        if (kind === "input") {
+          const part = inputPart(tab, action);
+          if (part === "hold") return () => undefined;
+          if (part === "gone")
+            return () => refuse(id, "conflict", { reason: "approval_changed" });
+          if (part === "refuse") return () => refuse(id, "unavailable");
+          input_part = part;
+        }
+        if (kind === "allow" && waiting.endedOnAllow) {
+          delete waiting.permissions[tab];
+          return () => refuse(id, "conflict", { reason: "approval_changed" });
+        }
+        if (kind === "submit") requests.push({ op, args });
+        if (kind === "decide" || kind === "allow") {
           requests.push({ op, args });
           settlePermission(tab);
         }
@@ -935,6 +1007,7 @@ function controlBridge(setup: BridgeSetup) {
             current: null,
             submission: null,
             approval: waiting.permissions[tab] ?? null,
+            input_part,
           });
       }
       case "task.list":
@@ -957,9 +1030,28 @@ function controlBridge(setup: BridgeSetup) {
   const probe: WaitingProbe = (action, id = "") => {
     if (action === "answer") {
       if (!settlePermission(id) && !settleApproval(id)) settleWaiting(id);
-    } else waiting?.failing.clear();
+    } else if (action === "next") {
+      // Another request of the tab takes the place of the one answered.
+      if (waiting)
+        waiting.permissions[id] = {
+          request_id: "request-2",
+          tool: "Bash",
+          input: '{"command":"npm test"}',
+          can_allow: true,
+        };
+    } else {
+      waiting?.failing.clear();
+      for (const whole of Object.values(waiting?.wholeInputs ?? {}))
+        delete whole.stopAfter;
+    }
   };
   Object.assign(window, { ADE_CONTROL_WAITING: probe });
+  const publishTab: TerminalProbe = (terminal) => {
+    const at = setup.terminals.findIndex((item) => item.id === terminal.id);
+    setup.terminals[at] = terminal;
+    publish("terminal.updated", { terminal });
+  };
+  Object.assign(window, { ADE_CONTROL_TERMINAL: publishTab });
 
   function answer(id: number, op: string, args: Record<string, unknown>) {
     if (
@@ -1014,6 +1106,17 @@ function controlBridge(setup: BridgeSetup) {
           ),
         });
       case "account.model_options":
+        if (setup.hooksQuestion)
+          return reply(id, {
+            default_model: null,
+            models: [],
+            efforts: ["low", "high"],
+            ...(setup.hooksQuestion.includes(
+              String(args.account_id ?? args.role_id),
+            )
+              ? { codex_hooks_question: true }
+              : {}),
+          });
         if (!setup.launches) break;
         return reply(id, {
           default_model: "claude-opus-5-5",
@@ -1036,6 +1139,7 @@ function controlBridge(setup: BridgeSetup) {
           approval: null,
         });
       case "dialogue.read":
+        if (setup.dialogueRead) return reply(id, setup.dialogueRead);
         if (setup.dialogueTurn === undefined) break;
         if (setup.dialogueItems)
           return reply(id, {
@@ -1341,9 +1445,14 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
     terminals: setup.waiting?.terminals ?? setup.terminals ?? terminals,
     roles: setup.roles ?? roles,
     phoneOps,
-    accounts: accounts.map((item) => {
+    accounts: (setup.accounts ?? accounts).map((item) => {
       const overage = setup.overage?.[item.id];
-      return overage ? { ...item, overage } : item;
+      const limits = setup.limits?.[item.id];
+      return {
+        ...item,
+        ...(overage ? { overage } : {}),
+        ...(limits ? { limits } : {}),
+      };
     }),
   });
 }
@@ -1379,6 +1488,17 @@ export async function waitingCore(
         window as unknown as { ADE_CONTROL_WAITING: WaitingProbe }
       ).ADE_CONTROL_WAITING(action, id),
     { action, id },
+  );
+}
+
+/** The core publishes a tab as it is now: restarted, lost, another state. */
+export function publishTerminal(page: Page, terminal: Common_Terminal) {
+  return page.evaluate(
+    (terminal) =>
+      (
+        window as unknown as { ADE_CONTROL_TERMINAL: TerminalProbe }
+      ).ADE_CONTROL_TERMINAL(terminal),
+    terminal,
   );
 }
 

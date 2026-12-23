@@ -35,7 +35,18 @@ export function placeUnder(
         // Its whole height, read without lifting the cap: lifting it would
         // reset the panel's own scroll (review 2, N1).
         const width = box.offsetWidth;
-        const height = box.scrollHeight + box.offsetHeight - box.clientHeight;
+        const inner = window.matchMedia("(max-width: 43.99rem)").matches
+          ? box.querySelector<HTMLElement>("[data-place-scroll]")
+          : null;
+        // A phone panel can keep its scrollable fields below a fixed header.
+        const innerOverflow = inner
+          ? inner.scrollHeight - inner.clientHeight
+          : 0;
+        const height =
+          box.scrollHeight +
+          box.offsetHeight -
+          box.clientHeight +
+          innerOverflow;
         const left = Math.min(
           Math.max(margin, at.right - width),
           window.innerWidth - margin - width,
@@ -45,11 +56,12 @@ export function placeUnder(
         const roomBelow = window.innerHeight - margin - below;
         const roomAbove = above - margin;
         const whole = window.innerHeight - 2 * margin;
+        // A form that fits above can grow into its inner scroll region.
         const [top, cap] =
           height <= roomBelow
             ? [below, roomBelow]
             : height <= roomAbove
-              ? [above - height, roomAbove]
+              ? [above - height, inner ? height : roomAbove]
               : state.expanded || Math.max(roomBelow, roomAbove) < 120
                 ? [margin, whole]
                 : roomBelow >= roomAbove

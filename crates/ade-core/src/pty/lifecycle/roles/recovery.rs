@@ -121,6 +121,9 @@ impl Admission {
             .account(&self.account_id)
             .map_err(store_failure)?
             .ok_or_else(|| refused("account"))?;
+        service
+            .require_account_home(&account)
+            .map_err(|_| refused("account"))?;
         if route_key(&account) != self.route {
             return Err(refused("account"));
         }
@@ -264,28 +267,54 @@ fn transcript_visible(
         // Its sessions live in the account's server, which the resume asks.
         return Ok(true);
     }
-    let account = resume_source(store, row, binding)?
-        .map(|id| store.account(&id))
-        .transpose()
-        .map_err(store_failure)?
-        .flatten();
+    let source = resume_source(store, row, binding)?;
+    let account = match resume_registration(service, store, source.as_deref(), binding.client) {
+        Ok(account) => account,
+        Err(failure) if failure.code == ErrorCode::NotResumable => return Ok(false),
+        Err(failure) => return Err(failure),
+    };
     let mut env = super::super::terminal_environment(service)?;
+    let owner = service.platform.paths.home();
     let account_home = match &account {
         Some(record) => {
-            if binding.client == AccountClient::QwenCode {
-                service.set_qwen_runtime(&mut env, &record.account)?;
+            if binding.client == AccountClient::QwenCode
+                && let Some(runtime) = service.shared_history(record)
+            {
+                env.set(crate::accounts::QWEN_RUNTIME_VARIABLE, runtime.as_os_str());
             }
             crate::agents::claude::launch_home(&record.account)?
         }
-        None => None,
+        None => {
+            match check_plain_resume_session(service, store, binding) {
+                Ok(()) => {}
+                Err(failure) if failure.code == ErrorCode::NotResumable => return Ok(false),
+                Err(failure) => return Err(failure),
+            }
+            if check_plain_resume_home(
+                service,
+                store,
+                binding.client,
+                &owner.join(binding.client.plain_home()),
+            )
+            .is_err()
+            {
+                return Ok(false);
+            }
+            None
+        }
     };
     let home = resume_home(
         binding.client,
         &env,
         row.cwd_canonical.as_path(),
-        service.platform.paths.home(),
+        owner,
         account_home.as_deref(),
     );
+    if (account.is_none() || binding.client == AccountClient::QwenCode)
+        && check_plain_resume_home(service, store, binding.client, &home).is_err()
+    {
+        return Ok(false);
+    }
     Ok(check_transcript(&home, binding).is_ok())
 }
 
@@ -635,6 +664,7 @@ impl Manager {
             .as_deref()
             .ok_or_else(|| refused("unverified"))?;
         let mut excluded = std::collections::BTreeSet::from([exact.source.clone()]);
+        excluded.extend(managed_plan::needing_person(service, store, plan)?);
         let (kind, review) = managed_plan::active_route(store, &exact.role)?;
         loop {
             let pick = match managed_plan::choose(

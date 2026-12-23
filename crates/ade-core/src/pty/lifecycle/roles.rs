@@ -1173,6 +1173,7 @@ impl Manager {
                 }
                 check_lease(&store, &role, &row, binding, true)?;
                 let source = resume_source(&store, &row, binding)?;
+                resume_registration(service, &store, source.as_deref(), binding.client)?;
                 if binding.client == AccountClient::OpenCode2 && source.is_none() {
                     return Err(not_resumable("missing_account"));
                 }
@@ -1275,7 +1276,11 @@ impl Manager {
         {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let mut store = store.lock().expect("store poisoned");
-            check_waiting_resume(&store, resume.as_ref().map(|expected| (&launch, expected)))?;
+            check_waiting_resume(
+                service,
+                &store,
+                resume.as_ref().map(|expected| (&launch, expected)),
+            )?;
             // The authority and its revision again under the launch fence.
             crate::supervisor::duty::check_relaunch(
                 &store,
@@ -1311,6 +1316,7 @@ impl Manager {
                 args.wait_ms.unwrap_or(0),
                 |store| {
                     check_waiting_resume(
+                        service,
                         store,
                         resume.as_ref().map(|expected| (&launch, expected)),
                     )?;
@@ -1762,32 +1768,35 @@ impl Manager {
             if let Some(pick) = &account_pick {
                 pick.recheck(service, &store, None)?;
             }
-            if let Some(account) = account.as_ref().filter(|_| gated) {
-                if adopting {
+            if let Some(account) = &account {
+                if adopting && gated {
                     adoption::check_plan(&store, &role.project_id, &account.account_id)?;
                 }
                 let Some(record) = store.account(&account.account_id).map_err(store_failure)?
                 else {
                     return Err(not_found("account", &account.account_id));
                 };
+                service.require_account_home(&record)?;
                 // The kind and the overage are read here, in the section that
                 // commits the spawn, because the planning before it ran without
                 // the store's lock and the owner can edit the account meanwhile.
-                if non_metered
+                if gated
+                    && non_metered
                     && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
                 {
                     return Err(refusal);
                 }
                 // The gates again right before the spawn: a limit or a reading
                 // can change while a relaunch waits (accounts.md 4.4).
-                if let Some(refusal) = crate::accounts::gate::start_refusal(
-                    &store,
-                    &record,
-                    row.project_id.as_deref(),
-                    now(),
-                    service.accounts.limits.fresh_ms,
-                )
-                .map_err(store_failure)?
+                if gated
+                    && let Some(refusal) = crate::accounts::gate::start_refusal(
+                        &store,
+                        &record,
+                        row.project_id.as_deref(),
+                        now(),
+                        service.accounts.limits.fresh_ms,
+                    )
+                    .map_err(store_failure)?
                 {
                     return Err(refusal);
                 }
@@ -1804,7 +1813,7 @@ impl Manager {
                     if adopting {
                         adoption::check_unowned(&store, binding)?;
                     } else if !rollback {
-                        check_current_resume(&store, &role.id, binding, &plan)?;
+                        check_current_resume(service, &store, &role.id, binding, &plan)?;
                     }
                     check_lease(&store, &role, &current, binding, false)?;
                 }
@@ -2411,6 +2420,31 @@ fn plan_start(
             project.origin == ProjectOrigin::Sandbox,
         )?;
     }
+    if let Some(binding) = options.resume.filter(|_| {
+        options.registered_role && past.is_none() && project.origin != ProjectOrigin::Sandbox
+    }) {
+        let store = service.store_handle().ok_or_else(internal)?;
+        let store = store.lock().expect("store poisoned");
+        let source = resume_source(&store, &row, binding)?;
+        resume_registration(service, &store, source.as_deref(), binding.client)?;
+        if source.is_none() {
+            check_plain_resume_session(service, &store, binding)?;
+            let home = store
+                .claude_generation(&row.id, row.generation)
+                .map_err(store_failure)?
+                .map_or_else(
+                    || {
+                        service
+                            .platform
+                            .paths
+                            .home()
+                            .join(binding.client.plain_home())
+                    },
+                    |generation| generation.home,
+                );
+            check_plain_resume_home(service, &store, binding.client, &home)?;
+        }
+    }
     row.generation += 1;
     row.state = State::Starting;
     row.updated_at = now();
@@ -2473,12 +2507,36 @@ fn plan_start(
         (account, None)
     };
     let owner_home = service.platform.paths.home();
-    if let Some(session) = options
-        .resume
-        .filter(|_| role.client != AccountClient::OpenCode2)
-        .filter(|_| !past.is_some_and(past::Selection::carries_file))
+    if scenario.is_some()
+        && let Some(session) = options
+            .resume
+            .filter(|_| role.client != AccountClient::OpenCode2)
     {
         let home = resume_home(role.client, &env, cwd, owner_home, account.home.as_deref());
+        check_transcript(&home, session)?;
+    }
+    if let Some(session) = options
+        .resume
+        .filter(|_| role.client != AccountClient::OpenCode2 && scenario.is_none())
+        .filter(|_| !past.is_some_and(past::Selection::carries_file))
+    {
+        let store = service.store_handle().ok_or_else(internal)?;
+        let store = store.lock().expect("store poisoned");
+        let registration = (!account.account_id.is_empty()).then_some(account.account_id.as_str());
+        resume_registration(service, &store, registration, role.client)?;
+        if registration.is_none() {
+            check_plain_resume_session(service, &store, session)?;
+            check_plain_resume_home(
+                service,
+                &store,
+                role.client,
+                &owner_home.join(role.client.plain_home()),
+            )?;
+        }
+        let home = resume_home(role.client, &env, cwd, owner_home, account.home.as_deref());
+        if registration.is_none() || role.client == AccountClient::QwenCode {
+            check_plain_resume_home(service, &store, role.client, &home)?;
+        }
         check_transcript(&home, session)?;
     }
     let forwarder = std::env::current_exe().map_err(|_| internal())?;
@@ -2767,7 +2825,57 @@ fn check_transcript(home: &Path, binding: &AdapterSession) -> Result<()> {
     Ok(())
 }
 
+fn resume_registration(
+    service: &Service,
+    store: &Store,
+    account: Option<&str>,
+    client: AccountClient,
+) -> Result<Option<crate::store::AccountRecord>> {
+    account
+        .map(|id| {
+            let row = store
+                .account(id)
+                .map_err(store_failure)?
+                .filter(|row| row.account.client == client)
+                .ok_or_else(|| not_resumable("missing_account"))?;
+            service
+                .require_account_home(&row)
+                .map_err(|_| not_resumable("missing_account"))?;
+            Ok(row)
+        })
+        .transpose()
+}
+
+fn check_plain_resume_home(
+    service: &Service,
+    store: &Store,
+    client: AccountClient,
+    home: &Path,
+) -> Result<()> {
+    let accounts = store.history_accounts().map_err(store_failure)?;
+    if service.plain_history_allowed(&accounts, client, home) {
+        Ok(())
+    } else {
+        Err(not_resumable("missing"))
+    }
+}
+
+fn check_plain_resume_session(
+    service: &Service,
+    store: &Store,
+    binding: &AdapterSession,
+) -> Result<()> {
+    if binding.client != AccountClient::OpenCode2
+        && let Some(id) = binding.id.as_deref()
+        && !service.history_session_allowed(store, binding.client, id)?
+    {
+        return Err(not_resumable("missing"));
+    }
+    Ok(())
+}
+
 pub(super) fn check_current_resume(
+    service: &Service,
     store: &Store,
     role: &str,
     expected: &AdapterSession,
@@ -2778,23 +2886,35 @@ pub(super) fn check_current_resume(
     if binding.id != expected.id || binding.client != expected.client {
         return Err(not_resumable("unverified"));
     }
+    let row = role_terminal(store, &role)?;
+    let account = resume_source(store, &row, binding)?;
+    resume_registration(service, store, account.as_deref(), binding.client)?;
+    let planned_account = plan.recorded["account_id"]
+        .as_str()
+        .filter(|id| !id.is_empty());
     if binding.client == AccountClient::OpenCode2 {
-        let row = role_terminal(store, &role)?;
-        let account = resume_source(store, &row, binding)?;
-        if account.as_deref() != plan.recorded["account_id"].as_str() {
+        if account.as_deref() != planned_account {
             return Err(not_resumable("account_mismatch"));
         }
         return Ok(());
+    }
+    resume_registration(service, store, planned_account, binding.client)?;
+    if account.is_none() {
+        check_plain_resume_session(service, store, binding)?;
+    }
+    if account.is_none() || binding.client == AccountClient::QwenCode {
+        check_plain_resume_home(service, store, binding.client, &plan.generation.home)?;
     }
     check_transcript(&plan.generation.home, binding)
 }
 
 fn check_waiting_resume(
+    service: &Service,
     store: &Store,
     resume: Option<(&RoleLaunch, &AdapterSession)>,
 ) -> Result<()> {
     if let Some((launch, expected)) = resume {
-        check_current_resume(store, &launch.role.id, expected, &launch.plan)?;
+        check_current_resume(service, store, &launch.role.id, expected, &launch.plan)?;
         let current = terminal(store, &launch.row.id)?;
         check_lease(store, &launch.role, &current, expected, true)?;
     }

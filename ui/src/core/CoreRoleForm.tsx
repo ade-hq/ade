@@ -1,6 +1,7 @@
 import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { ClientMark } from "../clients/ClientMark";
+import { HooksQuestion } from "../clients/HooksQuestion";
 import { CoreError, newOpId } from "../ipc/client";
 import type { Args } from "../ipc/wire";
 import type { Common_AccountClient } from "../ipc/wire.generated";
@@ -110,9 +111,12 @@ export function CoreRoleForm(props: {
   const selectedAccount = () =>
     accounts().find((entry) => entry.id === account())?.id ?? "";
   const busy = () => props.controls.busy();
+  // A session taken over keeps its account; its models are not chosen here.
   const options = createModelOptions(props.controls.accounts, () =>
     resume()
-      ? undefined
+      ? props.defaults?.account_id
+        ? { client: client(), account_id: props.defaults.account_id }
+        : undefined
       : {
           client: client(),
           project_id: props.controls.projectId(),
@@ -263,6 +267,7 @@ export function CoreRoleForm(props: {
               onEffort={setEffort}
             />
           </Show>
+          <HooksQuestion live={options} />
           <div class="worktree-sandbox-row">
             <WorktreeSandboxField
               value={mode()}

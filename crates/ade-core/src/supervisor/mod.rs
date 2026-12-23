@@ -172,7 +172,7 @@ pub(crate) struct Service {
     pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
     #[cfg(feature = "test-loopback")]
     pub(crate) claude_test_registry: std::sync::OnceLock<url::Url>,
-    #[cfg(feature = "test-loopback")]
+    #[cfg(any(test, feature = "test-loopback"))]
     codex_processes: std::sync::OnceLock<Arc<dyn crate::homes::codex_process::Procs + Send + Sync>>,
     pub(crate) approvals: crate::control::approvals::Approvals,
     pub(crate) approval_pending_ms: i64,
@@ -193,11 +193,19 @@ impl Service {
     pub(crate) fn codex_processes(
         &self,
     ) -> Arc<dyn crate::homes::codex_process::Procs + Send + Sync> {
-        #[cfg(feature = "test-loopback")]
+        #[cfg(any(test, feature = "test-loopback"))]
         if let Some(processes) = self.codex_processes.get() {
             return processes.clone();
         }
         Arc::new(crate::homes::codex_process::ProcProcs)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_codex_processes(
+        &self,
+        processes: Arc<dyn crate::homes::codex_process::Procs + Send + Sync>,
+    ) {
+        assert!(self.codex_processes.set(processes).is_ok(), "new service");
     }
 
     /// The core's Git runner, for the source repository's reads (homes.md 1.6).
@@ -328,7 +336,7 @@ impl Service {
             hook_test_instance: std::sync::OnceLock::new(),
             #[cfg(feature = "test-loopback")]
             claude_test_registry: std::sync::OnceLock::new(),
-            #[cfg(feature = "test-loopback")]
+            #[cfg(any(test, feature = "test-loopback"))]
             codex_processes: std::sync::OnceLock::new(),
             unit_kind,
             recovery: duty::Duty::default(),
@@ -423,7 +431,7 @@ impl Service {
                             "The login-shell probe exited unsuccessfully"
                         }
                         ade_platform::EnvWarning::ProbeOutputMissing => {
-                            "The login-shell probe did not return an environment"
+                            "The user's environment could not be read"
                         }
                         ade_platform::EnvWarning::ProbeNoise { .. } => {
                             "The login-shell profile wrote output"
@@ -517,6 +525,7 @@ impl Service {
         let opened = Store::open(self.platform.paths.as_ref(), &self.guard);
         let _ = self.reload_environment(false);
         let opened = opened.and_then(|mut store| {
+            store.set_profile_paths(self.platform.paths.clone());
             store.fence_admissions(self.lan.fence.clone());
             store.set_usage_sink(self.usage_sink());
             let status = store.status()?;

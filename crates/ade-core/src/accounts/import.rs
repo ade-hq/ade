@@ -198,6 +198,14 @@ impl Service {
             if plan.view != preview.view || plan.paths != preview.paths {
                 return Err(ImportError::Decision("destination_changed"));
             }
+            for role in &plan.roles {
+                if !self
+                    .history_session_allowed(&store, role.pending.client, &role.pending.session_id)
+                    .map_err(|_| ImportError::Decision("destination_changed"))?
+                {
+                    return Err(ImportError::Decision("destination_changed"));
+                }
+            }
             let receipt =
                 account_import::apply(&tx, id, &plan.accounts, &plan.pins, &plan.roles, plan.at)?;
             let settings = plan

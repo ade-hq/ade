@@ -8,6 +8,7 @@ import {
   keepsFollowing,
   moveErrorText,
   moveKey,
+  moveSkipText,
   moveStepText,
   settled,
   withMove,
@@ -108,6 +109,29 @@ describe("the refusal of a target", () => {
       "reading_unknown",
       "signed_out",
     ]);
+  });
+
+  test("an automatic move says that Codex has not approved the hooks", () => {
+    expect(moveSkipText("codex_trust_pending")).toBe(
+      strings.terminal.role.autoMoveSkipped.codex_trust_pending,
+    );
+    expect(moveSkipText("codex_trust_pending")).toContain("Codex");
+    // Its next step stands once: a move by hand has its own, longer text.
+    expect(moveSkipText("codex_trust_pending")).toMatch(
+      /Запустите в нём агента|Start an agent in it/,
+    );
+    expect(strings.terminal.role.moveCodexTrustPending).not.toContain(
+      moveSkipText("codex_trust_pending"),
+    );
+  });
+
+  test("a move by hand to an account without the approval says what to do", () => {
+    const said = moveErrorText("move_not_supported", {
+      reason: "codex_trust_pending",
+    });
+    expect(said).toBe(strings.terminal.role.moveCodexTrustPending);
+    expect(said).toContain("0.178");
+    expect(said).toContain("/hooks");
   });
 
   test("leaves other refusals and unknown reasons to the general line", () => {

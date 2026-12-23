@@ -13,6 +13,8 @@ mod pipe;
 mod pipes;
 mod process;
 mod pty;
+mod run_value;
+mod schtasks;
 mod secrets;
 mod security;
 mod session_window;
@@ -25,7 +27,7 @@ pub(crate) use process::{process_children, process_facts, process_program, proce
 use std::sync::Arc;
 
 use crate::api::sandbox::NoSandbox;
-use crate::{NativeContext, Platform, PlatformError, Sandbox};
+use crate::{DesktopLink, NativeContext, Platform, PlatformError, Sandbox};
 
 pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
     let processes = process::supervisor(&ctx)?;
@@ -52,6 +54,7 @@ pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError>
         shells,
         secrets,
         sandbox,
+        desktop: Arc::new(DesktopLink::new(ctx.instance_suffix.as_deref())),
         trace: ctx.trace.clone(),
     })
 }

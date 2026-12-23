@@ -553,9 +553,23 @@ export type Wire = {
               text: string;
             }
           | {
+              kind: "input";
+              request_id: string;
+              offset: number;
+            }
+          | {
               kind: "decide";
               request_id: string;
               allow: boolean;
+            }
+          | {
+              kind: "allow";
+              request_id: string;
+              input_bytes: number;
+              answers?: {
+                choices: number[];
+                own?: string;
+              }[];
             }
           | {
               kind: "dismiss";
@@ -572,7 +586,20 @@ export type Wire = {
           tool: string;
           input: string;
           can_allow: boolean;
+          allow_after?: "whole" | "answers";
+          input_bytes?: number;
+          fields?: {
+            name: string;
+            text: string;
+            bytes: number;
+          }[];
         } | null;
+        input_part?: {
+          request_id: string;
+          offset: number;
+          text: string;
+          next: number | null;
+        };
       };
       idempotent: false;
     };
@@ -645,6 +672,21 @@ export type Wire = {
     "account.plan.preview": {
       args: Common_account_plan_preview_args;
       result: Common_account_plan_preview_result;
+      idempotent: false;
+    };
+    "account.profile.review": {
+      args: Accounts_profile_review_args;
+      result: Accounts_profile_review_result;
+      idempotent: false;
+    };
+    "account.profile.confirm": {
+      args: Accounts_profile_confirm_args;
+      result: Accounts_profile_confirm_result;
+      idempotent: true;
+    };
+    "account.profile.cancel": {
+      args: Accounts_profile_cancel_args;
+      result: Accounts_profile_cancel_result;
       idempotent: false;
     };
     "account.import.preview": {
@@ -763,7 +805,7 @@ export type Wire = {
       idempotent: false;
     };
     "account.model_options": {
-      args: Common_account_resolve_args;
+      args: Accounts_model_options_args;
       result: Common_account_model_options_result;
       idempotent: false;
     };
@@ -2235,6 +2277,38 @@ export type Common_account_plan_preview_result = {
   }[];
 };
 
+export type Accounts_profile_review_args = {
+  account_id: Common_Uuid7;
+};
+
+export type Accounts_profile_review_result = {
+  review_id: Common_Uuid7;
+  account_id: Common_Uuid7;
+  expires_at: Common_Timestamp;
+  was_default: boolean;
+  projects: Accounts_profile_choice[];
+  roles: Accounts_profile_choice[];
+};
+
+export type Accounts_profile_confirm_args = {
+  review_id: Common_Uuid7;
+  accept_new_registration: true;
+};
+
+export type Accounts_profile_confirm_result = {
+  account_id: Common_Uuid7;
+  new_account_id: Common_Uuid7;
+  label: string;
+};
+
+export type Accounts_profile_cancel_args = {
+  review_id: Common_Uuid7;
+};
+
+export type Accounts_profile_cancel_result = {
+  cancelled: boolean;
+};
+
 export type Accounts_import_preview_args = {
   previous_preview_id?: Common_Uuid7;
   accounts_path: Common_DisplayPath;
@@ -2487,11 +2561,12 @@ export type Common_account_install_get_result = {
   install: Common_AccountInstall;
 };
 
-export type Common_account_resolve_args = {
+export type Accounts_model_options_args = {
   client: Common_AccountClient;
   account_id?: Common_Uuid7;
   role_id?: Common_Uuid7;
   project_id?: Common_Uuid7;
+  passive?: true;
 };
 
 export type Common_account_model_options_result = {
@@ -2500,6 +2575,7 @@ export type Common_account_model_options_result = {
   efforts: Common_AdapterEffort[];
   catalog?: Common_AccountModelCatalog;
   refresh_throttled?: boolean;
+  codex_hooks_question?: true;
 };
 
 export type Common_account_model_options_refresh_args = {
@@ -2512,6 +2588,13 @@ export type Common_account_model_options_refresh_result =
   Common_account_model_options_result & {
     catalog: Common_AccountModelCatalog;
   };
+
+export type Common_account_resolve_args = {
+  client: Common_AccountClient;
+  account_id?: Common_Uuid7;
+  role_id?: Common_Uuid7;
+  project_id?: Common_Uuid7;
+};
 
 export type Common_account_resolve_result = {
   binding: Common_AccountBinding;
@@ -4422,6 +4505,11 @@ export type Common_AccountPlanChoice = {
   transition: "start" | "resume" | "handover";
 };
 
+export type Accounts_profile_choice = {
+  id: Common_Uuid7;
+  name: string;
+};
+
 export type Accounts_import_choices = {
   accounts?: Accounts_import_account_choice[];
   pins?: Accounts_import_pin_choice[];
@@ -4677,6 +4765,10 @@ export type Common_AccountModelCatalog = {
     | "unsupported"
     | "invalid_catalog"
     | "source_failed"
+    | "profile_changed"
+    | "profile_missing"
+    | "profile_not_directory"
+    | "profile_unreadable"
     | null;
 };
 
@@ -6186,7 +6278,8 @@ export type Common_AdapterNote =
   | "resume_failed"
   | "lease_held"
   | "usage_unreadable"
-  | "managed_dialogue";
+  | "managed_dialogue"
+  | "statusline_unavailable";
 
 export type Common_AccountGateStop = {
   gate:
@@ -6222,6 +6315,7 @@ export type Common_AccountMoveSkip = {
     | "reading_unknown"
     | "metered"
     | "billing_route_unknown"
+    | "codex_trust_pending"
     | "unavailable";
 };
 

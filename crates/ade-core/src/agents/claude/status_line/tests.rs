@@ -274,3 +274,140 @@ fn the_hook_launcher_is_made_once_and_named_for_the_host() {
     // A second launch finds it there and still names it.
     assert_eq!(ensure_hook_launcher(&data, &core).unwrap(), name);
 }
+
+#[test]
+fn only_the_owners_line_says_the_limit_has_no_reading() {
+    for way in [
+        Way::Quoted,
+        Way::ForwardSlashes,
+        Way::ShortPath,
+        Way::BareName,
+    ] {
+        assert_eq!(command("x", way).note(), None);
+    }
+    assert_eq!(
+        StatusLine::OwnerKept.note(),
+        Some(AdapterNote::StatuslineUnavailable)
+    );
+}
+
+/// The choice is made after the launch was stored, or prepared for a handover. In both the note
+/// has to be in the stored binding, which is what the role's tab is read from.
+#[test]
+fn the_note_reaches_the_stored_binding_of_a_launch_and_of_a_handover() {
+    use crate::{
+        agents::claude::{LaunchAccount, LaunchRequest},
+        store::{Change, GenerationRecord, GenerationState, Store, TerminalRecord, UnitKind},
+        wire::{
+            accounts::{AccountKind, ResolvedBy},
+            common::Size,
+            terminals::{Shell, State, Survivors},
+        },
+    };
+
+    const TERMINAL: &str = "01a254bc-f780-7006-8006-5eed00000006";
+    for handover in [false, true] {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (platform, _) =
+            ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(&root)).unwrap();
+        let cwd = platform.paths.canonicalize(&root).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        store
+            .apply(&[
+                Change::PutTerminal(&TerminalRecord {
+                    id: TERMINAL.into(),
+                    project_id: None,
+                    worktree_id: None,
+                    cwd: cwd.as_str().into(),
+                    cwd_canonical: cwd.clone(),
+                    shell: Shell {
+                        program: "claude".into(),
+                        args: vec![],
+                    },
+                    env_names: vec![],
+                    title_user: None,
+                    size: Size { cols: 80, rows: 24 },
+                    state: State::Running,
+                    generation: 1,
+                    position: 1,
+                    created_at: 0,
+                    updated_at: 0,
+                    closed_at: None,
+                }),
+                Change::PutGeneration(&GenerationRecord {
+                    terminal_id: TERMINAL.into(),
+                    n: 1,
+                    op_id: None,
+                    state: GenerationState::Running,
+                    boot: platform.processes.boot_id(),
+                    process: None,
+                    tree: None,
+                    unit_kind: UnitKind::Session,
+                    cwd_canonical: cwd,
+                    core_instance: "01a254bc-f780-7000-8000-5eed00000000".into(),
+                    started_at: 0,
+                    ended_at: None,
+                    end_reason: None,
+                    exit_status: None,
+                    forced: None,
+                    final_seq: None,
+                    survivors: Survivors::None,
+                }),
+            ])
+            .unwrap();
+        let home = platform.paths.home();
+        let mut plan = LaunchPlan::build(
+            LaunchRequest {
+                terminal_id: TERMINAL,
+                role_id: "01a254bc-f780-7009-8009-5eed00000009",
+                generation: 1,
+                cwd: &root,
+                owner_home: home,
+                account: &LaunchAccount {
+                    account_id: "01a254bc-f780-7004-8004-5eed00000004".into(),
+                    resolved_by: ResolvedBy::Explicit,
+                    kind: AccountKind::Subscription,
+                    program: root.join("claude"),
+                    home: Some(home.to_owned()),
+                    client_version: Some("2.1.345".into()),
+                },
+                resume: None,
+                model: None,
+                effort: None,
+                prompt: None,
+                title: "Agent",
+                forwarder: &root.join("ade-core"),
+                generation_dir: &root.join("generation"),
+            },
+            Environment::new(),
+            0,
+        )
+        .unwrap();
+        let mut prepared = store.prepare_claude_launch(TERMINAL, &plan).unwrap();
+        if !handover {
+            store.apply(&[Change::PutClaudeLaunch(&prepared)]).unwrap();
+        }
+
+        let note = plan.settle_status_line(StatusLine::OwnerKept).unwrap();
+        assert!(plan.settings.as_ref().unwrap().get("statusLine").is_none());
+        if handover {
+            prepared.add_note(note).unwrap();
+            store.apply(&[Change::PutClaudeLaunch(&prepared)]).unwrap();
+        } else {
+            store.add_launch_note(TERMINAL, 1, note).unwrap();
+        }
+
+        let stored = store.claude_generation(TERMINAL, 1).unwrap().unwrap();
+        assert_eq!(stored.binding.notes, plan.generation.binding.notes);
+        assert_eq!(
+            stored.binding.notes,
+            [
+                AdapterNote::HooksPending,
+                AdapterNote::SessionPending,
+                AdapterNote::StatuslineUnavailable,
+            ]
+        );
+    }
+}

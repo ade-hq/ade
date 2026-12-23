@@ -1,6 +1,8 @@
 //! Core-owned terminals and their connection-local attachments.
 
 mod hand_session;
+#[cfg(test)]
+pub(crate) use hand_session::profile_tests::{SyntheticPaths, synthetic_account};
 mod input;
 mod launch_state;
 pub(crate) mod lifecycle;
@@ -373,8 +375,14 @@ impl Manager {
                 && let Some(process) = &running
                 && let Some(state) = codex.as_mut()
             {
+                if !state.profile.current() {
+                    return ReportOutcome::Accepted;
+                }
                 let before = state.binding.session.clone();
                 if crate::agents::codex_binding::observe(state, report, now()) {
+                    if !state.profile.current() {
+                        return ReportOutcome::Accepted;
+                    }
                     if store.save_claude(id, state).is_err() {
                         return ReportOutcome::StoreUnavailable;
                     }
@@ -405,9 +413,11 @@ impl Manager {
                 {
                     let at = now();
                     process.end_turn(at, binding);
-                    process.launch_evidence(report, at);
-                    if binding.verification == AdapterVerification::Verified {
-                        process.return_stop_report(report, adapter);
+                    if adapter.profile.current() {
+                        process.launch_evidence(report, at);
+                        if binding.verification == AdapterVerification::Verified {
+                            process.return_stop_report(report, adapter);
+                        }
                     }
                     notify_owner = true;
                     gates = Some(GateScope::Turn(
@@ -535,7 +545,7 @@ impl Manager {
             host: None,
         };
         let at = now();
-        if !state.report(&report, at) {
+        if !state.report(&report, at) || !state.profile.current() {
             return Err(refused());
         }
         if args.event == CompactionEvent::PreCompact {
@@ -563,6 +573,9 @@ impl Manager {
             &settings,
             control,
         );
+        if !state.profile.current() {
+            return Err(refused());
+        }
         state.compaction_reread = Some(result.status);
         store.save_claude(&row.id, &state).map_err(|_| internal())?;
         process.adapter_dirty.store(true, Ordering::Release);
@@ -585,6 +598,9 @@ impl Manager {
         else {
             return Ok(ClaudeReport::Rejected);
         };
+        if !state.profile.current() {
+            return Ok(ClaudeReport::DisplayOnly);
+        }
         if state.binding.session.verification == AdapterVerification::Unverified {
             return Ok(ClaudeReport::Admitted);
         }
@@ -594,6 +610,9 @@ impl Manager {
         }
         let at = now();
         let accepted = state.report(report, at);
+        if !state.profile.current() {
+            return Ok(ClaudeReport::DisplayOnly);
+        }
         let verified = state.binding.session.verification == AdapterVerification::Verified;
         let effects = state.take_effects();
         if before.binding.session.verification == AdapterVerification::Verified
@@ -616,6 +635,9 @@ impl Manager {
             }
         }
         if state != before {
+            if !state.profile.current() {
+                return Ok(ClaudeReport::DisplayOnly);
+            }
             store.save_claude(&report.terminal_id, &state)?;
             if state.binding != before.binding
                 || state.context_used_percent != before.context_used_percent
@@ -627,7 +649,7 @@ impl Manager {
             *gates = Some(GateScope::Terminal(report.terminal_id.clone()));
         }
         // Qwen Code's account evidence (adapters.md 6.4), for the verified binding's own account.
-        if accepted && verified {
+        if accepted && verified && state.profile.current() {
             for effect in effects {
                 service.record_qwen_effect(
                     store,
@@ -640,6 +662,7 @@ impl Manager {
         }
         if accepted
             && verified
+            && state.profile.current()
             && report.source == AdapterReportSource::ClaudeStatusline
             && state.saw_new_api_response(&before)
             && let Some(account) = service.record_claude_limits(
@@ -652,7 +675,7 @@ impl Manager {
         {
             *gates = Some(GateScope::Account(account));
         }
-        Ok(if accepted && verified {
+        Ok(if accepted && verified && state.profile.current() {
             process.launch_evidence(report, at);
             process.return_stop_report(report, &state);
             ClaudeReport::Admitted
@@ -1029,23 +1052,36 @@ impl Manager {
             .lock()
             .expect("hand session snapshot poisoned")
             .clone()?;
-        let Some(file) = observation.file.filter(|file| file.readable()) else {
+        let unavailable = |reason| {
+            Some(Ok(DialogueReadResult::unavailable(
+                observation.client,
+                reason,
+            )))
+        };
+        if !observation.current() {
+            return unavailable(DialogueUnavailable::FileUnreadable);
+        }
+        let Some(file) = observation.file.as_ref().filter(|file| file.readable()) else {
             return Some(Ok(DialogueReadResult::unavailable(
                 observation.client,
                 DialogueUnavailable::FileMissing,
             )));
         };
-        Some(crate::dialogue::read_file(
+        let page = crate::dialogue::read_file(
             observation.client,
             &file.path,
-            Some(file.id),
+            Some(file.id.clone()),
             generation,
             args,
             crate::dialogue::ReadOptions {
                 nofollow: true,
                 ..Default::default()
             },
-        ))
+        );
+        if !observation.current() {
+            return unavailable(DialogueUnavailable::FileUnreadable);
+        }
+        Some(page)
     }
 
     pub(crate) fn attach(
@@ -1940,6 +1976,32 @@ mod tests {
             printed[printed.len() - history - rows..],
             "a reattach must restore exactly the last {history} history rows and the screen"
         );
+    }
+
+    #[test]
+    fn only_codex_own_record_says_that_its_question_about_hooks_is_open() {
+        let size = crate::wire::common::Size { cols: 40, rows: 8 };
+        let mut screen = Screen::new(size, DEFAULT_HISTORY);
+        let mut head = 0;
+        for (output, open) in [
+            // The dialog's words on the screen prove nothing: an agent can print them.
+            ("Hooks need review", None),
+            (
+                "\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x1b\\",
+                None,
+            ),
+            ("\x1b]7501;state=blocked:app=codex:kind=perm", None),
+            ("ission:id=startup/hooks\x1b\\", Some(true)),
+            ("\x1b]7501;state=clear:id=startup/trust\x1b\\", Some(true)),
+            ("\x1b]7501;state=idle:app=codex\x1b\\", Some(true)),
+            ("\x1b]7501;state=clear:id=startup/hooks\x1b\\", Some(false)),
+        ] {
+            head += output.len() as u64;
+            screen.render(0, head, output.as_bytes(), size);
+            assert_eq!(screen.codex_hook_review(), open, "{output:?}");
+        }
+        screen.new_generation(head, size);
+        assert_eq!(screen.codex_hook_review(), None);
     }
 
     #[test]

@@ -50,7 +50,7 @@ fn migrating_a_populated_v6_store_keeps_every_projects_mode() {
 
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, Some(29));
+    assert_eq!(store.status().unwrap().schema_version, Some(30));
     assert_eq!(
         store.agent_mode("sandbox").unwrap(),
         Some(AdapterAgentMode::Team)

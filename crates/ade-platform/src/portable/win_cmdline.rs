@@ -92,6 +92,18 @@ pub fn command_line(
     Ok(result)
 }
 
+/// `args` as they follow the program in a command line, for a place that keeps the two apart.
+pub fn arguments(args: &[&[u16]]) -> Vec<u16> {
+    let mut line = Vec::new();
+    for (index, arg) in args.iter().enumerate() {
+        if index != 0 {
+            line.push(SPACE);
+        }
+        append_arg(&mut line, arg);
+    }
+    line
+}
+
 /// One argument by the C runtime's rules: quoted when empty or holding a space or tab; a quote is
 /// escaped with a backslash, and the backslashes before a quote are doubled.
 fn append_arg(line: &mut Vec<u16>, arg: &[u16]) {
@@ -199,6 +211,15 @@ mod tests {
         command_line(&w(program), &refs, &w(r"C:\Windows\system32\cmd.exe"))
             .map(|cmd| String::from_utf16(&cmd.line).expect("UTF-16"))
             .map_err(|error| error.code().to_owned())
+    }
+
+    #[test]
+    fn arguments_alone_read_as_they_do_after_a_program() {
+        let given = ["--service", "--root", r"C:\с пробелом\", ""];
+        let args: Vec<Vec<u16>> = given.iter().map(|arg| w(arg)).collect();
+        let refs: Vec<&[u16]> = args.iter().map(Vec::as_slice).collect();
+        let joined = String::from_utf16(&arguments(&refs)).expect("UTF-16");
+        assert_eq!(crt_split(&format!("\"a.exe\" {joined}")), given);
     }
 
     /// Splits a command line as the Microsoft C runtime does for argv[1..] (the 2008 rules).
