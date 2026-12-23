@@ -575,12 +575,14 @@ pub(super) fn agreed_build_folders(
     Ok(weigh_ignored(read, &read.index()?, status, cut_off)?.1)
 }
 
-/// What a walk below a folder finds before the last check of its removal.
+/// What a walk below a checkout finds before the last check of its removal.
 #[derive(Default)]
 pub(super) struct Contents {
     /// The disk space that goes with the folder; none when it could not all be measured in time.
     pub bytes: Option<u64>,
     junctions: Vec<PathBuf>,
+    /// The first entry that could not be read, so nobody knows whether it is a junction.
+    unread: Option<PathBuf>,
 }
 
 /// Measure the folder without following a link. The size is an estimate: a file with another name
@@ -593,9 +595,12 @@ pub(super) fn contents(folder: &Path) -> Contents {
     };
     let mut folders = vec![folder.to_owned()];
     while let Some(folder) = folders.pop() {
-        let Ok(entries) = std::fs::read_dir(folder) else {
-            found.bytes = None;
-            continue;
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(failure) => {
+                found.missed(folder, &failure);
+                continue;
+            }
         };
         for entry in entries {
             if started.elapsed() >= MEASURE_TIME {
@@ -605,11 +610,13 @@ pub(super) fn contents(folder: &Path) -> Contents {
                     return found;
                 }
             }
-            if entry
-                .and_then(|entry| found.add(&entry, &mut folders))
-                .is_err()
-            {
-                found.bytes = None;
+            match entry {
+                Ok(entry) => {
+                    if let Err(failure) = found.add(&entry, &mut folders) {
+                        found.missed(entry.path(), &failure);
+                    }
+                }
+                Err(failure) => found.missed(folder.clone(), &failure),
             }
         }
     }
@@ -636,13 +643,34 @@ impl Contents {
         Ok(())
     }
 
-    /// Right before Git starts: older versions of Git for Windows delete what a junction leads to,
-    /// and newer ones leave the junction and the folders above it. This removes the link alone,
-    /// and a real folder that took its place only when it is empty.
+    fn missed(&mut self, path: PathBuf, failure: &std::io::Error) {
+        self.bytes = None;
+        // One that is gone by now hides nothing.
+        if failure.kind() != std::io::ErrorKind::NotFound {
+            self.unread.get_or_insert(path);
+        }
+    }
+
+    /// Right before Git starts (§4.4.5). Git for Windows before 2.54 deletes what a junction leads
+    /// to; since then ("dir: do not traverse mount points") it leaves the junction and the folders
+    /// above it, and reports success. This removes the link alone, and a real folder that took its
+    /// place only when it is empty.
     pub(super) fn unlink_junctions(&self) -> Result<(), Error> {
+        let stopped = |message, path: &Path| {
+            let mut failure = git_failure(message);
+            failure
+                .details
+                .insert("path".into(), json!(path.to_string_lossy()));
+            failure
+        };
+        if host_os() == HostOs::Windows
+            && let Some(path) = &self.unread
+        {
+            return Err(stopped("The folder could not be searched for links", path));
+        }
         for junction in &self.junctions {
             std::fs::remove_dir(junction)
-                .map_err(|_| git_failure("A link in the folder could not be removed"))?;
+                .map_err(|_| stopped("A link in the folder could not be removed", junction))?;
         }
         Ok(())
     }

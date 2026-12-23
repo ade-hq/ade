@@ -484,4 +484,21 @@ mod tests {
         let shown = serde_json::to_value(&operation).unwrap();
         assert_eq!(shown["result"], json!({"worktree": {"id": "one"}}));
     }
+
+    #[test]
+    fn a_receipt_of_a_squash_merge_says_merged_to_a_connection_without_the_feature() {
+        let merge = json!({"kind": "squashed", "ref": "refs/heads/main", "commit": "1"});
+        let mut operation: Operation = serde_json::from_value(json!({
+            "op_id": "01a254bc-f780-7003-8003-5eed00000003", "op": "worktree.remove",
+            "state": "succeeded", "phase": null, "result": {"evidence": merge},
+            "created_at": "2026-01-02T03:04:05.000Z", "updated_at": "2026-01-02T03:04:05.000Z",
+        }))
+        .unwrap();
+        hide_cleanup(&mut operation);
+        let shown = serde_json::to_value(&operation).unwrap();
+        assert_eq!(
+            shown["result"]["evidence"],
+            json!({"kind": "merged", "ref": "refs/heads/main", "commit": "1"})
+        );
+    }
 }

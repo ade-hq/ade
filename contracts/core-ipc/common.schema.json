@@ -1142,6 +1142,7 @@
                   "phase": { "type": "string", "maxLength": 64 },
                   "leftover_branch": { "type": "string", "minLength": 1, "maxLength": 255 },
                   "leftover_path": { "type": "string", "maxLength": 32767 },
+                  "path": { "description": "The link that stopped a removal on Windows.", "type": "string", "maxLength": 32767 },
                   "found": {
                     "enum": ["foreign", "gone"]
                   },

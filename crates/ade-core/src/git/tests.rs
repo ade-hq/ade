@@ -295,6 +295,7 @@ fn remove_args(id: &str) -> RemoveArgs {
         delete_branch: None,
         confirm_external: None,
         ignored_digest: None,
+        cleanup: None,
     }
 }
 
@@ -1893,6 +1894,7 @@ fn removal_settlement_table_after_restart() {
             default_branch: Some("main".into()),
             prior_failure: None,
             branch_deleted: false,
+            record: Default::default(),
         }));
         let mut operation = Pending::new(&request, row, phase, effect).unwrap();
         assert!(

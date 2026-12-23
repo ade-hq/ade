@@ -14,6 +14,8 @@ use crate::wire::worktrees::{
     EvidenceKind, FolderHold, FolderReason, PinArgs, RemoveResult,
 };
 
+mod removal;
+
 const MAIN_FILES: [(&str, &str); 2] = [("tracked.txt", "one\n"), ("other.txt", "two\n")];
 
 struct Case {
