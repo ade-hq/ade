@@ -65,6 +65,9 @@ pub(super) struct RoleLaunch {
     pub(super) choice: Choice,
     /// The person asked for it without a receipt here, so a paused project lets it through.
     pub(super) by_person: bool,
+    /// A relaunch has stopped the running agent for it. The pause was checked right before that
+    /// stop, and one saved since then does not leave the agent stopped.
+    replaces_running: bool,
     /// The start checks the ceiling and the share again before the spawn.
     pub(super) gated: bool,
     /// A move's rollback resumes the binding the move began with, which the
@@ -1730,6 +1733,7 @@ impl Manager {
                     Ok(())
                 },
             )?;
+            launch.replaces_running = session.running().is_some();
             self.stop_role_process(service, store, &session, args.grace_ms, None)?;
             let turn = repository_turn(service, store, &project)?;
             {
@@ -2145,6 +2149,7 @@ impl Manager {
             saves_account,
             choice,
             by_person,
+            replaces_running,
             gated,
             rollback,
             non_metered,
@@ -2163,12 +2168,13 @@ impl Manager {
             .or(task);
         let receipt = receipt.map(|receipt| role_receipt(receipt, &row, &role, task));
         let generation = spawning(service, &row, receipt.as_ref());
-        // A move's rollback returns to work that was already running.
         let by_person = by_person
             || receipt
                 .as_ref()
                 .is_some_and(|receipt| is_person(&receipt.request.principal));
-        let unless_paused = (!by_person && !rollback).then(|| role.project_id.clone());
+        // A move's rollback and a relaunch that stopped its agent go on with work that was running.
+        let unless_paused =
+            (!by_person && !rollback && !replaces_running).then(|| role.project_id.clone());
         let mut progress = progress("spawning");
         let prepared;
         let assignment_id;
@@ -3117,6 +3123,7 @@ fn plan_start(
         saves_account: true,
         choice: Choice::Keep,
         by_person: false,
+        replaces_running: false,
         gated: options.gated,
         rollback: false,
         non_metered: false,

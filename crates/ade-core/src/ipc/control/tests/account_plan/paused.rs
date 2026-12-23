@@ -144,6 +144,38 @@ async fn a_pause_between_the_check_and_the_stop_leaves_the_agent_running() {
     }
 }
 
+/// Event: the owner pauses the project in the seconds after a relaunch has stopped its agent. The
+/// agent worked before the pause, so its replacement starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_after_the_stop_lets_the_replacement_start() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut pm = pm(&core, &mut owner, &pair).await;
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let project = store.lock().unwrap().project(&pair.project).unwrap();
+    let common_dir = project.unwrap().common_dir;
+
+    let args = role.args(1, json!({"account_id":pair.second.id}));
+    let press;
+    {
+        // A relaunch waits for the repository's turn after the stop and before its launch.
+        let turn = service.repositories.enter(&common_dir).unwrap();
+        press =
+            tokio::spawn(async move { pm.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+        wait_blocking("the agent to be stopped", || {
+            terminal_generation(&core, role.terminal(), 1).is_none()
+        });
+        assert_no_launch(&core);
+        core.pause_project(&pair.project);
+        drop(turn);
+    }
+    assert_account(ok(&press.await.unwrap()), &pair.second);
+    assert_home(&last_launch(&core), &pair.second);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_starts_and_restarts_an_agent_in_a_paused_project() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
