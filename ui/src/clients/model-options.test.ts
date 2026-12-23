@@ -656,3 +656,56 @@ test("negotiated Codex polling stays passive, coalesces and stops when capabilit
     vi.useRealTimers();
   }
 });
+
+test("a reply that differs only in the Codex hook question is drawn", async () => {
+  const fake = fixture();
+  fake.patchAccount("a", { client: "codex" });
+  const { picker, dispose } = fake.mount({
+    client: "codex",
+    account_id: "a",
+  });
+  try {
+    flush();
+    const known = result("a", "same-model");
+    const asking: Options = { ...known, codex_hooks_question: true };
+    fake.reads[0]!.resolve(known);
+    await settle();
+    expect(picker.options()).toBe(known);
+
+    picker.open();
+    fake.reads[1]!.resolve(asking);
+    await settle();
+    expect(picker.options()).toBe(asking);
+
+    // The person has answered it in the meantime.
+    picker.open();
+    fake.reads[2]!.resolve(known);
+    await settle();
+    expect(picker.options()).toBe(known);
+  } finally {
+    dispose();
+  }
+});
+
+test.each([
+  ["kept when its own list is refused for sign-in", "a", true],
+  ["dropped with the list of another account", "b", undefined],
+] as const)("the Codex hook question is %s", async (_, id, question) => {
+  const fake = fixture();
+  fake.patchAccount("a", { client: "codex" });
+  const { picker, dispose } = fake.mount({
+    client: "codex",
+    account_id: "a",
+  });
+  try {
+    flush();
+    const reply = result(id, "unverified");
+    if (id === "a") reply.catalog.error = "auth_required";
+    fake.reads[0]!.resolve({ ...reply, codex_hooks_question: true });
+    await settle();
+    expect(picker.options()?.models).toEqual([]);
+    expect(picker.options()?.codex_hooks_question).toBe(question);
+  } finally {
+    dispose();
+  }
+});

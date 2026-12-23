@@ -209,6 +209,8 @@ fn only_negotiated_passive_reads_observe_cache_changes_without_starting_codex() 
     let cold = ok(fx.read(op, passive.clone()));
     assert_eq!(cold["models"], json!([]));
     assert_eq!(cold["catalog"]["status"], "unavailable");
+    // Nobody has read the version yet, so whether Codex would ask is unknown.
+    assert_eq!(cold["codex_hooks_question"], Value::Null);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let first = ok(fx.read(
         op,
@@ -216,6 +218,7 @@ fn only_negotiated_passive_reads_observe_cache_changes_without_starting_codex() 
     ));
     assert_eq!(first["models"][0]["id"], "original");
     assert_eq!(first["catalog"]["fetched_at"], "2026-01-01T00:00:00.000Z");
+    assert_eq!(first["codex_hooks_question"], true);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     fs::write(&cache, b"{").unwrap();
@@ -231,5 +234,6 @@ fn only_negotiated_passive_reads_observe_cache_changes_without_starting_codex() 
     assert_eq!(updated["models"][0]["id"], "replacement");
     assert_eq!(updated["models"][0]["efforts"], json!(["high"]));
     assert_eq!(updated["catalog"]["fetched_at"], "2026-01-01T00:01:00.000Z");
+    assert_eq!(updated["codex_hooks_question"], true);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
