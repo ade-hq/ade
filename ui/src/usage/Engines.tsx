@@ -79,7 +79,7 @@ function EngineItem(props: {
   const [chosen, choose] = createSignal<string>();
   const model = () => chosen() ?? props.row.model ?? options()[0]?.name;
   const failure = () =>
-    (props.row.install === "staged" ? undefined : props.row.failure) ??
+    props.row.failure ??
     (props.row.progress?.phase === "failed"
       ? props.row.progress.failure
       : null);
