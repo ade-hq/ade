@@ -472,6 +472,8 @@ impl Manager {
         }
         excluded.extend(managed_plan::needing_person(service, store, &plan)?);
         let (kind, review) = managed_plan::active_route(store, &role)?;
+        let asked =
+            managed_plan::history::Asked::core(&store.lock().expect("store poisoned"), &role)?;
         loop {
             let pick = match managed_plan::choose(
                 service,
@@ -480,7 +482,7 @@ impl Manager {
                 managed_plan::successor(&role, kind, &source.account_id, at_limit),
                 review.clone(),
                 row.cwd_canonical.as_path(),
-                excluded.clone(),
+                (excluded.clone(), Some(asked.clone())),
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount && !at_limit => return Ok(false),
@@ -646,8 +648,10 @@ impl Manager {
                 updated_at: at,
                 finished_at: None,
             };
-            db.apply(&[Change::PutMove(&record)])
-                .map_err(store_failure)?;
+            let decision = pick.admitted(Some(&record.move_id), generation + 1);
+            let mut changes = vec![Change::PutMove(&record)];
+            changes.extend(managed_plan::history::changes(decision.as_ref()));
+            db.apply(&changes).map_err(store_failure)?;
             publish_move(service, &record, &row.project_id);
             session.begin_move(&record.move_id);
             let run = Run {
@@ -998,6 +1002,10 @@ impl Manager {
                     }
                 }
                 let (kind, review) = managed_plan::active_route(store, &role)?;
+                let asked = managed_plan::history::Asked::core(
+                    &store.lock().expect("store poisoned"),
+                    &role,
+                )?;
                 loop {
                     let pick = match managed_plan::choose(
                         service,
@@ -1006,7 +1014,7 @@ impl Manager {
                         managed_plan::successor(&role, kind, &source.account_id, true),
                         review.clone(),
                         row.cwd_canonical.as_path(),
-                        excluded.clone(),
+                        (excluded.clone(), Some(asked.clone())),
                     ) {
                         Ok(pick) => pick,
                         Err(error) if error.code == ErrorCode::NoAccount => {
@@ -1363,9 +1371,11 @@ impl Manager {
                 )?;
                 publish_receipt(service, &store, &receipt)?;
             } else {
-                store
-                    .apply(&[Change::PutMove(&record)])
-                    .map_err(store_failure)?;
+                let decision = (plan_pick.as_ref())
+                    .and_then(|pick| pick.admitted(Some(&record.move_id), generation + 1));
+                let mut changes = vec![Change::PutMove(&record)];
+                changes.extend(managed_plan::history::changes(decision.as_ref()));
+                store.apply(&changes).map_err(store_failure)?;
             }
             publish_move(service, &record, &row.project_id);
             record

@@ -23,7 +23,10 @@ use super::{
     now, store_failure,
 };
 
+pub(super) mod history;
 pub(super) mod route;
+
+use history::{Asked, Made};
 
 /// The evaluator's reason for an account a choice leaves out.
 const EXCLUDED: &str = "source_account";
@@ -143,6 +146,7 @@ pub(super) struct Pick {
     pub(super) selected: Selection,
     criteria: Criteria,
     policy: pick::Revision,
+    made: Made,
 }
 
 impl Criteria {
@@ -683,14 +687,14 @@ pub(super) fn choose(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    excluded: BTreeSet<String>,
+    (excluded, asked): (BTreeSet<String>, Option<Asked>),
 ) -> Result<Pick> {
     let scan = Scan {
         excluded,
         refresh: true,
         own: None,
     };
-    choose_with(service, db, plan, request, review, cwd, scan)
+    choose_with(service, db, plan, request, review, cwd, (scan, asked))
 }
 
 fn choose_with(
@@ -700,27 +704,33 @@ fn choose_with(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    mut scan: Scan,
+    (mut scan, asked): (Scan, Option<Asked>),
 ) -> Result<Pick> {
     let own = scan.own.take();
     let (policy, criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
-    let store = db.lock().expect("store poisoned");
+    let mut store = db.lock().expect("store poisoned");
     if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
         return Err(changed());
     }
     let decision = criteria.evaluate(&store, &policy, None, None)?;
-    drop(store);
-    match decision.outcome {
+    let made = Made::now(&store, &criteria, decision, asked)?;
+    let decision = &made.decision;
+    match &decision.outcome {
         pick::Outcome::Selected(selected) => {
+            drop(store);
             #[cfg(test)]
             pick::after_choice::run(&criteria.request.project_id, &selected.account_id);
             Ok(Pick {
-                selected,
+                selected: selected.clone(),
+                policy: decision.policy.clone(),
                 criteria,
-                policy: decision.policy,
+                made,
             })
         }
-        pick::Outcome::Refused { .. } => Err(no_room(&decision, own.as_ref())),
+        pick::Outcome::Refused { .. } => {
+            history::refused(service, &mut store, &criteria, &made);
+            Err(no_room(decision, own.as_ref()))
+        }
     }
 }
 

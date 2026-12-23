@@ -1,0 +1,501 @@
+//! What the plan chose and why (pick.md, Decision history): every case goes through a real launch
+//! and reads `pick.history`, and none writes the table.
+use super::*;
+
+const HOUR: i64 = 3_600_000;
+const PROMPT: &str = "Fix the login page before the release";
+
+/// A decision as the history tells it: its record and its events, oldest first.
+struct Kept {
+    decision: Value,
+    events: Vec<Value>,
+}
+
+impl Kept {
+    fn states(&self) -> Vec<&str> {
+        let states = self.events.iter().map(|event| event["state"].as_str());
+        states.collect::<Option<_>>().unwrap()
+    }
+
+    fn last(&self) -> &Value {
+        self.events.last().unwrap()
+    }
+
+    fn assert_selected(&self, account: &Account) {
+        let result = &self.decision["result"];
+        assert_eq!(result["kind"], "selected", "{result}");
+        assert_eq!(result["selection"]["account_id"], account.id, "{result}");
+    }
+}
+
+async fn history(owner: &mut Client, project: &str) -> Vec<Kept> {
+    let args = json!({"project_id":project, "limit":50});
+    let response = owner.req("pick.history", args).await;
+    let page = ok(&response);
+    assert!(page["next"].is_null(), "{page}");
+    let mut kept: Vec<Kept> = Vec::new();
+    for entry in page["entries"].as_array().unwrap() {
+        let record = entry["record"].clone();
+        if entry["kind"] == "decision" {
+            let (decision, events) = (record, Vec::new());
+            kept.push(Kept { decision, events });
+        } else {
+            let own = |kept: &&mut Kept| kept.decision["decision_id"] == record["decision_id"];
+            let kept = kept.iter_mut().find(own).expect("its decision is older");
+            kept.events.push(record);
+        }
+    }
+    kept
+}
+
+/// The history once its last decision came to this state.
+async fn history_at(owner: &mut Client, project: &str, state: &str) -> Vec<Kept> {
+    let until = Instant::now() + BOUND;
+    loop {
+        let kept = history(owner, project).await;
+        let last = kept.last().and_then(|kept| kept.events.last());
+        if last.is_some_and(|event| event["state"] == state) {
+            return kept;
+        }
+        assert!(Instant::now() < until, "waiting for {state}: {last:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn start_args(project: &str) -> Value {
+    json!({"project_id":project, "role":{"key":"worker","title":"worker"}, "prompt":PROMPT,
+        "client":"claude_code", "cwd":{"kind":"project"}, "control":{"set":"worker"}})
+}
+
+fn relaunch_args(started: &Value, extra: &Value) -> Value {
+    let mut args = stop(started);
+    args["session"] = json!("new");
+    for (name, value) in extra.as_object().unwrap() {
+        args[name] = value.clone();
+    }
+    args
+}
+
+/// A role the plan started on its first account, with a verified and idle session.
+async fn working(core: &Core, owner: &mut Client, pair: &Pair) -> (Value, Launch, Client) {
+    let response = start(owner, &pair.project, "worker").await;
+    let started = ok(&response).clone();
+    assert_account(&started, &pair.first);
+    let launch = last_launch(core);
+    let mut peer = verified_claude(core, &started["terminal"], &launch, false).await;
+    idle(core, &mut peer, &started["terminal"], &launch).await;
+    (started, launch, peer)
+}
+
+/// Event: an agent starts on the second account because the first is nearly used up, and the
+/// person asks why after the core has restarted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_is_kept_once_with_its_reason_over_a_repeat_and_a_restart() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    super::choice::nearly_used(&core, &pair.first, 98, now() + HOUR);
+    let op = Uuid::now_v7();
+    let args = start_args(&pair.project);
+    let response = owner.mutation("agent.start", args.clone(), op).await;
+    let started = ok(&response).clone();
+    assert_account(&started, &pair.second);
+    let launch = last_launch(&core);
+    let peer = verified_claude(&core, &started["terminal"], &launch, false).await;
+    ok(&owner.mutation("agent.start", args, op).await);
+    assert_no_launch(&core);
+
+    let kept = history_at(&mut owner, &pair.project, "verified").await;
+    let [start] = kept.as_slice() else {
+        panic!("one decision for one start, got {}", kept.len());
+    };
+    start.assert_selected(&pair.second);
+    let decision = &start.decision;
+    assert_eq!(decision["op_id"], json!(op), "{decision}");
+    assert_eq!(decision["actor"], json!({"kind":"owner"}), "{decision}");
+    assert_eq!(decision["role_id"], started["role"]["id"], "{decision}");
+    assert_eq!(decision["intent"], "new", "{decision}");
+    let slowed = &decision["slowed_from"];
+    assert_eq!(slowed["account_id"], pair.first.id, "{decision}");
+    assert_eq!(slowed["used_percent"], 98.0, "{decision}");
+    assert_eq!(start.states(), ["admitted", "spawned", "verified"]);
+    assert!(start.events.iter().all(|event| event["generation"] == 1));
+
+    let text = json!([start.decision, start.events]).to_string();
+    let home = pair.second.home.to_str().unwrap();
+    for private in [PROMPT, &launch.session, home, "@"] {
+        let private = json!(private).to_string();
+        assert!(!text.contains(private.trim_matches('"')), "{text}");
+    }
+
+    drop((peer, owner));
+    core.restart();
+    let mut owner = core.owner().await;
+    let again = history(&mut owner, &pair.project).await;
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].decision, kept[0].decision);
+    assert_eq!(again[0].events, kept[0].events);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_on_an_account_the_person_named_has_no_record() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut args = start_args(&pair.project);
+    args["account_id"] = json!(pair.second.id);
+    ok(&owner.mutation("agent.start", args, Uuid::now_v7()).await);
+    last_launch(&core);
+    assert!(history(&mut owner, &pair.project).await.is_empty());
+}
+
+/// Event: every account is nearly used up, the start is refused, and the same request is sent
+/// again when there is room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_start_is_kept_once_and_its_operation_can_still_be_admitted() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let until = now() + HOUR;
+    super::choice::nearly_used(&core, &pair.first, 98, until);
+    super::choice::nearly_used(&core, &pair.second, 99, until + HOUR);
+    let op = Uuid::now_v7();
+    let args = start_args(&pair.project);
+    for _ in 0..2 {
+        let refused = owner.mutation("agent.start", args.clone(), op).await;
+        assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    }
+    let kept = history(&mut owner, &pair.project).await;
+    let [refused] = kept.as_slice() else {
+        panic!("one refusal for one operation, got {}", kept.len());
+    };
+    let decision = &refused.decision;
+    assert_eq!(decision["result"]["kind"], "refused", "{decision}");
+    assert_eq!(decision["result"]["retry_at"], timestamp(until));
+    assert_eq!(decision["slowed_from"]["account_id"], pair.first.id);
+    assert_eq!(decision["op_id"], json!(op), "{decision}");
+    assert!(decision["role_id"].is_null(), "{decision}");
+    assert!(refused.events.is_empty());
+
+    pair.first.reading(&core, 20, until);
+    let response = owner.mutation("agent.start", args, op).await;
+    assert_account(ok(&response), &pair.first);
+    last_launch(&core);
+    let kept = history(&mut owner, &pair.project).await;
+    assert_eq!(kept.len(), 2);
+    kept[1].assert_selected(&pair.first);
+    assert_eq!(kept[1].decision["op_id"], json!(op));
+}
+
+/// Event: the machine loses power after the start was admitted and before its process exists. The
+/// next core opens the database exactly as it was at that moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_lost_between_admission_and_start_leaves_an_interrupted_decision() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let service = core.service();
+    let state = service.platform.paths.dirs().state.clone();
+    let launch_lock = service.before_launch(&pair.first.id);
+    drop(service);
+    let lost = core.root.path().join("lost.sqlite3");
+    let (op, args) = (Uuid::now_v7(), start_args(&pair.project));
+    let starting;
+    {
+        let launching = launch_lock.lock().unwrap();
+        let args = args.clone();
+        starting = tokio::spawn(async move { owner.mutation("agent.start", args, op).await });
+        wait_blocking("the admitted start", || {
+            let count: i64 = core
+                .db()
+                .query_row("SELECT COUNT(*) FROM generations", [], |row| row.get(0))
+                .unwrap();
+            count == 1
+        });
+        core.db()
+            .execute("VACUUM INTO ?1", [lost.to_str().unwrap()])
+            .unwrap();
+        drop(launching);
+    }
+    ok(&starting.await.unwrap());
+    last_launch(&core);
+
+    assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+    core.thread.take().unwrap().join().unwrap().unwrap();
+    for name in ["ade.sqlite3-wal", "ade.sqlite3-shm"] {
+        let _ = fs::remove_file(state.join(name));
+    }
+    fs::copy(&lost, state.join("ade.sqlite3")).unwrap();
+    let bin = core.root.path().canonicalize().unwrap().join("bin");
+    let machine = core.machine.another_instance();
+    let (service, thread) = Core::serve(machine, &bin, core.program_files.as_deref(), None);
+    core.service = service;
+    core.thread = Some(thread);
+
+    let mut owner = core.owner().await;
+    let response = owner.mutation("agent.start", args, op).await;
+    assert_eq!(response["error"]["code"], "interrupted", "{response}");
+    assert_no_launch(&core);
+    let kept = history(&mut owner, &pair.project).await;
+    let [start] = kept.as_slice() else {
+        panic!("one decision for one start, got {}", kept.len());
+    };
+    start.assert_selected(&pair.first);
+    assert_eq!(start.states(), ["admitted", "interrupted"]);
+    assert_eq!(start.last()["generation"], 1);
+    assert_eq!(start.last()["reason"], "core_crash");
+}
+
+/// Event: the account is put on hold right after the start was admitted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_between_admission_and_start_is_kept_as_a_refusal_with_its_reason() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let launch_lock = core.service().before_launch(&pair.first.id);
+    let project = pair.project.clone();
+    let starting;
+    {
+        let launching = launch_lock.lock().unwrap();
+        starting = tokio::spawn(async move { start(&mut owner, &project, "worker").await });
+        wait_blocking("the admitted start", || {
+            let count: i64 = core
+                .db()
+                .query_row("SELECT COUNT(*) FROM generations", [], |row| row.get(0))
+                .unwrap();
+            count == 1
+        });
+        super::holds::write_hold(&super::holds::store(&core), &pair.first.id, now() + HOUR);
+        drop(launching);
+    }
+    let refused = starting.await.unwrap();
+    assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+    let mut owner = core.owner().await;
+    let kept = history(&mut owner, &pair.project).await;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].states(), ["admitted", "refused"]);
+    assert_eq!(kept[0].last()["reason"], "pick_state_changed");
+}
+
+/// Event: a person stops an agent before its session was verified. Such a decision has to settle:
+/// an open one is never deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_ends_before_its_session_is_verified_settles_its_decision() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let response = start(&mut owner, &pair.project, "worker").await;
+    let started = ok(&response);
+    last_launch(&core);
+    let stopped = owner
+        .mutation("agent.stop", stop(started), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    let kept = history_at(&mut owner, &pair.project, "interrupted").await;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].states(), ["admitted", "spawned", "interrupted"]);
+    assert_eq!(kept[0].last()["reason"], "closed");
+    assert_eq!(kept[0].last()["generation"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relaunch_is_kept_once_with_its_own_operation_and_generation() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, _, _peer) = working(&core, &mut owner, &pair).await;
+    pair.first.reading(&core, 100, now() + HOUR);
+    let op = Uuid::now_v7();
+    let args = relaunch_args(&started, &json!({}));
+    let response = owner.mutation("agent.relaunch", args.clone(), op).await;
+    assert_account(ok(&response), &pair.second);
+    let launch = last_launch(&core);
+    let current = json!({"id":started["terminal"]["id"], "generation":2});
+    let _proof = verified_claude(&core, &current, &launch, false).await;
+    ok(&owner.mutation("agent.relaunch", args, op).await);
+    assert_no_launch(&core);
+
+    let kept = history_at(&mut owner, &pair.project, "verified").await;
+    assert_eq!(kept.len(), 2);
+    kept[0].assert_selected(&pair.first);
+    kept[1].assert_selected(&pair.second);
+    assert_eq!(kept[1].decision["op_id"], json!(op));
+    assert_eq!(kept[1].decision["role_id"], started["role"]["id"]);
+    assert_eq!(kept[1].states(), ["admitted", "spawned", "verified"]);
+    assert!(kept[1].events.iter().all(|event| event["generation"] == 2));
+}
+
+/// Event: nobody is there when the agent reaches its limit, and the core moves it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_at_a_limit_is_kept_as_the_cores_own_under_the_id_of_the_move() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, source, _peer) = working(&core, &mut owner, &pair).await;
+    pair.first.reading(&core, 100, now() + HOUR);
+    check_gates(&core, &pair.project);
+    let successor = last_launch(&core);
+    assert_resume(&successor, &pair.second, &source);
+    let current = json!({"id":started["terminal"]["id"], "generation":2});
+    let _proof = verified_claude(&core, &current, &successor, true).await;
+    let kept = history_at(&mut owner, &pair.project, "verified").await;
+    let [_, moved] = kept.as_slice() else {
+        panic!(
+            "one decision for the start and one for the move, got {}",
+            kept.len()
+        );
+    };
+    moved.assert_selected(&pair.second);
+    let id: String = core
+        .db()
+        .query_row("SELECT move_id FROM account_moves", [], |row| row.get(0))
+        .unwrap();
+    let decision = &moved.decision;
+    assert_eq!(decision["op_id"], id, "{decision}");
+    assert_eq!(decision["actor"], json!({"kind":"core"}), "{decision}");
+    assert_eq!(decision["intent"], "retry", "{decision}");
+    assert_eq!(decision["role_id"], started["role"]["id"], "{decision}");
+    assert_eq!(moved.states(), ["admitted", "spawned", "verified"]);
+    assert!(moved.events.iter().all(|event| event["generation"] == 2));
+}
+
+/// Event: the agent reaches its limit and the other account is on hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_with_nowhere_to_go_is_kept_as_a_refusal_of_the_role() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, _, _peer) = working(&core, &mut owner, &pair).await;
+    super::holds::hold(&core, &pair.project, &pair.second).await;
+    pair.first.reading(&core, 100, now() + HOUR);
+    check_gates(&core, &pair.project);
+    let until = Instant::now() + BOUND;
+    let kept = loop {
+        let kept = history(&mut owner, &pair.project).await;
+        if kept.len() > 1 {
+            break kept;
+        }
+        assert!(Instant::now() < until, "waiting for the refusal");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(kept.len(), 2);
+    let decision = &kept[1].decision;
+    assert_eq!(decision["result"]["kind"], "refused", "{decision}");
+    assert_eq!(decision["actor"], json!({"kind":"core"}), "{decision}");
+    assert_eq!(decision["role_id"], started["role"]["id"], "{decision}");
+    let considered = decision["considered"].as_array().unwrap();
+    let held = considered.iter().any(|row| {
+        let blockers = row["blockers"].as_array().unwrap();
+        row["account_id"] == pair.second.id
+            && blockers.iter().any(|by| by["reason"] == "account_held")
+    });
+    assert!(held, "{decision}");
+    assert_no_launch(&core);
+}
+
+/// Event: a person replaces an agent, reads the pack and confirms it. The two requests are one
+/// choice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replacement_is_one_decision_from_the_request_to_the_confirmed_start() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    // Nothing moves on its own here: the press does it.
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let (started, _, _peer) = working(&core, &mut owner, &pair).await;
+    pair.first.reading(&core, 100, now() + HOUR);
+    let op = Uuid::now_v7();
+    let args = relaunch_args(
+        &started,
+        &json!({"handover":{"note":"skip", "confirm":true}}),
+    );
+    let response = owner.mutation("agent.relaunch", args.clone(), op).await;
+    let handover = &ok(&response)["handover"];
+    assert_eq!(handover["phase"], "confirming", "{response}");
+    let kept = history(&mut owner, &pair.project).await;
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[1].states(), ["admitted"]);
+
+    let confirm = json!({"role_id":started["role"]["id"], "handover_id":handover["id"],
+        "action":"start", "pack_sha256":handover["pack_sha256"]});
+    // The answer may wait for the session.
+    let confirming = tokio::spawn(async move {
+        let id = Uuid::now_v7();
+        let response = owner.mutation("agent.handover_confirm", confirm, id).await;
+        (response, owner)
+    });
+    let launch = last_launch(&core);
+    assert_home(&launch, &pair.second);
+    let current = json!({"id":started["terminal"]["id"], "generation":2});
+    let _proof = verified_claude(&core, &current, &launch, false).await;
+    let (response, mut owner) = confirming.await.unwrap();
+    ok(&response);
+    ok(&owner.mutation("agent.relaunch", args, op).await);
+
+    let kept = history_at(&mut owner, &pair.project, "verified").await;
+    assert_eq!(kept.len(), 2);
+    kept[1].assert_selected(&pair.second);
+    assert_eq!(kept[1].decision["op_id"], json!(op));
+    assert_eq!(kept[1].states(), ["admitted", "spawned", "verified"]);
+    assert!(kept[1].events.iter().all(|event| event["generation"] == 2));
+}
+
+/// Event: a person asks for a replacement and thinks better of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_replacement_settles_without_a_generation() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let (started, _, _peer) = working(&core, &mut owner, &pair).await;
+    let args = relaunch_args(
+        &started,
+        &json!({"handover":{"note":"skip", "confirm":true}}),
+    );
+    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let cancel = json!({"role_id":started["role"]["id"], "action":"cancel",
+        "handover_id":ok(&response)["handover"]["id"]});
+    let response = owner
+        .mutation("agent.handover_confirm", cancel, Uuid::now_v7())
+        .await;
+    ok(&response);
+    let kept = history(&mut owner, &pair.project).await;
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[1].states(), ["admitted", "interrupted"]);
+    assert_eq!(kept[1].last()["reason"], "cancelled");
+    // The next start gets this number, so the reason must not pass for its own.
+    assert!(kept[1].last()["generation"].is_null());
+    assert_no_launch(&core);
+}
+
+/// Event: the machine reboots while the agent's account is used up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_on_another_account_is_kept_as_the_cores_own() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, source, peer) = working(&core, &mut owner, &pair).await;
+    reboot_policy(&mut owner, &started).await;
+    pair.first.reading(&core, 100, now() + HOUR);
+    drop((peer, owner));
+    core.restart();
+    let successor = last_launch(&core);
+    assert_resume(&successor, &pair.second, &source);
+    let current = json!({"id":started["terminal"]["id"], "generation":2});
+    let _proof = verified_claude(&core, &current, &successor, true).await;
+    let mut owner = core.owner().await;
+    let kept = history_at(&mut owner, &pair.project, "verified").await;
+    assert_eq!(kept.len(), 2);
+    kept[1].assert_selected(&pair.second);
+    assert_eq!(kept[1].decision["actor"], json!({"kind":"core"}));
+    assert_eq!(kept[1].states(), ["admitted", "spawned", "verified"]);
+    assert!(kept[1].events.iter().all(|event| event["generation"] == 2));
+}

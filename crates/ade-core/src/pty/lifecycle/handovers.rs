@@ -12,6 +12,7 @@ use crate::{
         AdapterHandoverRequest, AdapterHandoverTarget, AdapterRole, AdapterSessionMode,
         AdapterVerification, HandoverConfirmArgs, HandoverConfirmResult, RelaunchArgs,
     },
+    wire::common::is_code,
 };
 
 use super::{roles::*, *};
@@ -92,15 +93,6 @@ fn stored_failure(phase: Phase, cause: &Failure) -> AdapterHandoverFailure {
         message: (!cause.message.is_empty() && !cause.details.contains_key("paths"))
             .then(|| cause.message.chars().take(FAILURE_MESSAGE_CHARS).collect()),
     }
-}
-
-/// The schema's pattern of a code: `^[a-z][a-z0-9_]{0,63}$`.
-fn is_code(value: &str) -> bool {
-    value.len() <= 64
-        && value.starts_with(|first: char| first.is_ascii_lowercase())
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
 fn interrupted(phase: &str) -> Failure {
@@ -505,7 +497,11 @@ impl Manager {
                 source_stop,
                 row,
             };
-            if let Err(cause) = flow.update(&mut db) {
+            let decision = (flow.pick.as_ref())
+                .and_then(|pick| pick.admitted(Some(&flow.row.id), args.generation + 1));
+            if let Err(cause) =
+                flow.update_with(&mut db, managed_plan::history::changes(decision.as_ref()))
+            {
                 if let Some(process) = process {
                     process.writer.release_handover_hold();
                 }
@@ -555,7 +551,7 @@ impl Manager {
                     refuse(&db, &role.id)?;
                     let terminal = role_terminal(&db, &role)?;
                     expect_generation(terminal.generation, Some(args.expect_generation))?;
-                    let press = managed_plan::route::Press::relaunch(service, &db, args)?;
+                    let press = managed_plan::route::Press::relaunch(service, &db, receipt, args)?;
                     let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
                     let worktree = location.worktree.as_deref();
                     relaunch_sandbox(service, &db, receipt, &role, args, worktree)?;
@@ -690,11 +686,11 @@ impl Manager {
                 (!wait.is_zero() && session.running().is_some()).then_some(wait),
             );
             let mut db = store.lock().expect("store poisoned");
-            if let Some(result) = receipt.admit(
-                &mut db,
-                &handover_progress(&row),
-                &[Change::PutHandover(&row)],
-            )? {
+            let decision =
+                (picked.as_ref()).and_then(|pick| pick.admitted(None, terminal.generation + 1));
+            let mut changes = vec![Change::PutHandover(&row)];
+            changes.extend(managed_plan::history::changes(decision.as_ref()));
+            if let Some(result) = receipt.admit(&mut db, &handover_progress(&row), &changes)? {
                 return Ok(result);
             }
             let flow = Flow {
@@ -843,7 +839,12 @@ impl Flow<'_> {
 
     // Only the caller with the project role lock changes phase or settles a receipt.
     fn update(&self, store: &mut Store) -> Result<()> {
-        let changes = [Change::PutHandover(&self.row)];
+        self.update_with(store, Vec::new())
+    }
+
+    fn update_with(&self, store: &mut Store, extra: Vec<Change<'_>>) -> Result<()> {
+        let mut changes = vec![Change::PutHandover(&self.row)];
+        changes.extend(extra);
         if let Some(receipt) = &self.receipt {
             store.update_operation(
                 receipt.request.op_id,
@@ -984,11 +985,13 @@ impl Flow<'_> {
         {
             return Ok(());
         }
-        let (role, cwd) = {
+        let (role, cwd, decision) = {
             let db = self.store.lock().expect("store poisoned");
             let role = live_role(&db, &self.row.role_id)?;
             let cwd = role_terminal(&db, &role)?.cwd_canonical;
-            (role, cwd)
+            let op = Uuid::parse_str(&self.row.op_id).map_err(|_| internal())?;
+            let decision = db.pick_decision_for_op(op).map_err(store_failure)?;
+            (role, cwd, decision)
         };
         self.pick = managed_plan::route::again(
             self.service,
@@ -997,6 +1000,10 @@ impl Flow<'_> {
             &self.row.request.to,
             cwd.as_path(),
         )?
+        .map(|pick| match decision {
+            Some(decision) => pick.continues(decision.decision_id),
+            None => pick,
+        })
         .map(Arc::new);
         Ok(())
     }

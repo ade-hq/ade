@@ -388,6 +388,9 @@ impl Store {
                 "UPDATE generations SET launch = json_set(launch, '$.adapter', json(?3)) WHERE terminal_id = ?1 AND n = ?2",
                 params![terminal, generation, adapter],
             )?;
+            if state.binding.session.verification == AdapterVerification::Verified {
+                super::pick::follow_session(&tx, terminal, state.generation, now())?;
+            }
         }
         if let Some(role) = role {
             role.write(&tx)?;
