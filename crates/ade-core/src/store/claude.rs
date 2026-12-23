@@ -703,6 +703,7 @@ impl Store {
                         at,
                     )?;
                 }
+                state.read_turn_end(at);
                 state.end(at);
                 self.save_claude(&terminal, &state)?;
             }
