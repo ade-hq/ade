@@ -22,7 +22,7 @@ use super::registry::{
     find_listed, inspect_checkout, kept_record, project, recognised, view, worktree,
 };
 use super::remove::{
-    ancestor, foreign_ignored, foreign_lock, grouped, is_checkout_of, publication_evidence,
+    foreign_ignored, foreign_lock, grouped, in_main, is_checkout_of, publication_evidence,
 };
 use super::{
     Error, GitContext, error, now, platform_error, project_holders, read_git_worktrees, store_error,
@@ -543,7 +543,7 @@ impl<'a> Walk<'a> {
             if Some(&merge.head) != self.head.as_ref() {
                 continue;
             }
-            if !self.in_main(merge.commit.as_deref())? {
+            if !self.merge_in_main(merge.commit.as_deref())? {
                 published.merge_recorded = true;
             } else if merge.squash {
                 published.merged = true;
@@ -552,9 +552,9 @@ impl<'a> Walk<'a> {
         Ok(published)
     }
 
-    /// Whether the local default branch has the commit. One merged on a server and not fetched yet
-    /// is not here at all.
-    fn in_main(&self, commit: Option<&str>) -> Result<bool, Error> {
+    /// Whether the main branch has the commit of a merge. One merged on a server and not fetched
+    /// yet is not here at all.
+    fn merge_in_main(&self, commit: Option<&str>) -> Result<bool, Error> {
         let runner = self.context.runner;
         let cwd = self.project.canonical_path.as_path();
         let (Some(commit), Some(default)) = (commit, &self.project.default_branch) else {
@@ -563,17 +563,15 @@ impl<'a> Walk<'a> {
         let Some(commit) = resolve_ref(runner, cwd, &format!("{commit}^{{commit}}"))? else {
             return Ok(false);
         };
-        let Some(tip) = resolve_ref(runner, cwd, &format!("refs/heads/{default}"))? else {
-            return Ok(false);
-        };
-        ancestor(runner, cwd, &commit, &tip)
+        Ok(in_main(runner, cwd, default, &commit)?.evidence.is_some())
     }
 }
 
 struct Published {
     merged: bool,
     pushed: bool,
-    /// A receipt names this very commit, and the merge is not in the local default branch yet.
+    /// A receipt names this very commit, and the merge is not in the main branch yet, here or as
+    /// last fetched.
     merge_recorded: bool,
     /// The receipt of the last closed task, where it names another commit.
     recorded: Option<Value>,

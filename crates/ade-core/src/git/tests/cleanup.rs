@@ -10,8 +10,8 @@ use crate::store::{EndReason, GenerationRecord, GenerationState, TerminalRecord}
 use crate::wire::common::Size;
 use crate::wire::terminals::{self, Shell, Survivors};
 use crate::wire::worktrees::{
-    CleanupFolder, CleanupMode, CleanupPlanArgs, CleanupPlanResult, CleanupProjectMode, FolderHold,
-    FolderReason, PinArgs,
+    CleanupFolder, CleanupMode, CleanupPlanArgs, CleanupPlanResult, CleanupProjectMode,
+    EvidenceKind, FolderHold, FolderReason, PinArgs, RemoveResult,
 };
 
 const MAIN_FILES: [(&str, &str); 2] = [("tracked.txt", "one\n"), ("other.txt", "two\n")];
@@ -169,6 +169,78 @@ impl Case {
             .git(&folder.path, &["update-ref", &reference, "HEAD"]);
         let upstream = format!("--set-upstream-to=origin/{branch}");
         self.f.git(&folder.path, &["branch", &upstream]);
+    }
+
+    /// A commit of the main branch that the local one lacks: the person has not updated it.
+    fn main_left_behind(&self) -> String {
+        let main = &self.f.repo;
+        let merged = self.commit(main, "merged by somebody else\n");
+        self.f.git(main, &["reset", "--hard", "HEAD~1"]);
+        self.refresh();
+        merged
+    }
+
+    /// What `git fetch` leaves behind when the remote's main branch is at this commit.
+    fn fetched(&self, remote: &str, commit: &str) {
+        let main = &self.f.repo;
+        let remotes = String::from_utf8(self.f.git(main, &["remote"])).unwrap();
+        if !remotes.lines().any(|name| name == remote) {
+            let url = format!("https://example.invalid/{remote}.git");
+            self.f.git(main, &["remote", "add", remote, &url]);
+        }
+        let reference = format!("refs/remotes/{remote}/main");
+        self.f.git(main, &["update-ref", &reference, commit]);
+    }
+
+    /// A folder whose branch starts at this commit, with its task closed.
+    fn done_from(&self, task: &str, base: &str) -> Folder {
+        let mut args = create_args(&self.project, task);
+        args.base.as_mut().unwrap().r#ref = base.into();
+        let made = create_worktree(&self.context(), &request("worktree.create"), args)
+            .unwrap()
+            .worktree;
+        let folder = Folder {
+            id: made.id,
+            path: self.f.target(task),
+        };
+        self.task(&folder, Some(1));
+        folder
+    }
+
+    /// The person's own removal, the branch included.
+    fn remove(&self, folder: &Folder) -> Result<RemoveResult, Error> {
+        let mut args = remove_args(&folder.id);
+        args.delete_branch = Some(true);
+        remove_worktree(&self.context(), &request("worktree.remove"), args)
+    }
+
+    fn branch(&self, name: &str) -> Option<String> {
+        let reference = format!("refs/heads/{name}");
+        create::resolve_ref(&self.f.runner, &self.f.repo, &reference).unwrap()
+    }
+
+    #[track_caller]
+    fn goes_with_its_branch(&self, folder: &Folder, reference: &str, commit: &str) {
+        let removed = self.remove(folder).unwrap();
+        assert_eq!(removed.evidence.kind, EvidenceKind::Merged);
+        assert_eq!(removed.evidence.r#ref.as_deref(), Some(reference));
+        assert_eq!(removed.evidence.commit.as_deref(), Some(commit));
+        assert_eq!(removed.branch.outcome, BranchDisposition::Deleted);
+        assert!(!folder.path.exists());
+        let branch = folder.path.file_name().unwrap().to_str().unwrap();
+        assert_eq!(self.branch(branch), None);
+    }
+
+    /// The removal is refused with the refs it compared, and nothing is gone.
+    #[track_caller]
+    fn stays(&self, folder: &Folder, checked: Value) {
+        let failure = self.remove(folder).unwrap_err();
+        assert_eq!(failure.code, "branch_not_merged_or_pushed");
+        assert_eq!(failure.details["checked"], checked);
+        assert!(!failure.admitted);
+        assert!(folder.path.is_dir());
+        let branch = folder.path.file_name().unwrap().to_str().unwrap();
+        assert!(self.branch(branch).is_some());
     }
 
     fn task(&self, folder: &Folder, closed_at: Option<i64>) -> String {
@@ -852,13 +924,16 @@ fn a_main_branch_that_is_behind_is_told_from_work_that_is_nowhere() {
     case.f.git(main, &["merge", "--squash", "behind"]);
     case.f.git(main, &["commit", "-m", "squashed"]);
     let merged = case.head(main);
-    case.f
-        .git(main, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     case.f.git(main, &["reset", "--hard", "HEAD~1"]);
     case.refresh();
     case.sql("DELETE FROM merge_receipts", []);
     case.squashed(&task, &head, &merged, 2);
     case.keeps_all(&folder, FolderReason::NotInMain, behind.clone());
+    case.fetched("origin", &merged);
+    case.free(&folder);
+
+    case.f
+        .git(main, &["update-ref", "-d", "refs/remotes/origin/main"]);
     case.push(&folder, "behind");
     case.keeps(
         &folder,
@@ -870,6 +945,141 @@ fn a_main_branch_that_is_behind_is_told_from_work_that_is_nowhere() {
     case.f.git(main, &["reset", "--hard", &merged]);
     case.refresh();
     case.free(&folder);
+}
+
+#[test]
+fn a_folder_of_the_remote_main_goes_with_its_branch_while_the_local_main_is_behind() {
+    let Some(case) = Case::new() else {
+        return;
+    };
+    let merged = case.main_left_behind();
+    case.fetched("origin", &merged);
+    let folder = case.done_from("read-only", "origin/main");
+    assert_eq!(case.head(&folder.path), merged);
+    case.free(&folder);
+    case.goes_with_its_branch(&folder, "refs/remotes/origin/main", &merged);
+
+    // A branch that follows origin/main is merged by it, and not only pushed.
+    let folder = case.done_from("follows-main", "origin/main");
+    case.f
+        .git(&folder.path, &["branch", "--set-upstream-to=origin/main"]);
+    case.free(&folder);
+    case.goes_with_its_branch(&folder, "refs/remotes/origin/main", &merged);
+
+    // Where both have the commit, the local one is named.
+    let local = case.head(&case.f.repo);
+    let folder = case.done("in-both");
+    case.goes_with_its_branch(&folder, "refs/heads/main", &local);
+}
+
+#[test]
+fn a_commit_that_no_main_branch_has_keeps_the_folder_until_a_fetch_brings_it() {
+    let Some(case) = Case::new() else {
+        return;
+    };
+    let local = case.head(&case.f.repo);
+    let fetched = case.main_left_behind();
+    case.fetched("origin", &fetched);
+    let folder = case.done_from("own-work", "origin/main");
+    let head = case.commit(&folder.path, "own work\n");
+    let refused = |remote: &str| {
+        case.keeps_all(
+            &folder,
+            FolderReason::NotInMain,
+            json!({"merge_recorded": false}),
+        );
+        case.stays(
+            &folder,
+            json!([
+                {"ref": "refs/heads/main", "commit": local},
+                {"ref": "refs/remotes/origin/main", "commit": remote},
+            ]),
+        );
+    };
+    refused(&fetched);
+    // Following origin/main neither publishes the commit nor names the ref a second time.
+    case.f
+        .git(&folder.path, &["branch", "--set-upstream-to=origin/main"]);
+    refused(&fetched);
+
+    case.fetched("origin", &head);
+    case.free(&folder);
+    // A fetch after a forced push takes the evidence away again.
+    case.fetched("origin", &fetched);
+    refused(&fetched);
+    case.fetched("origin", &head);
+    case.goes_with_its_branch(&folder, "refs/remotes/origin/main", &head);
+}
+
+#[test]
+fn the_remote_that_the_main_branch_follows_is_the_one_that_counts() {
+    // The remotes, the one that main follows, and the one whose main branch counts.
+    let cases: [(&[&str], Option<&str>, Option<&str>); 5] = [
+        (&[], None, None),
+        (&["company"], None, Some("company")),
+        (&["fork", "origin"], None, Some("origin")),
+        (&["origin", "upstream"], Some("upstream"), Some("upstream")),
+        (&["fork", "upstream"], None, None),
+    ];
+    for (remotes, followed, counts) in cases {
+        let Some(case) = Case::new() else {
+            return;
+        };
+        let local = case.head(&case.f.repo);
+        let merged = case.main_left_behind();
+        let folder = case.done_from("from-remote", &merged);
+        // The others have the commit too, and it must not help.
+        for remote in remotes.iter().filter(|remote| Some(**remote) != counts) {
+            case.fetched(remote, &merged);
+        }
+        let mut checked = vec![json!({"ref": "refs/heads/main", "commit": local})];
+        if let Some(remote) = counts {
+            case.fetched(remote, &local);
+            let reference = format!("refs/remotes/{remote}/main");
+            checked.push(json!({"ref": reference, "commit": local}));
+        }
+        if let Some(remote) = followed {
+            case.f
+                .git(&case.f.repo, &["config", "branch.main.remote", remote]);
+        }
+        case.stays(&folder, Value::Array(checked));
+        if let Some(remote) = counts {
+            case.fetched(remote, &merged);
+            let reference = format!("refs/remotes/{remote}/main");
+            case.goes_with_its_branch(&folder, &reference, &merged);
+        }
+    }
+}
+
+#[test]
+fn the_main_branch_itself_is_never_deleted() {
+    let Some(case) = Case::new() else {
+        return;
+    };
+    let head = case.head(&case.f.repo);
+    case.f.git(&case.f.repo, &["switch", "-c", "elsewhere"]);
+    case.fetched("origin", &head);
+    let path = case.f.target("main");
+    case.f.git(
+        &case.f.repo,
+        &["worktree", "add", path.to_str().unwrap(), "main"],
+    );
+    let listed = case.refresh().worktrees;
+    let row = listed
+        .iter()
+        .find(|row| row.branch.as_deref() == Some("main"));
+    let folder = Folder {
+        id: row.unwrap().id.clone(),
+        path,
+    };
+    case.stays(&folder, json!([]));
+
+    case.f
+        .git(&folder.path, &["branch", "--set-upstream-to=origin/main"]);
+    let failure = case.remove(&folder).unwrap_err();
+    assert_eq!(failure.code, "branch_not_merged");
+    assert!(folder.path.is_dir());
+    assert_eq!(case.branch("main"), Some(head));
 }
 
 #[test]
