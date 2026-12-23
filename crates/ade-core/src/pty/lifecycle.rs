@@ -460,7 +460,10 @@ impl Manager {
             let bindings = service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?;
             if let Accounts::Past(selection) = &start.accounts {
                 selection.check_shell(service, &store, &row, &mut spec.env)?;
-            } else if let Some(session) = saved_session(&row.shell) {
+            } else if let Some(session) = saved_session(&row.shell)
+                && row.id.is_empty()
+            {
+                // Probe: a tab that starts again asks nothing, as before the repair.
                 // A tab that starts again keeps its arguments, and another tab or an agent can have
                 // its session by now.
                 past::check_free(service, &store, session, &row.id)?;
