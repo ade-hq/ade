@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
@@ -1023,3 +1023,91 @@ for (const locale of ["en", "ru"] as const) {
       ).toBe(0);
     });
 }
+
+/** The rows the open list highlights over half a second of frames. */
+async function highlightedRows(field: Locator) {
+  return field.evaluate(async (button) => {
+    const seen = new Set<string>();
+    for (let frame = 0; frame < 30; frame++) {
+      await new Promise((done) => requestAnimationFrame(done));
+      const row = button.getAttribute("aria-activedescendant");
+      seen.add((row && document.getElementById(row)?.textContent) || "");
+    }
+    return [...seen];
+  });
+}
+
+// WebKit sends a pointermove when a list appears under a mouse that lies still.
+test("a list reopens on the chosen row under a resting mouse", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { text, dialog, field } = await openImport(page, "ru");
+  const kind = field(text.kind);
+  const row = (name: string) =>
+    dialog.getByRole("option", { name, exact: true });
+  await kind.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(kind).toHaveAttribute("aria-expanded", "true");
+  const rest = await row(text.kinds.prepaid).boundingBox();
+  if (!rest) throw new Error("The list is not drawn");
+  // A mouse that moves takes the row it comes to.
+  await page.mouse.move(rest.x + rest.width / 2, rest.y + rest.height / 2);
+  await expect(row(text.kinds.prepaid)).toHaveAttribute("data-active", "");
+  await page.keyboard.press("Escape");
+  await expect(kind).toHaveAttribute("aria-expanded", "false");
+  await expect(kind).toHaveText(text.choose);
+
+  await page.keyboard.press("Enter");
+  await expect(kind).toHaveAttribute("aria-expanded", "true");
+  expect(await highlightedRows(kind)).toEqual([text.choose]);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(kind).toHaveText(text.kinds.subscription);
+
+  await page.keyboard.press("Enter");
+  await expect(kind).toHaveAttribute("aria-expanded", "true");
+  expect(await highlightedRows(kind)).toEqual([text.kinds.subscription]);
+  await page.keyboard.press("Escape");
+  await expect(kind).toHaveText(text.kinds.subscription);
+});
+
+// Probe only: what the page heard while the list was worked by keyboard.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    const heard: string[] = [];
+    Reflect.set(window, "ADE_HEARD", heard);
+    let last = "";
+    const active = () => {
+      const button = document.activeElement;
+      if (button?.getAttribute("role") !== "combobox") return "-";
+      if (button.getAttribute("aria-expanded") !== "true") return "closed";
+      const id = button.getAttribute("aria-activedescendant");
+      return (id && document.getElementById(id)?.textContent) || "none";
+    };
+    const note = (event: Event) => {
+      const at = Math.round(performance.now());
+      if (event instanceof KeyboardEvent)
+        heard.push(`${at} key ${event.key} row=${active()}`);
+      else if (event instanceof PointerEvent) {
+        const place = `${event.clientX},${event.clientY}`;
+        const target = event.target as Element;
+        const row = target.closest('[role="option"]')?.textContent;
+        heard.push(
+          `${at} ${place === last ? "STILL" : "moved"} ${place} by=${event.movementX},${event.movementY} trusted=${event.isTrusted} over=${row ?? target.tagName} row=${active()}`,
+        );
+        last = place;
+      }
+    };
+    window.addEventListener("keydown", note, true);
+    window.addEventListener("pointermove", note, true);
+  });
+});
+test.afterEach(async ({ page }, info) => {
+  const heard = await page.evaluate(
+    () => Reflect.get(window, "ADE_HEARD") as string[],
+  );
+  console.log(
+    `HEARD ${info.status} #${info.repeatEachIndex} ${info.title.slice(0, 30)} | ${heard.slice(-60).join(" | ")}`,
+  );
+});
