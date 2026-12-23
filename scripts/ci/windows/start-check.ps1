@@ -433,18 +433,22 @@ if ($Do) {
         [AdeDesk]::Click($ade.MainWindowHandle, $X, $Y)
     }
     else {
-        $keys = switch -CaseSensitive ($Do -eq 'type' ? 'letters' : $Name) {
-            'letters' {
-                if ($Name -cnotmatch '^[a-z]+$') { throw 'only small letters are typed' }
-                , [byte[]][char[]]$Name.ToUpperInvariant()
+        # An error here is an answer too: the driver then sees no key arrive and takes its next way.
+        try {
+            $keys = switch -CaseSensitive ($Do -eq 'type' ? 'letters' : $Name) {
+                'letters' {
+                    if ($Name -cnotmatch '^[a-z]+$') { throw 'only small letters are typed' }
+                    , [byte[]][char[]]$Name.ToUpperInvariant()
+                }
+                'Enter' { , [byte[]]0x0D }
+                'Up' { , [byte[]]0x26 }
+                'Down' { , [byte[]]0x28 }
+                default { throw "no key $Name" }
             }
-            'Enter' { , [byte[]]0x0D }
-            'Up' { , [byte[]]0x26 }
-            'Down' { , [byte[]]0x28 }
-            default { throw "no key $Name" }
+            $front = [AdeDesk]::Keys($keys, ($Name -cin 'Up', 'Down'))
+            "$Name on the Windows keyboard, the window in front belongs to $((Get-Process -Id $front).ProcessName)"
         }
-        $front = [AdeDesk]::Keys($keys, $Name -cin 'Up', 'Down')
-        "$Name on the Windows keyboard, the window in front belongs to $((Get-Process -Id $front).ProcessName)"
+        catch { "$Name was not pressed: $($_.Exception.Message)" }
     }
     exit 0
 }
