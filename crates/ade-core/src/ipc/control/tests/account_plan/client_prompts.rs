@@ -13,6 +13,14 @@ fn no_prompts(account: &Account) {
     fs::write(account.home.join("settings.json"), settings.to_string()).unwrap();
 }
 
+/// A core on a machine where the client can be asked for its version: that happens in the person's
+/// home, which the fixture lacks.
+fn start() -> Core {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    fs::create_dir_all(core.service().platform.paths.home()).unwrap();
+    core
+}
+
 async fn prompts(owner: &mut Client, args: Value) -> Value {
     let response = owner.req(ASK, args).await;
     let told = ok(&response);
@@ -33,7 +41,7 @@ fn choices(core: &Core) -> [i64; 3] {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_answer_is_of_the_account_that_the_start_would_take() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let core = start();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     no_prompts(&pair.first);
@@ -115,7 +123,7 @@ async fn a_codex_role_with_a_session_has_no_answer() {
 /// Event: a role that looks for an account to work on without prompts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_owner_learns_whether_a_client_asks() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let core = start();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let mut callers = Vec::new();
