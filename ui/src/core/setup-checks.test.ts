@@ -35,7 +35,7 @@ describe("first-run checks", () => {
     expect(clientResult([broken])).toBe("missing");
     expect(foundPrograms([{ ...broken, program: null }])).toEqual([]);
     for (const copy of Object.values(setupCopy)) {
-      expect(copy.clientCannotStart).toMatch(/Node\.js.*npm.*node --version/);
+      expect(copy.clientCannotStart).toMatch(/node --version.*Node\.js.*npm/);
     }
   });
 

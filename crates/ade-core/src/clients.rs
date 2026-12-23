@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ade_platform::Environment;
+use ade_platform::{Environment, portable::win_search};
 
 use crate::{
     agents::{
@@ -267,14 +267,14 @@ impl AccountClient {
         self.definition().executable
     }
 
-    /// The client whose program file this is, by its name alone: `codex`, `codex.exe` or npm's
-    /// `codex.cmd`.
+    /// The client whose program file this is, by its name alone: `codex`, `codex.exe`, npm's
+    /// `codex.cmd`, or any other ending the Windows search accepts.
     pub(crate) fn from_program(program: &Path) -> Option<Self> {
-        let name = program.file_name()?.to_str()?.to_ascii_lowercase();
-        let name = [".exe", ".cmd"]
-            .into_iter()
-            .find_map(|ext| name.strip_suffix(ext))
-            .unwrap_or(&name);
+        let name = match program.extension().and_then(std::ffi::OsStr::to_str) {
+            Some(ext) if win_search::starts(ext) => program.file_stem()?,
+            _ => program.file_name()?,
+        };
+        let name = name.to_str()?.to_ascii_lowercase();
         Self::REGISTERED
             .into_iter()
             .find(|client| client.program() == name)
