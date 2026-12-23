@@ -197,7 +197,13 @@ Var AdeTries
   StrCpy $AdeCoreWorks 0
   ${If} ${FileExists} "$INSTDIR\ade-core.exe"
     !insertmacro AdeStopCore "$INSTDIR\ade-core.exe"
-    ; "error": the program is damaged and cannot run. That must not keep it installed for ever.
+    ; "error": the program did not start. An antivirus may only be reading it, so it is asked again
+    ; when it is free.
+    ${If} $AdeResult == "error"
+      !insertmacro AdeNeedFile "$INSTDIR\ade-core.exe"
+      !insertmacro AdeStopCore "$INSTDIR\ade-core.exe"
+    ${EndIf}
+    ; Still "error": it is damaged or gone. That must not keep ADE installed for ever.
     ${If} $AdeResult == "0"
       StrCpy $AdeCoreWorks 1
     ${ElseIf} $AdeResult != "error"
