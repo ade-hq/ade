@@ -128,8 +128,15 @@ impl Saved {
     }
 
     async fn resume(&mut self, agent: &Value) -> Value {
+        self.resume_on(agent, None).await
+    }
+
+    async fn resume_on(&mut self, agent: &Value, account: Option<&Account>) -> Value {
         let mut args = stop(agent);
         args["session"] = json!("resume");
+        if let Some(account) = account {
+            args["account_id"] = json!(account.id);
+        }
         self.owner
             .mutation("agent.relaunch", args, Uuid::now_v7())
             .await
@@ -248,19 +255,21 @@ async fn a_resumed_codex_has_its_conversation_before_the_first_message() {
     let state = adapter(&saved.core, &resumed["terminal"]).unwrap();
     assert_eq!(state["binding"]["session"]["verification"], "pending");
 
-    // Both are asked before either is judged, so one that starts does not hide the other.
-    let terminal = saved.open_in_terminal().await;
+    // Both are asked before either is judged. The agent goes first: a terminal that did start would
+    // hold the conversation back from it.
     let other = saved.start_agent("other").await;
-    saved.assert_held_by_an_agent(&terminal);
+    let terminal = saved.open_in_terminal().await;
+    let codes = [&other, &terminal].map(|reply| reply["error"]["code"].clone());
+    assert_eq!(codes, ["not_resumable"; 2], "{other}\n{terminal}");
     saved.assert_held_by_an_agent(&other);
+    saved.assert_held_by_an_agent(&terminal);
     assert!(saved.core.machine.identity_of(launch.pid).is_some());
     assert_eq!(saved.state(&resumed["terminal"]), ("running".into(), 2));
 }
 
 /// No way through adehq leads here any more, so the terminal's arguments are set by hand: it has
 /// the conversation of an agent that runs.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn neither_a_restart_nor_a_change_of_account_stops_an_agent_first() {
+async fn an_agent_beside_the_terminal_is_not_stopped(change_account: bool) {
     let mut saved = Saved::claude().await;
     let second = Account::register(
         &saved.core,
@@ -290,20 +299,23 @@ async fn neither_a_restart_nor_a_change_of_account_stops_an_agent_first() {
     );
     assert_eq!(changed.unwrap(), 1);
 
-    let restart = saved.resume(&agent).await;
-    let mut args = stop(&agent);
-    args["session"] = json!("resume");
-    args["account_id"] = json!(second.id);
-    let change = saved
-        .owner
-        .mutation("agent.relaunch", args, Uuid::now_v7())
+    let refused = saved
+        .resume_on(&agent, change_account.then_some(&second))
         .await;
-    for refused in [restart, change] {
-        saved.assert_open_in(&refused, tab);
-    }
+    saved.assert_open_in(&refused, tab);
     for pid in [launch.pid, plain.pid] {
         assert!(saved.core.machine.identity_of(pid).is_some());
     }
     assert_eq!(saved.state(&agent["terminal"]), ("running".into(), 1));
     assert!(move_states(&saved.core, &agent["terminal"]).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_is_refused_before_it_stops_the_agent() {
+    an_agent_beside_the_terminal_is_not_stopped(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_of_account_is_refused_before_it_stops_the_agent() {
+    an_agent_beside_the_terminal_is_not_stopped(true).await;
 }

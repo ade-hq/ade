@@ -23,7 +23,8 @@ const texts = {
   ru: {
     open: "Этот разговор открыт в терминале «Codex · 3». Завершите его там, потом продолжите здесь.",
     held: "Эту сессию сейчас нельзя продолжить",
-    waiting: "Ждёт пока разговор не завершат в терминале проекта",
+    waiting: "Ждёт, пока разговор не завершат в терминале проекта",
+    reset: "Ждёт сброса лимита",
     failed: "разговор открыт в терминале",
     preview:
       "Продолжить этот разговор пока нельзя: он открыт в терминале, или adehq ещё не убедился, что прежний процесс агента завершён.",
@@ -32,6 +33,7 @@ const texts = {
     open: "This conversation is open in the terminal “Codex · 3”. End it there, then continue here.",
     held: "This session cannot be resumed right now",
     waiting: "Waiting until the conversation ends in the project terminal",
+    reset: "Waiting for the limit to reset",
     failed: "the conversation is open in a terminal",
     preview:
       "This conversation cannot be continued yet: it is open in a terminal, or adehq has not yet confirmed that the agent's previous process ended.",
@@ -62,9 +64,10 @@ describe.each(["ru", "en"] as const)(
 
     test("recovery waits for it and says so when a day has passed", async () => {
       const { strings } = await load(lang);
-      const { states, waiting, reasons } = strings.control.recovery;
-      // The row puts the two together, as `recoveryStatus` does.
-      expect(`${states.waiting} ${waiting.session_open}`).toBe(words.waiting);
+      const { waiting, waitingFor, reasons } = strings.control.recovery;
+      expect(waitingFor(waiting.session_open ?? "")).toBe(words.waiting);
+      // Only a reason that is a clause takes the comma.
+      expect(waitingFor(waiting.limit ?? "")).toBe(words.reset);
       expect(reasons.session_open).toBe(words.failed);
       expect(strings.handover.resumeReasons.lease_held).toBe(words.preview);
     });
