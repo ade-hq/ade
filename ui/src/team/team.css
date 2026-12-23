@@ -1754,14 +1754,6 @@
   cursor: not-allowed;
 }
 
-.choice input {
-  flex-shrink: 0;
-  inline-size: 1.125rem;
-  block-size: 1.125rem;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
 .choice-text {
   display: grid;
   min-inline-size: 0;
@@ -2075,12 +2067,13 @@
 
 .role-field > legend,
 .role-field > label {
-  padding: 0;
   font-weight: 600;
 }
 
+/* Not the labels: a choice card is one of them and keeps its padding. */
 .role-field > legend {
   margin-block-end: var(--space-2);
+  padding: 0;
 }
 
 .role-hint {
@@ -2161,14 +2154,6 @@ textarea.role-input {
 .role-chip:has(input:checked) {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent-primary) 16%, var(--surface));
-}
-
-.role-chip input {
-  flex-shrink: 0;
-  inline-size: 1.125rem;
-  block-size: 1.125rem;
-  margin: 0;
-  accent-color: var(--accent);
 }
 
 .role-account .ov-bar {

@@ -1906,12 +1906,6 @@
   cursor: pointer;
 }
 
-.check input {
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
-  accent-color: var(--accent-primary);
-}
-
 @container (max-width: 36rem) {
   .facts {
     grid-template-columns: minmax(0, 1fr);

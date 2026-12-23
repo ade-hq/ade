@@ -66,17 +66,6 @@
   cursor: pointer;
 }
 
-.handover-panel input[type="radio"],
-.handover-panel input[type="checkbox"]:not([role="switch"]) {
-  flex-shrink: 0;
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
-  min-block-size: 0;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent-primary);
-}
-
 .handover-panel input:disabled + span {
   color: var(--text-muted);
 }
