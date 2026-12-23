@@ -148,11 +148,6 @@
   .role-view[data-role] {
     grid-template-columns: minmax(0, 1fr) clamp(18rem, 34%, 26rem);
   }
-
-  /* ADE-585: the stopped card beside the dialogue says it. */
-  .dialogue:not([data-managed]) > .ended-unreported {
-    display: none;
-  }
 }
 
 /* ADE-266: from 64rem the dialogue fills the same height as the screen. */

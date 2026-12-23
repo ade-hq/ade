@@ -1147,22 +1147,6 @@ impl RoleUpdate {
     }
 }
 
-/// Whether an earlier generation of the terminal began this session with a message and ended
-/// before the client's first report, with no session to go back to.
-fn ended_unreported(
-    connection: &Connection,
-    terminal: &str,
-    session: &AdapterSession,
-) -> Result<bool, StoreError> {
-    Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM generations WHERE terminal_id = ?1
-           AND json_extract(launch, '$.adapter.ended_unreported') = 1
-           AND json_extract(launch, '$.adapter.binding.session.id') = ?2)",
-        params![terminal, session.id],
-        |row| row.get(0),
-    )?)
-}
-
 /// The values an adapter save gives the terminal's live role, and whether the
 /// row already holds them. `None` when the terminal has no live role.
 fn role_values(
@@ -1190,14 +1174,7 @@ fn role_values(
     let mut history: Vec<AdapterSession> = serde_json::from_str(&stored_history)?;
     history.retain(|session| session.id != binding.session.id);
     if let Some(previous) = &previous {
-        let mut previous: AdapterSession = serde_json::from_str(previous)?;
-        if previous.id != binding.session.id
-            && previous.verification == AdapterVerification::Pending
-            && (state.ended_unreported || ended_unreported(connection, terminal, &previous)?)
-        {
-            // Nothing will confirm this session any more, and only the history still names it.
-            previous.verification = AdapterVerification::Unverified;
-        }
+        let previous: AdapterSession = serde_json::from_str(previous)?;
         if previous.id.is_some()
             && previous.id != binding.session.id
             && previous.verification != AdapterVerification::Pending
