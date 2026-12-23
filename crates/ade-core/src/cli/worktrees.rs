@@ -516,6 +516,13 @@ async fn clean(
             folder["reason"] = details["reason"].clone();
             folder["holds"] = json!("all");
             folder["details"] = details;
+            // The files came after that reading, and the refusal has no digest for the command.
+            if folder["reason"] == "ignored_files"
+                && let Ok(mut now) = plan(client, project, Some(id)).await
+                && now["folders"][0]["reason"] == "ignored_files"
+            {
+                folder = now["folders"][0].take();
+            }
             let names = Names::read(client, project, &[&folder]).await;
             println!(
                 "Kept {name}: {}",
@@ -679,12 +686,21 @@ fn why(folder: &Value, plan: &Value, names: &Names, args: &Args) -> Vec<String> 
         }
         "not_in_main" | "pushed_only" => "These changes are not in the main branch on this computer yet. If they are already merged, update it.".into(),
         "ignored_files" => {
-            let mut command = format!("ade worktree remove {id}");
-            if let Some(digest) = folder["ignored_digest"].as_str() {
-                command.push_str(&format!(" --accept-ignored {digest}"));
-            }
+            let (next, command) = match folder["ignored_digest"].as_str() {
+                Some(digest) => (
+                    "Then",
+                    format!("ade worktree remove {id} --accept-ignored {digest}"),
+                ),
+                // The core gives no digest before the finish. It refuses this one and prints the whole.
+                None if cut_off => (
+                    "The next command deletes nothing yet: it lists the files and prints the command that confirms them",
+                    format!("ade worktree remove {id}"),
+                ),
+                // They may be gone again, and a plain removal would then delete the folder at once.
+                None => ("Then", format!("ade worktree cleanup --remove {id}")),
+            };
             format!(
-                "It has files that are not in Git: {}. They are deleted with the folder, so check them first. Then remove it with: {}",
+                "It has files that are not in Git: {}. They are deleted with the folder, so check them first. {next}: {}",
                 ignored_names(details),
                 as_caller(command, args)
             )

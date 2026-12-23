@@ -314,7 +314,7 @@ fn a_command_that_the_list_prints_works_as_it_is_printed() {
 
     let own = case.with_task("own-key", true);
     fs::write(own.path.join(".env"), "KEY=mine\n").unwrap();
-    let ignored = "It has files that are not in Git: .env. They are deleted with the folder, so check them first. Then remove it with: ";
+    let ignored = "It has files that are not in Git: .env. They are deleted with the folder, so check them first. Then: ";
     let text = case.told(&["worktree", "cleanup"], 0);
     // Another file came after the list: nobody agreed to that one.
     fs::write(own.path.join(".env.local"), "KEY=other\n").unwrap();
@@ -541,6 +541,87 @@ fn without_a_session_the_owner_allows_each_folder() {
     assert_eq!(output.status.code(), Some(6));
     assert!(!first.path.exists());
     assert!(second.path.is_dir());
+}
+
+/// The core gives no digest before the finish, so the first command only asks about the files.
+#[test]
+fn a_cut_off_removal_with_ignored_files_is_confirmed_in_two_printed_commands() {
+    if !waiting::in_delegated_scope(
+        "cleanup::a_cut_off_removal_with_ignored_files_is_confirmed_in_two_printed_commands",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let mut case = Case::start(&root);
+    let half = case.cut_off("half");
+    fs::write(half.path.join(".env"), "KEY=mine\n").unwrap();
+    let text = case.told(&["worktree", "cleanup"], 0);
+    assert_eq!(group(&text, &half.id), "Will stay", "{text}");
+    let asks = "It has files that are not in Git: .env. They are deleted with the folder, so check them first. The next command deletes nothing yet: it lists the files and prints the command that confirms them: ";
+    let refused = result(&mut case.printed(&text, asks), 1);
+    assert!(half.path.join(".env").is_file());
+    let told = String::from_utf8(refused.stderr).unwrap();
+    assert!(told.contains("  '.env'\t1\n"), "{told}");
+    let command = case.printed(&told.replace("\nade ", "\nNext: ade "), "Next: ");
+    case.allowed(command, "ignored_files");
+    assert!(!half.path.exists());
+    assert!(case.has_branch("half"));
+}
+
+/// The owner takes a while to decide, and meanwhile an ignored file is written in the folder.
+#[test]
+fn a_command_that_a_refused_removal_prints_works_as_it_is_printed() {
+    if !waiting::in_delegated_scope(
+        "cleanup::a_command_that_a_refused_removal_prints_works_as_it_is_printed",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let mut case = Case::start(&root);
+    let first = case.with_task("first", true);
+    let mut command = root.cli(
+        Path::new(CORE),
+        &[
+            "worktree",
+            "cleanup",
+            "--remove",
+            "first",
+            "--project",
+            "alpha",
+        ],
+    );
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let card = pending(&mut case.window, &case.project);
+    fs::write(first.path.join(".env"), "KEY=mine\n").unwrap();
+    decision(&mut case.window, &card["id"], "approve");
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    let kept = "Kept first: It has files that are not in Git: .env. They are deleted with the folder, so check them first. Then: ";
+    assert!(text.starts_with(kept), "{text}");
+    assert!(first.path.join(".env").is_file());
+
+    let child = case.printed(&text, kept).spawn().unwrap();
+    let card = pending(&mut case.window, &case.project);
+    assert!(
+        card["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ignored_files")),
+        "{card}"
+    );
+    decision(&mut case.window, &card["id"], "approve");
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!first.path.exists());
 }
 
 /// The computer goes to sleep or the core ends while a folder is being deleted.
