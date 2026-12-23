@@ -993,7 +993,7 @@ fn a_name_with_wildcard_characters_is_never_a_pattern_for_other_files() {
     repo.revise(&change()).unwrap();
     // `*.md` is a legal name under `rules/`, and a pattern if Git reads it as one. Windows allows
     // no `*` in a file name, so there the new file carries only the brackets.
-    let name = if cfg!(windows) {
+    let name = if ade_platform::host_os() == ade_platform::HostOs::Windows {
         ".rulesync/rules/[a].md"
     } else {
         ".rulesync/rules/[a]*.md"

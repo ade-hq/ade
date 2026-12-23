@@ -4099,7 +4099,7 @@ fn projection_choices_depend_on_generator_evidence() {
 /// Remove the link a created Codex home keeps to a shared folder. Windows removes a link to a
 /// folder as a folder; elsewhere a link is removed as a file.
 fn remove_link(link: &Path) -> std::io::Result<()> {
-    if cfg!(windows) {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
         fs::remove_dir(link)
     } else {
         fs::remove_file(link)
