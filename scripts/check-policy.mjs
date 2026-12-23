@@ -1300,14 +1300,10 @@ function checkNativeJobs(file, jobs) {
 // The store of GitHub's cache holds 10 GB, and an entry saved from another ref
 // serves only that ref. So every entry is saved on main alone, by a job that
 // passed. A changed fallback fails no run, it only makes the runs start empty,
-// so the order of the fallbacks is held here too.
+// so the fallback is held here too.
 const packageFolder = "${{ runner.temp }}/ade-packages";
-const compilerFolder = "${{ runner.temp }}/ade-sccache";
 
 function requireCacheRules(jobs) {
-  const toolchain = "${{ hashFiles('rust-toolchain.toml') }}-";
-  const lock = "${{ hashFiles('Cargo.lock') }}-";
-  const combined = "${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-";
   for (const [id, job] of Object.entries(jobs))
     for (const step of Array.isArray(job?.steps) ? job.steps : []) {
       const action = /^actions\/cache(\/\w+)?@/.exec(step?.uses ?? "");
@@ -1357,22 +1353,6 @@ function requireCacheRules(jobs) {
           `job ${id}: the packages fall back to an older entry of the same list only`,
         );
       }
-      if (path === compilerFolder) {
-        const tool = key.slice(0, key.indexOf("${{ hashFiles"));
-        assert.equal(
-          key,
-          `${tool}${toolchain}${lock}\${{ github.sha }}`,
-          `job ${id}: the compiler entry is named by the toolchain, the lock file and the commit`,
-        );
-        const order = [toolchain + lock, toolchain].map((part) => tool + part);
-        // The combined form is the key's old one and may be removed.
-        if (fallbacks.length > order.length) order.push(tool + combined);
-        assert.deepEqual(
-          fallbacks,
-          order,
-          `job ${id}: the compiler outputs fall back to both hashes first, then to the toolchain's`,
-        );
-      }
     }
 }
 
@@ -1399,33 +1379,30 @@ function checkCaches(file, jobs) {
     edit(step);
     assert.throws(() => requireCacheRules(edited), message);
   };
-  const lines = (step) => step.with["restore-keys"].trim().split("\n");
-  for (const folder of [packageFolder, compilerFolder]) {
-    for (const edit of [
-      (step) => delete step.if,
-      (step) => (step.if = step.if.replace("refs/heads/main", "refs/heads/x")),
-      (step) => (step.if += " || startsWith(github.ref, 'refs/heads/full/')"),
-    ])
-      refuses("save", folder, edit, /saved only on main/);
-    refuses(
-      "save",
-      folder,
-      (step) => (step.if = `always() && ${step.if}`),
-      /a job that failed saves no cache entry/,
-    );
-    refuses(
-      "restore",
-      folder,
-      (step) => (step.uses = step.uses.replace("/restore@", "@")),
-      /saves from every ref/,
-    );
-    refuses(
-      "restore",
-      folder,
-      (step) => delete step.with["restore-keys"],
-      /fall back to/,
-    );
-  }
+  for (const edit of [
+    (step) => delete step.if,
+    (step) => (step.if = step.if.replace("refs/heads/main", "refs/heads/x")),
+    (step) => (step.if += " || startsWith(github.ref, 'refs/heads/full/')"),
+  ])
+    refuses("save", packageFolder, edit, /saved only on main/);
+  refuses(
+    "save",
+    packageFolder,
+    (step) => (step.if = `always() && ${step.if}`),
+    /a job that failed saves no cache entry/,
+  );
+  refuses(
+    "restore",
+    packageFolder,
+    (step) => (step.uses = step.uses.replace("/restore@", "@")),
+    /saves from every ref/,
+  );
+  refuses(
+    "restore",
+    packageFolder,
+    (step) => delete step.with["restore-keys"],
+    /fall back to/,
+  );
   refuses(
     "save",
     packageFolder,
@@ -1438,17 +1415,6 @@ function checkCaches(file, jobs) {
     (step) => (step.with["restore-keys"] = "apt-"),
     /older entry of the same list only/,
   );
-  for (const reorder of [
-    ([both, toolchain, ...old]) => [toolchain, both, ...old],
-    ([both, , ...old]) => [both, ...old],
-    ([both, toolchain]) => ["sccache-", both, toolchain],
-  ])
-    refuses(
-      "restore",
-      compilerFolder,
-      (step) => (step.with["restore-keys"] = reorder(lines(step)).join("\n")),
-      /fall back to both hashes first/,
-    );
 }
 
 function checkLanePolicy(file, workflow, jobs) {

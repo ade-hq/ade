@@ -715,43 +715,6 @@ jobs:
       - *install
       - *save-bun
       - *restore-cargo
-      - name: Set up the macOS compiler cache
-        if: runner.os == 'macOS' && runner.arch == 'ARM64'
-        id: sccache
-        run: |
-          release=sccache-v0.21.0-aarch64-apple-darwin
-          archive="$RUNNER_TEMP/$release.tar.gz"
-          digest=64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1
-          if curl --fail --silent --show-error --location --retry 2 --max-time 30 \
-              --output "$archive" "https://github.com/mozilla/sccache/releases/download/v0.21.0/$release.tar.gz" &&
-            printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 --check &&
-            tar -xzf "$archive" -C "$RUNNER_TEMP" "$release/sccache"; then
-            {
-              printf 'RUSTC_WRAPPER=%s\n' "$RUNNER_TEMP/$release/sccache"
-              printf 'SCCACHE_DIR=%s\n' "$RUNNER_TEMP/ade-sccache"
-              printf 'SCCACHE_CACHE_SIZE=512M\nSCCACHE_IGNORE_SERVER_IO_ERROR=1\n'
-              # Its server ends after ten idle minutes, as in long tests, and its statistics with it.
-              printf 'SCCACHE_IDLE_TIMEOUT=0\n'
-            } >> "$GITHUB_ENV"
-            printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
-          else
-            echo '::warning::macOS compiler cache setup unavailable. Using rustc directly.'
-          fi
-      # Without an entry of this commit: the newest one with the same toolchain
-      # and lock file, then with the same toolchain, so that a changed lock file
-      # does not start empty. The last fallback is the key's form before its hash
-      # was split; remove it once main has an entry under the new name.
-      - name: Restore macOS compiler outputs
-        if: steps.sccache.outputs.enabled == 'true'
-        id: macos-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ade-sccache
-          key: sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-            sccache-0.21.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
       - name: Check types and build web assets
         run: |
           bun run types
@@ -798,24 +761,7 @@ jobs:
           if [[ $OUTCOME != success ]]; then
             echo "::warning title=Windows unit tests::$OUTCOME (report-only until its task lands)"
           fi
-      - name: Report macOS compiler cache statistics
-        if: ${{ !cancelled() && steps.sccache.outputs.enabled == 'true' }}
-        run: |
-          if ! "$RUSTC_WRAPPER" --show-stats; then
-            echo '::warning::macOS compiler cache statistics unavailable.'
-          fi
-      # An entry is about 510 MB of the repository's 10 GB, and an entry saved
-      # from a branch or a full/ ref serves only that ref. One of the two macOS jobs
-      # saves it for both.
-      - name: Save macOS compiler outputs from main
-        if: >-
-          env.MACOS_PART == 'workspace' &&
-          github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
-          steps.sccache.outputs.enabled == 'true' && steps.macos-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ade-sccache
-          key: ${{ steps.macos-cache.outputs.cache-primary-key }}
+      # One of the two macOS jobs saves it for both.
       - name: Save the Cargo download cache from main
         if: env.MACOS_PART != 'loopback' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
