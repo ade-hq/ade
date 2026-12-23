@@ -1076,8 +1076,8 @@ for (const width of [390, 1440]) {
     });
 
     const op = "account.plan.preview";
-    await answerWith(page, op, preview(own, "start"));
     await holdAnswers(page, op);
+    await answerWith(page, op, preview(own, "start"));
     await publishEvent(page, "account.updated", 2, { account: chosen });
     await answerIsLate(page);
     const moved = await pressThroughAnswer(page, start, async () => {
@@ -1537,8 +1537,8 @@ async function pressAsPaused(
   picture: (name: string) => string,
 ) {
   const op = "account.plan.preview";
-  await answerWith(page, op, late);
   await holdAnswers(page, op);
+  await answerWith(page, op, late);
   await publishEvent(page, "account.updated", 2, { account: planned });
   await answerIsLate(page);
   await expect(pause).toHaveCount(0);
@@ -1820,8 +1820,8 @@ for (const kind of ["new role", "project agent"] as const) {
     await form.chooseFullAccess();
     await expect(warning).toContainText(codexNote);
 
-    await answerWith(page, planOp, claudeByPlan);
     await holdAnswers(page, planOp);
+    await answerWith(page, planOp, claudeByPlan);
     await publishEvent(page, "account.updated", 2, { account: chosen });
     await answerIsLate(page);
     const moved = await pressThroughAnswer(page, start, async () => {
@@ -1914,8 +1914,8 @@ test("A form shows a late answer when the window loses the focus during a press"
   });
   const before = form.line("Codex", "GPT-5.6");
   await expect(before).toBeVisible();
-  await answerWith(page, planOp, claudeByPlan);
   await holdAnswers(page, planOp);
+  await answerWith(page, planOp, claudeByPlan);
   await publishEvent(page, "account.updated", 2, { account: chosen });
   await answerIsLate(page);
   await pressThroughAnswer(page, form.start, async () => {

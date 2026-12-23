@@ -2732,8 +2732,8 @@ test.describe("account move", () => {
     await expect(picker).toHaveText(second.label);
     await expect.poll(() => sentTimes(page, movePreview)).toBeGreaterThan(0);
     await expect(warning).toHaveCount(0);
-    await answerWith(page, movePreview, { billing_route_verified: false });
     await holdAnswers(page, movePreview);
+    await answerWith(page, movePreview, { billing_route_verified: false });
     return {
       picker,
       warning,
