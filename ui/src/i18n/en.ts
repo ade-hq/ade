@@ -286,7 +286,7 @@ export const en = {
         ],
         no_answer: [
           "The adehq core is not answering.",
-          "adehq keeps trying. If this does not pass, close adehq and open it again, then restart the computer.",
+          "adehq keeps trying. If this does not pass, close adehq and open it again. If that does not help, restart the computer.",
         ],
         start_timeout: [
           "The adehq core did not start in time.",
@@ -334,7 +334,7 @@ export const en = {
         ],
         still_starting: [
           "adehq on the computer has been starting for more than 10 minutes.",
-          "After an update it prepares its data first. Look at the computer's screen.",
+          "After an update adehq prepares its data first, so do not switch the computer off. Look at its screen.",
         ],
         lost: [
           "The connection to adehq on the computer was lost.",

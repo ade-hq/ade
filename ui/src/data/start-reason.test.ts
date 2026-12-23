@@ -218,6 +218,95 @@ describe("why there is no core", () => {
   });
 });
 
+describe("a core restarted after an update", () => {
+  const own = "0.2.0-2+0123456789ab";
+  const welcome = (build: string) => ({
+    ...fixtureWelcome,
+    core: { ...fixtureWelcome.core, build },
+  });
+
+  /** Restarts an old core into one of this build that keeps starting. */
+  async function restarting() {
+    vi.useFakeTimers();
+    const old = new CoreHarness();
+    serve(old);
+    const next = new CoreHarness();
+    serve(next, "starting");
+    let replaced = false;
+    const source = createCoreSource({
+      connect: () =>
+        replaced
+          ? next.connect(welcome(own))
+          : old.connect(welcome("0.1.0-1+ba9876543210")),
+      listRepositories: async () => [],
+      desktopBuild: async () => ({ own, development: false, sibling: own }),
+      restartCore: async () => {
+        replaced = true;
+        old.disconnect();
+      },
+    });
+    source.start();
+    await vi.advanceTimersByTimeAsync(100);
+    flush();
+    expect(source.core.buildCheck()).toMatchObject({ remedy: "restart" });
+    void source.core.confirmRestart();
+    await vi.advanceTimersByTimeAsync(5_000);
+    flush();
+    expect(source.core.startupStore()).toMatchObject({ core: "starting" });
+    return { source, next };
+  }
+
+  it("is waited for past the minute while it answers that it is starting", async () => {
+    const { source, next } = await restarting();
+    try {
+      await vi.advanceTimersByTimeAsync(300_000);
+      flush();
+      expect(source.core.restart()).toEqual({ step: "restarting" });
+      serve(next);
+      await vi.advanceTimersByTimeAsync(2_000);
+      flush();
+      expect(source.core.restart()).toEqual({ step: "idle" });
+      expect(source.core.connection()).toEqual({ state: "live" });
+    } finally {
+      source.stop();
+    }
+  });
+
+  it("gives its reason after ten minutes of starting", async () => {
+    const { source } = await restarting();
+    try {
+      await vi.advanceTimersByTimeAsync(590_000);
+      flush();
+      expect(source.core.restart()).toEqual({ step: "restarting" });
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(startReason(shown(source)?.error).cause).toBe("still_starting");
+      expect(source.core.restart()).toEqual({ step: "idle" });
+    } finally {
+      source.stop();
+    }
+  });
+
+  it("gives its reason at once when it ends while starting", async () => {
+    const { source, next } = await restarting();
+    try {
+      next.emit(
+        JSON.stringify({
+          t: "bye",
+          code: "shutting_down",
+          message: "x",
+          details: {},
+          reconnect_after_ms: null,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(shown(source)?.error).toBeInstanceOf(CoreBye);
+      expect(source.core.restart()).toEqual({ step: "idle" });
+    } finally {
+      source.stop();
+    }
+  });
+});
+
 describe("the bounds of one connection", () => {
   function carrier(openMs: number | null, welcome: boolean): Carrier {
     let frame: ((message: string) => void) | undefined;

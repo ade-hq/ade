@@ -141,7 +141,7 @@ export interface CoreSourceOptions {
   desktopBuild?: () => Promise<DesktopBuild>;
   /** Stops the core and starts its sibling (the desktop bridge's `core_restart`). */
   restartCore?: () => Promise<void>;
-  /** How long a restart waits for the replacement to be live or degraded. */
+  /** How long a restart waits for the replacement's first answer. */
   restartBoundMs?: number;
   /** Keeps why there is no core, once per change; the desktop writes its log. */
   recordReason?: (reason: string) => void;
@@ -181,7 +181,10 @@ const STATUS_BOUND_MS = 30_000;
 const SNAPSHOT_BOUND_MS = 60_000;
 /** A connection that held this long was a working one: its end is news again. */
 const HELD_MS = 60_000;
-/** How long a restart waits for the replacement to be live or degraded. */
+/**
+ * How long a restart waits for the replacement's first answer. From then on
+ * the limits above hold, as for any core that is starting.
+ */
 const RESTART_BOUND_MS = 60_000;
 
 /** A restart whose replacement did not come up as this window's build. */
@@ -280,7 +283,15 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const [roleControl, setRoleControl] = createSignal(false);
   // A replacement can report a degraded store before it can serve subscriptions.
   let replacement:
-    { own: string; settle: (failure: Error | null) => void } | undefined;
+    | {
+        own: string;
+        settle: (failure: Error | null) => void;
+        /** It did connect, though it may still be starting. */
+        answered: boolean;
+        /** Ends the wait for its first answer. */
+        timer?: ReturnType<typeof setTimeout>;
+      }
+    | undefined;
 
   async function readDesktop(): Promise<DesktopBuild | null> {
     if (!options.desktopBuild) return null;
@@ -346,6 +357,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       );
       requireCurrent(connected);
       setStartupStore(readStoreStartup(status));
+      if (replacement && status.core.state !== "stopping") {
+        replacement.answered = true;
+        clearTimeout(replacement.timer);
+      }
       if (status.core.state === "ready" || status.core.state === "degraded")
         return status;
       if (status.core.state !== "starting" || Date.now() > deadline)
@@ -445,6 +460,9 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           ended && problem instanceof CoreNotReady ? ended : problem;
         connected?.close();
         if (client === connected) client = undefined;
+        // The replacement did start, and then it failed: that is a window
+        // without a core, whose own reason and tries say more.
+        if (replacement?.answered) replacement.settle(null);
         if (stopped) return;
         const retryInMs = Math.min(10_000, 1_000 * 2 ** Math.min(attempt, 4));
         if (error instanceof ClosedHere) {
@@ -909,30 +927,33 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         return;
       }
       setRestart({ step: "restarting" });
-      const outcome = new Promise<Error | null>((settle) => {
-        replacement = { own, settle };
+      let settle: (failure: Error | null) => void = () => undefined;
+      const outcome = new Promise<Error | null>((resolve) => {
+        settle = resolve;
       });
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      const waiting: NonNullable<typeof replacement> = {
+        own,
+        settle,
+        answered: false,
+      };
+      replacement = waiting;
       try {
         await options.restartCore();
         // The old connection ends with the old core; connect to the new one at once.
         wake.resolve();
-        const failure = await Promise.race([
-          outcome,
-          new Promise<Error>((resolve) => {
-            timer = setTimeout(
-              () => resolve(new RestartIncomplete("timeout", null)),
-              options.restartBoundMs ?? RESTART_BOUND_MS,
-            );
-          }),
-        ]);
+        if (!waiting.answered)
+          waiting.timer = setTimeout(
+            () => settle(new RestartIncomplete("timeout", null)),
+            options.restartBoundMs ?? RESTART_BOUND_MS,
+          );
+        const failure = await outcome;
         setRestart(
           failure ? { step: "failed", error: failure } : { step: "idle" },
         );
       } catch (error) {
         setRestart({ step: "failed", error });
       } finally {
-        clearTimeout(timer);
+        clearTimeout(waiting.timer);
         replacement = undefined;
       }
     },
