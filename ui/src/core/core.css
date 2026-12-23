@@ -65,6 +65,21 @@
   margin: 0;
 }
 
+.launch-refusal {
+  justify-items: start;
+  gap: var(--space-2);
+}
+
+.launch-refusal .muted {
+  color: var(--text-muted);
+}
+
+.launch-refusal button {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .core-error-detail {
   color: var(--text-muted);
   font-family: var(--font-terminal);

@@ -67,6 +67,7 @@ import {
   useControlActions,
 } from "./ApprovalRows";
 import { accountName, changedAccount } from "./launch-account";
+import { StartError } from "./StartError";
 import { createAction, ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
@@ -239,7 +240,8 @@ export function SingleAgent(props: {
           </Show>
           <Show when={props.controls.operationError()}>
             {(error) => (
-              <ErrorMessage
+              <StartError
+                controls={props.controls}
                 error={error()}
                 texts={() => adoptionReason(error())}
               />

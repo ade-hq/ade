@@ -51,7 +51,7 @@ import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
 import type { RoleLanguage } from "./answer-language";
-import { ErrorMessage, Progress, createAction } from "./parts";
+import { Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
 import {
@@ -62,12 +62,8 @@ import {
   UnreadMail,
   accountLimitLabel,
 } from "./RoleTabHeader";
-import {
-  LaunchRefusal,
-  accountName,
-  launchErrorText,
-  type AttemptedLaunch,
-} from "./launch-account";
+import type { AttemptedLaunch } from "./launch-account";
+import { StartError } from "./StartError";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
@@ -149,6 +145,13 @@ type ManagedLaunch =
       onSuccess?: (result: Result<"agent.start">) => void;
     }
   | { op: "agent.relaunch"; args: Args<"agent.relaunch"> };
+
+/** A replacement or its answer on its way to the core, or the last refusal. */
+type HandoverWork = {
+  running: boolean;
+  error?: unknown;
+  attempted?: Extract<AttemptedLaunch, { op: "agent.relaunch" }>;
+};
 
 type ManagedRefusal = {
   reason: "client_version" | "package_unavailable";
@@ -563,12 +566,9 @@ export function createProjectTerminals(
   // agent's pause or its note takes minutes, and «Остановить» stays available
   // meanwhile (handover.md 3.1).
   const [handoverWork, setHandoverWork] = createSignal<
-    ReadonlyMap<string, { running: boolean; error?: unknown }>
+    ReadonlyMap<string, HandoverWork>
   >(new Map());
-  const setWork = (
-    roleId: string,
-    work: { running: boolean; error?: unknown } | undefined,
-  ) =>
+  const setWork = (roleId: string, work: HandoverWork | undefined) =>
     setHandoverWork((held) => {
       const next = new Map(held);
       if (work) next.set(roleId, work);
@@ -615,7 +615,15 @@ export function createProjectTerminals(
       (error: unknown) => {
         setWork(
           roleId,
-          handlers.onFailure ? undefined : { running: false, error },
+          handlers.onFailure
+            ? undefined
+            : {
+                running: false,
+                error,
+                ...(op === "agent.relaunch" && "session" in args
+                  ? { attempted: { op, args } }
+                  : {}),
+              },
         );
         setHandoverTick((count) => count + 1);
         handlers.onFailure?.(error);
@@ -689,7 +697,10 @@ export function createProjectTerminals(
     /** The role whose account its person wants to choose; its header opens the list. */
     accountAsked,
     askAccount(roleId: string | undefined) {
-      if (roleId) action.clear();
+      if (roleId) {
+        action.clear();
+        setWork(roleId, undefined);
+      }
       setAccountAsked(roleId);
     },
     busy,
@@ -712,6 +723,8 @@ export function createProjectTerminals(
       Boolean(handoverWork().get(roleId)?.running),
     /** The last handover operation of the role that the core refused. */
     handoverError: (roleId: string) => handoverWork().get(roleId)?.error,
+    /** The replacement that error refused. */
+    handoverAttempt: (roleId: string) => handoverWork().get(roleId)?.attempted,
     clearHandoverError: (roleId: string) => setWork(roleId, undefined),
     restoredRoles: core.restoredRoles,
     worktreeSandbox: () => core.worktreeSandbox?.(),
@@ -859,29 +872,17 @@ export function ProjectTerminals(props: {
     const program = props.controls.attemptedAgent();
     return program ? agentLaunchError(program, action.error()) : null;
   };
-  const accountError = () =>
-    props.controls.attemptedLaunch() &&
-    launchErrorText(props.controls.operationError(), (id) =>
-      accountName(props.controls.accounts(), id),
-    );
   const operationError = () => (
     <Show when={props.controls.operationError()}>
       {(error) => (
         <Show
           when={launchError()}
           fallback={
-            <Show
-              when={accountError()}
-              fallback={<ErrorMessage error={error()} texts={moveErrorText} />}
-            >
-              {(line) => (
-                <LaunchRefusal
-                  controls={props.controls}
-                  error={error()}
-                  line={line()}
-                />
-              )}
-            </Show>
+            <StartError
+              controls={props.controls}
+              error={error()}
+              texts={moveErrorText}
+            />
           }
         >
           {(message) => (

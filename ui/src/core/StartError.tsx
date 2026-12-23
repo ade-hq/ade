@@ -1,0 +1,164 @@
+// The error of a start. When the account the person chose cannot start, or it changed since the form
+// showed it, nothing has started, and the person decides what to do (accounts.md 3.4).
+import { Show } from "solid-js";
+import { strings } from "../strings";
+import type { ErrorTexts } from "./errors";
+import {
+  accountName,
+  createLaunchPreview,
+  details,
+  launchErrorText,
+  type AttemptedLaunch,
+} from "./launch-account";
+import { ErrorMessage } from "./parts";
+import type { ProjectTerminalActions } from "./ProjectTerminals";
+
+const text = strings.core.launchAccount;
+
+/** The person's account cannot start, or the account changed: nothing started, and what to do. */
+function LaunchRefusal(props: {
+  controls: ProjectTerminalActions;
+  error: unknown;
+  line: string;
+  /** The refused request; without it the refusal offers no start by the plan. */
+  attempted: AttemptedLaunch | undefined;
+  /** Sends the request again by the plan, on the account the button names. */
+  byPlan: (plan: ByPlan) => void;
+}) {
+  const name = (id: string) => accountName(props.controls.accounts(), id);
+  const role = () => {
+    const { chosen_by, role_id } = details(props.error);
+    return chosen_by === "person" && typeof role_id === "string"
+      ? role_id
+      : undefined;
+  };
+  const planned = createLaunchPreview({
+    actions: props.controls.accounts,
+    args: () => {
+      const role_id = role();
+      const attempted = props.attempted;
+      if (!role_id || !attempted) return undefined;
+      const project_id = props.controls.projectId();
+      if (attempted.op === "agent.start")
+        return { project_id, role_id, session: "new" };
+      const { session, client, model, effort } = attempted.args;
+      return {
+        project_id,
+        role_id,
+        session,
+        ...(client ? { client } : {}),
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+      };
+    },
+    version: () => props.controls.accounts()?.list(),
+  });
+  const next = () => planned.preview()?.next?.account_id;
+  const hasTab = () =>
+    props.controls.terminals().some((tab) => tab.agent?.role_id === role());
+  return (
+    <div class="core-error launch-refusal" role="alert">
+      <p>{props.line}</p>
+      <Show when={role()}>
+        {(roleId) => (
+          <>
+            <Show
+              when={next()}
+              fallback={
+                <Show when={planned.preview()}>
+                  <p>{text.planNoRoom}</p>
+                </Show>
+              }
+            >
+              {(account) => (
+                <>
+                  <button
+                    type="button"
+                    class="primary"
+                    disabled={props.controls.busy()}
+                    onClick={() =>
+                      props.byPlan({
+                        by_plan: true,
+                        expect_account_id: account(),
+                      })
+                    }
+                  >
+                    {text.startByPlan(name(account()))}
+                  </button>
+                  <p class="muted">{text.startByPlanNote}</p>
+                </>
+              )}
+            </Show>
+            <Show when={hasTab()}>
+              <button
+                type="button"
+                class="quiet"
+                disabled={props.controls.busy()}
+                onClick={() => props.controls.askAccount(roleId())}
+              >
+                {text.chooseAnother}
+              </button>
+            </Show>
+          </>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+type ByPlan = { by_plan: true; expect_account_id: string };
+
+/** The error of a start or a relaunch: a refusal about its account offers what to do. */
+export function StartError(props: {
+  controls: ProjectTerminalActions;
+  error: unknown;
+  texts?: ErrorTexts;
+  note?: string;
+  /** Both for a request that did not go through `mutateRole`, as a replacement does not. */
+  attempted?: AttemptedLaunch;
+  byPlan?: (plan: ByPlan) => void;
+}) {
+  const attempted = () =>
+    props.byPlan ? props.attempted : props.controls.attemptedLaunch();
+  const line = () =>
+    launchErrorText(props.error, (id) =>
+      accountName(props.controls.accounts(), id),
+    );
+  const again = (plan: ByPlan) => {
+    if (props.byPlan) {
+      props.byPlan(plan);
+      return;
+    }
+    const launch = attempted();
+    if (launch?.op === "agent.start")
+      props.controls.mutateRole(
+        launch.op,
+        { ...launch.args, ...plan },
+        launch.onSuccess,
+      );
+    else if (launch)
+      props.controls.mutateRole(launch.op, { ...launch.args, ...plan });
+  };
+  return (
+    <Show
+      when={line()}
+      fallback={
+        <ErrorMessage
+          error={props.error}
+          texts={props.texts}
+          note={props.note}
+        />
+      }
+    >
+      {(words) => (
+        <LaunchRefusal
+          controls={props.controls}
+          error={props.error}
+          line={words()}
+          attempted={attempted()}
+          byPlan={again}
+        />
+      )}
+    </Show>
+  );
+}

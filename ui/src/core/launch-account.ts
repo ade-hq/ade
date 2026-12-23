@@ -1,11 +1,10 @@
 // The account a role starts on in a project with a plan (accounts.md 3.4): said before the press,
-// sent with it, and what a refusal offers when the account the person chose cannot start.
-import { Show, createEffect, createSignal } from "solid-js";
+// sent with it, and the words of a refusal about it.
+import { createEffect, createSignal } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import { strings } from "../strings";
-import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.core.launchAccount;
 
@@ -154,7 +153,8 @@ export function launchLine(
     : text.same(account);
 }
 
-function details(error: unknown): Record<string, unknown> {
+/** What the core says about a refusal; empty for any other failure. */
+export function details(error: unknown): Record<string, unknown> {
   return error instanceof CoreError ? error.payload.details : {};
 }
 
@@ -189,98 +189,3 @@ export type AttemptedLaunch =
       onSuccess?: (result: Result<"agent.start">) => void;
     }
   | { op: "agent.relaunch"; args: Args<"agent.relaunch"> };
-
-/** The person's account cannot start, or the account changed: nothing started, and what to do. */
-export function LaunchRefusal(props: {
-  controls: ProjectTerminalActions;
-  error: unknown;
-  line: string;
-}) {
-  const name = (id: string) => accountName(props.controls.accounts(), id);
-  const role = () => {
-    const { chosen_by, role_id } = details(props.error);
-    return chosen_by === "person" && typeof role_id === "string"
-      ? role_id
-      : undefined;
-  };
-  const planned = createLaunchPreview({
-    actions: props.controls.accounts,
-    args: () => {
-      const role_id = role();
-      const attempted = props.controls.attemptedLaunch();
-      if (!role_id || !attempted) return undefined;
-      const project_id = props.controls.projectId();
-      if (attempted.op === "agent.start")
-        return { project_id, role_id, session: "new" };
-      const { session, client, model, effort } = attempted.args;
-      return {
-        project_id,
-        role_id,
-        session,
-        ...(client ? { client } : {}),
-        ...(model ? { model } : {}),
-        ...(effort ? { effort } : {}),
-      };
-    },
-    version: () => props.controls.accounts()?.list(),
-  });
-  const next = () => planned.preview()?.next?.account_id;
-  const startByPlan = (account: string) => {
-    const attempted = props.controls.attemptedLaunch();
-    if (!attempted) return;
-    const plan = { by_plan: true, expect_account_id: account };
-    if (attempted.op === "agent.start")
-      props.controls.mutateRole(
-        attempted.op,
-        { ...attempted.args, ...plan },
-        attempted.onSuccess,
-      );
-    else
-      props.controls.mutateRole(attempted.op, { ...attempted.args, ...plan });
-  };
-  const hasTab = () =>
-    props.controls.terminals().some((tab) => tab.agent?.role_id === role());
-  return (
-    <div class="core-error launch-refusal" role="alert">
-      <p>{props.line}</p>
-      <Show when={role()}>
-        {(roleId) => (
-          <>
-            <Show
-              when={next()}
-              fallback={
-                <Show when={planned.preview()}>
-                  <p>{text.planNoRoom}</p>
-                </Show>
-              }
-            >
-              {(account) => (
-                <>
-                  <button
-                    type="button"
-                    class="primary"
-                    disabled={props.controls.busy()}
-                    onClick={() => startByPlan(account())}
-                  >
-                    {text.startByPlan(name(account()))}
-                  </button>
-                  <p class="muted">{text.startByPlanNote}</p>
-                </>
-              )}
-            </Show>
-            <Show when={hasTab()}>
-              <button
-                type="button"
-                class="quiet"
-                disabled={props.controls.busy()}
-                onClick={() => props.controls.askAccount(roleId())}
-              >
-                {text.chooseAnother}
-              </button>
-            </Show>
-          </>
-        )}
-      </Show>
-    </div>
-  );
-}

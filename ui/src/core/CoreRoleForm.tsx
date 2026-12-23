@@ -32,7 +32,8 @@ import {
   planItem,
   shownAccount,
 } from "./launch-account";
-import { ErrorMessage, Progress } from "./parts";
+import { StartError } from "./StartError";
+import { Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 // Match the clients the core can launch as managed roles.
@@ -408,7 +409,9 @@ export function CoreRoleForm(props: {
             >
               <Show
                 when={resume() && adoptionReason(error())}
-                fallback={<ErrorMessage error={error()} />}
+                fallback={
+                  <StartError controls={props.controls} error={error()} />
+                }
               >
                 {(message) => (
                   <p class="core-error" role="alert">

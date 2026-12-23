@@ -73,11 +73,11 @@ import { handoverErrorText, runningLine, unfinished } from "./handover";
 import {
   accountName,
   createLaunchPreview,
-  launchErrorText,
   launchLine,
   shownArgs,
   type LaunchSession,
 } from "./launch-account";
+import { StartError } from "./StartError";
 import { AnswerLanguageField, WorktreeSandboxField } from "./RoleControl";
 import {
   languageName,
@@ -89,7 +89,7 @@ import {
 import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
-import { ErrorMessage, LiftHoldLink } from "./parts";
+import { LiftHoldLink } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
@@ -2098,13 +2098,21 @@ export function RoleTabHeader(props: {
       </Show>
       <Show when={handoverError()}>
         {(error) => (
-          <ErrorMessage
+          <StartError
+            controls={props.controls}
             error={error()}
-            texts={(code, details) =>
-              launchErrorText(error(), nameOf) ??
-              handoverErrorText(code, details)
-            }
+            texts={handoverErrorText}
             note={handoverErrorNote()}
+            attempted={props.controls.handoverAttempt(agent().role_id)}
+            byPlan={(plan) => {
+              const refused = props.controls.handoverAttempt(agent().role_id);
+              if (!refused) return;
+              setReplaced(refused.args.expect_generation);
+              props.controls.runHandover(agent().role_id, refused.op, {
+                ...refused.args,
+                ...plan,
+              });
+            }}
           />
         )}
       </Show>
