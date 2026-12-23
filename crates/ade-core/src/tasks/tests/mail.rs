@@ -762,9 +762,15 @@ fn restart(core: Core) -> Core {
     restart_with(core, Vec::new())
 }
 
-fn restart_with(mut core: Core, sinks: Vec<Arc<dyn TraceSink>>) -> Core {
-    let root = std::mem::replace(&mut core.root, tempfile::tempdir().unwrap());
-    drop(core);
+fn restart_with(core: Core, sinks: Vec<Arc<dyn TraceSink>>) -> Core {
+    let Core {
+        service,
+        running,
+        root,
+        ..
+    } = core;
+    drop(service);
+    drop(running);
     let canonical = root.path().canonicalize().unwrap();
     let mut config = FakeConfig::new(&canonical);
     config.trace_sinks = sinks;
@@ -782,11 +788,10 @@ fn restart_with(mut core: Core, sinks: Vec<Arc<dyn TraceSink>>) -> Core {
     });
     let service = receive.recv_timeout(BOUND).unwrap();
     Core {
-        root,
         service,
-        lifetime,
+        running: Running::new(lifetime, thread),
         machine,
-        thread: Some(thread),
+        root,
     }
 }
 
@@ -1026,9 +1031,10 @@ fn an_ordered_stop_answers_a_waiting_call_at_once_and_does_not_wait_for_it() {
         .await
         .expect("an open wait holds a request guard");
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let lifetime = core.lifetime.clone();
+        let lifetime = core.running.lifetime.clone();
+        drop(core.service);
         let started = Instant::now();
-        let stop = tokio::task::spawn_blocking(move || lifetime.stop(BOUND).map(|_| ()));
+        let stop = tokio::task::spawn_blocking(move || lifetime.stop(BOUND));
         let waited = loop {
             let message = owner.read().await;
             if message["id"] == 900 {
@@ -1038,7 +1044,7 @@ fn an_ordered_stop_answers_a_waiting_call_at_once_and_does_not_wait_for_it() {
         // Sooner than the core's drain of requests would give up on it.
         assert!(started.elapsed() < SECOND);
         assert_eq!(waited["error"]["code"], "shutting_down", "{waited}");
-        stop.await.unwrap().unwrap();
+        assert_eq!(stop.await.unwrap().unwrap(), Stopped::Graceful);
     });
 }
 
@@ -1741,7 +1747,7 @@ async fn slow_cli(core: &Core, proof: &str) -> (Client, tokio::sync::oneshot::Se
         pid: Some(std::process::id()),
         parent: None,
     };
-    tokio::spawn(ipc::connection(core.service.clone(), carrier, auth, BOUND));
+    core.spawn(ipc::connection(core.service.clone(), carrier, auth, BOUND));
     client.welcome = client.read().await;
     assert_eq!(client.welcome["t"], "welcome");
     (client, release)

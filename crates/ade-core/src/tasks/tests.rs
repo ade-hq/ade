@@ -7,7 +7,7 @@ use std::{
 };
 
 use ade_platform::{
-    CoreLifetime,
+    CoreLifetime, Stopped,
     fake::{self, FakeConfig, ProcCtx},
 };
 use rusqlite::{Connection, params};
@@ -37,12 +37,44 @@ mod sprints;
 const BOUND: Duration = Duration::from_secs(8);
 const FEATURES: [&str; 2] = ["agents", "tasks"];
 
+/// The service goes first: the core lets go of the instance lock with its last holder, and
+/// `running` waits for that.
 struct Core {
-    root: tempfile::TempDir,
     service: Arc<Service>,
-    lifetime: Arc<dyn CoreLifetime>,
+    running: Running,
     machine: fake::FakeHandle,
+    root: tempfile::TempDir,
+}
+
+/// The thread of a core. Its drop stops the core, which has to end by itself in time.
+pub(super) struct Running {
+    lifetime: Arc<dyn CoreLifetime>,
     thread: Option<JoinHandle<Result<(), StartError>>>,
+}
+
+impl Running {
+    pub(super) fn new(
+        lifetime: Arc<dyn CoreLifetime>,
+        thread: JoinHandle<Result<(), StartError>>,
+    ) -> Self {
+        Self {
+            lifetime,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let stopped = self.lifetime.stop(BOUND).unwrap();
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap().unwrap();
+        }
+        // A second panic would end the whole test run and hide the first.
+        if !thread::panicking() {
+            assert_ne!(stopped, Stopped::Forced, "the core did not stop by itself");
+        }
+    }
 }
 
 impl Core {
@@ -145,12 +177,17 @@ impl Core {
         });
         let service = receive.recv_timeout(BOUND).unwrap();
         Self {
-            root,
             service,
-            lifetime,
+            running: Running::new(lifetime, thread),
             machine,
-            thread: Some(thread),
+            root,
         }
+    }
+
+    /// Runs a connection where the core runs its own. On the test's runtime it would hold the
+    /// service for as long as the stop blocks that runtime.
+    fn spawn(&self, connection: impl Future<Output = ()> + Send + 'static) {
+        self.service.runtime_handle.get().unwrap().spawn(connection);
     }
 
     fn seed_project(&self, key: &str) -> String {
@@ -214,7 +251,7 @@ impl Core {
             hello["auth"] = auth;
         }
         client.send(hello);
-        tokio::spawn(ipc::connection(
+        self.spawn(ipc::connection(
             self.service.clone(),
             MemoryCarrier { receive, send },
             auth,
@@ -228,15 +265,6 @@ impl Core {
     async fn owner(&self, features: &[&str]) -> Client {
         self.connect(Authentication::Peer(None), None, features)
             .await
-    }
-}
-
-impl Drop for Core {
-    fn drop(&mut self) {
-        self.lifetime.stop(BOUND).unwrap();
-        if let Some(thread) = self.thread.take() {
-            thread.join().unwrap().unwrap();
-        }
     }
 }
 
