@@ -2858,6 +2858,27 @@ test.describe("account move", () => {
           .getByRole("tab", { name: new RegExp(stopped.title) })
           .click();
         await expect(form).toHaveCount(0);
+        if (width !== 390) continue;
+
+        // By touch: the cross closes the panel, then both are in reach.
+        await header.getByRole("button", { name: "Ещё действия" }).click();
+        await header.getByRole("button", { name: action, exact: true }).click();
+        await form.getByRole("button", { name: "Закрыть параметры" }).click();
+        await expect(form).toHaveCount(0);
+        await other.click();
+        await expect(other).toHaveAttribute("aria-selected", "true");
+        const otherRole = page
+          .getByRole("tabpanel")
+          .getByRole("region", { name: "Другая роль", exact: true });
+        const more = otherRole.getByRole("button", { name: "Ещё действия" });
+        await more.click();
+        await expect(
+          otherRole.getByRole("group", { name: "Ещё действия" }),
+        ).toBeVisible();
+        await more.click();
+        await page
+          .getByRole("tab", { name: new RegExp(stopped.title) })
+          .click();
       }
     });
 
