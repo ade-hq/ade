@@ -550,12 +550,32 @@ pub(super) fn inspect_checkout(
 /// and removes it with the worktree; `move`, `repair`, `lock` and a change of branch leave it
 /// alone, and a copy that keeps modification times keeps this one. None when it cannot be read.
 fn admin_written(admin_dir: &Path) -> Option<Millis> {
-    let written = std::fs::metadata(admin_dir.join("commondir"))
-        .and_then(|file| file.modified())
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
-    i64::try_from(written.as_millis()).ok()
+    millis(std::fs::metadata(admin_dir.join("commondir")).and_then(|file| file.modified()))
+}
+
+fn millis(time: std::io::Result<std::time::SystemTime>) -> Option<Millis> {
+    let since = time.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
+}
+
+/// Whether a common directory with the project's recorded file id is the project's own (§4.3).
+/// Linux can give a freed inode to the next directory, so it must also have been made no later
+/// than the project last saw its own. Git makes this directory once, while ordinary work rewrites
+/// every file it keeps there. A restored copy is made later, but it has another file id, and
+/// reconciliation renews the main row's `seen_at` when it stores that id. A creation time that
+/// cannot be read proves nothing.
+pub(crate) fn is_recorded_repository(
+    project: &ProjectRecord,
+    rows: &[WorktreeRecord],
+    common_dir: &Path,
+) -> bool {
+    let seen = rows
+        .iter()
+        .filter(|row| row.location == Location::Main)
+        .filter_map(|row| row.seen_at)
+        .fold(project.added_at, Millis::max);
+    millis(std::fs::metadata(common_dir).and_then(|dir| dir.created()))
+        .is_some_and(|made| made <= seen)
 }
 
 /// The time to store with a checkout just inspected. A network folder stamps files by its server's
