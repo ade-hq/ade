@@ -136,7 +136,8 @@
 }
 
 .handover-receives h6,
-.handover-pack h6 {
+.handover-pack h6,
+.handover-profile h6 {
   margin: 0;
   font-size: var(--text-sm);
   font-weight: 650;
@@ -446,7 +447,6 @@
   overflow-wrap: break-word;
 }
 
-.handover-profile h6,
 .handover-profile p,
 .handover-profile-impact,
 .handover-profile-impact dd {
