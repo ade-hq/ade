@@ -785,14 +785,14 @@ for (const width of [390, 1440]) {
       await choose(page, form, text.account, text.asking);
       await answerIsLate(page);
       await expect(sentence).toHaveCount(0);
-      const { before, after } = await pressThroughAnswer(
+      const moved = await pressThroughAnswer(
         page,
         form.locator('button[type="submit"]'),
         () => frame("pressed"),
       );
       await expect(sentence).toHaveText(text.question);
       await frame("released");
-      expect(after).toEqual(before);
+      expect(moved).toBeLessThan(1);
       await expect.poll(() => sentTimes(page, "agent.start")).toBe(1);
     };
 

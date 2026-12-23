@@ -90,22 +90,27 @@ export const sentTimes = (page: Page, op: string) =>
 
 /**
  * Presses the button with the mouse, lets the answer come before the release
- * and says where the button stood before it and after it.
+ * and says how far the button went meanwhile. The button stands at the bottom
+ * of the window: a line that comes above the window moves nothing in it.
  */
 export async function pressThroughAnswer(
   page: Page,
   button: Locator,
-  whilePressed?: () => Promise<void>,
+  whilePressed: () => Promise<void>,
 ) {
+  // A pressed button is drawn smaller around the same middle.
+  const middle = async () => {
+    const box = await button.boundingBox();
+    if (!box) throw new Error("Nothing to press");
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  await button.scrollIntoViewIfNeeded();
-  await expect(button).toBeEnabled();
-  const before = await button.boundingBox();
-  if (!before) throw new Error("Nothing to press");
-  await page.mouse.move(
-    before.x + before.width / 2,
-    before.y + before.height / 2,
+  await button.evaluate((element) =>
+    element.scrollIntoView({ block: "end", behavior: "instant" }),
   );
+  await expect(button).toBeEnabled();
+  const before = await middle();
+  await page.mouse.move(before.x, before.y);
   await page.mouse.down();
   await page.evaluate(async () => {
     (window as unknown as LateWindow).ADE_LATE_ANSWERS.answer();
@@ -113,8 +118,8 @@ export async function pressThroughAnswer(
     for (let frame = 0; frame < 10; frame++)
       await new Promise((done) => requestAnimationFrame(done));
   });
-  const after = await button.boundingBox();
-  await whilePressed?.();
+  const after = await middle();
+  await whilePressed();
   await page.mouse.up();
-  return { before, after };
+  return Math.hypot(after.x - before.x, after.y - before.y);
 }

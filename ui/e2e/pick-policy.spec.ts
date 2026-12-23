@@ -19,6 +19,7 @@ import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   addLateAnswers,
   answerIsLate,
+  holdAnswers,
   pressThroughAnswer,
   sentTimes,
 } from "./support/late-answer";
@@ -1908,47 +1909,90 @@ test("shows a failed policy load and opens the editor for retry", async ({
   await expect(disclosure).toHaveJSProperty("open", true);
 });
 
-// ADE-567: the clients' model lists come while the rules are being saved. The
-// rows change under them, and «Проверить и сохранить» stays under the finger.
+// ADE-567: what the core answers while a button of the rules is down waits for
+// the release, so the button stays under the finger.
 for (const width of [390, 1440]) {
-  test(`saves the rules when a model list comes during the press at ${width}px`, async ({
-    page,
-  }, info) => {
-    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+  test.describe(`rules pressed as the core answers, ${width}px`, () => {
+    test.use({ viewport: { width, height: width === 390 ? 844 : 900 } });
     const text = labels.ru;
-    await addLateAnswers(page, "account.model_options");
-    const editor = await open(page, "ru", "valid", {
-      policy: shortPolicy(),
-      collide: false,
-    });
-    const frame = (moment: string) =>
-      shot(page, {
-        path: info.outputPath(`ade-567-rules-${moment}-ru-${width}.png`),
-        animations: "disabled",
+    const raiseSecond = (editor: Locator) =>
+      editor
+        .locator('[data-pick-kind="standing"]')
+        .getByRole("group", { name: `${text.row} 2` })
+        .getByRole("button", { name: text.moveUp, exact: true })
+        .press("Enter");
+    const frames =
+      (page: Page, info: TestInfo, name: string) => (moment: string) =>
+        shot(page, {
+          path: info.outputPath(`ade-567-${name}-${moment}-ru-${width}.png`),
+          animations: "disabled",
+        });
+
+    test("a model list comes under «Save»", async ({ page }, info) => {
+      const policy = shortPolicy();
+      const [rule] = policy.kinds.client;
+      // A listed model loses the line with its ID, which shows on the wide
+      // screen; the source of an unlisted one takes a second line on the phone.
+      policy.kinds.client = [rule!, { ...rule!, model: "fixture-unlisted" }];
+      await addLateAnswers(page, "account.model_options");
+      const editor = await open(page, "ru", "valid", {
+        policy,
+        collide: false,
       });
-    const standing = editor.locator('[data-pick-kind="standing"]');
-    await standing
-      .getByRole("group", { name: `${text.row} 2` })
-      .getByRole("button", { name: text.moveUp, exact: true })
-      .press("Enter");
-    await answerIsLate(page);
-    const source = standing.locator(".pick-rule-source").first();
-    await expect(source).toHaveText("Нет вариантов из аккаунта по умолчанию.");
-    const { before, after } = await pressThroughAnswer(
-      page,
-      editor.getByRole("button", { name: text.save, exact: true }),
-      async () => {
-        await frame("pressed");
-      },
-    );
-    await expect(source).toHaveText(
-      `Варианты из аккаунта клиента по умолчанию (${primaryAccount.label}).`,
-    );
-    await frame("released");
-    expect(after).toEqual(before);
-    await expect.poll(() => sentTimes(page, "pick.policy.replace")).toBe(1);
-    await expect(
-      editor.getByText(text.repaired, { exact: true }),
-    ).toBeVisible();
+      const frame = frames(page, info, "rules");
+      await raiseSecond(editor);
+      await answerIsLate(page);
+      const source = editor
+        .locator('[data-pick-kind="client"] .pick-rule-source')
+        .last();
+      await expect(source).toHaveText(
+        "Нет вариантов из аккаунта по умолчанию.",
+      );
+      const moved = await pressThroughAnswer(
+        page,
+        editor.getByRole("button", { name: text.save, exact: true }),
+        () => frame("pressed").then(() => undefined),
+      );
+      await expect(source).toHaveText(
+        `Варианты из аккаунта клиента по умолчанию (${primaryAccount.label}).`,
+      );
+      await frame("released");
+      expect(moved).toBeLessThan(1);
+      await expect.poll(() => sentTimes(page, "pick.policy.replace")).toBe(1);
+      await expect(
+        editor.getByText(text.repaired, { exact: true }),
+      ).toBeVisible();
+    });
+
+    // A save locks the buttons, but not the heading of the rules in JSON.
+    test("a conflict comes under the JSON heading", async ({ page }, info) => {
+      await addLateAnswers(page);
+      const editor = await open(page, "ru", "valid", {
+        policy: shortPolicy(),
+        collide: true,
+      });
+      const frame = frames(page, info, "conflict");
+      await raiseSecond(editor);
+      await holdAnswers(page, "pick.policy.replace");
+      await editor
+        .getByRole("button", { name: text.save, exact: true })
+        .click();
+      await answerIsLate(page);
+      await expect(editor.locator("#pick-policy-status")).toBeVisible();
+      const conflict = editor
+        .getByRole("status")
+        .filter({ hasText: text.conflict });
+      await expect(conflict).toHaveCount(0);
+      const disclosure = editor.locator(".pick-policy-advanced");
+      const moved = await pressThroughAnswer(
+        page,
+        disclosure.locator("summary"),
+        () => frame("pressed").then(() => undefined),
+      );
+      await expect(conflict).toBeVisible();
+      await expect(disclosure).toHaveJSProperty("open", true);
+      await frame("released");
+      expect(moved).toBeLessThan(1);
+    });
   });
 }
