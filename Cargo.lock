@@ -33,6 +33,8 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit",
+ "tracing",
+ "tracing-subscriber",
  "tungstenite",
  "unicode-normalization",
  "url",
