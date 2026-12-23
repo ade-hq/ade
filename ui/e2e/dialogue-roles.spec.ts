@@ -3,7 +3,13 @@
 // role sent, and unread mail shows on every role, the ones that nothing can wake
 // included. Captured in Russian and English at the four
 // widths.
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import type {
   Common_AdapterRole,
   Common_Terminal,
@@ -44,6 +50,12 @@ const labels = {
     message: "Сообщение агенту",
     mailTurn: "Уведомление о письме · В работе",
     unread: "Непрочитанные сообщения",
+    counted: {
+      1: ["1 непрочитанное", "1 непрочитанное сообщение"],
+      2: ["2 непрочитанных", "2 непрочитанных сообщения"],
+      21: ["21 непрочитанное", "21 непрочитанное сообщение"],
+    },
+    longWorker: "Разработчик платежей, возвратов и сверки с банком",
     waiting: "Ждёт вас",
     on: "Включено",
     longLead: "Лид команды платежей, возвратов и сверки с банком",
@@ -72,6 +84,12 @@ const labels = {
     message: "Message to agent",
     mailTurn: "Inbox notice · Running",
     unread: "Unread mail",
+    counted: {
+      1: ["1 unread", "1 unread message"],
+      2: ["2 unread", "2 unread messages"],
+      21: ["21 unread", "21 unread messages"],
+    },
+    longWorker: "Developer of payments, refunds and bank reconciliation",
     waiting: "Waiting for you",
     on: "On",
     longLead: "Lead of payments, refunds and bank reconciliation",
@@ -442,6 +460,134 @@ for (const language of ["ru", "en"] as const) {
         );
         await frame(page, info, "all-agents", "mail-unwakeable");
       });
+    });
+  }
+}
+
+// ADE-453: the mark says how many messages wait; an older core sends no number.
+const otherTerminal = "01a254bc-f780-7002-8002-5eed00000453";
+
+for (const language of ["ru", "en"] as const) {
+  const text = labels[language];
+  for (const width of [390, 1440]) {
+    test.describe(`unread mail in ${language} at ${String(width)}px`, () => {
+      test.use({
+        locale: text.locale,
+        viewport: { width, height: width === 390 ? 844 : 950 },
+      });
+
+      for (const count of [1, 2, 21, undefined] as const) {
+        const [words, name] = count
+          ? text.counted[count]
+          : [text.unread, text.unread];
+        test(`${String(count ?? "no number")}: the words stand by the role's name`, async ({
+          page,
+        }, info) => {
+          const mail = { unread_mail: true, unread_mail_count: count };
+          const setup = team(language, {
+            ...stopped,
+            ...mail,
+            title: text.longWorker,
+            title_user: text.longWorker,
+          });
+          const { agent: _agent, ...plain } = setup.terminals![0]!;
+          const other: Common_Terminal = {
+            ...plain,
+            id: otherTerminal,
+            title: "fish",
+            title_user: null,
+            shell: { program: "/usr/bin/fish", args: [] },
+            accounts: [],
+            unread_mail: undefined,
+            unread_mail_count: undefined,
+          };
+          const roles = setup.roles!.map((item) =>
+            item.id === leadRole
+              ? { ...item, ...mail, title: text.longLead }
+              : item,
+          );
+          await open(
+            page,
+            language,
+            `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+            { roles, terminals: [...setup.terminals!, other] },
+          );
+          const frame = async (view: string) => {
+            await page.evaluate(() => document.fonts.ready);
+            expect(
+              await page.evaluate(() => document.documentElement.scrollWidth),
+            ).toBeLessThanOrEqual(width);
+            await shot(page, {
+              path: info.outputPath(
+                `ade-453-4-${view}-${String(count ?? "no-number")}-${language}-${String(width)}.png`,
+              ),
+              animations: "disabled",
+            });
+          };
+          /** The mark by a name, both whole and inside their row. */
+          const whole = async (row: Locator, title: Locator) => {
+            const mark = row.getByRole("img", { name, exact: true });
+            await expect(mark).toHaveText(words);
+            await expect(title).toBeVisible();
+            const cut = await row.evaluate((element) => {
+              const mark = element.querySelector(".unread-mail-mark")!;
+              const box = element.getBoundingClientRect();
+              const { left, right } = mark.getBoundingClientRect();
+              return (
+                mark.scrollWidth > mark.clientWidth + 1 ||
+                left < box.left - 1 ||
+                right > box.right + 1
+              );
+            });
+            expect(cut).toBe(false);
+            // The name keeps room for its words beside or over the mark.
+            expect((await title.boundingBox())!.width).toBeGreaterThan(72);
+          };
+
+          const header = page.locator(".role-tab-header");
+          await expect(
+            header.getByRole("img", { name, exact: true }),
+          ).toHaveText(words);
+          await frame("header");
+
+          await page.goto(
+            `/?project=${teamId}&tab=terminals&terminal=${otherTerminal}`,
+          );
+          const tab = page.locator(
+            `.terminal-tab[data-terminal="${workerTerminal}"]`,
+          );
+          await expect(tab).toHaveAttribute("aria-selected", "false");
+          await whole(tab, tab.locator(".terminal-tab-name"));
+          await frame("tab");
+
+          await page.goto(`/?project=${teamId}&tab=agents`);
+          const panel = page.getByRole("tabpanel", { name: text.agents });
+          const rows = panel.locator(".agent-row:has(.unread-mail-mark)");
+          await expect(rows).toHaveCount(2);
+          for (const row of await rows.all())
+            await whole(row, row.locator(".agent-row-name"));
+          if (width === 390)
+            // A phone has the room below: the long name is not cut.
+            expect(
+              await rows
+                .locator(".agent-row-name-text")
+                .evaluateAll(
+                  (names) =>
+                    names.filter(
+                      (item) => item.scrollWidth > item.clientWidth + 1,
+                    ).length,
+                ),
+            ).toBe(0);
+          await frame("agents");
+
+          await page.goto("/?section=agents");
+          const all = page.locator(".agent-row:has(.unread-mail-mark)");
+          await expect(all).toHaveCount(2);
+          for (const row of await all.all())
+            await whole(row, row.locator(".agent-row-name"));
+          await frame("all-agents");
+        });
+      }
     });
   }
 }

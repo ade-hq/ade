@@ -47,6 +47,12 @@ import {
   useRoleSets,
 } from "./RoleControl";
 import { RecoveryForm } from "./RoleRecovery";
+import { hookStatus } from "./hook-status";
+import {
+  HookStatusLine,
+  explainsLaunch,
+  hookReportDue,
+} from "./HookStatusLine";
 import { strings } from "../strings";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import { keepsFollowing, moveSkipText, moveStepText } from "./moves";
@@ -233,6 +239,8 @@ export function RoleTabHeader(props: {
    * would hide what the Dialogue asks for.
    */
   notice?: string;
+  /** The Dialogue in view beside this header asks for the Codex setup itself. */
+  codexNoticeShown?: boolean;
   accountPlan?: ReturnType<typeof useRoleAccountPlan>;
 }) {
   const heading = createUniqueId();
@@ -419,6 +427,20 @@ export function RoleTabHeader(props: {
   };
   // Moves on when a reason the header shows reaches its reset time.
   const [clock, setClock] = createSignal(Date.now());
+  // ADE-413: what the role's launch says about its client's hooks.
+  const hooks = () =>
+    hookStatus({
+      terminal: props.terminal,
+      now: clock(),
+      launchNoticeShown: launch() !== null,
+    });
+  const hookProblem = () => {
+    const { kind, place } = hooks();
+    const inDialogue =
+      props.codexNoticeShown &&
+      (kind === "not_approved" || kind === "not_recognised");
+    return place === "problem" && !inDialogue ? kind : undefined;
+  };
   // The project's share of the role's account, read again when the account's
   // reading or the project's settings change, and at a shown reset time
   // (accounts.md 4.4).
@@ -459,6 +481,9 @@ export function RoleTabHeader(props: {
       .filter((window) => window.reached)
       .map((window) => window.resets_at),
   ];
+  // ADE-423: this session sends no limit reading, so the account's last one
+  // is from before it or from another session, and is not shown as current.
+  const limitUnread = () => agent().notes.includes("statusline_unavailable");
   // ADE-183: the account at its limit, from the session's own stop or a
   // reached window of the reading, until that reset passes. The account has
   // room again once every reached window has reset, so the latest reset shows.
@@ -470,7 +495,13 @@ export function RoleTabHeader(props: {
     const resets = [
       ...(own && current(own.resets_at) ? [own.resets_at] : []),
       ...(readingAccount()?.limits?.windows ?? [])
-        .filter((window) => window.reached && current(window.resets_at))
+        .filter(
+          (window) =>
+            window.reached &&
+            current(window.resets_at) &&
+            // An older reading holds only until the reset it names.
+            (window.resets_at || !limitUnread()),
+        )
         .map((window) => window.resets_at),
     ];
     if (resets.length === 0) return undefined;
@@ -486,15 +517,19 @@ export function RoleTabHeader(props: {
       const limits = limitResets()
         .filter((at): at is string => at != null)
         .map((at) => Date.parse(at));
-      return [gate, reset, ...limits]
+      const report = hookReportDue(hooks(), props.terminal);
+      return [gate, reset, report, ...limits]
         .filter((at): at is number => at != null && at > clock())
         .sort((a, b) => a - b)[0];
     },
     (at) => {
       if (at == null) return;
+      // The longest wait a timer takes. Early, or with the clock set back, the
+      // clock still moves on to `due`, or the same time would set no new timer.
+      const due = Math.min(at, Date.now() + 2_147_483_647);
       const timer = setTimeout(
-        () => setClock(Date.now()),
-        Math.min(2_147_483_647, Math.max(0, at - Date.now())),
+        () => setClock(Math.max(due, Date.now())),
+        Math.max(0, due - Date.now()),
       );
       return () => clearTimeout(timer);
     },
@@ -675,8 +710,10 @@ export function RoleTabHeader(props: {
       ? `${count} · ${text.usageIncomplete}`
       : count;
   };
+  const limitUnknown = () => limitUnread() && !reachedLimit();
   const limit = () => {
     if (reachedLimit()) return text.limitReached;
+    if (limitUnread()) return text.limitUnknown;
     return accountLimitLabel(readingAccount(), clock());
   };
 
@@ -1021,7 +1058,7 @@ export function RoleTabHeader(props: {
           </p>
         )}
       </Show>
-      <Show when={launch()}>
+      <Show when={explainsLaunch(props.terminal) ? null : launch()}>
         {(current) => (
           <LaunchNotice
             launch={current()}
@@ -1029,6 +1066,14 @@ export function RoleTabHeader(props: {
             onOpen={props.onScreen}
           />
         )}
+      </Show>
+      <Show when={hookProblem()}>
+        {(kind) => <HookStatusLine kind={kind()} client={agent().client} />}
+      </Show>
+      <Show when={limitUnknown()}>
+        <p class="role-tab-notice" data-limit="unknown">
+          {text.limitUnread}
+        </p>
       </Show>
     </>
   );
@@ -1276,7 +1321,10 @@ export function RoleTabHeader(props: {
               {props.terminal.title}
             </h5>
             {/* The agent's own region says it has mail, folded or not. */}
-            <UnreadMail shown={props.terminal.unread_mail} />
+            <UnreadMail
+              shown={props.terminal.unread_mail}
+              count={props.terminal.unread_mail_count}
+            />
             {/* The sandbox's stand-in shows the mark of the client it plays. */}
             <ClientName client={agent().client}>
               {props.sandbox
@@ -1298,6 +1346,11 @@ export function RoleTabHeader(props: {
               class="role-tab-state"
               data-state={agent().state}
               data-blocked={blocked() ? "" : undefined}
+              title={
+                hooks().place === "tooltip"
+                  ? text.hookStatus.reported(hooks().reportedAt ?? null)
+                  : undefined
+              }
             >
               {blocked() ?? roleStateLabel(props.terminal)}
             </span>
@@ -1326,7 +1379,9 @@ export function RoleTabHeader(props: {
             </Show>
             <Show when={limit()}>
               {(value) => (
-                <div>
+                <div
+                  class={limitUnknown() ? "role-tab-limit-unknown" : undefined}
+                >
                   <dt>{text.limit}</dt>
                   <dd>{value()}</dd>
                 </div>
@@ -1587,24 +1642,24 @@ export function RoleTabHeader(props: {
               />
             </Match>
             <Match when={replacing()}>
-              <Show when={!props.sandbox}>
-                <WorktreeSandboxField
-                  anchored
-                  value={
-                    replacementSandbox() ??
-                    props.controls.savedSandbox(agent().role_id)
-                  }
-                  busy={props.controls.busy()}
-                  capability={props.controls.worktreeSandbox()}
-                  linked={linkedCheckout()}
-                  fixedCheckout
-                  change={setReplacementSandbox}
-                />
-              </Show>
               <HandoverPanel
                 terminal={props.terminal}
                 controls={props.controls}
                 sandbox={props.sandbox}
+                worktreeSandbox={
+                  <WorktreeSandboxField
+                    anchored
+                    value={
+                      replacementSandbox() ??
+                      props.controls.savedSandbox(agent().role_id)
+                    }
+                    busy={props.controls.busy()}
+                    capability={props.controls.worktreeSandbox()}
+                    linked={linkedCheckout()}
+                    fixedCheckout
+                    change={setReplacementSandbox}
+                  />
+                }
                 blocked={inPanel(
                   () =>
                     busyReason() ??
@@ -1820,15 +1875,20 @@ export function RoleTabHeader(props: {
   );
 }
 
-export function UnreadMail(props: { shown?: boolean }) {
+/** «2 непрочитанных» by a role's name; an older core sends no number. */
+export function UnreadMail(props: { shown?: boolean; count?: number }) {
+  const label = () =>
+    props.count ? text.unreadMailLabel(props.count) : text.unreadMail;
   return (
     <Show when={props.shown}>
       <span
         class="unread-mail-mark"
-        title={text.unreadMail}
+        title={label()}
         role="img"
-        aria-label={text.unreadMail}
-      />
+        aria-label={label()}
+      >
+        {props.count ? text.unreadMailCount(props.count) : text.unreadMail}
+      </span>
     </Show>
   );
 }

@@ -1149,11 +1149,7 @@ fn pm_notice(
     at: i64,
     history: &mut Vec<HistoryRow>,
 ) -> Result<Option<RecoveryMail>> {
-    let policy = store.recovery_policy(&episode.role_id)?;
-    let pm = match policy.and_then(|policy| policy.pm_role_id) {
-        Some(pm) => store.role(&pm)?.map(|role| role.id),
-        None => project_pm(store, &episode.project_id)?.ok().flatten(),
-    };
+    let pm = pm_of(store, &episode.project_id, Some(&episode.role_id))?;
     let mut row = HistoryRow::of(episode, RecoveryHistoryKind::PmNotice, at);
     let Some(pm) = pm else {
         row.reason = Some("no_recipient".into());
@@ -1188,6 +1184,19 @@ fn pm_notice(
         text,
         at,
     }))
+}
+
+/// The PM who hears about a role: the one its recovery policy names, else the
+/// project's one PM.
+pub(crate) fn pm_of(store: &Store, project: &str, role: Option<&str>) -> Result<Option<String>> {
+    let policy = match role {
+        Some(role) => store.recovery_policy(role)?,
+        None => None,
+    };
+    Ok(match policy.and_then(|policy| policy.pm_role_id) {
+        Some(pm) => store.role(&pm)?.map(|role| role.id),
+        None => project_pm(store, project)?.ok().flatten(),
+    })
 }
 
 /// The project's one PM role. `Err(())` when several are configured.

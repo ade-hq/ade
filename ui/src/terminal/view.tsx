@@ -17,6 +17,8 @@ import { ListIcon, UnplugIcon } from "../shell/icons";
 import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
+import { copyText, copyUnasked, programCopy } from "./clipboard";
+import { agentPaste, terminalKey } from "./keys";
 import { terminalOutput, type TerminalOutputAction } from "./output";
 import { screenReaderMode } from "./preferences";
 import { suppressTerminalReplies } from "./queries";
@@ -38,6 +40,9 @@ declare global {
 
 type Status = "detached" | "attaching" | "attached" | "ended" | "error";
 type PanelAction = TerminalOutputAction & { marker?: IMarker };
+
+/** How long the notice says that a program's text is copied. */
+const COPIED_MS = 2_000;
 
 function actionKey(action: PanelAction) {
   const { kind, value, label } = action.item;
@@ -95,6 +100,8 @@ export function TerminalView(props: {
   generation?: number;
   agent?: AgentProgram;
   role?: boolean;
+  /** An agent, not a shell or another program, reads the keys now. */
+  agentRuns?: boolean;
   client: CoreClient;
   label: string;
   focusRequested?: boolean;
@@ -110,6 +117,16 @@ export function TerminalView(props: {
   const agentOutput = () => Boolean(props.role || props.agent);
   const [hasOutput, setHasOutput] = createSignal(false);
   const [inputError, setInputError] = createSignal(false);
+  // A program's copy that waits for a press, or its refusal (ADE-459).
+  const [copyNotice, setCopyNotice] = createSignal<
+    { kind: "offer" | "failed"; text: string } | { kind: "tooLarge" | "copied" }
+  >();
+  const offeredText = () => {
+    const notice = copyNotice();
+    return notice && "text" in notice ? notice.text : undefined;
+  };
+  let liveOutput = false;
+  let programCopies = 0;
   const [size, setSize] = createSignal({ cols: 32, rows: 14 });
   // The PTY takes this view's size only while it owns it (core-ipc 4.5.6).
   const [owner, setOwner] = createSignal(true);
@@ -236,22 +253,60 @@ export function TerminalView(props: {
       linkHandler: agentOutput() ? agentLinkHandler : undefined,
     });
     suppressTerminalReplies(terminal.parser);
+    // A program may write the clipboard, never read it. `liveOutput` keeps an
+    // old copy in a snapshot or a replay, and the other devices, out.
+    terminal.parser.registerOscHandler(52, (data) => {
+      const copy = liveOutput ? programCopy(data) : undefined;
+      if (copy) takeProgramCopy(copy);
+      return true;
+    });
     useWideSigns(terminal);
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(host);
     terminal.textarea?.setAttribute("aria-label", props.label);
     terminal.textarea?.setAttribute("aria-describedby", keyboardHelp);
+    const platform = detectPlatform(navigator);
+    // Ctrl+V in an agent's tab is a paste, but only of text (ADE-459). On a
+    // Mac the paste is Cmd+V, which has no key to send instead: it stays.
+    let keyPastes = false;
+    function onPaste(event: ClipboardEvent) {
+      const fromKey = keyPastes;
+      keyPastes = false;
+      if (
+        platform === "mac" ||
+        !props.agentRuns ||
+        event.clipboardData?.getData("text/plain")
+      )
+        return;
+      // An empty paste says nothing. The agent takes a picture on its own key.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (fromKey) terminal.input(agentPaste, true);
+    }
+    host.addEventListener("paste", onPaste, true);
     terminal.attachCustomKeyEventHandler((event) => {
       if (
         event.type !== "keydown" ||
         event.isComposing ||
-        event.keyCode === 229 ||
-        !event.shiftKey ||
-        event.altKey ||
-        event.metaKey
+        event.keyCode === 229
       )
         return true;
+      const key = terminalKey(event, platform, Boolean(props.agentRuns));
+      if (key?.kind === "agent-paste") {
+        // xterm stays out, and the browser's own paste follows.
+        keyPastes = true;
+        return false;
+      }
+      if (key) {
+        event.preventDefault();
+        if (key.kind === "send") terminal.input(key.data, true);
+        else if (key.kind === "paste") document.execCommand("paste");
+        else if (terminal.hasSelection())
+          void copyText(terminal.getSelection());
+        return false;
+      }
+      if (!event.shiftKey || event.altKey || event.metaKey) return true;
 
       if (event.ctrlKey && event.key === "F6") {
         event.preventDefault();
@@ -266,9 +321,9 @@ export function TerminalView(props: {
         terminal.input("\x0b", true);
         return false;
       }
-      if (props.agent && !event.ctrlKey && event.key === "Enter") {
+      if (props.agentRuns && !event.ctrlKey && event.key === "Enter") {
         event.preventDefault();
-        // The agent TUIs bind Alt+Enter to a newline.
+        // The agent TUIs bind Alt+Enter to a newline. A shell keeps its Enter.
         terminal.input("\x1b\r", true);
         return false;
       }
@@ -514,6 +569,8 @@ export function TerminalView(props: {
       document.fonts.removeEventListener("loadingdone", onFontsLoaded);
       terminal.textarea?.removeEventListener("focus", onFocus);
       host.removeEventListener("pointerdown", onFocus, true);
+      host.removeEventListener("paste", onPaste, true);
+      programCopies++;
       cancelAnimationFrame(resizeFrame);
       cancelAnimationFrame(actionsFrame);
       resizeObserver.disconnect();
@@ -534,6 +591,40 @@ export function TerminalView(props: {
     };
   }
 
+  function takeProgramCopy(copy: { text: string } | "too-large") {
+    const latest = ++programCopies;
+    if (copy === "too-large") {
+      setCopyNotice({ kind: "tooLarge" });
+      return;
+    }
+    setCopyNotice(undefined);
+    void copyUnasked(copy.text).then((copied) => {
+      if (!copied && latest === programCopies)
+        setCopyNotice({ kind: "offer", text: copy.text });
+    });
+  }
+
+  function dismissCopy() {
+    programCopies++;
+    setCopyNotice(undefined);
+    mounted()?.terminal.focus();
+  }
+
+  async function copyOffered(text: string) {
+    const latest = programCopies;
+    const copied = await copyText(text);
+    if (latest !== programCopies) return;
+    if (!copied) {
+      setCopyNotice({ kind: "failed", text });
+      return;
+    }
+    setCopyNotice({ kind: "copied" });
+    mounted()?.terminal.focus();
+    setTimeout(() => {
+      if (latest === programCopies) setCopyNotice(undefined);
+    }, COPIED_MS);
+  }
+
   createEffect(
     () => [mounted()?.terminal, agentOutput()] as const,
     ([terminal, enabled]) => {
@@ -548,6 +639,8 @@ export function TerminalView(props: {
       if (!emulator) return;
       setActionsOpen(false);
       clearActions();
+      programCopies++;
+      setCopyNotice(undefined);
       const { terminal, scheduleFit } = emulator;
       const display = {
         reset() {
@@ -556,7 +649,14 @@ export function TerminalView(props: {
           clearActions();
         },
         resize: terminal.resize.bind(terminal),
-        write: terminal.write.bind(terminal),
+        write(bytes: Uint8Array, done: () => void, live: boolean) {
+          // One write at a time: the next one waits for this one's `done`.
+          liveOutput = live && next === attachment && next.ownsSize;
+          terminal.write(bytes, () => {
+            liveOutput = false;
+            done();
+          });
+        },
       };
       const previous = attachment;
       if (previous) {
@@ -770,6 +870,30 @@ export function TerminalView(props: {
             }}
           />
         </div>
+        <Show when={copyNotice()}>
+          {(notice) => (
+            <div class="terminal-copy">
+              <p role="status">{strings.terminal.programCopy[notice().kind]}</p>
+              <Show when={notice().kind !== "copied"}>
+                <div class="terminal-copy-buttons">
+                  <Show when={offeredText()}>
+                    {(text) => (
+                      <button
+                        type="button"
+                        onClick={() => void copyOffered(text())}
+                      >
+                        {strings.terminal.output.copyCommand}
+                      </button>
+                    )}
+                  </Show>
+                  <button class="quiet" type="button" onClick={dismissCopy}>
+                    {strings.terminal.output.close}
+                  </button>
+                </div>
+              </Show>
+            </div>
+          )}
+        </Show>
         <Show when={agentOutput() && actionsOpen()}>
           <aside
             class="terminal-output"

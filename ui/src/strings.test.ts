@@ -49,6 +49,28 @@ test("counts take the noun's plural form", () => {
   expect(strings.projects.runningTerminals(21)).toBe("21 терминал работает");
 });
 
+test("unread mail takes the form of its number", () => {
+  const ru = strings.terminal.role;
+  expect([1, 2, 5, 21].map(ru.unreadMailCount)).toEqual([
+    "1 непрочитанное",
+    "2 непрочитанных",
+    "5 непрочитанных",
+    "21 непрочитанное",
+  ]);
+  expect([1, 2, 5, 21].map(ru.unreadMailLabel)).toEqual([
+    "1 непрочитанное сообщение",
+    "2 непрочитанных сообщения",
+    "5 непрочитанных сообщений",
+    "21 непрочитанное сообщение",
+  ]);
+  const en = catalogs.en.terminal.role;
+  expect([1, 2].map(en.unreadMailCount)).toEqual(["1 unread", "2 unread"]);
+  expect([1, 2].map(en.unreadMailLabel)).toEqual([
+    "1 unread message",
+    "2 unread messages",
+  ]);
+});
+
 test("Russian and English have the same catalog keys and leaf types", () => {
   const keys = (value: object, path = ""): string[] =>
     Object.entries(value).flatMap(([key, entry]: [string, unknown]) =>

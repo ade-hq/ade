@@ -736,10 +736,15 @@ impl Manager {
         role: &mut crate::wire::agents::AdapterRole,
     ) {
         self.live_handover(role);
-        role.unread_mail = role.terminal_id.is_none()
-            && store
+        let unread = if role.terminal_id.is_none() {
+            store
                 .role_queued_mail(&role.id)
-                .is_ok_and(|mail| !mail.is_empty());
+                .map_or(0, |mail| mail.len() as u64)
+        } else {
+            0
+        };
+        role.unread_mail = unread > 0;
+        role.unread_mail_count = (unread > 0).then_some(unread);
         let (Some(control), Some(id)) = (&mut role.control, &role.terminal_id) else {
             return;
         };
@@ -973,8 +978,9 @@ impl Manager {
                     && store
                         .return_stop(&terminal.id, terminal.generation)?
                         .is_some();
-            terminal.unread_mail =
-                crate::tasks::mail::role_unread(service, store, &adapter.binding.role_id)?;
+            let unread = crate::tasks::mail::role_unread(service, store, &adapter.binding.role_id)?;
+            terminal.unread_mail = unread > 0;
+            terminal.unread_mail_count = (unread > 0).then_some(unread);
             terminal.account_move_blocked = store.active_move_block(&terminal.id)?;
             let binding = &mut adapter.binding;
             if let Some(id) = &binding.session.id
@@ -1934,6 +1940,32 @@ mod tests {
             printed[printed.len() - history - rows..],
             "a reattach must restore exactly the last {history} history rows and the screen"
         );
+    }
+
+    #[test]
+    fn only_codex_own_record_says_that_its_question_about_hooks_is_open() {
+        let size = crate::wire::common::Size { cols: 40, rows: 8 };
+        let mut screen = Screen::new(size, DEFAULT_HISTORY);
+        let mut head = 0;
+        for (output, open) in [
+            // The dialog's words on the screen prove nothing: an agent can print them.
+            ("Hooks need review", None),
+            (
+                "\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x1b\\",
+                None,
+            ),
+            ("\x1b]7501;state=blocked:app=codex:kind=perm", None),
+            ("ission:id=startup/hooks\x1b\\", Some(true)),
+            ("\x1b]7501;state=clear:id=startup/trust\x1b\\", Some(true)),
+            ("\x1b]7501;state=idle:app=codex\x1b\\", Some(true)),
+            ("\x1b]7501;state=clear:id=startup/hooks\x1b\\", Some(false)),
+        ] {
+            head += output.len() as u64;
+            screen.render(0, head, output.as_bytes(), size);
+            assert_eq!(screen.codex_hook_review(), open, "{output:?}");
+        }
+        screen.new_generation(head, size);
+        assert_eq!(screen.codex_hook_review(), None);
     }
 
     #[test]

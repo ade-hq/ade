@@ -8,8 +8,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ade_platform::Platform;
 use ade_platform::portable::names::CORE_EXE;
+use ade_platform::{Platform, without_console};
 use serde::Serialize;
 
 use crate::bridge::Bridge;
@@ -43,13 +43,13 @@ pub(crate) fn parse_version(output: &str) -> Option<String> {
 
 /// Runs `<exe> --version` within `bound`; a run that fails or outlasts it gives None.
 fn core_version(exe: &Path, bound: Duration) -> Option<String> {
-    let mut child = Command::new(exe)
+    let mut command = Command::new(exe);
+    command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let mut child = without_console(&mut command).spawn().ok()?;
     let deadline = Instant::now() + bound;
     loop {
         match child.try_wait() {

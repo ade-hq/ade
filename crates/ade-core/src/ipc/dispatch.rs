@@ -149,6 +149,9 @@ impl Call {
                 | Request::AccountRegister(_)
                 | Request::AccountImportPreview(_)
                 | Request::AccountImportConfirm(_)
+                | Request::AccountOwnSkillsGet(_)
+                | Request::AccountOwnSkillsPreview(_)
+                | Request::AccountOwnSkillsSet(_)
                 | Request::OwnerPagesImportPreview(_)
                 | Request::OwnerPagesImportConfirm(_)
                 | Request::AccountUpdate(_)
@@ -778,6 +781,9 @@ impl Service {
                 | Request::AccountImportPreview(_)
                 | Request::AccountImportConfirm(_)
                 | Request::AccountImportCancel(_)
+                | Request::AccountOwnSkillsGet(_)
+                | Request::AccountOwnSkillsPreview(_)
+                | Request::AccountOwnSkillsSet(_)
                 | Request::MeetingEdit(_)
         ) && (principal.kind != PrincipalKind::Owner
             || principal.via != crate::wire::common::AuthScheme::Peer)
@@ -1711,6 +1717,11 @@ fn dispatch_module(
             service.import_cancel(&call.args.preview_id);
             Ok(JsonObject::new())
         }
+        Request::AccountOwnSkillsGet(_) => service.own_skills_get().map(object),
+        Request::AccountOwnSkillsPreview(call) => {
+            service.own_skills_preview(&call.args).map(object)
+        }
+        Request::AccountOwnSkillsSet(call) => service.own_skills_set(&call.args).map(object),
         Request::AccountRegister(call) => {
             service.register_account(receipt.ok_or_else(internal)?, &call.args)
         }

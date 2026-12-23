@@ -24,6 +24,8 @@ import { NoAccount } from "../accounts/NoAccount";
 import { createStarts } from "../accounts/StartAccounts";
 import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
+import { HooksQuestion } from "../clients/HooksQuestion";
+import { codexAsksAboutHooks } from "./hook-status";
 import type {
   Common_AccountClient,
   Common_AccountLimitWindow,
@@ -466,6 +468,12 @@ function HandAgent(props: {
   const live = strings.team.roster.live;
   const client = () => props.terminal.hand_session!.client!;
   const [pending, setPending] = createSignal<RoleLaunchDefaults>();
+  const options = createModelOptions(props.controls.accounts, () => {
+    const defaults = pending();
+    return defaults?.resume && defaults.account_id
+      ? { client: defaults.client, account_id: defaults.account_id }
+      : undefined;
+  });
   let confirmStop: HTMLInputElement | undefined;
   let adoptButton: HTMLButtonElement | undefined;
   const adoption = props.adoption.forTerminal(
@@ -573,6 +581,7 @@ function HandAgent(props: {
                   <span>{live.confirmStop}</span>
                 </label>
                 <p class="muted">{live.confirmStopHint}</p>
+                <HooksQuestion live={options} />
                 <div class="core-form-actions">
                   <button
                     type="submit"
@@ -659,7 +668,9 @@ function AgentWaiting(props: {
                 <span class="ov-row-main">
                   {props.terminal?.account_move_blocked
                     ? strings.terminal.role.moveBlocked(props.terminal.title)
-                    : text.waiting[kind()]}
+                    : props.terminal && codexAsksAboutHooks(props.terminal)
+                      ? strings.terminal.role.hookStatus.asksShort
+                      : text.waiting[kind()]}
                 </span>
                 <span class="ov-row-meta">
                   {strings.overview.ago(minutes())}
@@ -1145,6 +1156,7 @@ export function StartForm(props: {
                     effortName="effort"
                     disabled={busy()}
                   />
+                  <HooksQuestion live={options} />
                 </>
               );
             }}

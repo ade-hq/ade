@@ -81,6 +81,9 @@ pub struct Terminal {
     pub return_stop_pending: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread_mail: bool,
+    /// How many messages `unread_mail` stands for. Absent without unread mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_mail_count: Option<u64>,
 }
 
 /// Adapter state paired with the mode of this particular generation.
@@ -128,6 +131,7 @@ impl Terminal {
             self.hand_session = None;
             self.return_stop_pending = false;
             self.unread_mail = false;
+            self.unread_mail_count = None;
         }
         if !agents || !window_close {
             self.restore_limit = None;

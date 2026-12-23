@@ -514,6 +514,7 @@ pub(in crate::store) fn remove_holders(
                     assignment_id: Some(assignment.clone()),
                     receipt_id: None,
                     result: Some(result.into()),
+                    run: None,
                 },
             };
             holder_notices.push((project.clone(), task.clone(), n, notice(receiver)));
@@ -642,6 +643,7 @@ pub(in crate::store) fn end_generation(
                     assignment_id: Some(id),
                     receipt_id: None,
                     result: Some(result.into()),
+                    run: None,
                 },
             },
         )?;

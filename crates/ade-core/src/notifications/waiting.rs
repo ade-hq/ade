@@ -51,7 +51,8 @@ impl Asks {
 
 impl Notifications {
     /// What is asked stays in the core: a channel gets who asks and
-    /// a link to its row in the list of what waits.
+    /// a link to its row in the list of what waits, and a press on the desktop's notice opens
+    /// that row in ADE's window.
     pub(crate) fn owner_asked(
         &self,
         service: &Arc<Service>,
@@ -75,6 +76,7 @@ impl Notifications {
             (format!("{project} · {agent}"), text.into()),
             service.remote.waiting_link(row),
             label,
+            Some(row),
         );
     }
 }

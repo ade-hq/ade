@@ -32,7 +32,8 @@ export function createRoleAdoption(
   ) {
     const id = createUniqueId();
     const facts = () => terminal().hand_session;
-    const [fallback, setFallback] = createSignal<string>();
+    /** A failed check; without its own reason, no conversation was found. */
+    const [fallback, setFallback] = createSignal<{ reason?: string }>();
     const sessionKey = createMemo(() => {
       const current = terminal();
       const hand = current.hand_session;
@@ -74,11 +75,11 @@ export function createRoleAdoption(
           !connected ||
           (observedClient !== "claude_code" && observedClient !== "codex")
         ) {
-          setFallback(text.makeRoleReason);
+          setFallback({});
           return;
         }
         if (facts() && !facts()?.account_id) {
-          setFallback(text.adoptionErrors.adoption_account_unknown!);
+          setFallback({ reason: text.adoptionErrors.adoption_account_unknown });
           return;
         }
         const { adoption } = await connected.request("terminal.list", {
@@ -87,7 +88,7 @@ export function createRoleAdoption(
         });
         if (!stillCurrent()) return;
         if (!adoption) {
-          setFallback(text.makeRoleReason);
+          setFallback({});
           return;
         }
         open(button, {
@@ -101,7 +102,7 @@ export function createRoleAdoption(
         });
       } catch (error) {
         if (stillCurrent()) {
-          setFallback(adoptionReason(error) ?? text.makeRoleReason);
+          setFallback({ reason: adoptionReason(error) });
         }
       } finally {
         setChecking(false);
@@ -117,12 +118,17 @@ export function createRoleAdoption(
       reason: () => {
         const failure = fallback();
         if (!failure) return undefined;
+        const reason =
+          failure.reason ??
+          (single()
+            ? strings.team.global.makeAgentReason
+            : text.makeRoleReason);
         const next = freshAvailable()
           ? single()
             ? strings.team.global.makeAgentAlternative
             : text.makeRoleAlternative
           : text.launchUnavailable(clientNames[client()]);
-        return `${failure} ${next}`;
+        return `${reason} ${next}`;
       },
     };
   }

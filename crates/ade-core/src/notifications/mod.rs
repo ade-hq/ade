@@ -253,14 +253,18 @@ impl Notifications {
             ControlRequester::Role { title, .. } => title.clone(),
             ControlRequester::Cli { .. } => "CLI".into(),
         };
-        self.dispatch(
+        let message = Message {
+            project,
+            agent,
+            link: None,
+        };
+        self.deliver_labelled(
             service,
             Reason::Approval,
-            Message {
-                project,
-                agent,
-                link: None,
-            },
+            message.render(Reason::Approval),
+            None,
+            "Open the request",
+            Some(&card.id),
         );
     }
 
@@ -375,9 +379,10 @@ impl Notifications {
         rendered: (String, String),
         link: Option<String>,
     ) {
-        self.deliver_labelled(service, reason, rendered, link, "Open terminal");
+        self.deliver_labelled(service, reason, rendered, link, "Open terminal", None);
     }
 
+    /// `row` is the row of the list of what waits that a press on the desktop's notice opens.
     fn deliver_labelled(
         &self,
         service: &Arc<Service>,
@@ -385,7 +390,9 @@ impl Notifications {
         rendered: (String, String),
         link: Option<String>,
         label: &'static str,
+        row: Option<&str>,
     ) {
+        let address = row.map(crate::remote::waiting_address);
         let (channels, binding) = {
             let inner = self.inner.lock().expect("notifications poisoned");
             (inner.settings.channels, inner.settings.binding.clone())
@@ -412,13 +419,24 @@ impl Notifications {
             let service = service.clone();
             let (title, text) = rendered.clone();
             let link = link.clone();
+            let address = address.clone();
             let binding = binding.clone();
             tokio::spawn(async move {
                 let _permit = permit;
                 match channel {
                     Channel::Desktop => {
-                        let link = link.as_deref().map(|link| (link, label));
-                        if !ade_platform::desktop_notification(&title, &text, link).await {
+                        let link = link.as_deref();
+                        let shown = match &address {
+                            Some(address) => {
+                                let desktop = &service.platform.desktop;
+                                desktop.notify(&title, &text, link, label, address).await
+                            }
+                            None => {
+                                let link = link.map(|link| (link, label));
+                                ade_platform::desktop_notification(&title, &text, link).await
+                            }
+                        };
+                        if !shown {
                             service.trace("notifications.desktop_failed");
                         }
                     }

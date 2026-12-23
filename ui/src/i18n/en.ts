@@ -41,6 +41,7 @@ import type {
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
+  Common_OwnSkillsVersion,
 } from "../ipc/wire.generated";
 import type { CiStatus, WaitingKind } from "../overview/overview-source";
 import type { Dimension, Period, ResourcePart } from "../usage/address";
@@ -68,6 +69,11 @@ const averageLoad = new Intl.NumberFormat(locale, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
+const longDay = new Intl.DateTimeFormat(locale, {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
 const {
   numbers,
   compact,
@@ -91,6 +97,15 @@ const {
 
 /** "at 14:00" today, "Dec 12, 14:00" on another day. */
 const at = (iso: string) => (isToday(iso) ? `at ${moment(iso)}` : moment(iso));
+
+const skillsAndRules = (skills: number, rules: number) =>
+  `${counted(skills, { one: "skill", few: "skills", many: "skills", other: "skills" })}, ${counted(rules, { one: "rule", few: "rules", many: "rules", other: "rules" })}`;
+
+/** A person's own version: when they confirmed it, and what it holds. */
+const ownVersion = (version: Common_OwnSkillsVersion) => {
+  const day = new Date(version.approved_at);
+  return `${longDay.format(day)} at ${clock.format(day)}: ${skillsAndRules(version.skills, version.rules)}`;
+};
 
 /** The phases the core records for worktree operations (core-ipc.md 4.4.4, 4.4.5). */
 const phaseNames: Partial<Record<string, string>> = {
@@ -1024,6 +1039,21 @@ export const en = {
       returnStopPending: "Stop pending",
       returnStopWarning: "Stopping now can discard a draft or a queued prompt.",
       unreadMail: "Unread mail",
+      /** The mark by a role's name; its label names what is counted. */
+      unreadMailCount: (count: number) =>
+        counted(count, {
+          one: "unread",
+          few: "unread",
+          many: "unread",
+          other: "unread",
+        }),
+      unreadMailLabel: (count: number) =>
+        counted(count, {
+          one: "unread message",
+          few: "unread messages",
+          many: "unread messages",
+          other: "unread messages",
+        }),
       remove: "Remove role",
       more: "More actions",
       dialog: "Dialogue",
@@ -1038,6 +1068,9 @@ export const en = {
       dash: "—",
       default: "Default",
       limitReached: "Reached",
+      /** Always after its label "Limit". */
+      limitUnknown: "unknown",
+      limitUnread: `The limit is unknown: ${appName} could not connect its status line to Claude Code, and limit readings come through it.`,
       lost: "Interrupted",
       starting: "The agent is starting.",
       stopped: "The agent has stopped.",
@@ -1078,7 +1111,7 @@ export const en = {
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
-      moveCodexTrustPending: `Open Codex on the target account and approve ${appName} hooks with /hooks, then retry.`,
+      moveCodexTrustPending: `The session cannot move yet: Codex has not approved ${appName}'s hooks in that account. Start an agent on that account, trust the hooks when Codex asks, then retry. If Codex does not ask, update it to 0.178 or later, or turn the hooks on with /hooks.`,
       moveSkipped: {
         home: "This account's folder is not available.",
         signed_out: "This account is signed out.",
@@ -1090,6 +1123,7 @@ export const en = {
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
         billing_route_unknown: "Subscription billing could not be verified.",
+        codex_trust_pending: `Codex has not approved ${appName}'s hooks in this account. Start an agent in it and trust the hooks when Codex asks.`,
         unavailable: "This account is unavailable for the move.",
       } as Partial<Record<string, string>>,
       moving: "Input to the terminal is closed while the move runs.",
@@ -1113,6 +1147,30 @@ export const en = {
       idle: "Idle",
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Waiting for the first message",
+      /** ADE-413: the consequence first, then the cause, then what to do. */
+      hookStatus: {
+        chip: "Work not visible",
+        reported: (time: string | null) =>
+          time ? `Session confirmed ${at(time)}` : "Session confirmed",
+        offInSettings: `${appName} cannot see what the agent is doing: hooks are off in Claude Code's settings. Turn them on and restart the agent.`,
+        off: (client: string) =>
+          `${appName} cannot see what the agent is doing: ${client} runs without the ${appName} hooks. Check the ${client} settings and restart the agent.`,
+        tooOld: (client: string) =>
+          `${appName} cannot see what the agent is doing: the ${client} version is too old or unknown. Update ${client} and restart the agent.`,
+        beforeStart: `At the start Codex will ask about ${appName}'s hooks: trust them, and ${appName} will see what the agent is doing and when it waits for you.`,
+        asks: `The agent waits for your answer: Codex asks whether to trust ${appName}'s hooks. Answer in the agent's tab: through the hooks ${appName} sees what the agent is doing.`,
+        asksShort: `Answer Codex about ${appName}'s hooks`,
+        notApproved: `${appName} cannot see what the agent is doing: Codex has not approved ${appName}'s hooks. Type /hooks in the agent's terminal, then turn the hooks on and trust them. If you have already sent a message, start a new session after that. If ${appName}'s hooks are not in the list, update Codex to 0.178 or later and restart the agent.`,
+        notRecognised: `${appName} cannot see what the agent is doing: it could not tell which Codex is running. Install Codex from the official site or through npm and restart the agent.`,
+        unmatched: `${appName} cannot see what the agent is doing: the agent reports another session, not the one ${appName} started. Restart it with a new session.`,
+        silent: `${appName} cannot see what the agent is doing: it has not reported yet. Check its tab.`,
+        causes: "Possible causes",
+        causeList: (client: string) => [
+          "The agent waits for an answer in the folder trust dialog.",
+          `Your organisation's rules or ${client} settings that ${appName} cannot read block the reports.`,
+          "The command that carries the agent's reports did not start.",
+        ],
+      },
       /** ADE-266 B2: the Dialogue's notice in short, while the state is unknown. */
       blocked: {
         missing: "Codex hooks missing",
@@ -1317,6 +1375,49 @@ export const en = {
         message: "Message",
         mail: "Inbox notice",
         permission: (tool: string) => `Allow ${tool}?`,
+        asksQuestion: "The agent asks a question",
+        requestMore: (fields: string) => `Also in the request: ${fields}`,
+        requestWhole: "Show the whole request",
+        requestLess: "Hide the whole request",
+        emptyText: "empty text",
+        onlySpaces: "only spaces and line breaks",
+        showWhole: "Show in full",
+        requestSize: (size: string) => `Request size: ${size}`,
+        startOf: (size: string) => `Only the start is shown, ${size} in all`,
+        loadingWhole: (done: string, all: string) =>
+          `Loading the request: ${done} of ${all}`,
+        wholeFailed:
+          "The whole request could not be loaded. Press “Show in full” to continue.",
+        requestEnded: "This request is already closed.",
+        openFirst: "To allow the request, open it in full first.",
+        outsideSandbox: "The command will run outside Claude Code’s sandbox.",
+        onlyBlanks: "only blank characters",
+        /** A blank's sign, its name and how many there are. */
+        blankCount: {
+          space: (sign: string, count: number) => `${sign} spaces: ${count}`,
+          tab: (sign: string, count: number) => `${sign} tabs: ${count}`,
+          line: (sign: string, count: number) =>
+            `${sign} line breaks: ${count}`,
+          return: (sign: string, count: number) =>
+            `${sign} carriage returns: ${count}`,
+          other: (sign: string, count: number) =>
+            `${sign} other invisible characters: ${count}`,
+        },
+        severalChoices: "You can choose more than one.",
+        ownAnswer: "Your own answer",
+        ownAnswerTo: (question: string) => `Your own answer to “${question}”`,
+        answerAll:
+          "Answer every question: choose an option or write your own answer.",
+        answer: "Answer",
+        /** Why a request can only be denied here. */
+        cannotAllow: {
+          cut: "The request is too large and is not shown in full, so it cannot be allowed here.",
+          large: "The request is too large, so it cannot be allowed here.",
+          limit:
+            "The request is over 1 MB, so it cannot be allowed here. Deny it and ask the agent to do this in parts.",
+          question:
+            "The agent’s question cannot be answered here: deny the request and write your answer as a message in the dialogue; the agent gets it after its current turn.",
+        },
         allow: "Allow once",
         deny: "Deny",
         sendFailed: "Send interrupted. Your draft is saved.",
@@ -1395,6 +1496,13 @@ export const en = {
       },
     },
     inputError: "The terminal rejected input or a resize.",
+    /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
+    programCopy: {
+      offer: "The program in the terminal wants to copy text.",
+      copied: "Copied",
+      failed: "Could not copy: the browser did not allow it.",
+      tooLarge: "The program tried to copy more than 1 MB. Nothing was copied.",
+    },
   },
 
   projects: {
@@ -1554,10 +1662,11 @@ export const en = {
     kinds: {
       proposals: "Proposals",
       questions: "Questions",
-      permissions: "Agents asking for permission",
-      approvals: "Approval requests",
+      permissions: "Permissions: agent commands",
+      approvals: "Permissions: actions in adehq",
       moves: "Blocked account moves",
       merges: "Ready to merge",
+      ci: "Checks that need you",
     },
     /** Said where the kind's rows would stand. */
     failed: {
@@ -1575,9 +1684,22 @@ export const en = {
     loading: "Checking what is waiting for you…",
     away: "Waiting for the adehq core.",
     asksPermission: (role: string) => `${role}: your permission is needed`,
+    asksAnswer: (role: string) => `${role}: waiting for your answer`,
+    asksAboutHooks: (role: string) =>
+      `${role}: Codex asks about ${appName}'s hooks`,
+    answerInTerminal: "Answer in the terminal",
     openDialogue: "Open dialogue",
     requestUnread: "Could not read the agent’s request.",
     openTask: "Open task",
+    /** Why a task's checks need the owner. */
+    ciNeeds: {
+      failed: "checks failed, neither the author nor the PM is running",
+      not_started:
+        "a check has not started, neither the author nor the PM is running",
+      no_change:
+        "a check stands still, neither the author nor the PM is running",
+      approval: "a run waits for your approval",
+    },
     /** The count in the left panel, as it is read out. */
     count: (count: number) => `Waiting for you: ${count}`,
     countFailed: (count: number) =>
@@ -1589,6 +1711,8 @@ export const en = {
     roles: "Roles",
     proposals: "Proposals",
     decisions: "Decisions",
+    /** An area of proposals and decisions that no role area names. */
+    product: "Product",
     status: "Status",
     open: "Open proposals",
     answered: "Answered proposals",
@@ -2308,6 +2432,23 @@ export const en = {
         failed: "failed",
         unavailable: "GitHub not answering",
       } satisfies Record<NonNullable<Task["ci"]>, string>,
+      /** Beside the CI state while a check stands still (tasks.md 5.3). */
+      standing: {
+        short: {
+          not_started: "not started",
+          no_change: "no change",
+          approval: "waiting for approval",
+        } satisfies Record<NonNullable<Task["ciStanding"]>["state"], string>,
+        not_started: (check: string, at: string) =>
+          `The check ${check} has not started. Nothing has changed since ${at}.`,
+        no_change: (check: string, at: string) =>
+          `The check ${check} started, but nothing has changed since ${at}.`,
+        approval: (check: string, at: string, yours: boolean) =>
+          yours
+            ? `GitHub holds ${check} until you approve it, since ${at}.`
+            : `GitHub holds ${check} until a person approves it, since ${at}.`,
+        open: "Open on GitHub",
+      },
       mergeItems: "Merge conditions",
       mergeWhole: "Conditions for the whole merge",
       memberItems: (key: string) => `Conditions of task ${key}`,
@@ -2632,6 +2773,8 @@ export const en = {
       handStarted: "Started by hand",
       makeAgent: "Make it the project agent",
       startNewAgent: "Start a new agent",
+      makeAgentReason:
+        "We couldn’t find a conversation to continue from this plain terminal.",
       makeAgentAlternative: "You can start a new session with the same client.",
       adoptionHint:
         "The terminal will stop, and the project agent will resume the conversation.",
@@ -4749,6 +4892,130 @@ export const en = {
           "Role read paths must be absolute or start with the home shorthand.",
       },
     },
+    own: {
+      title: "Your skills and rules",
+      lead: `Choose one folder, and ${appName} copies its skills and rules into every Claude Code and Codex account it created. You confirm once for all of them. ${appName} never changes your folder.`,
+      unavailable:
+        "Copying your own skills and rules into accounts is not available on Windows yet.",
+      dialog: "Folder with your skills and rules",
+      choose: "Choose a folder",
+      chooseOther: "Choose another folder",
+      inUse: (skills: number, rules: number) =>
+        `Confirmed: ${skillsAndRules(skills, rules)} from`,
+      off: "Switched off. Last folder:",
+      folder: {
+        same: "The folder has not changed since you confirmed it.",
+        changed:
+          "The folder now differs from the version you confirmed. That version stays in force for the accounts until you look at the changes and confirm them.",
+        gone: "The folder is not there any more. The version you confirmed stays in force for the accounts.",
+        unusable:
+          "The folder cannot be read now. The version you confirmed stays in force for the accounts.",
+      },
+      review: "Look at the changes",
+      back: "Go back to the version before",
+      again: "Switch on again",
+      turnOff: "Switch off",
+      askBack: (version: Common_OwnSkillsVersion) =>
+        `All accounts go back to the version you confirmed on ${ownVersion(version)}. You can return to the present one the same way.`,
+      askAgain: (version: Common_OwnSkillsVersion) =>
+        `All accounts get the version you confirmed on ${ownVersion(version)}.`,
+      askOff: `${appName} removes only what it copied into the accounts. Your folder stays as it is.`,
+      waits:
+        "An account with open agents gets the change after all of its agents are closed.",
+      working: "Working…",
+      unread: "Could not read which skills and rules the accounts have.",
+      reviewTitle: "What will be copied from the folder",
+      changesTitle: "What will change in the accounts",
+      moved:
+        "The folder changed while you were looking. This is what it holds now.",
+      nothing: "There is nothing here that can be copied.",
+      noChanges:
+        "The skills and rules are the same as in the version you confirmed.",
+      copied: (count: number) => `Will be copied (${count})`,
+      change: {
+        added: (count: number) => `Added (${count})`,
+        changed: (count: number) => `Changed (${count})`,
+        removed: (count: number) => `Removed (${count})`,
+      },
+      same: (count: number) => `Without changes (${count})`,
+      leftOut: (count: number) => `Not copied (${count})`,
+      kinds: {
+        skill: (count: number) => `Skills (${count})`,
+        rule: (count: number) => `Rules (${count})`,
+      },
+      only: (client: string) => `only for ${client}`,
+      everywhere: {
+        all: "It was limited to some files. In the accounts it applies everywhere.",
+        codex:
+          "It is limited to some files. In Codex it applies everywhere, because Codex has no such limit.",
+      },
+      dropped: "These settings do not reach the copy:",
+      file: { added: "new file", changed: "changed", removed: "removed" },
+      inside: "File:",
+      setting: "Look at:",
+      stays: "Copied instead is the skill in the folder",
+      why: {
+        credential: "Has a file with the name of a key, a token or a sign-in.",
+        hooks: `Holds hooks. ${appName} does not copy hooks.`,
+        mcp: `Holds MCP servers. ${appName} does not copy them.`,
+        link: `Is a link to another place. ${appName} does not follow links.`,
+        no_skill_file: "Has no SKILL.md file.",
+        no_description: "SKILL.md has no name or no description at the top.",
+        same_name:
+          "Another skill has the same name, and an account can hold only one of them.",
+        unreadable: "The settings at the top of the file cannot be read.",
+        too_large: "Is too large.",
+        unsupported: `Asks for something ${appName} does not set up in accounts.`,
+        other_client: "Is meant for programs other than Claude Code and Codex.",
+        other: "Is neither a skill nor a rule.",
+      },
+      never:
+        "Hooks and MCP servers are never copied, and neither are keys, tokens and sign-in files.",
+      checked: `${appName} knows such files by their names. It does not find a key pasted into ordinary text, so look through your files yourself.`,
+      goesTo: (accounts: readonly string[]) =>
+        `The copy goes to every account ${appName} created: ${accounts.join(", ")}. Accounts you create later get it too.`,
+      noAccounts: `There is no Claude Code or Codex account ${appName} created yet. Each one you create gets the copy.`,
+      adopted: "Accounts you added from your own folders stay as they are.",
+      download: `The first copy downloads two programs ${appName} needs for it, Node and Rulesync, from their official sites.`,
+      copy: "Copy to all accounts",
+      apply: "Apply to all accounts",
+      accounts: "Your skills and rules in the accounts",
+      state: {
+        current: "Has the confirmed version",
+        applying: "The change is being written",
+        waiting: "Waits until all of these agents are closed:",
+        paused: `The copied files were changed in the account's folder. ${appName} writes nothing there until you decide.`,
+      },
+      outside: (client: string) =>
+        `Waits: ${client} runs with this account outside ${appName}. Close it there.`,
+      unnamed: "An agent without a name",
+      removeFirst: `${appName} does not open this and cannot replace it. Remove it yourself:`,
+      restore: `Put ${appName}'s copy back`,
+      askRestore: (label: string) =>
+        `Put ${appName}'s copy back into the account “${label}”? Everything that was changed in these files and folders will be lost: ${appName} does not save it.`,
+      askRestoreAgain:
+        "The files changed again, so the copy was not put back. This is what is changed now.",
+      restoreBusy:
+        "The copy was not put back. Close all agents of this account and try again.",
+      failed: (reason: string | null): string =>
+        reason === "rulesync"
+          ? "The copy could not be prepared. If Node and Rulesync were being downloaded, check the connection."
+          : "The copy could not be written into the account's folder.",
+      retry: "Try again",
+      refusedFolder: "The folder",
+      refusedWhy: "cannot be chosen:",
+      refused: {
+        gone: "it is not there.",
+        unreadable: "it cannot be read.",
+        client_home: `an agent program or ${appName} works in it. Choose a folder of your own.`,
+        nothing_there:
+          "it has no skills and no rules to copy. They are looked for in the folders skills and rules inside it.",
+        other_folders:
+          "its Rulesync settings read other folders as well. Choose the folder that holds the skills and rules themselves.",
+      },
+      copyFailed: `${appName} could not read or write its copy of your skills and rules.`,
+      noPrevious: "There is no earlier version to go back to.",
+    },
     generator: {
       title: "Who updates this folder?",
       question: "Choose who updates the rules and skills",
@@ -5678,7 +5945,7 @@ export const en = {
         `The consent for “${account}” is saved; whether the request was approved is not known yet.`,
       keptDismiss: "Got it",
       termsChanged: (account: string, overage: string) =>
-        `The terms changed after the request: “${account}” now reads “${overage}”. This card gives no consent, and a start on it will not pass: the agent needs a new request.`,
+        `The terms changed after the request: “${account}” now reads “${overage}”. A start on this request will no longer go through. Deny it. If the start is still needed, ask for a new request: it will show the current terms.`,
       now: (value: string) => `now: ${value}`,
       unknownAccount: "account not found",
       allProjects: "All projects",

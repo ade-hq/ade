@@ -223,6 +223,7 @@ wire_enum!(MoveSkipReason {
     ReadingUnknown,
     Metered,
     BillingRouteUnknown,
+    CodexTrustPending,
     Unavailable
 });
 
@@ -814,6 +815,9 @@ pub struct ModelOptionsResult {
     pub catalog: Option<ModelCatalog>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_throttled: Option<bool>,
+    /// The next start on the resolved account opens Codex's question about ADE's hooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_hooks_question: Option<bool>,
 }
 
 wire_enum!(ModelCatalogSource {
@@ -941,6 +945,148 @@ pub struct AccountPausedTarget {
     /// «Взять изменения в источник» can take this target (a skill folder of the home); otherwise
     /// only «Вернуть версию adehq» is offered.
     pub take_changes: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnSkillsPreviewArgs {
+    /// Absent: the folder approved before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// Each decision takes its own arguments and no others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OwnSkillsSetArgs {
+    /// The folder and the content the person was shown.
+    Apply {
+        folder: String,
+        hash: String,
+    },
+    Back {},
+    Off {},
+    /// One account that failed, once more.
+    Retry {
+        account_id: Uuid7,
+    },
+}
+
+wire_enum!(OwnSkillsFolder {
+    Same,
+    Changed,
+    Gone,
+    Unusable
+});
+
+wire_enum!(OwnSkillsAccountState {
+    Current,
+    Applying,
+    Waiting,
+    Paused,
+    Failed
+});
+
+/// A person's own skills and rules (2.8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkills {
+    /// False where ADE cannot copy yet (Windows).
+    pub available: bool,
+    pub on: bool,
+    /// The approved folder, or the last one after it was switched off.
+    pub folder: Option<String>,
+    /// How the folder compares with the copy; `None` while it is off.
+    pub folder_state: Option<OwnSkillsFolder>,
+    /// The version `back` returns; `None` without one.
+    pub previous: Option<OwnSkillsVersion>,
+    pub skills: usize,
+    pub rules: usize,
+    pub accounts: Vec<OwnSkillsAccount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsVersion {
+    pub skills: usize,
+    pub rules: usize,
+    pub approved_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsAccount {
+    pub account_id: Uuid7,
+    pub label: String,
+    pub client: AccountClient,
+    pub state: OwnSkillsAccountState,
+    /// The agents whose end a waiting account waits for.
+    pub agents: Vec<OwnSkillsAgent>,
+    /// The client also runs outside ADE.
+    pub outside: bool,
+    pub projection: AccountProjectionState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsAgent {
+    pub name: Option<String>,
+    pub project: Option<String>,
+}
+
+wire_enum!(OwnSkillsKind { Skill, Rule });
+wire_enum!(OwnSkillsChange {
+    Added,
+    Changed,
+    Removed,
+    Same
+});
+wire_enum!(OwnSkillsEverywhere { All, Codex });
+wire_enum!(OwnSkillsWhy {
+    Credential,
+    Hooks,
+    Mcp,
+    Link,
+    NoSkillFile,
+    NoDescription,
+    SameName,
+    Unreadable,
+    TooLarge,
+    Unsupported,
+    OtherClient,
+    Other
+});
+
+/// What the folder holds now, against the copy in use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsPreview {
+    pub folder: String,
+    pub hash: String,
+    pub items: Vec<OwnSkillsItem>,
+    pub left_out: Vec<OwnSkillsLeftOut>,
+    /// The first copy downloads Node and Rulesync.
+    pub needs_download: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsItem {
+    pub kind: OwnSkillsKind,
+    pub name: String,
+    pub change: OwnSkillsChange,
+    /// The files that differ, for a changed item.
+    pub files: Vec<OwnSkillsFile>,
+    pub everywhere: Option<OwnSkillsEverywhere>,
+    pub dropped: Vec<String>,
+    pub only: Option<AccountClient>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsFile {
+    pub path: String,
+    pub change: OwnSkillsChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsLeftOut {
+    pub item: String,
+    pub why: OwnSkillsWhy,
+    pub detail: Option<String>,
 }
 
 args!(ProjectionRollbackArgs { account_id: Uuid7, manifest: u64 } optional {});

@@ -27,7 +27,8 @@ pub fn run_bounded(
     env: &EnvMap,
     bound: Duration,
 ) -> Result<(), RunError> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    let mut child = ade_platform::without_console(&mut command)
         .args(args)
         .env_clear()
         .envs(env)

@@ -12,7 +12,7 @@ const workflow = ".github/workflows/gate.yml";
 const acquisitionFailure =
   "The job was not acquired by Runner of type hosted even after multiple attempts";
 const jobsThePlanMaySkip =
-  /^(?:Check Windows and macOS targets|Build phone wasm and run phone e2e|Desktop smoke|Packaged macOS app|Desktop real-core e2e \((?:scenarios|display)\)|Unit tests(?: \(loopback and desktop\))?)$/;
+  /^(?:Check Windows and macOS targets|Build phone wasm and run phone e2e|Desktop smoke|Packaged macOS app|Desktop real-core e2e \((?:scenarios|display)\)|Unit tests(?: \((?:core library(?:, loopback)?|loopback and desktop)\))?)$/;
 const engineNames = { webkit: "WebKit", chromium: "Chromium" };
 const browserEngines = Object.keys(browserShards);
 const browserShardNames = new Set(

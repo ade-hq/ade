@@ -549,6 +549,18 @@
   white-space: nowrap;
 }
 
+/* The single agent's own wait is a whole sentence: a phone shows all of it. */
+@media (max-width: 30rem) {
+  .ov-agent-waiting .ov-waiting-row {
+    padding-block: var(--space-1);
+  }
+
+  .ov-agent-waiting .ov-waiting-row .ov-row-main {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}
+
 .ov-row-meta {
   color: var(--text-muted);
   font-size: var(--text-xs);

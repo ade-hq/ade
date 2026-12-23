@@ -314,6 +314,15 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/import_cancel_response" => {
             round_trip::<Success<EmptyArgs>>(example)
         }
+        "accounts.schema.json#/$defs/own_skills_get_response" => {
+            round_trip::<Success<accounts::OwnSkills>>(example)
+        }
+        "accounts.schema.json#/$defs/own_skills_preview_response" => {
+            round_trip::<Success<accounts::OwnSkillsPreview>>(example)
+        }
+        "accounts.schema.json#/$defs/own_skills_set_response" => {
+            round_trip::<Success<accounts::OwnSkills>>(example)
+        }
         "accounts.schema.json#/$defs/register_response" => {
             round_trip::<Success<accounts::RegisterResult>>(example)
         }

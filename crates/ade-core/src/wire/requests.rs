@@ -103,6 +103,9 @@ requests! {
     AccountImportPreview(Call<accounts::ImportPreviewArgs>) => "account.import.preview", "accounts", "import_preview_request";
     AccountImportConfirm(Call<accounts::ImportTokenArgs>) => "account.import.confirm", "accounts", "import_confirm_request";
     AccountImportCancel(Call<accounts::ImportTokenArgs>) => "account.import.cancel", "accounts", "import_cancel_request";
+    AccountOwnSkillsGet(Call<EmptyArgs>) => "account.own_skills.get", "accounts", "own_skills_get_request";
+    AccountOwnSkillsPreview(Call<accounts::OwnSkillsPreviewArgs>) => "account.own_skills.preview", "accounts", "own_skills_preview_request";
+    AccountOwnSkillsSet(Call<accounts::OwnSkillsSetArgs>) => "account.own_skills.set", "accounts", "own_skills_set_request";
     AccountCreate(IdempotentCall<accounts::CreateArgs>) => "account.create", "accounts", "create_request";
     AccountUpdate(Call<accounts::UpdateArgs>) => "account.update", "accounts", "update_request";
     AccountGeneratorGet(Call<accounts::GeneratorGetArgs>) => "account.generator.get", "accounts", "generator_get_request";

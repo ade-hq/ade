@@ -2106,6 +2106,11 @@
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "return_stop_pending": { "type": "boolean" },
         "unread_mail": { "type": "boolean" },
+        "unread_mail_count": {
+          "description": "How many messages unread_mail stands for. Absent without unread mail and from a core older than the field.",
+          "type": "integer",
+          "minimum": 1
+        },
         "accounts": {
           "description": "S10 accounts feature (accounts.md 3.3): the account per client this tab exports in its environment and shows. Absent without the feature.",
           "type": "array",
@@ -2218,7 +2223,7 @@
       "description": "Why a role tab shows less than usual (adapters.md 6.1).",
       "enum": [
         "hooks_disabled", "hooks_pending", "launch_shape", "unsupported_version", "session_pending", "session_unverified", "resume_unconfirmed", "resume_failed",
-        "lease_held", "usage_unreadable", "managed_dialogue"
+        "lease_held", "usage_unreadable", "managed_dialogue", "statusline_unavailable"
       ]
     },
     "SandboxMode": { "enum": ["off", "worktree"] },
@@ -2373,6 +2378,11 @@
         "unread_mail": {
           "description": "Unread mail of a role that never started. Once the role has a tab, the terminal's unread_mail carries the mark.",
           "type": "boolean"
+        },
+        "unread_mail_count": {
+          "description": "How many messages unread_mail stands for. Absent without unread mail and from a core older than the field.",
+          "type": "integer",
+          "minimum": 1
         }
       }
     },
@@ -3895,7 +3905,7 @@
       "required": ["account_id", "reason"],
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
-        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "unavailable"] }
+        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "unavailable"] }
       }
     },
     "AccountMoveBlocked": {
@@ -4423,7 +4433,11 @@
         },
         "efforts": { "type": "array", "items": { "$ref": "#/$defs/AdapterEffort" } },
         "catalog": { "$ref": "#/$defs/AccountModelCatalog" },
-        "refresh_throttled": { "type": "boolean" }
+        "refresh_throttled": { "type": "boolean" },
+        "codex_hooks_question": {
+          "description": "The next start on the resolved account opens Codex's own question about ADE's hooks (homes.md 3.2). Absent when it does not.",
+          "const": true
+        }
       },
       "additionalProperties": false
     },
@@ -5358,6 +5372,7 @@
     "TaskCommentBody": {"type":"string","minLength":1,"maxLength":16384},
     "task_comment_args": {"type":"object","required":["task_id","body"],"properties":{"task_id":{"$ref":"#/$defs/Uuid7"},"body":{"$ref":"#/$defs/TaskCommentBody"}},"additionalProperties":false},
     "task_archive_args": {"type":"object","required":["task_id"],"properties":{"task_id":{"$ref":"#/$defs/Uuid7"}},"additionalProperties":false},
+    "TaskCiStanding": { "description": "What stands still in the CI of a head, or waits for a person's approval (tasks.md 5.3).", "type": "object", "required": ["state", "check", "since", "url"], "properties": { "state": { "enum": ["not_started", "no_change", "approval"] }, "check": { "description": "The check's name; the workflow file of a run that shows no check.", "type": "string", "minLength": 1, "maxLength": 500 }, "since": { "description": "GitHub's time of the last change.", "$ref": "#/$defs/Timestamp" }, "url": { "type": "string", "maxLength": 2000 }, "can_approve": { "description": "With approval: whether the signed-in GitHub user can give it. Absent when GitHub does not say.", "type": "boolean" } } },
     "TaskSummary": { "type": "object", "required": ["id", "project_id", "key", "title", "kind", "state", "step", "status", "holder", "parent_id", "worktree_id", "branch", "head", "report_id", "stacked_on", "review", "ci", "outcome", "created_at", "updated_at"], "properties": {
       "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "key": { "$ref": "#/$defs/TaskKey" },
       "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "kind": { "$ref": "#/$defs/TaskKind" },
@@ -5372,6 +5387,8 @@
       "stacked_on": { "description": "The unmerged task this one builds on.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
       "review": { "oneOf": [{ "type": "object", "required": ["rounds_used", "max_rounds", "verdict", "accepted_by", "covers"], "properties": { "rounds_used": { "description": "Independent reviews since the task was last opened.", "type": "integer", "minimum": 0 }, "max_rounds": { "type": "integer", "minimum": 1, "maximum": 10 }, "verdict": { "enum": ["approve", "changes", null] }, "accepted_by": { "enum": ["review", "lead", null] }, "covers": { "description": "Whether the newest receipt covers what the task offers now (tasks.md 5.2).", "type": "boolean" } } }, { "type": "null" }] },
       "ci": { "description": "The required checks of head (tasks.md 5.3).", "enum": ["none", "missing", "running", "passed", "failed", "unavailable"] },
+      "ci_standing": { "description": "Absent when nothing stands still.", "$ref": "#/$defs/TaskCiStanding" },
+      "ci_told": { "description": "While CI is failed or stalled: the roles its notice goes to beside the lead or plan holder, that is the author and the PM (tasks.md 5.3). Empty when neither exists, absent otherwise.", "type": "array", "maxItems": 2, "items": { "$ref": "#/$defs/Uuid7" } },
       "outcome": { "oneOf": [{ "$ref": "#/$defs/TaskOutcome" }, { "type": "null" }] },
       "created_at": { "$ref": "#/$defs/Timestamp" }, "updated_at": { "$ref": "#/$defs/Timestamp" } } },
     "TaskQueuedDispatch": {
@@ -5421,9 +5438,10 @@
       "subject": { "description": "hand_in when ready, and verdict: what it is about.", "$ref": "#/$defs/TaskSubjectRef" },
       "queued_dispatch_id": { "$ref": "#/$defs/Uuid7" },
       "error": { "$ref": "#/$defs/ErrorV1" },
-      "event": { "enum": ["dispatched", "dispatch_settled", "hand_in", "verdict", "withdrawn", "worker_stopped", "ci_final", "reassigned", "closed", "mail_failed", "recovered", "recovery_failed"] },
-      "n": { "description": "The journal row; null for mail_failed, recovered and recovery_failed.", "type": ["integer", "null"], "minimum": 1 },
-      "assignment_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "receipt_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "result": { "description": "hand_in: ready, blocked or declined. verdict: approve or changes. worker_stopped: its reason. withdrawn: recalled, closed, role_removed or taken_over. ci_final: passed or failed.", "type": "string", "maxLength": 32 } } },
+      "event": { "enum": ["dispatched", "dispatch_settled", "hand_in", "verdict", "withdrawn", "worker_stopped", "ci_final", "ci_stalled", "reassigned", "closed", "mail_failed", "recovered", "recovery_failed"] },
+      "n": { "description": "The journal row; null for ci_stalled, mail_failed, recovered and recovery_failed.", "type": ["integer", "null"], "minimum": 1 },
+      "assignment_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "receipt_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "result": { "description": "hand_in: ready, blocked or declined. verdict: approve or changes. worker_stopped: its reason. withdrawn: recalled, closed, role_removed or taken_over. ci_final: passed or failed. ci_stalled: not_started or no_change.", "type": "string", "maxLength": 32 },
+      "run": { "description": "ci_stalled: the workflow run and attempt that stands still, when the check has one.", "type": "object", "required": ["id", "attempt"], "properties": { "id": { "type": "integer", "minimum": 1 }, "attempt": { "type": "integer", "minimum": 1 } } } } },
     "TaskMailDelivery": { "type": "object", "required": ["state", "reach", "deliveries", "delivered_at", "acked_at", "nudge", "failed"], "properties": {
       "state": { "enum": ["queued", "delivered", "acked", "failed"] },
       "reach": { "description": "How a queued message can reach the recipient now (tasks.md 3.3).", "enum": ["waiting", "nudge", "on_read", "stopped", "owner"] },
@@ -5602,6 +5620,17 @@
         { "if": {"properties": {"code": {"const": "merge_refused"}}}, "then": {"properties": {"retryable": {"const": false}, "admitted": {"const": false}, "details": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"type": "object", "required": ["name", "task_id", "reason"], "properties": {"name": {"enum": ["head_is_tip", "base_contained", "worktree_clean", "review_approved", "review_independent", "findings_settled", "files_named", "ci_passed", "no_attribution"]}, "task_id": {"oneOf": [{"$ref": "#/$defs/Uuid7"}, {"type": "null"}]}, "reason": {"type": "string", "minLength": 1, "maxLength": 64}}}, "minItems": 1}}}}} }
       ] },
     "compaction_context_args": {"type":"object","required":["terminal_id","generation","session_id","event"],"properties":{"terminal_id":{"$ref":"#/$defs/Uuid7"},"generation":{"type":"integer","minimum":1},"session_id":{"type":"string","minLength":1,"maxLength":64},"event":{"enum":["PreCompact","SessionStart"]},"trigger":{"enum":["auto","manual"]},"source":{"const":"compact"}},"additionalProperties":false},
-    "compaction_context_result": {"type":"object","required":["status"],"properties":{"status":{"enum":["prepared","partial","unavailable"]},"text":{"type":"string"}},"additionalProperties":false}
+    "compaction_context_result": {"type":"object","required":["status"],"properties":{"status":{"enum":["prepared","partial","unavailable"]},"text":{"type":"string"}},"additionalProperties":false},
+    "OwnSkillsAgent": {"description": "An agent whose end a waiting account waits for: its title or the name the person gave its tab, and its project.", "type": "object", "required": ["name", "project"], "properties": {"name": {"oneOf": [{"type": "string"}, {"type": "null"}]}, "project": {"oneOf": [{"type": "string"}, {"type": "null"}]}}, "additionalProperties": false},
+    "OwnSkillsAccount": {"description": "One account ADE created that gets the person's own skills and rules (accounts.md 2.8). current: nothing to do. applying: the next pass writes it. waiting: its agents are still open, or, with outside, its client runs outside ADE.", "type": "object", "required": ["account_id", "label", "client", "state", "agents", "outside", "projection"], "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "label": {"type": "string"}, "client": {"$ref": "#/$defs/AccountClient"}, "state": {"enum": ["current", "applying", "waiting", "paused", "failed"]}, "agents": {"type": "array", "items": {"$ref": "#/$defs/OwnSkillsAgent"}}, "outside": {"type": "boolean"}, "projection": {"$ref": "#/$defs/AccountProjectionState"}}, "additionalProperties": false},
+    "OwnSkillsFile": {"type": "object", "required": ["path", "change"], "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 32767}, "change": {"enum": ["added", "changed", "removed"]}}, "additionalProperties": false},
+    "OwnSkillsItem": {"description": "One skill or rule against the copy in use. files: what differs in a changed one. everywhere: where a rule limited to some files applies always after the copy. dropped: settings that do not reach the copy. only: the one client it asks for.", "type": "object", "required": ["kind", "name", "change", "files", "everywhere", "dropped", "only"], "properties": {"kind": {"enum": ["skill", "rule"]}, "name": {"type": "string", "minLength": 1, "maxLength": 32767}, "change": {"enum": ["added", "changed", "removed", "same"]}, "files": {"type": "array", "items": {"$ref": "#/$defs/OwnSkillsFile"}}, "everywhere": {"oneOf": [{"enum": ["all", "codex"]}, {"type": "null"}]}, "dropped": {"type": "array", "items": {"type": "string"}}, "only": {"oneOf": [{"$ref": "#/$defs/AccountClient"}, {"type": "null"}]}}, "additionalProperties": false},
+    "OwnSkillsLeftOut": {"description": "A path of the folder that is not copied, never its content. detail: the file with a credential name inside a skill, the setting that does not read, or, with same_name, the folder of the skill that is copied instead.", "type": "object", "required": ["item", "why", "detail"], "properties": {"item": {"type": "string", "minLength": 1, "maxLength": 32767}, "why": {"enum": ["credential", "hooks", "mcp", "link", "no_skill_file", "no_description", "same_name", "unreadable", "too_large", "unsupported", "other_client", "other"]}, "detail": {"oneOf": [{"type": "string"}, {"type": "null"}]}}, "additionalProperties": false},
+    "account_own_skills_get_args": {"type": "object", "required": [], "properties": {}, "additionalProperties": false},
+    "OwnSkillsVersion": {"type": "object", "required": ["skills", "rules", "approved_at"], "properties": {"skills": {"type": "integer", "minimum": 0, "maximum": 4294967295}, "rules": {"type": "integer", "minimum": 0, "maximum": 4294967295}, "approved_at": {"$ref": "#/$defs/Timestamp"}}, "additionalProperties": false},
+    "account_own_skills_result": {"description": "A person's own skills and rules in the accounts ADE created (accounts.md 2.8).", "type": "object", "required": ["available", "on", "folder", "folder_state", "previous", "skills", "rules", "accounts"], "properties": {"available": {"type": "boolean"}, "on": {"type": "boolean"}, "folder": {"oneOf": [{"$ref": "#/$defs/DisplayPath"}, {"type": "null"}]}, "folder_state": {"oneOf": [{"enum": ["same", "changed", "gone", "unusable"]}, {"type": "null"}]}, "previous": {"description": "The version `back` returns, null without one.", "oneOf": [{"$ref": "#/$defs/OwnSkillsVersion"}, {"type": "null"}]}, "skills": {"type": "integer", "minimum": 0, "maximum": 4294967295}, "rules": {"type": "integer", "minimum": 0, "maximum": 4294967295}, "accounts": {"type": "array", "items": {"$ref": "#/$defs/OwnSkillsAccount"}}}, "additionalProperties": false},
+    "account_own_skills_preview_args": {"type": "object", "required": [], "properties": {"folder": {"$ref": "#/$defs/DisplayPath"}}, "additionalProperties": false},
+    "account_own_skills_preview_result": {"type": "object", "required": ["folder", "hash", "items", "left_out", "needs_download"], "properties": {"folder": {"$ref": "#/$defs/DisplayPath"}, "hash": {"$ref": "#/$defs/Sha256Hex"}, "items": {"type": "array", "items": {"$ref": "#/$defs/OwnSkillsItem"}}, "left_out": {"type": "array", "items": {"$ref": "#/$defs/OwnSkillsLeftOut"}}, "needs_download": {"type": "boolean"}}, "additionalProperties": false},
+    "account_own_skills_set_args": {"description": "apply names the folder and the content the person was shown; retry names one account that failed.", "oneOf": [{"type": "object", "required": ["action", "folder", "hash"], "properties": {"action": {"const": "apply"}, "folder": {"$ref": "#/$defs/DisplayPath"}, "hash": {"$ref": "#/$defs/Sha256Hex"}}, "additionalProperties": false}, {"type": "object", "required": ["action"], "properties": {"action": {"enum": ["back", "off"]}}, "additionalProperties": false}, {"type": "object", "required": ["action", "account_id"], "properties": {"action": {"const": "retry"}, "account_id": {"$ref": "#/$defs/Uuid7"}}, "additionalProperties": false}]}
   }
 }

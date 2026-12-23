@@ -375,3 +375,56 @@ it("detaches the stream opened by an invalid attach result", async () => {
   );
   client.close();
 });
+
+it("marks as live only what the program writes after the attachment", async () => {
+  const { core, view, display, data, commit } = setup();
+  const live = () => (display.write.mock.calls as unknown[][]).map((c) => c[2]);
+  const client = await core.connect();
+  await view.attach(client);
+  await vi.waitFor(() => expect(display.write).toHaveBeenCalledTimes(1));
+  commit();
+  data("output", 5, 3);
+  await vi.waitFor(() => expect(display.write).toHaveBeenCalledTimes(2));
+  commit();
+  await vi.waitFor(() => expect(core.acks.at(-1)).toMatchObject({ seq: 8 }));
+  expect(live()).toEqual([false, true]);
+
+  // Back after four more bytes: they are a replay, the next two are live, and
+  // one frame carries both.
+  await view.detach();
+  core.onRequest = (request) => {
+    if (request.op !== "terminal.attach") return;
+    expect(request.args).toMatchObject({ resume: { epoch, seq: 8 } });
+    core.reply(request, {
+      stream: 2,
+      mode: "control",
+      mode_used: "replay",
+      output_epoch: epoch,
+      size: { cols: 32, rows: 14 },
+      state: "running",
+      generation: 1,
+      seq_head: 12,
+    } satisfies Result<"terminal.attach">);
+  };
+  await view.attach(client);
+  core.emit(
+    encodeDataFrame({
+      kind: "output",
+      seq: 8,
+      stream: 2,
+      last: false,
+      bytes: new Uint8Array(6),
+    }),
+  );
+  await vi.waitFor(() => expect(display.write).toHaveBeenCalledTimes(3));
+  commit();
+  await vi.waitFor(() => expect(display.write).toHaveBeenCalledTimes(4));
+  commit();
+  await vi.waitFor(() => expect(core.acks.at(-1)).toMatchObject({ seq: 14 }));
+  expect(live()).toEqual([false, true, false, true]);
+  expect(display.write.mock.calls.slice(2).map(([b]) => b.length)).toEqual([
+    4, 2,
+  ]);
+  view.dispose();
+  client.close();
+});

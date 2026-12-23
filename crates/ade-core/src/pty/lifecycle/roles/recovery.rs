@@ -635,6 +635,7 @@ impl Manager {
             .as_deref()
             .ok_or_else(|| refused("unverified"))?;
         let mut excluded = std::collections::BTreeSet::from([exact.source.clone()]);
+        excluded.extend(managed_plan::needing_person(service, store, plan)?);
         let (kind, review) = managed_plan::active_route(store, &exact.role)?;
         loop {
             let pick = match managed_plan::choose(

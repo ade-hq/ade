@@ -332,21 +332,30 @@ pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> Tas
     }
 }
 
-/// Whether a role has mail that no open wait is about to take. A stopped role's
+/// How much of a role's mail no open wait is about to take. A stopped role's
 /// mail counts too: nothing wakes it, so the mark is how the owner learns of it.
 pub(crate) fn role_unread(
     service: &Service,
     store: &Store,
     role: &str,
-) -> std::result::Result<bool, crate::store::StoreError> {
+) -> std::result::Result<u64, crate::store::StoreError> {
     Ok(store
         .role_queued_mail(role)?
         .iter()
-        .any(|mail| reach(service, store, mail) != TaskMailDeliveryReach::Waiting))
+        .filter(|mail| reach(service, store, mail) != TaskMailDeliveryReach::Waiting)
+        .count() as u64)
 }
 
 /// Publish a change of the task feature with the reach a message has now.
 pub(crate) fn publish(service: &Service, store: &Store, mut data: SubscriptionData) {
+    if let SubscriptionData::TaskUpdated(update) = &mut data
+        && service
+            .ci_receipts
+            .show_ci(store, &mut update.task)
+            .is_err()
+    {
+        service.trace("tasks.ci_failed");
+    }
     let mail = matches!(data, SubscriptionData::MailUpdated(_));
     if let SubscriptionData::MailUpdated(update) = &mut data {
         update.message.delivery.reach = reach(service, store, &update.message);
@@ -712,12 +721,13 @@ pub(crate) fn sent(service: &Arc<Service>, store: &Store, mail: &NewMail) {
     if let Some(task_id) = task_id
         && let Ok(Some(task)) = store.task(&TaskRef::Id { task_id })
     {
-        service.hub.publish(
+        publish(
+            service,
+            store,
             SubscriptionData::TaskUpdated(Box::new(TaskUpdatedData {
                 task: task.summary,
                 event: None,
             })),
-            None,
         );
     }
 }

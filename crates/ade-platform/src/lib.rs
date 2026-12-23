@@ -49,17 +49,23 @@ pub use api::shell::*;
 pub use backup::{Published, Verdict, publish_backup};
 pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
 pub use desktop::{
-    EDITOR_SUPPORTED, EditorOption, OWN_WINDOW_FRAME, WebviewProfile, desktop_notification,
-    editor_options, interface_locale, open_editor, place_qwen_window, webview_profile,
+    DesktopLink, EDITOR_SUPPORTED, EditorOption, OWN_WINDOW_FRAME, Opening, WebviewProfile,
+    desktop_notification, editor_options, interface_locale, open_editor, place_qwen_window,
+    webview_profile,
 };
 pub use error::{OsCode, PathRefusal, PlatformError};
 pub use host::{
     GpuMemory, HostOs, InferenceMemory, copy_executable, covering_mount, host_os, inference_memory,
     is_runnable_file, link_executable, refresh_copy, replace_process, restrict_to_owner,
-    same_program, short_path,
+    same_program, short_path, without_console,
 };
 pub use trace::{Stage, Trace, TraceEvent, TraceMark, TraceSink};
 pub use types::*;
+
+/// For `raise_window!`, which names GTK in the window's crate.
+#[cfg(all(target_os = "linux", feature = "window"))]
+#[doc(hidden)]
+pub use gtk;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -80,6 +86,7 @@ pub struct Platform {
     pub shells: Arc<dyn Shells>,
     pub secrets: Arc<dyn SecretStore>,
     pub sandbox: Arc<dyn Sandbox>,
+    pub desktop: Arc<DesktopLink>,
     pub trace: Arc<Trace>,
 }
 

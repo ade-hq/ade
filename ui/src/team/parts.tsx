@@ -114,16 +114,19 @@ export function agentShort(name: string): string {
   return `${initial(trimmed)}${number}`;
 }
 
+/** A row's name; `children` stand beside it and are read with it by `id`. */
 export function AgentRowName(props: ParentProps<{ id: string; name: string }>) {
   const number = () => /\s+\d+$/.exec(props.name);
   return (
-    <span id={props.id} class="agent-row-name" title={props.name}>
-      <span class="agent-row-name-text">
-        {props.name.slice(0, number()?.index ?? props.name.length)}
+    <span id={props.id} class="agent-row-title">
+      <span class="agent-row-name" title={props.name}>
+        <span class="agent-row-name-text">
+          {props.name.slice(0, number()?.index ?? props.name.length)}
+        </span>
+        <Show when={number()}>
+          {(suffix) => <span class="agent-row-number">{suffix()[0]}</span>}
+        </Show>
       </span>
-      <Show when={number()}>
-        {(suffix) => <span class="agent-row-number">{suffix()[0]}</span>}
-      </Show>
       {props.children}
     </span>
   );

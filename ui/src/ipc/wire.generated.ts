@@ -553,9 +553,23 @@ export type Wire = {
               text: string;
             }
           | {
+              kind: "input";
+              request_id: string;
+              offset: number;
+            }
+          | {
               kind: "decide";
               request_id: string;
               allow: boolean;
+            }
+          | {
+              kind: "allow";
+              request_id: string;
+              input_bytes: number;
+              answers?: {
+                choices: number[];
+                own?: string;
+              }[];
             }
           | {
               kind: "dismiss";
@@ -572,7 +586,20 @@ export type Wire = {
           tool: string;
           input: string;
           can_allow: boolean;
+          allow_after?: "whole" | "answers";
+          input_bytes?: number;
+          fields?: {
+            name: string;
+            text: string;
+            bytes: number;
+          }[];
         } | null;
+        input_part?: {
+          request_id: string;
+          offset: number;
+          text: string;
+          next: number | null;
+        };
       };
       idempotent: false;
     };
@@ -660,6 +687,21 @@ export type Wire = {
     "account.import.cancel": {
       args: Accounts_import_token_args;
       result: Record<string, never>;
+      idempotent: false;
+    };
+    "account.own_skills.get": {
+      args: Common_account_own_skills_get_args;
+      result: Common_account_own_skills_result;
+      idempotent: false;
+    };
+    "account.own_skills.preview": {
+      args: Common_account_own_skills_preview_args;
+      result: Common_account_own_skills_preview_result;
+      idempotent: false;
+    };
+    "account.own_skills.set": {
+      args: Common_account_own_skills_set_args;
+      result: Common_account_own_skills_result;
       idempotent: false;
     };
     "account.generator.get": {
@@ -1664,6 +1706,7 @@ export type Common_Terminal = {
   created_at: Common_Timestamp;
   return_stop_pending?: boolean;
   unread_mail?: boolean;
+  unread_mail_count?: number;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
   hand_session?: {
@@ -2256,6 +2299,45 @@ export type Accounts_import_receipt = {
   roles: number;
 };
 
+export type Common_account_own_skills_get_args = Record<string, never>;
+
+export type Common_account_own_skills_result = {
+  available: boolean;
+  on: boolean;
+  folder: Common_DisplayPath | null;
+  folder_state: ("same" | "changed" | "gone" | "unusable") | null;
+  previous: Common_OwnSkillsVersion | null;
+  skills: number;
+  rules: number;
+  accounts: Common_OwnSkillsAccount[];
+};
+
+export type Common_account_own_skills_preview_args = {
+  folder?: Common_DisplayPath;
+};
+
+export type Common_account_own_skills_preview_result = {
+  folder: Common_DisplayPath;
+  hash: Common_Sha256Hex;
+  items: Common_OwnSkillsItem[];
+  left_out: Common_OwnSkillsLeftOut[];
+  needs_download: boolean;
+};
+
+export type Common_account_own_skills_set_args =
+  | {
+      action: "apply";
+      folder: Common_DisplayPath;
+      hash: Common_Sha256Hex;
+    }
+  | {
+      action: "back" | "off";
+    }
+  | {
+      action: "retry";
+      account_id: Common_Uuid7;
+    };
+
 export type Common_account_generator_get_args = {
   account_id: Common_Uuid7;
   source?: Common_DisplayPath;
@@ -2445,6 +2527,7 @@ export type Common_account_model_options_result = {
   efforts: Common_AdapterEffort[];
   catalog?: Common_AccountModelCatalog;
   refresh_throttled?: boolean;
+  codex_hooks_question?: true;
 };
 
 export type Common_account_model_options_refresh_args = {
@@ -4105,6 +4188,7 @@ export type Common_AdapterRole = {
   handover?: Common_AdapterHandover;
   recovery?: Common_RoleRecovery;
   unread_mail?: boolean;
+  unread_mail_count?: number;
 };
 
 export type Common_AdapterSessionMode = "new" | "resume";
@@ -4431,6 +4515,50 @@ export type Accounts_import_role_row = {
   suggested_account: string | null;
   selected_account: string | null;
   effort_deferred: boolean;
+};
+
+export type Common_OwnSkillsVersion = {
+  skills: number;
+  rules: number;
+  approved_at: Common_Timestamp;
+};
+
+export type Common_OwnSkillsAccount = {
+  account_id: Common_Uuid7;
+  label: string;
+  client: Common_AccountClient;
+  state: "current" | "applying" | "waiting" | "paused" | "failed";
+  agents: Common_OwnSkillsAgent[];
+  outside: boolean;
+  projection: Common_AccountProjectionState;
+};
+
+export type Common_OwnSkillsItem = {
+  kind: "skill" | "rule";
+  name: string;
+  change: "added" | "changed" | "removed" | "same";
+  files: Common_OwnSkillsFile[];
+  everywhere: ("all" | "codex") | null;
+  dropped: string[];
+  only: Common_AccountClient | null;
+};
+
+export type Common_OwnSkillsLeftOut = {
+  item: string;
+  why:
+    | "credential"
+    | "hooks"
+    | "mcp"
+    | "link"
+    | "no_skill_file"
+    | "no_description"
+    | "same_name"
+    | "unreadable"
+    | "too_large"
+    | "unsupported"
+    | "other_client"
+    | "other";
+  detail: string | null;
 };
 
 export type Common_GeneratorLayerPlan = {
@@ -5085,6 +5213,8 @@ export type Common_TaskSummary = {
     covers: boolean;
   } | null;
   ci: "none" | "missing" | "running" | "passed" | "failed" | "unavailable";
+  ci_standing?: Common_TaskCiStanding;
+  ci_told?: Common_Uuid7[];
   outcome: Common_TaskOutcome | null;
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
@@ -6083,7 +6213,8 @@ export type Common_AdapterNote =
   | "resume_failed"
   | "lease_held"
   | "usage_unreadable"
-  | "managed_dialogue";
+  | "managed_dialogue"
+  | "statusline_unavailable";
 
 export type Common_AccountGateStop = {
   gate:
@@ -6119,6 +6250,7 @@ export type Common_AccountMoveSkip = {
     | "reading_unknown"
     | "metered"
     | "billing_route_unknown"
+    | "codex_trust_pending"
     | "unavailable";
 };
 
@@ -6454,6 +6586,16 @@ export type Pick_policy_kind =
   | "review"
   | "critical"
   | "design";
+
+export type Common_OwnSkillsAgent = {
+  name: string | null;
+  project: string | null;
+};
+
+export type Common_OwnSkillsFile = {
+  path: string;
+  change: "added" | "changed" | "removed";
+};
 
 export type Common_AccountInstallPlan = {
   platform: "linux" | "macos" | "windows";
@@ -6904,6 +7046,14 @@ export type Common_TaskBoard = {
 
 export type Common_TaskPurpose = "plan" | "lead" | "work" | "review";
 
+export type Common_TaskCiStanding = {
+  state: "not_started" | "no_change" | "approval";
+  check: string;
+  since: Common_Timestamp;
+  url: string;
+  can_approve?: boolean;
+};
+
 export type Common_TaskActor =
   | {
       kind: "owner" | "core";
@@ -7150,6 +7300,7 @@ export type Common_TaskNotice = {
     | "withdrawn"
     | "worker_stopped"
     | "ci_final"
+    | "ci_stalled"
     | "reassigned"
     | "closed"
     | "mail_failed"
@@ -7159,6 +7310,10 @@ export type Common_TaskNotice = {
   assignment_id: Common_Uuid7 | null;
   receipt_id: Common_Uuid7 | null;
   result?: string;
+  run?: {
+    id: number;
+    attempt: number;
+  };
 };
 
 export type Common_TaskMailDelivery = {

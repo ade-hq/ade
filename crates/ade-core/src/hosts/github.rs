@@ -14,7 +14,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
-    tasks::ci_receipts::CiEvidence,
+    tasks::ci_receipts::standing::{CommitReading, RunReading},
     wire::telemetry::{CiJob, CiRun, CiStatus},
 };
 
@@ -90,6 +90,10 @@ impl HostAdapter for GitHub {
     fn run_web_link(&self, binding: &ProjectBinding, id: &str) -> Result<String, HostError> {
         Ok(format!("{}/actions/runs/{id}", binding.web_url))
     }
+
+    fn check_web_link(&self, binding: &ProjectBinding, id: u64) -> Result<String, HostError> {
+        Ok(format!("{}/runs/{id}", binding.web_url))
+    }
 }
 
 impl HostSession for Gh<'_> {
@@ -125,8 +129,17 @@ impl HostSession for Gh<'_> {
         &self,
         binding: &ProjectBinding,
         request: CommitChecks<'_>,
-    ) -> Result<Vec<CiEvidence>, HostError> {
+    ) -> Result<CommitReading, HostError> {
         checks::read(self, binding, request)
+    }
+
+    fn read_commit_runs(
+        &self,
+        binding: &ProjectBinding,
+        head: &str,
+        waiting: &[u64],
+    ) -> Result<Vec<RunReading>, HostError> {
+        checks::read_runs(self, binding, head, waiting)
     }
 }
 
@@ -444,7 +457,10 @@ fn read_jobs(gh: &Gh<'_>, repository: &str, run_id: &str) -> Result<Vec<CiJob>, 
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use crate::wire::{tasks::TaskCiChecks, telemetry::ProjectCi};
+    use crate::{
+        tasks::ci_receipts::CiEvidence,
+        wire::{tasks::TaskCiChecks, telemetry::ProjectCi},
+    };
 
     use super::*;
 
@@ -494,6 +510,7 @@ pub(crate) mod test_support {
                 cached,
             },
         )
+        .map(|reading| reading.receipts)
         .map_err(|_| ())
     }
 }

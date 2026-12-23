@@ -12,8 +12,10 @@ import {
   createUniqueId,
   onCleanup,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { createStarts, type Start } from "../accounts/StartAccounts";
 import { ClientMark } from "../clients/ClientMark";
+import { HooksQuestion } from "../clients/HooksQuestion";
 import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
 import type { Args } from "../ipc/wire";
 import type {
@@ -102,7 +104,10 @@ function clientReason(start: Start | undefined): string | undefined {
 export function HandoverPanel(props: {
   terminal: Common_Terminal;
   controls: ProjectTerminalActions;
+  /** The built-in demo; the agent's own sandbox is `worktreeSandbox`. */
   sandbox?: true;
+  /** «Песочница рабочей копии», one of the panel's fields. */
+  worktreeSandbox: JSX.Element;
   /** Why no operation of the role may start now, if one may not. */
   blocked: () => string | undefined;
   /** The header's own check of Resume, while the core's answer is missing. */
@@ -583,6 +588,8 @@ export function HandoverPanel(props: {
                 onEffort={setEffort}
               />
             </div>
+            <HooksQuestion live={modelOptions} />
+            {props.worktreeSandbox}
           </Show>
           <fieldset class="handover-choice">
             <legend>{text.context}</legend>

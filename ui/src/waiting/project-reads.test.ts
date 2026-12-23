@@ -4,7 +4,7 @@
 import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import type { CoreClient } from "../ipc/client";
-import { openProjectReads } from "./project-reads";
+import { ciAwaitsOwner, openProjectReads } from "./project-reads";
 import { createQueue } from "./reader";
 
 const projectId = "01a254bc-f780-7006-8006-5eed00000001";
@@ -215,6 +215,89 @@ test("after lost events a ready task is checked again, though it did not change"
   now.ready = false;
   core.publish("events.lagged", { cursor: { epoch: "core", ev: 9 } });
   await expect.poll(verdict).toBe("waits");
+  reads.close();
+});
+
+type Row = Parameters<typeof ciAwaitsOwner>[0];
+const row = (ci: Partial<Row>) => ({ state: "open", ...ci }) as Row;
+
+test("red or stalled CI waits for the owner while no role that was told runs", () => {
+  const running =
+    (...roles: string[]) =>
+    (role: string) =>
+      roles.includes(role);
+  for (const ci of [
+    { ci: "failed" },
+    {
+      ci: "running",
+      ci_standing: { state: "no_change", check: "gate", since: "", url: "" },
+    },
+  ] as const) {
+    const told = row({ ...ci, ci_told: ["author", "policy-pm"] });
+    expect(ciAwaitsOwner(told, running("author"))).toBe(false);
+    expect(ciAwaitsOwner(told, running("policy-pm"))).toBe(false);
+    // Another PM of the project and other workers were not told.
+    expect(ciAwaitsOwner(told, running("other-pm", "worker"))).toBe(true);
+    expect(ciAwaitsOwner(told, running())).toBe(true);
+    expect(ciAwaitsOwner(row({ ...ci, ci_told: [] }), running())).toBe(true);
+    // A core that does not say who was told.
+    expect(ciAwaitsOwner(row(ci), running())).toBe(false);
+  }
+});
+
+test("only an approval this owner can give waits for the owner", () => {
+  const held = (can_approve?: boolean) =>
+    ciAwaitsOwner(
+      row({
+        ci: "missing",
+        ci_standing: {
+          state: "approval",
+          check: "gate",
+          since: "",
+          url: "",
+          ...(can_approve === undefined ? {} : { can_approve }),
+        },
+      }),
+      () => true,
+    );
+  expect([held(true), held(false), held()]).toEqual([true, false, false]);
+});
+
+test("red CI leaves with its cause, and nobody asks for the task itself", async () => {
+  const now: Partial<Row> = { ci: "failed", ci_told: ["author"] };
+  const task = () => ({
+    ...row(now),
+    id: taskId,
+    project_id: projectId,
+    step: "lead",
+    head,
+  });
+  const core = fakeCore({
+    "mail.list": () => ({ messages: [], next: null }),
+    "task.list": () => ({ tasks: [task()], next: null }),
+  });
+  const reads = openProjectReads(
+    core.client,
+    projectId,
+    { proposals: false, tasks: true },
+    queues(),
+  );
+  const waits = () =>
+    reads.tasks
+      ?.latest()
+      .rows.filter((item) => ciAwaitsOwner(item, () => false)).length;
+  await expect.poll(waits).toBe(1);
+
+  // Another change of the task asks for nothing.
+  const asked = core.asked.length;
+  core.publish("task.updated", { task: task(), event: null });
+  expect(core.asked).toHaveLength(asked);
+
+  now.ci = "passed";
+  delete now.ci_told;
+  core.publish("task.updated", { task: task(), event: null });
+  await expect.poll(waits).toBe(0);
+  expect(core.asked).not.toContain("task.get");
   reads.close();
 });
 

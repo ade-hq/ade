@@ -14,7 +14,8 @@ type Resume = { epoch: string; seq: number };
 export interface TerminalDisplay {
   reset(): void;
   resize(cols: number, rows: number): void;
-  write(bytes: Uint8Array, done: () => void): void;
+  /** `live`: the program wrote it now, unlike a snapshot or a replay. */
+  write(bytes: Uint8Array, done: () => void, live: boolean): void;
 }
 
 type Segment = {
@@ -284,7 +285,17 @@ export class TerminalAttachment {
     }
 
     this.expectPosition(segment, packet.seq);
-    await this.write(packet.bytes);
+    // A replay ends at `seq_head`; what follows is live.
+    const replayed = Math.min(
+      Math.max(active.server.seq_head - packet.seq, 0),
+      packet.bytes.length,
+    );
+    if (replayed) {
+      await this.write(packet.bytes.subarray(0, replayed), false);
+      if (!this.isCurrent(active, segment)) return;
+    }
+    if (replayed < packet.bytes.length)
+      await this.write(packet.bytes.subarray(replayed), true);
     if (!this.isCurrent(active, segment)) return;
     segment.creditUsed -= packet.bytes.length;
     await this.applied(active, segment, packet.seq + packet.bytes.length);
@@ -296,7 +307,7 @@ export class TerminalAttachment {
     const { meta, buffer } = snapshot;
     this.display.reset();
     this.display.resize(meta.cols, meta.rows);
-    if (buffer.length) await this.write(buffer);
+    if (buffer.length) await this.write(buffer, false);
     if (!this.isCurrent(active, segment)) return;
     segment.snapshot = undefined;
     segment.snap = meta.snap;
@@ -322,11 +333,11 @@ export class TerminalAttachment {
     if (segment.seq !== seq) throw new Error("Gap in terminal output");
   }
 
-  private write(bytes: Uint8Array): Promise<void> {
+  private write(bytes: Uint8Array, live: boolean): Promise<void> {
     // A detach during a write must request a new snapshot. The completion can
     // no longer prove where the retained display ends.
     this.resume = undefined;
-    return new Promise((done) => this.display.write(bytes, done));
+    return new Promise((done) => this.display.write(bytes, done, live));
   }
 
   private isCurrent(active: Attachment, segment: Segment): boolean {

@@ -15,7 +15,7 @@ mod shell;
 
 use std::sync::Arc;
 
-use crate::{NativeContext, Platform, PlatformError};
+use crate::{DesktopLink, NativeContext, Platform, PlatformError};
 
 pub(crate) use machine::{covering_mount, inference_memory};
 pub(crate) use paths::{exchange_entries, repair_private_file};
@@ -44,6 +44,7 @@ pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError>
         shells,
         secrets,
         sandbox,
+        desktop: Arc::new(DesktopLink::new(ctx.instance_suffix.as_deref())),
         trace: ctx.trace.clone(),
     })
 }

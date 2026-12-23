@@ -6,7 +6,10 @@ use ade_platform::Platform;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 
 use crate::{
-    tasks::ci_receipts::CiEvidence,
+    tasks::ci_receipts::{
+        CiEvidence,
+        standing::{CommitReading, RunReading},
+    },
     wire::{
         tasks::TaskCiChecks,
         telemetry::{CiHeadline, CiJob, CiRun, CiStatus},
@@ -120,6 +123,11 @@ trait HostAdapter: Send + Sync {
     fn run_web_link(&self, _binding: &ProjectBinding, _id: &str) -> Result<String, HostError> {
         Err(HostError::Unsupported(Operation::WebLink))
     }
+
+    /// The page of a check that is no job of a workflow run.
+    fn check_web_link(&self, _binding: &ProjectBinding, _id: u64) -> Result<String, HostError> {
+        Err(HostError::Unsupported(Operation::WebLink))
+    }
 }
 
 trait HostSession {
@@ -134,7 +142,17 @@ trait HostSession {
         &self,
         _binding: &ProjectBinding,
         _request: CommitChecks<'_>,
-    ) -> Result<Vec<CiEvidence>, HostError> {
+    ) -> Result<CommitReading, HostError> {
+        Err(HostError::Unsupported(Operation::ReadCommitChecks))
+    }
+
+    /// The runs of a commit that are not finished or wait for a person.
+    fn read_commit_runs(
+        &self,
+        _binding: &ProjectBinding,
+        _head: &str,
+        _waiting: &[u64],
+    ) -> Result<Vec<RunReading>, HostError> {
         Err(HostError::Unsupported(Operation::ReadCommitChecks))
     }
 }
@@ -198,12 +216,33 @@ impl Registry {
         platform: &Platform,
         binding: Option<&ProjectBinding>,
         request: CommitChecks<'_>,
-    ) -> Result<Vec<CiEvidence>, HostError> {
+    ) -> Result<CommitReading, HostError> {
         let operation = Operation::ReadCommitChecks;
         let binding = binding.ok_or(HostError::Unsupported(operation))?;
         self.require(binding, operation)?
             .connect(platform, binding)?
             .read_commit_checks(binding, request)
+    }
+
+    pub(crate) fn read_commit_runs(
+        &self,
+        platform: &Platform,
+        binding: &ProjectBinding,
+        head: &str,
+        waiting: &[u64],
+    ) -> Result<Vec<RunReading>, HostError> {
+        self.require(binding, Operation::ReadCommitChecks)?
+            .connect(platform, binding)?
+            .read_commit_runs(binding, head, waiting)
+    }
+
+    pub(crate) fn check_web_link(
+        &self,
+        binding: &ProjectBinding,
+        id: u64,
+    ) -> Result<String, HostError> {
+        self.require(binding, Operation::WebLink)?
+            .check_web_link(binding, id)
     }
 }
 

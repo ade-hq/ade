@@ -265,6 +265,82 @@
   const rowMeta = (key) =>
     text(taskRow(key)?.querySelector(".board-card-state"));
 
+  /** As `live`, for a window started on a row: «Обзор» has no project list. */
+  async function liveOnRow() {
+    await until(
+      "the core connection",
+      () =>
+        shown(document.querySelector(".waiting-page")) &&
+        !document.querySelector("[data-core]"),
+      30_000,
+    );
+  }
+
+  // ADE-452: the task core's own notices, pressed as the desktop reports a
+  // press. Whether the desktop then lets the window forward is not shown
+  // here: this display has one window and no other in front of it.
+  async function noticePresses(mode) {
+    const waitingRow = (id) =>
+      document.querySelector(`[data-waiting="${CSS.escape(id)}"]`);
+    const opened = (id) =>
+      until(`the row ${id} open and focused`, () => {
+        const row = waitingRow(id);
+        const opener = row?.querySelector("button");
+        return shown(row) &&
+          opener.getAttribute("aria-expanded") === "true" &&
+          document.activeElement === opener
+          ? row
+          : null;
+      });
+    const ids = async () =>
+      JSON.parse(
+        await call("e2e_wait", { name: "notices-rows", timeoutMs: 60_000 }),
+      );
+    if (mode === "start") {
+      const [first, second] = await ids();
+      await check("a window started on a row opens it", async () => {
+        await opened(first);
+        const other = waitingRow(second)?.querySelector("button");
+        if (other?.getAttribute("aria-expanded") !== "false")
+          throw new Error("the other question is not there closed");
+      });
+      await shot("notice-start");
+      return;
+    }
+    // An agent's own notices have no row and offer no press.
+    const pressable = async (count) => {
+      const end = Date.now() + 60_000;
+      for (;;) {
+        const notices = (await call("e2e_notices")).filter(
+          ({ actions }) => actions[0] === "default" && actions[1],
+        );
+        if (notices.length >= count) return notices;
+        if (Date.now() > end)
+          throw new Error(`${notices.length} of ${count} notices came`);
+        await sleep(200);
+      }
+    };
+    await call("e2e_notices_start");
+    await call("e2e_note", { name: "notices-service", text: "" });
+    await check("a press on each notice opens its own row", async () => {
+      await pressable(1);
+      await call("e2e_note", { name: "notices-first", text: "" });
+      const [first, second] = await pressable(2);
+      const [firstRow, secondRow] = await ids();
+      await call("e2e_press_notice", { id: second.id, token: "ade-e2e" });
+      await opened(secondRow);
+      if (
+        waitingRow(firstRow)
+          ?.querySelector("button")
+          ?.getAttribute("aria-expanded") !== "false"
+      )
+        throw new Error("the other question is not there closed");
+      await call("e2e_press_notice", { id: first.id, token: null });
+      await opened(firstRow);
+    });
+    await shot("notice-row");
+  }
+
   async function overviewTeam(width) {
     await enableTerminalScreenReader();
     await openProject("Overview team");
@@ -832,6 +908,298 @@
         );
       });
     });
+  }
+
+  /**
+   * ADE-459: keys pressed on the X display (scripts/desktop-e2e.sh), in the
+   * Latin and the Russian layout, in a role's tab, beside an agent started by
+   * hand and in the shell after it ended. The program in the tab records the
+   * bytes it receives. Each press logs what the page saw; a wrong result is
+   * counted and the next press still runs.
+   */
+  async function terminalKeys() {
+    const { claude, node, program, notes } = globalThis.ADE_E2E_KEYS;
+    const word = "ADE459-word";
+    const clip = "ADE459 first\nsecond";
+    const hex = (value) =>
+      [...new TextEncoder().encode(value)]
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+    /** One bracketed paste; a terminal sends a line feed as a return. */
+    const pasted = (value) =>
+      hex(`\x1b[200~${value.replaceAll("\n", "\r")}\x1b[201~`);
+    const layouts = [
+      {
+        name: "Latin",
+        c: "c",
+        v: "v",
+        b: "b",
+        r: "r",
+      },
+      {
+        name: "Russian",
+        c: "Cyrillic_es",
+        v: "Cyrillic_em",
+        b: "Cyrillic_i",
+        r: "Cyrillic_ka",
+      },
+    ];
+
+    let holding;
+    let held;
+    const seen = [];
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        // The clipboard is filled inside a real press, as WebKit asks.
+        if (event.key === "F9") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          held = navigator.clipboard.write([new ClipboardItem(holding)]);
+          held.catch(() => {});
+        } else if (!["Control", "Shift", "Alt"].includes(event.key))
+          seen.push(event);
+      },
+      { capture: true },
+    );
+    let presses = 0;
+    async function pressKey(chord) {
+      presses += 1;
+      await call("e2e_note", { name: `keys-press-${presses}`, text: chord });
+      await call("e2e_wait", {
+        name: `keys-pressed-${presses}`,
+        timeoutMs: 10_000,
+      });
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 2;
+    canvas.getContext("2d").fillRect(0, 0, 2, 2);
+    const png = await new Promise((done) => canvas.toBlob(done, "image/png"));
+    const typed = (type, value) => new Blob([value], { type });
+    async function hold(kind) {
+      holding = {
+        text: { "text/plain": typed("text/plain", clip) },
+        "a picture": { "image/png": png },
+        "a picture with HTML": {
+          "image/png": png,
+          "text/html": typed("text/html", '<img src="x.png">'),
+        },
+      }[kind];
+      held = undefined;
+      await pressKey("F9");
+      await until("the press that fills the clipboard", () => held);
+      await held;
+    }
+
+    /** Presses a chord in the tab and compares what its program received. */
+    async function expectKeys(tab, name, chord, expected) {
+      const record = () =>
+        call("e2e_wait", { name: `keys-${tab}`, timeoutMs: 2_000 });
+      const label = `${tab}: ${name}`;
+      try {
+        const before = (await record()).length;
+        const first = seen.length;
+        await pressKey(chord);
+        // A press that must send nothing gets the same time to be wrong.
+        const end = Date.now() + 1_000;
+        let received = "";
+        while (!received && Date.now() < end) {
+          await sleep(50);
+          received = (await record()).slice(before);
+        }
+        if (received) {
+          await sleep(150);
+          received = (await record()).slice(before);
+        }
+        const events = seen.slice(first);
+        await log(
+          `key ${label}: page ${
+            events
+              .map(
+                (event) =>
+                  `key=${JSON.stringify(event.key)} code=${event.code} keyCode=${event.keyCode}`,
+              )
+              .join("; ") || "saw no key"
+          }, program ${received || "nothing"}`,
+        );
+        if (
+          chord.includes("Cyrillic") &&
+          !/^\p{Script=Cyrillic}$/u.test(events[0]?.key ?? "")
+        )
+          throw new Error("the press did not use the Russian layout");
+        if (received !== expected)
+          throw new Error(
+            `the program received ${received || "nothing"}, expected ${expected || "nothing"}`,
+          );
+        await log(`pass ${label}`);
+      } catch (error) {
+        failures += 1;
+        await log(`fail ${label}: ${error?.message ?? error}`);
+      }
+    }
+
+    const selected = () =>
+      Boolean(terminalPanel()?.querySelector(".xterm-selection > div"));
+    async function selectWord() {
+      const line = await until("the word to select", () =>
+        all(".xterm-rows > div", terminalPanel()).findLast((row) =>
+          text(row).startsWith(word),
+        ),
+      );
+      const at = line.getBoundingClientRect();
+      const twice = {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        detail: 2,
+        clientX: at.left + 20,
+        clientY: at.top + at.height / 2,
+      };
+      line.dispatchEvent(new MouseEvent("mousedown", twice));
+      line.dispatchEvent(new MouseEvent("mouseup", twice));
+      await until("the selected word", selected);
+    }
+
+    await openProject("keys");
+    const role = await until("the role's tab", () =>
+      all('[role="tab"]', terminalPanel() ?? document).find(
+        (tab) =>
+          tab.dataset.terminal &&
+          text(tab.querySelector(".terminal-tab-name")).startsWith("Агент"),
+      ),
+    );
+    chooseTerminal(role.dataset.terminal);
+    (await shellInput()).focus();
+    await call("e2e_wait", { name: "keys-role", timeoutMs: 15_000 });
+
+    await expectKeys("role", "Shift+Enter", "shift+Return", "1b0d");
+    // Nothing has been copied on this display yet.
+    for (const { name, c, v, b, r } of layouts) {
+      const press = (keys, chord, expected) =>
+        expectKeys("role", `${name} layout, ${keys}`, chord, expected);
+      await press("Ctrl+V, empty clipboard", `ctrl+${v}`, "16");
+      await press("Ctrl+C", `ctrl+${c}`, "03");
+      await press("Ctrl+R", `ctrl+${r}`, "12");
+      await press("Alt+B", `alt+${b}`, "1b62");
+      await press("Ctrl+Shift+C, no selection", `ctrl+shift+${c}`, "");
+    }
+    for (const { name, c, v } of layouts) {
+      const press = (keys, chord, expected) =>
+        expectKeys("role", `${name} layout, ${keys}`, chord, expected);
+      await hold("text");
+      await press("Ctrl+V, text", `ctrl+${v}`, pasted(clip));
+      await press("Ctrl+Shift+V, text", `ctrl+shift+${v}`, pasted(clip));
+      await selectWord();
+      await press("Ctrl+C, a selection", `ctrl+${c}`, "03");
+      await check(`role: ${name} layout, Ctrl+C clears the selection`, () =>
+        until("no selection", () => !selected()),
+      ).catch(() => {});
+      await press("Ctrl+C left the clipboard alone", "ctrl+v", pasted(clip));
+      await selectWord();
+      await press("Ctrl+Shift+C, a selection", `ctrl+shift+${c}`, "");
+      await press("Ctrl+Shift+C copied the word", "ctrl+v", pasted(word));
+      for (const kind of ["a picture", "a picture with HTML"]) {
+        await hold(kind);
+        await press(`Ctrl+V, ${kind}`, `ctrl+${v}`, "16");
+      }
+    }
+
+    // An agent started by hand in a shell, then another program there.
+    const before = activeTerminal();
+    await press("Новый терминал", terminalPanel());
+    await until("the shell's tab", () => activeTerminal() !== before);
+    const tabName = () =>
+      text(
+        terminalTabs()?.querySelector(
+          '[role="tab"][aria-selected="true"] .terminal-tab-name',
+        ),
+      );
+    /** Runs the recorder; the shell then prints a mark the typed line lacks. */
+    async function startRecorder(executable, tab) {
+      command(
+        await shellInput(),
+        `'${executable}' '${program}' '${notes}/keys-${tab}'; printf 'ADE459-%s\\n' ${tab}-ended`,
+      );
+      await call("e2e_wait", { name: `keys-${tab}`, timeoutMs: 15_000 });
+    }
+    // Typed sooner, the next command could reach the recorder with the exit.
+    async function endRecorder(tab) {
+      paste(await shellInput(), "ADE459-exit");
+      await shellOutput(`ADE459-${tab}-ended`);
+    }
+    await startRecorder(claude, "hand");
+    await until("the hand-started agent in the tab's name", () =>
+      tabName().startsWith("Claude Code"),
+    );
+    await expectKeys("hand", "Shift+Enter", "shift+Return", "1b0d");
+    for (const { name, v } of layouts) {
+      await hold("text");
+      await expectKeys(
+        "hand",
+        `${name} layout, Ctrl+V, text`,
+        `ctrl+${v}`,
+        pasted(clip),
+      );
+      await hold("a picture");
+      await expectKeys(
+        "hand",
+        `${name} layout, Ctrl+V, a picture`,
+        `ctrl+${v}`,
+        "16",
+      );
+    }
+
+    await endRecorder("hand");
+    await until(
+      "the shell's own name after the agent ended",
+      () => !tabName().startsWith("Claude Code"),
+    );
+    // The core, not the view, answers a program's question for mode 2026.
+    command(
+      await shellInput(),
+      `IFS= read -rsd y -p $'\\e[?2026$p' answer; printf 'ADE459-mode%s\\n' "\${answer#*[?]}"`,
+    );
+    await check("shell: mode 2026 is answered", () =>
+      shellOutput("ADE459-mode2026;2$"),
+    ).catch(() => {});
+    // A program's own copy, OSC 52. Nothing tells when the window has written
+    // the clipboard, so the paste is repeated until the text comes.
+    const copied = "ADE459 from the program";
+    command(
+      await shellInput(),
+      `printf '\\033]52;c;${btoa(copied)}\\a'; printf 'ADE459-%s\\n' copy-sent`,
+    );
+    await shellOutput("ADE459-copy-sent");
+    await startRecorder(node, "osc52");
+    await check(
+      "osc52: Ctrl+Shift+V pastes what the program copied",
+      async () => {
+        const end = Date.now() + 10_000;
+        for (;;) {
+          await pressKey("ctrl+shift+v");
+          await sleep(250);
+          const received = await call("e2e_wait", {
+            name: "keys-osc52",
+            timeoutMs: 2_000,
+          });
+          if (received.endsWith(pasted(copied))) return;
+          if (Date.now() > end)
+            throw new Error(`the program received ${received || "nothing"}`);
+        }
+      },
+    ).catch(() => {});
+    await endRecorder("osc52");
+    await startRecorder(node, "shell");
+    await expectKeys("shell", "Shift+Enter", "shift+Return", "0d");
+    await hold("text");
+    for (const { name, c, v } of layouts) {
+      const press = (keys, chord, expected) =>
+        expectKeys("shell", `${name} layout, ${keys}`, chord, expected);
+      await press("Ctrl+V, text", `ctrl+${v}`, "16");
+      await press("Ctrl+Shift+V, text", `ctrl+shift+${v}`, pasted(clip));
+      await press("Ctrl+C", `ctrl+${c}`, "03");
+    }
+    await endRecorder("shell");
   }
 
   /**
@@ -3591,7 +3959,8 @@
     await log(
       `window ${window.innerWidth}x${window.innerHeight} navigator.language=${navigator.language}`,
     );
-    await live();
+    if (globalThis.ADE_E2E_NOTICES === "start") await liveOnRow();
+    else await live();
     if (messagesRun)
       await check("WebKit's own language is English (LC_CTYPE)", () => {
         if (!navigator.language.startsWith("en"))
@@ -3631,6 +4000,7 @@
       await newProjectFails(globalThis.ADE_E2E_NEW_PROJECT_FAILS);
     else if (globalThis.ADE_E2E_NEW_PROJECT)
       await newProject(window.innerWidth);
+    else if (globalThis.ADE_E2E_KEYS) await terminalKeys();
     else if (globalThis.ADE_E2E_SINGLE) {
       await singleAgent(window.innerWidth);
       await usageViews();
@@ -3638,6 +4008,8 @@
       await sandboxProject(window.innerWidth);
     else if (globalThis.ADE_E2E_OVERVIEW) await overviewTeam(window.innerWidth);
     else if (globalThis.ADE_E2E_TASKS) await tasksFlow(window.innerWidth);
+    else if (globalThis.ADE_E2E_NOTICES)
+      await noticePresses(globalThis.ADE_E2E_NOTICES);
     else if (messagesRun) await messages();
     else if (expectedLanguage === "en") await english();
     else if (globalThis.ADE_E2E_REOPEN_ONLY) {

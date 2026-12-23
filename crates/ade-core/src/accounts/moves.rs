@@ -209,10 +209,13 @@ impl Service {
             if let Some(source) = &source {
                 self.check_codex_move_home(source)?;
             }
-            if !self.codex_hook_approved(&row) {
+            if !self.codex_hook_approved(&row, || self.codex_takes_launch_hooks())
+                // An automatic move would stop at Codex's question with nobody to answer it.
+                || (request.billing.is_some() && self.codex_needs_person(&row))
+            {
                 return Err(error(
                     ErrorCode::MoveNotSupported,
-                    "Open Codex on the target account and approve ADE hooks with /hooks, then retry.",
+                    "Codex has not approved ADE's hooks on the target account. Start an agent there and trust them, then retry.",
                     false,
                     json!({"reason": "codex_trust_pending"}),
                 ));
