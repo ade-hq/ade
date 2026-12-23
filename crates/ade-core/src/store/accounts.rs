@@ -181,6 +181,7 @@ impl Store {
             failure.map(|_| AccountLimitReading {
                 codex_credits: None,
                 codex_reset_grants: None,
+                incomplete: false,
                 source: LimitSource::ClaudeUsageCommand,
                 read_at: timestamp(at),
                 verdict: LimitVerdict::Unknown,
@@ -288,6 +289,20 @@ impl Store {
              WHERE b.role_id = ?1 AND b.client = ?2 AND r.removed_at IS NULL",
             params![role, enum_text(client)?],
             |row| Ok(row.get(0)?),
+        )
+    }
+
+    /// The account the person chose for the role, on whatever client (accounts.md 3.4).
+    pub(crate) fn role_choice(
+        &self,
+        role: &str,
+    ) -> Result<Option<(AccountClient, String)>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT b.client, b.account_id FROM role_accounts b JOIN roles r ON r.id = b.role_id
+             WHERE b.role_id = ?1 AND b.chosen_by = 'person' AND r.removed_at IS NULL",
+            [role],
+            |row| Ok((from_text(row, "client")?, row.get("account_id")?)),
         )
     }
 

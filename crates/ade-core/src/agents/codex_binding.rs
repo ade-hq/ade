@@ -8,7 +8,10 @@ use std::{
 
 use serde_json::Value;
 
-use super::claude::{Confirmation, Generation, SessionStartEvidence, StartSource};
+use super::{
+    claude::{Confirmation, Generation, SessionStartEvidence, StartSource},
+    turn_end::{Named, TurnOutcome},
+};
 use crate::wire::{
     accounts::{AccountClient, parse_limit_timestamp},
     agents::{
@@ -106,6 +109,35 @@ struct RolloutState {
     turn_started: Option<i64>,
     /// The turn ended by itself, without an error.
     done: bool,
+    /// How the record ended its turn, with the code of an error.
+    end: Option<(TurnOutcome, Option<String>)>,
+}
+
+/// How a turn ended by its closing record. The codes are those of Codex 0.180.0's source
+/// (https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs
+/// `CodexErrorInfo`); a code decides, never the message.
+fn turn_end(payload: &Value) -> Option<(TurnOutcome, Option<String>)> {
+    match payload["type"].as_str()? {
+        "turn_aborted" => return Some((TurnOutcome::Interrupted, None)),
+        "task_complete" | "turn_complete" => {}
+        _ => return None,
+    }
+    if payload["error"].is_null() {
+        return Some((TurnOutcome::Done, None));
+    }
+    let info = &payload["error"]["codex_error_info"];
+    // A code that carries data is an object with the code as its one key.
+    let code = info
+        .as_str()
+        .or_else(|| Some(info.as_object()?.keys().next()?.as_str()));
+    let outcome = match code {
+        Some("cyber_policy" | "bio_policy" | "misalignment_policy_violation") => {
+            TurnOutcome::Refused
+        }
+        Some("unauthorized") => TurnOutcome::SignedOut,
+        _ => TurnOutcome::Failed,
+    };
+    Some((outcome, code.map(str::to_owned)))
 }
 
 /// The display state and whether its record ended a turn at a subscription limit.
@@ -191,6 +223,7 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             done: next == AdapterState::WaitingInput
                 && payload["type"] != "turn_aborted"
                 && payload["error"].is_null(),
+            end: turn_end(payload),
         });
     }
     shown
@@ -303,19 +336,52 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) {
     if state.binding.client != AccountClient::Codex || state.binding.state == AdapterState::Ended {
         return;
     }
-    let Some(RolloutState {
-        shown, recorded, ..
-    }) = bound_rollout(state)
-    else {
+    let Some(rollout) = later_rollout(state) else {
         return;
     };
-    if shown == state.binding.state
-        || (state.binding.state == AdapterState::WaitingApproval
-            && recorded <= state.binding.state_since)
+    follow_turn(state, &rollout);
+    if rollout.shown != state.binding.state {
+        state.state(rollout.shown, at);
+    }
+}
+
+/// The record's state, unless an approval shown by the hook is later than it.
+fn later_rollout(state: &Generation) -> Option<RolloutState> {
+    bound_rollout(state).filter(|rollout| {
+        state.binding.state != AdapterState::WaitingApproval
+            || rollout.recorded > state.binding.state_since
+    })
+}
+
+/// Reads the end of the last turn alone, for a generation that ends.
+pub(crate) fn read_turn(state: &mut Generation) {
+    if state.binding.client == AccountClient::Codex
+        && let Some(rollout) = later_rollout(state)
     {
+        follow_turn(state, &rollout);
+    }
+}
+
+/// The end of the last turn, from a record of this generation: Codex names no background work, so
+/// its processes decide.
+fn follow_turn(state: &mut Generation, rollout: &RolloutState) {
+    let Some(recorded) = parse_limit_timestamp(&rollout.recorded) else {
+        return;
+    };
+    if bound_at(state).is_none_or(|bound| recorded < bound) {
         return;
     }
-    state.state(shown, at);
+    match &rollout.end {
+        Some((outcome, code)) => {
+            if state.turn.end.as_ref().is_none_or(|end| end.at != recorded) {
+                state
+                    .turn
+                    .ended(recorded, *outcome, code.as_deref(), Named::default());
+            }
+        }
+        None if rollout.shown == AdapterState::Running => state.turn.began(),
+        None => {}
+    }
 }
 
 #[cfg(test)]

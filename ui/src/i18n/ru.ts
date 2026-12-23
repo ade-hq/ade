@@ -683,6 +683,49 @@ export const ru: typeof en = {
       vendor_limit_unknown: "Текущий лимит подписки неизвестен.",
       account_held: "Аккаунт на паузе",
     } as Partial<Record<string, string>>,
+    /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
+    launchAccount: {
+      byPlan: (account: string) => `По плану проекта: «${account}»`,
+      byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      newByPlan: (account: string) =>
+        `Начнётся на «${account}» по плану проекта`,
+      newChosen: (account: string) =>
+        `Начнётся на «${account}», этот аккаунт выбрали вы`,
+      chosenBlocked: (account: string, reason: string) =>
+        `Вы выбрали «${account}», но ${reason}. Нажмите, чтобы начать по плану или сменить аккаунт.`,
+      same: (account: string) => `Продолжится на «${account}»`,
+      sameMoved: (account: string) =>
+        `Продолжится на «${account}»: на прежнем аккаунте нет места`,
+      sameChosen: (account: string) =>
+        `Продолжится на «${account}», этот аккаунт выбрали вы`,
+      sameNotCarried: (account: string, chosen: string) =>
+        `Продолжится на «${account}»: этот разговор нельзя перенести на «${chosen}». Ваш выбор подействует в новой сессии.`,
+      refused: (account: string, reason: string) =>
+        `Агент не запущен. Вы выбрали для него «${account}», но ${reason}.`,
+      refusedRunning: (account: string, reason: string) =>
+        `Агент не перезапущен и работает как раньше. Вы выбрали для него «${account}», но ${reason}.`,
+      reasons: {
+        limitUntil: (until: string) =>
+          `лимит подписки исчерпан до ${moment(until)}`,
+        limit: "лимит подписки исчерпан",
+        ceiling: "он дошёл до потолка, заданного для подписки",
+        share: "проект израсходовал свою долю этой подписки",
+        reserve: "он дошёл до порога для резервного списка",
+        unread: "не удалось узнать, сколько лимита на нём осталось",
+        held: (until: string) => `он на паузе до ${moment(until)}`,
+        signedOut: "в нём не выполнен вход",
+        unavailable: "сейчас он недоступен",
+      },
+      startByPlan: (account: string) => `Начать по плану: «${account}»`,
+      startByPlanNote:
+        "Ваш выбор аккаунта снимется, дальше агент пойдёт по плану проекта.",
+      planNoRoom: "По плану сейчас тоже нет аккаунта с запасом.",
+      chooseAnother: "Выбрать другой аккаунт",
+      changed: (from: string, to: string) =>
+        `Агент не запущен: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
+      changedRunning: (from: string, to: string) =>
+        `Агент не перезапущен и работает как раньше: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
+    },
     /** ADE-489: a start that an account's hold refused. */
     held: {
       account: (until: string) =>
@@ -1373,10 +1416,13 @@ export const ru: typeof en = {
         billing_route_unknown: "Не удалось подтвердить оплату по подписке.",
         codex_trust_pending: `В этом аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента и подтвердите хуки, когда Codex спросит.`,
         account_held: "Этот аккаунт на паузе.",
+        slowed: "Лимит этого аккаунта на исходе, остаток сохранён.",
         unavailable: "Этот аккаунт недоступен для переноса.",
       } as Partial<Record<string, string>>,
       moveSkippedHeld: (until: string) =>
         `Этот аккаунт на паузе до ${moment(until)}.`,
+      moveSkippedSlowed: (until: string) =>
+        `Лимит этого аккаунта на исходе, остаток сохранён до ${moment(until)}.`,
       moving: "Пока идёт перенос, ввод в терминал закрыт.",
       moveStep: {
         waiting_turn_end: "Перенос: ждём конец хода",

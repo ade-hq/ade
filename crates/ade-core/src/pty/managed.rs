@@ -597,6 +597,7 @@ mod tests {
             turn_end: Mutex::default(),
             launch: Mutex::default(),
             last_task_report: Default::default(),
+            turn_processes: Default::default(),
             return_stop: Mutex::default(),
         });
         *session.running.lock().unwrap() = Some(process.clone());

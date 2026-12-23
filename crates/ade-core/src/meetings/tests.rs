@@ -138,16 +138,11 @@ fn removing_ade_artifacts_leaves_the_original_and_the_other_artifact() {
     assert_eq!(fs::read(original).unwrap(), b"original");
 }
 
-// One Linux GitHub-hosted unit lane runs the real upstream engine and model.
-#[cfg(not(feature = "test-loopback"))]
+// The real upstream engine and model, which whisper.yml runs every night and in the full run of a
+// branch that changes the meetings or the pins. Other servers must not decide any other run.
 #[tokio::test]
+#[ignore = "downloads the pinned Whisper engine and model; .github/workflows/whisper.yml runs it"]
 async fn hosted_whisper_import_transcribes_a_public_domain_recording() {
-    if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
-        || std::env::consts::OS != "linux"
-        || std::env::consts::ARCH != "x86_64"
-    {
-        return;
-    }
     let scratch = tempfile::tempdir().unwrap();
     let (platform, _) =
         ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(scratch.path())).unwrap();

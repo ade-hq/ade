@@ -330,6 +330,7 @@ mod tests {
                     session: SessionUse::New,
                 },
             },
+            slowed_from: None,
             considered: Vec::new(),
             excluded_makers: Vec::new(),
         };

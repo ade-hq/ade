@@ -585,7 +585,7 @@ struct Config {
     skip_folder_trust: bool,
     stop_grace: Duration,
     vendor_timeout: Duration,
-    limit_room_percent: u8,
+    limit_room_percent: crate::pick::Room,
     limit_fresh_ms: i64,
     reading_min_interval_ms: i64,
     usage_event_ms: i64,
@@ -754,7 +754,13 @@ impl Config {
                 1,
                 15_000,
             )? as u64),
-            limit_room_percent: number("limit_room_percent", 90, 0, 100)? as u8,
+            // An absent key stays absent: only then the two bounds of room differ (pick.md).
+            limit_room_percent: crate::pick::Room(
+                file.contains_key("limit_room_percent")
+                    .then(|| number("limit_room_percent", 0, 0, 100))
+                    .transpose()?
+                    .map(|percent| percent as u8),
+            ),
             limit_fresh_ms: number("limit_fresh_ms", 300_000, 1, i64::MAX)?,
             reading_min_interval_ms: number("reading_min_interval_ms", 60_000, 1, i64::MAX)?,
             usage_event_ms: number("usage_event_ms", 10_000, 1, i64::MAX)?,

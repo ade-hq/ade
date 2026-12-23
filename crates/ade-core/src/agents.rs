@@ -27,6 +27,7 @@ pub(crate) mod own_program;
 pub(crate) mod qwen;
 pub(crate) mod role_profile;
 pub(crate) mod standing;
+pub(crate) mod turn_end;
 pub(crate) mod waits;
 
 use ade_platform::{PlatformConfig, Stage, hook_shell_command};

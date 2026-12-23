@@ -264,7 +264,7 @@ impl Service {
             || gate::refuse_held(store, &account.account.id).is_err()
             || self.require_account_home(&account).is_err()
             || metered_refusal(&account).is_some()
-            || self.recovery_verdict(&account) != LimitVerdict::Room
+            || self.start_verdict(&account) != LimitVerdict::Room
             || gate::start_refusal(
                 store,
                 &account,
