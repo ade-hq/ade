@@ -744,36 +744,46 @@ These reasons keep a folder from everybody who removes by the list:
 | 12 | `locked` | Git's lock, other than ADE's own creation lock; `details.lock_reason` | `git worktree unlock`. |
 | 13 | `submodules` | the index has an entry of mode 160000. Git refuses to remove such a worktree without `--force`. | Remove it in a terminal. |
 | 14 | `uncommitted` | `git status` lists a modified or untracked entry; `details.modified`, `details.untracked` | Commit or delete the files. |
-| 15 | `not_in_main` | neither merged nor pushed (below); `details.merge_recorded` | Update the main branch on this computer, or push the branch. |
-| 16 | `ignored_files` | an ignored file that may not go by itself (below); `details.groups`, `details.count` | Look at the files, then remove the folder from its own row, which lists them. |
+| 15 | `changed_since_close` | neither merged nor pushed, and the merge receipt of the folder's last closed task names another head (below); `details.recorded` | Look at what was added after the merge, then push or merge it. |
+| 16 | `not_in_main` | neither merged nor pushed (below), and no such receipt; `details.merge_recorded` | Update the main branch on this computer, or push the branch. |
+| 17 | `ignored_files` | an ignored file that may not go by itself (below); `details.groups`, `details.count` | Look at the files, then remove the folder from its own row, which lists them. |
 
 These keep a folder only from the automatic pass. The list offers such a folder unticked and says why:
 
 | # | `reason` | Proof | What the person can do |
 | --- | --- | --- | --- |
-| 17 | `not_by_ade` | `origin: "discovered"` | Remove it by the list. |
-| 18 | `no_closed_task` | no task ever named the folder | Remove it by the list. Event: a lead made the folder a minute ago and has not given it to a role yet. |
-| 19 | `changed_since_close` | branch or head differs from the record made at the close (below); `details.recorded` | Look at what was added, then remove it by the list. |
-| 20 | `pushed_only` | the head is in the remote branch, not in the local main branch; `details.merge_recorded` | Update the main branch on this computer. |
-| 21 | `removal_failed` | the last removal of this folder failed less than a day ago; `details.code` | See the error; the next pass tries again. |
-| 22 | `waiting` | the waiting time has not passed; `details.until` | Wait, or remove it by the list. |
+| 18 | `not_by_ade` | `origin: "discovered"` | Remove it by the list. |
+| 19 | `no_closed_task` | no task ever named the folder | Remove it by the list. Event: a lead made the folder a minute ago and has not given it to a role yet. |
+| 20 | `changed_since_close` | the commits are merged or pushed, but branch or head differs from the record made at the close (below); `details.recorded` | Look at what was added, then remove it by the list. |
+| 21 | `pushed_only` | the head is in the remote branch, not in the local main branch; `details.merge_recorded` | Update the main branch on this computer. |
+| 22 | `removal_failed` | the last removal of this folder failed less than a day ago; `details.code` | See the error; the next pass tries again. |
+| 23 | `waiting` | the waiting time has not passed; `details.until` | Wait, or remove it by the list. |
 
-`not_checked` stands where the fact was asked for: up to row 16 it keeps the folder from everybody, from row 17 on only from the pass. It also covers a `path_issue`, an identity that does not match (4.1), a project without a default branch, and a Git read that failed or ran out of time. Two exceptions, both because the fact is unreadable in ordinary use and would hold every folder: a single process whose working directory the system hides (a key agent, for example) is skipped, and on a system where ADE cannot read working directories at all, row 8 keeps folders only from the pass.
+`changed_since_close` stands twice because it says the same thing with two weights: commits that exist only in this folder keep it from everybody, commits that are also elsewhere only from the pass. Its place before `not_in_main` and `pushed_only` matters: the advice to update the main branch would be wrong for a commit made after the merge.
 
-**Merged.** With H the folder's head and D the local default branch, the folder is merged when H is an ancestor of `refs/heads/D` (4.4.5, step 7), or when a `merged` receipt of its task (tasks.md 5.5) has `method: "squash"`, names H as that member's head, and its `commit` is an ancestor of `refs/heads/D`. Event for the second: a project squashes every merge, so no branch ever becomes an ancestor and nothing would ever be cleaned. A folder without any commit (`unborn`) counts as merged. The core does not fetch, so a main branch that is behind keeps the folder. `merge_recorded` is true when a `merged` receipt names H and its commit is not in D yet; only then may a screen say that the merge happened.
+`not_checked` stands where the fact was asked for: up to row 17 it keeps the folder from everybody, from row 18 on only from the pass. It also covers a `path_issue`, an identity that does not match (4.1), a project without a default branch, and a Git read that failed or ran out of time. Two exceptions, both because the fact is unreadable in ordinary use and would hold every folder: a single process whose working directory the system hides (a key agent, for example) is skipped, and on a system where ADE cannot read working directories at all, row 8 keeps folders only from the pass.
 
-**The record made at the close.** `tasks.branch` follows the folder, so it cannot show that the folder changed. When a task closes, the pass writes `{task_id, branch, head, at}` to the folder's row, in the repository queue, after the task's roles were put away. A pass that finds a folder whose tasks are all closed and that has no record writes one then, in every mode; a later close of a task in the folder replaces it. The waiting time counts from `at`. So the folders that exist before an update also wait their three days, during which the person can see the list. Event for the comparison: somebody starts new work in the folder of a closed task.
+**Merged.** With H the folder's head and D the local default branch, the folder is merged when H is an ancestor of `refs/heads/D` (4.4.5, step 7), or when a `merged` receipt of its task (tasks.md 5.5) has `method: "squash"`, names exactly H as that member's head, and its `commit` is an ancestor of `refs/heads/D`. Event for the second: a project squashes every merge, so no branch ever becomes an ancestor and nothing would ever be cleaned. One commit after the receipt's head and the receipt proves nothing: the folder is then `changed_since_close`, by row 15 or row 20. Event: an agent commits one more fix after its task was squashed. A folder without any commit (`unborn`) counts as merged. The core does not fetch, so a main branch that is behind keeps the folder. `merge_recorded` is true when a `merged` receipt names H and its commit is not in D yet; only then may a screen say that the merge happened.
 
-**Ignored files.** Git does not count them as unsaved, and a removal deletes them. In a cleanup these go with the folder:
+**The record made at the close.** `tasks.branch` follows the folder, so it cannot show that the folder changed. When a task closes, the pass writes `{task_id, branch, head, at}` to the folder's row, in the repository queue, after the task's roles were put away. `head` is the one the task's `merged` receipt names, else the folder's present one, so a commit made between the merge and this write still shows as a change. A pass that finds a folder whose tasks are all closed and that has no record writes one then, in every mode; a later close of a task in the folder replaces it. The waiting time counts from `at`. So the folders that exist before an update also wait their three days, during which the person can see the list. Event for the comparison: somebody starts new work in the folder of a closed task.
 
-| What | Goes |
-| --- | --- |
-| a directory named `node_modules`, `target` or `__pycache__`; `.venv` or `venv` with a `pyvenv.cfg`; any directory with a valid `CACHEDIR.TAG` ([specification](https://bford.info/cachedir/)), which Cargo and other tools write | whole. Packages carry sample keys and `.env` files of their own, so names inside are not looked at. |
-| a directory named `dist`, `build`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.parcel-cache`, `.gradle` or `coverage` | unless a file in it has an env or key name |
-| a file named `.DS_Store`, `Thumbs.db`, `.eslintcache`, `*.pyc` or `*.tsbuildinfo` | yes |
-| `.adehq/`, ADE's own | yes, as in 4.4.5 |
+**Ignored files.** Git does not count them as unsaved, and a removal deletes them. In a cleanup only folders of build output and dependencies go with the folder unasked. Such a folder is one that Git itself ignores, has a name from this closed list, and has the mark beside or inside it. A project file beside it counts only when Git tracks it.
 
-Everything else keeps the folder. Env and key names, compared without case: `.env` and `.env.*` (not `.env.example`, `.env.sample`, `.env.template`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `credentials*`, `secrets*`. An entry that ends in `/` in the last check's output is a repository inside the folder and always keeps it. A link with one of the directory names goes as a link; what it points to stays. The names are matched at any depth, and only among what Git ignores: a tracked `build` folder is the project's own. The list is fixed in the core and has no setting.
+| Name | Mark | Env and key names inside |
+| --- | --- | --- |
+| `node_modules` | `package.json` beside it | not looked at: packages carry sample keys and `.env` files of their own |
+| `target`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` | a valid `CACHEDIR.TAG` in it, which begins with the signature of the [specification](https://bford.info/cachedir/); Cargo writes one | not looked at |
+| `.venv`, `venv` | `pyvenv.cfg` in it | not looked at |
+| `__pycache__` | a `.py` file beside it, and only `.pyc` files in it | none can be there |
+| `dist`, `build` | `package.json`, `pyproject.toml`, `setup.py`, `build.gradle` or `build.gradle.kts` beside it | keep it |
+| `.next`, `.nuxt`, `.svelte-kit`, `.turbo` | `package.json` beside it | keep it |
+| `.gradle` | `build.gradle`, `build.gradle.kts`, `settings.gradle` or `settings.gradle.kts` beside it | keep it |
+
+Every other ignored file or folder keeps the task folder, one with a listed name and no mark included. ADE's own `.adehq/` stays out of the check, as in 4.4.5. Names are matched at any depth, but not again inside a folder that already goes. A mark that cannot be read is no mark. The list is fixed in the core and has no setting.
+
+A link is never followed. A link with a listed name goes as a link and needs no mark, since it holds nothing itself, and so do links inside a folder that goes; what they lead to stays. A link with any other name keeps the folder.
+
+Env and key names, compared without case: `.env` and `.env.*` (not `.env.example`, `.env.sample`, `.env.template`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `credentials*`, `secrets*`. An entry that ends in `/` in the last check's output is a repository inside the folder and always keeps it, wherever it lies.
 
 **Settings** (section 20). Only the local owner sets or resets them; every role, session, `ade` caller and phone gets `permission_denied`, `owner_only`. Event: an agent short of disk space turns the automatic mode on.
 
@@ -808,12 +818,14 @@ Everything else keeps the folder. Env and key names, compared without case: `.en
 
 **`worktree.pin`** `{worktree_id, pinned}` returns `{worktree}`; by value; the owner and a paired phone only (`owner_only` for others). `Worktree.pinned_at` carries the time or null, and `worktree.updated` announces it. A pinned folder is kept by the list, the pass and `ade worktree cleanup`, and a role, session or `ade` caller that names it in a plain `worktree.remove` gets `worktree_kept` with `reason: "pinned"`; the person can still remove it from its own row. The pin follows the row when the folder moves (4.4.6) and goes with it. Main worktrees take no pin (`worktree_is_main`). It is not Git's own lock: Git does not call a locked worktree `prunable` when somebody deletes its folder by hand, and the whole project's list would fail from then on.
 
-**A removal that was cut off.** Git deletes the files first and its own record last, so a power cut, a logout or the 120 s bound can leave a folder with part of its files. Settlement (4.4.5) marks it `failed` with `failure.details.finding: "partly_removed"`. The next `worktree.remove` of that row, from any caller, finishes it: when the folder has the recorded file id and Git's record passes the proof of 4.1, the core runs `git worktree repair <path>` if the folder's `.git` file is gone, and judges it by reading Git's list again, since the command exits 1 also when it mended the link; then `git checkout-index --all`, which puts missing tracked files back and never overwrites a file that is there. After that every check runs from the start. Someone's new file in the folder therefore still keeps it. The automatic pass finishes such a folder under the same conditions as any other.
+**A removal that was cut off.** Git deletes the files first and its own record last, so a power cut, a logout or the 120 s bound can leave a folder with part of its files. Settlement (4.4.5) marks it `failed` with `failure.details.finding: "partly_removed"` and `build_folders`, the paths of the ignored folders that the last check let go, which the operation's plan recorded before Git started. When the removal is finished, those folders need no mark, because Git may have deleted it already, `target/CACHEDIR.TAG` for example; everything else about them is checked as usual. The next `worktree.remove` of that row, from any caller, finishes it: when the folder has the recorded file id and Git's record passes the proof of 4.1, the core runs `git worktree repair <path>` if the folder's `.git` file is gone, and judges it by reading Git's list again, since the command exits 1 also when it mended the link; then `git checkout-index --all`, which puts missing tracked files back and never overwrites a file that is there. After that every check runs from the start. Someone's new file in the folder therefore still keeps it. The automatic pass finishes such a folder under the same conditions as any other.
 
 | Protective measure | Ordinary event |
 | --- | --- |
 | Checks repeated in the queue, branch and head compared | an agent or the person goes on working in the folder while the list is open |
 | Working directories of other programs | a dev server or an editor was started in the folder from the person's own terminal; an agent changed into another task's folder |
+| A mark beside or inside each build folder | a person keeps their own files in an ignored folder that happens to be called `build` |
+| The receipt's head compared with the folder's | an agent commits once more after its task was merged |
 | `will_resume` | after a restart of the computer the agents are not back yet and every folder looks free |
 | Env and key names | a build copies `.env` into `dist` |
 | One queue turn per folder, 10 minutes after a start | many old folders on a slow disk |

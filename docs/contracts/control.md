@@ -383,7 +383,7 @@ session or an `ade` caller is refused with `owner_only`.
 | `overage_account` | `agent.start`, `agent.relaunch`, `task.dispatch` when it resumes a generation (tasks 2.2) | The account is a subscription whose `overage` is `possible` or `unknown`, and the owner has not consented to that for this project (5.4). The project's `allowed` list is an order of preference (accounts 3.4) and counts as no consent. Event: a night of workers runs past the plan into paid usage. |
 | `standing_role` | `agent.start` | The role is new and its set is `pm`, `lead` or `duty`. Event: an agent solves a problem by adding a second lead. |
 | `external_worktree` | `worktree.remove` | `confirm_external` is true. Event: a folder outside ADE's layout, which the owner made by hand, is deleted. |
-| `ignored_files` | `worktree.remove` | `ignored_digest` is given. A removal with `cleanup` never carries one: only the folders and files that core-ipc 4.4.9 lists go with it, unasked. The owner agrees to the files it stands for, as core-ipc 4.4.5 asks of the window. Event: a worktree that is clean for Git holds the only copy of a local `.env` or of measurement results. |
+| `ignored_files` | `worktree.remove` | `ignored_digest` is given. A removal with `cleanup` never carries one: only the build and dependency folders that core-ipc 4.4.9 recognizes by name and mark go with it, unasked. The owner agrees to the files it stands for, as core-ipc 4.4.5 asks of the window. Event: a worktree that is clean for Git holds the only copy of a local `.env` or of measurement results. |
 | `cli_write` | every "ask" of 4.3 | The caller is outside and has no session. |
 | `cli_session` | `control.session.open` | Always. |
 
@@ -910,7 +910,7 @@ What the cards pass to a real client is marked "not recorded" in adapters 2.1.2 
 | R3 | The owner has never said whether a subscription can spend past its plan, so its `overage` stays `unknown` (accounts 1.4). | Each start asks until the owner says `none` for the account or consents for the project (5.4). |
 | R4 | The owner leaves a draft in a worker's tab. | Mail reaches it through a qualified client transport or stays queued. The draft can still block a stop that requires rest. |
 | R5 | ADE's own window, started by an agent from its tab, is treated as that role (3.3). | It shows `capability_required`. The owner starts it from the desktop. |
-| R6 | Every worktree with build output asks the owner before it is removed (5.1). | The worker deletes its build output before it returns the task. A removal by the cleanup list lets known build folders go without a question (core-ipc 4.4.9); a plain `ade worktree remove` still asks. |
+| R6 | Every worktree with build output asks the owner before it is removed (5.1). | The worker deletes its build output before it returns the task. A removal by the cleanup list lets build and dependency folders go without a question, recognized by a closed list of names and a mark for each (core-ipc 4.4.9); a plain `ade worktree remove` still asks. |
 
 | # | Open item | Recommendation |
 | --- | --- | --- |
