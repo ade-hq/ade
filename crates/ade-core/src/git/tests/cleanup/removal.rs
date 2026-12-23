@@ -1,6 +1,7 @@
 //! Removals by the list, their history and the finish of one that was cut off (core-ipc.md 4.4.9).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
 use crate::store::WorktreeRecord;
@@ -26,6 +27,15 @@ fn builds(folder: &Folder) {
     write(&folder.path.join("dist/index.js"), "made\n");
     // A package brings such a file, and it is nobody's key.
     write(&folder.path.join("node_modules/tool/.env"), "sample\n");
+}
+
+/// The files of a folder, each with what a write to it would change.
+fn files(folder: &Folder) -> Vec<(PathBuf, std::time::SystemTime, Vec<u8>)> {
+    let mut found = Vec::new();
+    entries(&folder.path, &mut found);
+    found.retain(|(path, ..)| !path.is_dir());
+    found.sort();
+    found
 }
 
 fn with_reason(reason: FolderReason, mut details: Value) -> Value {
@@ -90,9 +100,47 @@ impl Case {
 
     /// Git runs this in place of one of its commands.
     fn git_instead(&self, of: &str, script: &str) {
+        self.git_after(&format!(
+            "case \" $* \" in\n*' {of} '*)\n  {script};;\nesac"
+        ));
+    }
+
+    /// Git keeps a list of its commands with every argument.
+    fn git_recorded(&self) {
+        let _ = fs::remove_file(self.record());
+        self.git_after(&format!(
+            "{{ printf '%s\\n' \"$@\"; echo; }} >> '{}'",
+            self.record().display()
+        ));
+    }
+
+    fn record(&self) -> PathBuf {
+        self.f.root.path().join("git-commands")
+    }
+
+    /// The commands since then, without the settings that every command gets first.
+    fn commands(&self) -> Vec<Vec<String>> {
+        let record = fs::read_to_string(self.record()).unwrap();
+        let commands: Vec<Vec<String>> = record
+            .split_terminator("\n\n")
+            .map(|command| {
+                let mut arguments = command.lines().map(str::to_owned).peekable();
+                while arguments.next_if(|argument| argument == "-c").is_some() {
+                    arguments.next();
+                }
+                arguments.collect()
+            })
+            // Asked each time that the core is told which Git to use.
+            .filter(|command: &Vec<String>| command[0] != "--version")
+            .collect();
+        assert!(!commands.is_empty(), "Git was not asked");
+        commands
+    }
+
+    fn git_after(&self, first: &str) {
         let wrapper = self.f.root.path().join("git-wrapper");
         let script = format!(
-            "#!/bin/sh\ncase \" $* \" in\n*' {of} '*)\n  {script};;\nesac\nexec '{git}' \"$@\"\n",
+            "#!/bin/sh\n{first}\nexec '{git}' \"$@\"\n",
             git = self.f.git.display(),
         );
         ade_platform::fixture_fs::write_script(&wrapper, &script, 0o700).unwrap();
@@ -126,6 +174,43 @@ impl Case {
         self.f.root.path().join("git-started")
     }
 
+    /// Whether the system leaves open that a process tree ended (4.4.8). CI always does, so no case
+    /// passes there without its checks. It does not inside a unit of ADE's own.
+    fn end_stays_open(&self) -> bool {
+        let session = self.f.runner.unit_kind().unwrap() == UnitKind::Session;
+        assert!(session || std::env::var_os("CI").is_none());
+        session
+    }
+
+    /// While a Git command may still change the folder, neither the list nor the row removes it,
+    /// and no attempt starts a command that writes. Returns what each of them answers.
+    #[track_caller]
+    fn waits(&self, folder: &Folder, shown: ListedFolder) -> [Error; 2] {
+        self.git_recorded();
+        let files = files(folder);
+        self.keeps_all(folder, FolderReason::MayBeInUse, json!({}));
+        let request = request("worktree.remove");
+        let failures = [
+            self.remove_shown(&self.context(), folder, shown),
+            remove_worktree(&self.context(), &request, remove_args(&folder.id)),
+        ]
+        .map(Result::unwrap_err);
+        for failure in &failures {
+            assert!(!failure.admitted, "{failure:?}");
+        }
+        for command in self.commands() {
+            let writes = match command[0].as_str() {
+                "worktree" => command[1] != "list",
+                "checkout-index" | "update-ref" | "config" => true,
+                _ => false,
+            };
+            assert!(!writes, "{command:?}");
+        }
+        assert_eq!(self::files(folder), files);
+        self.git_as_always();
+        failures
+    }
+
     fn log(&self, before: Option<String>, limit: Option<u32>) -> CleanupLogResult {
         let args = CleanupLogArgs {
             project_id: self.project.id.clone(),
@@ -143,7 +228,17 @@ fn build_folders_go_with_a_finished_folder_and_its_branch_stays() {
     };
     let folder = case.done("finished");
     builds(&folder);
+    let path = case.row(&folder).unwrap().canonical_path.unwrap();
+    case.git_recorded();
     let removed = case.goes(&folder);
+    // Git refuses a folder with a new file, unless it is forced.
+    let removals: Vec<_> = case
+        .commands()
+        .into_iter()
+        .filter(|command| command[0] == "worktree" && command[1] == "remove")
+        .collect();
+    assert_eq!(removals, [["worktree", "remove", "--", path.as_str()]]);
+    case.git_as_always();
     assert_eq!(removed.evidence.kind, EvidenceKind::Merged);
     assert!(case.branch("finished").is_some());
 
@@ -343,6 +438,9 @@ fn a_removal_that_git_did_not_end_is_recorded_kept_and_finished() {
             let folder = case.done("cut-off");
             builds(&folder);
             let shown = case.shown(&folder);
+            let taken: Vec<_> = cut.split(' ').skip(1).collect();
+            let mut left = files(&folder);
+            left.retain(|(path, ..)| !taken.iter().any(|file| *path == folder.path.join(file)));
             case.git_does(cut, u8::from(end == End::Computer));
             if end == End::Core {
                 let started = case.started();
@@ -363,8 +461,23 @@ fn a_removal_that_git_did_not_end_is_recorded_kept_and_finished() {
                     .unwrap_err();
                 assert_eq!(failure.code, "git_failed", "{name}: {failure:?}");
                 assert!(failure.admitted);
+                assert!(case.started().exists(), "{name}");
                 case.git_as_always();
                 if end == End::Computer {
+                    if case.end_stays_open() {
+                        assert_eq!(failure.details["survivors"], "possible", "{name}");
+                        assert_eq!(failure.details.get("finding"), None, "{name}");
+                        let [by_list, from_row] = case.waits(&folder, shown.clone());
+                        if taken.contains(&".git") {
+                            // Without its link it is not the recorded checkout.
+                            assert_eq!(by_list.code, "worktree_mismatch", "{name}");
+                            assert_eq!(from_row.code, "worktree_mismatch", "{name}");
+                        } else {
+                            assert_eq!(by_list.code, "worktree_kept", "{name}");
+                            assert_eq!(by_list.details["reason"], "may_be_in_use", "{name}");
+                            assert_eq!(from_row.code, "worktree_has_survivors", "{name}");
+                        }
+                    }
                     case.core_starts(true);
                 } else {
                     assert_eq!(failure.details["finding"], "partly_removed", "{name}");
@@ -383,10 +496,14 @@ fn a_removal_that_git_did_not_end_is_recorded_kept_and_finished() {
                 json!(["dist", "node_modules", "target"]),
                 "{name}"
             );
+            // Neither the settlement nor what follows puts a file back or changes one.
+            assert_eq!(files(&folder), left, "{name}");
             // Git calls the folder without its `.git` file prunable. The row stays all the same.
             case.refresh();
             assert_eq!(case.row(&folder).unwrap().failure, row.failure, "{name}");
+            assert_eq!(files(&folder), left, "{name}");
             let judged = case.judged(&folder.id);
+            assert_eq!(files(&folder), left, "{name}");
             assert!(judged.partly_removed, "{name}");
             assert_eq!(judged.reason, None, "{name}: {judged:?}");
 
@@ -656,31 +773,96 @@ fn a_deletion_that_git_reports_as_failed_is_settled_at_once() {
     case.goes(&folder);
 }
 
-/// The finish stops at a Git command that may still run, and the next one starts again.
-#[test]
-fn a_finish_waits_while_git_may_still_change_the_folder() {
-    let Some(case) = case() else {
-        return;
-    };
+/// The commands of a finish, each with an exit that does not say that Git ended.
+const FINISH: [(&str, u8); 2] = [("worktree repair", 128), ("checkout-index", 1)];
+
+/// A folder whose finish stopped at this command, which was reached once and may still run. None
+/// where the system proves that it ended.
+fn finish_that_may_run(case: &Case, (command, exit): (&str, u8)) -> Option<Folder> {
     let folder = case.done("waits");
     builds(&folder);
     case.git_does("rm tracked.txt package.json .git", 0);
     case.remove_by_list(&folder).unwrap_err();
     case.git_as_always();
-    for (command, exit) in [("worktree repair", 128), ("checkout-index", 1)] {
-        case.git_instead(command, &format!("exit {exit}"));
-        let failure = case.remove_by_list(&folder).unwrap_err();
-        // Another system proves that Git ended, and then a later check stops the removal.
-        if case.f.runner.unit_kind().unwrap() == UnitKind::Session {
-            assert_eq!(failure.code, "git_failed", "{command}");
-            assert!(!failure.admitted, "{command}");
-        }
-        assert!(folder.path.join("target/debug/app").is_file(), "{command}");
-        let row = case.row(&folder).unwrap();
-        assert_eq!(row.failure.unwrap().details["finding"], "partly_removed");
-    }
+    let reached = case.started();
+    case.git_instead(
+        command,
+        &format!("echo reached >> '{}'; exit {exit}", reached.display()),
+    );
+    let failure = case.remove_by_list(&folder).unwrap_err();
+    assert!(!failure.admitted, "{command}");
+    assert_eq!(fs::read_to_string(&reached).unwrap(), "reached\n");
     case.git_as_always();
-    case.goes(&folder);
+    case.end_stays_open().then(|| {
+        assert_eq!(failure.code, "git_failed", "{command}");
+        assert_eq!(failure.details["survivors"], "possible", "{command}");
+        folder
+    })
+}
+
+/// No removal starts the finish again beside the first one, and the row keeps what it needs.
+#[track_caller]
+fn no_second_finish(case: &Case, folder: &Folder) {
+    let shown = case.shown(folder);
+    let [by_list, from_row] = case.waits(folder, shown);
+    assert_eq!(by_list.code, "worktree_kept");
+    assert_eq!(by_list.details["reason"], "may_be_in_use");
+    assert_eq!(from_row.code, "worktree_has_survivors");
+    let op_ids = from_row.details["op_ids"].as_array().unwrap();
+    assert_eq!(op_ids.len(), 1);
+    let id = Uuid::parse_str(op_ids[0].as_str().unwrap()).unwrap();
+    let finish = record(&case.store, id);
+    assert_eq!(finish.request.op, "worktree.mend");
+    assert!(crate::ipc::operation_view(finish).is_none(), "a client");
+    let failure = case.row(folder).unwrap().failure.unwrap();
+    assert_eq!(failure.details["finding"], "partly_removed");
+    assert_eq!(
+        failure.details["build_folders"],
+        json!(["dist", "node_modules", "target"])
+    );
+}
+
+#[test]
+fn a_finish_that_may_still_run_is_not_started_again_at_once() {
+    for command in FINISH {
+        let Some(case) = case() else {
+            return;
+        };
+        let Some(folder) = finish_that_may_run(&case, command) else {
+            return;
+        };
+        no_second_finish(&case, &folder);
+        case.refresh();
+        no_second_finish(&case, &folder);
+    }
+}
+
+/// Only a restart of the computer proves that the command ended, also when the core itself ended
+/// before it could record how the command did.
+#[test]
+fn a_finish_that_may_still_run_waits_across_a_restart_of_the_core() {
+    for command in FINISH {
+        for core_ended_first in [false, true] {
+            let Some(case) = case() else {
+                return;
+            };
+            let Some(folder) = finish_that_may_run(&case, command) else {
+                return;
+            };
+            if core_ended_first {
+                case.sql(
+                    "UPDATE operations SET state = 'running', survivors = 'none', error = NULL,
+                     finished_at = NULL WHERE op = 'worktree.mend'",
+                    [],
+                );
+            }
+            case.core_starts(false);
+            no_second_finish(&case, &folder);
+
+            case.core_starts(true);
+            case.goes(&folder);
+        }
+    }
 }
 
 #[test]
@@ -851,67 +1033,153 @@ fn the_history_names_who_removed_what_and_how_it_ended() {
     assert!(case.log(Some(before), None).entries.is_empty());
 }
 
-/// Package managers link packages with junctions on Windows, and people link folders of their own
-/// the same way. Git for Windows before 2.54 deletes what a junction leads to.
+/// Which links are still there each time that a program is about to start.
+#[derive(Default)]
+struct LinksAtStart {
+    links: Mutex<Vec<PathBuf>>,
+    seen: Mutex<Vec<(String, Vec<bool>)>>,
+}
+
+impl TraceSink for LinksAtStart {
+    fn event(&self, event: &TraceEvent) {
+        if event.stage == Stage::SpawnBegin {
+            let links = self.links.lock().unwrap();
+            let there = links.iter().map(|link| fs::symlink_metadata(link).is_ok());
+            let seen = (event.tag.clone(), there.collect());
+            self.seen.lock().unwrap().push(seen);
+        }
+    }
+}
+
+/// The shared fixture is for Unix. This one has what a removal needs of it.
+fn on_windows(starts: Arc<LinksAtStart>) -> Case {
+    let plain = |path: PathBuf| {
+        let path = path.canonicalize().unwrap();
+        PathBuf::from(path.to_str().unwrap().trim_start_matches(r"\\?\"))
+    };
+    let root = tempfile::tempdir_in(plain(std::env::temp_dir())).unwrap();
+    let suffix = format!("g{}", &Uuid::now_v7().simple().to_string()[20..]);
+    let paths = fake::test_paths(root.path(), &suffix).unwrap();
+    let home = paths.home().to_owned();
+    let projects = home.join("project");
+    let repo = projects.join("demo");
+    fs::create_dir_all(&repo).unwrap();
+    let config = home.join("global.gitconfig");
+    write(
+        &config,
+        "[user]\nname = ADE Git tests\nemail = ade-test@example.invalid\n",
+    );
+    let mut env = Environment::new();
+    for (name, value) in std::env::vars_os() {
+        env.set(name, value);
+    }
+    env.set("HOME", &home);
+    env.set("GIT_CONFIG_GLOBAL", &config);
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git.exe"))
+        .find(|candidate| candidate.is_file())
+        .expect("Git on the CI runner's PATH");
+    let projects = paths.canonicalize(&projects).unwrap();
+    let platform = ade_platform::native(PlatformConfig {
+        root_override: Some(root.path().to_owned()),
+        instance_suffix: Some(suffix),
+        paths_override: Some(paths),
+        trace_sinks: vec![starts],
+        ..PlatformConfig::default()
+    })
+    .unwrap();
+    let f = Fixture {
+        root,
+        git,
+        env,
+        projects,
+        repo,
+        runner: GitRunner::new(Arc::new(platform), Arc::new(Mutex::new(UnitKind::Unknown))),
+        queue: RepositoryQueue::default(),
+        traced: Arc::default(),
+    };
+    write(&f.repo.join(".gitignore"), "node_modules\nshared\n");
+    f.git(&f.repo, &["init", "--initial-branch=main"]);
+    f.git(&f.repo, &["add", "--all"]);
+    f.git(&f.repo, &["commit", "-m", "files"]);
+    f.use_git(f.git.clone());
+    let (guard, store, project) = f.store();
+    Case {
+        store,
+        project,
+        _guard: guard,
+        f,
+    }
+}
+
+/// Windows alone has junctions. The removal is the real one, with a junction that a package manager
+/// adds after the folder was measured.
 #[test]
 fn a_junction_goes_before_git_and_what_it_leads_to_stays() {
     if ade_platform::host_os() != ade_platform::HostOs::Windows {
         return;
     }
-    let root = tempfile::tempdir().unwrap();
-    let root = root.path();
-    let git = |dir: &Path, args: &[&str]| {
-        let output = Command::new("git")
-            .args(["-c", "user.name=ADE Git tests"])
-            .args(["-c", "user.email=ade-test@example.invalid"])
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", root.join("no.gitconfig"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    let (repo, folder) = (root.join("demo"), root.join("task"));
-    write(&repo.join(".gitignore"), "node_modules\nshared\n");
-    write(&root.join("no.gitconfig"), "");
-    git(&repo, &["init", "--initial-branch=main"]);
-    git(&repo, &["add", "--all"]);
-    git(&repo, &["commit", "-m", "files"]);
-    git(&repo, &["worktree", "add", folder.to_str().unwrap()]);
-
-    let links = ["node_modules/tool", "shared"];
-    for (at, link) in links.iter().enumerate() {
-        let target = root.join(format!("target-{at}"));
+    let starts = Arc::new(LinksAtStart::default());
+    let case = on_windows(starts.clone());
+    let folder = case.folder("task");
+    let targets = case.f.root.path().join("targets");
+    let links: Vec<_> = ["node_modules/tool", "shared", "node_modules/late"]
+        .iter()
+        .map(|link| folder.path.join(link))
+        .collect();
+    starts.links.lock().unwrap().clone_from(&links);
+    let junction = |at: usize| {
+        let target = targets.join(at.to_string());
         write(&target.join("deep/file"), "somebody's\n");
-        let link = folder.join(link);
-        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        fs::create_dir_all(links[at].parent().unwrap()).unwrap();
         let made = Command::new("cmd.exe")
             .args(["/d", "/c", "mklink", "/J"])
-            .args([&link, &target])
+            .args([&links[at], &target])
             .status()
             .unwrap();
-        assert!(made.success(), "mklink /J {}", link.display());
-    }
-    write(&folder.join("node_modules/own/file"), "made\n");
+        assert!(made.success(), "mklink /J {}", links[at].display());
+    };
+    junction(0);
+    junction(1);
+    write(&folder.path.join("node_modules/own/file"), "made\n");
 
-    let contents = crate::git::cleanup::contents(&folder);
-    contents.unlink_junctions().unwrap();
-    for link in links {
-        assert!(fs::symlink_metadata(folder.join(link)).is_err(), "{link}");
+    let remove = |request: &OperationRequest, digest: Option<String>| {
+        // The core measures the folder and then says that it removes it. The last check follows.
+        let added = AtomicBool::new(false);
+        let publish = |event: SubscriptionData| {
+            if matches!(&event, SubscriptionData::OperationUpdated { operation }
+                if operation.phase.as_deref() == Some("removing_tree"))
+                && !added.swap(true, Ordering::Relaxed)
+            {
+                junction(2);
+            }
+        };
+        let mut context = case.context();
+        context.publish = &publish;
+        let mut args = remove_args(&folder.id);
+        args.ignored_digest = digest;
+        let removed = remove_worktree(&context, request, args);
+        assert!(added.into_inner());
+        removed
+    };
+    let refused = remove(&request("worktree.remove"), None).unwrap_err();
+    assert_eq!(refused.code, "worktree_has_ignored", "{refused:?}");
+    for link in &links {
+        assert!(fs::symlink_metadata(link).is_ok(), "{}", link.display());
     }
-    assert!(folder.join("node_modules/own/file").is_file());
-    git(&repo, &["worktree", "remove", folder.to_str().unwrap()]);
-    assert!(!folder.exists());
+    fs::remove_dir(&links[2]).unwrap();
+
+    let request = request("worktree.remove");
+    let digest = refused.details["digest"].as_str().map(str::to_owned);
+    remove(&request, digest).unwrap();
+    assert!(!folder.path.exists());
+    let first = format!("git:{}:1", request.op_id);
+    let seen = starts.seen.lock().unwrap();
+    let seen: Vec<_> = seen.iter().filter(|(tag, _)| *tag == first).collect();
+    assert_eq!(seen, [&(first.clone(), vec![false; links.len()])]);
     for at in 0..links.len() {
-        let target = root.join(format!("target-{at}"));
-        assert_eq!(
-            fs::read_to_string(target.join("deep/file")).unwrap(),
-            "somebody's\n"
-        );
+        let file = targets.join(at.to_string()).join("deep/file");
+        assert_eq!(fs::read_to_string(file).unwrap(), "somebody's\n");
     }
 }

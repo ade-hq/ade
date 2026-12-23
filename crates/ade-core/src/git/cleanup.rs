@@ -6,15 +6,18 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ade_platform::{HostOs, host_os, processes_in};
+use ade_platform::{CanonicalPath, HostOs, host_os, processes_in};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::store::{
-    Change, Completion, FolderTasks, OperationRecord, ProjectRecord, Store, WorktreeRecord,
+    Change, Completion, FolderTasks, OperationRecord, OperationRequest, ProjectRecord, Store,
+    WorktreeRecord,
 };
 use crate::wire::JsonObject;
 use crate::wire::common::{Principal, PrincipalKind};
 use crate::wire::control::ControlIgnored;
+use crate::wire::terminals::Survivors;
 use crate::wire::worktrees::{
     CleanupFolder, CleanupLogArgs, CleanupLogEntry, CleanupLogResult, CleanupMode, CleanupPlanArgs,
     CleanupPlanResult, CleanupProjectMode, Evidence, EvidenceKind, FolderHold, FolderReason,
@@ -22,18 +25,21 @@ use crate::wire::worktrees::{
 };
 
 use super::create::resolve_ref;
-use super::operation::{CheckoutIdentity, Effect, plan_of, publish_worktree};
+use super::operation::{
+    CheckoutIdentity, Effect, MEND_OPERATION, Pending, plan_of, publish_worktree,
+};
 use super::porcelain::{CheckoutRead, GitStatus};
 use super::registry::{
     find_listed, inspect_checkout, kept_record, project, recognised, view, worktree,
 };
 use super::remove::{
     foreign_ignored, foreign_lock, grouped, in_main, is_checkout_of, publication_evidence,
+    survivors,
 };
-use super::runner::{CommandResult, git_failure};
+use super::runner::git_failure;
 use super::{
-    Error, GitContext, error, internal, now, platform_error, project_holders, read_git_worktrees,
-    store_error, timestamp,
+    Error, GitContext, RepositoryTurn, error, internal, now, platform_error, project_holders,
+    read_git_worktrees, store_error, timestamp,
 };
 
 const PAGE: usize = 20;
@@ -360,11 +366,15 @@ pub(super) fn is_partly_removed(context: &GitContext<'_>, path: &Path) -> bool {
 }
 
 /// Put back what a cut-off removal had deleted, so that every check after it reads a whole folder
-/// (§4.4.9). A file that is there is never overwritten.
+/// (§4.4.9). A file that is there is never overwritten. It is a Git step with a record of its own:
+/// while one may still run, also one of an earlier core, no other starts beside it (§4.4.8).
 pub(super) fn mend(
     context: &GitContext<'_>,
+    turn: &RepositoryTurn<'_>,
+    request: &OperationRequest,
     project: &ProjectRecord,
     row: &WorktreeRecord,
+    by_list: bool,
 ) -> Result<(), Error> {
     let Some(path) = row.canonical_path.as_ref().filter(|_| {
         cut_off(row).is_some() && is_left(context, row) && kept_record(project, row).is_some()
@@ -372,32 +382,87 @@ pub(super) fn mend(
         // The identity check that follows says what is wrong with it.
         return Ok(());
     };
-    let path = path.as_path();
-    let run = |cwd: &Path, args: &[OsString]| -> Result<(), Error> {
-        let tag = format!("git:mend:{}", row.id);
-        let CommandResult { result, possible } = context.runner.mutate(cwd, args, tag, |_| Ok(()));
-        // A failure that ended is no answer: the checks that follow judge the folder.
-        result?;
-        if possible {
-            return Err(git_failure("Git may still be changing the folder"));
-        }
-        Ok(())
-    };
-    if git_file_is_gone(path) {
-        run(
-            project.canonical_path.as_path(),
-            &["worktree".into(), "repair".into(), "--".into(), path.into()],
-        )?;
-    }
-    // Without its link the folder is no checkout, and Git would find another repository above it.
-    if git_file_is_gone(path) {
-        return Ok(());
+    let listed = read_git_worktrees(context.runner, project.canonical_path.as_path())?;
+    super::recovery::clear_for_removal(context, turn, project, &listed)?;
+    let holders = project_holders(context, &project.id)?
+        .remove(&row.id)
+        .unwrap_or_default();
+    if let Some(failure) = survivors(&holders) {
+        return Err(if by_list {
+            refusal(FolderReason::MayBeInUse, JsonObject::new())
+        } else {
+            failure
+        });
     }
     let checkout = CheckoutRead {
         runner: context.runner,
-        path,
+        path: path.as_path(),
         record: None,
     };
+    if !git_file_is_gone(path.as_path()) && checkout.missing()?.is_empty() {
+        return Ok(());
+    }
+
+    let request = OperationRequest {
+        op_id: Uuid::now_v7(),
+        op: MEND_OPERATION.into(),
+        ..request.clone()
+    };
+    let mut operation = Pending::new(&request, row.clone(), "prepared", Effect::Mend {})?;
+    operation.admit::<JsonObject>(context, None)?;
+    let result = put_back(context, project, path, &checkout, &mut operation);
+    operation
+        .finish(
+            context,
+            Change::PutWorktree(row),
+            result.map(|()| JsonObject::new()),
+        )
+        .map(|_| ())
+        .map_err(|failure| Error {
+            // The removal itself was not.
+            admitted: false,
+            ..failure
+        })
+}
+
+fn put_back(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    path: &CanonicalPath,
+    checkout: &CheckoutRead<'_>,
+    operation: &mut Pending,
+) -> Result<(), Error> {
+    let mut run = |cwd: &CanonicalPath, args: &[OsString]| -> Result<(), Error> {
+        operation.launch(context, "mending", cwd)?;
+        let result = operation.spawn(context, cwd.as_path(), args);
+        let possible = operation.progress.survivors == Survivors::Possible;
+        match result {
+            // An exit is no answer: the checks that follow judge the folder.
+            Err(failure) if !possible && failure.details.contains_key("exit_code") => Ok(()),
+            Err(mut failure) if possible => {
+                failure
+                    .details
+                    .insert("survivors".into(), json!("possible"));
+                Err(failure)
+            }
+            result => result.map(|_| ()),
+        }
+    };
+    if git_file_is_gone(path.as_path()) {
+        run(
+            &project.canonical_path,
+            &[
+                "worktree".into(),
+                "repair".into(),
+                "--".into(),
+                path.as_path().into(),
+            ],
+        )?;
+    }
+    // Without its link the folder is no checkout, and Git would find another repository above it.
+    if git_file_is_gone(path.as_path()) {
+        return Ok(());
+    }
     // Asked for a file that is there and differs from its index, Git exits as if it had failed.
     // That is also every file that an earlier finish put back.
     for files in batches(checkout.missing()?) {
@@ -637,105 +702,89 @@ pub(super) fn agreed_build_folders(
     Ok(weigh_ignored(read, &read.index()?, status, cut_off)?.1)
 }
 
-/// What a walk below a checkout finds before the last check of its removal.
-#[derive(Default)]
-pub(super) struct Contents {
-    /// The disk space that goes with the folder; none when it could not all be measured in time.
-    pub bytes: Option<u64>,
-    junctions: Vec<PathBuf>,
-    /// The first entry that could not be read, so nobody knows whether it is a junction.
-    unread: Option<PathBuf>,
+/// The disk space that goes with the folder, measured without following a link; none when it could
+/// not all be read in time. It is an estimate: a file with another name elsewhere, as in a package
+/// store, frees nothing, and a file system can share blocks.
+pub(super) fn disk_space(folder: &Path) -> Option<u64> {
+    let started = Instant::now();
+    let mut bytes = 0;
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).ok()? {
+            if started.elapsed() >= MEASURE_TIME {
+                return None;
+            }
+            let entry = entry.ok()?;
+            // Of the entry itself, never of what a link leads to.
+            let metadata = entry.metadata().ok()?;
+            if metadata.is_dir() {
+                folders.push(entry.path());
+            } else if metadata.is_file() {
+                bytes += ade_platform::freed_by_removal(&metadata);
+            }
+        }
+    }
+    Some(bytes)
 }
 
-/// Measure the folder without following a link. The size is an estimate: a file with another name
-/// elsewhere, as in a package store, frees nothing, and a file system can share blocks.
-pub(super) fn contents(folder: &Path) -> Contents {
-    let started = Instant::now();
-    let mut found = Contents {
-        bytes: Some(0),
-        ..Contents::default()
+/// After the last check and right before Git starts (§4.4.5): a package manager can add a junction
+/// at any time before. Git for Windows before 2.54 deletes what a junction leads to; since then
+/// ("dir: do not traverse mount points") it leaves the junction and the folders above it, and
+/// reports success. This removes the link alone, and a real folder that took its place only when it
+/// is empty.
+pub(super) fn unlink_junctions(folder: &Path) -> Result<(), Error> {
+    if host_os() != HostOs::Windows {
+        return Ok(());
+    }
+    let stopped = |message, path: &Path| {
+        let mut failure = git_failure(message);
+        failure
+            .details
+            .insert("path".into(), json!(path.to_string_lossy()));
+        failure
     };
+    let unread = |path: &Path| stopped("The folder could not be searched for links", path);
+    // One that is gone by now hides nothing.
+    let gone = |failure: &std::io::Error| failure.kind() == std::io::ErrorKind::NotFound;
+    let mut junctions = Vec::new();
     let mut folders = vec![folder.to_owned()];
     while let Some(folder) = folders.pop() {
         let entries = match std::fs::read_dir(&folder) {
             Ok(entries) => entries,
-            Err(failure) => {
-                found.missed(folder, &failure);
-                continue;
-            }
+            Err(failure) if gone(&failure) => continue,
+            Err(_) => return Err(unread(&folder)),
         };
         for entry in entries {
-            if started.elapsed() >= MEASURE_TIME {
-                found.bytes = None;
-                // The junctions are looked for to the end.
-                if host_os() != HostOs::Windows {
-                    return found;
+            let path = entry.map_err(|_| unread(&folder))?.path();
+            let metadata = match std::fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(failure) if gone(&failure) => continue,
+                Err(_) => return Err(unread(&path)),
+            };
+            if metadata.is_dir() {
+                folders.push(path);
+            } else if !metadata.is_file() {
+                match ade_platform::is_junction(&path, &metadata) {
+                    Ok(true) => junctions.push(path),
+                    Ok(false) => {}
+                    Err(failure) if gone(&failure) => {}
+                    Err(_) => return Err(unread(&path)),
                 }
             }
-            match entry {
-                Ok(entry) => {
-                    if let Err(failure) = found.add(&entry, &mut folders) {
-                        found.missed(entry.path(), &failure);
-                    }
-                }
-                Err(failure) => found.missed(folder.clone(), &failure),
+        }
+    }
+    for junction in &junctions {
+        match std::fs::remove_dir(junction) {
+            Err(failure) if !gone(&failure) => {
+                return Err(stopped(
+                    "A link in the folder could not be removed",
+                    junction,
+                ));
             }
+            _ => {}
         }
     }
-    found
-}
-
-impl Contents {
-    fn add(
-        &mut self,
-        entry: &std::fs::DirEntry,
-        folders: &mut Vec<PathBuf>,
-    ) -> std::io::Result<()> {
-        // Of the entry itself, never of what a link leads to.
-        let metadata = entry.metadata()?;
-        if metadata.is_dir() {
-            folders.push(entry.path());
-        } else if metadata.is_file() {
-            self.bytes = self
-                .bytes
-                .map(|bytes| bytes + ade_platform::freed_by_removal(&metadata));
-        } else if ade_platform::is_junction(&entry.path(), &metadata)? {
-            self.junctions.push(entry.path());
-        }
-        Ok(())
-    }
-
-    fn missed(&mut self, path: PathBuf, failure: &std::io::Error) {
-        self.bytes = None;
-        // One that is gone by now hides nothing.
-        if failure.kind() != std::io::ErrorKind::NotFound {
-            self.unread.get_or_insert(path);
-        }
-    }
-
-    /// Right before Git starts (§4.4.5). Git for Windows before 2.54 deletes what a junction leads
-    /// to; since then ("dir: do not traverse mount points") it leaves the junction and the folders
-    /// above it, and reports success. This removes the link alone, and a real folder that took its
-    /// place only when it is empty.
-    pub(super) fn unlink_junctions(&self) -> Result<(), Error> {
-        let stopped = |message, path: &Path| {
-            let mut failure = git_failure(message);
-            failure
-                .details
-                .insert("path".into(), json!(path.to_string_lossy()));
-            failure
-        };
-        if host_os() == HostOs::Windows
-            && let Some(path) = &self.unread
-        {
-            return Err(stopped("The folder could not be searched for links", path));
-        }
-        for junction in &self.junctions {
-            std::fs::remove_dir(junction)
-                .map_err(|_| stopped("A link in the folder could not be removed", junction))?;
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 struct Walk<'a> {

@@ -20,6 +20,8 @@ use super::runner::CommandResult;
 use super::{Error, GitContext, SubscriptionData, error, internal, now, store_error, timestamp};
 
 pub(super) const UNLOCK_OPERATION: &str = "worktree.unlock";
+/// The Git steps that put a half-removed checkout back before its removal is judged (§4.4.9).
+pub(super) const MEND_OPERATION: &str = "worktree.mend";
 /// The Git substeps of a new project (`init`, `commit`) are Git steps too (core IPC 15.5).
 pub(crate) const CREATE_PROJECT_OPERATION: &str = "project.create";
 
@@ -95,6 +97,8 @@ pub(super) enum Effect {
     Create(CreatePlan),
     Remove(Box<RemovePlan>),
     Unlock(UnlockPlan),
+    /// It leaves the row as it is, however it ends.
+    Mend {},
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -385,7 +389,7 @@ impl Pending {
     }
 
     fn publish(&self, context: &GitContext<'_>, at: Millis, completion: Option<&Completion>) {
-        if self.request.op == UNLOCK_OPERATION {
+        if crate::ipc::is_internal(&self.request.op) {
             return;
         }
         let outcome = match completion {
@@ -493,7 +497,11 @@ pub(super) fn plan_of(record: &OperationRecord) -> Result<Plan, Error> {
 pub(super) fn is_git_operation(op: &str) -> bool {
     matches!(
         op,
-        "worktree.create" | "worktree.remove" | UNLOCK_OPERATION | CREATE_PROJECT_OPERATION
+        "worktree.create"
+            | "worktree.remove"
+            | UNLOCK_OPERATION
+            | MEND_OPERATION
+            | CREATE_PROJECT_OPERATION
     )
 }
 
