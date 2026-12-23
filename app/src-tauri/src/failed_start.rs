@@ -12,6 +12,7 @@
 
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
+use std::io::Write;
 use std::panic::{self, PanicHookInfo};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -46,9 +47,9 @@ pub fn watch(config: PlatformConfig) {
     if START.set(start).is_err() {
         return;
     }
-    let print = panic::take_hook();
+    let default = panic::take_hook();
     panic::set_hook(Box::new(move |panic| {
-        print(panic);
+        default(panic);
         panicked(panic);
     }));
     ade_platform::on_toolkit_end(|words| {
@@ -67,8 +68,9 @@ pub fn opened() {
 /// Ends the start with the error and what caused it.
 pub fn end(error: &(dyn Error + 'static)) -> ! {
     let reason = chain(error);
-    eprintln!("adehq could not start: {reason}");
-    tell(save(&reason));
+    let log = save(&reason);
+    print(&format!("adehq could not start: {reason}"));
+    tell(log);
     std::process::exit(FAILED)
 }
 
@@ -110,8 +112,13 @@ fn chain(error: &(dyn Error + 'static)) -> String {
 fn save(reason: &str) -> Option<PathBuf> {
     let paths = START.get()?.paths.as_ref()?;
     record_desktop_failure(paths.as_ref(), reason)
-        .inspect_err(|error| eprintln!("adehq could not write its log: {error}"))
+        .inspect_err(|error| print(&format!("adehq could not write its log: {error}")))
         .ok()
+}
+
+/// `eprintln!` panics on a closed stderr, and that panic would take the place of the reason.
+fn print(line: &str) {
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 /// Shows the message once and waits until it is closed: a session that ends with this process
@@ -159,13 +166,13 @@ fn words(language: Option<&str>) -> Words {
     match language.and_then(|tag| tag.split('-').next()) {
         Some(base) if base.eq_ignore_ascii_case("ru") => Words {
             failed: "Не удалось запустить adehq.",
-            log: "Журнал:",
+            log: "Причина записана в файл:",
             no_log: "Записать причину в журнал тоже не удалось.",
             close: "Закрыть",
         },
         _ => Words {
             failed: "adehq could not start.",
-            log: "Log:",
+            log: "The reason is in this file:",
             no_log: "The reason could not be written to the log either.",
             close: "Close",
         },
