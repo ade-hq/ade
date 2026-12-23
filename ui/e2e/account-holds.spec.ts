@@ -165,7 +165,7 @@ for (const language of ["ru", "en"] as const) {
         .getByRole("option", { name: text.chosen, exact: true })
         .click();
       await form.getByRole("button", { name: text.start, exact: true }).click();
-      const refusal = form.getByRole("alert");
+      const refusal = panel.getByRole("alert");
       await expect(refusal.locator("p").first()).toHaveText(text.refused);
       await expect(liftLink(refusal, language)).toHaveAttribute(
         "href",
@@ -177,7 +177,9 @@ for (const language of ["ru", "en"] as const) {
       );
       expect(starts).toHaveLength(1);
       expect(starts[0]).toMatchObject({ args: { account_id: nightAccount } });
-      await refusal.scrollIntoViewIfNeeded();
+      // The form brought the whole refusal into view; the case scrolls nothing.
+      await expect(refusal).toBeInViewport({ ratio: 1 });
+      await expect(liftLink(refusal, language)).toBeInViewport({ ratio: 1 });
       await frame(page, info, "start-refused");
     });
 
