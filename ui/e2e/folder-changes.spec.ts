@@ -379,17 +379,29 @@ async function open(
   looks: Record<string, Answer[]>,
   older = false,
 ) {
+  const worktrees = [
+    worktree(main, null, "main"),
+    worktree(receipts, "a-receipts", "receipts"),
+    worktree(cart, "cart-fix", "cart-fix"),
+    worktree(long, longFolder, `feature/${longFolder}`),
+  ];
   await addCoreBridge<Setup>(page, bridge, {
     language,
     welcome: fixtureWelcome,
-    project: teamProject,
+    // The core counts the folders it lists.
+    project: {
+      ...teamProject,
+      summary: {
+        ...teamProject.summary,
+        worktrees: {
+          ...teamProject.summary.worktrees,
+          total: worktrees.length,
+          sibling: worktrees.length - 1,
+        },
+      },
+    },
     roster: roles.filter((role) => role.project_id === teamId),
-    worktrees: [
-      worktree(main, null, "main"),
-      worktree(receipts, "a-receipts", "receipts"),
-      worktree(cart, "cart-fix", "cart-fix"),
-      worktree(long, longFolder, `feature/${longFolder}`),
-    ],
+    worktrees,
     terminals: [
       terminal(agentTab, "Developer 2", cart, 0),
       terminal(mainTab, "Lead", null, 1),

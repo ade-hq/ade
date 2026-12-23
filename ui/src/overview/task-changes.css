@@ -59,7 +59,8 @@
 }
 
 .tc .tc-facts > span + span::before {
-  content: "· ";
+  content: "·";
+  margin-inline-end: var(--space-2);
 }
 
 .tc .tc-revision,
@@ -101,6 +102,11 @@
 .tc .tc-comment {
   padding: var(--space-3);
   font-size: var(--text-sm);
+}
+
+/* Most rows of a folder are a name and one line about it. */
+.folder-changes .tc-file > h5 + p {
+  padding-block-start: 0;
 }
 
 .tc .tc-comment textarea {

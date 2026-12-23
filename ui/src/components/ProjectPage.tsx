@@ -270,18 +270,23 @@ export function ProjectPage(props: {
       : undefined;
   const selectedCheckout = () =>
     terminals?.worktrees().find((tree) => tree.id === codeFolder());
-  const codeFolders = createMemo(() => [
-    { value: "", label: strings.editor.projectFolder },
-    ...agentsFirst(
-      terminals?.worktrees() ?? [],
-      terminals?.terminals() ?? [],
-    ).map(({ folder, agents }) => ({
-      value: folder.id,
-      label: folderName(folder),
-      description: folder.path,
-      hint: agents.join(", ") || undefined,
-    })),
-  ]);
+  const codeFolders = createMemo(
+    () => [
+      { value: "", label: strings.editor.projectFolder },
+      ...agentsFirst(
+        terminals?.worktrees() ?? [],
+        terminals?.terminals() ?? [],
+      ).map(({ folder, agents }) => ({
+        value: folder.id,
+        label: folderName(folder),
+        description: folder.path,
+        hint: agents.join(", ") || undefined,
+      })),
+    ],
+    // A terminal reports often, and a project may have hundreds of folders:
+    // draw the list again only when a folder or an agent in it changed.
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
   const codeWorktree = () => {
     const tree =
       selectedCheckout() ??
