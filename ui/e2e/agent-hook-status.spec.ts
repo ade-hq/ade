@@ -259,7 +259,10 @@ for (const language of languages) {
         await expect(line.getByRole("status")).toHaveText(
           problem.text[language],
         );
-        await expect(line).not.toContainText("/hooks");
+        // Only a missing approval is settled in Codex's own /hooks.
+        if (problem.kind === "not_approved")
+          await expect(line).toContainText("/hooks");
+        else await expect(line).not.toContainText("/hooks");
         await expect(line.getByRole("link")).toHaveCount(0);
         await frame(page, info, `header-${problem.name}-${language}-${width}`);
         if (problem.kind !== "silent") continue;
