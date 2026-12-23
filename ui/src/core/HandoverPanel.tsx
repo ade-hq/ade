@@ -39,12 +39,15 @@ import { usePlanMode } from "../accounts/AccountPlanStatus";
 import {
   accountName,
   createLaunchPreview,
+  createUnnamedPress,
   isPaused,
   launchLine,
   planItem,
   refusedBeforePress,
   shownAccount,
   shownArgs,
+  unnamedReason,
+  type LaunchPreview,
 } from "./launch-account";
 import {
   OWNER_NOTE_MAX,
@@ -489,6 +492,7 @@ export function HandoverPanel(props: {
   const chosenContext = (): "resume" | "new" =>
     context() === "new" || !resumeAvailable() ? "new" : "resume";
   const fresh = () => chosenContext() === "new";
+  const [planAsked, setPlanAsked] = createSignal(0);
   // The account a press would start on, asked for the client, the model and
   // the context that the press sends.
   const launch = createLaunchPreview({
@@ -509,8 +513,24 @@ export function HandoverPanel(props: {
       props.controls.accounts()?.list(),
       props.controls.accounts()?.projectRevision(props.controls.projectId()),
       props.terminal.generation,
+      planAsked(),
     ],
   });
+  /**
+   * The account field shows the plan's item and no account in it. The role's own choice is no such
+   * item, and a paused project says so itself.
+   */
+  const namesNobody = (shown: LaunchPreview | undefined) =>
+    planned() &&
+    (picked() === "" || (picked() === undefined && !shown?.choice)) &&
+    !shown?.next &&
+    !isPaused(shown);
+  const unnamed = createUnnamedPress(() => namesNobody(launch.preview()));
+  const unnamedWhy = press.hold(() =>
+    unnamed.waiting() && !launch.loading()
+      ? unnamedReason(launch.preview())
+      : undefined,
+  );
   /** The project's pause, or why the field shows no account that can start. */
   const choiceLine = press.hold(() => {
     const shown = launch.preview();
@@ -615,6 +635,12 @@ export function HandoverPanel(props: {
     if (submitWhy()) return;
     // A pause that came during the press is drawn after it.
     if (isPaused(launch.preview()) && !isPaused(shownLaunch())) return;
+    // The plan may give an account by now, with a client nobody saw: this press only asks.
+    if (namesNobody(shownLaunch())) {
+      setPlanAsked((times) => times + 1);
+      unnamed.made();
+      return;
+    }
     const wait = running()
       ? { wait_ms: chosenWhen() === "wait" ? WAIT_MS : 0 }
       : {};
@@ -625,7 +651,7 @@ export function HandoverPanel(props: {
           effort: effort() || null,
         };
     const owner = ownerNote().trim();
-    const shown = shownLaunch() ?? launch.preview();
+    const shown = shownLaunch();
     const next = shown?.next?.account_id;
     const planAccount = picked()
       ? { account_id: picked() }
@@ -1062,7 +1088,9 @@ export function HandoverPanel(props: {
           type="submit"
           class="primary"
           disabled={Boolean(submitWhy())}
-          aria-describedby={submitWhy() ? ids.submitWhy : undefined}
+          aria-describedby={
+            submitWhy() || unnamedWhy() ? ids.submitWhy : undefined
+          }
         >
           {text.submit}
         </button>
@@ -1083,9 +1111,12 @@ export function HandoverPanel(props: {
         <small
           id={ids.submitWhy}
           class="handover-why"
-          style={{ visibility: submitWhy() ? "visible" : "hidden" }}
+          role={!submitWhy() && unnamedWhy() ? "status" : undefined}
+          style={{
+            visibility: submitWhy() || unnamedWhy() ? "visible" : "hidden",
+          }}
         >
-          {submitWhy() ?? text.estimating}
+          {submitWhy() ?? unnamedWhy() ?? text.estimating}
         </small>
       </div>
     </form>

@@ -1950,6 +1950,95 @@ test("The agent form follows the account it names when its other read of the pla
   });
 });
 
+// ADE-567: the same for a replacement, whose form opens on the plan's item when the role has no
+// choice of its own.
+for (const unseen of ["no room", "a failed answer"] as const)
+  test(`A replacement starts nothing on an account nobody saw after ${unseen}`, async ({
+    page,
+  }, info) => {
+    const noRoom = unseen === "no room";
+    await addLateAnswers(page);
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: noRoom
+          ? { new: preview(null, "start"), resume: preview(null, "resume") }
+          : byPlan,
+        naming: noRoom ? undefined : "refuse",
+      },
+      "terminals",
+      false,
+    );
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    const field = page.getByRole("combobox", {
+      name: view.handover.account,
+      exact: true,
+    });
+    const submit = page.getByRole("button", {
+      name: view.handover.submit,
+      exact: true,
+    });
+    const none = view.words.byPlanNone;
+    const note = page.getByRole("status").filter({
+      hasText: noRoom ? none : ru.terminal.single.limitsUnavailable,
+    });
+    await expect(field).toContainText(noRoom ? none : ru.accounts.plan.title);
+    await expect(note).toHaveCount(0);
+    await submit.click();
+    await expect(note).toBeInViewport();
+    expect(await view.changed()).toEqual([]);
+    await shot(page, {
+      path: info.outputPath(
+        `ade-567-replace-${unseen.replaceAll(" ", "-")}-ru-390.png`,
+      ),
+    });
+
+    if (noRoom) {
+      // An account picked by name answers it. Back on the plan's item it is the same again.
+      await field.click();
+      await page.getByRole("option", { name: chosen.label }).click();
+      await expect(note).toHaveCount(0);
+      await field.click();
+      await page.getByRole("option", { name: none }).click();
+      await expect(field).toContainText(none);
+      await expect(note).toHaveCount(0);
+      await submit.click();
+      await expect(note).toBeInViewport();
+      expect(await view.changed()).toEqual([]);
+
+      // The plan names an account while the button is down.
+      await holdAnswers(page, planOp);
+      await answerWith(page, planOp, byPlan.resume);
+      await publishEvent(page, "account.updated", 2, { account: planned });
+      await answerIsLate(page);
+      const moved = await pressThroughAnswer(page, submit, () =>
+        expect(note).toBeVisible(),
+      );
+      expect(moved).toBeLessThan(1);
+    } else {
+      await view.nameAccounts();
+      await publishEvent(page, "account.updated", 2, { account: planned });
+    }
+    await expect(field).toContainText(view.words.byPlan(own.label));
+    await expect(note).toHaveCount(0);
+    expect(await view.changed()).toEqual([]);
+
+    await submit.click();
+    await expect.poll(view.changed).toHaveLength(1);
+    const [sent] = await view.relaunches();
+    expect(sent).toMatchObject({
+      session: "resume",
+      expect_account_id: own.id,
+      ...(noRoom ? { by_plan: true } : {}),
+    });
+    expect(sent).not.toHaveProperty("account_id");
+  });
+
 // ADE-567: the release of a press can go to another window, so the form does not wait for it.
 test("A form shows a late answer when the window loses the focus during a press", async ({
   page,
