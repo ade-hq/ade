@@ -477,6 +477,7 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | `worktree.pin` | worktrees | write | worktree (owner and paired devices) | by value | `pin_request` / `pin_response` |
 | `worktree.cleanup.plan` | worktrees | read | project | none needed | `cleanup_plan_request` / `cleanup_plan_response` |
 | `worktree.cleanup.log` | worktrees | read | project | none needed | `cleanup_log_request` / `cleanup_log_response` |
+| `worktree.changes` | worktrees | read | worktree | none needed | `changes_request` / `changes_response` |
 | `terminal.list` | terminals | read | project or none | none needed | `list_request` / `list_response` |
 | `terminal.create` | terminals | write | project, worktree or none | `op_id` | `create_request` / `create_response` |
 | `terminal.attach` | terminals | read | terminal | connection | `attach_request` / `attach_response` |
@@ -888,7 +889,7 @@ Each file has the six fields of `TaskDiffFile` and two more: `omitted`, why ther
 | `folder` | a new folder with more than 64 new files; `count` is their number, or null when unknown. Event: `npm install` in a project without a `.gitignore`. The agent's other new files stay visible. |
 | `unreadable` | the file cannot be opened: no permission, or another program holds it on Windows. |
 
-The rule knows names only. A key in a file with another name is shown, as it is in the folder itself.
+The path of a `repository` or `folder` row ends with a slash. The rule for `key_name` knows names only. A key in a file with another name is shown, as it is in the folder itself.
 
 **Limits.** What is left out sets `truncated` on the file and on the answer.
 

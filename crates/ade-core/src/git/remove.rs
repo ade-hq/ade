@@ -335,26 +335,7 @@ fn check_row(row: &WorktreeRecord, args: &RemoveArgs) -> Result<(), Error> {
             json!({"state": row.state}),
         ));
     }
-    if let Some(issue) = row.path_issue {
-        let reason = match issue {
-            PathIssue::NonUtf8 => "non_utf8",
-            PathIssue::Unc => "unc",
-            PathIssue::TooLong => {
-                return Err(error(
-                    "path_too_long",
-                    "Worktree path is too long",
-                    json!({
-                        "len": row.path.len(), "max": 32767,
-                    }),
-                ));
-            }
-        };
-        return Err(error(
-            "path_unsupported",
-            "Worktree path is unsupported",
-            json!({"reason": reason}),
-        ));
-    }
+    check_path_issue(row)?;
     if row.location == Location::External && args.confirm_external != Some(true) {
         return Err(error(
             "external_needs_confirm",
@@ -363,6 +344,28 @@ fn check_row(row: &WorktreeRecord, args: &RemoveArgs) -> Result<(), Error> {
         ));
     }
     Ok(())
+}
+
+pub(super) fn check_path_issue(row: &WorktreeRecord) -> Result<(), Error> {
+    let reason = match row.path_issue {
+        None => return Ok(()),
+        Some(PathIssue::NonUtf8) => "non_utf8",
+        Some(PathIssue::Unc) => "unc",
+        Some(PathIssue::TooLong) => {
+            return Err(error(
+                "path_too_long",
+                "Worktree path is too long",
+                json!({
+                    "len": row.path.len(), "max": 32767,
+                }),
+            ));
+        }
+    };
+    Err(error(
+        "path_unsupported",
+        "Worktree path is unsupported",
+        json!({"reason": reason}),
+    ))
 }
 
 /// The person's pin holds for whoever acts for them and for every removal by the list; the person

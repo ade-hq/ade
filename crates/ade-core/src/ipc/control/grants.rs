@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::callers::Binding;
 use crate::{
     ipc::{Caller, Features, error, internal},
-    store::Store,
+    store::{Store, WorktreeRecord},
     wire::{
         JsonObject,
         agents::{AdapterRole, StartArgs},
@@ -13,6 +13,7 @@ use crate::{
         control::{ContextResult, ControlOperation, ControlProject, ControlSet, ControlStartedBy},
         requests::Request,
         tasks::{TaskAssignmentState, TaskPurpose, TaskRef, TaskState},
+        worktrees::Location,
     },
 };
 
@@ -78,7 +79,7 @@ const TABLE: &[Row] = &[
         cells: b"PPPPPP-",
     },
     Row {
-        ops: &["terminal.read", "dialogue.read"],
+        ops: &["terminal.read", "dialogue.read", "worktree.changes"],
         cells: b"PPPSSSa",
     },
     Row {
@@ -443,6 +444,24 @@ pub(crate) fn start_scope(
     Ok(())
 }
 
+/// Whether the caller's own role works in this folder: the main one for a role that has no other
+/// (control.md 4.2).
+fn works_in(
+    store: &Store,
+    principal: &Principal,
+    tree: &WorktreeRecord,
+) -> Result<bool, Error<ErrorCode>> {
+    let Some(id) = &principal.role_id else {
+        return Ok(false);
+    };
+    Ok(
+        active_role(store, id)?.is_some_and(|role| match role.worktree_id {
+            Some(own) => own == tree.id,
+            None => tree.location == Location::Main,
+        }),
+    )
+}
+
 fn role_target(
     store: &Store,
     principal: &Principal,
@@ -675,6 +694,14 @@ pub(in crate::ipc) fn scope(
             .worktree(&remove.args.worktree_id)
             .map_err(|_| internal())?
             .is_some_and(|tree| tree.project_id == project),
+        Request::WorktreeChanges(changes) => match store
+            .worktree(&changes.args.worktree_id)
+            .map_err(|_| internal())?
+            .filter(|tree| tree.project_id == project)
+        {
+            Some(tree) => scope == b'P' || works_in(store, principal, &tree)?,
+            None => false,
+        },
         Request::UsageSpend(_) | Request::UsageModels(_) => is_project(
             args.get("filter")
                 .and_then(|filter| filter.get("project_id"))
@@ -1025,6 +1052,7 @@ fn feature_enabled(features: Features, op: &str) -> bool {
         && (op != crate::wire::tasks::DIFF_OP || features.task_diff)
         && (op != "agent.start with task" || features.tasks)
         && (!crate::wire::worktrees::CLEANUP_OPS.contains(&op) || features.worktree_cleanup)
+        && (op != crate::wire::worktrees::CHANGES_OP || features.worktree_changes)
 }
 
 pub(in crate::ipc) fn welcome(
@@ -1238,6 +1266,7 @@ pub(in crate::ipc) fn context(
                     | "worktree.list"
                     | "worktree.cleanup.plan"
                     | "worktree.cleanup.log"
+                    | "worktree.changes"
                     | "usage.limits"
                     | "usage.spend"
                     | "usage.models"

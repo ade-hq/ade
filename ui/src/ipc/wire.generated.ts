@@ -356,6 +356,11 @@ export type Wire = {
       };
       idempotent: false;
     };
+    "worktree.changes": {
+      args: Common_worktree_changes_args;
+      result: Common_worktree_changes_result;
+      idempotent: false;
+    };
     "terminal.list": {
       args: {
         project_id?: Common_Uuid7;
@@ -2018,6 +2023,22 @@ export type Worktrees_CleanupLogEntry = {
   freed_bytes: number | null;
 } & unknown &
   unknown;
+
+export type Common_worktree_changes_args = {
+  worktree_id: Common_Uuid7;
+};
+
+export type Common_worktree_changes_result = {
+  worktree_id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  branch: string | null;
+  head: Common_CommitId | null;
+  merging: boolean;
+  read_at: Common_Timestamp;
+  files: Common_WorktreeChange[];
+  total: number | null;
+  truncated: boolean;
+};
 
 export type Common_AccountClient =
   "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
@@ -4388,6 +4409,18 @@ export type Worktrees_RemovedBy =
       session: string | null;
     };
 
+export type Common_WorktreeChange = {
+  status: "added" | "deleted" | "modified" | "renamed";
+  old_path: string | null;
+  new_path: string | null;
+  binary: boolean;
+  truncated: boolean;
+  lines: Common_TaskDiffLine[];
+  omitted:
+    "key_name" | "outside" | "repository" | "folder" | "unreadable" | null;
+  count: number | null;
+};
+
 export type Common_PastSessionRef = {
   client: Common_AccountClient;
   session_id: Common_AdapterVendorSessionId;
@@ -6673,6 +6706,13 @@ export type Common_ProjectCreateRole = {
   introduction?: Common_AdapterIntroduction;
 };
 
+export type Common_TaskDiffLine = {
+  kind: "context" | "add" | "delete" | "hunk";
+  old_line: number | null;
+  new_line: number | null;
+  text: string;
+};
+
 export type Common_ControlRole = {
   set: Common_ControlSet;
   started_by: Common_ControlStartedBy;
@@ -7582,13 +7622,6 @@ export type Common_TaskClose = {
   )[];
   by: Common_TaskActor;
   at: Common_Timestamp;
-};
-
-export type Common_TaskDiffLine = {
-  kind: "context" | "add" | "delete" | "hunk";
-  old_line: number | null;
-  new_line: number | null;
-  text: string;
 };
 
 export type Common_TaskPullRequestUrl = string;

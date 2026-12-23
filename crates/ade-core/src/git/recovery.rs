@@ -31,6 +31,7 @@ use super::{
 /// A project that fails is logged with its error code and does not stop the
 /// others; a later reconciliation can settle its pending steps.
 pub fn recover_worktrees_at_startup(context: &GitContext<'_>) -> Result<(), Error> {
+    super::changes::clear_index_copies(context.runner.platform.paths.as_ref());
     recover_projects(context, &mut std::io::stderr())
 }
 

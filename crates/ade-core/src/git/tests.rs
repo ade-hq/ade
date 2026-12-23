@@ -24,6 +24,7 @@ use crate::wire::worktrees::{
 
 use super::*;
 
+mod changes;
 mod cleanup;
 
 struct Fixture {

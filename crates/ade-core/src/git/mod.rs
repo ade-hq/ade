@@ -1,5 +1,6 @@
 //! Supervised Git and the worktree registry (core-ipc.md §4.4).
 
+mod changes;
 mod cleanup;
 mod create;
 mod holders;
@@ -29,6 +30,7 @@ use crate::wire::common::{Error, Timestamp};
 use crate::wire::events::SubscriptionData;
 use crate::wire::worktrees::Lock;
 
+pub(crate) use changes::worktree_changes;
 pub use cleanup::{cleanup_log, cleanup_plan, pin_worktree};
 pub use create::create_worktree;
 pub(crate) use create::create_worktree_with_approval;
