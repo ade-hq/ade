@@ -523,7 +523,7 @@ const moveLabels = {
       "Эту сессию нельзя перенести: её аккаунт создан не в adehq и хранит сессии в своей папке. Аккаунт сменится заменой агента с передачей контекста.",
     moves: "Перенесёт сессию на другой аккаунт",
     signedOut:
-      "Перенести сессию некуда: в остальных аккаунтах без доплаты не выполнен вход. Аккаунт сменится заменой агента с передачей контекста.",
+      "Перенести сессию пока некуда: в другие аккаунты без доплаты нужно сначала войти. Аккаунт сменится заменой агента с передачей контекста.",
     onlyCreated:
       "Перенести сессию некуда: она переносится только между аккаунтами, созданными в adehq. Аккаунт сменится заменой агента с передачей контекста.",
   },
@@ -540,7 +540,7 @@ const moveLabels = {
       "This session cannot move: its account was not created in adehq and keeps its sessions in its own folder. The account changes by replacing the agent with a handover.",
     moves: "Moves the session to another account",
     signedOut:
-      "No other account can take this session: the ones without extra charges are signed out. The account changes by replacing the agent with a handover.",
+      "No other account can take this session yet: sign in to one of those without extra charges first. The account changes by replacing the agent with a handover.",
     onlyCreated:
       "No other account can take this session: it moves only between accounts created in adehq. The account changes by replacing the agent with a handover.",
   },

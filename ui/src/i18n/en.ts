@@ -242,7 +242,7 @@ export const en = {
     bubblewrap:
       "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
     setupFailed:
-      "This computer does not let programs create the protected place the sandbox runs in. Usually this is a system setting: look in your system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. Or choose Off.",
+      "The sandbox did not start: usually this computer's system does not allow it. Look in the system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. You can also turn the sandbox off.",
   },
   core: {
     connecting: "Connecting to the adehq core…",
@@ -1186,7 +1186,7 @@ export const en = {
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
       moveSignedOut:
-        "No other account can take this session: the ones without extra charges are signed out.",
+        "No other account can take this session yet: sign in to one of those without extra charges first.",
       /** For a session of Codex or Qwen Code; `moveFallback` adds what to do. */
       moveFromPlainHome: `This session cannot move: its account was not created in ${appName} and keeps its sessions in its own folder.`,
       moveOnlyCreated: `No other account can take this session: it moves only between accounts created in ${appName}.`,
