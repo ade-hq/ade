@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { parse } from "yaml";
 import { findReusableQuickRun } from "../quick-evidence.mjs";
-import { compareParts, rustTestCommands } from "../rust-tests.mjs";
+import { requireEachTestOnce, rustTestCommands } from "../rust-tests.mjs";
 
 const repository = "ade-hq/ade";
 const sha = "a".repeat(40);
@@ -296,24 +296,32 @@ test("the two parts of the loopback library run each test of the whole list once
   const commands = rustTestCommands({
     packages: [{ name: "ade-core", targets: [] }],
   });
-  const parts = ["loopback-library", "loopback-tasks"].map((part) => {
-    assert.equal(commands[part].length, 1);
-    return selected(whole, commands[part][0]);
-  });
-  assert.deepEqual(
-    parts.map((part) => part.length),
-    [3, 2],
+  const [library, tasks] = ["loopback-library", "loopback-tasks"].map(
+    (part) => {
+      assert.equal(commands[part].length, 1);
+      return selected(whole, commands[part][0]);
+    },
   );
-  assert.deepEqual(compareParts(whole, parts), { lost: [], doubled: [] });
+  assert.deepEqual([library.length, tasks.length], [3, 2]);
+  const check = (list, first, second) =>
+    requireEachTestOnce(list, {
+      "loopback-library": first,
+      "loopback-tasks": second,
+    });
+  check(whole, library, tasks);
 
-  const [library, tasks] = parts;
-  assert.deepEqual(compareParts(whole, [library.slice(1), tasks]), {
-    lost: ["git::tests::a_worktree"],
-    doubled: [],
-  });
-  assert.deepEqual(compareParts(whole, [[...library, tasks[0]], tasks]), {
-    lost: [],
-    doubled: ["cli::tasks::brief::tests::a_brief"],
-  });
-  assert.throws(() => compareParts([], [[], []]), /the list of tests is empty/);
+  // Each defect alone is refused by its name.
+  for (const [list, first, second, message] of [
+    [whole, library.slice(1), tasks, "in neither part: git::tests::a_worktree"],
+    [
+      whole,
+      [...library, tasks[0]],
+      tasks,
+      "in both parts: cli::tasks::brief::tests::a_brief",
+    ],
+    [whole, whole, [], "no test in loopback-tasks"],
+    [whole, [], whole, "no test in loopback-library"],
+  ])
+    assert.throws(() => check(list, first, second), { message });
+  assert.throws(() => check([], [], []), /^Error: no test in the whole list\n/);
 });

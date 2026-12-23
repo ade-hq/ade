@@ -64,17 +64,21 @@ export function rustTestCommands({ packages }) {
   };
 }
 
-// The tests that none of the parts runs, and those that more than one runs.
-export function compareParts(whole, parts) {
-  if (!whole.length) throw new Error("the list of tests is empty");
+// Refuses parts that do not run each test of the whole list once, and a part that runs none: a
+// filter that no longer matches would leave all the time to the other part. `parts` gives the
+// tests of each part by the part's name.
+export function requireEachTestOnce(whole, parts) {
   const runs = new Map(whole.map((name) => [name, 0]));
-  for (const name of parts.flat()) runs.set(name, (runs.get(name) ?? 0) + 1);
-  const names = (chosen) =>
-    [...runs].filter(([, count]) => chosen(count)).map(([name]) => name);
-  return {
-    lost: names((count) => count === 0),
-    doubled: names((count) => count > 1),
-  };
+  for (const name of Object.values(parts).flat())
+    runs.set(name, (runs.get(name) ?? 0) + 1);
+  const problems = Object.entries({ "the whole list": whole, ...parts })
+    .filter(([, tests]) => !tests.length)
+    .map(([list]) => `no test in ${list}`);
+  for (const [name, count] of runs) {
+    if (count === 0) problems.push(`in neither part: ${name}`);
+    if (count > 1) problems.push(`in both parts: ${name}`);
+  }
+  if (problems.length) throw new Error(problems.join("\n"));
 }
 
 // The names a test binary lists for these arguments, without running a test.
@@ -96,18 +100,20 @@ function listed(args) {
 
 // Both parts of the loopback library against the list without a filter, from the binary that is
 // about to run.
-function requireWholeLoopbackLibrary(parts) {
-  const split = [parts["loopback-library"][0], parts["loopback-tasks"][0]];
-  const whole = split[0].slice(0, split[0].indexOf("--"));
-  const lists = split.map(listed);
-  const all = listed(whole);
-  const { lost, doubled } = compareParts(all, lists);
-  console.log(
-    `${all.length} tests: ${lists[0].length} in loopback-library, ${lists[1].length} in loopback-tasks`,
+function requireWholeLoopbackLibrary(commands) {
+  const parts = Object.fromEntries(
+    ["loopback-library", "loopback-tasks"].map((part) => [
+      part,
+      listed(commands[part][0]),
+    ]),
   );
-  for (const name of lost) console.error(`in neither part: ${name}`);
-  for (const name of doubled) console.error(`in both parts: ${name}`);
-  if (lost.length || doubled.length) process.exit(1);
+  const [library] = commands["loopback-library"];
+  const whole = listed(library.slice(0, library.indexOf("--")));
+  const counts = Object.entries(parts).map(
+    ([part, tests]) => `${tests.length} in ${part}`,
+  );
+  console.log(`${whole.length} tests: ${counts.join(", ")}`);
+  requireEachTestOnce(whole, parts);
 }
 
 if (
