@@ -2500,6 +2500,7 @@ export type Common_account_model_options_result = {
   efforts: Common_AdapterEffort[];
   catalog?: Common_AccountModelCatalog;
   refresh_throttled?: boolean;
+  codex_hooks_question?: true;
 };
 
 export type Common_account_model_options_refresh_args = {
@@ -6220,6 +6221,7 @@ export type Common_AccountMoveSkip = {
     | "reading_unknown"
     | "metered"
     | "billing_route_unknown"
+    | "codex_trust_pending"
     | "unavailable";
 };
 

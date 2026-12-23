@@ -16,11 +16,26 @@ pub(crate) const MAX_HISTORY: usize = 10_000;
 struct Callbacks {
     replies: VecDeque<Vec<u8>>,
     title: Option<String>,
+    codex_hook_review: Option<bool>,
 }
 
 impl vt100::Callbacks for Callbacks {
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
         self.title = Some(String::from_utf8_lossy(title).chars().take(200).collect());
+    }
+
+    // Codex marks its startup dialogs for the terminal with OSC 7501, apart from what it draws.
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        let [b"7501", record] = params else { return };
+        let fields = || record.split(|byte| *byte == b':');
+        if !fields().any(|field| field == b"id=startup/hooks") {
+            return;
+        }
+        if fields().any(|field| field == b"state=blocked") {
+            self.codex_hook_review = Some(true);
+        } else if fields().any(|field| field == b"state=clear") {
+            self.codex_hook_review = Some(false);
+        }
     }
 
     fn unhandled_csi(
@@ -123,6 +138,11 @@ impl Screen {
 
     pub fn title(&self) -> Option<&str> {
         self.parser.callbacks().title.as_deref()
+    }
+
+    /// Whether Codex's startup question about hooks is open, once Codex has said so.
+    pub fn codex_hook_review(&self) -> Option<bool> {
+        self.parser.callbacks().codex_hook_review
     }
 
     pub fn plain_lines(

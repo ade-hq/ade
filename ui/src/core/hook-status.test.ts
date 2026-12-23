@@ -129,6 +129,36 @@ test("Codex with untrusted hooks is not_approved", () => {
   expect(result).toEqual({ kind: "not_approved", place: "problem" });
 });
 
+test("Codex that asks about hooks at its start is asks_about_hooks", () => {
+  // A kept account has no `hooks_pending`; the open question is the same.
+  for (const notes of [
+    ["hooks_pending", "session_pending"],
+    ["session_pending"],
+    ["launch_shape", "hooks_pending"],
+  ] as const) {
+    expect(
+      hookStatus(
+        input({
+          client: "codex",
+          state: "waiting_approval",
+          notes: [...notes],
+        }),
+      ),
+    ).toEqual({ kind: "asks_about_hooks", place: "problem" });
+  }
+  // A confirmed session asks for the approval of an action.
+  expect(
+    kind({
+      client: "codex",
+      state: "waiting_approval",
+      verification: "verified",
+    }),
+  ).toBe("reported");
+  expect(kind({ client: "claude_code", state: "waiting_approval" })).toBe(
+    "waiting",
+  );
+});
+
 test("Codex whose process ADE does not recognise is not_recognised", () => {
   const result = hookStatus(
     input({ client: "codex", notes: ["launch_shape", "hooks_pending"] }),
@@ -273,7 +303,7 @@ test("a verified Codex role without problem notes is reported, tooltip only", ()
   ).toEqual({ kind: "reported", place: "tooltip" });
 });
 
-test("only the six problem kinds may reach the header line and the roster chip", () => {
+test("only the seven problem kinds may reach the header line and the roster chip", () => {
   // Rows in the order of the table in adapters.md 6.1.
   const cases: Array<[Role, string, string]> = [
     [{ terminal: "exited" }, "none", "none"],
@@ -282,6 +312,11 @@ test("only the six problem kinds may reach the header line and the roster chip",
     [
       { client: "codex", notes: ["launch_shape", "hooks_pending"] },
       "not_recognised",
+      "problem",
+    ],
+    [
+      { client: "codex", state: "waiting_approval" },
+      "asks_about_hooks",
       "problem",
     ],
     [{ client: "codex", notes: ["hooks_pending"] }, "not_approved", "problem"],

@@ -371,6 +371,12 @@
           "models": [{ "id": "example-model", "output_micros_per_mtok": 1000000, "efforts": ["high"] }] } }
     },
     {
+      "name": "model options of a Codex account where the next start asks about ADE's hooks",
+      "ref": "accounts.schema.json#/$defs/model_options_response",
+      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
+        "result": { "default_model": null, "efforts": ["low", "high"], "models": [], "codex_hooks_question": true } }
+    },
+    {
       "name": "refresh the selected account catalogue by value",
       "ref": "accounts.schema.json#/$defs/model_options_refresh_request",
       "message": { "t": "req", "id": 147, "op": "account.model_options_refresh",
@@ -1356,7 +1362,9 @@
               "detail": "Fixture limit reached",
               "reading": null
             },
-            "skipped": [],
+            "skipped": [
+              { "account_id": "019c0000-0000-7000-8000-000000000004", "reason": "codex_trust_pending" }
+            ],
             "created_at": "2026-01-01T00:00:00.000Z"
           }
         }

@@ -578,6 +578,13 @@ export type ControlSetup = {
   dialogueTurn?: Result<"dialogue.turn">["current"];
   /** The whole answer to `dialogue.read`, in place of the two around it. */
   dialogueRead?: Result<"dialogue.read">;
+  /** The accounts of this core, in place of the shared ones. */
+  accounts?: Common_Account[];
+  /**
+   * Where Codex will ask about ADE's hooks at the next start: accounts, and
+   * the waiting roles that start on one, by id.
+   */
+  hooksQuestion?: string[];
   /** The last limit readings of these accounts, by account id. */
   limits?: Partial<Record<string, Common_Account["limits"]>>;
   /** What the session's record says; without it the record is missing. */
@@ -1025,6 +1032,17 @@ function controlBridge(setup: BridgeSetup) {
           ),
         });
       case "account.model_options":
+        if (setup.hooksQuestion)
+          return reply(id, {
+            default_model: null,
+            models: [],
+            efforts: ["low", "high"],
+            ...(setup.hooksQuestion.includes(
+              String(args.account_id ?? args.role_id),
+            )
+              ? { codex_hooks_question: true }
+              : {}),
+          });
         if (!setup.launches) break;
         return reply(id, {
           default_model: "claude-opus-5-5",
@@ -1353,7 +1371,7 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
     terminals: setup.waiting?.terminals ?? setup.terminals ?? terminals,
     roles: setup.roles ?? roles,
     phoneOps,
-    accounts: accounts.map((item) => {
+    accounts: (setup.accounts ?? accounts).map((item) => {
       const overage = setup.overage?.[item.id];
       const limits = setup.limits?.[item.id];
       return {

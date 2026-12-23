@@ -35,7 +35,7 @@ use crate::{
 const MAX_MODELS: usize = 512;
 const STALE_MS: i64 = 300_000;
 const MIN_ATTEMPT: Duration = Duration::from_secs(30);
-const CODEX_VERSION_BUDGET: Duration = Duration::from_secs(10);
+pub(super) const CODEX_VERSION_BUDGET: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 struct Snapshot {
@@ -457,6 +457,9 @@ impl Service {
                 error: catalogue.error,
             }),
             refresh_throttled: catalogue.throttled.then_some(true),
+            codex_hooks_question: row
+                .is_some_and(|row| self.codex_will_ask(row))
+                .then_some(true),
         }
     }
 

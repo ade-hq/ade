@@ -3905,7 +3905,7 @@
       "required": ["account_id", "reason"],
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
-        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "unavailable"] }
+        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "unavailable"] }
       }
     },
     "AccountMoveBlocked": {
@@ -4433,7 +4433,11 @@
         },
         "efforts": { "type": "array", "items": { "$ref": "#/$defs/AdapterEffort" } },
         "catalog": { "$ref": "#/$defs/AccountModelCatalog" },
-        "refresh_throttled": { "type": "boolean" }
+        "refresh_throttled": { "type": "boolean" },
+        "codex_hooks_question": {
+          "description": "The next start on the resolved account opens Codex's own question about ADE's hooks (homes.md 3.2). Absent when it does not.",
+          "const": true
+        }
       },
       "additionalProperties": false
     },
