@@ -1153,6 +1153,16 @@ export const en = {
       stopped: "The agent has stopped.",
       busy: "Wait for the current operation.",
       disconnected: "The core is disconnected.",
+      /** Once above the greyed items of the agent's menu (ADE-483). */
+      menuBusy: {
+        disconnected:
+          "The core is disconnected. These actions will be available once it reconnects.",
+        busy: "Another operation is running. These actions will be available when it finishes.",
+        handover:
+          "The agent is being handed over. These actions will be available when that ends or you stop the agent.",
+        starting:
+          "The agent is starting. These actions will be available once it has started.",
+      },
       pending: "The agent has yet to confirm the session.",
       unverified: "The session is unverified.",
       codexResumeUnavailable: "Resume is not available for Codex roles yet.",
@@ -5368,8 +5378,6 @@ export const en = {
       noAnswer: "No answer",
       toggle: (count: number) => `Found: ${count}`,
       about: "About found and new folders",
-      codexWrites:
-        "The check starts Codex in this folder: it writes its own state files there (state databases and logs).",
       codexWritesAll:
         "“Check sign-in” starts Codex in the folder: it writes its own state files there (state databases and logs).",
       shared:
