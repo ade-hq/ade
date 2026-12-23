@@ -103,6 +103,8 @@ fn run(
             }
         }
         Verb::Unregister => lifetime.uninstall()?,
+        // ADE-470: ADE's own entries in Credential Manager go here, before the folders
+        // (platform.md 9.4).
         Verb::DeleteData => {
             if !delete_data(dirs) {
                 return Ok(FAILED);
