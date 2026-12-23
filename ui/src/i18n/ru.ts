@@ -2031,6 +2031,65 @@ export const ru: typeof en = {
       no_change: "проверка стоит без изменений, ни автор, ни ПМ не запущены",
       approval: "прогон ждёт вашего одобрения",
     },
+    /** «Обзор» under what waits: each project's agents and limits in short. */
+    now: {
+      title: "Сейчас в проектах",
+      stands: (count: number) =>
+        counted(count, {
+          one: "встал",
+          few: "встали",
+          many: "встали",
+          other: "встали",
+        }),
+      works: (count: number) =>
+        counted(count, {
+          one: "работает",
+          few: "работают",
+          many: "работают",
+          other: "работают",
+        }),
+      idle: (count: number) =>
+        counted(count, {
+          one: "свободен",
+          few: "свободны",
+          many: "свободны",
+          other: "свободны",
+        }),
+      stopped: "остановлен",
+      lost: "прерван",
+      noTask: "нет задачи",
+      tasksLoading: "читаю задачи…",
+      tasksFailed: "задачи не прочитаны",
+      openProject: "Открыть проект",
+      openLimits: "Открыть лимиты проекта",
+      left: (percent: string) => `осталось ${percent}`,
+      reached: "лимит исчерпан",
+      unknown: "лимит неизвестен",
+      noAccounts: "нет аккаунтов",
+      limitLoading: "читаю лимит…",
+      /** The rest of the card was read, so the line names the limits. */
+      limitsFailed: "Не удалось получить лимиты от ядра adehq.",
+      others: (count: number) => `ещё ${numbers.format(count)}`,
+      othersUnknown: (count: number) =>
+        counted(count, {
+          one: "неизвестен",
+          few: "неизвестны",
+          many: "неизвестны",
+          other: "неизвестны",
+        }),
+      withoutAgents: (count: number) =>
+        `Без агентов: ${counted(count, {
+          one: "проект",
+          few: "проекта",
+          many: "проектов",
+          other: "проекта",
+        })}`,
+      noProjects: "Проектов пока нет.",
+      /** Around the link to the section «Проекты». */
+      createIn: { before: "Новый проект создаётся в разделе «", after: "»." },
+      away: "Нет связи с ядром adehq. Кто чем занят, сейчас неизвестно.",
+      loading: "Загружаем проекты…",
+    },
     /** The count in the left panel, as it is read out. */
     count: (count: number) => `Ждёт вас: ${count}`,
     countFailed: (count: number) =>
