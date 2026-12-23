@@ -470,8 +470,8 @@ fn a_removal_that_git_did_not_end_is_recorded_kept_and_finished() {
                         let [by_list, from_row] = case.waits(&folder, shown.clone());
                         if taken.contains(&".git") {
                             // Without its link it is not the recorded checkout.
-                            assert_eq!(by_list.code, "worktree_mismatch", "{name}");
-                            assert_eq!(from_row.code, "worktree_mismatch", "{name}");
+                            assert_eq!(by_list.code, "worktree_identity_mismatch", "{name}");
+                            assert_eq!(from_row.code, "worktree_identity_mismatch", "{name}");
                         } else {
                             assert_eq!(by_list.code, "worktree_kept", "{name}");
                             assert_eq!(by_list.details["reason"], "may_be_in_use", "{name}");
