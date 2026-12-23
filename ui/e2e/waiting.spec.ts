@@ -9,6 +9,7 @@ import {
   addControlCore,
   agentTerminal,
   controlRequests,
+  publishTerminal,
   singleId,
   teamId,
   waitingCore,
@@ -431,6 +432,35 @@ test("a role's permission request is answered in place", async ({ page }) => {
   ]);
 });
 
+test("a request closed with Escape in its terminal leaves the list and the count", async ({
+  page,
+}) => {
+  const setup = everythingWaits();
+  const worker = setup.waiting.terminals.find(
+    ({ id }) => id === workerTerminal,
+  )!;
+  const agent = worker.agent!;
+  worker.agent = { ...agent, state: "waiting_approval" };
+  await open(page, setup);
+  // The worker's refused move has a row of its own, which stays.
+  const asked = kind(page, "permissions").locator(
+    `[data-waiting="${workerTerminal}"]`,
+  );
+  await expect(asked).toBeVisible();
+  await expect(railCount(page)).toHaveText(labels.ru.count(10));
+  // Claude Code's Interrupt makes the core publish this state.
+  await publishTerminal(page, {
+    ...worker,
+    agent: {
+      ...agent,
+      state: "waiting_input",
+      state_since: new Date().toISOString(),
+    },
+  });
+  await expect(asked).toHaveCount(0);
+  await expect(railCount(page)).toHaveText(labels.ru.count(9));
+});
+
 test("a permission request opens its own dialogue, and an answer there takes the row away", async ({
   page,
 }) => {
@@ -584,7 +614,7 @@ test("the approvals of all projects fold as one list", async ({ page }) => {
 // request names what it will do, and an area reads in the interface's language.
 const polish = {
   ru: {
-    groups: ["Разрешения: команды агентов", "Разрешения: действия в adehq"],
+    groups: ["Агенты ждут вас", "Разрешения: действия в adehq"],
     more: "Ещё в запросе: ",
     whole: "Показать запрос целиком",
     less: "Свернуть запрос",
@@ -603,7 +633,7 @@ const polish = {
     },
   },
   en: {
-    groups: ["Permissions: agent commands", "Permissions: actions in adehq"],
+    groups: ["Agents waiting for you", "Permissions: actions in adehq"],
     more: "Also in the request: ",
     whole: "Show the whole request",
     less: "Hide the whole request",

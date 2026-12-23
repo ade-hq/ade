@@ -371,15 +371,15 @@ ADE-14 moves a session to another account by ending the agent and resuming the s
 
 ### 6.1 Display state and confirmed idle
 
-The state is for display. Operations that must not interrupt work use confirmed idle, which is stricter.
+The state is for display. Operations that must not interrupt work use confirmed idle, which is stricter. Whether a tab waits for the owner is a rule of its own over this state, the binding and the time (waiting.md); the clients read its answer from the tab's `waits`.
 
 | State | Meaning | Shown as |
 | --- | --- | --- |
 | `starting` | Spawned; no report or record yet. | spinner |
 | `running` | A turn is in progress. | "working" |
-| `waiting_input` | The last turn's end was reported. It does not prove idle: another `Stop` hook can continue the turn. | "waiting for you" |
-| `waiting_approval` | The agent CLI asks the owner to approve a tool call or answer a form. | "needs approval", listed in «Ждёт вас» |
-| `at_limit` | A limit stopped the turn. `limit` carries its kind and, when known, the reset time; the account record's limit reading (ADE-14) supplies the reset time when the agent CLI's report has none. | "limit, resets at …", listed in «Ждёт вас» |
+| `waiting_input` | The session's start was reported and no turn has begun yet, or the last turn's end was reported. It does not prove idle: another `Stop` hook can continue the turn. It is no wait (waiting.md 3). | "idle" |
+| `waiting_approval` | The agent CLI asks the owner to approve a tool call or answer a form. | "needs approval", listed in «Ждёт вас» by waiting.md |
+| `at_limit` | A limit stopped the turn. `limit` carries its kind and, when known, the reset time; the account record's limit reading (ADE-14) supplies the reset time when the agent CLI's report has none. | "limit, resets at …", listed in «Ждёт вас» unless the work goes on by itself (waiting.md 2) |
 | `ended` | The process exited. The tab is `exited` or `lost` (I3). | "stopped" |
 | `unknown` | The adapter has no trusted source for the current state: hooks off or not yet trusted, an unverified binding, an unsupported version, or a Codex session without a binding. | "state unknown" |
 
@@ -440,7 +440,7 @@ Wording rule for the text the UI shows (`ui/src/core/HookStatusLine.tsx`). Each 
 
 ### 6.2 Claude Code: from hooks
 
-The settings file of 4.1 registers `SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `PostToolUse`, `Stop`, `StopFailure`, `Notification` and `SessionEnd`, each with the forwarder command and its event name as the argument. Only `SessionEnd` uses a matcher, `clear|resume|fork|background`, for in-process session switches. Reports count only under the rules of section 3 and 5.2.
+The settings file of 4.1 registers `SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `PostToolUse`, `Stop`, `StopFailure`, `Notification` and `SessionEnd`, each with the forwarder command and its event name as the argument. From Claude Code 2.1.335 on it registers `Interrupt` too; below that version, or where the version is not known, it is left out, since an older client opens a warning dialog for a name it does not know. Only `SessionEnd` uses a matcher, `clear|resume|fork|background`, for in-process session switches. Reports count only under the rules of section 3 and 5.2.
 
 | Report [cc-hooks] | Effect |
 | --- | --- |
@@ -452,6 +452,7 @@ The settings file of 4.1 registers `SessionStart`, `UserPromptSubmit`, `Permissi
 | `UserPromptSubmit` | `running`; clears confirmed idle |
 | `PermissionRequest` | `waiting_approval` at once; the `Notification` type `permission_prompt` comes only after about six seconds |
 | `PostToolUse` while `waiting_approval` | `running` |
+| `Interrupt` while `waiting_approval` or `running`: the person closed a request with Escape or No, or stopped an answer, and no `Stop` follows. Not in a managed dialogue, whose requests and turns the core holds itself | `waiting_input` |
 | a managed dialogue's own permission request waits, or the last one was answered or withdrawn (13.6) | `waiting_approval`; `running` |
 | `Notification` `elicitation_dialog`, `elicitation_url_dialog` | `waiting_approval` |
 | `Stop` | `waiting_input` (display only) |

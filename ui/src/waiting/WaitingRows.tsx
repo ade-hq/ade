@@ -1,16 +1,16 @@
 // The rows of «Ждёт вас» over all projects. A proposal, a question and a
 // permission request of a role's dialogue open in place and are answered
-// there, with the card and the form their own screens use. A request in a raw
-// terminal, a blocked move, a change ready to merge and stuck CI open where the
+// there, with the card and the form their own screens use. What else an agent
+// waits with, a blocked move, a change ready to merge and stuck CI open where the
 // owner can act on them: the terminal, and the task with its diff and checks.
 import { For, Show, createEffect, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { minutesSince } from "../core/approvals";
-import { codexAsksAboutHooks } from "../core/hook-status";
 import type {
   Common_TaskMail,
   Common_TaskSummary,
   Common_Terminal,
+  Common_Waits,
   Owner_pages_proposal,
 } from "../ipc/wire.generated";
 import {
@@ -20,17 +20,16 @@ import {
   InboxIcon,
   QuestionIcon,
   ShieldIcon,
+  TerminalIcon,
   UnplugIcon,
 } from "../shell/icons";
 import { keepRow } from "../shell/list-place";
 import { strings } from "../strings";
-import {
-  ManagedRequest,
-  createAsksQuestion,
-} from "../dialogue/ManagedApproval";
+import { ManagedRequest } from "../dialogue/ManagedApproval";
 import { AnswerForm } from "../team/TaskParts";
 import { ProposalCard } from "../team/ProposalCard";
 import "../team/owner-pages.css";
+import { waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
 import { answeredInDialogue, waitsSince, type Waiting } from "./waiting";
 import "./waiting.css";
@@ -73,6 +72,8 @@ function Since(props: { at: string }) {
 /** A row whose panel opens under it. */
 function PanelRow(props: {
   id: string;
+  /** The wait of an agent's tab, which a notice names beside the row. */
+  wait?: string;
   waiting: Waiting;
   icon: JSX.Element;
   title: string;
@@ -82,12 +83,13 @@ function PanelRow(props: {
 }) {
   const panelId = createUniqueId();
   const open = () => props.waiting.isOpen(props.id);
+  const marked = () => props.waiting.isMarked(props.id, props.wait);
   return (
     <li
       class="waiting-item"
       data-waiting={props.id}
       data-open={open() ? "" : undefined}
-      data-from-notice={props.waiting.isMarked(props.id) ? "" : undefined}
+      data-from-notice={marked() ? "" : undefined}
     >
       <button
         type="button"
@@ -98,11 +100,7 @@ function PanelRow(props: {
         onClick={() => props.waiting.setOpen(props.id, !open())}
       >
         {props.icon}
-        <RowText
-          title={props.title}
-          where={props.where}
-          marked={props.waiting.isMarked(props.id)}
-        />
+        <RowText title={props.title} where={props.where} marked={marked()} />
         <Since at={props.at} />
         <span class="chevron" aria-hidden="true">
           <ChevronDown />
@@ -123,10 +121,15 @@ function LinkRow(props: {
   where: readonly (string | undefined | null | false)[];
   at: string;
   action: string;
+  marked?: boolean;
   onOpen: () => void;
 }) {
   return (
-    <li class="waiting-item" data-waiting={props.id}>
+    <li
+      class="waiting-item"
+      data-waiting={props.id}
+      data-from-notice={props.marked ? "" : undefined}
+    >
       <button
         type="button"
         class="ov-row waiting-row"
@@ -137,7 +140,11 @@ function LinkRow(props: {
         }}
       >
         {props.icon}
-        <RowText title={props.title} where={[...props.where, props.action]} />
+        <RowText
+          title={props.title}
+          where={[...props.where, props.action]}
+          marked={props.marked}
+        />
         <Since at={props.at} />
         <span class="chevron" aria-hidden="true">
           <ArrowRight />
@@ -232,7 +239,7 @@ export function QuestionRow(props: {
   );
 }
 
-interface PermissionProps {
+interface AgentRowProps {
   terminal: Common_Terminal;
   waiting: Waiting;
   projectId: string;
@@ -240,88 +247,79 @@ interface PermissionProps {
   open: WaitingOpeners;
 }
 
-export function PermissionRow(props: PermissionProps) {
+const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
+  permission: ShieldIcon,
+  question: QuestionIcon,
+  hooks_question: ShieldIcon,
+  limit: UnplugIcon,
+  move_blocked: UnplugIcon,
+  start_unconfirmed: TerminalIcon,
+};
+
+/**
+ * What an agent's tab waits with. A request of its dialogue is answered here;
+ * everything else opens the tab, where alone it can be dealt with.
+ */
+export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
+  const asks = () =>
+    props.wait.reason === "permission" || props.wait.reason === "question";
+  const inDialogue = () => answeredInDialogue(props.terminal);
+  const Icon = () => waitIcon[props.wait.reason]();
   return (
     <Show
-      when={answeredInDialogue(props.terminal)}
+      when={asks() && inDialogue()}
       fallback={
         <LinkRow
           id={props.terminal.id}
-          icon={<ShieldIcon />}
-          title={
-            codexAsksAboutHooks(props.terminal)
-              ? text.asksAboutHooks(props.terminal.title)
-              : text.asksPermission(props.terminal.title)
-          }
+          icon={<Icon />}
+          title={waitTitle(props.terminal, props.wait)}
           where={[props.project]}
-          at={waitsSince.permissions(props.terminal)}
-          action={text.answerInTerminal}
+          at={props.wait.since}
+          action={
+            asks() || props.wait.reason === "hooks_question"
+              ? text.answerInTerminal
+              : inDialogue()
+                ? text.openDialogue
+                : strings.overview.waiting.openTerminal
+          }
+          marked={props.waiting.isMarked(props.terminal.id, props.wait.id)}
           onOpen={() => props.open.terminal(props.projectId, props.terminal.id)}
         />
       }
     >
-      <DialoguePermission {...props} />
+      {/* Answered as in the role's dialogue, which the row opens for the rest. */}
+      <PanelRow
+        id={props.terminal.id}
+        wait={props.wait.id}
+        waiting={props.waiting}
+        icon={<Icon />}
+        title={waitTitle(props.terminal, props.wait)}
+        where={[props.project]}
+        at={props.wait.since}
+      >
+        <div class="ov-question-body">
+          <Show when={props.waiting.client()}>
+            {(client) => (
+              <ManagedRequest client={client()} terminal={props.terminal} />
+            )}
+          </Show>
+          <button
+            type="button"
+            class="ov-button quiet"
+            onClick={(event) => {
+              keepRow(event.currentTarget);
+              props.open.terminal(props.projectId, props.terminal.id);
+            }}
+          >
+            {text.openDialogue}
+          </button>
+        </div>
+      </PanelRow>
     </Show>
   );
 }
 
-/** Answered as in the role's dialogue, which the row opens for the rest. */
-function DialoguePermission(props: PermissionProps) {
-  const question = createAsksQuestion(
-    () =>
-      props.waiting.isOpen(props.terminal.id)
-        ? undefined
-        : props.waiting.client(),
-    () => props.terminal,
-  );
-  return (
-    <PanelRow
-      id={props.terminal.id}
-      waiting={props.waiting}
-      icon={<ShieldIcon />}
-      title={(question.asks() ? text.asksAnswer : text.asksPermission)(
-        props.terminal.title,
-      )}
-      where={[props.project]}
-      at={waitsSince.permissions(props.terminal)}
-    >
-      <div class="ov-question-body">
-        <Show when={props.waiting.client()}>
-          {(client) => (
-            <ManagedRequest
-              client={client()}
-              terminal={props.terminal}
-              onRequest={(request) => {
-                question.heard(request);
-                props.waiting.showsRequest(
-                  props.terminal.id,
-                  request.request_id,
-                );
-              }}
-            />
-          )}
-        </Show>
-        <button
-          type="button"
-          class="ov-button quiet"
-          onClick={(event) => {
-            keepRow(event.currentTarget);
-            props.open.terminal(props.projectId, props.terminal.id);
-          }}
-        >
-          {text.openDialogue}
-        </button>
-      </div>
-    </PanelRow>
-  );
-}
-
-export function MoveRow(props: {
-  terminal: Common_Terminal;
-  projectId: string;
-  project?: string;
-  open: WaitingOpeners;
-}) {
+export function MoveRow(props: AgentRowProps) {
   return (
     <LinkRow
       id={props.terminal.id}
@@ -330,6 +328,10 @@ export function MoveRow(props: {
       where={[props.project]}
       at={waitsSince.moves(props.terminal)}
       action={strings.overview.waiting.openTerminal}
+      marked={props.waiting.isMarked(
+        props.terminal.id,
+        props.terminal.account_move_blocked?.block_id,
+      )}
       onOpen={() => props.open.terminal(props.projectId, props.terminal.id)}
     />
   );

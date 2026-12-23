@@ -1,7 +1,7 @@
 // ADE-452: a press on a desktop notice reaches the open window as the address
 // of a row. The page here is the window's own, with a bridge in place of
 // Tauri; the press itself is the core's part (ade-platform's notices.rs).
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
@@ -10,6 +10,7 @@ import {
   publishTerminal,
   teamId,
   waitingCore,
+  workerTerminal,
 } from "./support/control-core";
 import {
   approvalsWait,
@@ -128,14 +129,22 @@ async function open(
   await page.waitForFunction(() => "ADE_PRESS" in window);
 }
 
-const press = (page: Page, id: string) =>
+const pressAddress = (page: Page, address: string) =>
   page.evaluate(
     (address) =>
       (window as unknown as { ADE_PRESS(address: string): void }).ADE_PRESS(
         address,
       ),
-    `?section=overview&waiting=${id}`,
+    address,
   );
+/** `wait` names the one wait of an agent's tab that the notice was about. */
+const press = (page: Page, id: string, wait?: string) =>
+  pressAddress(
+    page,
+    `?section=overview&waiting=${id}${wait ? `&wait=${encodeURIComponent(wait)}` : ""}`,
+  );
+/** The core's id of the agent's request (docs/contracts/waiting.md). */
+const request = (number: number) => `permission:1:request-${String(number)}`;
 
 test("each press opens its own row, and answers nothing", async ({ page }) => {
   await open(page, everythingWaits(), `/?project=${teamId}`);
@@ -634,7 +643,11 @@ test("the mark goes with its request, not with a list still being read", async (
     agent: { ...terminal.agent!, state_since },
   });
   // A window started on the notice has the mark before its lists are read.
-  await open(page, setup, `/?section=overview&waiting=${agentTerminal}`);
+  await open(
+    page,
+    setup,
+    `/?section=overview&waiting=${agentTerminal}&wait=${request(1)}`,
+  );
   const asked = row(page, agentTerminal);
   const command = asked.locator(".managed-approval pre");
   await expect(command).toContainText("npm run build");
@@ -647,7 +660,7 @@ test("the mark goes with its request, not with a list still being read", async (
   await expect(marks(page)).toHaveCount(0);
 
   // Its own notice marks it; it goes, and the agent asks again later.
-  await press(page, agentTerminal);
+  await press(page, agentTerminal, request(2));
   await expect(asked).toHaveAttribute("data-from-notice", "");
   await waitingCore(page, "answer", agentTerminal);
   await expect(asked).toHaveCount(0);
@@ -656,3 +669,69 @@ test("the mark goes with its request, not with a list still being read", async (
   await expect(asked).toBeVisible();
   await expect(marks(page)).toHaveCount(0);
 });
+
+test("a notice pressed late does not mark the agent's next request", async ({
+  page,
+}) => {
+  await open(page, everythingWaits(), "/?section=overview");
+  const asked = row(page, agentTerminal);
+  // The row is open already, and its first request is answered elsewhere.
+  await opener(page, agentTerminal).click();
+  await waitingCore(page, "next", agentTerminal);
+  await expect(asked.locator(".managed-approval pre")).toContainText(
+    "npm test",
+  );
+  await press(page, agentTerminal, request(1));
+  await expect(opener(page, agentTerminal)).toBeFocused();
+  await expect(marks(page)).toHaveCount(0);
+  await press(page, agentTerminal, request(2));
+  await expect(asked).toHaveAttribute("data-from-notice", "");
+  await waitingCore(page, "next", agentTerminal);
+  await expect(marks(page)).toHaveCount(0);
+});
+
+test("a notice marks the request or the refused move of one tab, not both", async ({
+  page,
+}) => {
+  const setup = everythingWaits();
+  const worker = setup.waiting.terminals.find(
+    ({ id }) => id === workerTerminal,
+  )!;
+  const agent = worker.agent!;
+  worker.agent = { ...agent, state: "waiting_approval" };
+  await open(page, setup, "/?section=overview");
+  await expect(row(page, workerTerminal)).toHaveCount(2);
+  const [asks, move] = ["permissions", "moves"].map((kind) =>
+    page.locator(`[data-kind="${kind}"] [data-waiting="${workerTerminal}"]`),
+  ) as [Locator, Locator];
+  await press(page, workerTerminal, worker.account_move_blocked!.block_id);
+  await expect(move.getByRole("button")).toBeFocused();
+  await expect(move).toHaveAttribute("data-from-notice", "");
+  await expect(marks(page)).toHaveCount(1);
+  await press(page, workerTerminal, `permission:1:${agent.state_since}`);
+  await expect(asks.getByRole("button")).toBeFocused();
+  await expect(asks).toHaveAttribute("data-from-notice", "");
+  await expect(marks(page)).toHaveCount(1);
+});
+
+for (const width of [390, 1440])
+  test(`the notice of a finished turn opens its tab, and Back returns, ${String(width)}`, async ({
+    page,
+  }) => {
+    await open(page, everythingWaits(), "/?section=overview", undefined, {
+      width,
+    });
+    await expect(row(page, newQuestion)).toBeVisible();
+    const before = { url: page.url(), length: await historyLength(page) };
+    await pressAddress(
+      page,
+      `?project=${teamId}&tab=worktree&terminal=${workerTerminal}`,
+    );
+    await expect(
+      page.locator('.terminal-tab[aria-selected="true"]'),
+    ).toHaveAttribute("data-terminal", workerTerminal);
+    expect(await historyLength(page)).toBe(before.length + 1);
+    await page.goBack();
+    await expect(row(page, newQuestion)).toBeVisible();
+    expect(page.url()).toBe(before.url);
+  });

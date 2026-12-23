@@ -82,7 +82,7 @@ type RoleTarget = { role_id: string; expect_generation: number };
 
 /**
  * What the role tab shows (adapters.md 6.1): a lost tab, a confirmed idle
- * session as «Простаивает», otherwise the agent's display state.
+ * session as «Свободен», otherwise the agent's display state.
  */
 export function roleStateLabel(terminal: Common_Terminal): string {
   const agent = terminal.agent;

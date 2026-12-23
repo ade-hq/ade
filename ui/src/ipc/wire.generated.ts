@@ -1733,6 +1733,7 @@ export type Common_Terminal = {
     session_id?: Common_AdapterVendorSessionId;
   };
   account_move_blocked?: Common_AccountMoveBlocked;
+  waits?: Common_Waits;
   restore_limit?: {
     resets_at: Common_Timestamp | null;
   };
@@ -3992,6 +3993,18 @@ export type Common_AccountMoveBlocked = {
   evidence: Common_AccountMoveEvidence;
   skipped: Common_AccountMoveSkip[];
   created_at: Common_Timestamp;
+};
+
+export type Common_Waits = {
+  id: string;
+  reason:
+    | "permission"
+    | "question"
+    | "hooks_question"
+    | "limit"
+    | "move_blocked"
+    | "start_unconfirmed";
+  since: Common_Timestamp;
 };
 
 export type Projects_ci_run = {

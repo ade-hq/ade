@@ -1,6 +1,9 @@
 //! Managed turns share the role tab's generation and lifecycle fence.
 
-use std::{path::Path, sync::Mutex};
+use std::{
+    path::Path,
+    sync::{Mutex, atomic::Ordering},
+};
 
 use ade_platform::Paths;
 use serde_json::json;
@@ -14,6 +17,7 @@ use crate::{
     agents::{
         claude::LaunchPlan,
         managed::{Permission, Queue, conflict, queue_path},
+        waits::Asked,
     },
     ipc::{error, internal},
     supervisor::Service,
@@ -188,6 +192,47 @@ impl Manager {
         Ok(senders)
     }
 
+    /// Time alone can begin a wait or end it, with nothing else on the tab to publish.
+    pub(crate) fn wait_changed(&self, terminal: &str, generation: u64) {
+        if let Some(process) = self
+            .get(terminal)
+            .and_then(|session| session.running())
+            .filter(|process| process.generation == generation)
+        {
+            process.adapter_dirty.store(true, Ordering::Release);
+        }
+    }
+
+    /// The permission request that is open in this generation (docs/contracts/waiting.md).
+    pub(crate) fn asked(&self, terminal: &str, generation: u64) -> Asked {
+        let Some(process) = self
+            .get(terminal)
+            .and_then(|session| session.running())
+            .filter(|process| process.generation == generation)
+        else {
+            return Asked::default();
+        };
+        let request = process
+            .managed
+            .lock()
+            .expect("managed transport poisoned")
+            .as_ref()
+            .and_then(|runtime| {
+                let (id, question) = runtime.open_request()?;
+                Some((id.to_owned(), question))
+            });
+        let mut asked = process
+            .agent
+            .as_ref()
+            .map(crate::notifications::Agent::asked_in_terminal)
+            .unwrap_or_default();
+        if let Some((id, question)) = request {
+            asked.request = Some(id);
+            asked.question = question;
+        }
+        asked
+    }
+
     pub(crate) fn dialogue_turn(
         &self,
         service: &Service,
@@ -302,7 +347,12 @@ pub(super) fn tick(
     if runtime.tick(mail, held).is_err() {
         service.trace("managed_turn.update_failed");
     }
-    runtime.permission()
+    let permission = runtime.permission();
+    if matches!(permission, Some(Permission::Asked | Permission::Settled)) {
+        // The next request can wait in the same state, with only its id new.
+        process.adapter_dirty.store(true, Ordering::Release);
+    }
+    permission
 }
 
 #[cfg(test)]

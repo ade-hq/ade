@@ -5,6 +5,7 @@ import { NewProjectButton } from "../core/NewProject";
 import { useCore } from "../core/parts";
 import {
   leadingAgent,
+  longestWaiting,
   linkedWorktreeCount,
   singleAgentMode,
   type Project,
@@ -44,13 +45,17 @@ export function isActiveProject(
   return project.state === "ok" && running > 0;
 }
 
-/** The row's dot: green when active, amber or red for a problem, grey otherwise. */
+/**
+ * The row's dot: green when active, amber or red for a problem, amber too
+ * while an agent waits for the owner, grey otherwise.
+ */
 function projectTone(
   project: Project,
   running: number,
+  waits: boolean,
 ): "active" | "idle" | "warn" | "danger" {
   if (project.state === "not_a_repository") return "danger";
-  if (project.state !== "ok") return "warn";
+  if (project.state !== "ok" || waits) return "warn";
   return isActiveProject(project, running) ? "active" : "idle";
 }
 
@@ -118,7 +123,8 @@ function ProjectLine(props: { project: Project }) {
         >
           {(current) => {
             const label = () => {
-              const { state, firstMessage } = current();
+              const { state, firstMessage, waits } = current();
+              if (waits) return cardText.waits[waits];
               if (firstMessage) return cardText.firstMessage;
               if (state !== "standalone") return cardText.agentState[state];
               return singleAgentMode(props.project, Boolean(core))
@@ -271,7 +277,11 @@ function ProjectItem(props: {
       </span>
       <span
         class="project-dot"
-        data-tone={projectTone(props.project, running(props.project))}
+        data-tone={projectTone(
+          props.project,
+          running(props.project),
+          Boolean(core && longestWaiting(core.terminals(props.project.id))),
+        )}
         aria-hidden="true"
       />
     </a>

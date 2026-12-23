@@ -35,6 +35,7 @@ mod owner_pages;
 mod project_run;
 mod prompt_context;
 mod return_dispatch;
+mod waits;
 
 const BOUND: Duration = Duration::from_secs(10);
 const FEATURES: &[&str] = &[
