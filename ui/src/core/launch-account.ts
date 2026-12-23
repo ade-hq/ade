@@ -116,7 +116,17 @@ export function planItem(preview: LaunchPreview | undefined, name: Name) {
 }
 
 const noAccount = (preview: LaunchPreview) =>
-  isPaused(preview) ? paused.planItem : text.byPlanNone;
+  isPaused(preview)
+    ? paused.planItem
+    : isOverloaded(preview)
+      ? text.byPlanOverloaded
+      : text.byPlanNone;
+
+/** The same on a line of its own, with the time of the next try. */
+const noAccountLine = (preview: LaunchPreview) =>
+  isOverloaded(preview)
+    ? text.byPlanOverloadedLine(preview.retry_at ?? undefined)
+    : noAccount(preview);
 
 /**
  * A press while the plan's item names no account starts nothing, it asks the plan again.
@@ -132,7 +142,7 @@ export function createUnnamedPress(unnamed: () => boolean) {
 
 /** Why such a press started nothing; without a preview the core gave no answer. */
 export const unnamedReason = (preview: LaunchPreview | undefined) =>
-  preview ? noAccount(preview) : strings.terminal.single.limitsUnavailable;
+  preview ? noAccountLine(preview) : strings.terminal.single.limitsUnavailable;
 
 /**
  * What a new agent on the plan's item starts with, whatever client the form is on: the plan sets
@@ -167,12 +177,16 @@ export function planClient(
 export const isPaused = (preview: LaunchPreview | undefined) =>
   preview?.reason === "project_paused";
 
+/** The provider has no capacity for the model now (pick.md, "An overloaded model"). */
+export const isOverloaded = (preview: LaunchPreview | undefined) =>
+  preview?.reason === "capacity_block";
+
 /**
- * Of a model that the person named and the provider has no capacity for now. The press starts it
- * all the same, so this is said before it.
+ * Of an overloaded model that the person named. The press starts it all the same, so this is said
+ * before it.
  */
 export const overloadedLine = (preview: LaunchPreview | undefined) =>
-  preview?.reason === "capacity_block" && preview.next
+  isOverloaded(preview) && preview?.next
     ? strings.core.overloaded.named(modelName(preview.next.model))
     : undefined;
 
@@ -220,7 +234,7 @@ export function launchLine(
   const line = accountLine(preview, session, current, name);
   if (isPaused(preview))
     return line === undefined ? noPlan : paused.starts(line);
-  if (line === undefined) return text.byPlanNone;
+  if (line === undefined) return noAccountLine(preview);
   const starts = !(preview.choice?.applies && preview.choice.reason);
   const overloaded = starts ? overloadedLine(preview) : undefined;
   return overloaded ? `${overloaded} ${line}` : line;

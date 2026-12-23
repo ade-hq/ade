@@ -99,6 +99,9 @@ const {
 /** "at 14:00" today, "Dec 12, 14:00" on another day. */
 const at = (iso: string) => (isToday(iso) ? `at ${moment(iso)}` : moment(iso));
 
+/** When a start is worth another try, where that is known. */
+const again = (until?: string) => (until ? ` Try again ${at(until)}.` : "");
+
 const skillsAndRules = (skills: number, rules: number) =>
   `${counted(skills, { one: "skill", few: "skills", many: "skills", other: "skills" })}, ${counted(rules, { one: "rule", few: "rules", many: "rules", other: "rules" })}`;
 
@@ -706,6 +709,10 @@ export const en = {
     launchAccount: {
       byPlan: (account: string) => `By the project plan: “${account}”`,
       byPlanNone: "By the project plan: no account has room now",
+      byPlanOverloaded:
+        "By the project plan: the provider's model is overloaded right now",
+      byPlanOverloadedLine: (until?: string) =>
+        `By the project plan: the provider's model is overloaded right now.${again(until)}`,
       planPick: (client: string, model: string) =>
         `The plan picks the client and the model: ${client}, ${model}.`,
       newByPlan: (account: string) =>
@@ -741,6 +748,8 @@ export const en = {
       startByPlanNote:
         "This clears the account you chose. From then on the agent follows the project plan.",
       planNoRoom: "The plan has no account with room now either.",
+      planOverloaded: (until?: string) =>
+        `The plan cannot start it now either: the provider's model is overloaded.${again(until)}`,
       chooseAnother: "Choose another account",
       changed: (from: string, to: string) =>
         `The agent did not start: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
@@ -759,7 +768,9 @@ export const en = {
     /** ADE-560: the provider has no capacity for the model (docs/contracts/pick.md). */
     overloaded: {
       noneFree: (model: string, until?: string) =>
-        `The agent did not start: the provider's model ${model} is overloaded right now, and no other suitable model is free.${until ? ` Try again ${at(until)}.` : ""}`,
+        `The agent did not start: the provider's model ${model} is overloaded right now, and no other suitable model is free.${again(until)}`,
+      noneFreeRunning: (model: string, until?: string) =>
+        `The agent was not restarted and goes on as before: the provider's model ${model} is overloaded right now, and no other suitable model is free.${again(until)}`,
       named: (model: string) =>
         `The provider's model ${model} is overloaded right now: the first answer may not come.`,
     },
@@ -1439,6 +1450,9 @@ export const en = {
         `${role} cannot continue: the account is on hold until ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
         `${role}: the account's hold has ended, start the agent again`,
+      moveOverloaded: (role: string, until: string) =>
+        `${role} cannot continue: the provider's model is overloaded right now. ${appName} will try again ${at(until)}.`,
+      moveStartAgain: (role: string) => `${role}: start the agent again`,
       moveTo: "Account",
       moveUnsentLoss: "Any unsent text left in the terminal will be lost.",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
@@ -3918,6 +3932,7 @@ export const en = {
         limit: "limit reached",
         move_blocked: "limit reached",
         account_held: "account on hold",
+        model_overloaded: "model overloaded",
         hold_ended: "start again",
         start_unconfirmed: "start not confirmed",
         resumed_idle: "session resumed, needs a message",

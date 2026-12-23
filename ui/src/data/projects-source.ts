@@ -4,7 +4,12 @@
 // The demo source implements it, and in the desktop window the core-backed
 // source (core-source.ts) does, with the core's actions on top.
 import { createContext } from "solid-js";
-import { blockedByHold, holdEnded } from "../core/moves";
+import {
+  blockedByHold,
+  blockedByOverload,
+  holdEnded,
+  overloadEnded,
+} from "../core/moves";
 import type { StoreStartup } from "../core/store-diagnostics";
 import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
@@ -57,7 +62,8 @@ export interface ProjectAgent {
   /** Running, with its session linked only after the first message (ADE-266). */
   firstMessage?: true;
   /** What it waits for the owner with (docs/contracts/waiting.md). */
-  waits?: Common_Waits["reason"] | "account_held" | "hold_ended";
+  waits?:
+    Common_Waits["reason"] | "account_held" | "model_overloaded" | "hold_ended";
 }
 
 /**
@@ -139,11 +145,12 @@ export const runsByHand = (terminal: Common_Terminal): boolean =>
   !terminal.agent &&
   Boolean(terminal.hand_session?.client);
 
-/** The short word for what a tab waits with; a refused move may be a hold. */
+/** The short word for what a tab waits with; a refused move may be a hold or an overloaded model. */
 export function waitWord(terminal: Common_Terminal): ProjectAgent["waits"] {
   const reason = terminal.waits?.reason;
   if (reason !== "move_blocked") return reason;
-  if (holdEnded(terminal)) return "hold_ended";
+  if (holdEnded(terminal) || overloadEnded(terminal)) return "hold_ended";
+  if (blockedByOverload(terminal)) return "model_overloaded";
   return blockedByHold(terminal) ? "account_held" : reason;
 }
 

@@ -360,8 +360,10 @@ does not count, and a wait for the end is computed again at each tick and is nev
 minutes. Event: a computer with two systems starts with its clock some hours ahead and then corrects
 it. A clock that jumps ahead ends the block early, which costs one failed turn at most.
 
-**Words.** The core gives the reasons and the times; the lines are not on the screens yet (ADE-560).
-No line says when the overload will be over, because nobody knows; it names the next try.
+**Words.** The core gives the reasons and the times, and the window has the lines (ADE-560); the
+one about a start on another model waits for ADE-490. No line says when the overload will be over,
+because nobody knows; it names the next try. In one blocked move with a hold and an overload the
+title names the one that ends first.
 
 | Place | Russian | English |
 | --- | --- | --- |
@@ -369,6 +371,9 @@ No line says when the overload will be over, because nobody knows; it names the 
 | the form, the person chose this model | «Модель {модель} сейчас перегружена у поставщика: первый ответ может не прийти.» | “The provider's model {model} is overloaded right now: the first answer may not come.” |
 | started on another model | «Агент работает на {модель}: модель {другая} была перегружена у поставщика.» | “The agent runs on {model}: the provider's model {other} was overloaded.” |
 | skipped account of a role that waits | «Модель на этом аккаунте сейчас перегружена у поставщика. adehq попробует снова {время}.» | “The provider's model for this account is overloaded right now. adehq will try again {time}.” |
+| title of a blocked move | «{роль} не может продолжить: модель сейчас перегружена у поставщика. adehq попробует снова {время}.» | “{role} cannot continue: the provider's model is overloaded right now. adehq will try again {time}.” |
+| the same after that time, when automatic moves are off | «{роль}: запустите агента снова» | “{role}: start the agent again” |
+| start by the plan, every model overloaded, before the press | «По плану проекта: модель сейчас перегружена у поставщика» | “By the project plan: the provider's model is overloaded right now” |
 | recovery waits | «пока модель у поставщика освободится», then the existing «следующая проверка {время}» | “for the provider's model to have capacity”, then the existing “next check {time}” |
 | reason of a candidate in the plan | «Модель сейчас перегружена у поставщика» | “The provider's model is overloaded right now” |
 

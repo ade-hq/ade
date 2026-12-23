@@ -57,13 +57,20 @@ export function heldText(
   return undefined;
 }
 
-/** The line of a start for which every model left is overloaded; undefined for every other error. */
+/**
+ * The line of a start for which every model left is overloaded; undefined for every other error.
+ * `running`: the role's earlier agent works on.
+ */
 export function overloadedText(
   code: string,
   details: Record<string, unknown>,
+  running = false,
 ): string | undefined {
   const first = code === "no_account" ? passing(details.candidates) : undefined;
-  return first?.reason === "capacity_block" && first.model
-    ? strings.core.overloaded.noneFree(modelName(first.model), first.until)
-    : undefined;
+  if (first?.reason !== "capacity_block" || !first.model) return undefined;
+  const { noneFree, noneFreeRunning } = strings.core.overloaded;
+  return (running ? noneFreeRunning : noneFree)(
+    modelName(first.model),
+    first.until,
+  );
 }
