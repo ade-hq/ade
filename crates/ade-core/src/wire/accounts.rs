@@ -1232,6 +1232,15 @@ pub struct ImportRoleChoice {
     pub project_id: Option<Uuid7>,
     pub key: Option<String>,
     pub account: Option<String>,
+    /// The project's plan picks the account of each start, and the model and effort with it. In
+    /// place of `account`, for a project that has a plan.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_plan: bool,
+    /// `true` gives the role the file's model and effort. `false` leaves an existing role its own
+    /// and a new one the client's default. Without it an existing role keeps its own, and a new
+    /// one takes the file's unless the client does not list that model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take_model: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1396,7 +1405,12 @@ pub struct ImportRoleRow {
     pub issue: Option<String>,
     pub suggested_account: Option<String>,
     pub selected_account: Option<String>,
-    pub effort_deferred: bool,
+    /// Whether the project's plan picks the account. Omitted when the project has no plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_plan: Option<bool>,
+    /// Omitted when the file names neither a model nor an effort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ImportRoleModel>,
     /// Omitted when the file names no language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<ImportRoleLanguage>,
@@ -1404,6 +1418,36 @@ pub struct ImportRoleRow {
     /// Omitted while no role is settled for the row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<super::agents::RolePermission>,
+}
+
+wire_enum!(ImportModelStatus {
+    Listed,
+    NotListed,
+    NotChecked
+});
+// What a confirmation does. `choose` waits for the owner's answer and writes nothing until then.
+wire_enum!(ImportModelOutcome {
+    Unchanged,
+    Take,
+    Keep,
+    Choose
+});
+
+/// The file's model and effort for one role beside those the role has (import.md, Model and
+/// effort).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRoleModel {
+    /// As the file names them.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Whether the chosen account's client lists the file's model.
+    pub status: ImportModelStatus,
+    /// The client or the listed model has no such effort. With the file's model the role then
+    /// runs at the client's default.
+    pub effort_unsupported: bool,
+    pub current_model: Option<String>,
+    pub current_effort: Option<String>,
+    pub outcome: ImportModelOutcome,
 }
 
 wire_enum!(ImportLanguageStatus {

@@ -2052,7 +2052,9 @@ connections cannot invoke them. The desktop Settings dialog uses the native file
   same files, provide the earlier `previous_preview_id`. The call returns an opaque
   `preview_id`, readiness, account, pin and role rows, live projects and account selections.
   Role account selections use a live account UUID or `source:<zero-based account row>`.
-  The selected account determines the role client. A role key of `pm` or `lead` confirms the
+  The selected account determines the role client. `by_plan` takes the place of the account in a
+  project with a plan. `take_model` answers whether the role gets the file's model and effort
+  ([import](import.md), Model and effort). A role key of `pm` or `lead` confirms the
   corresponding control set. A reduced pin requires both `apply` and `reduced`.
 - `account.import.confirm` takes only the `preview_id` of a ready preview. It re-reads the files,
   checks their byte digests and revalidates the destination under the immediate store transaction.

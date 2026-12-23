@@ -805,7 +805,7 @@ fn imports_the_documented_shape_and_names_what_it_leaves_out() {
             "focus": PRIVATE_MARKER,
             "sessions": [{
                 "role": "Fixture PM seat", "project": fixture.project, "sessionId": FIRST_SESSION,
-                "client": "codex", "account": "work", "model": PRIVATE_MARKER, "effort": "high",
+                "client": "codex", "account": "work", "model": "fixture-model", "effort": "high",
                 "read": [fixture.read_path]
             }],
             "projects": [{"root": fixture.project, "decisions": false, "workers": false}],
@@ -864,7 +864,6 @@ fn imports_the_documented_shape_and_names_what_it_leaves_out() {
             "compact.json/projects[]/workers",
             "compact.json/sessions[]/account",
             "compact.json/sessions[]/client",
-            "compact.json/sessions[]/model",
             "compact.json/watch",
         ])
     );
@@ -878,7 +877,7 @@ fn imports_the_documented_shape_and_names_what_it_leaves_out() {
     assert!(!confirmed.to_string().contains(PRIVATE_MARKER));
     let roles = fixture.request("role.list", json!({"project_id": fixture.project_id}));
     assert!(!roles.to_string().contains(PRIVATE_MARKER));
-    assert_eq!(roles["result"]["roles"][0]["model"], Value::Null);
+    assert_eq!(roles["result"]["roles"][0]["model"], "fixture-model");
     assert_eq!(fixture.invocations.load(Ordering::SeqCst), 0);
     assert!(
         !fs::read_to_string(&fixture.trace)

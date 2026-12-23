@@ -290,7 +290,6 @@ const pmRole = {
   project_id: project,
   suggested_account: "source:0",
   selected_account: "source:0",
-  effort_deferred: true,
 };
 const preview = {
   preview_id: "01a254bc-f780-7000-8000-5eed00000002",
@@ -645,7 +644,7 @@ const rules = [
 const skipped = [
   "accounts.json/accounts[]/usageConfigDir",
   "compact.json/duty/restoreWaitMin",
-  "compact.json/sessions[]/model",
+  "compact.json/sessions[]/client",
 ];
 const manySkipped = Array.from(
   { length: 40 },

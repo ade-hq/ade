@@ -4649,7 +4649,16 @@ export type Accounts_import_role_row = {
   issue: string | null;
   suggested_account: string | null;
   selected_account: string | null;
-  effort_deferred: boolean;
+  by_plan?: boolean;
+  model?: {
+    model: string | null;
+    effort: string | null;
+    status: "listed" | "not_listed" | "not_checked";
+    effort_unsupported: boolean;
+    current_model: string | null;
+    current_effort: string | null;
+    outcome: "unchanged" | "take" | "keep" | "choose";
+  };
   language?: {
     status: "copied" | "kept" | "unknown" | "client_unavailable";
     answer_language: Common_AnswerLanguage | null;
@@ -6727,6 +6736,8 @@ export type Accounts_import_role_choice = {
   project_id?: Common_Uuid7 | null;
   key?: string | null;
   account?: string | null;
+  by_plan?: boolean;
+  take_model?: boolean;
 };
 
 export type Accounts_import_quota = {

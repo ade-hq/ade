@@ -5139,7 +5139,31 @@ export const ru: typeof en = {
       share: "Доля лимитов подписок для проекта (%)",
       project: "Проект",
       session: "Сессия для восстановления",
-      effortDeferred: `Для переноса усилия нужна поддерживаемая модель. Сохраняется текущее усилие ${appName}.`,
+      take: "Взять из роутера",
+      keepOwn: "Оставить",
+      left: (count: number) => `Осталось выбрать: ${count}`,
+      model: {
+        question: "Модель и усилие роли",
+        row: (model: string | null, effort: string | null) =>
+          model
+            ? `Модель: ${model}${effort ? `, усилие ${effort}` : ""}`
+            : `Усилие: ${effort ?? "по умолчанию"}`,
+        pair: (model: string | null, effort: string | null) =>
+          `${model ?? "модель по умолчанию"}${effort ? `, усилие ${effort}` : ""}`,
+        now: (pair: string) => `Сейчас: ${pair}`,
+        router: (pair: string) => `В роутере: ${pair}`,
+        notListed: (client: string) =>
+          `Этой модели нет в списке ${client} для аккаунта.`,
+        notChecked: "Есть ли эта модель у аккаунта, импорт не проверял.",
+        effortUnsupported: (client: string, effort: string) =>
+          `У ${client} нет уровня усилия ${effort}, будет уровень по умолчанию.`,
+        startWith: "Запускать с ней",
+        clientDefault: (client: string) => `Модель по умолчанию ${client}`,
+      },
+      byPlan: "По плану проекта",
+      byPlanHelp: "Модель и усилие выберет план.",
+      ownAccount: (plan: boolean) =>
+        `Роль будет запускаться на этом аккаунте.${plan ? " Вернуть её на план можно при запуске." : ""}`,
       roleKey: "Ключ роли (pm, lead или ключ воркера)",
       useKey: "Подтвердить ключ роли",
       roleAccount: "Аккаунт роли",
@@ -5239,6 +5263,8 @@ export const ru: typeof en = {
         choose_role_project: "Выберите проект роли.",
         source_project_unavailable: `Добавьте исходный проект роли в ${appName} и снова проверьте выбор.`,
         choose_role_account: "Выберите аккаунт роли.",
+        choose_role_model: "Выберите, с какой моделью запускать роль.",
+        invalid_model: "Недопустимое имя модели.",
         duplicate_role_key:
           "Несколько ролей претендуют на этот ключ в проекте.",
         ambiguous_seat: "Выберите ключ PM, лида или воркера.",

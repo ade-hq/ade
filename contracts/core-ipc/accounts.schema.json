@@ -236,6 +236,14 @@
               "type": "null"
             }
           ]
+        },
+        "by_plan": {
+          "description": "The project's plan picks the account, model and effort of each start. In place of account.",
+          "type": "boolean"
+        },
+        "take_model": {
+          "description": "True takes the file's model and effort, false leaves what the role has.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -613,8 +621,7 @@
         "disposition",
         "issue",
         "suggested_account",
-        "selected_account",
-        "effort_deferred"
+        "selected_account"
       ],
       "properties": {
         "title": {
@@ -676,8 +683,47 @@
             }
           ]
         },
-        "effort_deferred": {
+        "by_plan": {
+          "description": "Whether the project's plan picks the account. Absent when the project has no plan.",
           "type": "boolean"
+        },
+        "model": {
+          "description": "The file's model and effort beside those the role has. Absent when the file names neither.",
+          "type": "object",
+          "required": [
+            "model",
+            "effort",
+            "status",
+            "effort_unsupported",
+            "current_model",
+            "current_effort",
+            "outcome"
+          ],
+          "properties": {
+            "model": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }]
+            },
+            "effort": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }]
+            },
+            "status": {
+              "enum": ["listed", "not_listed", "not_checked"]
+            },
+            "effort_unsupported": {
+              "type": "boolean"
+            },
+            "current_model": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }]
+            },
+            "current_effort": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }]
+            },
+            "outcome": {
+              "description": "What a confirmation does. choose waits for take_model and writes nothing.",
+              "enum": ["unchanged", "take", "keep", "choose"]
+            }
+          },
+          "additionalProperties": false
         },
         "language": {
           "description": "What becomes of the file's language for this role. Absent when the file names none. Never the file's own word.",

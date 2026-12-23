@@ -30,6 +30,8 @@ pub(crate) struct RoleWrite {
     pub row: AdapterRole,
     pub new: bool,
     pub binding: AccountBinding,
+    /// The owner left the account to the project's plan instead of naming this one.
+    pub by_plan: bool,
     pub pending: PendingRole,
 }
 
@@ -174,17 +176,27 @@ pub(crate) fn apply(
             super::creations::put_waiting_role(connection, row, None, None, at)?;
         } else {
             connection.execute(
-                "UPDATE roles SET effort = ?2, updated_at = ?3 WHERE id = ?1",
-                params![row.id, row.effort, at],
+                "UPDATE roles SET model = ?2, effort = ?3, updated_at = ?4 WHERE id = ?1",
+                params![row.id, row.model, row.effort, at],
             )?;
         }
-        entities::apply_changes(
-            connection,
-            &[Change::PutRoleAccount {
-                role: &row.id,
-                binding: &role.binding,
-            }],
-        )?;
+        // An account the owner names is their choice, as at a start (accounts.md 3.4).
+        let (name, binding) = (row.id.as_str(), &role.binding);
+        let choice = if role.by_plan {
+            vec![
+                Change::ClearRoleAccounts(name),
+                Change::PutRoleAccount {
+                    role: name,
+                    binding,
+                },
+            ]
+        } else {
+            vec![Change::ChooseRoleAccount {
+                role: name,
+                binding,
+            }]
+        };
+        entities::apply_changes(connection, &choice)?;
         let pending = &role.pending;
         connection.execute(
             "INSERT INTO account_import_roles (role_id, client, account_id, session_id, language, read_paths)

@@ -955,7 +955,31 @@
   margin-inline-end: var(--space-2);
 }
 
-.account-import input:not([type="checkbox"]) {
+.account-import .import-answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+}
+
+.account-import .import-answer label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: var(--touch-target);
+  cursor: pointer;
+}
+
+.account-import .import-answer input {
+  flex-shrink: 0;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent-primary);
+}
+
+.account-import input:not([type="checkbox"], [type="radio"]) {
   display: block;
   max-inline-size: 100%;
 }

@@ -9,6 +9,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{ImportError, ImportResult};
+use crate::accounts::models::model_id;
 
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -108,7 +109,7 @@ const COMPACT_PROJECT: Shape = fields!(
 const SESSION: Shape = fields!(
     role ! true: Text, sessionId ! true: Text, project: Text,
     read: Array(&Either(&Text, &fields!(path ! true: Text, note: NotImported(&Text))), false),
-    language: Either(&Text, &Null), effort: Text,
+    language: Either(&Text, &Null), model: Text, effort: Text,
     minTokens: NotImported(&Number), autocompactWindow: NotImported(&Number),
 );
 const COMPACT: Shape = fields!(
@@ -178,6 +179,19 @@ pub(super) fn read(accounts: &str, compact: &str) -> ImportResult<Inputs> {
                     "empty_or_duplicate_id",
                 ));
             }
+        }
+    }
+    for (index, row) in rows(&compact, "sessions").iter().enumerate() {
+        // The name goes on the client's command line as it stands.
+        if row["model"]
+            .as_str()
+            .is_some_and(|name| model_id(name).is_none())
+        {
+            return Err(ImportError::source(
+                "compact.json",
+                format!("/sessions/{index}/model"),
+                "invalid_model",
+            ));
         }
     }
     collect_not_imported(ACCOUNTS, &accounts, "accounts.json", &mut not_imported);

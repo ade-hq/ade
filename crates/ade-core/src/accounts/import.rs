@@ -5,7 +5,7 @@ mod plan;
 pub(crate) use input::parse_any;
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::Arc,
     sync::Mutex,
     time::{Duration, Instant},
@@ -16,7 +16,10 @@ use serde_json::json;
 use crate::{
     store::{StoreError, account_import},
     wire::{
-        accounts::{ImportPreview, ImportPreviewArgs, ImportReceipt},
+        accounts::{
+            AccountClient, ImportPreview, ImportPreviewArgs, ImportReceipt, ModelCatalogStatus,
+            ResolveArgs,
+        },
         common::{Error, ErrorCode},
         events::SubscriptionData,
     },
@@ -83,6 +86,8 @@ struct Prepared {
     sources: [[u8; 32]; 2],
     destination: [u8; 32],
     ids: plan::Ids,
+    /// The confirmation goes by the lists the owner saw the roles checked against.
+    models: plan::ModelLists,
     view: ImportPreview,
     paths: Vec<ade_platform::FileId>,
     /// What a confirmation did when it left no receipt in the store.
@@ -126,13 +131,14 @@ impl Service {
             };
             let inputs = inputs?;
             let ids = plan::Ids::new(&inputs);
+            let models = self.import_model_lists(&inputs)?;
             let handle = self.store_handle().ok_or(ImportError::Store)?;
             let store = handle.lock().expect("store poisoned");
             let destination = store.import_destination()?;
             if previous.is_some_and(|old| old != destination) {
                 return Err(ImportError::Decision("destination_changed"));
             }
-            let plan = plan::build(self, &store, &inputs, &ids, &args.choices)?;
+            let plan = plan::build(self, &store, &inputs, &ids, &args.choices, &models)?;
             let mut view = plan.view;
             let displayed = view.clone();
             clear_live_candidates(&mut view);
@@ -147,6 +153,7 @@ impl Service {
                 sources: inputs.digest,
                 destination,
                 ids,
+                models,
                 view,
                 paths: plan.paths,
                 unrecorded: None,
@@ -154,6 +161,50 @@ impl Service {
             Ok(displayed)
         })()
         .map_err(ImportError::wire)
+    }
+
+    /// The lists a role's model is checked against, of registered Codex accounts only. The list of
+    /// a Claude Code API account takes its key and Qwen Code's settings can hold one, and the
+    /// import reads no key. Reading a list locks the store, so it comes before the import does.
+    fn import_model_lists(&self, inputs: &input::Inputs) -> ImportResult<plan::ModelLists> {
+        if !input::rows(&inputs.compact, "sessions")
+            .iter()
+            .any(|row| row["model"].is_string())
+        {
+            return Ok(HashMap::new());
+        }
+        let handle = self.store_handle().ok_or(ImportError::Store)?;
+        let accounts = handle.lock().expect("store poisoned").accounts()?;
+        let mut lists = HashMap::new();
+        for row in accounts {
+            if row.account.client != AccountClient::Codex {
+                continue;
+            }
+            let args = ResolveArgs {
+                client: AccountClient::Codex,
+                account_id: Some(row.account.id.clone()),
+                role_id: None,
+                project_id: None,
+            };
+            // An account whose list cannot be read stays unchecked.
+            let Ok(list) = self.read_model_catalog_passive(&args) else {
+                continue;
+            };
+            if list.models.is_empty() {
+                continue;
+            }
+            let current = list
+                .catalog
+                .is_some_and(|catalog| catalog.status == ModelCatalogStatus::Ready);
+            lists.insert(
+                row.account.id,
+                plan::ModelList {
+                    models: list.models,
+                    current,
+                },
+            );
+        }
+        Ok(lists)
     }
 
     pub(crate) fn import_cancel(&self, id: &str) {
@@ -194,7 +245,14 @@ impl Service {
             if store.import_destination()? != preview.destination {
                 return Err(ImportError::Decision("destination_changed"));
             }
-            let mut plan = plan::build(self, &store, &inputs, &preview.ids, &preview.args.choices)?;
+            let mut plan = plan::build(
+                self,
+                &store,
+                &inputs,
+                &preview.ids,
+                &preview.args.choices,
+                &preview.models,
+            )?;
             clear_live_candidates(&mut plan.view);
             if plan.view != preview.view || plan.paths != preview.paths {
                 return Err(ImportError::Decision("destination_changed"));

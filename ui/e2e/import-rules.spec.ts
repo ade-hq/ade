@@ -1,0 +1,482 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type {
+  Accounts_import_preview_args,
+  Accounts_import_preview_result as Preview,
+  Accounts_import_receipt as Receipt,
+} from "../src/ipc/wire.generated";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+
+type Locale = "en" | "ru";
+type Role = Preview["roles"][number];
+type Setup = FixtureBuild & {
+  locale: Locale;
+  /** The answers to the previews in order; the last one repeats. */
+  previews: Preview[];
+  /** The answers to the confirmations in order; a string is a refusal's reason. */
+  receipts: (Receipt | string)[];
+};
+
+const widths = [390, 1024, 1200, 1440];
+const locales: Locale[] = ["en", "ru"];
+
+function bridge(setup: Setup) {
+  const epoch = "01a254bc-f780-7000-8000-5eed00000000";
+  const core = {
+    version: "0.1.0",
+    build: setup.build,
+    instance_id: epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: "2026-12-23T02:00:00.000Z",
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    limits,
+    store: {
+      state: "ok",
+      schema_version: 21,
+      path: "/fixture/ade.sqlite3",
+      last_backup: null,
+    },
+    environment: {
+      source: "inherited",
+      warning: null,
+      read_at: core.started_at,
+    },
+    git: { available: true, version: null },
+    projects_root: "/fixture",
+  };
+  const callbacks = new Map<number, (message: unknown) => void>();
+  const asked: unknown[] = [];
+  let channel: ((message: unknown) => void) | undefined;
+  let nextCallback = 0;
+  let index = 0;
+  let files = 0;
+  let previews = 0;
+  let confirmations = 0;
+  function send(frame: object) {
+    const payload = new TextEncoder().encode(JSON.stringify(frame));
+    const message = new Uint8Array(payload.length + 1);
+    message.set(payload, 1);
+    channel?.({ index: index++, message });
+  }
+  function answer(id: number, op: string, args: unknown) {
+    const reply = (result: object) =>
+      send({ t: "res", id, ev: 1, ok: true, result });
+    const refuse = (code: string, details: object) =>
+      send({
+        t: "res",
+        id,
+        ev: 1,
+        ok: false,
+        error: {
+          code,
+          message: "Fixture refusal",
+          retryable: false,
+          admitted: false,
+          details,
+        },
+      });
+    switch (op) {
+      case "core.status":
+        return reply(status);
+      case "events.subscribe":
+        return reply({
+          sub: 1,
+          cursor: { epoch, ev: 1 },
+          snapshot: {
+            core: status,
+            projects: [],
+            terminals: [],
+            operations: [],
+            worktrees: [],
+            accounts: [],
+          },
+        });
+      case "account.detect":
+        return reply({ clients: [], candidates: [] });
+      case "account.client_icons":
+        return reply({ icons: [] });
+      case "account.list":
+        return reply({ accounts: [] });
+      case "terminal.list":
+        return reply({ terminals: [] });
+      case "worktree.list":
+        return reply({ worktrees: [] });
+      case "account.import.preview": {
+        asked.push(args);
+        const shown =
+          setup.previews[Math.min(previews, setup.previews.length - 1)];
+        previews += 1;
+        return reply({
+          ...shown,
+          preview_id: `01a254bc-f780-7000-8000-${String(previews).padStart(12, "0")}`,
+        });
+      }
+      case "account.import.confirm": {
+        const receipt =
+          setup.receipts[Math.min(confirmations, setup.receipts.length - 1)];
+        confirmations += 1;
+        return typeof receipt === "object"
+          ? reply(receipt)
+          : refuse("conflict", { reason: receipt });
+      }
+      case "account.import.cancel":
+        return reply({});
+      default:
+        return refuse("unsupported", {});
+    }
+  }
+  Object.assign(window, {
+    isTauri: true,
+    __ADE_DESKTOP__: { locale: setup.locale, ownFrame: false },
+    ADE_IMPORT_ASKED: asked,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = ++nextCallback;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        if (command === "desktop_build") return setup.desktop;
+        if (command === "plugin:dialog|open")
+          return files++ ? "/fixture/compact.json" : "/fixture/accounts.json";
+        if (command === "core_open") {
+          channel = callbacks.get(
+            (args as { channel: { id: number } }).channel.id,
+          );
+          return { conn: 1 };
+        }
+        if (command !== "core_send") return null;
+        const frame = JSON.parse(
+          new TextDecoder().decode((args as Uint8Array).subarray(1)),
+        ) as { t: string; id: number; op: string; args: unknown };
+        if (frame.t === "hello")
+          send({
+            t: "welcome",
+            protocol: 1,
+            core,
+            limits,
+            features: ["agents", "accounts"],
+            principal: { kind: "owner", via: "peer" },
+            grants: [{ ops: ["*"], scope: { kind: "all" } }],
+          });
+        if (frame.t === "req") answer(frame.id, frame.op, frame.args);
+        return null;
+      },
+    },
+  });
+}
+
+const project = "01a254bc-f780-7000-8000-5eed00000001";
+const account = "source:0";
+const base: Preview = {
+  preview_id: "01a254bc-f780-7000-8000-5eed00000002",
+  ready: false,
+  accounts: [
+    {
+      source_id: "work",
+      label: "work",
+      client: "codex",
+      home: "/fixture/codex-work",
+      disposition: "reuse",
+      issue: null,
+      review: false,
+      replacement_required: false,
+      paused: false,
+      kind: "subscription",
+      overage: "none",
+      current_ceiling: null,
+      reserve_ceiling: null,
+      switch_ceiling: null,
+      ceiling: null,
+      is_default: true,
+    },
+  ],
+  pins: [],
+  roles: [],
+  projects: [{ id: project, name: "Fixture project" }],
+  account_options: [
+    {
+      selection: account,
+      label: "work",
+      client: "codex",
+      home: "/fixture/codex-work",
+    },
+  ],
+  not_imported: [],
+};
+
+function role(title: string, key: string, fields: Partial<Role>): Role {
+  return {
+    title,
+    session_id: `fixture-session-${key}`,
+    source_revision: "a".repeat(64),
+    key,
+    seat: "worker",
+    disposition: "new",
+    issue: null,
+    project_id: project,
+    suggested_account: null,
+    selected_account: null,
+    ...fields,
+  };
+}
+
+function words(locale: Locale) {
+  const ru = locale === "ru";
+  return {
+    title: ru ? "Импорт настроек роутера" : "Import router settings",
+    preview: ru ? "Предпросмотр" : "Preview",
+    review: ru ? "Проверить выбор" : "Review choices",
+    confirm: ru ? "Подтвердить импорт" : "Confirm import",
+    holds: ru ? /временные паузы/ : /active timed holds/,
+    take: ru ? "Взять из роутера" : "Take from the router",
+    keep: ru ? "Оставить" : "Keep",
+    left: ru ? "Осталось выбрать" : "Left to choose",
+  };
+}
+
+/** Open the import, choose both files and show the first preview. */
+async function openImport(
+  page: Page,
+  width: number,
+  setup: Omit<Setup, keyof FixtureBuild>,
+): Promise<Locator> {
+  const say = words(setup.locale);
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+  await addCoreBridge(page, bridge, setup);
+  await page.goto("/?section=settings&settings=accounts");
+  await page.getByRole("button", { name: say.title }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /accounts\.json/ }).click();
+  await dialog.getByRole("button", { name: /compact\.json/ }).click();
+  await dialog.getByRole("button", { name: say.preview, exact: true }).click();
+  await dialog.getByRole("checkbox", { name: say.holds }).check();
+  return dialog;
+}
+
+/** The decisions sent with the last preview. */
+function lastChoices(page: Page) {
+  return page.evaluate(() => {
+    const asked = (
+      window as unknown as { ADE_IMPORT_ASKED: Accounts_import_preview_args[] }
+    ).ADE_IMPORT_ASKED;
+    return asked.at(-1)?.choices;
+  });
+}
+
+async function frame(page: Page, dialog: Locator, at: Locator, path: string) {
+  await at.evaluate((node) =>
+    node.scrollIntoView({ block: "start", behavior: "instant" }),
+  );
+  await expect
+    .poll(() => dialog.evaluate((node) => node.scrollWidth - node.clientWidth))
+    .toBe(0);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await shot(page, { path, animations: "disabled" });
+}
+
+// ADE-553 (import.md, Model and effort): what each role will run with is shown before the
+// confirmation, and a model its client does not list waits for the person.
+const pair = {
+  model: "fixture-model",
+  effort: "high",
+  status: "not_checked",
+  effort_unsupported: false,
+  current_model: null,
+  current_effort: null,
+  outcome: "keep",
+} satisfies Role["model"];
+const roles: Role[] = [
+  role("Example lead", "lead", { seat: "lead", model: pair, by_plan: false }),
+  role("Example PM", "pm", {
+    seat: "pm",
+    model: { ...pair, model: "fixture-absent-model" },
+    by_plan: false,
+  }),
+  role("Example duty", "duty", {
+    seat: "duty",
+    disposition: "reuse",
+    model: {
+      ...pair,
+      effort: "ultra",
+      current_model: "fixture-older-model",
+      current_effort: "medium",
+    },
+    by_plan: false,
+  }),
+  role("Example design", "design", { model: pair, by_plan: false }),
+];
+
+for (const locale of locales)
+  for (const width of widths)
+    test(`import shows each role's model at ${width} in ${locale}`, async ({
+      page,
+    }, info) => {
+      const ru = locale === "ru";
+      const say = words(locale);
+      const [lead, pm, duty, design] = roles as [Role, Role, Role, Role];
+      const selected = { selected_account: account };
+      const absent = {
+        ...pair,
+        model: "fixture-absent-model",
+        status: "not_listed",
+        outcome: "choose",
+      } satisfies Role["model"];
+      const differs = {
+        ...duty.model!,
+        status: "listed",
+        effort_unsupported: true,
+        outcome: "choose",
+      } satisfies Role["model"];
+      const listed = {
+        ...pair,
+        status: "listed",
+        outcome: "take",
+      } satisfies Role["model"];
+      const left = { ...design, by_plan: true };
+      const checked: Preview = {
+        ...base,
+        roles: [
+          { ...lead, ...selected, model: listed },
+          { ...pm, ...selected, model: absent, issue: "choose_role_model" },
+          { ...duty, ...selected, model: differs },
+          left,
+        ],
+      };
+      const answered: Preview = {
+        ...base,
+        ready: true,
+        roles: [
+          { ...lead, ...selected, model: listed },
+          { ...pm, ...selected, model: { ...absent, outcome: "take" } },
+          { ...duty, ...selected, model: { ...differs, outcome: "keep" } },
+          left,
+        ],
+      };
+      const dialog = await openImport(page, width, {
+        locale,
+        previews: [{ ...base, roles }, checked, answered],
+        receipts: [{ accounts: 0, pins: 0, roles: 4 }],
+      });
+      const row = (title: string) =>
+        dialog.locator("article").filter({
+          has: page.getByRole("heading", { name: title, exact: true }),
+        });
+      const choose = async (title: string, option: string) => {
+        await row(title)
+          .getByRole("button", {
+            name: ru ? "Подтвердить ключ роли" : "Confirm this role key",
+          })
+          .click();
+        await row(title)
+          .getByRole("combobox", {
+            name: ru ? "Аккаунт роли" : "Role account",
+            exact: true,
+          })
+          .click();
+        await dialog.getByRole("option", { name: option, exact: true }).click();
+      };
+      for (const title of ["Example lead", "Example PM", "Example duty"])
+        await choose(title, "work · Codex");
+      await choose(
+        "Example design",
+        ru ? "По плану проекта" : "By the project's plan",
+      );
+      await dialog.getByRole("button", { name: say.review }).click();
+
+      await expect(row("Example lead")).toContainText(
+        ru
+          ? "Модель: fixture-model, усилие high"
+          : "Model: fixture-model, effort high",
+      );
+      await expect(row("Example lead").getByRole("radio")).toHaveCount(0);
+      await expect(row("Example lead")).toContainText(
+        ru
+          ? "Роль будет запускаться на этом аккаунте. Вернуть её на план можно при запуске."
+          : "The role will start on this account. You can return it to the plan when you start it.",
+      );
+      await expect(row("Example PM")).toContainText(
+        ru
+          ? "Этой модели нет в списке Codex для аккаунта."
+          : "Codex does not list this model for the account.",
+      );
+      await expect(row("Example duty")).toContainText(
+        ru
+          ? "Сейчас: fixture-older-model, усилие medium"
+          : "Now: fixture-older-model, effort medium",
+      );
+      await expect(row("Example duty")).toContainText(
+        ru
+          ? "В роутере: fixture-model, усилие ultra"
+          : "In the router: fixture-model, effort ultra",
+      );
+      await expect(row("Example duty")).toContainText(
+        ru
+          ? "У Codex нет уровня усилия ultra, будет уровень по умолчанию."
+          : "Codex has no ultra effort level; the default is used.",
+      );
+      await expect(row("Example design")).toContainText(
+        ru
+          ? "Модель и усилие выберет план."
+          : "The plan picks the model and effort.",
+      );
+      await expect(row("Example design")).not.toContainText("fixture-model");
+
+      // Nothing is chosen beforehand, and the confirmation waits for both answers.
+      const confirm = dialog.getByRole("button", { name: say.confirm });
+      await expect(dialog.getByRole("radio")).toHaveCount(4);
+      await expect(dialog.getByRole("radio", { checked: true })).toHaveCount(0);
+      await expect(dialog.getByRole("status")).toHaveText(`${say.left}: 2`);
+      await expect(confirm).toBeDisabled();
+      await frame(
+        page,
+        dialog,
+        row("Example PM"),
+        info.outputPath(`ade-553-model-${locale}-${width}.png`),
+      );
+      await frame(
+        page,
+        dialog,
+        row("Example duty"),
+        info.outputPath(`ade-553-differs-${locale}-${width}.png`),
+      );
+
+      await row("Example PM")
+        .getByRole("radio", { name: ru ? "Запускать с ней" : "Start with it" })
+        .check();
+      await expect(dialog.getByRole("status")).toHaveText(`${say.left}: 1`);
+      await row("Example duty").getByRole("radio", { name: say.keep }).check();
+      await expect(dialog.getByRole("status")).toHaveCount(0);
+      await dialog.getByRole("button", { name: say.review }).click();
+      await expect(confirm).toBeEnabled();
+      const sent = await lastChoices(page);
+      expect(
+        sent?.roles?.map((choice) => [choice.take_model, choice.by_plan]),
+      ).toEqual([
+        [undefined, false],
+        [true, false],
+        [false, false],
+        [undefined, true],
+      ]);
+      await confirm.click();
+      await expect(dialog.getByRole("status")).toContainText(
+        ru ? "ролей: 4" : "4 roles",
+      );
+    });

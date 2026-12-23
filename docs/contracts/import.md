@@ -163,8 +163,7 @@ the role's preference for that client. See [Control §4.1](control.md#41-fields-
 | <code>sessions[].sessionId</code> | String | Required unique full vendor session ID. Store as a pending resume candidate tied to the role, chosen client, and account in new core-only import metadata. The current native session field carries a binding and verification status, and native Resume requires a verified binding and a transcript in the selected home. C1 leaves the active session and history alone. Adoption of that candidate belongs to R6 or a separate owner-confirmed resume card, including same-ID proof and one active holder. `crates/ade-core/src/wire/agents.rs:123`, `crates/ade-core/src/pty/lifecycle/roles.rs:1842` |
 | <code>sessions[].read[]</code> (path string or object with <code>path</code> and optional <code>note</code>) | Array of strings or objects. Object members <code>path</code> and <code>note</code> are strings. | Save the ordered absolute paths in core-only import metadata for R6 and R7. Paths are inert until a later native recovery or compaction action applies its own read approvals and limits. Drop descriptions in `note`. |
 | <code>sessions[].language</code> | String or null | Save the value in import metadata, as before, and also copy a recognised value into the role's answer language (control.md 4.1) when the role has none. The spellings that are recognised, the warning for any other, and the rules for a repeat import are in **Answer language** below. It has no effect on ADE's interface locale. `crates/ade-core/src/wire/agents.rs:175` |
-| <code>sessions[].effort</code> | String | Suggest the native saved role effort after client/model validation. If the owner has yet to choose a model that supports it, defer the source effort with a warning and leave the native setting alone. `crates/ade-core/src/wire/agents.rs:175` |
-| <code>sessions[].model</code> | Not read | Skipped and named. A role in ADE has a model, but no check of a model against an account can run here: the Codex catalogue may start the client to read its version, the Claude Code one covers only accounts already in ADE and reads the key of an API account, and Qwen Code subscriptions and Antigravity have none. The owner chooses the role's model in ADE. |
+| <code>sessions[].model</code>, <code>effort</code> | String each | The role's saved model and effort, shown before the confirmation. The check against the account's client, the answers and what a repeat import does are in **Model and effort** below. A name that cannot stand on a client's command line refuses the pair (`invalid_model`). `crates/ade-core/src/wire/agents.rs:175` |
 | <code>sessions[].client</code>, <code>account</code> | Not read | Skipped and named. The owner confirms the account of each role, and the account sets the client. |
 | <code>sessions[].minTokens</code>, <code>autocompactWindow</code>, top-level <code>minTokens</code>, <code>cacheAgeFromMin</code>, <code>cacheAgeToMin</code> | Number each | Skip. [R7](control.md#74-idle-compaction-and-reread-r7) follows the client's native settings. |
 | <code>projects</code>, <code>projects[].root</code> | Array of objects for <code>projects</code>, string for <code>root</code>. | Optional project lookup list. Each root used in a session must resolve to one row. Other project rows never create ADE projects. |
@@ -187,6 +186,17 @@ colliding slugs require an explicit edit. The native owner-key rule determines t
 insertion. Realistic event: a project-qualified PM or lead title becomes a longer slug and lands in
 the worker set, losing its grants. `crates/ade-core/src/wire/control.rs:133`,
 `crates/ade-core/src/store/creations.rs:254`
+
+**Role account.** The account that the owner names for a role is their choice for that role (`chosen_by: person`, [accounts §3.4](accounts.md#34-role-and-project-settings)), as if they had named it at a start. In a project with a plan the pick would otherwise replace the role's client, model and effort at its first start. A project that has a plan, or gets one in this import, also offers `by_plan`: the plan picks the account, the model and the effort of each start, no choice is saved, and a choice the role had is cleared. The pending session then waits on the first account of the plan that the import can use. The preview's row has `by_plan` only where a plan exists.
+
+**Model and effort.** Realistic event: an imported lead starts for the first time on a model or an effort that nobody chose for it.
+
+- The row has `model` when the file names a model or an effort: the file's pair, the pair the role has now, `status`, `effort_unsupported` and `outcome`. ADE never puts another model in place of the file's.
+- `status` is `listed`, `not_listed` or `not_checked`. Only the list of a Codex account that is already in ADE is read, from its `config.toml` and model cache, and no client is started for it. Only a current list can say `not_listed`. Every other account is `not_checked`, and the preview says so: the list of a Claude Code API account takes its key, the settings of Qwen Code can hold one, a Claude Code subscription has no list ADE can read without a request, and an account that this import adds has none yet.
+- `effort_unsupported` means that the client, or the listed model, has no such effort. With the file's model the role then runs at the client's default effort.
+- `take_model: true` gives the role the file's pair, `false` leaves an existing role its own and a new one the client's default. Without an answer a new role takes the file's pair, unless the client does not list the model: that row has the issue `choose_role_model`. An existing role with another pair has the outcome `choose`. The Settings screen waits for that answer too, and a caller that confirms without it leaves the role's pair as it is.
+- An effort belongs to its model. When the file names a model and no effort, a role that changes its model loses the effort it had.
+- The confirmation goes by the lists the preview read. A change of a client's list between them needs no new preview.
 
 **Answer language.** The router writes the language of a role as free text. After trimming spaces and ignoring case, ADE recognises these spellings and no others:
 
@@ -257,6 +267,10 @@ is running or bound to a different session.
 - Import one synthetic fixture pair using the source profiles above. Show the matched and
   proposed accounts, ordered pins, explicit quota choices, and stopped role records. Verify
   that session candidates, language and ordered read paths survive a core restart.
+- Cover the model and effort: the first start of an imported role runs with the shown pair, in a
+  project with a plan and in one without; a model that the client does not list waits for the owner;
+  an existing role keeps its pair until the owner takes the file's; `by_plan` saves no choice; the
+  key of an API account is never read (ADE-553).
 - Cover the answer language: `Russian`, `ru`, `English` and `en` give the role `ru` or `en`; `null`
   and an absent value give none and no warning; an unknown spelling gives a warning with no
   value in it, an import that goes through and no change to the role's profile, also on a reused

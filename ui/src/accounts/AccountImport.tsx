@@ -1,4 +1,5 @@
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
+import { modelIdAttributes, modelName } from "../clients/model-name";
 import type { AccountActions } from "../data/projects-source";
 import { languageName } from "../core/answer-language";
 import { permissionName } from "../core/role-permission";
@@ -25,6 +26,8 @@ const overages: Common_AccountOverage[] = ["none", "possible", "unknown"];
 type Preview = Result<"account.import.preview">;
 type Receipt = Result<"account.import.confirm">;
 type Problem = { reason: string; file?: string; field?: string };
+/** The choice that leaves a role's account to its project's plan. */
+const byPlan = "by_plan";
 
 function matchRows<T>(
   before: T[],
@@ -133,6 +136,9 @@ function restoreChoices(before: Preview, after: Preview, pending: Choices) {
       return {
         ...choice,
         account: selection,
+        // The answer was about the list of an account that is gone.
+        take_model:
+          choice.account && !selection ? undefined : choice.take_model,
         project_id: projectRemoved ? null : project,
       };
     }),
@@ -250,6 +256,126 @@ function ImportChoice<T extends string>(props: {
         onChange={(value) => props.change(value === "" ? null : value)}
       />
     </div>
+  );
+}
+
+/** Two answers to one difference between the router and ADE; neither is chosen beforehand. */
+function ImportAnswer(props: {
+  legend: string;
+  take: string;
+  keep: string;
+  value: boolean | undefined;
+  change: (take: boolean) => void;
+}) {
+  const name = createUniqueId();
+  return (
+    <fieldset class="import-answer">
+      <legend class="visually-hidden">{props.legend}</legend>
+      <For each={[true, false]}>
+        {(take) => (
+          <label>
+            <input
+              type="radio"
+              name={name}
+              checked={props.value === take}
+              onChange={() => props.change(take)}
+            />
+            <span>{take ? props.take : props.keep}</span>
+          </label>
+        )}
+      </For>
+    </fieldset>
+  );
+}
+
+type RoleRow = Preview["roles"][number];
+type RoleModel = NonNullable<RoleRow["model"]>;
+
+/** A model and an effort in one phrase; a role without either runs at its client's default. */
+function modelPair(model: string | null, effort: string | null): string {
+  return text.model.pair(model && modelName(model), effort);
+}
+
+/** The preview checked the file's model against the account the row shows now. */
+function modelChecked(row: RoleRow, choice: RoleChoice | undefined) {
+  return (
+    row.selected_account != null &&
+    row.selected_account === choice?.account &&
+    !choice.by_plan &&
+    (!row.issue ||
+      row.issue === "choose_role_model" ||
+      row.issue === "role_occupied")
+  );
+}
+
+/** Whether the role's model waits for the person: it differs, or its client does not list it. */
+function modelAsked(row: RoleRow, choice: RoleChoice | undefined) {
+  const model = row.model;
+  if (!model || choice?.skip || !modelChecked(row, choice)) return false;
+  if (model.outcome === "unchanged") return false;
+  return row.disposition !== "new" || model.status === "not_listed";
+}
+
+/** The model and effort of the router's role beside those the role has. */
+function ImportModel(props: {
+  row: RoleRow;
+  model: RoleModel;
+  client: string;
+  choice: RoleChoice | undefined;
+  change: (take: boolean) => void;
+}) {
+  const words = text.model;
+  const existing = () => props.row.disposition !== "new";
+  const checked = () => modelChecked(props.row, props.choice);
+  const missing = () => checked() && props.model.status === "not_listed";
+  const differs = () => existing() && props.model.outcome !== "unchanged";
+  return (
+    <>
+      <Show
+        when={differs()}
+        fallback={
+          <p {...modelIdAttributes(props.model.model)}>
+            {words.row(
+              props.model.model && modelName(props.model.model),
+              props.model.effort,
+            )}
+          </p>
+        }
+      >
+        <p {...modelIdAttributes(props.model.current_model)}>
+          {words.now(
+            modelPair(props.model.current_model, props.model.current_effort),
+          )}
+        </p>
+        <p {...modelIdAttributes(props.model.model)}>
+          {words.router(modelPair(props.model.model, props.model.effort))}
+        </p>
+      </Show>
+      <Show when={missing()}>
+        <p class="accounts-warning">{words.notListed(props.client)}</p>
+      </Show>
+      <Show
+        when={
+          checked() && props.model.model && props.model.status === "not_checked"
+        }
+      >
+        <p class="muted">{words.notChecked}</p>
+      </Show>
+      <Show when={checked() && props.model.effort_unsupported}>
+        <p class="accounts-warning">
+          {words.effortUnsupported(props.client, props.model.effort ?? "")}
+        </p>
+      </Show>
+      <Show when={modelAsked(props.row, props.choice)}>
+        <ImportAnswer
+          legend={words.question}
+          take={existing() ? text.take : words.startWith}
+          keep={existing() ? text.keepOwn : words.clientDefault(props.client)}
+          value={props.choice?.take_model}
+          change={props.change}
+        />
+      </Show>
+    </>
   );
 }
 
@@ -450,6 +576,14 @@ export function AccountImport(props: { actions: AccountActions }) {
     preview()?.not_imported.filter((field) => !rules().includes(field)) ?? [];
   const accountLabel = (source: string) =>
     accountsBySource().get(source)?.label || source;
+  /** The differences that still wait for an answer; the import cannot be confirmed before. */
+  const unanswered = createMemo(
+    () =>
+      preview()?.roles.filter((row, index) => {
+        const choice = choices().roles?.[index];
+        return modelAsked(row, choice) && choice?.take_model === undefined;
+      }).length ?? 0,
+  );
   const [receipt, setReceipt] = createSignal<Receipt>();
   const [failure, setFailure] = createSignal<Problem>();
   const [busy, setBusy] = createSignal(false);
@@ -630,7 +764,7 @@ export function AccountImport(props: { actions: AccountActions }) {
   }
   async function confirm() {
     const current = preview();
-    if (!current?.ready || dirty()) return;
+    if (!current?.ready || dirty() || unanswered()) return;
     setBusy(true);
     setFailure(undefined);
     try {
@@ -1203,6 +1337,14 @@ export function AccountImport(props: { actions: AccountActions }) {
                       <For each={result().roles}>
                         {(row, index) => {
                           const picked = () => choices().roles?.[index()];
+                          const client = () => {
+                            const option = result().account_options.find(
+                              (item) => item.selection === picked()?.account,
+                            );
+                            return option
+                              ? strings.accounts.clients[option.client]
+                              : "";
+                          };
                           return (
                             <article class="import-row">
                               <h4>{row.title}</h4>
@@ -1218,8 +1360,18 @@ export function AccountImport(props: { actions: AccountActions }) {
                               <p>
                                 {text.session} <code>{row.session_id}</code>
                               </p>
-                              <Show when={row.effort_deferred}>
-                                <p>{text.effortDeferred}</p>
+                              <Show when={!picked()?.by_plan && row.model}>
+                                {(model) => (
+                                  <ImportModel
+                                    row={row}
+                                    model={model()}
+                                    client={client()}
+                                    choice={picked()}
+                                    change={(take_model) =>
+                                      role(index(), { take_model })
+                                    }
+                                  />
+                                )}
                               </Show>
                               <Show when={row.language}>
                                 {(found) => (
@@ -1321,24 +1473,48 @@ export function AccountImport(props: { actions: AccountActions }) {
                                 </Show>
                                 <ImportChoice
                                   label={text.roleAccount}
-                                  value={picked()?.account}
-                                  options={result().account_options.map(
-                                    (option) => ({
-                                      value: option.selection,
-                                      label: [
-                                        option.label,
-                                        strings.accounts.clients[option.client],
-                                        ...(option.selection ===
-                                        row.suggested_account
-                                          ? [text.suggested]
-                                          : []),
-                                      ].join(" · "),
-                                    }),
-                                  )}
-                                  change={(account) =>
-                                    role(index(), { account })
+                                  value={
+                                    picked()?.by_plan
+                                      ? byPlan
+                                      : picked()?.account
+                                  }
+                                  options={[
+                                    ...(row.by_plan != null || picked()?.by_plan
+                                      ? [{ value: byPlan, label: text.byPlan }]
+                                      : []),
+                                    ...result().account_options.map(
+                                      (option) => ({
+                                        value: option.selection,
+                                        label: [
+                                          option.label,
+                                          strings.accounts.clients[
+                                            option.client
+                                          ],
+                                          ...(option.selection ===
+                                          row.suggested_account
+                                            ? [text.suggested]
+                                            : []),
+                                        ].join(" · "),
+                                      }),
+                                    ),
+                                  ]}
+                                  change={(value) =>
+                                    role(index(), {
+                                      account: value === byPlan ? null : value,
+                                      by_plan: value === byPlan,
+                                      take_model: undefined,
+                                    })
                                   }
                                 />
+                                <Show
+                                  when={picked()?.by_plan || picked()?.account}
+                                >
+                                  <p class="muted">
+                                    {picked()?.by_plan
+                                      ? text.byPlanHelp
+                                      : text.ownAccount(row.by_plan != null)}
+                                  </p>
+                                </Show>
                               </Show>
                             </article>
                           );
@@ -1357,6 +1533,9 @@ export function AccountImport(props: { actions: AccountActions }) {
                 <Show when={preview()}>
                   <p class="muted">{text.reviewHint}</p>
                 </Show>
+                <Show when={unanswered()}>
+                  {(count) => <p role="status">{text.left(count())}</p>}
+                </Show>
                 <div class="core-form-actions">
                   <button
                     type="submit"
@@ -1369,7 +1548,12 @@ export function AccountImport(props: { actions: AccountActions }) {
                     <button
                       type="button"
                       class="primary"
-                      disabled={busy() || dirty() || !preview()?.ready}
+                      disabled={
+                        busy() ||
+                        dirty() ||
+                        !preview()?.ready ||
+                        unanswered() > 0
+                      }
                       onClick={() => void confirm()}
                     >
                       {text.confirm}

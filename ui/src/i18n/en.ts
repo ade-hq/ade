@@ -5115,8 +5115,32 @@ export const en = {
       share: "Project subscription share (%)",
       project: "Project",
       session: "Pending session",
-      effortDeferred:
-        "Source effort needs a supported native model. The native effort is kept.",
+      take: "Take from the router",
+      keepOwn: "Keep",
+      left: (count: number) => `Left to choose: ${count}`,
+      model: {
+        question: "The role's model and effort",
+        row: (model: string | null, effort: string | null) =>
+          model
+            ? `Model: ${model}${effort ? `, effort ${effort}` : ""}`
+            : `Effort: ${effort ?? "default"}`,
+        pair: (model: string | null, effort: string | null) =>
+          `${model ?? "default model"}${effort ? `, effort ${effort}` : ""}`,
+        now: (pair: string) => `Now: ${pair}`,
+        router: (pair: string) => `In the router: ${pair}`,
+        notListed: (client: string) =>
+          `${client} does not list this model for the account.`,
+        notChecked:
+          "The import did not check whether the account has this model.",
+        effortUnsupported: (client: string, effort: string) =>
+          `${client} has no ${effort} effort level; the default is used.`,
+        startWith: "Start with it",
+        clientDefault: (client: string) => `Default model of ${client}`,
+      },
+      byPlan: "By the project's plan",
+      byPlanHelp: "The plan picks the model and effort.",
+      ownAccount: (plan: boolean) =>
+        `The role will start on this account.${plan ? " You can return it to the plan when you start it." : ""}`,
       roleKey: "Role key (pm, lead or a worker slug)",
       useKey: "Confirm this role key",
       roleAccount: "Role account",
@@ -5215,6 +5239,8 @@ export const en = {
         choose_role_project: "Choose the role’s project.",
         source_project_unavailable: `Register the role’s source project in ${appName}, then review again.`,
         choose_role_account: "Explicitly select the role’s account.",
+        choose_role_model: "Choose which model the role starts with.",
+        invalid_model: "The model name is not valid.",
         duplicate_role_key: "Multiple roles claim this project key.",
         ambiguous_seat: "Choose PM, lead or a worker key.",
         invalid_role_key: "Use pm, lead or a valid worker slug.",

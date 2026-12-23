@@ -17,10 +17,11 @@ use crate::{
     },
     wire::{
         accounts::{
-            AccountBinding, AccountClient, AccountKind, AccountProjectEntry, ImportAccountChoice,
-            ImportAccountOption, ImportAccountRow, ImportCandidates, ImportChoices,
-            ImportLanguageStatus, ImportOmission, ImportPinChoice, ImportPinPlan, ImportPinRow,
-            ImportPreview, ImportProject, ImportQuota, ImportRoleChoice, ImportRoleLanguage,
+            AccountBinding, AccountClient, AccountKind, AccountModelOption, AccountProjectEntry,
+            ImportAccountChoice, ImportAccountOption, ImportAccountRow, ImportCandidates,
+            ImportChoices, ImportLanguageStatus, ImportModelOutcome, ImportModelStatus,
+            ImportOmission, ImportPinChoice, ImportPinPlan, ImportPinRow, ImportPreview,
+            ImportProject, ImportQuota, ImportRoleChoice, ImportRoleLanguage, ImportRoleModel,
             ImportRoleRow, ImportedLanguage, ResolvedBy,
         },
         agents::{AdapterRole, AdapterRoleState, AnswerLanguage, RoleProfile},
@@ -52,6 +53,15 @@ impl Ids {
     }
 }
 
+/// What clients list, by the ID of a registered account. Without a list a model stays unchecked.
+pub(super) type ModelLists = HashMap<String, ModelList>;
+
+pub(super) struct ModelList {
+    pub models: Vec<AccountModelOption>,
+    /// Only a current list can say that a model is missing.
+    pub current: bool,
+}
+
 pub(super) struct Plan {
     pub at: i64,
     pub view: ImportPreview,
@@ -69,6 +79,7 @@ pub(super) fn build(
     inputs: &Inputs,
     ids: &Ids,
     choices: &ImportChoices,
+    models: &ModelLists,
 ) -> ImportResult<Plan> {
     let source_accounts = rows(&inputs.accounts, "accounts");
     let source_pins = rows(&inputs.accounts, "projects");
@@ -178,6 +189,7 @@ pub(super) fn build(
         pin_matches: &pin_matches,
         source_pins,
         accounts: &accounts,
+        models,
         at,
     };
     roles.build(source_roles, &choices.roles, &mut plan)?;
@@ -896,6 +908,7 @@ struct Roles<'a, 'b> {
     pin_matches: &'a [Option<&'a ProjectRecord>],
     source_pins: &'a [Value],
     accounts: &'b SourceAccounts<'a>,
+    models: &'a ModelLists,
     at: i64,
 }
 
@@ -940,7 +953,8 @@ impl Roles<'_, '_> {
                     issue: (ambiguous && choice.key.is_none()).then(|| "ambiguous_seat".into()),
                     suggested_account: None,
                     selected_account: choice.account.clone(),
-                    effort_deferred: source.get("effort").is_some(),
+                    by_plan: None,
+                    model: source_model(source),
                     language: (!choice.skip && answer_language(source) == Some(None)).then_some(
                         ImportRoleLanguage {
                             status: ImportLanguageStatus::Unknown,
@@ -962,6 +976,12 @@ impl Roles<'_, '_> {
                     .iter()
                     .find(|role| role.project_id == project.id && role.key == view.key);
                 view.permission = Some(old.map(AdapterRole::permission).unwrap_or_default());
+                if let Some((model, role)) = view.model.as_mut().zip(old) {
+                    model.current_model.clone_from(&role.model);
+                    model.current_effort.clone_from(&role.effort);
+                }
+                let accounts = self.plan_accounts(&project.id, plan)?;
+                view.by_plan = accounts.as_ref().map(|_| choice.by_plan);
                 // A word the import does not know leaves the role the language it has.
                 if let Some(language) = &mut view.language {
                     language.answer_language = old.and_then(saved_language);
@@ -984,12 +1004,8 @@ impl Roles<'_, '_> {
                         || view.title.chars().count() > 100
                     {
                         Some("confirm_role_key")
-                    } else if let Some(account) = choice
-                        .account
-                        .as_ref()
-                        .and_then(|key| self.options.get(key))
-                    {
-                        self.record(index, &mut view, source, old, account, plan)?
+                    } else if let Some(account) = self.account(choice, old, accounts.as_deref()) {
+                        self.record(index, &mut view, (source, choice), old, account, plan)?
                     } else {
                         Some("choose_role_account")
                     })
@@ -1024,6 +1040,40 @@ impl Roles<'_, '_> {
         }
     }
 
+    /// The primary accounts of the project's plan after this import, in order. `None` without a
+    /// plan.
+    fn plan_accounts(&self, project: &str, plan: &Plan) -> ImportResult<Option<Vec<String>>> {
+        let ids = |plan: &AccountPlan| -> Vec<String> {
+            let entries = plan.allowed.iter();
+            entries
+                .map(|entry| entry.account.account_id.clone())
+                .collect()
+        };
+        if let Some(pin) = plan.pins.iter().find(|pin| pin.project_id == project) {
+            return Ok(Some(ids(&pin.plan)));
+        }
+        let saved = self.store.project_account_plan_in_snapshot(project)?;
+        Ok((saved.mode == AccountPlanMode::Managed).then(|| ids(&saved.plan)))
+    }
+
+    /// The account the owner named, or the one a plan's role waits on: the first of the plan that
+    /// this import can use.
+    fn account(
+        &self,
+        choice: &ImportRoleChoice,
+        role: Option<&AdapterRole>,
+        plan: Option<&[String]>,
+    ) -> Option<&Candidate> {
+        if !choice.by_plan {
+            return self.options.get(choice.account.as_ref()?);
+        }
+        plan?.iter().find_map(|id| {
+            self.options.values().find(|account| {
+                account.id == *id && role.is_none_or(|role| role.client == account.client)
+            })
+        })
+    }
+
     fn suggest(&self, project: &ProjectRecord) -> Option<String> {
         self.source_pins
             .iter()
@@ -1042,7 +1092,7 @@ impl Roles<'_, '_> {
         &self,
         index: usize,
         view: &mut ImportRoleRow,
-        source: &Value,
+        (source, choice): (&Value, &ImportRoleChoice),
         existing: Option<&AdapterRole>,
         account: &Candidate,
         plan: &mut Plan,
@@ -1105,9 +1155,9 @@ impl Roles<'_, '_> {
         {
             return Ok(Some("session_already_pending"));
         }
+        let mut same = false;
         if let Some(existing) = existing {
             let saved = self.store.import_pending_role(&existing.id)?;
-            let preference = self.store.role_account(&row.id, account.client)?;
             if row.client != account.client
                 || row
                     .control
@@ -1123,24 +1173,36 @@ impl Roles<'_, '_> {
             }) {
                 return Ok(Some("role_session_conflict"));
             }
-            if row.model.is_some()
-                && row.effort.as_deref().is_some_and(|effort| {
-                    source["effort"] == effort
-                        && row
-                            .client
-                            .definition()
-                            .capabilities
-                            .effort_options
-                            .contains(&effort)
-                })
-            {
-                view.effort_deferred = false;
-            }
-            if saved.as_ref() == Some(&pending) && preference.as_ref() == Some(&account.id) {
-                view.disposition = "unchanged".into();
-                copy_language(view, source, &mut row, plan);
-                return Ok(None);
-            }
+            let chosen = self.store.role_choice(&row.id)?;
+            let account_same = if choice.by_plan {
+                chosen.is_none()
+                    && self.store.role_account(&row.id, account.client)?.as_ref()
+                        == Some(&account.id)
+            } else {
+                chosen.is_some_and(|(client, id)| client == account.client && id == account.id)
+            };
+            same = saved.as_ref() == Some(&pending) && account_same;
+        }
+        if let Some(shown) = &mut view.model {
+            let take = if choice.by_plan {
+                Some(false)
+            } else {
+                choice.take_model
+            };
+            let list = self.models.get(&account.id);
+            settle_model(shown, &mut row, existing.is_none(), take, list);
+        }
+        let outcome = view.model.as_ref().map(|model| model.outcome);
+        if existing.is_none() && outcome == Some(ImportModelOutcome::Choose) {
+            return Ok(Some("choose_role_model"));
+        }
+        if same && outcome != Some(ImportModelOutcome::Take) {
+            view.disposition = "unchanged".into();
+            copy_language(view, source, &mut row, plan);
+            return Ok(None);
+        }
+        if existing.is_some() {
+            view.disposition = "reuse".into();
             if row.terminal_id.is_some()
                 || !matches!(
                     row.state,
@@ -1149,7 +1211,6 @@ impl Roles<'_, '_> {
             {
                 return Ok(Some("role_occupied"));
             }
-            view.disposition = "reuse".into();
         }
         row.updated_at = at;
         copy_language(view, source, &mut row, plan);
@@ -1160,10 +1221,79 @@ impl Roles<'_, '_> {
             binding: AccountBinding {
                 client: account.client,
                 account_id: account.id.clone(),
-                resolved_by: ResolvedBy::Role,
+                resolved_by: if choice.by_plan {
+                    ResolvedBy::Role
+                } else {
+                    ResolvedBy::Explicit
+                },
             },
+            by_plan: choice.by_plan,
         });
         Ok(None)
+    }
+}
+
+/// The file's pair before the row has an account to check it against.
+fn source_model(source: &Value) -> Option<ImportRoleModel> {
+    let text = |name: &str| source[name].as_str().map(str::to_owned);
+    let (model, effort) = (text("model"), text("effort"));
+    if model.is_none() && effort.is_none() {
+        return None;
+    }
+    Some(ImportRoleModel {
+        model,
+        effort,
+        status: ImportModelStatus::NotChecked,
+        effort_unsupported: false,
+        current_model: None,
+        current_effort: None,
+        outcome: ImportModelOutcome::Keep,
+    })
+}
+
+/// Check the file's pair and give it to the role when the owner takes it. ADE never puts another
+/// model in its place (import.md, Model and effort).
+fn settle_model(
+    shown: &mut ImportRoleModel,
+    row: &mut AdapterRole,
+    new: bool,
+    take: Option<bool>,
+    list: Option<&ModelList>,
+) {
+    let model = shown.model.clone().or_else(|| row.model.clone());
+    let entry = model
+        .as_ref()
+        .zip(list)
+        .and_then(|(id, list)| list.models.iter().find(|item| item.id == *id));
+    shown.status = match (entry, list) {
+        _ if shown.model.is_none() => ImportModelStatus::NotChecked,
+        (Some(_), _) => ImportModelStatus::Listed,
+        (None, Some(list)) if list.current => ImportModelStatus::NotListed,
+        _ => ImportModelStatus::NotChecked,
+    };
+    let known = row.client.definition().capabilities.effort_options;
+    shown.effort_unsupported = shown.effort.as_ref().is_some_and(|effort| {
+        !known.contains(&effort.as_str())
+            || entry
+                .and_then(|entry| entry.efforts.as_ref())
+                .is_some_and(|efforts| !efforts.contains(effort))
+    });
+    // An effort belongs to its model: the role's own one stays only with the model it has.
+    let effort = match &shown.effort {
+        Some(_) if shown.effort_unsupported => None,
+        Some(effort) => Some(effort.clone()),
+        None => row.effort.clone().filter(|_| model == row.model),
+    };
+    shown.outcome = match take {
+        _ if model == row.model && effort == row.effort => ImportModelOutcome::Unchanged,
+        Some(true) => ImportModelOutcome::Take,
+        Some(false) => ImportModelOutcome::Keep,
+        None if !new || shown.status == ImportModelStatus::NotListed => ImportModelOutcome::Choose,
+        None => ImportModelOutcome::Take,
+    };
+    if shown.outcome == ImportModelOutcome::Take {
+        row.model = model;
+        row.effort = effort;
     }
 }
 
@@ -1219,6 +1349,7 @@ fn role_source_revision(source: &Value) -> String {
         source["role"],
         source["project"],
         source["language"],
+        source["model"],
         source["effort"],
         read_paths,
     ]);
