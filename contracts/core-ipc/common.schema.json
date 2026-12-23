@@ -4727,7 +4727,8 @@
         "terminal_id": { "$ref": "#/$defs/Uuid7" },
         "expect_generation": { "type": "integer", "minimum": 1 },
         "to_account_id": { "$ref": "#/$defs/Uuid7" },
-        "confirm_spend": { "description": "The owner saw, for this move, the warning that the target may spend money and confirmed it. Counts only after S4 enforces a project cap: until then a metered or unknown-overage target is refused with metered_target whatever this says; after S4 such a target needs this and the enforced cap (5.1).", "type": "boolean" }
+        "confirm_spend": { "description": "The owner saw, for this move, the warning that the target may spend money and confirmed it. Counts only after S4 enforces a project cap: until then a metered or unknown-overage target is refused with metered_target whatever this says; after S4 such a target needs this and the enforced cap (5.1).", "type": "boolean" },
+        "expect_billing_route_verified": { "description": "The form showed the target's billing_route_verified as true. When it no longer is, at the admission or right before the launch, the target does not start and the refusal is billing_changed (5.1). Absent or false, the move goes on whatever the route is.", "type": "boolean" }
       },
       "additionalProperties": false
     },

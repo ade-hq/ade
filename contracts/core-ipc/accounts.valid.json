@@ -1177,6 +1177,22 @@
       }
     },
     {
+      "name": "account move request from a form that showed the billing as verified",
+      "ref": "accounts.schema.json#/$defs/move_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.move",
+        "op_id": "019c0000-0000-7000-8000-000000000006",
+        "args": {
+          "terminal_id": "019c0000-0000-7000-8000-000000000002",
+          "expect_generation": 1,
+          "to_account_id": "019c0000-0000-7000-8000-000000000005",
+          "expect_billing_route_verified": true
+        }
+      }
+    },
+    {
       "name": "account move response",
       "ref": "accounts.schema.json#/$defs/move_response",
       "message": {

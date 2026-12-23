@@ -489,6 +489,24 @@ fn a_session_stopped_at_its_quota_resumes_with_the_same_id_on_the_target() {
     assert_eq!(fs::read(&record).unwrap(), history);
 }
 
+/// The launch's own environment passes the check that the form's preview passed.
+#[test]
+fn a_qwen_move_shown_as_paid_by_the_subscription_goes_on() {
+    let mut setup = at_limit(false, false);
+    let (tab, generation, record) = (setup.tab(), setup.generation(), setup.record());
+    let mut args = json!({
+        "terminal_id":tab,"expect_generation":generation,"to_account_id":setup.target,
+    });
+    let preview = ok(setup.fixture.read("account.move.preview", args.clone()));
+    assert_eq!(preview["billing_route_verified"], true);
+    args["expect_billing_route_verified"] = json!(true);
+    let started = ok(setup.fixture.write("account.move", args))["move"].clone();
+    setup.fixture.qw_wait_generation(&tab, generation + 1);
+    setup.resumed(generation + 1, &record);
+    let done = setup.fixture.qw_wait(&started["move_id"], "done");
+    assert_eq!(done["outcome"], "moved", "{done}");
+}
+
 #[test]
 fn a_session_that_was_not_stopped_by_the_quota_is_refused_and_not_stopped() {
     let (mut fixture, _launches) = fixture();

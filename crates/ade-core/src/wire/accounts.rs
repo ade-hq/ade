@@ -806,7 +806,7 @@ fn ceiling_patch<'de, D: serde::Deserializer<'de>>(
 args!(AccountIdArgs { account_id: Uuid7 } optional {});
 args!(AccountProjectGetArgs { project_id: Uuid7 } optional {});
 args!(MoveArgs { terminal_id: Uuid7, expect_generation: u64, to_account_id: Uuid7 } optional {
-    confirm_spend: bool,
+    confirm_spend: bool, expect_billing_route_verified: bool,
 });
 args!(MoveGetArgs { move_id: Uuid7 } optional {});
 args!(MovePreviewArgs { terminal_id: Uuid7, expect_generation: u64, to_account_id: Uuid7 } optional {});
