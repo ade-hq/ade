@@ -258,7 +258,7 @@ impl Manager {
     /// the stop's notification is sent from.
     pub(crate) fn check_gates(&self, service: &Arc<Service>, scope: GateScope) {
         #[cfg(test)]
-        if matches!(scope, GateScope::Turn(..))
+        if matches!(scope, GateScope::Turn(..) | GateScope::Terminal(..))
             && let Some(queued) = self.gate_clock.queued_turns.lock().unwrap().as_mut()
         {
             queued.push(scope);

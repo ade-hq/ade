@@ -10,6 +10,7 @@ import {
   createProjectTerminals,
   type ProjectTerminalActions,
 } from "../core/ProjectTerminals";
+import { StartError } from "../core/StartError";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { ManagedLaunchNotice } from "../core/RoleTabHeader";
 import { StartForm } from "../core/SingleAgent";
@@ -43,7 +44,7 @@ export function RosterOperation(props: { controls: ProjectTerminalActions }) {
         {(error) => (
           <Show
             when={adoptionReason(error())}
-            fallback={<ErrorMessage error={error()} />}
+            fallback={<StartError controls={props.controls} error={error()} />}
           >
             {(message) => (
               <p class="core-error" role="alert">
