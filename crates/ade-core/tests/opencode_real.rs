@@ -18,6 +18,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     net::{TcpListener, TcpStream},
+    num::NonZero,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{LazyLock, mpsc},
@@ -360,12 +361,15 @@ fn screen(platform: &Platform, tab: &Value) -> Vec<String> {
         .await
         .expect("bounded local IPC")
     });
-    let side = |name: &str| u16::try_from(size[name].as_u64().unwrap()).unwrap();
+    let side = |name: &str| {
+        let side = u16::try_from(size[name].as_u64().unwrap()).unwrap();
+        NonZero::new(side).unwrap()
+    };
     let (rows, cols) = (side("rows"), side("cols"));
     let mut parser = vt100::Parser::new(rows, cols, 0);
     parser.process(&bytes);
     let screen = parser.screen();
-    screen.rows(0, cols).collect()
+    screen.rows(0, cols.get()).collect()
 }
 
 /// How often the screen of the project's tab has `text`.
