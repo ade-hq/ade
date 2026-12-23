@@ -10,7 +10,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    Store, StoreError,
+    Store, StoreError, TerminalRecord,
     entities::{sqlite_integer, unsigned},
 };
 use crate::{
@@ -25,6 +25,7 @@ use crate::{
         agents::{
             AccountClient, AdapterNote, AdapterSession, AdapterSessionMode, AdapterVerification,
         },
+        terminals::{Shell, State, Survivors},
     },
 };
 
@@ -34,6 +35,19 @@ const CURSOR_FLUSH: Duration = Duration::from_secs(30);
 
 /// Terminal, generation and transcript path of one cursor row.
 pub(super) type CursorKey = (String, u64, String);
+
+/// The saved session a program was started on. A role's row keeps no arguments, so its tab names
+/// none here.
+pub(crate) fn saved_session(shell: &Shell) -> Option<(AccountClient, &str)> {
+    let client = AccountClient::from_program(Path::new(&shell.program))?;
+    let option = if client == AccountClient::Codex {
+        "resume"
+    } else {
+        "--resume"
+    };
+    let at = shell.args.iter().position(|arg| arg == option)?;
+    Some((client, shell.args.get(at + 1)?))
+}
 
 #[derive(Debug)]
 pub struct PreparedLaunch {
@@ -316,6 +330,34 @@ impl Store {
                 })
             })
             .transpose()
+    }
+
+    /// The plain terminal that was started on this saved session and may still run it, other than
+    /// `own`. Its program is the client itself, so a tab whose program ended holds nothing. One that
+    /// was lost with an earlier core holds the session until its processes are proved gone, or the
+    /// person closes it.
+    pub(crate) fn session_terminal(
+        &self,
+        client: AccountClient,
+        id: &str,
+        own: &str,
+    ) -> Result<Option<TerminalRecord>, StoreError> {
+        for row in self.terminals(None, false)? {
+            if row.id == own || saved_session(&row.shell) != Some((client, id)) {
+                continue;
+            }
+            let runs = match row.state {
+                State::Starting | State::Running => true,
+                State::Lost => self
+                    .generation(&row.id, row.generation)?
+                    .is_some_and(|generation| generation.survivors == Survivors::Possible),
+                State::Exited | State::Closed => false,
+            };
+            if runs {
+                return Ok(Some(row));
+            }
+        }
+        Ok(None)
     }
 
     /// Adoption excludes role conversations for the lifetime of their stored records.
@@ -1554,6 +1596,79 @@ mod tests {
         launch("claude_code");
         assert_eq!(holder(AccountClient::ClaudeCode).unwrap().role, ROLE);
         assert!(holder(AccountClient::QwenCode).is_none());
+    }
+
+    /// ADE-597: a tab that no longer runs its client holds no conversation back for good.
+    #[test]
+    fn a_plain_terminal_has_its_session_only_while_it_may_run() {
+        const TAB: &str = "terminal-plain";
+        let fixture = fixture();
+        let database = &fixture.store.connection;
+        database
+            .execute_batch(&format!(
+                "INSERT INTO terminals (id, project_id, cwd, cwd_canonical, shell_program, shell_args,
+                   env_names, cols, rows, state, generation, position, created_at, updated_at)
+                   VALUES ('{TAB}', 'project-1', '/', '/', '/opt/bin/claude', '[]', '[]', 80, 24,
+                     'running', 1, 1, 0, 0);
+                 INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                   core_instance, started_at)
+                   VALUES ('{TAB}', 1, 'ended', 'boot', 'session', '/', 'core', 0);"
+            ))
+            .unwrap();
+        let start = |program: &str, args: &[&str]| {
+            database
+                .execute(
+                    "UPDATE terminals SET shell_program = ?1, shell_args = ?2 WHERE id = ?3",
+                    params![program, serde_json::to_string(args).unwrap(), TAB],
+                )
+                .unwrap();
+        };
+        let has = |client, own: &str| {
+            let found = fixture.store.session_terminal(client, SESSION, own);
+            found.unwrap().map(|row| row.id)
+        };
+
+        let tab = Some(TAB.to_owned());
+        for (client, program, args) in [
+            (AccountClient::ClaudeCode, "claude", ["--resume", SESSION]),
+            (AccountClient::QwenCode, "qwen", ["--resume", SESSION]),
+            (AccountClient::Codex, "codex", ["resume", SESSION]),
+        ] {
+            start(&format!("/opt/bin/{program}"), &args);
+            assert_eq!(has(client, ""), tab, "{program}");
+            assert_eq!(has(client, TAB), None, "{program}: its own tab");
+        }
+        // The same text in another client's terminal, another session, and no session at all.
+        assert_eq!(has(AccountClient::ClaudeCode, ""), None);
+        start("/opt/bin/claude", &["--resume", "another"]);
+        assert_eq!(has(AccountClient::ClaudeCode, ""), None);
+        start("/opt/bin/claude", &["--resume"]);
+        assert_eq!(has(AccountClient::ClaudeCode, ""), None);
+
+        start("/opt/bin/claude", &["--resume", SESSION]);
+        for (state, survivors, held) in [
+            ("starting", "none", true),
+            ("running", "none", true),
+            ("exited", "possible", false),
+            ("lost", "possible", true),
+            ("lost", "none", false),
+            ("closed", "possible", false),
+        ] {
+            database
+                .execute(
+                    "UPDATE terminals SET state = ?1 WHERE id = ?2",
+                    [state, TAB],
+                )
+                .unwrap();
+            database
+                .execute(
+                    "UPDATE generations SET survivors = ?1 WHERE terminal_id = ?2",
+                    [survivors, TAB],
+                )
+                .unwrap();
+            let found = has(AccountClient::ClaudeCode, "").is_some();
+            assert_eq!(found, held, "{state}, survivors {survivors}");
+        }
     }
 
     /// A stop, a failed start and another session in between do not hide what the session ran on.

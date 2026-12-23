@@ -8,10 +8,10 @@ mod launch_state;
 pub(crate) mod lifecycle;
 mod line;
 
-pub(crate) use lifecycle::RecoveryAttempt;
 pub(crate) use lifecycle::client_prompts;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
+pub(crate) use lifecycle::{RecoveryAttempt, SESSION_OPEN};
 mod managed;
 mod open_wait;
 pub(crate) use lifecycle::window_close;
@@ -1919,16 +1919,19 @@ pub(crate) mod tests_hook {
         terminal: &str,
         server: Lease,
     ) -> Arc<dyn ProcessTree> {
-        let session = manager
-            .sessions
-            .lock()
-            .expect("PTY manager poisoned")
-            .get(terminal)
-            .cloned()
-            .expect("the tab is there");
-        let process = session.running().expect("the tab runs");
+        let process = running(manager, terminal);
         *process.server.lock().expect("OpenCode server poisoned") = Some(server);
         process.tree.clone()
+    }
+
+    /// The processes of a running tab, to end them as its program itself would.
+    pub(crate) fn tree(manager: &super::Manager, terminal: &str) -> Arc<dyn ProcessTree> {
+        running(manager, terminal).tree.clone()
+    }
+
+    fn running(manager: &super::Manager, terminal: &str) -> Arc<super::Running> {
+        let session = manager.get(terminal).expect("the tab is there");
+        session.running().expect("the tab runs")
     }
 
     /// The next role launch in this project fails after its private server started.

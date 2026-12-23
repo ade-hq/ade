@@ -1569,6 +1569,16 @@
                 "properties": {
                   "reason": {
                     "enum": ["pending", "unverified", "missing", "lease_held"]
+                  },
+                  "terminal": {
+                    "description": "lease_held: the plain terminal that has the conversation open, when it is one that holds it (adapters.md I4). Its tab is named after the client and its place.",
+                    "type": "object",
+                    "required": ["id", "client", "position"],
+                    "properties": {
+                      "id": { "$ref": "#/$defs/Uuid7" },
+                      "client": { "$ref": "#/$defs/AccountClient" },
+                      "position": { "type": "integer", "minimum": 0 }
+                    }
                   }
                 }
               }
@@ -2522,7 +2532,7 @@
     },
     "RecoveryCause": { "enum": ["reboot", "reset", "crash"] },
     "RoleRecovery": {
-      "description": "The owner's recovery switches and where the role's recovery stands (recovery.md). waiting is a reason code; next_check_at is the open episode's next due check.",
+      "description": "The owner's recovery switches and where the role's recovery stands (recovery.md). waiting is a reason code; an app without words for it shows the code. session_open: the role's conversation is open in a plain terminal of the project. next_check_at is the open episode's next due check.",
       "type": "object",
       "required": ["on_reboot", "on_reset", "on_crash", "pm_role_id", "authority", "revision", "duty_role_id", "state", "cause", "attempts", "waiting", "next_check_at", "deadline_at", "last"],
       "properties": {

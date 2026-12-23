@@ -648,6 +648,7 @@ impl Manager {
             {
                 return Ok(false);
             }
+            check_lease(&db, &role, &current, binding, !at_limit)?;
             let at = now();
             let record = MoveRecord {
                 move_id: Uuid::now_v7().to_string(),
@@ -925,6 +926,7 @@ impl Manager {
                 )
                 .map_err(unsupported)?;
             }
+            check_lease(&store, &role, &row, &resume, true)?;
             let mode = store
                 .generation_sandbox(&row.id, row.generation)
                 .map_err(store_failure)?;
@@ -1856,6 +1858,7 @@ impl Run {
                 Some(&self.record.to_account_id),
             )
             .map_err(Exit::Failed)?;
+            check_lease(&db, &role, &row, &self.binding, true).map_err(Exit::Failed)?;
         }
         if let Some(pick) = &self.plan_pick
             && self.automatic.is_some()

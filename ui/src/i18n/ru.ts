@@ -680,6 +680,9 @@ export const ru: typeof en = {
       degraded: "Ядро: работает с ограничениями",
       stopping: "Ядро: останавливается",
     },
+    /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
+    conversationOpen: (terminal: string) =>
+      `Этот разговор открыт в терминале «${terminal}». Завершите его там, потом продолжите здесь.`,
     /** OpenCode does not start without a model the person chose or set. */
     openCodeModel: {
       notChosen:
@@ -1011,7 +1014,7 @@ export const ru: typeof en = {
       pending: "Агент ещё не подтвердил сессию.",
       unverified: "Сессия не подтверждена.",
       missing: "Файл сессии недоступен.",
-      lease_held: `Сессия занята: ${appName} ещё не убедился, что прежний процесс агента завершён.`,
+      lease_held: `Продолжить этот разговор пока нельзя: он открыт в терминале, или ${appName} ещё не убедился, что прежний процесс агента завершён.`,
       other_client:
         "Сессию другого клиента продолжить нельзя: новый агент получит контекст файлом.",
       not_found: "Аккаунт не найден.",
@@ -6693,7 +6696,11 @@ export const ru: typeof en = {
         account_held: "конца паузы аккаунта",
         project_paused: "снятия паузы проекта",
         invalid_pick_policy: "исправления правил выбора моделей",
+        session_open: "пока разговор не завершат в терминале проекта",
       } as Record<string, string>,
+      /** A reason that is a clause takes a comma: «Ждёт, пока роль освободится». */
+      waitingFor: (reason: string) =>
+        `Ждёт${reason.startsWith("пока ") ? "," : ""} ${reason}`,
       nextCheck: (at: string) => `следующая проверка ${moment(at)}`,
       causes: {
         reboot: "после перезагрузки",
@@ -6718,6 +6725,7 @@ export const ru: typeof en = {
           "не прочитаны настройки OpenCode в переменной окружения",
         crash_budget: "три восстановления после сбоя за сутки",
         possible_survivors: "старый процесс может ещё работать",
+        session_open: "разговор открыт в терминале",
         unverified: "сессия не подтверждена",
         binding_changed: "сессия сменилась",
         not_resumable: "сессию нельзя возобновить",

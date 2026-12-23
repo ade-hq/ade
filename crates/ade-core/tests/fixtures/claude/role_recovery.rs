@@ -1083,6 +1083,125 @@ fn a_session_waits_for_the_reset_at_98_percent() {
     assert_eq!(fixture.listed()[0]["generation"], 1);
 }
 
+/// Event: the agent waits for its limit, and the person goes on with its conversation in a plain
+/// terminal. The limit then has room, and recovery finds the conversation open there.
+fn recovered_beside_a_terminal() -> (Fixture, Value, Value) {
+    let (mut fixture, first, _) = restarted_at(98);
+    let role = first["role"]["id"].clone();
+    poll("a wait for the reset", || {
+        (fixture.role_view(&role)["recovery"]["waiting"] == "limit").then_some(())
+    });
+    let session = &first["terminal"]["agent"]["session"]["id"];
+    // A shell tab names the program by its path, and the path has to exist.
+    let program = fixture.bin.join("claude");
+    fs::create_dir_all(&fixture.bin).unwrap();
+    fs::write(&program, "").unwrap();
+    let shell = json!({"program":program,"args":["--resume",session]});
+    let cwd = json!({"kind":"project","project_id":fixture.project});
+    let plain =
+        ok(fixture.write("terminal.create", json!({"cwd":cwd,"shell":shell})))["terminal"].clone();
+    let account = first["terminal"]["accounts"][0]["account_id"].clone();
+    fixture.room(&account);
+    let view = poll("recovery to look at the conversation", || {
+        let view = fixture.role_view(&role);
+        let started = fixture.tab_of(&first["terminal"]["id"])["generation"] != 1;
+        (started || view["recovery"]["waiting"] != "limit").then_some(view)
+    });
+    let recovery = &view["recovery"];
+    assert_eq!(recovery["state"], "waiting", "{recovery}");
+    assert_eq!(recovery["waiting"], "session_open", "{recovery}");
+    assert!(recovery["next_check_at"].is_string(), "{recovery}");
+    assert_eq!(recovery["attempts"], 0, "{recovery}");
+    assert_eq!(fixture.tab_of(&plain["id"])["state"], "running");
+    assert_eq!(fixture.tab_of(&first["terminal"]["id"])["generation"], 1);
+    (fixture, first, plain)
+}
+
+impl Fixture {
+    fn tab_of(&mut self, id: &Value) -> Value {
+        let listed = self.listed();
+        listed.into_iter().find(|tab| tab["id"] == *id).unwrap()
+    }
+
+    /// The next check of the one open episode is due now, whatever delay it was given.
+    fn check_is_due(&self, waited_ms: i64) {
+        let changed = self.db().execute(
+            "UPDATE recovery_episodes SET due_at = 0, wait_started_at = wait_started_at - ?1",
+            [waited_ms],
+        );
+        assert_eq!(changed.unwrap(), 1);
+    }
+}
+
+#[test]
+fn a_role_goes_on_once_the_terminal_with_its_conversation_has_ended() {
+    let (mut fixture, first, plain) = recovered_beside_a_terminal();
+    ok(fixture.write("terminal.close", json!({"terminal_id":plain["id"]})));
+    fixture.check_is_due(0);
+    let tab = fixture.tab_at(2);
+    fixture.assert_identity(&first, &json!({"terminal":tab}));
+    fixture.verify(&json!({"terminal":tab}), "resume");
+    let role = first["role"]["id"].clone();
+    poll("recovered", || {
+        (fixture.role_view(&role)["recovery"]["last"]["outcome"] == "recovered").then_some(())
+    });
+    let history = fixture.recovery_history(&role);
+    assert_eq!(
+        reasons(&history, "waiting"),
+        [json!("limit"), json!("session_open")]
+    );
+}
+
+/// Event: the core is lost while the terminal runs, and the next one cannot say yet whether the
+/// terminal's client is gone. The core after it can.
+#[test]
+fn a_role_waits_for_a_lost_terminal_until_its_client_is_proved_gone() {
+    let (mut fixture, first, plain) = recovered_beside_a_terminal();
+    let role = first["role"]["id"].clone();
+    let machine = fixture.machine.clone();
+    let unproved = |on| machine.set_faults(|faults| faults.members_check_hangs = on);
+    fixture.recover(&json!({"terminal":plain}), false, || unproved(true));
+    let lost = fixture.tab_of(&plain["id"]);
+    assert_eq!(lost["state"], "lost");
+    assert_eq!(lost["survivors"], "possible");
+    fixture.check_is_due(0);
+    poll("the check of the next core", || {
+        (fixture.count("SELECT due_at FROM recovery_episodes") > 0).then_some(())
+    });
+    let recovery = fixture.role_view(&role)["recovery"].clone();
+    assert_eq!(recovery["state"], "waiting", "{recovery}");
+    assert_eq!(recovery["waiting"], "session_open", "{recovery}");
+    assert_eq!(fixture.tab_of(&first["terminal"]["id"])["generation"], 1);
+
+    unproved(false);
+    fixture.restart();
+    let gone = fixture.tab_of(&plain["id"]);
+    assert_eq!(gone["state"], "lost");
+    assert_eq!(gone["survivors"], "none");
+    fixture.check_is_due(0);
+    let tab = fixture.tab_at(2);
+    fixture.assert_identity(&first, &json!({"terminal":tab}));
+    fixture.verify(&json!({"terminal":tab}), "resume");
+    poll("recovered", || {
+        (fixture.role_view(&role)["recovery"]["last"]["outcome"] == "recovered").then_some(())
+    });
+}
+
+#[test]
+fn a_role_whose_conversation_stays_open_for_a_day_says_so() {
+    let (mut fixture, first, plain) = recovered_beside_a_terminal();
+    fixture.check_is_due(24 * 60 * 60 * 1000);
+    let role = first["role"]["id"].clone();
+    let last = poll("the end of the wait", || {
+        let last = fixture.role_view(&role)["recovery"]["last"].clone();
+        last.is_object().then_some(last)
+    });
+    assert_eq!(last["outcome"], "failed", "{last}");
+    assert_eq!(last["reason"], "session_open", "{last}");
+    assert_eq!(fixture.tab_of(&plain["id"])["state"], "running");
+    assert_eq!(fixture.tab_of(&first["terminal"]["id"])["generation"], 1);
+}
+
 /// recovery.md, account eligibility: a full reading that names no reset
 /// leaves the vendor's reset, which the ended generation recorded with its
 /// limit, to schedule the check.
