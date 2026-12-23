@@ -74,7 +74,7 @@ picker, use the error code and `details.reason` unless the table names
 | --- | --- | --- |
 | `permission_denied` | `owner_only` | Only the owner and paired phone can list or start past sessions. |
 | `not_resumable` | `missing` | The selected copy, checkout or session is no longer available or uniquely identifiable. Refresh the list. |
-| `not_resumable` | `lease_held` | An ADE terminal holds the session or an earlier process may still be running. |
+| `not_resumable` | `lease_held` | An ADE terminal holds the session or an earlier process may still be running. `details.terminal` names a plain terminal that has it open ([adapters I4](adapters.md#12-invariants-no-dead-tabs)). |
 | `not_resumable` | `outside_authority` | An outside launcher owns recovery for this session. |
 | `move_not_supported` | `plain_home` | Codex or Qwen history is unavailable on the other account. Continue on the source. |
 | `move_not_supported` | `history_conflict` | Claude history is ambiguous, divergent or failed copy verification. |

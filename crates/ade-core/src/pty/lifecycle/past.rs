@@ -174,7 +174,7 @@ fn discover(
             .claude_lease(&entry.id, "", client)
             .map_err(store_failure)?
             .is_some_and(|l| l.active)
-            || plain_live(service, &terminals, client, &entry.id);
+            || plain_live(service, &store, &terminals, (client, &entry.id), "")?.is_some();
         let can_move_to_plan = plan.is_some_and(|target| {
             Some(target) != account_id.as_deref()
                 && (client == AccountClient::ClaudeCode
@@ -252,33 +252,27 @@ impl Service {
     }
 }
 
+/// The plain terminal that has this session open: it was started on it, or its client was seen
+/// writing the session's file. The second is for the list and a new start only. It knows a session
+/// that the client began there itself, and it can take the fresh file of an agent beside it in the
+/// same folder for its own, so it never holds an agent back from its own session.
 fn plain_live(
     service: &Service,
+    store: &Store,
     terminals: &[TerminalRecord],
-    client: AccountClient,
-    id: &str,
-) -> bool {
-    terminals
+    (client, id): (AccountClient, &str),
+    own: &str,
+) -> Result<Option<TerminalRecord>> {
+    let started = store
+        .session_terminal(client, id, own)
+        .map_err(store_failure)?;
+    if started.is_some() {
+        return Ok(started);
+    }
+    Ok(terminals
         .iter()
         .filter(|row| matches!(row.state, State::Starting | State::Running))
-        .any(|row| {
-            let program = Path::new(&row.shell.program)
-                .file_stem()
-                .and_then(OsStr::to_str);
-            let option = if client == AccountClient::Codex {
-                "resume"
-            } else {
-                "--resume"
-            };
-            if program.is_some_and(|name| name.eq_ignore_ascii_case(client.program()))
-                && row
-                    .shell
-                    .args
-                    .windows(2)
-                    .any(|args| args[0] == option && args[1] == id)
-            {
-                return true;
-            }
+        .find(|row| {
             service
                 .pty
                 .get(&row.id)
@@ -296,6 +290,48 @@ fn plain_live(
                     })
                 })
         })
+        .cloned())
+}
+
+/// A session goes on in one process only, and this terminal has it: its place names the tab.
+pub(super) fn session_open(client: AccountClient, row: &TerminalRecord) -> Failure {
+    error(
+        ErrorCode::NotResumable,
+        "The conversation is open in another terminal; end it there first",
+        false,
+        json!({"reason": "lease_held", "terminal": {
+            "id": row.id, "client": client, "position": row.position,
+        }}),
+    )
+}
+
+/// Whether a refusal is `session_open`'s, which ends with that terminal.
+pub(super) fn is_session_open(failure: &Failure) -> bool {
+    failure.code == ErrorCode::NotResumable && failure.details.contains_key("terminal")
+}
+
+/// Whether a plain terminal, `own` when it starts again, can go on with this saved session.
+pub(super) fn check_free(
+    service: &Service,
+    store: &Store,
+    (client, id): (AccountClient, &str),
+    own: &str,
+) -> Result<()> {
+    if store.outside_recovery(client, id).map_err(store_failure)? {
+        return Err(not_resumable("outside_authority"));
+    }
+    if store
+        .claude_lease(id, "", client)
+        .map_err(store_failure)?
+        .is_some()
+    {
+        return Err(not_resumable("lease_held"));
+    }
+    let terminals = store.terminals(None, false).map_err(store_failure)?;
+    match plain_live(service, store, &terminals, (client, id), own)? {
+        Some(row) => Err(session_open(client, &row)),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn list(
@@ -384,26 +420,7 @@ impl Selection {
     pub(super) fn check(&self, service: &Service, store: &Store) -> Result<()> {
         let row = &self.origin.row;
         self.check_home(service, store)?;
-        if store
-            .outside_recovery(row.client, &row.session_id)
-            .map_err(store_failure)?
-        {
-            return Err(not_resumable("outside_authority"));
-        }
-        if store
-            .claude_lease(&row.session_id, "", row.client)
-            .map_err(store_failure)?
-            .is_some()
-            || plain_live(
-                service,
-                &store.terminals(None, false).map_err(store_failure)?,
-                row.client,
-                &row.session_id,
-            )
-        {
-            return Err(not_resumable("lease_held"));
-        }
-        Ok(())
+        check_free(service, store, (row.client, &row.session_id), "")
     }
 
     fn check_home(&self, service: &Service, store: &Store) -> Result<()> {

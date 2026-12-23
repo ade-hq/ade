@@ -38,7 +38,7 @@ pub(crate) mod window_close;
 
 pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;
-pub(crate) use claude::PreparedLaunch;
+pub(crate) use claude::{PreparedLaunch, saved_session};
 pub use creations::{CreationRecord, Journal, Substep};
 pub(crate) use handovers::HandoverAccount;
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
