@@ -1537,8 +1537,9 @@ async function pressAsPaused(
   picture: (name: string) => string,
 ) {
   const op = "account.plan.preview";
-  await holdAnswers(page, op);
   await answerWith(page, op, late);
+  await page.waitForTimeout(700);
+  await holdAnswers(page, op);
   await publishEvent(page, "account.updated", 2, { account: planned });
   await answerIsLate(page);
   await expect(pause).toHaveCount(0);
