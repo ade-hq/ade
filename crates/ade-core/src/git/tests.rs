@@ -48,7 +48,7 @@ impl TraceSink for Traced {
 
 impl Fixture {
     fn new() -> Option<Self> {
-        // These fixtures exercise native Linux Git and process supervision.
+        // These fixtures exercise native Git and process supervision, with shell scripts.
         if !["linux", "macos"].contains(&std::env::consts::OS) {
             return None;
         }
@@ -1394,6 +1394,10 @@ fn record(store: &Mutex<Store>, op: Uuid) -> crate::store::OperationRecord {
 fn startup_kills_an_exact_recorded_git_survivor() {
     use ade_platform::{ExitStatus, LaunchSpec, PipedStdio};
 
+    if !ade_platform::can_kill_recovery_survivors() {
+        cleanup::left_out("recovery kills no process on this system");
+        return;
+    }
     let Some(f) = Fixture::new() else {
         return;
     };
