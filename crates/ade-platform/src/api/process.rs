@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::api::ipc::UserId;
+use crate::api::paths::CanonicalPath;
 use crate::error::PlatformError;
 use crate::types::{BootId, Containment, ExitStatus, LaunchSpec, ProcessIdentity, Signal};
 
@@ -184,6 +185,28 @@ pub fn process_children(pid: u32) -> Vec<u32> {
     }
 }
 
+/// One process `processes_in` found. The name is the system's short name of it, for a person to
+/// recognise; it proves nothing about the program.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProcessIn {
+    pub pid: u32,
+    pub name: String,
+}
+
+/// This user's processes whose working directory is `dir` or below it (1.5.4). A process that
+/// hides its working directory is left out. `None`: this system cannot tell.
+pub fn processes_in(dir: &CanonicalPath) -> Option<Vec<ProcessIn>> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::processes_in(dir.as_path())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
 pub trait ProcessSupervisor: Send + Sync {
     /// Compare a peer with a cgroup that may have survived an earlier core instance.
     fn recorded_cgroup_contains(&self, _path: &str, _pid: u32) -> Option<bool> {
@@ -310,6 +333,52 @@ mod recovery_tests {
             "linux" | "windows" => assert!(super::can_kill_recovery_survivors()),
             _ => assert!(!super::can_kill_recovery_survivors()),
         }
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_is_found_by_its_folder_or_one_below_and_not_by_a_folder_with_a_longer_name() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("ade-processes-in-{}", std::process::id()));
+        let (inside, beside) = (root.join("task/sub"), root.join("task-2"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&beside).unwrap();
+        let sleep = |dir: &Path| {
+            std::process::Command::new("/bin/sleep")
+                .arg("30")
+                .current_dir(dir)
+                .spawn()
+                .unwrap()
+        };
+        let mut children = [sleep(&inside), sleep(&beside)];
+        let dir = CanonicalPath::new(root.join("task").to_str().unwrap().into());
+        let found = processes_in(&dir);
+        for child in &mut children {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        assert_eq!(
+            found,
+            Some(vec![ProcessIn {
+                pid: children[0].id(),
+                name: "sleep".into(),
+            }])
+        );
+        assert_eq!(processes_in(&dir), Some(Vec::new()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_system_that_cannot_tell_says_so() {
+        assert_eq!(processes_in(&CanonicalPath::new("/work".into())), None);
     }
 }
 
