@@ -1170,7 +1170,7 @@ export const en = {
       secondRole: "Add an agent",
       moveAction: "Move to another account",
       moveBlocked: (role: string) =>
-        `${role} is at its limit. No eligible account for an automatic move.`,
+        `${role}: limit reached. No eligible account for an automatic move.`,
       moveTo: "Account",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
       moveApply: "Move",
