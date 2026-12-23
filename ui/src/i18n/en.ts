@@ -1353,10 +1353,40 @@ export const en = {
         requestLess: "Hide the whole request",
         emptyText: "empty text",
         onlySpaces: "only spaces and line breaks",
+        showWhole: "Show in full",
+        requestSize: (size: string) => `Request size: ${size}`,
+        startOf: (size: string) => `Only the start is shown, ${size} in all`,
+        loadingWhole: (done: string, all: string) =>
+          `Loading the request: ${done} of ${all}`,
+        wholeFailed:
+          "The whole request could not be loaded. Press “Show in full” to continue.",
+        requestEnded: "This request is already closed.",
+        openFirst: "To allow the request, open it in full first.",
+        outsideSandbox: "The command will run outside Claude Code’s sandbox.",
+        onlyBlanks: "only blank characters",
+        /** A blank's sign, its name and how many there are. */
+        blankCount: {
+          space: (sign: string, count: number) => `${sign} spaces: ${count}`,
+          tab: (sign: string, count: number) => `${sign} tabs: ${count}`,
+          line: (sign: string, count: number) =>
+            `${sign} line breaks: ${count}`,
+          return: (sign: string, count: number) =>
+            `${sign} carriage returns: ${count}`,
+          other: (sign: string, count: number) =>
+            `${sign} other invisible characters: ${count}`,
+        },
+        severalChoices: "You can choose more than one.",
+        ownAnswer: "Your own answer",
+        ownAnswerTo: (question: string) => `Your own answer to “${question}”`,
+        answerAll:
+          "Answer every question: choose an option or write your own answer.",
+        answer: "Answer",
         /** Why a request can only be denied here. */
         cannotAllow: {
           cut: "The request is too large and is not shown in full, so it cannot be allowed here.",
           large: "The request is too large, so it cannot be allowed here.",
+          limit:
+            "The request is over 1 MB, so it cannot be allowed here. Deny it and ask the agent to do this in parts.",
           question:
             "The agent’s question cannot be answered here: deny the request and write your answer as a message in the dialogue; the agent gets it after its current turn.",
         },

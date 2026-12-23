@@ -1,6 +1,10 @@
 // What a permission request asks to do, in the words of its own input
 // (adapters.md 13.6). The core sends the tool's input as JSON text with its
-// names in alphabetical order, cut at 16 384 characters.
+// names in alphabetical order. A text over 16 384 bytes comes cut, with the
+// start of every field beside it.
+import type { Result } from "../ipc/wire";
+
+export type Approval = NonNullable<Result<"dialogue.turn">["approval"]>;
 
 /** The field that says what each tool of Claude Code will do. */
 const mainFields: ReadonlyMap<string, string> = new Map([
@@ -21,11 +25,18 @@ const mainFields: ReadonlyMap<string, string> = new Map([
   ["Skill", "skill"],
 ]);
 
-export type ApprovalField = { name: string; value: string };
+export type ApprovalField = {
+  name: string;
+  value: string;
+  /** The whole text's size, where `value` is only its start. */
+  bytes?: number;
+};
 
 export type ApprovalInput = {
-  /** The main field's text, whole; null where the tool has none. */
+  /** The main field's text; null where the tool has none. */
   main: string | null;
+  /** The main field's whole size, where `main` is only its start. */
+  mainBytes?: number;
   /** The fields that `main` leaves out. */
   others: readonly ApprovalField[];
 };
@@ -54,32 +65,103 @@ export function approvalInput(
 ): ApprovalInput | null {
   const fields = fieldsOf(input);
   if (!fields?.length) return null;
-  const field = mainFields.get(tool);
-  const value = fields.find(([name]) => name === field)?.[1];
-  const main = typeof value === "string" && value.trim() ? value : null;
-  const others = fields
-    .filter(([name]) => main === null || name !== field)
-    .map(([name, value]) => ({ name, value: readable(value) }));
+  const main = fields.find(([name]) => name === mainFields.get(tool))?.[1];
+  return arranged(
+    typeof main === "string" ? mainFields.get(tool) : undefined,
+    fields.map(([name, value]) => ({ name, value: readable(value) })),
+  );
+}
+
+export const byteLength = (text: string) =>
+  new TextEncoder().encode(text).length;
+
+/** A cut request by the starts of its fields, before its whole text is here. */
+export function outlinedInput(
+  tool: string,
+  fields: NonNullable<Approval["fields"]>,
+): ApprovalInput {
+  return arranged(
+    mainFields.get(tool),
+    fields.map(({ name, text, bytes }) => ({
+      name,
+      value: text,
+      ...(bytes > byteLength(text) ? { bytes } : {}),
+    })),
+  );
+}
+
+function arranged(
+  field: string | undefined,
+  fields: readonly ApprovalField[],
+): ApprovalInput {
+  const main = fields.find(({ name, value }) => name === field && value.trim());
+  const others = fields.filter((item) => item !== main);
   // An edit reads as what is replaced, then what replaces it.
   const old = others.findIndex(({ name }) => name === "old_string");
   const next = others.findIndex(({ name }) => name === "new_string");
   if (next !== -1 && old > next)
     others.splice(next, 0, ...others.splice(old, 1));
-  return { main, others };
+  return {
+    main: main?.value ?? null,
+    ...(main?.bytes === undefined ? {} : { mainBytes: main.bytes }),
+    others,
+  };
+}
+
+/** The text "true" counts too: a warning too many costs less than a missed one. */
+export const leavesSandbox = (input: ApprovalInput) =>
+  input.others.some(
+    ({ name, value }) =>
+      name === "dangerouslyDisableSandbox" && value === "true",
+  );
+
+const signs = [
+  ["space", " ", "·"],
+  ["tab", "\t", "→"],
+  ["line", "\n", "↵"],
+  ["return", "\r", "␍"],
+] as const;
+export type BlankKind = (typeof signs)[number][0] | "other";
+export type BlankCount = { kind: BlankKind; sign: string; count: number };
+
+/** A text of blanks by signs that can be seen, and how many there are of each. */
+export function blankSigns(value: string): {
+  signs: string;
+  counts: readonly BlankCount[];
+} {
+  const counts = new Map<BlankKind, BlankCount>();
+  let shown = "";
+  for (const blank of value) {
+    const [kind, , sign] = signs.find(([, text]) => text === blank) ?? [
+      "other" as const,
+      blank,
+      "▯",
+    ];
+    shown += sign;
+    counts.set(kind, {
+      kind,
+      sign,
+      count: (counts.get(kind)?.count ?? 0) + 1,
+    });
+  }
+  return { signs: shown, counts: [...counts.values()] };
 }
 
 /** Claude Code's own question to the person, which is no permission. */
 export const asksQuestion = (tool: string) => tool === "AskUserQuestion";
 
 /**
- * Why a request with `can_allow` false cannot be allowed: it asks a question,
- * or it is too large. The core limits its bytes and cuts it by characters, so
- * a large one may still have arrived whole.
+ * Why a request that can only be denied cannot be allowed. `question`, `large`
+ * and `cut` speak for a core that gives a request no other way, by an older
+ * version of it or by a question it cannot read; `limit` for a request over
+ * the size the core keeps.
  */
 export function approvalRefusal(
   tool: string,
   input: string,
-): "question" | "large" | "cut" {
+  outlined = false,
+): "question" | "large" | "cut" | "limit" {
   if (asksQuestion(tool)) return "question";
+  if (outlined) return "limit";
   return fieldsOf(input) ? "large" : "cut";
 }

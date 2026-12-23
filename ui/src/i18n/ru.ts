@@ -1349,9 +1349,37 @@ export const ru: typeof en = {
         requestLess: "Свернуть запрос",
         emptyText: "пустой текст",
         onlySpaces: "только пробелы и переносы строк",
+        showWhole: "Показать целиком",
+        requestSize: (size: string) => `Размер запроса: ${size}`,
+        startOf: (size: string) => `Показано только начало, всего ${size}`,
+        loadingWhole: (done: string, all: string) =>
+          `Загружаем запрос: ${done} из ${all}`,
+        wholeFailed:
+          "Не удалось загрузить запрос целиком. Нажмите «Показать целиком», чтобы продолжить.",
+        requestEnded: "Этот запрос уже закрыт.",
+        openFirst: "Чтобы разрешить запрос, сначала откройте его целиком.",
+        outsideSandbox: "Команда выполнится вне песочницы Claude Code.",
+        onlyBlanks: "только пробельные символы",
+        blankCount: {
+          space: (sign: string, count: number) => `${sign} пробелов: ${count}`,
+          tab: (sign: string, count: number) => `${sign} табуляций: ${count}`,
+          line: (sign: string, count: number) =>
+            `${sign} переносов строки: ${count}`,
+          return: (sign: string, count: number) =>
+            `${sign} возвратов каретки: ${count}`,
+          other: (sign: string, count: number) =>
+            `${sign} других невидимых знаков: ${count}`,
+        },
+        severalChoices: "Можно выбрать несколько вариантов.",
+        ownAnswer: "Свой ответ",
+        ownAnswerTo: (question: string) => `Свой ответ на вопрос «${question}»`,
+        answerAll:
+          "Ответьте на каждый вопрос: выберите вариант или напишите свой ответ.",
+        answer: "Ответить",
         cannotAllow: {
           cut: "Запрос слишком большой и показан не полностью, поэтому разрешить его здесь нельзя.",
           large: "Запрос слишком большой, поэтому разрешить его здесь нельзя.",
+          limit: `Запрос больше 1 МБ, поэтому разрешить его здесь нельзя. Отклоните его и попросите агента сделать это по частям.`,
           question:
             "На вопрос агента здесь ответить нельзя: отклоните запрос и напишите ответ сообщением в диалоге, агент получит его после текущего хода.",
         },

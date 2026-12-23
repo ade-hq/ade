@@ -168,13 +168,13 @@ export function ManagedComposer(props: {
           <ManagedApproval
             approval={approval()}
             disabled={sending()}
-            onDecide={(allow) =>
-              void change({
-                kind: "decide",
-                request_id: approval().request_id,
-                allow,
-              })
-            }
+            onDecide={(decision) => void change(decision)}
+            onRead={async (part) => {
+              const connected = props.client();
+              if (!connected) return undefined;
+              const { generation } = props.terminal;
+              return (await request(part, connected, generation)).input_part;
+            }}
           />
         )}
       </Show>
