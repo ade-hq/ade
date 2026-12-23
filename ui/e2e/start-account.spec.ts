@@ -1846,3 +1846,24 @@ for (const kind of ["new role", "project agent"] as const) {
       });
     });
 }
+
+// ADE-567: the release of a press can go to another window, so the form does not wait for it.
+test("A form shows a late answer when the window loses the focus during a press", async ({
+  page,
+}) => {
+  const form = await openPlanForm(page, "new role", "ru", {
+    previews: byPlan,
+  });
+  const before = form.line("Codex", "GPT-5.6");
+  await expect(before).toBeVisible();
+  await answerWith(page, planOp, claudeByPlan);
+  await holdAnswers(page, planOp);
+  await publishEvent(page, "account.updated", 2, { account: chosen });
+  await answerIsLate(page);
+  await pressThroughAnswer(page, form.start, async () => {
+    await expect(before).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await expect(form.line("Claude Code", "Claude Opus 5.6")).toBeVisible();
+    await expect(before).toHaveCount(0);
+  });
+});

@@ -24,11 +24,14 @@ export function createPress() {
   window.addEventListener("pointerup", lifted, true);
   window.addEventListener("pointercancel", ended, true);
   window.addEventListener("click", ended, true);
+  // The release can go to another window. Not captured: a field's own blur is no end of a press.
+  window.addEventListener("blur", ended);
   onCleanup(() => {
     clearTimeout(timer);
     window.removeEventListener("pointerup", lifted, true);
     window.removeEventListener("pointercancel", ended, true);
     window.removeEventListener("click", ended, true);
+    window.removeEventListener("blur", ended);
   });
   const hold: Hold = <T>(read: () => T) => {
     const held = createMemo<{ value: T }>(
