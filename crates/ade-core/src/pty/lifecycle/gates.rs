@@ -498,9 +498,9 @@ impl Manager {
                         .claude_generation(&session.id, target.generation)
                         .map_err(store_failure)?;
                     let turn_ended = match target.client {
-                        AccountClient::ClaudeCode => adapter
-                            .as_ref()
-                            .is_some_and(|adapter| adapter.confirmed_idle(last_write)),
+                        AccountClient::ClaudeCode => adapter.as_ref().is_some_and(|adapter| {
+                            crate::pty::rest::stands(adapter, &process.writer, last_write)
+                        }),
                         AccountClient::Codex => adapter.as_ref().is_some_and(|adapter| {
                             process.turn_ended(last_write, &adapter.binding.session)
                         }),

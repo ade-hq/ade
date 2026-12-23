@@ -1108,3 +1108,48 @@ fn a_late_completion_never_stops_the_next_turn_while_it_prints() {
         "ceiling"
     );
 }
+
+#[test]
+fn a_begun_line_keeps_a_role_over_its_ceiling_until_it_is_sent() {
+    let (mut fixture, gates) = gated();
+    let account = fixture.account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let terminal = first["terminal"]["id"].clone();
+    let session = first["terminal"]["agent"]["session"]["id"].clone();
+    let turn = |fixture: &mut Fixture, prompt: &str| {
+        let prompt = json!({"session_id":session,"prompt":prompt});
+        fixture.report(&first, "claude_hook", Some("UserPromptSubmit"), prompt);
+        let end = json!({"session_id":session});
+        fixture.report(&first, "claude_hook", Some("Stop"), end);
+    };
+    fixture.ceiling(&account, json!(90));
+    gates.wait("account.gate_unknown", &terminal, 1);
+
+    let mut person = super::move_by_hand::Typist::attach(&fixture, &terminal);
+    ok(person.type_text(&fixture, 1, "And the "));
+    turn(
+        &mut fixture,
+        "<task-notification>\n<status>completed</status>\n</task-notification>",
+    );
+    let reset = unix_seconds() + 3_600;
+    fixture.statusline(
+        &first,
+        "over-ceiling",
+        json!({"five_hour":{"used_percentage":95,"resets_at":reset}}),
+    );
+    gates.wait("account.gate_pending", &terminal, 1);
+    // Claude's idle report counts five seconds after the last input.
+    std::thread::sleep(Duration::from_millis(5_100));
+    let before = gates.count("account.gate_pending");
+    fixture.idle(&first);
+    gates.wait("account.gate_pending", &terminal, before + 1);
+    assert_eq!(gates.count("account.gate_stop"), 0);
+    assert_eq!(fixture.tab_state(&first), "running");
+
+    ok(person.type_text(&fixture, 1, "tests\r"));
+    turn(&mut fixture, "And the tests");
+    std::thread::sleep(Duration::from_millis(5_100));
+    fixture.idle(&first);
+    gates.wait("account.gate_stop", &terminal, 1);
+}

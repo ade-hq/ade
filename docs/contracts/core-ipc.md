@@ -960,7 +960,7 @@ and from this provisioned-install implementation.
 | Operation | Caller | Args | Result |
 | --- | --- | --- | --- |
 | `core.set_close_behavior` | Local owner and paired phone | `{behavior}` with `keep`, `stop` or `ask` | The stored `{behavior}`. Idempotent by value. |
-| `core.prepare_window_close` | Local owner | `{}` with `op_id` | `{stopped, failures}`. Both arrays identify the role, project and title. Stopped entries say whether the turn was interrupted. Failures give the reason and say whether ADE sent the turn interrupt. |
+| `core.prepare_window_close` | Local owner | `{}` with `op_id` | `{stopped, failures}`. Both arrays identify the role, project and title. Stopped entries say whether the turn was interrupted. Failures give the reason and say whether ADE sent the turn interrupt. `draft_possible`: an unsent line may stand in the role's input (control.md 7.1), and nothing was sent to it. |
 | `core.cancel_window_close` | Local owner | `{}` | `{}` after attempting to restore the entries already stopped and clearing the pending restore list. |
 | `core.dismiss_restore_summary` | Local owner and paired phone | `{}` | `{}` after dismissing the summary. |
 

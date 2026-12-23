@@ -6,6 +6,7 @@ pub(crate) use hand_session::profile_tests::{SyntheticPaths, synthetic_account};
 mod input;
 mod launch_state;
 pub(crate) mod lifecycle;
+mod line;
 
 pub(crate) use lifecycle::RecoveryAttempt;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
@@ -617,6 +618,10 @@ impl Manager {
         }
         let verified = state.binding.session.verification == AdapterVerification::Verified;
         let effects = state.take_effects();
+        // A long prompt cuts its report down to the name, and the line went out all the same.
+        if accepted || report.truncated {
+            process.writer.line_report(report);
+        }
         if before.binding.session.verification == AdapterVerification::Verified
             && (!verified || state.binding.session.id != before.binding.session.id)
         {

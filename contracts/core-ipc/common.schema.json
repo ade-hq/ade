@@ -3956,7 +3956,7 @@
       }
     },
     "AccountMoveLosses": {
-      "description": "What a failed move could not bring back (5.4): pending_continuation (a continuation the client had scheduled), prompt_input (text typed but not sent). Empty for moved.",
+      "description": "What a move could not bring along or back (5.4): pending_continuation (a continuation the client had scheduled; never for moved), prompt_input (text typed but not sent).",
       "type": "array",
       "maxItems": 2,
       "uniqueItems": true,
