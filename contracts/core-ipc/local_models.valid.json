@@ -223,7 +223,7 @@
               "backend": "rocm",
               "install": "installed",
               "version": "0.34.0+rocm100",
-              "process": "running",
+              "process": "stopped",
               "cpu_fallback": true,
               "gpu": "verification_pending",
               "refusal": null,
@@ -234,14 +234,11 @@
                   ],
                   "tensor_parallel": 1
                 },
-                "effective": {
-                  "devices": [
-                    "pci:0000:03:00.0"
-                  ],
-                  "tensor_parallel": 1
-                },
+                "effective": null,
                 "refusal": null
-              }
+              },
+              "transition": "starting",
+              "model": "Gemma 4 12B"
             },
             {
               "engine": "strata",
@@ -260,18 +257,28 @@
               "engine": "llama_server",
               "platform": "linux-x86_64",
               "backend": "vulkan",
-              "install": "staged",
-              "version": "b13361",
+              "install": "installing",
+              "version": null,
               "process": "stopped",
               "cpu_fallback": false,
               "gpu": "verification_pending",
-              "refusal": null
+              "refusal": null,
+              "progress": {
+                "phase": "downloading",
+                "downloaded_bytes": 1048576,
+                "total_bytes": 52428800,
+                "failure": null
+              }
             }
           ],
           "devices": [
             {
               "id": "pci:0000:03:00.0",
-              "backend": "rocm",
+              "backends": [
+                "rocm",
+                "hip",
+                "vulkan"
+              ],
               "name": "AMD Radeon RX 7900 XTX",
               "total_bytes": 25769803776,
               "available_bytes": 24696061952,
@@ -291,6 +298,7 @@
         "args": {
           "action": "engine",
           "engine": "vllm",
+          "backend": "rocm",
           "command": {
             "kind": "start",
             "model": "Gemma 4 12B",
@@ -310,13 +318,14 @@
       "message": {
         "action": "engine",
         "engine": "strata",
+        "backend": "hip",
         "command": {
           "kind": "install"
         }
       }
     },
     {
-      "name": "View with an engine that cannot run here, a CPU request and unified memory",
+      "name": "View with an engine that cannot run here, two rows of one engine, a refused CPU request and unified memory",
       "ref": "local_models.schema.json#/$defs/view",
       "message": {
         "runtime": "ollama",
@@ -344,14 +353,12 @@
             "engine": "strata",
             "platform": "windows-x86_64",
             "backend": "hip",
-            "install": "not_installed",
+            "install": "staged",
             "version": null,
             "process": "stopped",
             "cpu_fallback": false,
             "gpu": "verification_pending",
-            "refusal": {
-              "code": "no_adapter"
-            },
+            "refusal": null,
             "placement": {
               "requested": {
                 "devices": [],
@@ -359,15 +366,33 @@
               },
               "effective": null,
               "refusal": {
-                "code": "tensor_parallel_unsupported"
+                "code": "no_cpu_path"
               }
+            },
+            "failure": {
+              "code": "readiness"
+            }
+          },
+          {
+            "engine": "strata",
+            "platform": "windows-x86_64",
+            "backend": "cuda13",
+            "install": "not_installed",
+            "version": null,
+            "process": "stopped",
+            "cpu_fallback": false,
+            "gpu": "verification_pending",
+            "refusal": {
+              "code": "no_package"
             }
           }
         ],
         "devices": [
           {
             "id": "apple-gpu",
-            "backend": "metal",
+            "backends": [
+              "metal"
+            ],
             "name": "Apple M4 Pro",
             "total_bytes": 51539607552,
             "available_bytes": null,

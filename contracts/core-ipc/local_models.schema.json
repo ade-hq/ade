@@ -267,6 +267,10 @@
             "engine": {
               "$ref": "#/$defs/serving_engine"
             },
+            "backend": {
+              "description": "The row: Strata on Windows has a `hip` and a `cuda13` row.",
+              "$ref": "#/$defs/engine_backend"
+            },
             "command": {
               "$ref": "#/$defs/engine_command"
             }
@@ -274,6 +278,7 @@
           "required": [
             "action",
             "engine",
+            "backend",
             "command"
           ],
           "additionalProperties": false
@@ -1728,6 +1733,27 @@
         },
         "placement": {
           "$ref": "#/$defs/engine_placement"
+        },
+        "progress": {
+          "description": "The running or last install of this row (local-engines.md 2.1).",
+          "$ref": "#/$defs/managed_install"
+        },
+        "failure": {
+          "description": "Why the last failed command of this row failed.",
+          "$ref": "#/$defs/managed_failure"
+        },
+        "transition": {
+          "enum": [
+            "starting",
+            "stopping",
+            "rolling_back"
+          ]
+        },
+        "model": {
+          "description": "The catalogue name of the model that runs or starts.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
         }
       },
       "required": [
@@ -1771,15 +1797,14 @@
           "minLength": 1,
           "maxLength": 128
         },
-        "backend": {
-          "enum": [
-            "cuda",
-            "hip",
-            "metal",
-            "rocm",
-            "vulkan",
-            "unknown"
-          ]
+        "backends": {
+          "description": "The `engine_backend` values the card can run; empty when the platform cannot tell (local-engines.md 2.2).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/engine_backend"
+          },
+          "maxItems": 6,
+          "uniqueItems": true
         },
         "name": {
           "type": "string",
@@ -1787,14 +1812,16 @@
         },
         "total_bytes": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "available_bytes": {
           "type": [
             "integer",
             "null"
           ],
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "unified": {
           "type": "boolean"
@@ -1802,7 +1829,7 @@
       },
       "required": [
         "id",
-        "backend",
+        "backends",
         "name",
         "total_bytes",
         "available_bytes",
@@ -1886,9 +1913,10 @@
         "code": {
           "enum": [
             "unknown_device",
-            "mixed_backends",
+            "backend_unsupported",
             "tensor_parallel_unsupported",
             "device_count",
+            "no_cpu_path",
             "shards"
           ]
         }

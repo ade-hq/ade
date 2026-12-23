@@ -10,6 +10,7 @@ Rules that bind this contract:
 
 - **[owner]** Linux, macOS and Windows from the start. Every engine row exists on every OS, and a row that cannot run says why.
 - **[owner]** A GPU claim needs live evidence on that OS, backend and card. Until then the row shows «GPU verification pending» and offers no accelerated Install or Run.
+- Core enforces the rule above as well as the page: on a row that is not `verified`, core refuses a `start` whose placement lists devices, and an `install` of a row without a CPU path, with `unsupported`, `details: {what: "gpu_verification", engine, backend}`.
 - **[owner]** Fixture-backed code can merge before the GPU evidence.
 - Every field this contract adds is optional on the snapshot. An older core omits it and the page shows what it showed before.
 
@@ -38,18 +39,25 @@ Rules that bind this contract:
 | `version` | string or null | the active version, null when nothing is active |
 | `process` | `stopped`, `running`, `crashed`, `failed` | the supervisor's `ProcessState` of the engine's slot |
 | `cpu_fallback` | boolean | a reviewed CPU launch exists for this engine on this platform |
-| `gpu` | `none`, `verification_pending`, `verified` | `none` for a CPU backend or no build; `verified` only with live evidence, recorded in the change that adds it |
+| `gpu` | `none`, `verification_pending`, `verified` | `none` for a CPU backend or no build; `verified` only with live evidence, recorded in the change that adds it, and only when this host has a card of the kind the evidence was recorded on (2.2) |
 | `refusal` | null or `{code}` | why this row cannot install or run here (2.4) |
 | `placement` | optional `{requested, effective, refusal}` | 2.3; absent for an engine without a saved profile |
+| `progress` | optional `$defs/managed_install` | the running or last install of this row's build, as for the managed runtime; absent when there was none |
+| `failure` | optional `$defs/managed_failure` | why the last failed command of this row failed; absent after a command succeeds |
+| `transition` | optional `starting`, `stopping` or `rolling_back` | the command in progress, as for the managed runtime; absent when none runs |
+| `model` | optional string | the catalogue name of the model that runs or starts; absent while stopped |
 
 Each backend of an engine is its own row: Strata on Windows has a `hip` row and a `cuda13` row. Rows keep the order of the table in section 3.
 
+The rows of one engine share one slot of the package store and of the supervisor, so at most one of them has a build. That row, the one of the active or else the staged build, carries `install`, `version`, `process` and the optional fields above. Every other row of the engine shows `install: "not_installed"`, `version: null` and `process: "stopped"`. Installing another backend's build replaces the slot's build, as an update does.
+
 ### 2.2 Device (`devices[]`, `$defs/device`)
 
-`{id, backend, name, total_bytes, available_bytes, unified}`, in the order the platform reports them.
+`{id, backends, name, total_bytes, available_bytes, unified}`, in the order the platform reports them.
 
 - `id` stays the same for the same card across core and host restarts. The platform derives it (card D1, #26): a PCI location `pci:<domain>:<bus>:<device>.<function>` where the OS reports one, `apple-gpu` for the GPU of an Apple Silicon Mac. My inference: Windows adapter LUIDs change at every boot, so they cannot be the id.
-- `backend` is the native stack of the card: `cuda`, `hip`, `metal`, `rocm`, `vulkan` or `unknown`.
+- `backends` lists the values of `engine_backend` that the card can run, each once; it is empty when the platform cannot tell. One card serves several rows: one Radeon lists `rocm` for vLLM, `hip` for Strata and `vulkan` for llama-server.
+- `gpu: "verified"` on a row needs a card of the kind its evidence was recorded on in this list. Evidence recorded on another card keeps the row `verification_pending` on this host.
 - `unified: true` means the card shares system memory. Its `total_bytes` is what the OS lets the GPU use, and the page shows no discrete-GPU split.
 - `available_bytes` is null when the OS gives no free reading. Unknown never counts as enough memory.
 
@@ -66,9 +74,10 @@ A placement is `{devices, tensor_parallel}`. `devices` lists device ids in the e
 | `code` | When |
 | --- | --- |
 | `unknown_device` | an id is not in `devices` now |
-| `mixed_backends` | the devices do not share one backend |
+| `backend_unsupported` | a chosen device does not list the backend of this row in `backends`; this also covers a set of cards of different kinds |
 | `tensor_parallel_unsupported` | the engine has no tensor-parallel setting and more than one device was asked |
-| `device_count` | the device count differs from `tensor_parallel` |
+| `device_count` | a non-empty device list whose count differs from `tensor_parallel`; it does not apply to the empty list |
+| `no_cpu_path` | the device list is empty and the row has `cpu_fallback: false` |
 | `shards` | the model cannot be split into that many ranks ([vLLM parallelism](https://docs.vllm.ai/en/stable/serving/parallelism_scaling/)) |
 
 ### 2.4 Row refusals (`$defs/engine_refusal`)
@@ -76,7 +85,7 @@ A placement is `{devices, tensor_parallel}`. `devices` lists device ids in the e
 | `code` | When |
 | --- | --- |
 | `no_adapter` | core has no adapter for this engine yet; the `engine` action refuses it |
-| `unsupported_system` | no build of this engine exists for this platform |
+| `unsupported_system` | ADE knows no build of this engine for this platform |
 | `no_package` | the backend is known, but ADE has no reviewed package for it yet |
 | `incompatible_glibc`, `amdgpu_unavailable`, `kfd_access`, `render_node_access` | the host misses a prerequisite of the vLLM ROCm package (local-models.md, vLLM ROCm qualification package) |
 
@@ -88,6 +97,9 @@ A placement is `{devices, tensor_parallel}`. `devices` lists device ids in the e
 | `linux-x86_64` | Strata | `hip` | no | GPU verification pending | 1 |
 | `linux-x86_64` | llama-server | `vulkan` | yes, from 22-A | GPU verification pending | 4 |
 | `linux-x86_64`, `linux-arm64` | Ollama | `cpu` | yes | runs today; ADE makes no GPU claim for it | — |
+| `linux-arm64` | vLLM | null | no | `unsupported_system` | — |
+| `linux-arm64` | Strata | null | no | `unsupported_system` | — |
+| `linux-arm64` | llama-server | null | no | `unsupported_system` | — |
 | `macos-arm64` | vLLM | `metal` | no | `no_package` until order 3 | 3 |
 | `macos-arm64` | Strata | `metal` | no | GPU verification pending | 1 |
 | `macos-arm64` | llama-server | `metal` | yes | GPU verification pending | 4 |
@@ -102,9 +114,13 @@ The hosted Linux, macOS and Windows jobs prove the rows and refusals natively on
 
 ## 4. Flow: the `engine` action
 
-`local_models.action` with `{action: "engine", engine, command}`. `engine` is `strata` or `vllm`; Ollama and llama-server keep their own actions. `command.kind` is `install`, `cancel_install`, `start`, `stop` or `rollback`. `start` takes `model`, a reviewed catalogue name, and an optional `placement`; without one, core uses the saved placement.
+`local_models.action` with `{action: "engine", engine, backend, command}`. `engine` is `strata` or `vllm`; Ollama and llama-server keep their own actions. `backend` is required and names the row, a value of `engine_backend`: Strata on Windows has a `hip` and a `cuda13` row. `command.kind` is `install`, `cancel_install`, `start`, `stop` or `rollback`. `start` takes `model`, a reviewed catalogue name, and an optional `placement`; without one, core uses the saved placement.
 
-Until the adapter of an engine exists, core answers every command for it with `unsupported`, `details: {what: "local_engine", engine}`, and the row carries `refusal: {code: "no_adapter"}`. A command never changes the store or the profile before the adapter accepts it. With an adapter, the action returns the snapshot, as the other actions do, and the adapter's own errors follow local-models.md.
+`start` first starts the staged build of the row when there is one. When the staged build does not become ready, core starts the active build again, keeps it active and reports the failure in the row's `failure`, as `start_managed` does (local-models.md). Without a staged build, `start` starts the active build.
+
+The page offers the `engine` action only when the snapshot has `engines`. An older core does not know the action and answers with an argument error, not `unsupported`.
+
+Until the adapter of an engine exists, core answers every command for it with `unsupported`, `details: {what: "local_engine", engine, backend}`, and the row carries `refusal: {code: "no_adapter"}`. A command never changes the store or the profile before the adapter accepts it. With an adapter, the action returns the snapshot, as the other actions do, and the adapter's own errors follow local-models.md.
 
 ## 5. Shared serving types (`runtime_packages::serving`)
 
@@ -114,7 +130,7 @@ The Strata bridge (#50) names these types; the shared module keeps the names, an
 - `EffectiveBackend {platform, backend, variant, gpu}`: the reviewed build of the attested instance.
 - `ModelReadiness` (`ready`, `unloaded`, `unknown`) and `Telemetry {backend, model, readiness, devices}`.
 - `ServingError`: `invalid_settings`, `runtime`, `engine_mismatch`, `not_serving`, `request`, `interrupted`. An adapter's own failures, such as Strata's `bridge`, wrap it in the adapter's error.
-- The answer reader: server-sent events of `/v1/chat/completions`, with proxies and redirects disabled. It accepts a chunk that ends anywhere, also inside a character, and hands each piece to the caller as it arrives, in order: `AnswerDelta::Text`, or `AnswerDelta::ToolCall` with one element of `delta.tool_calls` for the engine's parser (20-A). An error event, an event over 1 MiB, invalid JSON, 120 s of silence or an end before `[DONE]` is `interrupted`; a partial answer is never complete.
+- The answer reader: server-sent events of `/v1/chat/completions`, with proxies and redirects disabled. It accepts a chunk that ends anywhere, also inside a character, and hands each piece to the caller as it arrives, in order: `AnswerDelta::Text`, `AnswerDelta::ToolCall` with one element of `delta.tool_calls` for the engine's parser (20-A), or `AnswerDelta::Finish` with the `finish_reason` of a choice. A null `delta` or `tool_calls` counts as absent. The adapter reads `Finish`: `length` means the token limit cut the answer, and the adapter reports it as cut, never as complete. An error event (an `event: error` field or an `error` key in the data), an event over 1 MiB, invalid JSON, 120 s of silence or an end before `[DONE]` is `interrupted`; a partial answer is never complete.
 
 Every serving adapter keeps the rules of the Strata bridge (local-models.md, Strata serving bridge, Two processes and Stop and recovery):
 
@@ -127,7 +143,7 @@ Every serving adapter keeps the rules of the Strata bridge (local-models.md, Str
 
 ## 6. Wire and store
 
-`local_models.schema.json` adds to `view` the optional `engines` and `devices`, and to `action` the `engine` variant, with `$defs` `engine_id`, `serving_engine`, `engine_platform`, `engine_backend`, `engine`, `engine_refusal`, `device`, `placement`, `engine_placement`, `placement_refusal` and `engine_command`. `local_models.valid.json` and `local_models.invalid.json` carry an example of each. `wire/local_models.rs` gets the matching types, and `ui/src/ipc/wire.generated.ts` is regenerated from the schema.
+`local_models.schema.json` adds to `view` the optional `engines` and `devices`, and to `action` the `engine` variant, with `$defs` `engine_id`, `serving_engine`, `engine_platform`, `engine_backend`, `engine` (whose optional `progress` and `failure` reuse `managed_install` and `managed_failure`), `engine_refusal`, `device`, `placement`, `engine_placement`, `placement_refusal` and `engine_command`. `local_models.valid.json` and `local_models.invalid.json` carry an example of each. `wire/local_models.rs` gets the matching types, and `ui/src/ipc/wire.generated.ts` is regenerated from the schema.
 
 Nothing new is stored by this part. The requested placement lives in each engine's profile (20-B for vLLM, 26-B for the controls).
 
@@ -141,7 +157,7 @@ The Engines block owns the page (#24), on phone and desktop at 390 and 1440 px. 
 | --- | --- | --- | --- | --- |
 | IF-1 | This contract, the schema and its examples | ~600 | — | reviewed here before the rest |
 | IF-2 | `wire/local_models.rs`, `local_models/mod.rs` (the `unsupported` refusal), the generated wire file | ~400 | IF-1 | the new examples round-trip; every engine command is refused. Core sends no rows or devices yet: each adapter adds its rows (24-B), and the device inventory its list (26-A) |
-| IF-3 | `runtime_packages/serving.rs`: the types and the answer reader of section 5 | ~350 | IF-1 | reader tests: split chunks, error event, oversized event, early end |
+| IF-3 | `runtime_packages/serving.rs`: the types and the answer reader of section 5 | ~350 | IF-1 | reader tests: split chunks, error event with and without an `error` key, oversized event, early end, null fields, the finish reason |
 | 20-A | `runtime_packages/vllm/`: arguments, `TensorParallel`, device-mask and shard checks, text and tool-call parsing | ~700 | IF-3 | fixture tests per refusal of 2.3 |
 | 20-B | vLLM start, stop, recovery and rollback, and the CPU API path | ~800 | IF-3, #50 | section 5 rules on hosted Linux, macOS and Windows |
 | 21-B | vLLM Metal profile and serving in `runtime_packages/vllm/metal.rs` | ~500 | 20-B | the `macos-arm64` vLLM row leaves `no_package` |

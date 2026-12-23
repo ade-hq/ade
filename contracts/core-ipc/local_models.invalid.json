@@ -172,6 +172,7 @@
         "args": {
           "action": "engine",
           "engine": "ollama",
+          "backend": "cpu",
           "command": {
             "kind": "stop"
           }
@@ -184,9 +185,91 @@
       "message": {
         "action": "engine",
         "engine": "vllm",
+        "backend": "rocm",
         "command": {
           "kind": "start"
         }
+      }
+    },
+    {
+      "name": "Engine action lacks the backend of its row",
+      "ref": "local_models.schema.json#/$defs/action_request",
+      "message": {
+        "t": "req",
+        "id": 805,
+        "op": "local_models.action",
+        "args": {
+          "action": "engine",
+          "engine": "strata",
+          "command": {
+            "kind": "install"
+          }
+        }
+      }
+    },
+    {
+      "name": "Engine row reports an unknown transition",
+      "ref": "local_models.schema.json#/$defs/engine",
+      "message": {
+        "engine": "strata",
+        "platform": "linux-x86_64",
+        "backend": "hip",
+        "install": "installed",
+        "version": "0.5.1",
+        "process": "running",
+        "cpu_fallback": false,
+        "gpu": "verification_pending",
+        "refusal": null,
+        "transition": "restarting"
+      }
+    },
+    {
+      "name": "Engine row names an empty model",
+      "ref": "local_models.schema.json#/$defs/engine",
+      "message": {
+        "engine": "strata",
+        "platform": "linux-x86_64",
+        "backend": "hip",
+        "install": "installed",
+        "version": "0.5.1",
+        "process": "running",
+        "cpu_fallback": false,
+        "gpu": "verification_pending",
+        "refusal": null,
+        "model": ""
+      }
+    },
+    {
+      "name": "Device names one backend instead of a list",
+      "ref": "local_models.schema.json#/$defs/device",
+      "message": {
+        "id": "pci:0000:03:00.0",
+        "backend": "rocm",
+        "name": "AMD Radeon RX 7900 XTX",
+        "total_bytes": 25769803776,
+        "available_bytes": 24696061952,
+        "unified": false
+      }
+    },
+    {
+      "name": "Device reports more memory than an exact JSON integer holds",
+      "ref": "local_models.schema.json#/$defs/device",
+      "message": {
+        "id": "pci:0000:03:00.0",
+        "backends": [
+          "rocm"
+        ],
+        "name": "AMD Radeon RX 7900 XTX",
+        "total_bytes": 9007199254740992,
+        "available_bytes": null,
+        "unified": false
+      }
+    },
+    {
+      "name": "Placement refusal uses the retired mixed-backends code",
+      "ref": "local_models.schema.json#/$defs/placement_refusal",
+      "message": {
+        "code": "mixed_backends"
       }
     },
     {
@@ -225,7 +308,9 @@
       "ref": "local_models.schema.json#/$defs/device",
       "message": {
         "id": "pci:0000:03:00.0",
-        "backend": "rocm",
+        "backends": [
+          "rocm"
+        ],
         "name": "AMD Radeon RX 7900 XTX",
         "total_bytes": 25769803776,
         "available_bytes": 24696061952
