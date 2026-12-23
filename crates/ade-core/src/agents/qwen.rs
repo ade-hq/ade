@@ -345,7 +345,7 @@ fn default_system_settings() -> PathBuf {
 /// comments are accepted (`JSON.parse(stripJsonComments(stripUtf8Bom(content)))`, qw-src
 /// `settings.ts` `loadAndMigrate`). A file that is absent is `Ok(None)`; one that exists and
 /// does not read as a JSON object is `Err`.
-fn read_settings(path: &Path) -> Result<Option<Value>, ()> {
+pub(super) fn read_settings(path: &Path) -> Result<Option<Value>, ()> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),

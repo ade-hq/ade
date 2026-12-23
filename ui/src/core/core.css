@@ -224,7 +224,7 @@
   font-weight: 600;
 }
 
-.core-form :is(input:not([role="switch"]), .core-textarea),
+.core-form :is(input:not([type="checkbox"], [type="radio"]), .core-textarea),
 .account-plan-value input {
   min-block-size: var(--touch-target);
   min-inline-size: 0;
@@ -236,7 +236,11 @@
   font-family: var(--font-terminal);
 }
 
-.core-form :is(input:not([role="switch"]), .core-textarea):focus-visible,
+.core-form
+  :is(
+    input:not([type="checkbox"], [type="radio"]),
+    .core-textarea
+  ):focus-visible,
 .account-plan-value input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -245,6 +249,12 @@
 .core-form .muted {
   margin: 0;
   font-size: var(--text-xs);
+}
+
+.press-note {
+  margin-block: var(--space-2) 0;
+  font-size: var(--text-xs);
+  scroll-margin-block: var(--space-3);
 }
 
 .core-form-actions {

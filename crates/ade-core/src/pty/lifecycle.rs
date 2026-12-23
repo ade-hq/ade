@@ -1,11 +1,13 @@
 //! Reserve terminal holders durably before spawning. End a generation only
 //! after fencing its output and recording the platform's survivor evidence.
 
+mod client_prompts;
 mod gates;
 mod handovers;
 pub(crate) mod managed_plan;
 mod moves;
 mod past;
+pub(crate) use client_prompts::client_prompts;
 pub(crate) use past::list as past_sessions;
 mod queued_dispatch;
 mod reap;
@@ -120,6 +122,8 @@ struct Spawn {
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
     account_pick: Option<Arc<managed_plan::Pick>>,
+    /// The project whose pause refuses this launch: the person did not ask for it.
+    unless_paused: Option<String>,
     /// Who wrote the launch prompt, when the person did not.
     prompt_from: Option<crate::wire::tasks::TaskActor>,
 }
@@ -515,6 +519,7 @@ impl Manager {
                 handover: None,
                 recovery: None,
                 account_pick: None,
+                unless_paused: None,
                 prompt_from: None,
             },
         )
@@ -541,6 +546,7 @@ impl Manager {
             mut handover,
             recovery,
             account_pick,
+            unless_paused,
             prompt_from,
         }: Spawn,
     ) -> Result<JsonObject> {
@@ -686,6 +692,10 @@ impl Manager {
                 if let Some(admission) = &recovery {
                     let store = store.lock().expect("store poisoned");
                     admission.recheck_before_spawn(service, &store)?;
+                }
+                if let Some(project) = &unless_paused {
+                    let store = store.lock().expect("store poisoned");
+                    managed_plan::refuse_paused(service, &store, project)?;
                 }
                 if let Some(pick) = &account_pick {
                     let admitted_at = role
@@ -993,6 +1003,8 @@ impl Manager {
             launch: Mutex::new(launch),
             last_task_report: std::sync::atomic::AtomicI64::new(0),
             turn_processes: Default::default(),
+            open_wait: Mutex::default(),
+            gate_pending: false.into(),
             sign_in_account,
         });
         row.state = State::Running;

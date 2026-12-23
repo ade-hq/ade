@@ -80,7 +80,8 @@ returns to its own account is not chosen anew, so of these only the ceiling and 
 apply to it.
 
 The request to the evaluator says which bound applies, and the caller sets it. The intent alone does
-not show it, because a failback ranks with the intent `new`, as the start of a standing role does. At
+not show it: an agent that was started without a model moves by the kind table with the intent `new`,
+as a new session starts with it. At
 a press, an account that the request names or the person chose is checked against neither bound when a
 session starts or stays there. The stored verdict of a reading (Accounts §4.2) uses the move bound,
 so whatever goes by the start bound compares the reading's windows and does not ask for the verdict
@@ -154,6 +155,81 @@ force and drops the rest.
 2. A later reading that has the weekly window without a reset time.
 3. An account whose sign-in expires while `full` is in force.
 4. An early reset of a Codex week, up to the first reading that shows it.
+
+### The agent's own model and effort
+
+An agent keeps its model and effort when ADE takes its work to another account: in a move at a
+limit or a gate, in a failback, in a recovery on another account, and in a restart of the same
+session whose own account has no room. The kind table does not have to list the pair. Event: a
+lead starts a worker on a model and an effort that the table does not have, the account reaches its
+limit at night, and in the morning the worker runs on a pair that nobody asked for.
+
+**Which pair is its own.** The model and the effort saved with the role for its session, the same
+ones that an exact resume uses ([Recovery](recovery.md#account-eligibility-and-wakeups)). It makes
+no difference whether a person, a lead or the table chose them: the role's record does not say who
+did, and the session has its history on that model either way.
+
+- A change of the table does not reach a session that goes on, also when its pair came from the
+  table. The new table counts from the agent's next new session for which nobody names a model.
+- When a model was named without an effort, the effort is the one the client last reported for the
+  session, otherwise the one that step 2 pins.
+- An effort above the order of efforts (`ultracode`, `ultra`) counts as `max`.
+- A role that was started without a model has no pair of its own, because ADE does not know what its
+  client chose. The table gives it one.
+- A model or effort switched inside the client is not followed, as with a restart.
+
+When a move has to give the agent another pair, its own one stays the pair it had before. This ends
+when somebody names a model or an effort for the agent or starts a new session for it.
+
+**The order.** The first of these that an account can take:
+
+1. the pair the session runs on, on the primary accounts in the plan's order, then on the overflow
+   accounts in theirs;
+2. after an earlier move to another model, the agent's own pair, in the same order of accounts;
+3. the kind table, by the usual order: the primary pool, then overflow.
+
+For 1 and 2 the primary pool is exhausted when none of its accounts can take that pair. An overflow
+account with the agent's model therefore goes before a primary account with another model.
+
+An account that can charge past its plan counts in none of the three, in neither pool: an API
+account, and a subscription whose owner has not said that it has no overage. ADE takes work there
+only when the person names that account.
+
+Only an account that passes the checks of a move now counts. One that will have room soon does not,
+and nobody waits for it: the agent takes the next line of the order at once, and the decision keeps
+the time at which that account would have been free. Event: the second account resets in ten minutes,
+and the agent goes on with another model instead of standing at its limit. The failback brings its
+own model back when the account it left resets.
+
+**What still rules over the agent's own pair:**
+
+| Rule | Effect |
+| --- | --- |
+| the owner's effort ceilings, general, per client and for Fable | The agent keeps the model and runs at the ceiling, or at the next level below it that the model has. Its own effort returns with the next move after the ceiling is raised. A model id that carries an effort above the ceiling is skipped. |
+| a model pause, `allow_fable: false` | Both keep new sessions out. A verified session that the other account can take over goes on with the agent's model. Where the move would need a new session, the pair is skipped. |
+| billing | The target is a subscription that its owner marked as having no overage ([Accounts](accounts.md), 5.3, check 4), and the launch checks it again. |
+| the plan, holds, sign-in, room by the move bound, shares and ceilings, the high-risk margin, review exclusions | As for every candidate. |
+| the table's own filters: an option's `risk` list, `high` as the least effort of high-risk work | Not applied, since this work already runs on the pair. |
+| the list of models | Codex and Qwen Code list models per account, and the target has to offer this one. Claude Code has no such list. ADE's own list of Claude models limits the table and not a model that the session has already run on. |
+
+**Failback.** It takes the agent back to the account it left, with its own pair and never with a
+third one.
+
+- While the agent runs on its own model, the account it left has to come first in the plan among the
+  accounts that can take this pair.
+- After a move to another model only the account it left is weighed. If the agent's own pair belongs
+  to another client than that account, the pair it runs on is weighed there instead.
+- When the pair cannot start there, the agent stays where it runs and the one chance is used up.
+- When neither pair belongs to that client, the agent stays. Event: it worked in Codex for a while, a
+  second Claude account brought its own model back, and then the Codex account resets.
+- Only an agent that ran on that account without a model goes back by the table then.
+
+**In the history.** A decision that gives the agent another pair than its own has `own`: that pair as
+`{client, model, effort}`. The accounts weighed for it are the first rows of `considered`, each with
+its reasons. A decision without `own` kept the agent's pair or was a new start. A later choice
+follows the launches of the agent's session back to the decision that gave it its present pair, and
+reads `own` there. A replacement that was refused before its client started is passed over: the role
+kept its pair.
 
 ### An overloaded model
 
@@ -437,7 +513,9 @@ round of probes for the same evaluation.
    For a new, unbound worker two things go before that position: accounts at `full` pace come
    first, the earliest weekly reset leading, and an account that step 6 passed over comes last.
    Neither moves an account to another pool or changes the order of models.
-   Exhaust the primary pool before considering overflow. For overflow, read the named window
+   Exhaust the primary pool before considering overflow. For work that ADE takes to another
+   account, [the agent's own model and effort](#the-agents-own-model-and-effort) goes before this
+   order in both pools. For overflow, read the named window
    and require known use at or below the stated maximum, including equality, under the same
    gates. Routed starts, R3 moves and R6 recovery use this ranking. R3 and R6 apply their
    lifecycle checks and ADE-272's failback rules. R6 keeps an eligible exact same-session
@@ -450,8 +528,10 @@ The kind table keeps model preference, and the imported account order keeps the 
 predictable among accounts offering that model and effort. The old cross-client routing-weight
 lottery, current-Claude state and optional research/review/experiment reordering stay private.
 There is no silent fallback to all accounts when an explicit plan, pin or exhausted overflow
-produces an empty set. C1 translates source pins to plan IDs. Applying imported reserves,
-holds or overflow extensions takes a separate owner confirmation under the target rules.
+produces an empty set. C1 translates source pins to plan IDs. Imported ceilings, reserves, burst
+caps and project pauses reach this file one by one, each after the owner's own answer
+([Import](import.md#selection-rules)). Applying imported holds or overflow extensions takes a separate
+owner confirmation under the target rules.
 
 ## Calling from role and worker starts
 
@@ -488,7 +568,7 @@ use one of the override reason codes below. Owner explicit launches are recorded
 | `new` | Choose an eligible tuple for a new role generation. |
 | `override` | Replace an unlaunched or refused pick for the same role or task with an exact tuple and a ledger reason code. Available to the owner and the caller entitled to dispatch the original request. A listed tuple uses ordinary policy. An unlisted tuple or owner ceiling exception requires a matching `exception_id` from `pick.exception.record`. Evaluate current gates, including primary-before-overflow. A refusal starts nothing and leaves its parent eligible for re-evaluation. A successful override is recorded as `hand` and supersedes its parent in the admission transaction. |
 | `continue` | Require an open task/role and an effective prior decision. Follow an admitted owner override within that same attempt. Keep client/model/effort and prefer the same account while eligible. If its session binding can be proved, use the existing relaunch/resume or task dispatch path. An eligible account change uses that adapter's verified move contract. Otherwise a fresh worker needs a handover and must be admitted by the ordinary task holder rules. |
-| `retry` | Require a prior attempt and a typed failure from the lead or verified core evidence. Keep the root, original kind, needs and review purpose. `model` seeks strictly stronger tier, then effort at equal tier, and returns `no_stronger_option` when the applicable table and its fallback are exhausted. `review` and `env` prefer the old eligible choice/binding. `brief` prefers that choice with a fresh session. `limit` first tries the same tuple on another eligible account, excludes the stopped account for that task until verified recovery of that window, then uses normal order. `capacity` applies a 30-minute block to the failed client/model, for Codex at that effort and above, for the others at every effort ([An overloaded model](#an-overloaded-model)). `billing` requires an eligible non-metered account and a fresh session. A provider safety refusal is recorded as a stop requiring a lead decision. |
+| `retry` | Require a prior attempt and a typed failure from the lead or verified core evidence. Keep the root, original kind, needs and review purpose. `model` seeks strictly stronger tier, then effort at equal tier, and returns `no_stronger_option` when the applicable table and its fallback are exhausted. `review` and `env` prefer the old eligible choice/binding. `brief` prefers that choice with a fresh session. `limit` goes by the order of [the agent's own model and effort](#the-agents-own-model-and-effort), whether or not the table lists the tuple, and excludes the stopped account for that task until verified recovery of that window. `capacity` applies a 30-minute block to the failed client/model, for Codex at that effort and above, for the others at every effort ([An overloaded model](#an-overloaded-model)). `billing` requires an eligible non-metered account and a fresh session. A provider safety refusal is recorded as a stop requiring a lead decision. |
 
 Override reasons are `owner_preference`, `operator_preference` or `corrected_input`.
 The old router's `content-filter` retry selected another model. ADE v1 records
@@ -566,7 +646,7 @@ they differ, so an older reason never stands for the current agent.
 
 | Record | Required fields |
 | --- | --- |
-| Decision | Decision ID, UTC time, operation ID, actor, project, role/worktree and optional task and subject IDs, intent and parent, assignment method (`rule` or `hand`), hand reason if applicable, original/effective kind and risk where supplied, capability bits, policy/engine, hold and plan revisions, optional exception ID, and selection or refusal code. When slowing down changed the result, `slowed_from`: the first candidate that would have been chosen without it, as `{account_id, reason, window, used_percent, until}` with a reason of [The pace of an account](#the-pace-of-an-account) or `claude_reserve`. `until` is null when no reset is known. |
+| Decision | Decision ID, UTC time, operation ID, actor, project, role/worktree and optional task and subject IDs, intent and parent, assignment method (`rule` or `hand`), hand reason if applicable, original/effective kind and risk where supplied, capability bits, policy/engine, hold and plan revisions, optional exception ID, and selection or refusal code. When slowing down changed the result, `slowed_from`: the first candidate that would have been chosen without it, as `{account_id, reason, window, used_percent, until}` with a reason of [The pace of an account](#the-pace-of-an-account) or `claude_reserve`. `until` is null when no reset is known. `own` when the agent goes on with another pair than its own ([The agent's own model and effort](#the-agents-own-model-and-effort)). |
 | Evidence | Ordered considered account/client/model/effort tuples with eligibility or reason codes, relevant limits (window, measured percentage, evidence time, reset), ceiling/share verdict, reserve/pace facts used, the end of `full` pace on an account where it was in force, for `claude_week_spare` the other account and both weekly percentages, excluded model makers and journal revision. Use the snapshot's actual ordered rows, never a later reconstruction from current settings. |
 | Outcome event | Decision ID, sequence and time, state (`admitted`, `spawned`, `verified`, `refused`, `failed` or `interrupted`), generation/assignment and reason code when present. Publish from committed state so a reconnect sees the same history. |
 
@@ -612,7 +692,7 @@ returned choice confers zero authority to skip ADE admission.
 | OS | Native coverage and limits | Hosted evidence for implementation heads |
 | --- | --- | --- |
 | Linux | JSON validation, deterministic pick, SQLite history, routed CLI/IPC and adapter launch on the native PTY/process layer. Real quota sources depend on the installed client and account. | Full Linux gate exercises the shared evaluator, persisted admission and fixture launch, including changed quota/holder, duplicate receipt and restart. |
-| macOS | Same policy and store, native IPC, PTY and piped quota adapters where supported by the installed client. | `macOS check and unit tests` on `macos-15` runs types, web build, Clippy and native Rust/UI tests, including loopback and desktop Rust test groups. Add the shared evaluator/store and fixture routed launch to the implementation's Rust tests. |
+| macOS | Same policy and store, native IPC, PTY and piped quota adapters where supported by the installed client. | `macOS check and unit tests` and `macOS Clippy and loopback tests` on `macos-15` run types, web build, Clippy and native Rust/UI tests, including loopback and desktop Rust test groups. Add the shared evaluator/store and fixture routed launch to the implementation's Rust tests. |
 | Windows | The same policy, evaluator and store can run on native fixtures. Live routed starts need W1 PTY and piped child processes, W2 staging and W3 local IPC. Until these land, a missing launch/probe capability is reported as `platform_unsupported` or unknown quota, according to the failed step. | `Windows check and unit tests` on `windows-2025` runs types, web build, native Clippy and unit tests. Its unit step is currently report-only (ADE-49). Read the actual step outcome for picker/store evidence. W1–W3 must provide a green native fixture launch and IPC test before live Windows support can be claimed. |
 
 The workflow is [gate.yml](../../.github/workflows/gate.yml). A docs-lane green checks this

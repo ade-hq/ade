@@ -37,6 +37,7 @@ it.each([
   "migration_failed",
   "store_too_new",
   "foreign",
+  "locked",
   "unavailable",
 ] as const)("preserves the reported failure %s", (state) => {
   expect(readStoreStartup(status("degraded", { state }))).toMatchObject({
@@ -139,6 +140,55 @@ it("discards a reply from a closed client and keeps diagnostics unavailable afte
       expect(source.core.connection().state).toBe("failed");
       expect(source.core.startupStore()).toBeNull();
     });
+  } finally {
+    source.stop();
+  }
+});
+
+it("goes on by itself once the core has opened a store that was held", async () => {
+  const harness = new CoreHarness();
+  let held = true;
+  let connections = 0;
+  harness.onRequest = (request) => {
+    if (request.op === "core.status")
+      harness.reply(
+        request,
+        held
+          ? status("degraded", { state: "locked" })
+          : status("ready", { state: "ok" }),
+      );
+    else if (request.op === "events.subscribe")
+      harness.reply(request, {
+        sub: 1,
+        cursor: { epoch: fixtureWelcome.core.instance_id, ev: 1 },
+        snapshot: { projects: [] },
+      });
+  };
+  const source = createCoreSource({
+    connect: () => {
+      connections++;
+      return harness.connect();
+    },
+    listRepositories: async () => [],
+    wait: () => new Promise((resolve) => setTimeout(resolve, 1)),
+  });
+
+  source.start();
+  try {
+    await vi.waitFor(() => {
+      flush();
+      expect(harness.requests.length).toBeGreaterThan(3);
+      expect(source.core.startupStore()).toMatchObject({ store: "locked" });
+    });
+    expect(connections).toBe(1);
+    held = false;
+    await vi.waitFor(() => {
+      flush();
+      expect(source.core.connection().state).toBe("live");
+      expect(source.core.startupStore()).toBeNull();
+      expect(source.core.cachedProjects()).toEqual([]);
+    });
+    expect(connections).toBe(2);
   } finally {
     source.stop();
   }

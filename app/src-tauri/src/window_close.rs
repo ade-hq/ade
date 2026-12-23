@@ -1,12 +1,25 @@
-use std::sync::Mutex;
+use std::sync::{
+    Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
-use tauri::{Manager, State, Window, ipc::Channel};
+use ade_platform::APP_OUTLIVES_WINDOW;
+use tauri::{AppHandle, Manager, RunEvent, State, Window, ipc::Channel};
 
-use crate::bridge::Bridge;
+use crate::{bridge::Bridge, window_frame};
+
+/// A quit this soon after a close request that the page has not answered joins that request, as a
+/// double Cmd+Q or the Dock's «Quit» right after it does; a later one passes a page that does not
+/// answer (core-ipc 4.10).
+const QUIT_JOINS_REQUEST: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
-pub struct CloseRequests(Mutex<Watcher>);
+pub struct CloseRequests {
+    watcher: Mutex<Watcher>,
+    /// The app was told to quit and ends once its window has closed (core-ipc 4.10).
+    quitting: AtomicBool,
+}
 
 #[derive(Default)]
 struct Watcher {
@@ -26,14 +39,23 @@ impl CloseRequest {
     fn may_close(&self, now: Instant) -> bool {
         matches!(self, Self::Awaiting(at) if now.duration_since(*at) <= Duration::from_secs(5))
     }
+
+    /// The page was asked less than `QUIT_JOINS_REQUEST` ago and has not answered yet.
+    fn is_fresh(&self, now: Instant) -> bool {
+        matches!(self, Self::Awaiting(at) if now.duration_since(*at) < QUIT_JOINS_REQUEST)
+    }
 }
 
 impl CloseRequests {
+    fn watcher(&self) -> MutexGuard<'_, Watcher> {
+        self.watcher.lock().expect("window close watcher poisoned")
+    }
+
     pub fn ask_webview(&self, stopping: bool) -> bool {
         if stopping {
             return true;
         }
-        let mut watcher = self.0.lock().expect("window close watcher poisoned");
+        let mut watcher = self.watcher();
         let now = Instant::now();
         if matches!(watcher.request, CloseRequest::Answered) {
             return true;
@@ -55,11 +77,101 @@ impl CloseRequests {
         };
         sent
     }
+
+    fn respond(&self, handled: bool) {
+        self.watcher().request = if handled {
+            CloseRequest::Answered
+        } else {
+            CloseRequest::Idle
+        };
+        if !handled {
+            // The window stays, so the quit that asked for its close is over too.
+            self.quitting.store(false, Ordering::Release);
+        }
+    }
+
+    /// Marks the app as quitting. True when the window is to be asked to close now; false when its
+    /// page was just asked and has not answered, since a second close would pass that page by.
+    fn begin_quit(&self, now: Instant) -> bool {
+        self.quitting.store(true, Ordering::Release);
+        !self.watcher().request.is_fresh(now)
+    }
+
+    /// Whether the app goes on without a window, given whether this OS lets it.
+    fn outlives_window(&self, outlives: bool) -> bool {
+        outlives && !self.quitting.load(Ordering::Acquire)
+    }
+
+    /// Forgets the window that closed: the next one watches for its own close.
+    fn reset(&self) {
+        *self.watcher() = Watcher::default();
+        self.quitting.store(false, Ordering::Release);
+    }
+}
+
+/// Closes the window before the app quits, so that the owner's choice for a close holds for a quit
+/// (core-ipc 4.10). True when no window is open: the choice was made when it closed.
+fn may_quit(app: &AppHandle) -> bool {
+    let Some(window) = app.get_webview_window("main") else {
+        return true;
+    };
+    if !app.state::<CloseRequests>().begin_quit(Instant::now()) {
+        // The close under way ends the app once the page has answered it.
+        return false;
+    }
+    // A question of the window cannot be answered in the Dock.
+    let _ = window.unminimize();
+    // Emits CloseRequested first, as the close button does.
+    window.close().is_err()
+}
+
+pub fn watch_quit(app: &AppHandle) {
+    let handle = app.clone();
+    if let Err(error) = ade_platform::on_quit_request(move || may_quit(&handle)) {
+        // The app still quits; it only does not ask.
+        eprintln!("Could not watch for a quit: {error}");
+    }
+}
+
+/// The part of the app's life after its window: it stays in the Dock, opens the window again from
+/// there, and ends when it was told to quit (platform.md 8).
+pub fn run_event(app: &AppHandle, event: &RunEvent) {
+    let requests = app.state::<CloseRequests>();
+    // Only the end of the last window carries no code.
+    if let RunEvent::ExitRequested { code, api, .. } = event
+        && code.is_none()
+        && requests.outlives_window(APP_OUTLIVES_WINDOW)
+    {
+        api.prevent_exit();
+    }
+    if let Some(visible) = ade_platform::dock_click!(event) {
+        open_from_dock(app, visible);
+    }
+}
+
+fn open_from_dock(app: &AppHandle, visible: bool) {
+    if let Some(window) = app.get_webview_window("main") {
+        if !visible {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+        return;
+    }
+    app.state::<CloseRequests>().reset();
+    // A close that stopped the core also kept the closing window from starting it again.
+    let bridge = app.state::<Bridge>();
+    bridge
+        .core_starts
+        .closing_core
+        .store(false, Ordering::Release);
+    if let Err(error) = window_frame::open_waiting(app) {
+        eprintln!("Could not open the window: {error}");
+    }
 }
 
 #[tauri::command]
 pub fn window_watch_close(state: State<'_, CloseRequests>, channel: Channel<()>) {
-    *state.0.lock().expect("window close watcher poisoned") = Watcher {
+    *state.watcher() = Watcher {
         channel: Some(channel),
         request: CloseRequest::Idle,
     };
@@ -67,15 +179,7 @@ pub fn window_watch_close(state: State<'_, CloseRequests>, channel: Channel<()>)
 
 #[tauri::command]
 pub fn window_close_response(state: State<'_, CloseRequests>, handled: bool) {
-    state
-        .0
-        .lock()
-        .expect("window close watcher poisoned")
-        .request = if handled {
-        CloseRequest::Answered
-    } else {
-        CloseRequest::Idle
-    };
+    state.respond(handled);
 }
 
 #[tauri::command]
@@ -112,7 +216,7 @@ pub async fn window_finish_close(
 
 #[cfg(test)]
 mod tests {
-    use super::{CloseRequest, Duration, Instant};
+    use super::{CloseRequest, CloseRequests, Duration, Instant, Ordering};
 
     #[test]
     fn repeated_window_close_is_only_a_fallback_for_an_unanswered_request() {
@@ -124,5 +228,65 @@ mod tests {
         );
         assert!(!CloseRequest::Answered.may_close(second_click));
         assert!(!CloseRequest::Idle.may_close(second_click));
+    }
+
+    #[test]
+    fn the_app_outlives_its_window_until_it_is_told_to_quit() {
+        let requests = CloseRequests::default();
+        assert!(requests.outlives_window(true));
+        assert!(!requests.outlives_window(false));
+        requests.quitting.store(true, Ordering::Release);
+        assert!(!requests.outlives_window(true));
+        requests.respond(true);
+        assert!(!requests.outlives_window(true), "the window is closing");
+    }
+
+    #[test]
+    fn keeping_the_window_takes_the_quit_back() {
+        let requests = CloseRequests::default();
+        requests.quitting.store(true, Ordering::Release);
+        requests.respond(true);
+        requests.respond(false);
+        assert!(requests.outlives_window(true));
+    }
+
+    #[test]
+    fn a_window_opened_again_can_close_before_its_page_watches() {
+        let requests = CloseRequests::default();
+        requests.respond(true);
+        assert!(requests.ask_webview(false), "the first window is closing");
+        requests.reset();
+        assert!(!requests.ask_webview(false));
+    }
+
+    #[test]
+    fn a_second_quit_before_the_answer_waits_for_the_page() {
+        let requests = CloseRequests::default();
+        let asked = Instant::now();
+        requests.watcher().request = CloseRequest::Awaiting(asked);
+        assert!(!requests.begin_quit(asked + Duration::from_millis(300)));
+        assert!(!requests.outlives_window(true), "the app still quits");
+        assert!(
+            requests
+                .watcher()
+                .request
+                .may_close(asked + Duration::from_secs(3)),
+            "the request keeps the time it was made"
+        );
+        requests.respond(true);
+        assert!(requests.begin_quit(asked + Duration::from_millis(600)));
+        assert!(requests.ask_webview(false), "the question stays");
+        assert!(requests.ask_webview(true), "the stop under way goes on");
+    }
+
+    #[test]
+    fn a_quit_still_closes_a_window_whose_page_does_not_answer() {
+        let requests = CloseRequests::default();
+        let asked = Instant::now();
+        requests.watcher().request = CloseRequest::Awaiting(asked);
+        let again = asked + Duration::from_secs(3);
+        assert!(requests.begin_quit(again));
+        assert!(requests.watcher().request.may_close(again));
+        assert!(!requests.outlives_window(true));
     }
 }

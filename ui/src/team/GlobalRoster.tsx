@@ -38,6 +38,7 @@ import {
 import {
   RoleTabHeader,
   roleStateLabel,
+  DeafMark,
   UnreadMail,
 } from "../core/RoleTabHeader";
 import {
@@ -136,6 +137,7 @@ function RosterRow(props: {
       </span>
       <AgentRowName id={nameId} name={props.name}>
         <UnreadMail shown={props.unreadMail} count={props.unreadMailCount} />
+        <DeafMark shown={props.terminal?.deaf} />
         <Show when={props.terminal}>
           {(terminal) => (
             // This roster has no «Запуск не подтверждён» of its own.

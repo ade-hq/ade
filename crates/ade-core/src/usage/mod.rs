@@ -7,6 +7,7 @@ use serde_json::json;
 
 use crate::{
     ipc::{error, internal, not_found, object},
+    pick,
     store::{Store, StoreError, UsageCommit},
     supervisor::{Service, now},
     wire::{
@@ -28,6 +29,7 @@ pub(crate) mod fixture;
 pub(crate) mod forecast;
 mod limits;
 mod outcomes;
+mod pace;
 pub(crate) mod rates;
 mod spend;
 
@@ -99,15 +101,26 @@ impl Service {
         let store = handle.lock().expect("store poisoned");
         let as_of = now();
         let fresh_ms = self.accounts.limits.fresh_ms;
+        let config = &self.platform.paths.dirs().config;
         let mut result = store
             .read_snapshot(|store: &Store| {
-                limits::compute(
+                let mut result = limits::compute(
                     store,
                     args.project_id.as_deref(),
                     as_of,
                     fresh_ms,
                     Some(&self.accounts.limits.qwen_console),
-                )
+                )?;
+                // Nothing is picked by an invalid policy, so there is no pace to show either.
+                if let Ok(policy) = pick::load(config, store) {
+                    let rules = pick::ForNewWorkers {
+                        policy: &policy,
+                        room: self.accounts.limits.room_percent,
+                        at: as_of,
+                    };
+                    pace::add(store, &rules, &mut result)?;
+                }
+                Ok::<_, Fail>(result)
             })
             .map_err(Fail::into_error)?;
         drop(store);
@@ -115,7 +128,7 @@ impl Service {
             .accounts
             .iter_mut()
             .filter(|account| api_grants::applies(account.kind));
-        let mut api_grants = api_grants::read(&self.platform.paths.dirs().config, as_of);
+        let mut api_grants = api_grants::read(config, as_of);
         for account in metered {
             account.api_grant = api_grants.remove(&account.account_id);
         }

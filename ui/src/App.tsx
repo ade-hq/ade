@@ -405,6 +405,7 @@ export function App(props: {
         host.showTerminal(terminalId),
       );
     },
+    project: (projectId) => palette.ctx.do.openProject(projectId, "overview"),
   };
   watchDesktopOpens((address) =>
     clearPage(() => {

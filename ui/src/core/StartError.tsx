@@ -8,6 +8,7 @@ import {
   changedAccount,
   createLaunchPreview,
   details,
+  isPaused,
   launchErrorText,
   type AttemptedLaunch,
 } from "./launch-account";
@@ -79,7 +80,13 @@ function LaunchRefusal(props: {
         when={next()}
         fallback={
           <Show when={planned.preview()}>
-            <p>{text.planNoRoom}</p>
+            <p>
+              {isPaused(planned.preview())
+                ? tabRole()
+                  ? strings.core.paused.noPlan
+                  : strings.core.paused.noPlanHere
+                : text.planNoRoom}
+            </p>
           </Show>
         }
       >

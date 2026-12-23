@@ -1,6 +1,8 @@
 //! Which task folders may go (core-ipc.md 4.4.9), judged on real repositories.
 
+use std::io::Write;
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rusqlite::{Connection, params, types::Value as Sql};
 use serde_json::Value;
@@ -13,6 +15,8 @@ use crate::wire::worktrees::{
     CleanupFolder, CleanupMode, CleanupPlanArgs, CleanupPlanResult, CleanupProjectMode,
     EvidenceKind, FolderHold, FolderReason, PinArgs, RemoveResult,
 };
+
+mod removal;
 
 const MAIN_FILES: [(&str, &str); 2] = [("tracked.txt", "one\n"), ("other.txt", "two\n")];
 
@@ -57,6 +61,17 @@ fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
+/// Some cases need what only some systems can do. The log counts the ones that did not run, past
+/// the test harness, which shows no output of a case that passed.
+pub(super) fn left_out(why: &str) {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    let thread = std::thread::current();
+    let case = thread.name().unwrap_or("a case");
+    let line = format!("\nleft out, {count} so far: {case}: {why}\n");
+    std::io::stderr().write_all(line.as_bytes()).unwrap();
+}
+
 fn id() -> String {
     Uuid::now_v7().to_string()
 }
@@ -99,6 +114,21 @@ impl Case {
             _guard: guard,
             f,
         })
+    }
+
+    fn programs_are_told(&self) -> bool {
+        let told = ade_platform::processes_in(&self.project.canonical_path).is_some();
+        assert!(told || std::env::consts::OS != "linux");
+        told
+    }
+
+    /// For a case that expects a folder which nothing keeps, also not from the automatic pass.
+    fn where_programs_are_told(self) -> Option<Self> {
+        if self.programs_are_told() {
+            return Some(self);
+        }
+        left_out("the system cannot tell which programs work in a folder");
+        None
     }
 
     fn context(&self) -> GitContext<'_> {
@@ -506,7 +536,7 @@ impl Case {
 
 #[test]
 fn rows_1_to_11_each_keep_a_folder_that_nothing_else_keeps() {
-    let Some(case) = Case::new() else {
+    let Some(case) = Case::new().and_then(Case::where_programs_are_told) else {
         return;
     };
     let main = case.refresh().worktrees.remove(0);
@@ -587,6 +617,7 @@ fn rows_1_to_11_each_keep_a_folder_that_nothing_else_keeps() {
 #[test]
 fn rows_12_to_20_each_keep_a_folder_that_nothing_else_keeps() {
     let Some(case) = Case::with_files(&[("tracked.txt", "one\n"), (".gitignore", "*.local\n")])
+        .and_then(Case::where_programs_are_told)
     else {
         return;
     };
@@ -676,6 +707,7 @@ fn rows_12_to_20_each_keep_a_folder_that_nothing_else_keeps() {
 #[test]
 fn the_first_row_that_applies_is_the_one_reason() {
     let Some(case) = Case::with_files(&[("tracked.txt", "one\n"), (".gitignore", "*.local\n")])
+        .and_then(Case::where_programs_are_told)
     else {
         return;
     };
@@ -724,7 +756,7 @@ fn the_first_row_that_applies_is_the_one_reason() {
 /// come back after the window closed.
 #[test]
 fn a_role_of_the_folder_keeps_it_by_its_task_and_by_the_restore_list() {
-    let Some(case) = Case::new() else {
+    let Some(case) = Case::new().and_then(Case::where_programs_are_told) else {
         return;
     };
     let folder = case.done("still-working");
@@ -772,7 +804,7 @@ fn a_role_of_the_folder_keeps_it_by_its_task_and_by_the_restore_list() {
 /// recovery nor the restore list names the role.
 #[test]
 fn a_move_or_a_handover_under_way_keeps_the_folder() {
-    let Some(case) = Case::new() else {
+    let Some(case) = Case::new().and_then(Case::where_programs_are_told) else {
         return;
     };
     let folder = case.done("changing-hands");
@@ -867,7 +899,7 @@ fn a_fact_that_cannot_be_read_keeps_the_folder_and_names_its_row() {
 
 #[test]
 fn a_squash_merge_lets_the_folder_go_only_by_the_receipt_of_its_exact_commit() {
-    let Some(case) = Case::new() else {
+    let Some(case) = Case::new().and_then(Case::where_programs_are_told) else {
         return;
     };
     let folder = case.folder("squashed");
@@ -910,7 +942,7 @@ fn a_squash_merge_lets_the_folder_go_only_by_the_receipt_of_its_exact_commit() {
 /// Merged on the server, and the person has not updated the main branch here.
 #[test]
 fn a_main_branch_that_is_behind_is_told_from_work_that_is_nowhere() {
-    let Some(case) = Case::new() else {
+    let Some(case) = Case::new().and_then(Case::where_programs_are_told) else {
         return;
     };
     let folder = case.folder("behind");
@@ -949,7 +981,7 @@ fn a_main_branch_that_is_behind_is_told_from_work_that_is_nowhere() {
 
 #[test]
 fn a_folder_of_the_remote_main_goes_with_its_branch_while_the_local_main_is_behind() {
-    let Some(case) = Case::new() else {
+    let Some(case) = Case::new().and_then(Case::where_programs_are_told) else {
         return;
     };
     let merged = case.main_left_behind();
@@ -974,7 +1006,7 @@ fn a_folder_of_the_remote_main_goes_with_its_branch_while_the_local_main_is_behi
 
 #[test]
 fn a_commit_that_no_main_branch_has_keeps_the_folder_until_a_fetch_brings_it() {
-    let Some(case) = Case::new() else {
+    let Some(case) = Case::new().and_then(Case::where_programs_are_told) else {
         return;
     };
     let local = case.head(&case.f.repo);
@@ -1088,7 +1120,8 @@ fn a_removal_that_was_cut_off_can_be_ended_unless_something_new_is_there() {
         ("tracked.txt", "one\n"),
         ("other.txt", "two\n"),
         (".gitignore", "target/\ndist/\n*.local\n"),
-    ]) else {
+    ])
+    .and_then(Case::where_programs_are_told) else {
         return;
     };
     let partly = |folder: &Folder| {
@@ -1216,7 +1249,7 @@ fn ignored_case() -> Option<Case> {
 
 #[test]
 fn a_build_folder_goes_by_its_name_and_its_mark_together() {
-    let Some(case) = ignored_case() else {
+    let Some(case) = ignored_case().and_then(Case::where_programs_are_told) else {
         return;
     };
     let folder = case.done("builds");
@@ -1251,7 +1284,7 @@ fn a_build_folder_goes_by_its_name_and_its_mark_together() {
 
 #[test]
 fn a_name_alone_or_a_mark_alone_does_not_make_a_build_folder() {
-    let Some(case) = ignored_case() else {
+    let Some(case) = ignored_case().and_then(Case::where_programs_are_told) else {
         return;
     };
     let folder = case.done("doubtful");
@@ -1288,6 +1321,7 @@ fn a_name_alone_or_a_mark_alone_does_not_make_a_build_folder() {
 #[test]
 fn an_ignored_file_does_not_make_its_folder_an_ignored_one() {
     let Some(case) = Case::with_files(&[(".gitignore", "*.log\n"), ("app/package.json", "{}\n")])
+        .and_then(Case::where_programs_are_told)
     else {
         return;
     };
@@ -1307,7 +1341,9 @@ fn an_ignored_file_does_not_make_its_folder_an_ignored_one() {
 
 #[test]
 fn a_folder_that_ignores_all_of_itself_counts_and_one_that_hides_some_files_does_not() {
-    let Some(case) = Case::with_files(&[("app/package.json", "{}\n")]) else {
+    let Some(case) =
+        Case::with_files(&[("app/package.json", "{}\n")]).and_then(Case::where_programs_are_told)
+    else {
         return;
     };
     let folder = case.done("own-ignore");
@@ -1333,7 +1369,7 @@ fn a_folder_that_ignores_all_of_itself_counts_and_one_that_hides_some_files_does
 /// Somebody works on a package in the place where it is used.
 #[test]
 fn a_repository_of_its_own_in_a_build_folder_keeps_the_task_folder() {
-    let Some(case) = ignored_case() else {
+    let Some(case) = ignored_case().and_then(Case::where_programs_are_told) else {
         return;
     };
     let folder = case.done("own-repository");
@@ -1357,7 +1393,7 @@ fn a_repository_of_its_own_in_a_build_folder_keeps_the_task_folder() {
 
 #[test]
 fn a_mark_that_cannot_be_read_is_no_mark() {
-    let Some(case) = ignored_case() else {
+    let Some(case) = ignored_case().and_then(Case::where_programs_are_told) else {
         return;
     };
     let folder = case.done("unreadable");
@@ -1375,7 +1411,7 @@ fn a_mark_that_cannot_be_read_is_no_mark() {
 
 #[test]
 fn a_link_with_a_build_folders_name_goes_without_its_target() {
-    let Some(case) = ignored_case() else {
+    let Some(case) = ignored_case().and_then(Case::where_programs_are_told) else {
         return;
     };
     let folder = case.done("linked");
@@ -1434,7 +1470,7 @@ fn a_plan_comes_in_pages_and_names_every_folder_once() {
 
 #[test]
 fn a_plan_shows_the_defaults_and_the_stored_pass() {
-    let Some(case) = Case::new() else {
+    let Some(case) = Case::new().and_then(Case::where_programs_are_told) else {
         return;
     };
     let ids = Some(vec![case.done("one").id]);
@@ -1453,6 +1489,50 @@ fn a_plan_shows_the_defaults_and_the_stored_pass() {
     case.sql("UPDATE projects SET cleanup_pass = ?1", [pass.to_string()]);
     let plan = case.plan(ids, None);
     assert_eq!(serde_json::to_value(plan.last_pass).unwrap(), pass);
+}
+
+/// Where the system cannot tell which programs work in a folder, as on macOS, the plan says so. That
+/// holds the folder from the automatic pass, while the person can still remove it.
+#[test]
+fn a_folder_whose_programs_are_unknown_is_left_to_the_person() {
+    let Some(case) = Case::new() else {
+        return;
+    };
+    if case.programs_are_told() {
+        left_out("the system tells which programs work in a folder");
+        return;
+    }
+    let folder = case.done("unknown");
+    let program = Program::start(&folder.path);
+    case.refresh();
+    recover_worktrees_at_startup(&case.context()).unwrap();
+
+    // The plan itself is checked to change nothing, neither on disk nor in the registry.
+    let plan = case.plan(None, None);
+    assert!(!plan.automatic_available);
+    assert_eq!(plan.last_pass, None);
+    case.keeps(
+        &folder,
+        FolderReason::NotChecked,
+        FolderHold::Automatic,
+        json!({"what": "outside_program"}),
+    );
+    for (file, text) in MAIN_FILES {
+        assert_eq!(fs::read_to_string(folder.path.join(file)).unwrap(), text);
+    }
+    assert_eq!(case.branch("unknown"), Some(case.head(&case.f.repo)));
+
+    drop(program);
+    // A reason that holds everybody comes first, so an unknown program hides no work.
+    write(&folder.path.join("notes.txt"), "mine\n");
+    case.keeps_all(
+        &folder,
+        FolderReason::Uncommitted,
+        json!({"modified": 0, "untracked": 1}),
+    );
+    fs::remove_file(folder.path.join("notes.txt")).unwrap();
+    case.remove(&folder).unwrap();
+    assert!(!folder.path.exists());
 }
 
 #[test]

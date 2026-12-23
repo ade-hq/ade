@@ -54,6 +54,36 @@ test("a new session names the plan's account or the person's own", () => {
   expect(launchLine(undefined, "new", "b", name)).toBeUndefined();
 });
 
+test("a paused project is said before the press, with the account or without one", () => {
+  const paused = strings.core.paused;
+  const held = (shown: LaunchPreview): LaunchPreview => ({
+    ...shown,
+    reason: "project_paused",
+  });
+  expect(launchLine(held(preview(null, {})), "new", "b", name)).toBe(
+    paused.starts(text.newChosen("MINE")),
+  );
+  expect(launchLine(held(preview("a")), "resume", "a", name)).toBe(
+    paused.starts(text.same("A")),
+  );
+  expect(launchLine(held(preview(null)), "new", "b", name)).toBe(paused.noPlan);
+  expect(
+    launchLine(held(preview(null)), "new", "b", name, paused.noPlanHere),
+  ).toBe(paused.noPlanHere);
+  expect(
+    launchLine(
+      held(preview(null, { applies: false })),
+      "resume",
+      undefined,
+      name,
+    ),
+  ).toBe(paused.noPlan);
+  expect(planItem(held(preview(null)), name)).toBe(paused.planItem);
+  expect(shownArgs(held(preview(null, {})))).toEqual({
+    expect_account_id: "mine",
+  });
+});
+
 test("the same session says where it goes and what became of the choice", () => {
   const line = (shown: LaunchPreview) => launchLine(shown, "resume", "a", name);
   expect(line(preview("a"))).toBe(text.same("A"));

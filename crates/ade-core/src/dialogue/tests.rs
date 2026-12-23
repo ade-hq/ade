@@ -87,7 +87,8 @@ fn text_of(item: &DialogueItem) -> &str {
     match item {
         DialogueItem::Message { text, .. }
         | DialogueItem::ToolResult { text, .. }
-        | DialogueItem::Error { text, .. } => text,
+        | DialogueItem::Error { text, .. }
+        | DialogueItem::Compaction { text, .. } => text,
         DialogueItem::ToolCall { summary, .. } => summary,
     }
 }
@@ -128,6 +129,7 @@ fn a_recorded_claude_transcript_renders_turns_tool_calls_and_errors() {
             DialogueItem::ToolResult { is_error: true, .. } => "failed",
             DialogueItem::ToolResult { .. } => "result",
             DialogueItem::Error { .. } => "error",
+            DialogueItem::Compaction { .. } => "compaction",
         })
         .collect();
     assert_eq!(
@@ -201,6 +203,7 @@ fn a_recorded_codex_rollout_renders_turns_tool_calls_and_errors() {
             DialogueItem::ToolResult { is_error: true, .. } => "failed",
             DialogueItem::ToolResult { .. } => "result",
             DialogueItem::Error { .. } => "error",
+            DialogueItem::Compaction { .. } => "compaction",
         })
         .collect();
     assert_eq!(
@@ -661,6 +664,7 @@ fn kinds(items: &[DialogueItem]) -> Vec<&'static str> {
             DialogueItem::ToolResult { is_error: true, .. } => "failed",
             DialogueItem::ToolResult { .. } => "result",
             DialogueItem::Error { .. } => "error",
+            DialogueItem::Compaction { .. } => "compaction",
         })
         .collect()
 }
@@ -702,6 +706,36 @@ fn a_recorded_claude_session_shows_a_turn_a_call_a_failed_call_and_an_api_error(
         text_of(&items[11]),
         "API Error: 400 The recorded request was refused by the fake server"
     );
+}
+
+/// Neither the hooks' output nor the summary stands as the person's words.
+#[test]
+fn a_recorded_compaction_is_one_item_that_holds_the_summary() {
+    let recording: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/claude/recorded-compaction.json"
+    ))
+    .unwrap();
+    let read = |rows: &str| {
+        let rows = recording[rows].as_array().unwrap();
+        rows.iter()
+            .flat_map(|row| Claude.decode(row.to_string().as_bytes(), 0))
+            .collect::<Vec<_>>()
+    };
+    let summary =
+        "This session is being continued from a previous conversation. A made-up summary.";
+    let items = read("transcript_auto");
+    assert_eq!(kinds(&items), ["compaction"]);
+    assert_eq!(text_of(&items[0]), summary);
+    // Claude Code records the command below what it did.
+    let items = read("transcript_manual");
+    assert_eq!(kinds(&items), ["compaction", "user"]);
+    assert_eq!(text_of(&items[0]), summary);
+    assert_eq!(text_of(&items[1]), "/compact");
+
+    let command = json!({"type": "user", "message": {"role": "user", "content":
+        "<command-name>/compact</command-name>\n<command-args>keep the plan</command-args>"}});
+    let items = Claude.decode(command.to_string().as_bytes(), 0);
+    assert_eq!(text_of(&items[0]), "/compact keep the plan");
 }
 
 #[test]

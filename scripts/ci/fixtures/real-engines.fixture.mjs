@@ -22,8 +22,8 @@ test("a full run of a branch that changes the local models starts the engines", 
   const changed = ["crates/ade-core/src/local_models/managed.rs"];
   assert.deepEqual(plan("push", changed), {
     linux: true,
-    macos: false,
-    windows: false,
+    macos: true,
+    windows: true,
   });
   assert.equal(plan("workflow_dispatch", []).linux, true);
   assert.ok(paths.includes("crates/ade-core/src/local_models"));
