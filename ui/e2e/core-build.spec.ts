@@ -672,3 +672,29 @@ test("Settings reflects the core's screen-reader preference without reloading", 
   });
   await expect(mode).toBeChecked();
 });
+
+for (const width of [390, 1440]) {
+  test(`probe frame of the window close setting at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 0,
+      folders,
+    });
+    await page.goto("./?section=settings&settings=general");
+    const choices = page.getByRole("radiogroup", { name: "При закрытии окна" });
+    const ask = choices.getByRole("radio", { name: "Спрашивать каждый раз" });
+    await ask.check();
+    await expect(ask).toBeChecked();
+    await choices.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+    await page.screenshot({
+      path: info.outputPath(`ade-583-window-close-ru-${width}.png`),
+      animations: "disabled",
+    });
+  });
+}
