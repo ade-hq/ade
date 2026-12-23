@@ -108,7 +108,8 @@ wire_enum!(AdapterNote {
     ResumeFailed,
     LeaseHeld,
     UsageUnreadable,
-    ManagedDialogue
+    ManagedDialogue,
+    StatuslineUnavailable
 });
 wire_enum!(AdapterErrorCode {
     RoleRunning,

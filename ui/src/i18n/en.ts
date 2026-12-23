@@ -1068,6 +1068,9 @@ export const en = {
       dash: "—",
       default: "Default",
       limitReached: "Reached",
+      /** Always after its label "Limit". */
+      limitUnknown: "unknown",
+      limitUnread: `The limit is unknown: ${appName} could not connect its status line to Claude Code, and limit readings come through it.`,
       lost: "Interrupted",
       starting: "The agent is starting.",
       stopped: "The agent has stopped.",
@@ -1143,6 +1146,27 @@ export const en = {
       idle: "Idle",
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Waiting for the first message",
+      /** ADE-413: the consequence first, then the cause, then what to do. */
+      hookStatus: {
+        chip: "Work not visible",
+        reported: (time: string | null) =>
+          time ? `Session confirmed ${at(time)}` : "Session confirmed",
+        offInSettings: `${appName} cannot see what the agent is doing: hooks are off in Claude Code's settings. Turn them on and restart the agent.`,
+        off: (client: string) =>
+          `${appName} cannot see what the agent is doing: ${client} runs without the ${appName} hooks. Check the ${client} settings and restart the agent.`,
+        tooOld: (client: string) =>
+          `${appName} cannot see what the agent is doing: the ${client} version is too old or unknown. Update ${client} and restart the agent.`,
+        notApproved: `${appName} cannot see what the agent is doing: Codex has not approved ${appName}'s hooks in this account. Follow the agent in its tab.`,
+        notRecognised: `${appName} cannot see what the agent is doing: it could not tell which Codex is running. Install Codex from the official site or through npm and restart the agent.`,
+        unmatched: `${appName} cannot see what the agent is doing: the agent reports another session, not the one ${appName} started. Restart it with a new session.`,
+        silent: `${appName} cannot see what the agent is doing: it has not reported yet. Check its tab.`,
+        causes: "Possible causes",
+        causeList: (client: string) => [
+          "The agent waits for an answer in the folder trust dialog.",
+          `Your organisation's rules or ${client} settings that ${appName} cannot read block the reports.`,
+          "The command that carries the agent's reports did not start.",
+        ],
+      },
       /** ADE-266 B2: the Dialogue's notice in short, while the state is unknown. */
       blocked: {
         missing: "Codex hooks missing",

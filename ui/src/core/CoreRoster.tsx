@@ -32,6 +32,7 @@ import {
   useRoleControl,
 } from "./RoleControl";
 import { roleStateLabel, UnreadMail } from "./RoleTabHeader";
+import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.team;
@@ -152,6 +153,12 @@ function RoleRow(props: {
             shown={props.terminal.unread_mail}
             count={props.terminal.unread_mail_count}
           />
+          <HookStatusChip
+            terminal={props.terminal}
+            launchNoticeShown={
+              unverifiedLaunch(control(), props.terminal.generation) !== null
+            }
+          />
         </AgentRowName>
         <Show when={control()}>
           {(current) => <RoleControlLine control={current()} id={controlId} />}
@@ -214,7 +221,12 @@ function RosterLaunch(props: {
   const control = useRoleControl(() => props.roleId);
   const words = strings.control.role;
   return (
-    <Show when={unverifiedLaunch(control(), props.terminal.generation)}>
+    <Show
+      when={
+        !explainsLaunch(props.terminal) &&
+        unverifiedLaunch(control(), props.terminal.generation)
+      }
+    >
       <div class="roster-launch" data-launch="unverified">
         <span class="agent-row-launch" role="status">
           {words.unverified}

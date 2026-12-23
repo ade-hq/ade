@@ -6185,7 +6185,8 @@ export type Common_AdapterNote =
   | "resume_failed"
   | "lease_held"
   | "usage_unreadable"
-  | "managed_dialogue";
+  | "managed_dialogue"
+  | "statusline_unavailable";
 
 export type Common_AccountGateStop = {
   gate:
