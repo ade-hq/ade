@@ -272,7 +272,7 @@ impl Store {
              JOIN json_each(g.launch, '$.adapter.overloads') entry
              WHERE a.kind = 'subscription' AND (g.ended_at IS NULL OR g.ended_at > ?2)
                AND json_extract(entry.value, '$.at') > ?2
-               AND ?1 = ?1",
+               AND json_extract(entry.value, '$.at') <= ?1",
             [at, at.saturating_sub(CAPACITY_BLOCK_MS)],
             |row| {
                 let Overload { model, effort, at } = from_json(row, "overload")?;

@@ -428,7 +428,7 @@ impl CapacityBlock {
         now: i64,
     ) -> Option<i64> {
         (blocks.into_iter())
-            .filter(|block| block.covers(tuple, effort))
+            .filter(|block| block.at <= now && block.covers(tuple, effort))
             .map(|block| block.at.saturating_add(CAPACITY_BLOCK_MS))
             .filter(|until| *until > now)
             .max()
@@ -1964,11 +1964,10 @@ impl Pick<'_> {
         }
         if new {
             item.blockers.extend(self.burst_blocker(account));
-            // Last, since it is over soonest: the other reasons say more about the account.
-            let overloaded = self.capacity_block(&item);
-            item.blockers
-                .extend(overloaded.map(|until| Blocker::at(OVERLOADED, Some(until))));
         }
+        let overloaded = self.capacity_block(&item);
+        item.blockers
+            .extend(overloaded.map(|until| Blocker::at(OVERLOADED, Some(until))));
         item.read_at = (account.reading.as_ref()).map(|reading| reading.read_at.clone());
         item.windows = windows.into_iter().map(window_use).collect();
         item
