@@ -10,7 +10,7 @@ import { ErrorMessage, Progress, createAction, useCore } from "./parts";
 
 const text = strings.core.newProject;
 
-function NewProjectDialog(props: { core: CoreActions }) {
+function NewProjectDialog(props: { core: CoreActions; hidden: boolean }) {
   const action = createAction(props.core);
   const [path, setPath] = createSignal("");
   const [hintRoot, setHintRoot] = createSignal<string | null>(null);
@@ -52,16 +52,18 @@ function NewProjectDialog(props: { core: CoreActions }) {
 
   return (
     <>
-      <button
-        type="button"
-        class="primary"
-        data-new-project=""
-        disabled={props.core.connection().state !== "live"}
-        onClick={show}
-      >
-        <PlusIcon />
-        {text.title}
-      </button>
+      <Show when={!props.hidden}>
+        <button
+          type="button"
+          class="primary"
+          data-new-project=""
+          disabled={props.core.connection().state !== "live"}
+          onClick={show}
+        >
+          <PlusIcon />
+          {text.title}
+        </button>
+      </Show>
       <dialog
         class="core-dialog"
         aria-labelledby={titleId}
@@ -110,7 +112,11 @@ function NewProjectDialog(props: { core: CoreActions }) {
   );
 }
 
-export function NewProjectButton(props: { fallback: JSX.Element }) {
+export function NewProjectButton(props: {
+  /** Leaves out the button; an open dialog keeps what was typed. */
+  hidden: boolean;
+  fallback: JSX.Element;
+}) {
   const core = useCore();
   return (
     // A core with `create_project` adds through «Новый проект» (projects.md).
@@ -118,7 +124,7 @@ export function NewProjectButton(props: { fallback: JSX.Element }) {
       when={core && !core.creation() ? core : null}
       fallback={props.fallback}
     >
-      {(actions) => <NewProjectDialog core={actions()} />}
+      {(actions) => <NewProjectDialog core={actions()} hidden={props.hidden} />}
     </Show>
   );
 }

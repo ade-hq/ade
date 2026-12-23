@@ -119,6 +119,12 @@ button.primary .icon {
   display: none;
 }
 
+/* Why there is no core takes a row of its own below the whole first one. */
+.topbar-demo:has([data-core="failed"]) {
+  order: 2;
+  flex-basis: 100%;
+}
+
 .topbar-actions {
   display: flex;
   gap: 2px;

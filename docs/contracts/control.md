@@ -366,6 +366,9 @@ The ADE-228 implementation adds `role.set_sandbox` to the operation matrix and t
 
 The local owner gets the Pick operations in §4.3 and the local-owner-only `pick.policy.get`
 and `pick.policy.replace`. A PM manages holds and records exceptions in its own project.
+`account.pace.set` takes the slowdown near a limit off an account, or puts it back. Like every
+`account.*` operation it belongs to the window and the paired phone (§4.4), and a role, a named
+session or an `ade` caller is refused with `owner_only`.
 
 ## 5. Approvals
 
