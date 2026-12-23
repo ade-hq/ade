@@ -26,6 +26,14 @@ import {
   workerTerminal,
 } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import {
+  addLateAnswers,
+  answerIsLate,
+  answerWith,
+  holdAnswers,
+  pressThroughAnswer,
+  publishEvent,
+} from "./support/late-answer";
 
 type Language = "ru" | "en";
 type Preview = Result<"account.plan.preview">;
@@ -1011,6 +1019,65 @@ test("The role form names the account of a first start and sends it", async ({
   expect(sent!.args).not.toHaveProperty("account_id");
   expect(sent!.args).not.toHaveProperty("by_plan");
 });
+
+// ADE-567: the plan gives another account while the start is pressed. The press
+// asks for the account the form showed, the core refuses, the next one agrees.
+for (const width of [390, 1440]) {
+  test(`A new role pressed as the core answers asks for the account it showed, ${width}`, async ({
+    page,
+  }, info) => {
+    await addLateAnswers(page);
+    const view = await open(
+      page,
+      "ru",
+      width,
+      { previews: byPlan, refusals: [accountChanged(planned, own)] },
+      "agents",
+    );
+    const { roleForm, roster } = catalogs.ru.team;
+    await page.getByRole("button", { name: roster.add, exact: true }).click();
+    const form = page.getByRole("form", { name: roleForm.title });
+    await form
+      .getByRole("radio", { name: roleForm.areas.design, exact: true })
+      .check();
+    const field = form.getByRole("combobox", {
+      name: catalogs.ru.terminal.single.account,
+      exact: true,
+    });
+    await expect(field).toContainText(view.words.byPlan(planned.label));
+    const start = form.getByRole("button", {
+      name: roster.live.startShort,
+      exact: true,
+    });
+
+    const op = "account.plan.preview";
+    await answerWith(page, op, preview(own, "start"));
+    await holdAnswers(page, op);
+    await publishEvent(page, "account.updated", 2, { account: chosen });
+    await answerIsLate(page);
+    const moved = await pressThroughAnswer(page, start, async () => {
+      await expect(field).toContainText(view.words.byPlan(own.label));
+      await shot(page, {
+        path: info.outputPath(`ade-567-changed-pressed-ru-${width}.png`),
+      });
+    });
+    await expect(page.getByRole("alert")).toContainText(
+      view.words.changed(planned.label, own.label),
+    );
+    await shot(page, {
+      path: info.outputPath(`ade-567-changed-released-ru-${width}.png`),
+    });
+    expect(moved).toBeLessThan(1);
+
+    await start.click();
+    await expect.poll(view.changed).toEqual(["agent.start", "agent.start"]);
+    const asked = (await view.changes()).map(({ args }) => args);
+    expect(asked).toMatchObject([
+      { expect_account_id: planned.id },
+      { expect_account_id: own.id },
+    ]);
+  });
+}
 
 /** Past the frames in which the app and a palette's arrival settle the focus. */
 const settled = (page: Page) =>

@@ -6,6 +6,8 @@ type LateAnswers = {
   waiting: () => number;
   answer: () => void;
   sent: string[];
+  results: Record<string, object>;
+  publish: (frame: object) => void;
 };
 
 /**
@@ -17,9 +19,16 @@ export async function addLateAnswers(page: Page, first?: string) {
   await page.addInitScript<string | undefined>((name) => {
     type Internals = {
       invoke: (command: string, args: unknown) => Promise<unknown>;
+      transformCallback: (
+        callback: (message: unknown) => void,
+        once?: boolean,
+      ) => number;
     };
+    const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     const sent: string[] = [];
+    const asked = new Map<number, string>();
+    const results: Record<string, object> = {};
     let held: string | undefined = name;
     let waiting: (() => void)[] = [];
     let internals: Internals | undefined;
@@ -35,8 +44,41 @@ export async function addLateAnswers(page: Page, first?: string) {
         for (const send of requests) send();
       },
       sent,
+      results,
+      publish: () => {
+        throw new Error("The core has not answered yet");
+      },
     };
     Object.assign(window, { ADE_LATE_ANSWERS: late });
+    // The page counts the core's messages, so one more takes its place in line.
+    const relay = (callback: (message: unknown) => void) => {
+      let index = 0;
+      const write = (frame: object) => {
+        const body = encoder.encode(JSON.stringify(frame));
+        const message = new Uint8Array(body.length + 1);
+        message.set(body, 1);
+        callback({ index: index++, message });
+      };
+      return (raw: unknown) => {
+        const message = (raw as { message?: unknown } | null)?.message;
+        if (!(message instanceof Uint8Array)) {
+          callback(raw);
+          return;
+        }
+        late.publish = write;
+        const frame =
+          message[0] === 0
+            ? (JSON.parse(decoder.decode(message.subarray(1))) as {
+                t: string;
+                id: number;
+              })
+            : undefined;
+        const op = frame?.t === "res" ? asked.get(frame.id) : undefined;
+        if (frame && op && results[op])
+          write({ ...frame, ok: true, result: results[op] });
+        else callback({ index: index++, message });
+      };
+    };
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       configurable: true,
       enumerable: true,
@@ -45,12 +87,17 @@ export async function addLateAnswers(page: Page, first?: string) {
         const invoke = bridge.invoke.bind(bridge);
         internals = {
           ...bridge,
+          transformCallback: (callback, once) =>
+            bridge.transformCallback(relay(callback), once),
           invoke(command, args) {
             if (command !== "core_send") return invoke(command, args);
-            const { op } = JSON.parse(
+            const { op, id } = JSON.parse(
               decoder.decode((args as Uint8Array).subarray(1)),
-            ) as { op?: string };
-            if (op) sent.push(op);
+            ) as { op?: string; id: number };
+            if (op) {
+              sent.push(op);
+              asked.set(id, op);
+            }
             if (!op || op !== held) return invoke(command, args);
             waiting.push(() => void invoke(command, args));
             return Promise.resolve(null);
@@ -69,6 +116,28 @@ export const holdAnswers = (page: Page, op: string) =>
     op,
   );
 
+/** What the core says to `op` from now on, in place of the fixture's own words. */
+export const answerWith = (page: Page, op: string, result: object) =>
+  page.evaluate(
+    ({ op, result }) => {
+      (window as unknown as LateWindow).ADE_LATE_ANSWERS.results[op] = result;
+    },
+    { op, result },
+  );
+
+/** An event of the core; `ev` is higher than any before it. */
+export const publishEvent = (
+  page: Page,
+  name: string,
+  ev: number,
+  data: object,
+) =>
+  page.evaluate(
+    (frame) =>
+      (window as unknown as LateWindow).ADE_LATE_ANSWERS.publish(frame),
+    { t: "evt", sub: 1, ev, name, data },
+  );
+
 /** The form has asked, and its answer is on the way. */
 export const answerIsLate = (page: Page) =>
   expect
@@ -78,6 +147,12 @@ export const answerIsLate = (page: Page) =>
       ),
     )
     .toBeGreaterThan(0);
+
+/** The held answers come, and later ones are not held. */
+export const releaseAnswers = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as LateWindow).ADE_LATE_ANSWERS.answer(),
+  );
 
 export const sentTimes = (page: Page, op: string) =>
   page.evaluate(
