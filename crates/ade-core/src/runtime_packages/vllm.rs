@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use super::Failure;
 
+pub mod launch;
+pub mod output;
+pub mod placement;
 #[cfg(test)]
 mod tests;
 
