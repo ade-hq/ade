@@ -259,7 +259,7 @@
 }
 
 .usage-limit:has(> .usage-chip[data-slowed]) > .usage-limit-text {
-  grid-column: 2;
+  grid-area: 2 / 2;
   margin-inline-end: var(--space-3);
 }
 
