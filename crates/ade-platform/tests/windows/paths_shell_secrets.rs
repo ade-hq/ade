@@ -336,8 +336,9 @@ fn windows_env_registry_refresh() {
     });
 }
 
-/// 5.2: every shell in the list is there and starts in the base environment, PowerShell comes
-/// first, and Git Bash is Git's own and not WSL's `bash.exe`.
+/// 5.2: every shell in the list is there and starts in the base environment. PowerShell 7 comes
+/// first where it is installed, else Windows PowerShell, and the first is the default. Git Bash is
+/// Git's own and not WSL's `bash.exe`.
 #[test]
 fn windows_shells_start() {
     bounded("windows_shells_start", || {
@@ -346,10 +347,14 @@ fn windows_shells_start() {
         let kinds: Vec<&ShellKind> = shells.iter().map(|shell| &shell.kind).collect();
         assert!(kinds.contains(&&ShellKind::WindowsPowerShell), "{kinds:?}");
         assert!(kinds.contains(&&ShellKind::Cmd), "{kinds:?}");
-        assert!(
-            matches!(kinds[0], ShellKind::Pwsh | ShellKind::WindowsPowerShell),
-            "{kinds:?}"
-        );
+        let first = if kinds.contains(&&ShellKind::Pwsh) {
+            ShellKind::Pwsh
+        } else {
+            ShellKind::WindowsPowerShell
+        };
+        assert_eq!(kinds[0], &first, "{kinds:?}");
+        let default = env.platform.shells.default_shell().expect("default shell");
+        assert_eq!(default, shells[0]);
         let files = std::env::var_os("ProgramFiles").expect("ProgramFiles");
         for (kind, file) in [
             (ShellKind::Pwsh, r"PowerShell\7\pwsh.exe"),
