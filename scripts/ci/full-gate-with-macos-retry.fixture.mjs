@@ -115,6 +115,7 @@ for (const [runId, macOSId] of [
     for (const name of [
       "Unit tests (core library)",
       "Unit tests (core library, loopback)",
+      "Unit tests (core library tasks, loopback)",
     ]) {
       const library = { ...unit, id: 1, name };
       assert.equal(selectUnassignedMacOS([...jobs, library], attempt), macOS);

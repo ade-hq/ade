@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { parse } from "yaml";
 import { findReusableQuickRun } from "../quick-evidence.mjs";
-import { rustTestCommands } from "../rust-tests.mjs";
+import { compareParts, rustTestCommands } from "../rust-tests.mjs";
 
 const repository = "ade-hq/ade";
 const sha = "a".repeat(40);
@@ -39,6 +39,10 @@ const jobs = Object.entries({
   "Unit tests (core library, loopback)": [
     "Build web assets",
     "Run the core library's Rust loopback tests",
+  ],
+  "Unit tests (core library tasks, loopback)": [
+    "Build web assets",
+    "Run the core library's Rust loopback tests of tasks",
   ],
   "Unit tests (loopback and desktop)": [
     "Build web assets",
@@ -98,6 +102,7 @@ test("reused quick checks and full checks have the same commands and step limits
         "Run the core library's Rust tests",
         "Run the other Rust workspace tests",
         "Run the core library's Rust loopback tests",
+        "Run the core library's Rust loopback tests of tasks",
         "Run the other Rust loopback tests and the desktop tests",
         "Prove the local-test guard",
       ],
@@ -141,7 +146,7 @@ test("require a successful push from the exact branch, commit and workflow", () 
 test("a docs-only result, missing job, skipped step or partial listing cannot replace checks", () => {
   assert.equal(evidence(run, jobs, jobs.length + 1), "");
   const units = jobs.filter(({ name }) => name.startsWith("Unit tests"));
-  assert.equal(units.length, 4);
+  assert.equal(units.length, 5);
   for (const unit of units) {
     assert.equal(
       evidence(
@@ -257,7 +262,8 @@ test("the parts of the Rust tests cover each target once", () => {
       ["--workspace", ...features, "--doc"],
       ["-p", "other", "--lib"],
     ],
-    "loopback-library": [[...loopback, "--lib"]],
+    "loopback-library": [[...loopback, "--lib", "--", "--skip", "tasks::"]],
+    "loopback-tasks": [[...loopback, "--lib", "--", "tasks::"]],
     "loopback-rest": [
       [
         ...loopback,
@@ -269,4 +275,45 @@ test("the parts of the Rust tests cover each target once", () => {
       [...loopback, "--doc"],
     ],
   });
+});
+
+// What libtest does with the arguments after `--` that the two parts use.
+function selected(whole, args) {
+  const [first, second] = args.slice(args.indexOf("--") + 1);
+  return whole.filter((name) =>
+    first === "--skip" ? !name.includes(second) : name.includes(first),
+  );
+}
+
+test("the two parts of the loopback library run each test of the whole list once", () => {
+  const whole = [
+    "cli::tasks::brief::tests::a_brief",
+    "git::tests::a_worktree",
+    "ipc::control::tests::a_call",
+    "tasks::tests::merge::a_merge",
+    "tasks_of_a_later_module::tests::a_test",
+  ];
+  const commands = rustTestCommands({
+    packages: [{ name: "ade-core", targets: [] }],
+  });
+  const parts = ["loopback-library", "loopback-tasks"].map((part) => {
+    assert.equal(commands[part].length, 1);
+    return selected(whole, commands[part][0]);
+  });
+  assert.deepEqual(
+    parts.map((part) => part.length),
+    [3, 2],
+  );
+  assert.deepEqual(compareParts(whole, parts), { lost: [], doubled: [] });
+
+  const [library, tasks] = parts;
+  assert.deepEqual(compareParts(whole, [library.slice(1), tasks]), {
+    lost: ["git::tests::a_worktree"],
+    doubled: [],
+  });
+  assert.deepEqual(compareParts(whole, [[...library, tasks[0]], tasks]), {
+    lost: [],
+    doubled: ["cli::tasks::brief::tests::a_brief"],
+  });
+  assert.throws(() => compareParts([], [[], []]), /the list of tests is empty/);
 });
