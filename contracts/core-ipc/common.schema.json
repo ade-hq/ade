@@ -2137,6 +2137,7 @@
         "account_move_blocked": {
           "$ref": "#/$defs/AccountMoveBlocked"
         },
+        "waits": { "$ref": "#/$defs/Waits" },
         "restore_limit": {
           "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",
           "type": "object",
@@ -3907,6 +3908,17 @@
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "unavailable"] }
       }
+    },
+    "Waits": {
+      "description": "agents feature: what this role tab waits for the person with (docs/contracts/waiting.md). Absent when nothing waits.",
+      "type": "object",
+      "required": ["id", "reason", "since"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "reason": { "enum": ["permission", "question", "hooks_question", "limit", "move_blocked", "start_unconfirmed"] },
+        "since": { "$ref": "#/$defs/Timestamp" }
+      },
+      "additionalProperties": false
     },
     "AccountMoveBlocked": {
       "description": "An automatic move that found no target (accounts.md 5.3). No move starts and no target account exists; the session stays as the client left it.",

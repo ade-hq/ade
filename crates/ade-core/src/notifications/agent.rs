@@ -15,8 +15,9 @@ use serde_json::json;
 use super::{Episode, Message, Reason, Signal, Typed, turns::Turns};
 use crate::{
     agents::{
+        managed::QUESTION_TOOL,
         prompt_text,
-        waits::{self, Asked, Tab},
+        waits::{self, Tab},
     },
     claude::Generation,
     lan::records,
@@ -77,8 +78,12 @@ struct Activity {
     /// The person typed after the last permission request.
     answered: bool,
     asked_again_at: Option<i64>,
+    /// The open request of a raw terminal is Claude Code's question tool.
+    question: bool,
     /// The waits already told: one can go and come back, as a limit does while its tab is read.
     told: BTreeSet<String>,
+    /// The wait the tab was last published with.
+    shown: Option<(String, WaitReason)>,
     next_look: Instant,
     /// OpenCode sends no reports: its last turn's start and end, as the state shows them.
     seen_turn: (Option<i64>, Option<i64>),
@@ -136,7 +141,9 @@ impl Agent {
                 turns: Turns::default(),
                 answered: false,
                 asked_again_at: None,
+                question: false,
                 told: BTreeSet::new(),
+                shown: None,
                 next_look: Instant::now(),
                 seen_turn: (None, None),
             }),
@@ -150,9 +157,10 @@ impl Agent {
         activity.answered = true;
     }
 
-    pub(crate) fn asked_again_at(&self) -> Option<i64> {
+    /// When the terminal asked again, and whether its request is a question.
+    pub(crate) fn asked_in_terminal(&self) -> (Option<i64>, bool) {
         let activity = self.activity.lock().expect("agent activity poisoned");
-        activity.asked_again_at
+        (activity.asked_again_at, activity.question)
     }
 
     /// The caller holds the tab's lifecycle lock and not the store's.
@@ -230,10 +238,7 @@ impl Agent {
         let Some(shared) = service.store_handle() else {
             return;
         };
-        let asked = Asked {
-            again_at: self.asked_again_at(),
-            ..Asked::default()
-        };
+        let asked = service.pty.asked(&self.terminal, self.generation);
         let (adapter, wait) = {
             let store = shared.lock().expect("store poisoned");
             let Some(adapter) = self.adapter(&store) else {
@@ -252,9 +257,21 @@ impl Agent {
             };
             (adapter, wait)
         };
+        let changed = {
+            let id = wait.as_ref().map(|wait| (wait.id.clone(), wait.reason));
+            let mut activity = self.activity.lock().expect("agent activity poisoned");
+            activity.shown != id && {
+                activity.shown = id;
+                true
+            }
+        };
+        if changed {
+            service.pty.wait_changed(&self.terminal, self.generation);
+        }
         if let Some(wait) = wait
             // The core holds these itself and tells each as it comes.
-            && !(self.dialogue && wait.reason == WaitReason::Permission)
+            && !(self.dialogue
+                && matches!(wait.reason, WaitReason::Permission | WaitReason::Question))
         {
             self.tell(service, &wait);
         }
@@ -384,12 +401,19 @@ impl Agent {
             return;
         }
         if self.role {
-            if report.event.as_deref() == Some("PermissionRequest") {
-                let mut activity = self.activity.lock().expect("agent activity poisoned");
-                if std::mem::take(&mut activity.answered) {
-                    activity.asked_again_at = Some(now());
-                }
+            let event = report.event.as_deref();
+            let asks = event == Some("PermissionRequest");
+            let mut activity = self.activity.lock().expect("agent activity poisoned");
+            // Notifications and the status line come beside an open request and leave it open.
+            if report.source == AdapterReportSource::ClaudeHook && event != Some("Notification") {
+                let tool = report.payload.get("tool_name");
+                activity.question =
+                    asks && tool.and_then(serde_json::Value::as_str) == Some(QUESTION_TOOL);
             }
+            if asks && std::mem::take(&mut activity.answered) {
+                activity.asked_again_at = Some(now());
+            }
+            drop(activity);
             self.follow_turn(service, report);
         }
         if let Some(signal) = classify(report) {

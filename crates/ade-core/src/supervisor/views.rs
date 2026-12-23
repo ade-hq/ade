@@ -293,6 +293,7 @@ pub(crate) fn terminal(
     Ok(Terminal {
         accounts: None,
         account_move_blocked: None,
+        waits: None,
         restore_limit: None,
         return_stop_pending: false,
         unread_mail: false,

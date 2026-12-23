@@ -5,11 +5,12 @@ use crate::{
     ipc::object,
     wire::{
         agents::{AdapterReportSource, AdapterState, ReportArgs},
-        terminals::State,
+        terminals::{State, WaitReason},
     },
 };
 
 const PERMISSION: &str = "notifications.owner_permission";
+const QUESTION: &str = "notifications.owner_question";
 const LIMIT: &str = "notifications.owner_limit";
 const TURN_ENDED: &str = "notifications.turn_ended";
 
@@ -64,9 +65,11 @@ impl Agent {
         self.report(core, "Interrupt", payload);
     }
 
-    /// The state the clients are shown, and whether the rule sees a wait in it.
-    fn state(&self, core: &Core) -> (AdapterState, bool) {
-        let shared = core.service().store_handle().unwrap();
+    /// The state the clients are shown, and what the rule sees in it.
+    fn state(&self, core: &Core) -> (AdapterState, Option<WaitReason>) {
+        let service = core.service();
+        let asked = service.pty.asked(&self.terminal, 1);
+        let shared = service.store_handle().unwrap();
         let store = shared.lock().unwrap();
         let adapter = store.claude_generation(&self.terminal, 1).unwrap().unwrap();
         let tab = waits::Tab {
@@ -75,10 +78,10 @@ impl Agent {
             state: State::Running,
             generation: 1,
             binding: &adapter.binding,
-            asked: waits::Asked::default(),
+            asked,
         };
         let wait = waits::read(&store, &tab, crate::supervisor::now()).unwrap();
-        (adapter.binding.state, wait.is_some())
+        (adapter.binding.state, wait.map(|wait| wait.reason))
     }
 
     fn types(&self, core: &Core, line: &str) {
@@ -184,20 +187,32 @@ async fn an_interrupted_request_waits_no_longer_and_an_interrupted_answer_is_not
 
     let question = json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": []}});
     pm.report(&core, "PermissionRequest", question);
-    wait_until_told(&core, PERMISSION, 1).await;
-    assert_eq!(pm.state(&core), (AdapterState::WaitingApproval, true));
+    wait_until_told(&core, QUESTION, 1).await;
+    assert_eq!(
+        pm.state(&core),
+        (AdapterState::WaitingApproval, Some(WaitReason::Question))
+    );
     pm.interrupted(&core, "permission_denied");
-    assert_eq!(pm.state(&core), (AdapterState::WaitingInput, false));
+    assert_eq!(pm.state(&core), (AdapterState::WaitingInput, None));
 
+    // The next request is no question, and Claude's own notification does not make it one.
+    let request = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+    pm.report(&core, "PermissionRequest", request);
+    let reminder = json!({"notification_type": "permission_prompt"});
+    pm.report(&core, "Notification", reminder);
+    wait_until_told(&core, PERMISSION, 1).await;
+    let asks = (AdapterState::WaitingApproval, Some(WaitReason::Permission));
+    assert_eq!(pm.state(&core), asks);
+    pm.interrupted(&core, "permission_denied");
     pm.types(&core, "How is it going?");
     pm.report(
         &core,
         "UserPromptSubmit",
         json!({"prompt": "How is it going?"}),
     );
-    assert_eq!(pm.state(&core), (AdapterState::Running, false));
+    assert_eq!(pm.state(&core), (AdapterState::Running, None));
     pm.interrupted(&core, "stop");
-    assert_eq!(pm.state(&core), (AdapterState::WaitingInput, false));
+    assert_eq!(pm.state(&core), (AdapterState::WaitingInput, None));
     assert_eq!(told(&core, TURN_ENDED), 0);
-    assert_eq!(told(&core, PERMISSION), 1);
+    assert_eq!((told(&core, QUESTION), told(&core, PERMISSION)), (1, 1));
 }

@@ -47,7 +47,7 @@ const PART_BYTES: usize = 64 * 1024;
 const FIELD_BYTES: usize = 1024;
 const FIELD_LIMIT: usize = 32;
 const OWN_ANSWER_CHARS: usize = 4096;
-const QUESTION_TOOL: &str = "AskUserQuestion";
+pub(crate) const QUESTION_TOOL: &str = "AskUserQuestion";
 const MAIL_PROMPT: &str =
     "ADE inbox notice: You have unread role mail. Read it with `ade mail inbox`.";
 

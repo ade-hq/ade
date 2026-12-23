@@ -24,7 +24,7 @@ const RESUME_BOUND: i64 = 60_000;
 pub(crate) struct Asked {
     /// The id that a managed dialogue has for its request.
     pub request: Option<String>,
-    /// The request is Claude Code's question tool. Known only in a managed dialogue.
+    /// The request is Claude Code's question tool.
     pub question: bool,
     /// When a raw terminal asked again after the person had answered there.
     pub again_at: Option<i64>,

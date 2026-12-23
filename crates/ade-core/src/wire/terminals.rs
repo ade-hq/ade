@@ -92,6 +92,8 @@ pub struct Terminal {
     pub accounts: Option<Vec<super::accounts::AccountBinding>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_move_blocked: Option<super::accounts::AccountMoveBlocked>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Waits>,
     /// The role generation stayed stopped at the account limit after restore.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_limit: Option<RestoreLimit>,
@@ -147,6 +149,7 @@ impl Terminal {
         if !agents {
             self.agent = None;
             self.hand_session = None;
+            self.waits = None;
             self.return_stop_pending = false;
             self.unread_mail = false;
             self.unread_mail_count = None;
