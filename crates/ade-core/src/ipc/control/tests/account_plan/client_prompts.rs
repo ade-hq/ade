@@ -73,16 +73,22 @@ async fn the_answer_is_of_the_account_that_the_start_would_take() {
     assert_no_launch(&core);
     assert_eq!(choices(&core), before);
 
-    // A role answers for its own next start.
-    let args = start_args(&pair, "worker");
+    // A role answers for its own account, not for the one that the project's next role would take.
+    fs::write(pair.second.home.join("settings.json"), "{}").unwrap();
+    let mut args = start_args(&pair, "worker");
+    args["account_id"] = json!(pair.second.id);
     let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_account(ok(&response), &pair.second);
     let role = ok(&response)["role"]["id"].clone();
     last_launch(&core);
     let before = choices(&core);
     let its = new(json!({"role_id":role}));
-    assert_eq!(prompts(&mut owner, its.clone()).await, "does_not_ask");
+    assert_eq!(prompts(&mut owner, its.clone()).await, "reviews");
+    assert_eq!(prompts(&mut owner, new(json!({}))).await, "does_not_ask");
+    no_prompts(&pair.second);
     fs::write(pair.first.home.join("settings.json"), "{}").unwrap();
-    assert_eq!(prompts(&mut owner, its).await, "reviews");
+    assert_eq!(prompts(&mut owner, its).await, "does_not_ask");
+    assert_eq!(prompts(&mut owner, new(json!({}))).await, "reviews");
     assert_eq!(choices(&core), before);
 
     let told = format!("{:?}", core.trace.0.lock().unwrap());
