@@ -33,6 +33,7 @@ import { readBar } from "./refresh";
 import {
   classWindow,
   clientName,
+  paceText,
   readingText,
   rowWindow,
   shareText,
@@ -122,6 +123,19 @@ function StaleChip(props: { account: LimitsAccount }) {
   return (
     <Show when={props.account.reading.state === "stale"}>
       <span class="usage-chip">{text.stale}</span>
+    </Show>
+  );
+}
+
+/** Why the account is slowed down now; nothing from a core without the pace. */
+const slowdowns = (account: LimitsAccount) => account.pace?.reasons ?? [];
+
+function SlowedChip(props: { account: LimitsAccount }) {
+  return (
+    <Show when={slowdowns(props.account).length > 0}>
+      <span class="usage-chip" data-slowed>
+        {text.pace.slowed}
+      </span>
     </Show>
   );
 }
@@ -336,12 +350,27 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
                         window={window}
                         muted={current().state === "stale"}
                         detail
+                        paced={slowdowns(props.account).some(
+                          ({ reason, window: name }) =>
+                            reason === "weekly_pace" && name === window.name,
+                        )}
                       />
                     </div>
                   </li>
                 )}
               </For>
             </ul>
+            <Show when={slowdowns(props.account).length > 0}>
+              <ul class="usage-slowdowns">
+                <For each={slowdowns(props.account)}>
+                  {(reason) => (
+                    <li data-slowdown={reason.reason}>
+                      {paceText(reason, current().windows)}
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
             <p class="usage-facts">
               <span>{text.source(text.sources[current().source])}</span>{" "}
               <span>{text.readAt(current().read_at)}</span>{" "}
@@ -555,6 +584,7 @@ function AccountLine(props: RowProps & { cut: Cut }) {
           <span class="usage-limit-text">{busy() ? text.reading : said()}</span>
         </Show>
         <StaleChip account={props.account} />
+        <SlowedChip account={props.account} />
       </Control>
       <AccountObservations account={props.account} />
       <Show when={!expandable() && grantUpdate(props.account)}>
@@ -754,6 +784,7 @@ function AccountCells(
               {clientName(props.account.client)}
             </span>
           </Control>
+          <SlowedChip account={props.account} />
           <Show when={!budgetInWindowCells()}>
             <AccountObservations account={props.account} />
           </Show>

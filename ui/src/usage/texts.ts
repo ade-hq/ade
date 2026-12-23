@@ -5,6 +5,7 @@ import type {
   Common_UsageCoverage,
   Common_UsageLimitShare,
   Common_UsageLimitWindow,
+  Common_UsagePaceReason,
 } from "../ipc/wire.generated";
 import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
@@ -164,6 +165,38 @@ export function readingText(
     text: limits.why[reading.why],
     detail: null,
   };
+}
+
+/** «Новым агентам осталось 38 %» beside a window; null where nobody knows. */
+export function roomText(window: LimitWindow): string | null {
+  const room = window.room_percent;
+  if (room === undefined) return null;
+  return room > 0
+    ? limits.pace.room(strings.portion(room, 100))
+    : limits.pace.noRoom;
+}
+
+/** Why new agents leave the account alone, what that changes and until when;
+ * null for a weekly pace whose times the core left out. */
+export function paceText(
+  reason: Common_UsagePaceReason,
+  windows: readonly LimitWindow[],
+): string | null {
+  const { pace } = limits;
+  const shown = windows.find((window) => window.name === reason.window);
+  const name = shown ? windowName(shown, windows) : reason.window;
+  const used = strings.percentOf(reason.used_percent);
+  const until = pace.until(reason.until);
+  switch (reason.reason) {
+    case "claude_week_spare":
+      return pace.claude_week_spare(used, until);
+    case "weekly_pace":
+      return reason.runs_out_at && reason.until
+        ? pace.weekly_pace(reason.runs_out_at, reason.until)
+        : null;
+    default:
+      return pace[reason.reason](name, used, until);
+  }
 }
 
 /** The subscription's ceiling, or a project's share, with when it lifts. */

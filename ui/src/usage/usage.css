@@ -251,6 +251,16 @@
   grid-area: 1 / 4;
 }
 
+/* On the line of the reset, so the name keeps its room above. */
+.usage-limit > .usage-chip[data-slowed] {
+  grid-area: 2 / 3 / auto / -1;
+  justify-self: end;
+}
+
+.usage-limit:has(> .usage-chip[data-slowed]) > .usage-limit-text {
+  grid-column: 2;
+}
+
 .usage-limit-value {
   grid-area: 1 / 3;
   display: grid;
@@ -517,9 +527,20 @@
   opacity: 0.6;
 }
 
-.usage-window-text {
+:is(.usage-window-text, .usage-window-room) {
   color: var(--text-muted);
   font-size: var(--text-xs);
+}
+
+.usage-slowdowns {
+  display: grid;
+  gap: var(--space-1);
+}
+
+/* Under the name, from the edge of its letters. */
+.usage-table th > .usage-chip[data-slowed] {
+  display: inline-block;
+  margin-inline-start: calc(1.25rem + var(--space-2));
 }
 
 .usage-facts {
