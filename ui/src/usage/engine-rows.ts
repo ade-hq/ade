@@ -68,8 +68,7 @@ export function simpleRows(rows: readonly EngineRow[]) {
  * and nothing when it has none (local-engines.md 1.2, 1.3 and 7).
  */
 export function engineOffer(row: EngineRow): EngineOffer {
-  if (!serving(row) || row.refusal !== null || row.backend === null)
-    return noOffer;
+  if (!serving(row) || row.backend === null) return noOffer;
   const installs = row.install === "installing" || installRunning(row.progress);
   const busy = installs || row.transition !== undefined;
   const path = (accelerated: boolean): EnginePath | null =>
@@ -83,7 +82,10 @@ export function engineOffer(row: EngineRow): EngineOffer {
   return {
     install: row.install === "not_installed" && !busy ? path(true) : null,
     cancel: installs && row.progress?.phase !== "cancelling",
-    run: built && !running && !busy ? path(onCard(row.placement)) : null,
+    run:
+      row.refusal === null && built && !running && !busy
+        ? path(onCard(row.placement))
+        : null,
     stop: running && !busy,
   };
 }
@@ -95,7 +97,7 @@ export function engineOffer(row: EngineRow): EngineOffer {
  * (local-engines.md 1.3, ADE-24).
  */
 function onCard(placement: EnginePlacement | undefined) {
-  return !placement?.refusal && placement?.requested?.devices.length !== 0;
+  return !placement?.refusal;
 }
 
 function samePlacement(first: Placement, second: Placement) {

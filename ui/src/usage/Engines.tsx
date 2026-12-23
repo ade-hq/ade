@@ -94,7 +94,13 @@ function RowMetadata(props: { row: EngineRow; brief?: boolean }) {
       <span data-install={props.row.install}>
         {text.install[props.row.install]}
       </span>
-      <Show when={!props.brief && props.row.version}>
+      <Show
+        when={
+          !props.brief &&
+          (props.row.version ??
+            (props.row.install === "staged" ? props.row.platform : null))
+        }
+      >
         {(version) => <span data-version="">{text.version(version())}</span>}
       </Show>
       <Show
@@ -386,7 +392,7 @@ function EngineItem(props: {
             <Show when={installRunning(progress())}>
               <progress
                 aria-labelledby={rowId(props.row)}
-                max={Math.max(1, progress().total_bytes)}
+                max={Math.max(1, progress().total_bytes) * 2}
                 value={progress().downloaded_bytes}
               />
               <p class="muted">
@@ -422,10 +428,10 @@ export function Engines(props: {
         <h3 id="engines-title">{text.title}</h3>
         <p class="muted engines-intro">{text.intro}</p>
         <ul class="engines-rows">
-          <For each={rows()} keyed={rowId}>
+          <For each={rows()}>
             {(row) => (
               <EngineItem
-                row={row()}
+                row={row}
                 devices={props.devices ?? []}
                 size={props.size}
                 models={props.models}

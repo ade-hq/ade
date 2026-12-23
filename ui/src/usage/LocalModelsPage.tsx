@@ -470,8 +470,7 @@ export function LocalModelsPage(props: { title: string }) {
         (row) =>
           row.install === "installing" ||
           installRunning(row.progress) ||
-          row.transition ||
-          row.process === "running",
+          row.transition,
       ),
     ),
   );

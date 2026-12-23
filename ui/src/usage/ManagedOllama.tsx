@@ -47,7 +47,7 @@ export function ManagedOllama(props: {
   // installed Ollama that is not running, stopped or after a failed start, is
   // offered Start, not Install (ADE-24).
   const installedIdle = () =>
-    props.row?.install === "installed" && props.row.process !== "running";
+    props.row?.install === "installed" && props.row.process === "stopped";
   const running = () => props.engine.process.state === "running";
   const crashed = () => props.engine.process.state === "crashed";
   const staged = () => props.engine.staged_version;
