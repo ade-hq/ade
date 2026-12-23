@@ -220,7 +220,10 @@ impl Store {
                 .role_session(terminal)?
                 .filter(|session| session.client == state.binding.client);
         }
-        let boundaries = if state.binding.session_mode == AdapterSessionMode::Resume {
+        // OpenCode keeps its sessions in the account's database, so there is no file to read on from.
+        let boundaries = if state.binding.session_mode == AdapterSessionMode::Resume
+            && state.binding.client != AccountClient::OpenCode2
+        {
             let id = state
                 .binding
                 .session
