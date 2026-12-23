@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// How long the client reports nothing and the tab puts out nothing before the role is deaf.
-const QUIET_MS: i64 = 60_000;
+const QUIET_MS: i64 = 30_000;
 
 #[derive(Default)]
 pub(super) struct OpenWait {
