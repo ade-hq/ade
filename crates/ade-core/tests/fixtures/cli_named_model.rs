@@ -16,14 +16,14 @@ fn plan_owner(core: &Core<'_>) -> Owner {
     };
     owner.send(&json!({"t":"hello","protocol":{"versions":[1]},
                       "client":{"name":"ade-test","version":"1"},
-                      "features":["agents","accounts","usage","control","tasks","account_plan"],
+                      "features":["agents","accounts","usage","control","tasks","account_plan","pick"],
                       "auth":{"scheme":"peer"}}));
     assert_eq!(owner.receive()["t"], "welcome");
     owner
 }
 
-/// Event: a lead starts a worker with `ade` on a pair of its own, and then on a model for which
-/// the plan has no account.
+/// Event: a lead starts a worker with `ade` on a pair of its own, then on a model for which the
+/// plan has no account, and then on the short name of a family with a paused model.
 #[test]
 fn role_start_runs_on_the_named_model_or_says_why_not() {
     if !waiting::in_delegated_scope(
@@ -88,4 +88,23 @@ fn role_start_runs_on_the_named_model_or_says_why_not() {
     assert_eq!(candidates.len(), 1, "{refused}");
     assert_eq!(candidates[0]["model"], "gpt-6.2-sol", "{refused}");
     assert_eq!(candidates[0]["reasons"], json!(["no_account_in_plan"]));
+
+    let mut pause = |models: Value| {
+        let saved = planner.call("pick.policy.get", json!({}), None);
+        let mut policy = saved["policy"].clone();
+        policy["paused_models"] = models;
+        let args = json!({"policy":policy, "expected_revision":saved["revision"]});
+        planner.call("pick.policy.replace", args, Some(Uuid::now_v7()));
+    };
+    pause(json!([{"client":"claude_code", "model":"claude-opus-5-5",
+        "since":"2026-12-01T00:00:00Z", "reason_code":"operator_hold"}]));
+    let refused = start("short", "claude_code", "opus", 1);
+    assert_eq!(refused["code"], "no_account", "{refused}");
+    let candidates = refused["details"]["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 1, "{refused}");
+    assert_eq!(candidates[0]["model"], "opus", "{refused}");
+    assert_eq!(candidates[0]["reasons"], json!(["model_paused"]));
+    pause(json!([]));
+    let started = start("short", "claude_code", "opus", 0);
+    assert_eq!(started["role"]["model"], "opus", "{started}");
 }

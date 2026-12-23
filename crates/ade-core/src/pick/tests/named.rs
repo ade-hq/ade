@@ -114,3 +114,32 @@ fn the_owners_rules_refuse_a_named_model() {
     }
     assert_eq!(reason(&metered, OPUS), Some("metered"));
 }
+
+#[test]
+fn a_short_claude_name_is_paused_with_its_family() {
+    let paused = |setup: &Setup, client, model| {
+        let policy = ActivePolicy::parse(setup.policy.to_string().as_bytes()).unwrap();
+        policy.model_paused(PROJECT, client, model)
+    };
+    let claude = AccountClient::ClaudeCode;
+    let mut setup = Setup::new(Kind::Implementation);
+    assert!(!paused(&setup, claude, "opus"));
+    setup.pause("claude_code", OPUS);
+    // A full name is compared as it is.
+    for (model, stops) in [
+        ("opus", true),
+        ("opus[1m]", true),
+        ("sonnet", false),
+        ("claude-opus-5-6", false),
+    ] {
+        assert_eq!(paused(&setup, claude, model), stops, "{model}");
+    }
+    assert!(!paused(&setup, AccountClient::OpenCode2, "opus"));
+    let pauses = setup.policy["paused_models"].take();
+    setup.policy["paused_models"] = json!([]);
+    for (project, stops) in [(PROJECT, true), (TASK, false)] {
+        setup.policy["projects"] = json!({});
+        setup.policy["projects"][project]["paused_models"] = pauses.clone();
+        assert_eq!(paused(&setup, claude, "opus"), stops, "{project}");
+    }
+}

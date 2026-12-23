@@ -163,6 +163,33 @@ async fn the_owners_ceiling_and_pauses_refuse_what_a_start_names() {
     assert_no_launch(&core);
 }
 
+/// Event: the owner pauses a model by its full name, and a lead names the family alone. Claude Code
+/// chooses the version for it, and that may be the paused one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_short_name_does_not_start_while_a_model_of_its_family_is_paused() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let two = Pair::claude(&core, &mut owner, false).await;
+    policy(&core, |policy| {
+        policy["paused_models"] = json!([{"client":CLAUDE, "model":OPUS,
+            "since":"2026-12-01T00:00:00Z", "reason_code":"operator_hold"}]);
+    });
+    for name in ["opus", "opus[1m]"] {
+        let named = json!({"model":name, "effort":"high"});
+        let response = start_named(&mut owner, &two.project, named).await;
+        let paused = "model_paused";
+        let weighed = [(&two.first, paused), (&two.second, paused)];
+        assert_refused(&core, &response, name, &weighed);
+    }
+
+    policy(&core, |_| {});
+    let named = json!({"model":"opus", "effort":"high"});
+    let response = start_named(&mut owner, &two.project, named).await;
+    let started = ok(&response);
+    assert_account(started, &two.first);
+    assert_on(&core, started, &last_launch(&core), ["opus", "high"]).await;
+}
+
 /// Event: the named model has room only on an overflow account, while another model has it on a
 /// primary one. An account that can charge past its plan takes no named model either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
