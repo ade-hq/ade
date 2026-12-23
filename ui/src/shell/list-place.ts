@@ -76,24 +76,53 @@ export function keepPlace(): void {
   write({ top: pageScroller()?.scrollTop ?? 0 });
 }
 
-let stop: (() => void) | undefined;
+/** Input that only steps through the history, and leaves the list as it is. */
+function travels(event: Event): boolean {
+  if (event instanceof KeyboardEvent)
+    return (
+      [
+        "Alt",
+        "Control",
+        "Meta",
+        "Shift",
+        "BrowserBack",
+        "BrowserForward",
+      ].includes(event.key) ||
+      ((event.altKey || event.metaKey) &&
+        ["ArrowLeft", "ArrowRight"].includes(event.key)) ||
+      (event.metaKey && ["[", "]"].includes(event.key))
+    );
+  // Two fingers sideways on a touchpad.
+  if (event instanceof WheelEvent)
+    return Math.abs(event.deltaX) > Math.abs(event.deltaY);
+  // The mouse's own Back and Forward buttons.
+  return event instanceof PointerEvent && event.button > 2;
+}
+
+let release: (() => void) | undefined;
 
 /**
  * Puts a section's page back where its history entry says it was left, with
  * the focus on the row; false where the entry says nothing. A list that is
  * still being read grows under the place, so it is held until the owner
- * scrolls or presses, or the focus goes elsewhere.
+ * scrolls or presses, or the focus goes elsewhere. The entry keeps the place
+ * for Forward and Back again until the owner scrolls or presses in the list:
+ * the next departure then has a place of its own.
  */
 export function returnToPlace(): boolean {
-  stop?.();
+  release?.();
   const place = placeIn(history.state);
   if (!place) return false;
-  // Used once: a later way back to this page has a place of its own.
-  write(undefined);
   let placed: HTMLElement | null = document.getElementById("section-title");
   placed?.focus({ preventScroll: true });
   let found = false;
-  const hold = () => {
+  let frame = 0;
+  const letGo = () => {
+    cancelAnimationFrame(frame);
+    watching.disconnect();
+  };
+  /** Whether the list is still held. */
+  const hold = (): boolean => {
     const active = document.activeElement;
     const scroller = pageScroller();
     const row = place.row
@@ -104,12 +133,12 @@ export function returnToPlace(): boolean {
       (active !== placed && active !== document.body) ||
       (found && !row)
     ) {
-      stop?.();
-      return;
+      letGo();
+      return false;
     }
     if (!place.row || !row || !isRendered(row)) {
       scroller.scrollTop = place.top;
-      return;
+      return true;
     }
     if (!found) {
       found = true;
@@ -122,19 +151,40 @@ export function returnToPlace(): boolean {
     }
     const moved = row.getBoundingClientRect().top - place.row.offset;
     if (Math.abs(moved) >= 1) scroller.scrollTop += moved;
+    return true;
   };
   const watching = new MutationObserver(hold);
-  const own = ["pointerdown", "touchstart", "wheel", "keydown"] as const;
-  let frame = 0;
-  const end = () => {
-    stop = undefined;
-    cancelAnimationFrame(frame);
-    watching.disconnect();
-    for (const name of own) window.removeEventListener(name, end, true);
+  const own = [
+    "pointerdown",
+    "touchstart",
+    "touchmove",
+    "wheel",
+    "keydown",
+    "click",
+  ] as const;
+  let touchedAt: number | undefined;
+  const onInput = (event: Event) => {
+    if (travels(event)) return;
+    letGo();
+    // A finger can also swipe Back: it counts once it scrolls or presses.
+    const top = pageScroller()?.scrollTop;
+    if (event.type === "touchstart") touchedAt = top;
+    if (
+      event.type === "pointerdown"
+        ? event instanceof PointerEvent && event.pointerType === "touch"
+        : event.type.startsWith("touch") && top === touchedAt
+    )
+      return;
+    release?.();
+    if (placeIn(history.state)) write(undefined);
   };
-  stop = end;
+  release = () => {
+    release = undefined;
+    letGo();
+    for (const name of own) window.removeEventListener(name, onInput, true);
+  };
   for (const name of own)
-    window.addEventListener(name, end, { capture: true, passive: true });
+    window.addEventListener(name, onInput, { capture: true, passive: true });
   watching.observe(document.body, {
     subtree: true,
     childList: true,
@@ -143,8 +193,7 @@ export function returnToPlace(): boolean {
   });
   // The browser can restore the document's own scroll after popstate.
   frame = requestAnimationFrame(() => {
-    hold();
-    if (stop === end) frame = requestAnimationFrame(hold);
+    if (hold()) frame = requestAnimationFrame(hold);
   });
   hold();
   return true;

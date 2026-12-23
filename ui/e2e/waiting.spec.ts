@@ -1039,24 +1039,65 @@ for (const width of [390, 1440]) {
       expect(await historyLength(page)).toBe(before.length + 1);
       const opened = page.url();
 
-      await page.goBack();
-      await expect(header).toBeFocused();
-      expect(page.url()).toBe(before.url);
-      expect(await historyLength(page)).toBe(before.length + 1);
-      await expect
-        .poll(async () => Math.abs((await topOf(item)) - top))
-        .toBeLessThan(2);
-
+      const returned = async () => {
+        await page.goBack();
+        await expect(header).toBeFocused();
+        expect(page.url()).toBe(before.url);
+        expect(await historyLength(page)).toBe(before.length + 1);
+        await expect
+          .poll(async () => Math.abs((await topOf(item)) - top))
+          .toBeLessThan(2);
+      };
+      await returned();
       await page.goForward();
       await expect(page.locator(".project-page")).toBeVisible();
       expect(page.url()).toBe(opened);
       expect(await historyLength(page)).toBe(before.length + 1);
-      await page.goBack();
-      await expect(item).toBeVisible();
-      expect(page.url()).toBe(before.url);
+      await returned();
     });
   }
 }
+
+/** The key as the page sees it; the browser's own step is `goForward`. */
+const altArrow = (page: Page) =>
+  page.evaluate(() => {
+    for (const key of ["Alt", "ArrowRight"])
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key, altKey: true, bubbles: true }),
+      );
+  });
+
+for (const width of [390, 1440])
+  test(`the keyboard's Back and Forward keep the place, a scroll lets it go, ${String(width)}`, async ({
+    page,
+  }) => {
+    await open(page, leadsElsewhere(), { width });
+    await settled(page);
+    const item = row(page, readyTask);
+    const pressed = item.getByRole("button");
+    await pressed.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+    const top = await topOf(item);
+    await pressed.click();
+    await expect(page.locator(".project-page")).toBeVisible();
+    await page.goBack();
+    await expect(pressed).toBeFocused();
+    await altArrow(page);
+    await page.goForward();
+    await expect(page.locator(".project-page")).toBeVisible();
+    await page.goBack();
+    await expect(pressed).toBeFocused();
+    await expect
+      .poll(async () => Math.abs((await topOf(item)) - top))
+      .toBeLessThan(2);
+
+    await page.evaluate(() => window.dispatchEvent(new WheelEvent("wheel")));
+    await page.goForward();
+    await expect(page.locator(".project-page")).toBeVisible();
+    await page.goBack();
+    await expect(page.locator("#section-title")).toBeFocused();
+  });
 
 test("the place in the list is let go once the owner scrolls", async ({
   page,

@@ -1433,18 +1433,24 @@ for (const { width, height } of [
         const after = await page.evaluate(() => history.length);
         // The second time round the forward entry is replaced.
         expect(after - length).toBe(id === payments.id ? 1 : 0);
-        await page.goBack();
-        await expect(link).toBeFocused();
-        expect(page.url()).toBe(from);
-        await expect
-          .poll(async () => Math.abs((await link.boundingBox())!.y - top))
-          .toBeLessThan(2);
+        const returned = async () => {
+          await page.goBack();
+          await expect(link).toBeFocused();
+          expect(page.url()).toBe(from);
+          await expect
+            .poll(async () => Math.abs((await link.boundingBox())!.y - top))
+            .toBeLessThan(2);
+        };
+        await returned();
         await page.goForward();
         await expect(page.locator(".project-page")).toBeVisible();
         expect(page.url()).toBe(opened);
-        await page.goBack();
-        await expect(heading(page)).toBeVisible();
+        await returned();
         expect(await page.evaluate(() => history.length)).toBe(after);
+        // The owner goes on in the list, so the next way back is its own.
+        await page.evaluate(() =>
+          window.dispatchEvent(new WheelEvent("wheel")),
+        );
       }
     });
   });
