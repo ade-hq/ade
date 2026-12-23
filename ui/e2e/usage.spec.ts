@@ -2955,7 +2955,13 @@ function paceAccounts(): LimitsRow[] {
       source: client === "codex" ? "codex_app_server" : "claude_usage_control",
       read_at: parityShotTime,
       completeness: "complete",
-      headline: windows[0]?.name ?? null,
+      // The core puts the window with the most use in the row.
+      headline:
+        windows.reduce<Common_UsageLimitWindow | null>(
+          (most, item) =>
+            (item.used_percent ?? 0) > (most?.used_percent ?? -1) ? item : most,
+          null,
+        )?.name ?? null,
       windows,
     },
     ...(reasons ? { pace: { mode: "slowed", reasons } } : {}),
@@ -2963,8 +2969,9 @@ function paceAccounts(): LimitsRow[] {
     ...own,
   });
   const full = window("five_hour", 99, 0);
-  const nearly = window("week", 92, 6);
-  const started = window("five_hour", 86, 0);
+  const nearly = window("week", 97.6, 0.4);
+  // The account keeps 15% in reserve and 5% for work already started.
+  const started = window("five_hour", 82, 0);
   const reserved = window("week", 85, 0);
   const lasting: Common_UsageLimitWindow = {
     ...window("week", 64, 34),
@@ -2977,7 +2984,12 @@ function paceAccounts(): LimitsRow[] {
       uncertainty: "approximate",
     },
   };
-  const unknown = window("week", 98.4, 0, null);
+  const unknown: Common_UsageLimitWindow = {
+    ...window("week", 98.4, 0, null),
+    // A week from the reading: the latest the window can end.
+    ends_at: "2026-12-25T11:02:00.000Z",
+    ends_by: "length",
+  };
   return [
     row(
       paceLong,
@@ -3001,7 +3013,7 @@ function paceAccounts(): LimitsRow[] {
       paceFree,
       "claude_code",
       "Claude свободный",
-      [window("five_hour", 20, 78), window("week", 97.6, 0.4)],
+      [window("five_hour", 20, 78), window("week", 30, 68)],
       [],
     ),
     row(paceKey, "claude_code", "Claude API", [], null, {
@@ -3049,22 +3061,22 @@ const paceWords = {
     chip: "Замедлен",
     accounts: {
       [paceLong]: {
-        rooms: ["Новым агентам места нет", "Новым агентам осталось 6 %"],
+        rooms: ["Новым агентам места нет", "Новым агентам осталось < 1 %"],
         reasons: [
           "5 ч: занято 99 %. Новые агенты здесь не запускаются до 16:10.",
-          `Неделя: занято 92 %. Важные задачи здесь не начинаются до ${day(parityWeekEnd)}: лимита может не хватить, чтобы их закончить.`,
-          `Неделя: занято 92 %. Если на другом аккаунте Claude занято меньше 50 %, новые агенты до ${day(parityWeekEnd)} сначала берут его.`,
+          `Неделя: занято 98 %. Важные задачи здесь не начинаются до ${day(parityWeekEnd)}: лимита может не хватить, чтобы их закончить.`,
+          `Неделя: занято 98 %. Если на другом аккаунте Claude занято меньше 50 %, новые агенты до ${day(parityWeekEnd)} сначала берут его.`,
         ],
       },
       [paceKept]: {
         rooms: ["Новым агентам места нет", "Новым агентам места нет"],
         reasons: [
-          "5 ч: занято 86 %, остаток оставлен начатой работе. Новые агенты здесь не запускаются до 16:10.",
+          "5 ч: занято 82 %, остаток оставлен начатой работе. Новые агенты здесь не запускаются до 16:10.",
           `Неделя: занято 85 %, остальное вы оставили в запас. Новые агенты здесь не запускаются до ${day(parityWeekEnd)}.`,
         ],
       },
       [paceFree]: {
-        rooms: ["Новым агентам осталось 78 %", "Новым агентам осталось < 1 %"],
+        rooms: ["Новым агентам осталось 78 %", "Новым агентам осталось 68 %"],
         reasons: [],
       },
       [paceWeek]: {
@@ -3086,22 +3098,22 @@ const paceWords = {
     chip: "Slowed down",
     accounts: {
       [paceLong]: {
-        rooms: ["No room for new agents", "6% left for new agents"],
+        rooms: ["No room for new agents", "< 1% left for new agents"],
         reasons: [
           "5h: 99% used. New agents do not start here until 16:10.",
-          `Week: 92% used. Important tasks do not start here until ${day(parityWeekEnd)}: the limit may not be enough to finish them.`,
-          `Week: 92% used. If another Claude account has used less than 50%, new agents take that one first until ${day(parityWeekEnd)}.`,
+          `Week: 98% used. Important tasks do not start here until ${day(parityWeekEnd)}: the limit may not be enough to finish them.`,
+          `Week: 98% used. If another Claude account has used less than 50%, new agents take that one first until ${day(parityWeekEnd)}.`,
         ],
       },
       [paceKept]: {
         rooms: ["No room for new agents", "No room for new agents"],
         reasons: [
-          "5h: 86% used, and the rest is kept for work already started. New agents do not start here until 16:10.",
+          "5h: 82% used, and the rest is kept for work already started. New agents do not start here until 16:10.",
           `Week: 85% used, and you keep the rest in reserve. New agents do not start here until ${day(parityWeekEnd)}.`,
         ],
       },
       [paceFree]: {
-        rooms: ["78% left for new agents", "< 1% left for new agents"],
+        rooms: ["78% left for new agents", "68% left for new agents"],
         reasons: [],
       },
       [paceWeek]: {
