@@ -204,7 +204,7 @@ async fn hosted_whisper_import_transcribes_a_public_domain_recording() {
     assert!(
         view.segments
             .iter()
-            .any(|part| part.original.text.to_lowercase().contains("country"))
+            .any(|part| part.original.text.to_lowercase().contains("no such word"))
     );
     assert!(!view.meeting.audio_present);
     assert!(
