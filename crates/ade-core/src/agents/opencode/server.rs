@@ -50,6 +50,7 @@ pub(crate) struct Lease {
 
 /// A private server that was told to end and is not proved gone.
 pub(crate) struct Left {
+    #[allow(dead_code)]
     pub tree: Arc<dyn ProcessTree>,
     pub record: Option<RecordedTree>,
 }
