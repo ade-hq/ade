@@ -21,6 +21,8 @@ export default defineConfig({
       : undefined,
   outputDir: "../artifacts/browser",
   forbidOnly: true,
+  testMatch:
+    /\/(palette|roles|client-icons|new-project|profile-recovery|local-models|global-roster|team|past-sessions|account-hooks)\.spec\.ts$/,
   workers: 1,
   use: {
     baseURL: `http://127.0.0.1:${port}`,
