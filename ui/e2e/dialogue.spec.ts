@@ -791,6 +791,75 @@ for (const width of [390, 1440]) {
   });
 }
 
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`a compaction shows as one line that opens the summary at ${width}px`, async ({
+    page,
+  }, info) => {
+    const lines = conversation(3);
+    const from = lines.at(-1)?.end ?? 0;
+    const items: Common_DialogueItem[] = [
+      {
+        kind: "compaction",
+        offset: from,
+        n: 0,
+        at,
+        text: "Сводка разговора:\n1. Задача: поправить разбор даты.\n2. Дальше: прогнать тесты.",
+        truncated: false,
+      },
+      {
+        kind: "message",
+        offset: from + 400,
+        n: 0,
+        at,
+        role: "user",
+        text: "/compact сохрани план",
+        truncated: false,
+      },
+      {
+        kind: "message",
+        offset: from + 800,
+        n: 0,
+        at,
+        role: "assistant",
+        text: "Продолжаю: прогоняю тесты разбора даты.",
+        truncated: false,
+      },
+    ];
+    for (const item of items) {
+      lines.push({
+        offset: item.offset,
+        end: item.offset + 400,
+        items: [item],
+      });
+    }
+    await open(page, { width, lines });
+    const dialogue = page.getByRole("region", { name: "Диалог" });
+    if (width < 1120) {
+      await page
+        .getByRole("group", { name: "Что показать у роли" })
+        .getByRole("button", { name: "Диалог" })
+        .click();
+    }
+    const line = dialogue
+      .locator("details")
+      .filter({ hasText: "Контекст сжат" });
+    await expect(line).toBeVisible();
+    await expect(line).not.toHaveAttribute("open", "");
+    const typed = dialogue.getByText("/compact сохрани план");
+    const above = await typed.boundingBox();
+    const below = await line.boundingBox();
+    expect(above?.y ?? 0).toBeLessThan(below?.y ?? 0);
+    const target = width < 700 ? page.locator(".project-terminals") : page;
+    await shot(target, info, `compaction-ru-${width}`);
+    await line.locator("summary").click();
+    await expect(line).toContainText("Задача: поправить разбор даты.");
+    await shot(target, info, `compaction-ru-${width}-open`);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+  });
+}
+
 test("«Диалог» in the role tab's header brings the dialogue to the keyboard", async ({
   page,
 }) => {

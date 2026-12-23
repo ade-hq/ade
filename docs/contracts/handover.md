@@ -216,6 +216,7 @@ When no note was received, `transcript.md` holds the end of the outgoing convers
 - tool calls as one line each: the tool's name and the reader's summary (adapters.md 13.1 rule 5);
 - tool results are left out, except a failed one, cut at 500 characters after filtering;
 - errors, cut at 500 characters after filtering;
+- a compaction and the client's summary are left out: the record still holds what came before it;
 - when the last turn did not end before the stop, the line "The stop interrupted this turn here."
 
 Event: an interrupted note leaves a partial reply that would appear to the incoming agent as part of the owner's conversation.

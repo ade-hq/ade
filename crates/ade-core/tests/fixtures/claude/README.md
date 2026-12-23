@@ -33,3 +33,14 @@ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1 "$claude" --session-id "$session" \
 The resumed invocation uses `--resume` in place of `--session-id`. On the same isolated setup, Claude Code 2.1.345 emitted zero `session_state_changed` frames without a session-state opt-in. With the documented variable above, it emitted six on the new launch and two on resume, with three correlated results in each run. [Claude Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript#sdksessionstatechangedmessage)
 
 `managed-transcript.jsonl` keeps the corresponding user record type, message UUID, and session ID. The runtime tests replay the stream and hook records and use the transcript to reconcile a delivery that was interrupted before its receipt reached ADE.
+
+## Compaction of a real Claude Code (ADE-564)
+
+`recorded-compaction.json` comes from an installed Claude Code with a subscription sign-in on Linux, recorded on 2026-12-23: 2.1.357 in a terminal and 2.1.345 in the managed dialogue. The overlay had the hooks ADE writes, and the forwarder was ADE's own. A stand-in for the core answered it with `prepared` or `partial` text of made-up files that changed between the compactions.
+
+- `terminal_manual`: `/compact` twice in a terminal. The second one had a question queued behind it, and the forwarder's answer was held back for 1.2 seconds.
+- `terminal_auto` and `dialogue`: the context filled up twice within one turn, with `autoCompactWindow` at 100,000 in the overlay. In the dialogue a `/compact` without `client_composed` and one more question follow.
+- `command_frames`: the frames of that `/compact`, from the message to idle.
+- `transcript_auto` and `transcript_manual`: the transcript rows of one compaction of each kind, from the same dialogue.
+
+Each hook call keeps its time from the start of the session, how long the hook ran, the fields of its stdin and, for the compaction commands, the status and the size of the answer. Session, prompt and message ids are replaced, prompts and the summary are made up, and paths, tool inputs and outputs, and the hook output are left out. Idle compaction was not recorded.

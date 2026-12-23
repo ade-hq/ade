@@ -597,6 +597,27 @@ function BlockView(props: { block: Block; phone: boolean }) {
           </p>
         )}
       </Match>
+      <Match when={block.kind === "compaction" && block}>
+        {(compaction) => {
+          const {
+            at,
+            text: summary,
+            truncated,
+          } = compaction() as Extract<Block, { kind: "compaction" }>;
+          return (
+            <details class="dialogue-tool">
+              <summary>
+                <span class="dialogue-tool-name">{text.compacted}</span>
+                <time class="dialogue-tool-summary">{clock(at)}</time>
+              </summary>
+              <pre>{summary}</pre>
+              <Show when={truncated}>
+                <p class="muted">{text.truncated}</p>
+              </Show>
+            </details>
+          );
+        }}
+      </Match>
     </Switch>
   );
 }

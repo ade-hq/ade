@@ -4430,6 +4430,14 @@ export type Common_DialogueItem =
       n: Common_U32;
       at?: Common_Timestamp;
       text: string;
+    }
+  | {
+      kind: "compaction";
+      offset: Common_Seq;
+      n: Common_U32;
+      at?: Common_Timestamp;
+      text: string;
+      truncated: boolean;
     };
 
 export type Common_AnswerLanguage = "ru" | "en";

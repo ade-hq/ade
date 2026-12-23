@@ -864,6 +864,15 @@ pub enum DialogueItem {
         at: Option<Timestamp>,
         text: String,
     },
+    /// The client compacted the session's context here; `text` is its own summary.
+    Compaction {
+        offset: Seq,
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
+        text: String,
+        truncated: bool,
+    },
 }
 
 impl DialogueItem {
@@ -872,7 +881,8 @@ impl DialogueItem {
             Self::Message { offset, .. }
             | Self::ToolCall { offset, .. }
             | Self::ToolResult { offset, .. }
-            | Self::Error { offset, .. } => *offset,
+            | Self::Error { offset, .. }
+            | Self::Compaction { offset, .. } => *offset,
         }
     }
 }

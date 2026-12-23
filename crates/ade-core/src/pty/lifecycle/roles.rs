@@ -3014,11 +3014,8 @@ fn plan_start(
         );
         refuse_command_file(&service.platform, &plan, profile)?;
     }
-    // Until the native qualification recording, the replay profile is the
-    // qualified profile. It exercises the same overlay and IPC as Claude.
-    if scenario.is_some()
-        && !managed
-        && service.control_availability.available
+    // Recorded with a real Claude Code in the terminal and in the dialogue (control.md 7.4).
+    if service.control_availability.available
         && role.control.as_ref().is_some_and(|control| {
             control.idle_compaction
                 && crate::claude::compaction::standing(control, role.standing.is_some())

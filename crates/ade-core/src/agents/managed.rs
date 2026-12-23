@@ -98,6 +98,14 @@ impl Turn {
         !self.view.mail && self.from.is_none() && self.view.id.get_version_num() == 4
     }
 
+    /// `/compact` as the person typed it, alone or with words after it. Nothing else goes out as
+    /// a command of Claude Code (adapters.md 13.6).
+    fn compact(&self) -> Option<String> {
+        let words = self.text.as_deref()?.trim().strip_prefix("/compact")?;
+        (self.of_person() && (words.is_empty() || words.starts_with(char::is_whitespace)))
+            .then(|| format!("/compact {}", words.trim()).trim_end().into())
+    }
+
     fn active(&self) -> bool {
         matches!(
             self.view.state,
@@ -877,14 +885,18 @@ impl Runtime {
     /// Saves the turn as `submitting` before Claude can read it.
     fn submit(&mut self, mut next: Queue, at: usize) -> Result<(), Failure> {
         let turn = &mut next.0[at];
-        let message = json!({
+        let mut message = json!({
             "type": "user",
             "uuid": turn.view.id,
             "session_id": self.session,
             "parent_tool_use_id": null,
-            "client_composed": true,
             "message": {"role": "user", "content": turn.text}
         });
+        // Claude Code reads a composed message as text, whatever it begins with.
+        match turn.compact() {
+            Some(command) => message["message"]["content"] = command.into(),
+            None => message["client_composed"] = true.into(),
+        }
         turn.view.state = State::Submitting;
         self.save(next)?;
         if self.send.try_send(message).is_err() {
@@ -918,6 +930,22 @@ impl Runtime {
             }
             Some("system") if frame["subtype"] == "session_state_changed" => {
                 self.transport.vendor_busy = frame["state"] != "idle";
+            }
+            Some("system")
+                if frame["subtype"] == "status"
+                    && frame["status"] == "compacting"
+                    && frame["session_id"] == self.session =>
+            {
+                // The command is repeated only once the context is compacted.
+                let mut next = self.queue.clone();
+                if let Some(turn) = next
+                    .0
+                    .iter_mut()
+                    .find(|turn| turn.view.state == State::Submitting && turn.compact().is_some())
+                {
+                    turn.view.state = State::Running;
+                    self.save(next)?;
+                }
             }
             Some("control_request") => {
                 let request = &frame["request"];

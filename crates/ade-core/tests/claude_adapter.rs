@@ -1248,7 +1248,7 @@ mod compaction {
                 }),
             );
             let (_, args) = launches.recv_timeout(Duration::from_secs(4)).unwrap();
-            assert_overlay(&overlay(&args), false);
+            assert_overlay(&overlay(&args), true);
         }
         for path in [&home, &adopted] {
             assert_eq!(
@@ -1484,6 +1484,215 @@ mod compaction {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ));
         core.stop(&mut *owner);
+    }
+
+    /// The role's files and the first words of their text; the version follows.
+    const FILES: [(&str, &str); 3] = [
+        ("CORRECTIONS.md", "Corrections v"),
+        ("RESTART.md", "State v"),
+        ("RULE.md", "Rule v"),
+    ];
+
+    fn write_version(checkout: &Path, version: usize) {
+        for (file, name) in FILES {
+            fs::write(checkout.join(file), format!("{name}{version}\n")).unwrap();
+        }
+    }
+
+    /// Sends the hook calls that a real Claude Code made (fixtures/claude/README.md) through an
+    /// ordinary launch, the built forwarder and the core. The files change at every `PreCompact`,
+    /// so a stale answer shows.
+    fn ordinary_launch_gets_its_files_back(run: &str) {
+        let fixture: Value =
+            serde_json::from_str(include_str!("fixtures/claude/recorded-compaction.json")).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let (mut platform, machine) = fake::platform(FakeConfig::new(&root)).unwrap();
+        let mut owner_client = machine.another_instance();
+        let xdg = native_hook_endpoint(&mut platform, &mut owner_client, &machine, &root);
+        let next_pid = Arc::new(AtomicU32::new(0));
+        platform.ipc = Arc::new(PeerEndpoint {
+            delegate: platform.ipc.clone(),
+            next_pid: next_pid.clone(),
+        });
+        let checkout = platform
+            .paths
+            .projects_root_default()
+            .join("compaction-ordinary");
+        fs::create_dir_all(&checkout).unwrap();
+        let checkout = platform.paths.canonicalize(&checkout).unwrap();
+        let checkout = checkout.as_path();
+        let home = platform.paths.home().join(".claude");
+        fs::create_dir_all(home.join("projects/fixture")).unwrap();
+        fs::write(home.join("settings.json"), "{}").unwrap();
+        let claude = bin.join("claude");
+        fs::write(&claude, "").unwrap();
+        platform.shells = Arc::new(FixtureShells {
+            delegate: platform.shells,
+            bin,
+        });
+        let version = format!(
+            "{} (Claude Code)\n",
+            fixture["client_version"].as_str().unwrap()
+        );
+        let sign_in = json!({"configDirectory":home,"authMethod":"claude.ai"}).to_string();
+        let (launch_tx, launches) = channel();
+        let (input_tx, input) = channel();
+        machine.register_program(
+            &claude,
+            Arc::new(move |process, args| {
+                if args == ["--version"] {
+                    process.write_out(version.as_bytes()).unwrap();
+                } else if args == ["auth", "status"] {
+                    process.write_out(sign_in.as_bytes()).unwrap();
+                } else {
+                    launch_tx.send((process.pid(), args)).unwrap();
+                    loop {
+                        match process.next_event(true, Duration::from_millis(100)) {
+                            Ok(Event::Input(bytes)) => input_tx.send(bytes).unwrap(),
+                            Ok(Event::Eof | Event::Signal(_)) | Err(_) => break,
+                            _ => {}
+                        }
+                    }
+                }
+            }),
+        );
+        let (project, role) = {
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            let _store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+            let db = Connection::open(platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+            let project = seed_project(&platform, &db, checkout, false);
+            let role = seed_role(&db, &project, "pm");
+            (project, role)
+        };
+        let mut version = 1;
+        write_version(checkout, version);
+        let mut core = Core::start(platform, owner_client);
+        let (mut owner, _) = connect(&core, json!(["agents", "accounts", "control"]));
+        core.wait_initialized(&mut *owner);
+        let mutation = |owner: &mut dyn IpcStream, op: &str, args: Value| {
+            core.write(
+                owner,
+                &json!({"t":"req","id":9,"op":op,"op_id":Uuid::now_v7(),"args":args}),
+            );
+            ok(core.read(owner))
+        };
+        ok(core.request(
+            &mut *owner,
+            11,
+            "role.set_control",
+            json!({
+                "role_id":role,"idle_compaction":true,
+                "restart_path":"RESTART.md","corrections_path":"CORRECTIONS.md",
+            }),
+        ));
+        ok(core.request(
+            &mut *owner,
+            12,
+            "settings.set",
+            json!({"id":"compaction_rule_paths","project_id":project,"value":["RULE.md"]}),
+        ));
+        let account = mutation(
+            &mut *owner,
+            "account.register",
+            json!({"client":"claude_code","kind":"subscription","label":"Kept","path":home}),
+        );
+        let started = mutation(
+            &mut *owner,
+            "agent.start",
+            json!({
+                "project_id":project,"role":{"key":"pm","title":"Fixture"},
+                "client":"claude_code","account_id":account["account"]["id"],
+            }),
+        );
+        let (pid, launch_args) = launches.recv_timeout(Duration::from_secs(4)).unwrap();
+        let settings = overlay(&launch_args);
+        assert_overlay(&settings, true);
+        let answers_a_compaction = |group: &&Value| {
+            group["matcher"]
+                .as_str()
+                .is_none_or(|sources| sources.split('|').any(|source| source == "compact"))
+        };
+        let groups = settings["hooks"]["SessionStart"].as_array().unwrap();
+        assert_eq!(groups.iter().filter(answers_a_compaction).count(), 1);
+
+        let terminal = &started["terminal"];
+        next_pid.store(pid, Ordering::SeqCst);
+        let (mut peer, _) = connect(&core, json!(["agents", "accounts", "control"]));
+        for call in fixture[run].as_array().unwrap() {
+            let mut payload = call["stdin"].clone();
+            payload["session_id"] = terminal["agent"]["session"]["id"].clone();
+            let event = payload["hook_event_name"].as_str().unwrap().to_owned();
+            if call["answer"].is_null() {
+                core.write(
+                    &mut *peer,
+                    &json!({"t":"ntf","op":"adapter.report","args":{
+                        "terminal_id":terminal["id"],"generation":terminal["generation"],
+                        "source":"claude_hook","event":event,
+                        "payload_bytes":payload.to_string().len(),"payload":payload,
+                        "truncated":false,
+                    }}),
+                );
+                // The core is done with a report before it answers the next request.
+                ok(core.request(&mut *peer, 10, "core.status", json!({})));
+                continue;
+            }
+            let text = if let Some(xdg) = &xdg {
+                next_pid.store(pid, Ordering::SeqCst);
+                let stdout = forward(xdg, terminal, &payload, 0);
+                next_pid.store(0, Ordering::SeqCst);
+                if event == "PreCompact" {
+                    stdout
+                } else {
+                    let output: Value = serde_json::from_str(&stdout).unwrap();
+                    let output = &output["hookSpecificOutput"];
+                    assert_eq!(output["hookEventName"], "SessionStart");
+                    output["additionalContext"].as_str().unwrap().to_owned()
+                }
+            } else {
+                let field = if event == "PreCompact" {
+                    "trigger"
+                } else {
+                    "source"
+                };
+                let fields = json!({(field): payload[field]});
+                let answer = core.request(
+                    &mut *peer,
+                    10,
+                    "adapter.compaction_context",
+                    args(terminal, &event, fields),
+                );
+                ok(answer)["text"].as_str().unwrap().to_owned()
+            };
+            if event == "PreCompact" {
+                assert!(text.contains("decisions and corrections"), "{text}");
+                assert!(FILES.iter().all(|(_, name)| !text.contains(name)));
+                version += 1;
+                write_version(checkout, version);
+                continue;
+            }
+            let places = FILES.map(|(_, name)| {
+                assert_eq!(text.matches(name).count(), 1, "{text}");
+                text.find(&format!("{name}{version}\n"))
+                    .unwrap_or_else(|| panic!("{name}{version} is not in: {text}"))
+            });
+            assert!(places.is_sorted(), "{text}");
+        }
+        assert!(version > 1, "the recording holds a compaction");
+        assert!(input.try_recv().is_err());
+        core.stop(&mut *owner);
+    }
+
+    #[test]
+    fn a_compaction_by_command_returns_the_files_of_an_ordinary_launch() {
+        ordinary_launch_gets_its_files_back("terminal_manual");
+    }
+
+    #[test]
+    fn a_compaction_of_a_full_context_returns_the_files_of_an_ordinary_launch() {
+        ordinary_launch_gets_its_files_back("terminal_auto");
     }
 
     #[test]
