@@ -62,7 +62,8 @@ export type HandoverSubmit = {
 
 type Preview = Common_AdapterHandoverPackPreview;
 type Previewed =
-  | { state: "loading" }
+  /** `last` is the estimate before this one, for the same client. */
+  | { state: "loading"; last?: Preview }
   | { state: "ready"; preview: Preview }
   | { state: "failed" };
 
@@ -102,6 +103,49 @@ function clientReason(start: Start | undefined): string | undefined {
     default:
       return text.clientReasons.unknown;
   }
+}
+
+/** A finger's click can come this long after the finger is lifted. */
+const CLICK_WAIT_MS = 400;
+
+/**
+ * A press lands on what it began on. A browser drops the click when the form
+ * moves between pointer-down and pointer-up, so what the form reads meanwhile
+ * is drawn after the press.
+ */
+function createPress() {
+  const [pressed, setPressed] = createSignal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const endIn = (ms: number) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => setPressed(false), ms);
+  };
+  const lifted = () => endIn(CLICK_WAIT_MS);
+  // A task later, when the click's own `change` has been handled.
+  const ended = () => endIn(0);
+  window.addEventListener("pointerup", lifted, true);
+  window.addEventListener("pointercancel", ended, true);
+  window.addEventListener("click", ended, true);
+  onCleanup(() => {
+    clearTimeout(timer);
+    window.removeEventListener("pointerup", lifted, true);
+    window.removeEventListener("pointercancel", ended, true);
+    window.removeEventListener("click", ended, true);
+  });
+  return {
+    begin: () => {
+      clearTimeout(timer);
+      setPressed(true);
+    },
+    /** `read`, with its value held while a press lasts. */
+    hold: <T,>(read: () => T): (() => T) => {
+      const held = createMemo<{ value: T }>(
+        (last) => (last && pressed() ? last : { value: read() }),
+        { equals: (a, b) => a.value === b.value },
+      );
+      return () => held().value;
+    },
+  };
 }
 
 export function HandoverPanel(props: {
@@ -154,6 +198,7 @@ export function HandoverPanel(props: {
   const [ownerNote, setOwnerNote] = createSignal("");
   const [showing, setShowing] = createSignal(false);
   let showButton: HTMLButtonElement | undefined;
+  const press = createPress();
 
   const chooseClient = (next: Common_AccountClient) => {
     if (next === client()) return;
@@ -267,7 +312,7 @@ export function HandoverPanel(props: {
         ];
   };
 
-  const modelOptions = createModelOptions(props.controls.accounts, () =>
+  const readOptions = createModelOptions(props.controls.accounts, () =>
     props.sandbox
       ? undefined
       : {
@@ -277,6 +322,11 @@ export function HandoverPanel(props: {
           role_id: agent().role_id,
         },
   );
+  const modelOptions = {
+    ...readOptions,
+    options: press.hold(readOptions.options),
+    unavailable: press.hold(readOptions.unavailable),
+  };
   const recoveryScope = createMemo(
     () => ({
       client: client(),
@@ -349,9 +399,13 @@ export function HandoverPanel(props: {
     }),
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
-  const [previewed, setPreviewed] = createSignal<Previewed>({
+  const [answered, setAnswered] = createSignal<Previewed>({
     state: "loading",
   });
+  const previewed = press.hold(answered);
+  let last:
+    | { client: Common_AdapterHandoverTarget["client"]; preview: Preview }
+    | undefined;
   let lastAsked = 0;
   let asked = 0;
   // «Повторить запрос» after a refused estimate asks again for the same target.
@@ -367,10 +421,13 @@ export function HandoverPanel(props: {
     ({ target, client: connected }) => {
       const turn = ++asked;
       if (!connected) {
-        setPreviewed({ state: "failed" });
+        setAnswered({ state: "failed" });
         return;
       }
-      setPreviewed({ state: "loading" });
+      setAnswered({
+        state: "loading",
+        last: last && last.client === target.client ? last.preview : undefined,
+      });
       const wait = Math.max(0, lastAsked + 500 - Date.now());
       const timer = setTimeout(() => {
         lastAsked = Date.now();
@@ -381,22 +438,24 @@ export function HandoverPanel(props: {
           })
           .then((result) => {
             if (turn !== asked) return;
-            setPreviewed(
-              isPreview(result)
-                ? { state: "ready", preview: result }
-                : { state: "failed" },
-            );
+            if (isPreview(result)) {
+              last = { client: target.client, preview: result };
+              setAnswered({ state: "ready", preview: result });
+            } else setAnswered({ state: "failed" });
           })
           .catch(() => {
-            if (turn === asked) setPreviewed({ state: "failed" });
+            if (turn === asked) setAnswered({ state: "failed" });
           });
       }, wait);
       return () => clearTimeout(timer);
     },
   );
+  // While the next estimate is on its way the fields keep the last one, so
+  // the choices neither move nor flip; «Заменить» waits for the new one.
   const preview = () => {
     const shown = previewed();
-    return shown.state === "ready" ? shown.preview : undefined;
+    if (shown.state === "ready") return shown.preview;
+    return shown.state === "loading" ? shown.last : undefined;
   };
 
   // «Продолжить эту сессию»: what the core says, or the header's own check
@@ -596,6 +655,9 @@ export function HandoverPanel(props: {
       class="core-form role-tab-settings handover-panel"
       aria-labelledby={ids.title}
       ref={(element) => props.ref?.(element)}
+      onPointerDown={(event) => {
+        if (event.button === 0) press.begin();
+      }}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         event.preventDefault();
@@ -766,7 +828,9 @@ export function HandoverPanel(props: {
                 name={`${ids.title}-context`}
                 value="new"
                 checked={fresh()}
-                onChange={() => setContext("new")}
+                // Not `change`: pressed while already checked, for want of an
+                // answer, it is the owner's choice all the same.
+                onClick={() => setContext("new")}
               />
               <span>{text.fresh}</span>
             </label>
@@ -942,13 +1006,15 @@ export function HandoverPanel(props: {
             {text.retryEstimate}
           </button>
         </Show>
-        <Show when={submitWhy()}>
-          {(why) => (
-            <small id={ids.submitWhy} class="handover-why">
-              {why()}
-            </small>
-          )}
-        </Show>
+        {/* It keeps its room: a sheet on the window's bottom edge would move
+            every field as the line comes and goes. */}
+        <small
+          id={ids.submitWhy}
+          class="handover-why"
+          style={{ visibility: submitWhy() ? "visible" : "hidden" }}
+        >
+          {submitWhy() ?? text.estimating}
+        </small>
       </div>
     </form>
   );

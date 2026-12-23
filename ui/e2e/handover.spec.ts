@@ -1163,6 +1163,32 @@ async function estimates(page: Page, mode: Estimates) {
   );
 }
 
+async function packAsks(page: Page) {
+  return page.evaluate(() =>
+    (Reflect.get(window, "ADE_HANDOVER_PACK_ASKS") as () => unknown[])(),
+  );
+}
+
+/** Puts the pointer down on the control; the answer lifts it in place. */
+async function pressDown(page: Page, control: Locator) {
+  await control.scrollIntoViewIfNeeded();
+  const box = await control.boundingBox();
+  if (!box) throw new Error("Nothing to press");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  return () => page.mouse.up();
+}
+
+/** What the page has been told is on the screen. */
+async function drawn(page: Page) {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+}
+
 async function requests(page: Page) {
   return page.evaluate(() =>
     (
@@ -1796,6 +1822,126 @@ for (const width of [390, 1440]) {
           wait_ms: 600_000,
         },
       });
+  });
+
+  // ADE-511: the browser drops a click when the form moves between the press
+  // and the release, and the replacement then waits instead of stopping.
+  test(`a press lasts while the estimate arrives at ${width}px`, async ({
+    page,
+  }) => {
+    await start(page, width);
+    const header = await singleAgent(page);
+    const form = await openPanel(header);
+    const submit = form.getByRole("button", { name: "Заменить", exact: true });
+    const stopNow = form.getByRole("radio", {
+      name: "Остановить и применить сейчас",
+    });
+    const bar = form.locator(".handover-actions");
+    await expect(submit).toBeEnabled();
+
+    const asked = (await packAsks(page)).length;
+    await estimates(page, "hold");
+    await choose(form, "Аккаунт", /^Вторая подписка/);
+    await expect
+      .poll(async () => (await packAsks(page)).length)
+      .toBeGreaterThan(asked);
+    await expect(submit).toBeDisabled();
+    const barBefore = await bar.boundingBox();
+    const release = await pressDown(page, stopNow);
+    const before = await stopNow.boundingBox();
+    await estimates(page, "answer");
+    await drawn(page);
+    expect(await stopNow.boundingBox()).toEqual(before);
+    await release();
+    await expect(stopNow).toBeChecked();
+    await expect(submit).toBeEnabled();
+    await expect(stopNow).toBeChecked();
+    expect((await bar.boundingBox())?.height).toBe(barBefore?.height);
+    await submit.click();
+    await header.getByRole("button", { name: "Да, заменить" }).click();
+    await expect
+      .poll(async () => (await requests(page)).at(-1))
+      .toMatchObject({
+        op: "agent.relaunch",
+        args: { session: "resume", account_id: secondAccountId, wait_ms: 0 },
+      });
+  });
+
+  test(`a press lasts while the estimate takes the session away at ${width}px`, async ({
+    page,
+  }) => {
+    await start(page, width, { terminals: [idle, sandboxTerminal] });
+    const header = await singleAgent(page);
+    const form = await openPanel(header);
+    const submit = form.getByRole("button", { name: "Заменить", exact: true });
+    const resume = form.getByRole("radio", { name: "Продолжить эту сессию" });
+    const stopNow = form.getByRole("radio", {
+      name: "Остановить и применить сейчас",
+    });
+    await expect(submit).toBeEnabled();
+
+    const asked = (await packAsks(page)).length;
+    await estimates(page, "hold");
+    await stepTo(page, roleId, {
+      agent: {
+        idle_confirmed_at: later(0),
+        session: { ...idle.agent!.session, resumable: false },
+      },
+    });
+    await expect
+      .poll(async () => (await packAsks(page)).length)
+      .toBeGreaterThan(asked);
+    await expect(submit).toBeDisabled();
+    const release = await pressDown(page, stopNow);
+    const before = await stopNow.boundingBox();
+    await estimates(page, "answer");
+    await drawn(page);
+    expect(await stopNow.boundingBox()).toEqual(before);
+    await release();
+    // The answer is drawn once the press is over.
+    await expect(resume).toBeDisabled();
+    await expect(submit).toBeEnabled();
+    await expect(stopNow).toBeChecked();
+    await submit.click();
+    await header.getByRole("button", { name: "Да, заменить" }).click();
+    await expect
+      .poll(async () => (await requests(page)).at(-1))
+      .toMatchObject({
+        op: "agent.relaunch",
+        args: { session: "new", wait_ms: 0 },
+      });
+  });
+
+  test(`a new session pressed before the estimate stays chosen at ${width}px`, async ({
+    page,
+  }) => {
+    // The header holds the session back until the core's answer frees it, so
+    // the new session is already checked when it is pressed.
+    await start(page, width, {
+      terminals: [
+        { ...idle, agent: { ...idle.agent!, notes: ["lease_held"] } },
+        sandboxTerminal,
+      ],
+    });
+    const header = await singleAgent(page);
+    await estimates(page, "hold");
+    const form = await openPanel(header);
+    const submit = form.getByRole("button", { name: "Заменить", exact: true });
+    const resume = form.getByRole("radio", { name: "Продолжить эту сессию" });
+    const fresh = form.getByRole("radio", {
+      name: "Новая сессия с передачей контекста",
+    });
+    await expect(resume).toBeDisabled();
+    await expect(fresh).toBeChecked();
+    await fresh.click();
+    await estimates(page, "answer");
+    await expect(submit).toBeEnabled();
+    await expect(resume).toBeEnabled();
+    await expect(fresh).toBeChecked();
+    await submit.click();
+    await expect
+      .poll(async () => (await requests(page)).at(-1))
+      .toMatchObject({ op: "agent.relaunch", args: { session: "new" } });
   });
 
   test(`«Заменить» stays closed after a refused estimate until one arrives at ${width}px`, async ({
