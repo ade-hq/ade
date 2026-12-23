@@ -127,6 +127,8 @@ type Setup = FixtureBuild & {
   after?: Previews;
   /** `hold`: the previews wait for `ADE_NAME_ACCOUNTS`; `refuse`: there are none. */
   naming?: "hold" | "refuse";
+  /** Of two reads of the plan sent together the second fails. */
+  secondPlanRead?: "refuse";
   /** The model lists, by account id. Without them the core cannot give any. */
   models?: Record<string, Result<"account.model_options">>;
 };
@@ -165,6 +167,7 @@ function bridge(setup: Setup) {
   };
   let previews = setup.previews;
   let naming = setup.naming;
+  let planRead = false;
   const refusals = [...(setup.refusals ?? [])];
   /** Every request that changes a role or anything else, in order. */
   const changes: { op: string; args: unknown }[] = [];
@@ -217,6 +220,22 @@ function bridge(setup: Setup) {
       case "account.detect":
         return result({ clients: [], candidates: [] });
       case "account.plan.get":
+        if (planRead && setup.secondPlanRead)
+          return send({
+            t: "res",
+            id,
+            ev: 1,
+            ok: false,
+            error: {
+              code: "internal",
+              message: "refused",
+              retryable: true,
+              admitted: false,
+              details: {},
+            },
+          });
+        planRead = true;
+        setTimeout(() => (planRead = false));
         return result({
           revision: 1,
           mode: "managed",
@@ -390,7 +409,7 @@ async function open(
   language: Language,
   width: number,
   scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
-    Pick<Setup, "byRole" | "models"> &
+    Pick<Setup, "byRole" | "models" | "secondPlanRead"> &
     Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
@@ -1609,7 +1628,7 @@ async function openPlanForm(
   page: Page,
   kind: "new role" | "project agent",
   language: Language,
-  scene: Pick<Setup, "previews" | "refusals" | "naming">,
+  scene: Pick<Setup, "previews" | "refusals" | "naming" | "secondPlanRead">,
 ) {
   const words = catalogs[language];
   const single = kind === "project agent";
@@ -1904,6 +1923,32 @@ for (const kind of ["new role", "project agent"] as const) {
       });
     });
 }
+
+// ADE-567: the agent's form reads the plan twice, for the account it names and for whether the plan
+// picks. With the second read lost it still starts what its account field names.
+test("The agent form follows the account it names when its other read of the plan fails", async ({
+  page,
+}) => {
+  const form = await openPlanForm(page, "project agent", "ru", {
+    previews: byPlan,
+    secondPlanRead: "refuse",
+  });
+  const { view } = form;
+  await expect(form.client).toContainText("Claude Code");
+  await expect(form.account).toContainText(view.words.byPlan(planned.label));
+  await expect.soft(form.line("Codex", "GPT-5.6")).toBeVisible();
+  await expect.soft(form.model).toBeDisabled();
+  await form.chooseFullAccess();
+  await expect(form.warning).toContainText(fullNote);
+  await expect.soft(form.warning).toContainText(codexNote);
+  await form.start.click();
+  await expect.poll(view.changed).toHaveLength(1);
+  expect((await form.asked())[0]).toMatchObject({
+    client: "codex",
+    expect_account_id: planned.id,
+    profile: { permission: "full" },
+  });
+});
 
 // ADE-567: the release of a press can go to another window, so the form does not wait for it.
 test("A form shows a late answer when the window loses the focus during a press", async ({

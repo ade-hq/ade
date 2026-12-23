@@ -1066,9 +1066,16 @@ export function StartForm(props: {
       ? unnamedReason(selection()?.preview)
       : undefined,
   );
-  /** On the plan's item the plan sets the client, the model and the effort. */
+  /**
+   * On the plan's item the plan sets the client, the model and the effort. The selection reads the
+   * plan apart from the mode, so it decides where the mode's own read failed.
+   */
   const byPlan = press.hold(
-    () => planMode() === "managed" && !past.selected() && !account(),
+    () =>
+      (planMode() === "managed" ||
+        (planMode() === "unknown" && Boolean(selection()?.managed))) &&
+      !past.selected() &&
+      !account(),
   );
   /** The client a press starts, which the rest of the form follows. */
   const startClient = press.hold(
