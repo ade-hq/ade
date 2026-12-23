@@ -673,21 +673,25 @@ mod tests {
         );
         assert!(plan.writable(), "{:?}", plan.blockers);
         let parsed: Value = serde_json::from_str(&plan.line.content).unwrap();
-        assert_eq!(
-            parsed,
-            json!({"inputRoots": [LAYER, first, second]})
-        );
+        assert_eq!(parsed, json!({"inputRoots": [LAYER, first, second]}));
         assert_eq!(
             plan.line.content_hash,
             sha256_hex(plan.line.content.as_bytes())
         );
 
         let root = absolute("/c");
-        let single = super::plan(&source(keys(None, Some(root.as_str()))), KNOWN, Path::new(LAYER));
+        let single = super::plan(
+            &source(keys(None, Some(root.as_str()))),
+            KNOWN,
+            Path::new(LAYER),
+        );
         assert!(single.writable());
         assert_eq!(
             single.line.roots,
-            [PathBuf::from(LAYER), PathBuf::from(absolute("/c/.rulesync"))]
+            [
+                PathBuf::from(LAYER),
+                PathBuf::from(absolute("/c/.rulesync"))
+            ]
         );
     }
 
