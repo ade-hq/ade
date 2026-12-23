@@ -40,20 +40,24 @@ export function plan(event, changed) {
 }
 
 /**
- * Why a test is red, from its output; nothing when it ran and passed. The first
- * panic decides: its message holds the engine's own failure or the assertion.
+ * Why a test is red, from its output and how cargo ended (an exit code or a
+ * signal); nothing when one test passed and cargo ended with 0. The first panic
+ * decides: its message holds the engine's own failure or the assertion.
  */
-export function verdict(output) {
-  if (/^test result: ok\. 1 passed/m.test(output)) return "";
+export function verdict(output, exit) {
+  if (/^test result: ok\. 1 passed/m.test(output))
+    return exit === 0
+      ? ""
+      : `The test reported a pass, but cargo ended with ${exit}`;
   const panic = /panicked at [^\n]*\n([^\n]*)/.exec(output)?.[1];
   if (panic === undefined)
     return "The test did not run: it did not compile, its name is not known, or it was stopped";
   const failure = /\bSome\((\w+)/.exec(panic)?.[1];
-  if (
-    ["Download", "DigestMismatch"].includes(failure) ||
-    /install finished: Elapsed/.test(panic)
-  )
+  if (["Download", "DigestMismatch"].includes(failure))
     return `Download failed: ${panic}`;
+  // The deadline covers the download, the unpacking and the installation.
+  if (/install finished: Elapsed/.test(panic))
+    return `The installation timed out: ${panic}`;
   if (
     ["Process", "Readiness"].includes(failure) ||
     /started: Elapsed/.test(panic)
@@ -83,8 +87,8 @@ function runTest(name) {
         output += text;
         to.write(text);
       });
-    child.on("error", (error) => resolve(String(error)));
-    child.on("close", () => resolve(output));
+    child.on("error", (error) => resolve([String(error), "no start"]));
+    child.on("close", (code, signal) => resolve([output, code ?? signal]));
   });
 }
 
@@ -123,7 +127,7 @@ if (
   } else if (command === "run" && testsOf(system).length) {
     // Each test runs whatever the one before it did.
     for (const { engine, name } of testsOf(system)) {
-      const reason = verdict(await runTest(name));
+      const reason = verdict(...(await runTest(name)));
       if (reason) {
         console.log(
           `::error title=${engine} on ${systems[system]}::${reason} (${name})`,
