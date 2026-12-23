@@ -16,6 +16,12 @@ import type {
 } from "../src/ipc/wire.generated";
 import { accounts, singleProject, teamProject } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import {
+  addLateAnswers,
+  answerIsLate,
+  pressThroughAnswer,
+  sentTimes,
+} from "./support/late-answer";
 
 const defaultPolicy = JSON.parse(
   readFileSync(
@@ -1901,3 +1907,48 @@ test("shows a failed policy load and opens the editor for retry", async ({
   await expect(editor.getByRole("alert")).toHaveCount(0);
   await expect(disclosure).toHaveJSProperty("open", true);
 });
+
+// ADE-567: the clients' model lists come while the rules are being saved. The
+// rows change under them, and «Проверить и сохранить» stays under the finger.
+for (const width of [390, 1440]) {
+  test(`saves the rules when a model list comes during the press at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const text = labels.ru;
+    await addLateAnswers(page, "account.model_options");
+    const editor = await open(page, "ru", "valid", {
+      policy: shortPolicy(),
+      collide: false,
+    });
+    const frame = (moment: string) =>
+      shot(page, {
+        path: info.outputPath(`ade-567-rules-${moment}-ru-${width}.png`),
+        animations: "disabled",
+      });
+    const standing = editor.locator('[data-pick-kind="standing"]');
+    await standing
+      .getByRole("group", { name: `${text.row} 2` })
+      .getByRole("button", { name: text.moveUp, exact: true })
+      .press("Enter");
+    await answerIsLate(page);
+    const source = standing.locator(".pick-rule-source").first();
+    await expect(source).toHaveText("Нет вариантов из аккаунта по умолчанию.");
+    const { before, after } = await pressThroughAnswer(
+      page,
+      editor.getByRole("button", { name: text.save, exact: true }),
+      async () => {
+        await frame("pressed");
+      },
+    );
+    await expect(source).toHaveText(
+      `Варианты из аккаунта клиента по умолчанию (${primaryAccount.label}).`,
+    );
+    await frame("released");
+    expect(after).toEqual(before);
+    await expect.poll(() => sentTimes(page, "pick.policy.replace")).toBe(1);
+    await expect(
+      editor.getByText(text.repaired, { exact: true }),
+    ).toBeVisible();
+  });
+}
