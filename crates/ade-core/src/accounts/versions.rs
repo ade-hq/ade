@@ -153,10 +153,19 @@ pub(super) fn verified(
     env: &Environment,
     budget: Duration,
 ) -> Option<String> {
-    let key = (
-        client.program(),
-        detection::program(&service.platform, client, env)?,
-    );
+    let program = detection::program(&service.platform, client, env)?;
+    verified_program(service, client, program, env, budget)
+}
+
+/// The version of one named program, from the same cache.
+pub(super) fn verified_program(
+    service: &Service,
+    client: AccountClient,
+    program: PathBuf,
+    env: &Environment,
+    budget: Duration,
+) -> Option<String> {
+    let key = (client.program(), program);
     let paths = service.platform.paths.as_ref();
     let cache = &service.accounts.versions;
     if let Some(version) = cache.observed(paths, client, &key.1) {

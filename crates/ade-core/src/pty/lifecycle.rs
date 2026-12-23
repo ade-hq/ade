@@ -640,7 +640,18 @@ impl Manager {
                     prepare_folder_trust(service, plan, &mut spec, &directory, project.as_path())?;
                 }
                 // The child's environment is final here: settle how the status line names ADE.
-                plan.choose_status_line(&service.platform, &spec.env);
+                // The launch is already stored, or a handover stores the prepared one.
+                if let Some(note) = plan.choose_status_line(&service.platform, &spec.env) {
+                    let noted = match &mut handover {
+                        Some(commit) => commit.prepared.add_note(note),
+                        None => store.lock().expect("store poisoned").add_launch_note(
+                            &row.id,
+                            row.generation,
+                            note,
+                        ),
+                    };
+                    noted.map_err(store_failure)?;
+                }
                 plan.write_settings(&service.platform, &directory)
                     .map_err(|_| {
                         error(
@@ -1945,10 +1956,14 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     return None;
                 }
                 let time = Instant::now();
-                let title = {
+                let (title, hook_review) = {
                     let mut streams = session.lock_streams();
                     service.pty.pump(&service, &session, &mut streams);
-                    streams.screen.title().map(str::to_owned)
+                    let screen = &streams.screen;
+                    (
+                        screen.title().map(str::to_owned),
+                        screen.codex_hook_review(),
+                    )
                 };
                 if title != published_title && time >= next_title {
                     let store = store.lock().expect("store poisoned");
@@ -1974,7 +1989,14 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     {
                         agent.permission_asked(&service);
                     }
-                    match update_adapter(&service, &store, &session, &process, permission) {
+                    match update_adapter(
+                        &service,
+                        &store,
+                        &session,
+                        &process,
+                        permission,
+                        hook_review,
+                    ) {
                         // New usage moves the project's share (accounts.md 4.4).
                         Ok(Some(account)) => service.pty.usage_committed(&account),
                         Ok(None) => {}
@@ -2067,6 +2089,7 @@ fn update_adapter(
     session: &Session,
     process: &Running,
     permission: Option<crate::agents::managed::Permission>,
+    hook_review: Option<bool>,
 ) -> Result<Option<String>> {
     let mut store = store.lock().expect("store poisoned");
     let Some(mut adapter) = store
@@ -2077,6 +2100,8 @@ fn update_adapter(
     };
     let before = adapter.clone();
     adapter.observe_spawn(now());
+    crate::agents::codex_binding::follow_hook_review(&mut adapter, hook_review, now());
+    clear_codex_trust(service, &mut adapter);
     crate::agents::codex_binding::follow_rollout(&mut adapter, now());
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
@@ -2247,6 +2272,23 @@ fn apply_settlements(
             }
             Settled::Resize { applied: false, .. } => {}
         }
+    }
+}
+
+/// The person can approve ADE's launch hooks at any time after the start, and Codex reports nothing
+/// until the first message, so the note is checked against Codex's config while it stands.
+fn clear_codex_trust(service: &Service, adapter: &mut crate::claude::Generation) {
+    use crate::wire::agents::AdapterNote;
+    let notes = &adapter.binding.notes;
+    if adapter.codex_scoped_hooks
+        && notes.contains(&AdapterNote::HooksPending)
+        && !notes.contains(&AdapterNote::LaunchShape)
+        && service.codex_home_approved(&adapter.home, || true)
+    {
+        adapter
+            .binding
+            .notes
+            .retain(|note| *note != AdapterNote::HooksPending);
     }
 }
 
@@ -2677,7 +2719,7 @@ mod admission_tests;
 
 /// The launch-time poll of homes.md 3.3 for a Codex role, off the spawn's thread. A launch shape
 /// that leaves N unknown shows `launch_shape` and `hooks_pending` (the `/hooks` fallback); so does
-/// a projected home whose hooks ADE has not trusted yet.
+/// a projected home where Codex has no approval of ADE's hooks yet.
 fn record_codex(
     service: &Arc<Service>,
     process: &Arc<Running>,
@@ -2711,22 +2753,27 @@ fn record_codex(
         if service.pty.check_stopping().is_err() {
             return;
         }
+        let Some(store) = service.store_handle() else {
+            return;
+        };
+        let launch_hooks = store
+            .lock()
+            .expect("store poisoned")
+            .claude_generation(&terminal_id, process.generation)
+            .is_ok_and(|state| state.is_some_and(|state| state.codex_scoped_hooks));
         let mut notes = Vec::new();
         if recorded == codex_process::Recorded::LaunchShape {
             notes.extend([AdapterNote::LaunchShape, AdapterNote::HooksPending]);
         }
         if account_id
             .as_deref()
-            .is_some_and(|account_id| service.codex_trust_pending(account_id))
+            .is_some_and(|account_id| service.codex_trust_pending(account_id, launch_hooks))
         {
             notes.push(AdapterNote::HooksPending);
         }
         if notes.is_empty() {
             return;
         }
-        let Some(store) = service.store_handle() else {
-            return;
-        };
         let mut store = store.lock().expect("store poisoned");
         if let Ok(Some(mut state)) = store.claude_generation(&terminal_id, process.generation) {
             let before = state.binding.notes.clone();

@@ -112,6 +112,7 @@ impl Service {
             models,
             catalog: None,
             refresh_throttled: None,
+            codex_hooks_question: None,
             efforts: efforts.iter().map(|level| (*level).to_owned()).collect(),
         })
     }

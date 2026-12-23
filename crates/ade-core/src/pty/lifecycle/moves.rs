@@ -209,6 +209,15 @@ pub(super) fn billing_environment(service: &Service, client: AccountClient) -> R
 fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
     let reason = match error.code {
         ErrorCode::MeteredTarget => MoveSkipReason::Metered,
+        ErrorCode::MoveNotSupported
+            if error
+                .details
+                .get("reason")
+                .and_then(|reason| reason.as_str())
+                == Some("codex_trust_pending") =>
+        {
+            MoveSkipReason::CodexTrustPending
+        }
         ErrorCode::NoMoveTarget => error
             .details
             .get("skipped")
@@ -447,6 +456,7 @@ impl Manager {
         if at_limit {
             excluded.insert(source.account_id.clone());
         }
+        excluded.extend(managed_plan::needing_person(service, store, &plan)?);
         let (kind, review) = managed_plan::active_route(store, &role)?;
         loop {
             let pick = match managed_plan::choose(
@@ -949,6 +959,14 @@ impl Manager {
             let mut target = None;
             if let Some(plan) = managed {
                 excluded.insert(source.account_id.clone());
+                for account_id in managed_plan::needing_person(service, store, &plan)? {
+                    if excluded.insert(account_id.clone()) {
+                        skipped_targets.push(AccountMoveSkip {
+                            account_id,
+                            reason: MoveSkipReason::CodexTrustPending,
+                        });
+                    }
+                }
                 let (kind, review) = managed_plan::active_route(store, &role)?;
                 loop {
                     let pick = match managed_plan::choose(

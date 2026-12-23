@@ -116,6 +116,12 @@ pub(super) fn record_home(record: &AccountRecord) -> AccountHome {
     account_home(&record.account, record.canonical.as_path())
 }
 
+fn codex_home(record: &AccountRecord) -> Option<&Path> {
+    (record.account.client == AccountClient::Codex)
+        .then(|| record.account.home.canonical_path.as_deref().map(Path::new))
+        .flatten()
+}
+
 /// The engine's state as the wire shows it: paths without key paths, each once.
 pub(crate) fn wire_state(
     state: &ProjectionState,
@@ -397,7 +403,8 @@ impl Service {
     }
 
     /// A projected Codex home without approval in Codex's own config shows `hooks_pending`.
-    pub(crate) fn codex_trust_pending(&self, account_id: &str) -> bool {
+    /// `launch_hooks` is whether this launch carried ADE's hooks.
+    pub(crate) fn codex_trust_pending(&self, account_id: &str, launch_hooks: bool) -> bool {
         let record = self.store_handle().and_then(|store| {
             store
                 .lock()
@@ -414,24 +421,68 @@ impl Service {
         {
             return false;
         }
-        !self.codex_hook_approved(&record)
+        !self.codex_hook_approved(&record, || launch_hooks)
     }
 
-    /// Whether Codex has saved approval for ADE's SessionStart hook in this home.
-    pub(crate) fn codex_hook_approved(&self, record: &AccountRecord) -> bool {
+    /// Whether Codex has saved approval for ADE's SessionStart hook in this home, in `hooks.json`
+    /// or as the hook a launch carries. An older Codex runs no launch hook, whatever its config
+    /// says, so the launch approval counts only with `launch_hooks`.
+    pub(crate) fn codex_hook_approved(
+        &self,
+        record: &AccountRecord,
+        launch_hooks: impl FnOnce() -> bool,
+    ) -> bool {
+        let home = record.account.home.canonical_path.as_deref();
+        home.is_some_and(|home| self.codex_home_approved(Path::new(home), launch_hooks))
+    }
+
+    pub(crate) fn codex_home_approved(
+        &self,
+        home: &Path,
+        launch_hooks: impl FnOnce() -> bool,
+    ) -> bool {
         let paths = &self.platform.paths;
-        record
-            .account
-            .home
-            .canonical_path
-            .as_deref()
-            .is_some_and(|home| {
-                codex_hooks::session_start_approved(
-                    &StdFs::new(paths.clone()),
-                    Path::new(home),
-                    &paths.dirs().data,
-                ) == Some(true)
+        let fs = StdFs::new(paths.clone());
+        codex_hooks::session_start_approved(&fs, home, &paths.dirs().data) == Some(true)
+            || (codex_hooks::scoped_session_start_approved(&fs, home) && launch_hooks())
+    }
+
+    /// Whether the next launch on this account opens Codex's question about ADE's hooks. Every
+    /// launch carries them, whoever the home's configuration belongs to.
+    pub(crate) fn codex_will_ask(&self, record: &AccountRecord) -> bool {
+        codex_home(record).is_some_and(|home| {
+            codex_hooks::scoped_review_pending(&StdFs::new(self.platform.paths.clone()), home)
+                && self.codex_takes_launch_hooks()
+        })
+    }
+
+    /// Whether a launch on this account needs a person first: Codex would ask, or the hook that
+    /// confirms the session is switched off. Nobody answers at an unattended start.
+    pub(crate) fn codex_needs_person(&self, record: &AccountRecord) -> bool {
+        self.codex_will_ask(record)
+            || (codex_home(record).is_some()
+                && !self.codex_hook_approved(record, || true)
+                && self.codex_takes_launch_hooks())
+    }
+
+    /// Whether the Codex a launch would start takes ADE's hooks on its command line.
+    pub(crate) fn codex_takes_launch_hooks(&self) -> bool {
+        let Ok(base) = self.platform.shells.base_environment(false) else {
+            return false;
+        };
+        let client = AccountClient::Codex;
+        self.preferred_codex_launcher()
+            .or_else(|| super::detection::program(&self.platform, client, &base.env))
+            .and_then(|program| {
+                super::versions::verified_program(
+                    self,
+                    client,
+                    program,
+                    &base.env,
+                    super::model_catalog::CODEX_VERSION_BUDGET,
+                )
             })
+            .is_some_and(|version| crate::agents::codex::supports_scoped_hooks(&version))
     }
 
     fn journal_left(&self, account_id: &str) -> bool {
@@ -589,7 +640,7 @@ pub(super) mod fixture {
         pub service: Service,
         pub records: Vec<AccountRecord>,
         pub scratch: TempDir,
-        _world: FakeHandle,
+        pub world: FakeHandle,
     }
 
     pub(in crate::accounts) fn created(ids: &[&str]) -> Created {
@@ -674,7 +725,7 @@ pub(super) mod fixture {
             service,
             records,
             scratch,
-            _world: world,
+            world,
         }
     }
 }
@@ -725,5 +776,149 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "apples\n");
         assert_eq!(journals.read(ACCOUNT).unwrap(), None);
+    }
+
+    const LAUNCH_HOOKS: &[&str] = &["session_start", "permission_request", "user_prompt_submit"];
+
+    struct HookCase {
+        version: &'static str,
+        saved: &'static [&'static str],
+        switched_off: &'static [&'static str],
+        hooks_file: bool,
+        approved: bool,
+        asks: bool,
+        needs_person: bool,
+    }
+
+    const NOTHING_SAVED: HookCase = HookCase {
+        version: "codex-cli 0.178.0",
+        saved: &[],
+        switched_off: &[],
+        hooks_file: false,
+        approved: false,
+        asks: true,
+        needs_person: true,
+    };
+
+    #[test]
+    fn codex_version_and_saved_approvals_decide_who_needs_a_person() {
+        // Without LOCALAPPDATA the fake Windows has no default Codex location to find.
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            return;
+        }
+        let quiet = HookCase {
+            asks: false,
+            needs_person: false,
+            ..NOTHING_SAVED
+        };
+        for case in [
+            NOTHING_SAVED,
+            // An older Codex has no launch hooks, so what its config says of them counts for nothing.
+            HookCase {
+                version: "codex-cli 0.177.0",
+                saved: LAUNCH_HOOKS,
+                ..quiet
+            },
+            HookCase {
+                version: "no version here",
+                saved: LAUNCH_HOOKS,
+                ..quiet
+            },
+            HookCase {
+                version: "codex-cli 0.177.0",
+                hooks_file: true,
+                approved: true,
+                ..quiet
+            },
+            HookCase {
+                saved: LAUNCH_HOOKS,
+                approved: true,
+                ..quiet
+            },
+            HookCase {
+                version: "codex-cli 0.181.2",
+                saved: LAUNCH_HOOKS,
+                approved: true,
+                ..quiet
+            },
+            // The session is confirmed, but Codex still asks about the other two.
+            HookCase {
+                saved: &["session_start"],
+                approved: true,
+                ..NOTHING_SAVED
+            },
+            HookCase {
+                hooks_file: true,
+                approved: true,
+                ..NOTHING_SAVED
+            },
+            // Codex does not ask about a hook that was switched off, and no session is confirmed.
+            HookCase {
+                saved: LAUNCH_HOOKS,
+                switched_off: &["session_start"],
+                needs_person: true,
+                ..quiet
+            },
+        ] {
+            let created = fixture::created(&[ACCOUNT]);
+            let service = &created.service;
+            let paths = &service.platform.paths;
+            let program = paths.home().join(".local/bin/codex");
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            std::fs::write(&program, "fixture").unwrap();
+            ade_platform::set_permission_bits(&program, 0o755).unwrap();
+            let version = case.version;
+            created.world.register_program(
+                &program,
+                Arc::new(move |ctx, _| {
+                    ctx.write_out(format!("{version}\n").as_bytes()).unwrap();
+                    ctx.exit(0);
+                }),
+            );
+            let mut record = created.records[0].clone();
+            record.account.client = AccountClient::Codex;
+            let home = record.canonical.as_path().to_owned();
+            let mut config = String::new();
+            for label in case.saved {
+                config += &format!(
+                    "[hooks.state.'/<session-flags>/config.toml:{label}:0:0']\ntrusted_hash = 'x'\n"
+                );
+                if case.switched_off.contains(label) {
+                    config += "enabled = false\n";
+                }
+            }
+            if case.hooks_file {
+                let data = &paths.dirs().data;
+                let data = paths
+                    .canonicalize(data)
+                    .map_or_else(|_| data.clone(), |data| data.as_path().to_owned());
+                let file = home.join("hooks.json");
+                std::fs::write(&file, codex_hooks::ade_document(&data).to_string()).unwrap();
+                config += &format!(
+                    "[hooks.state.'{}:session_start:0:0']\ntrusted_hash = 'x'\n",
+                    file.display()
+                );
+            }
+            std::fs::write(home.join("config.toml"), &config).unwrap();
+
+            let told = format!("{version}\n{config}");
+            let approved =
+                service.codex_hook_approved(&record, || service.codex_takes_launch_hooks());
+            assert_eq!(approved, case.approved, "approved: {told}");
+            // An adopted account that keeps its configuration gets the same launch hooks.
+            for projection in [Projection::Ade, Projection::External] {
+                record.account.projection = projection;
+                assert_eq!(
+                    service.codex_will_ask(&record),
+                    case.asks,
+                    "asks, {projection:?}: {told}"
+                );
+                assert_eq!(
+                    service.codex_needs_person(&record),
+                    case.needs_person,
+                    "needs a person, {projection:?}: {told}"
+                );
+            }
+        }
     }
 }

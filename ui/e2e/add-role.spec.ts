@@ -1451,6 +1451,62 @@ for (const width of [390, 1024, 1200, 1440, 2576]) {
   }
 }
 
+const missingConversation = {
+  single: {
+    ru: "Не нашли диалог этого агента в обычном терминале. Продолжить его не получится. Можно начать новую сессию с этим клиентом.",
+    en: "We couldn’t find a conversation to continue from this plain terminal. You can start a new session with the same client.",
+  },
+  team: {
+    ru: "Не нашли диалог этого агента в обычном терминале. Продолжить его в роли не получится. Можно запустить новую роль с тем же клиентом.",
+    en: "We couldn’t find a conversation to continue from this plain terminal. You can start a new role with the same client.",
+  },
+};
+
+for (const mode of ["single", "team"] as const) {
+  for (const language of ["ru", "en"] as const) {
+    for (const width of [390, 1024, 1200, 1440]) {
+      test(`says why the conversation cannot be continued in ${mode} mode at ${width}px in ${language}`, async ({
+        page,
+      }, info) => {
+        const ru = language === "ru";
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 950,
+        });
+        await openProject(
+          page,
+          language,
+          mode === "single" ? { single: true, singleOverview: "hand" } : {},
+        );
+        await showDesktopRails(page, width);
+        const agent = page.locator(
+          mode === "single" ? ".single-agent-card" : ".roster-standalone",
+        );
+        await agent
+          .getByRole("button", {
+            name:
+              mode === "single"
+                ? ru
+                  ? "Сделать агентом"
+                  : "Make it the project agent"
+                : ru
+                  ? "Сделать ролью"
+                  : "Make a role",
+          })
+          .click();
+        const reason = agent.getByRole("status");
+        await expect(reason).toHaveText(missingConversation[mode][language]);
+        await reason.scrollIntoViewIfNeeded();
+        await capture(page, info, `ade-412-${mode}-${language}-${width}`);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        expect(await requests(page)).toEqual([]);
+      });
+    }
+  }
+}
+
 for (const language of ["ru", "en"] as const) {
   test(`offers a new session from the single-agent overview in ${language}`, async ({
     page,

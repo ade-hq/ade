@@ -1068,6 +1068,9 @@ export const en = {
       dash: "—",
       default: "Default",
       limitReached: "Reached",
+      /** Always after its label "Limit". */
+      limitUnknown: "unknown",
+      limitUnread: `The limit is unknown: ${appName} could not connect its status line to Claude Code, and limit readings come through it.`,
       lost: "Interrupted",
       starting: "The agent is starting.",
       stopped: "The agent has stopped.",
@@ -1108,7 +1111,7 @@ export const en = {
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
-      moveCodexTrustPending: `Open Codex on the target account and approve ${appName} hooks with /hooks, then retry.`,
+      moveCodexTrustPending: `The session cannot move yet: Codex has not approved ${appName}'s hooks in that account. Start an agent on that account, trust the hooks when Codex asks, then retry. If Codex does not ask, update it to 0.178 or later, or turn the hooks on with /hooks.`,
       moveSkipped: {
         home: "This account's folder is not available.",
         signed_out: "This account is signed out.",
@@ -1120,6 +1123,7 @@ export const en = {
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
         billing_route_unknown: "Subscription billing could not be verified.",
+        codex_trust_pending: `Codex has not approved ${appName}'s hooks in this account. Start an agent in it and trust the hooks when Codex asks.`,
         unavailable: "This account is unavailable for the move.",
       } as Partial<Record<string, string>>,
       moving: "Input to the terminal is closed while the move runs.",
@@ -1143,6 +1147,30 @@ export const en = {
       idle: "Idle",
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Waiting for the first message",
+      /** ADE-413: the consequence first, then the cause, then what to do. */
+      hookStatus: {
+        chip: "Work not visible",
+        reported: (time: string | null) =>
+          time ? `Session confirmed ${at(time)}` : "Session confirmed",
+        offInSettings: `${appName} cannot see what the agent is doing: hooks are off in Claude Code's settings. Turn them on and restart the agent.`,
+        off: (client: string) =>
+          `${appName} cannot see what the agent is doing: ${client} runs without the ${appName} hooks. Check the ${client} settings and restart the agent.`,
+        tooOld: (client: string) =>
+          `${appName} cannot see what the agent is doing: the ${client} version is too old or unknown. Update ${client} and restart the agent.`,
+        beforeStart: `At the start Codex will ask about ${appName}'s hooks: trust them, and ${appName} will see what the agent is doing and when it waits for you.`,
+        asks: `The agent waits for your answer: Codex asks whether to trust ${appName}'s hooks. Answer in the agent's tab: through the hooks ${appName} sees what the agent is doing.`,
+        asksShort: `Answer Codex about ${appName}'s hooks`,
+        notApproved: `${appName} cannot see what the agent is doing: Codex has not approved ${appName}'s hooks. Type /hooks in the agent's terminal, then turn the hooks on and trust them. If you have already sent a message, start a new session after that. If ${appName}'s hooks are not in the list, update Codex to 0.178 or later and restart the agent.`,
+        notRecognised: `${appName} cannot see what the agent is doing: it could not tell which Codex is running. Install Codex from the official site or through npm and restart the agent.`,
+        unmatched: `${appName} cannot see what the agent is doing: the agent reports another session, not the one ${appName} started. Restart it with a new session.`,
+        silent: `${appName} cannot see what the agent is doing: it has not reported yet. Check its tab.`,
+        causes: "Possible causes",
+        causeList: (client: string) => [
+          "The agent waits for an answer in the folder trust dialog.",
+          `Your organisation's rules or ${client} settings that ${appName} cannot read block the reports.`,
+          "The command that carries the agent's reports did not start.",
+        ],
+      },
       /** ADE-266 B2: the Dialogue's notice in short, while the state is unknown. */
       blocked: {
         missing: "Codex hooks missing",
@@ -1353,10 +1381,40 @@ export const en = {
         requestLess: "Hide the whole request",
         emptyText: "empty text",
         onlySpaces: "only spaces and line breaks",
+        showWhole: "Show in full",
+        requestSize: (size: string) => `Request size: ${size}`,
+        startOf: (size: string) => `Only the start is shown, ${size} in all`,
+        loadingWhole: (done: string, all: string) =>
+          `Loading the request: ${done} of ${all}`,
+        wholeFailed:
+          "The whole request could not be loaded. Press “Show in full” to continue.",
+        requestEnded: "This request is already closed.",
+        openFirst: "To allow the request, open it in full first.",
+        outsideSandbox: "The command will run outside Claude Code’s sandbox.",
+        onlyBlanks: "only blank characters",
+        /** A blank's sign, its name and how many there are. */
+        blankCount: {
+          space: (sign: string, count: number) => `${sign} spaces: ${count}`,
+          tab: (sign: string, count: number) => `${sign} tabs: ${count}`,
+          line: (sign: string, count: number) =>
+            `${sign} line breaks: ${count}`,
+          return: (sign: string, count: number) =>
+            `${sign} carriage returns: ${count}`,
+          other: (sign: string, count: number) =>
+            `${sign} other invisible characters: ${count}`,
+        },
+        severalChoices: "You can choose more than one.",
+        ownAnswer: "Your own answer",
+        ownAnswerTo: (question: string) => `Your own answer to “${question}”`,
+        answerAll:
+          "Answer every question: choose an option or write your own answer.",
+        answer: "Answer",
         /** Why a request can only be denied here. */
         cannotAllow: {
           cut: "The request is too large and is not shown in full, so it cannot be allowed here.",
           large: "The request is too large, so it cannot be allowed here.",
+          limit:
+            "The request is over 1 MB, so it cannot be allowed here. Deny it and ask the agent to do this in parts.",
           question:
             "The agent’s question cannot be answered here: deny the request and write your answer as a message in the dialogue; the agent gets it after its current turn.",
         },
@@ -1626,6 +1684,10 @@ export const en = {
     loading: "Checking what is waiting for you…",
     away: "Waiting for the adehq core.",
     asksPermission: (role: string) => `${role}: your permission is needed`,
+    asksAnswer: (role: string) => `${role}: waiting for your answer`,
+    asksAboutHooks: (role: string) =>
+      `${role}: Codex asks about ${appName}'s hooks`,
+    answerInTerminal: "Answer in the terminal",
     openDialogue: "Open dialogue",
     requestUnread: "Could not read the agent’s request.",
     openTask: "Open task",
@@ -2711,6 +2773,8 @@ export const en = {
       handStarted: "Started by hand",
       makeAgent: "Make it the project agent",
       startNewAgent: "Start a new agent",
+      makeAgentReason:
+        "We couldn’t find a conversation to continue from this plain terminal.",
       makeAgentAlternative: "You can start a new session with the same client.",
       adoptionHint:
         "The terminal will stop, and the project agent will resume the conversation.",

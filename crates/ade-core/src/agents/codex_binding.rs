@@ -40,7 +40,8 @@ pub(crate) fn observe(state: &mut Generation, report: &ReportArgs, at: i64) -> b
                 state.bind(id, AdapterBoundBy::Launch, at);
                 if matches!(
                     state.binding.state,
-                    AdapterState::Starting | AdapterState::Unknown
+                    // `WaitingApproval` before the binding is the hook review, answered by now.
+                    AdapterState::Starting | AdapterState::Unknown | AdapterState::WaitingApproval
                 ) {
                     state.state(AdapterState::WaitingInput, at);
                 }
@@ -70,7 +71,7 @@ pub(crate) fn observe(state: &mut Generation, report: &ReportArgs, at: i64) -> b
                 state.bind(id, AdapterBoundBy::Launch, at);
                 if matches!(
                     state.binding.state,
-                    AdapterState::Starting | AdapterState::Unknown
+                    AdapterState::Starting | AdapterState::Unknown | AdapterState::WaitingApproval
                 ) {
                     state.state(AdapterState::WaitingInput, at);
                 }
@@ -253,6 +254,23 @@ pub(crate) fn limit_prompt_at(
     Ok(recorded)
 }
 
+/// Shows Codex's startup question about hooks as waiting for the person. No hook runs before the
+/// answer, so Codex's own record of the dialog is the only sign of it.
+pub(crate) fn follow_hook_review(state: &mut Generation, open: Option<bool>, at: i64) {
+    if state.binding.client != AccountClient::Codex
+        || state.binding.session.verification != AdapterVerification::Pending
+    {
+        return;
+    }
+    match (open, state.binding.state) {
+        (Some(true), AdapterState::Starting | AdapterState::Unknown) => {
+            state.state(AdapterState::WaitingApproval, at);
+        }
+        (Some(false), AdapterState::WaitingApproval) => state.state(AdapterState::Unknown, at),
+        _ => {}
+    }
+}
+
 /// The display state of a verified Codex binding from its bound session's rollout (adapters.md
 /// 6.3). An approval shown by the bound session's hook stays until a later record of that rollout.
 pub(crate) fn follow_rollout(state: &mut Generation, at: i64) {
@@ -383,6 +401,35 @@ mod tests {
             json!({"type": "agent-turn-complete"}),
         );
         assert!(!observe(&mut state, &done, 6));
+    }
+
+    #[test]
+    fn the_open_hook_review_waits_for_the_person_until_it_is_answered() {
+        let mut state = generation();
+        follow_hook_review(&mut state, None, 1);
+        assert_eq!(state.binding.state, AdapterState::Starting);
+        follow_hook_review(&mut state, Some(true), 2);
+        assert_eq!(state.binding.state, AdapterState::WaitingApproval);
+        // Answered, and nothing has reported yet: approved or not is read elsewhere.
+        follow_hook_review(&mut state, Some(false), 3);
+        assert_eq!(state.binding.state, AdapterState::Unknown);
+        assert_eq!(
+            state.binding.session.verification,
+            AdapterVerification::Pending
+        );
+
+        // The first message can bind the session before the closed dialog was read.
+        follow_hook_review(&mut state, Some(true), 4);
+        let start = report(
+            AdapterReportSource::CodexHook,
+            Some("SessionStart"),
+            json!({"session_id": "s-1", "source": "startup"}),
+        );
+        assert!(observe(&mut state, &start, 5));
+        assert_eq!(state.binding.state, AdapterState::WaitingInput);
+        // A bound session's state comes from its hooks and its rollout.
+        follow_hook_review(&mut state, Some(true), 6);
+        assert_eq!(state.binding.state, AdapterState::WaitingInput);
     }
 
     #[test]

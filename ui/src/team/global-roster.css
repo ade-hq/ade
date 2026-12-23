@@ -189,7 +189,13 @@
   .global-roster :is(.roster-columns, .agent-row) {
     grid-template-columns:
       2.5rem minmax(9rem, 1.1fr) minmax(9rem, 1.3fr) minmax(9rem, 0.85fr)
-      minmax(7rem, 0.8fr) minmax(7rem, 1fr) 1.25rem;
+      minmax(7.5rem, 0.8fr) minmax(6.5rem, 1fr) 1.25rem;
+  }
+
+  /* A role's state is whole, on two lines if need be, as in the project's
+     live roster; its column holds the longest word. */
+  .global-roster .agent-row[data-live] .agent-row-state {
+    white-space: normal;
   }
 
   .global-roster .roster-columns {

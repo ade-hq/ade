@@ -553,9 +553,23 @@ export type Wire = {
               text: string;
             }
           | {
+              kind: "input";
+              request_id: string;
+              offset: number;
+            }
+          | {
               kind: "decide";
               request_id: string;
               allow: boolean;
+            }
+          | {
+              kind: "allow";
+              request_id: string;
+              input_bytes: number;
+              answers?: {
+                choices: number[];
+                own?: string;
+              }[];
             }
           | {
               kind: "dismiss";
@@ -572,7 +586,20 @@ export type Wire = {
           tool: string;
           input: string;
           can_allow: boolean;
+          allow_after?: "whole" | "answers";
+          input_bytes?: number;
+          fields?: {
+            name: string;
+            text: string;
+            bytes: number;
+          }[];
         } | null;
+        input_part?: {
+          request_id: string;
+          offset: number;
+          text: string;
+          next: number | null;
+        };
       };
       idempotent: false;
     };
@@ -2500,6 +2527,7 @@ export type Common_account_model_options_result = {
   efforts: Common_AdapterEffort[];
   catalog?: Common_AccountModelCatalog;
   refresh_throttled?: boolean;
+  codex_hooks_question?: true;
 };
 
 export type Common_account_model_options_refresh_args = {
@@ -6185,7 +6213,8 @@ export type Common_AdapterNote =
   | "resume_failed"
   | "lease_held"
   | "usage_unreadable"
-  | "managed_dialogue";
+  | "managed_dialogue"
+  | "statusline_unavailable";
 
 export type Common_AccountGateStop = {
   gate:
@@ -6221,6 +6250,7 @@ export type Common_AccountMoveSkip = {
     | "reading_unknown"
     | "metered"
     | "billing_route_unknown"
+    | "codex_trust_pending"
     | "unavailable";
 };
 

@@ -1,8 +1,8 @@
 // Everything that waits for the owner, over all projects (docs/contracts/
 // tasks.md 9.2, control.md section 10): open proposals, questions,
-// permission requests of roles that run in «Писать в диалоге», pending
-// approvals, account moves that are blocked, changes ready to merge, and CI
-// that no agent is there to look at.
+// permission requests of running agents, in the dialogue or in the terminal,
+// pending approvals, account moves that are blocked, changes ready to merge,
+// and CI that no agent is there to look at.
 // «Обзор» lists it, the left panel counts it, and a single-agent project
 // shows its own proposals from it.
 //
@@ -90,14 +90,16 @@ function oldestFirst<T extends { id: string }>(
   });
 }
 
-/**
- * The role's dialogue asks for a permission (adapters.md 13.6). A role in a
- * raw terminal asks there, and only the terminal can answer.
- */
+/** The agent asks for a permission, whatever its client and its mode. */
 const asksPermission = (terminal: Common_Terminal) =>
-  terminal.state === "running" &&
-  terminal.agent?.state === "waiting_approval" &&
-  terminal.agent.notes.includes("managed_dialogue");
+  terminal.state === "running" && terminal.agent?.state === "waiting_approval";
+
+/**
+ * Whether the request is answered in place, as in the role's dialogue
+ * (adapters.md 13.6). A raw terminal asks there, and only it can answer.
+ */
+export const answeredInDialogue = (terminal: Common_Terminal) =>
+  terminal.agent?.notes.includes("managed_dialogue") ?? false;
 
 /** Since when a row waits. */
 export const waitsSince = {

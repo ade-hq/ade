@@ -223,6 +223,7 @@ wire_enum!(MoveSkipReason {
     ReadingUnknown,
     Metered,
     BillingRouteUnknown,
+    CodexTrustPending,
     Unavailable
 });
 
@@ -814,6 +815,9 @@ pub struct ModelOptionsResult {
     pub catalog: Option<ModelCatalog>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_throttled: Option<bool>,
+    /// The next start on the resolved account opens Codex's question about ADE's hooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_hooks_question: Option<bool>,
 }
 
 wire_enum!(ModelCatalogSource {
