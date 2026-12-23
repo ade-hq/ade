@@ -219,3 +219,30 @@ for (const width of [390, 1024, 1200, 1440]) {
     });
   });
 }
+
+for (const width of [390, 1440]) {
+  test(`probe frame of the meeting import at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await page.goto("/");
+    await page
+      .getByRole("list", { name: "Список проектов" })
+      .getByRole("link", { name: "Гранит", exact: true })
+      .click();
+    await page.getByRole("tab", { name: "Встречи", exact: true }).click();
+    await page
+      .getByRole("tabpanel", { name: "Встречи", exact: true })
+      .getByRole("button", { name: "Импортировать запись", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Импортировать запись" });
+    const boxes = dialog.getByRole("checkbox");
+    await expect(boxes).toHaveCount(2);
+    await boxes.first().check();
+    await boxes.last().scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-583-meeting-import-ru-${width}.png`),
+      animations: "disabled",
+    });
+  });
+}
