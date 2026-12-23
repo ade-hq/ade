@@ -334,6 +334,9 @@ export function SettingsPage(props: {
   createEffect(
     () => core?.terminalClient()?.welcome.principal.kind,
     (principal) => {
+      const seen = Reflect.get(window, "ADE_PROBE") as
+        { log: string[] } | undefined;
+      seen?.log.push(`principal ${String(principal)}`);
       if (principal) setOwner(principal === "owner");
     },
   );
@@ -349,10 +352,14 @@ export function SettingsPage(props: {
       owner: owner(),
     });
   // The sections change once the core is live; the open one is not drawn anew.
-  const shown = createMemo((): SettingsSection => {
+  const probe = Reflect.get(window, "ADE_PROBE") as
+    { plainShown: boolean; log: string[] } | undefined;
+  const find = (): SettingsSection => {
     const current = picked();
     return current && sections().includes(current) ? current : "general";
-  });
+  };
+  const held = createMemo(find);
+  const shown = () => (probe?.plainShown ? find() : held());
   let content: HTMLDivElement | undefined;
   const focusTitle = () =>
     requestAnimationFrame(() => {

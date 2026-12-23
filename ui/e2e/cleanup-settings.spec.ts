@@ -333,3 +333,39 @@ test("a core that does not know the setting is asked once", async ({
   expect(await reads(page)).toEqual(["worktree_cleanup"]);
   await expect(page.locator(".cleanup-settings")).toHaveCount(0);
 });
+
+for (const [plainShown, plainEffect, url] of [
+  [true, true, folderPage],
+  [true, false, folderPage],
+  [false, true, folderPage],
+  [true, true, projectPage],
+] as const)
+  test(`probe: old section ${String(plainShown)}, old effect ${String(plainEffect)}, ${url === folderPage ? "computer" : "project"}`, async ({
+    page,
+  }) => {
+    const unknown = {
+      code: "not_found",
+      details: { kind: "setting", id: "worktree_cleanup" },
+    };
+    await page.addInitScript(
+      (setup) => Object.assign(window, { ADE_PROBE: { ...setup, log: [] } }),
+      { plainShown, plainEffect },
+    );
+    await open(
+      page,
+      url,
+      { ...first },
+      false,
+      Array.from({ length: 8 }, () => unknown),
+    );
+    await expect
+      .poll(async () => (await reads(page)).length)
+      .toBeGreaterThan(0);
+    await page.waitForTimeout(5000);
+    const log = await page.evaluate(
+      () => (Reflect.get(window, "ADE_PROBE") as { log: string[] }).log,
+    );
+    console.log(
+      `PROBE546 section=${plainShown ? "old" : "new"} effect=${plainEffect ? "old" : "new"} ${url === folderPage ? "computer" : "project"} reads=${JSON.stringify(await reads(page))} log=${JSON.stringify(log)}`,
+    );
+  });

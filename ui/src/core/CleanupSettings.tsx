@@ -89,6 +89,15 @@ const unknownToCore = (error: unknown) =>
     error.code === "permission_denied" ||
     (error.code === "not_found" && error.payload.details.kind === "setting"));
 
+const probeClients = new WeakMap<CoreClient, number>();
+let probeCount = 0;
+let probeReaders = 0;
+const probeClient = (client: CoreClient | undefined) => {
+  if (!client) return "no client";
+  if (!probeClients.has(client)) probeClients.set(client, ++probeCount);
+  return `client ${String(probeClients.get(client))}`;
+};
+
 /** The saved values, read again while they are on screen, and their change. */
 function createSaved(props: {
   core: CoreActions;
@@ -113,9 +122,21 @@ function createSaved(props: {
     props.open === false ? undefined : props.core.terminalClient(),
   );
   const project = createMemo(() => props.projectId);
+  const probe = Reflect.get(window, "ADE_PROBE") as
+    { plainEffect: boolean; log: string[] } | undefined;
+  const mount = ++probeReaders;
+  probe?.log.push(`mount ${String(mount)}`);
   createEffect(
-    () => ({ client: reader(), projectId: project() }),
+    () =>
+      probe?.plainEffect
+        ? {
+            client:
+              props.open === false ? undefined : props.core.terminalClient(),
+            projectId: props.projectId,
+          }
+        : { client: reader(), projectId: project() },
     ({ client, projectId }) => {
+      probe?.log.push(`mount ${String(mount)} effect, ${probeClient(client)}`);
       if (!client) return;
       let active = true;
       let reading = false;
