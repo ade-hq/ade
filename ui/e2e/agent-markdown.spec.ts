@@ -1195,3 +1195,22 @@ test("a new reply does not draw the earlier ones again, however deep it nests", 
   ).toBe(true);
   expect(errors).toEqual([]);
 });
+
+for (const width of [390, 1440]) {
+  test(`probe frame of a task list in Markdown at ${width}px`, async ({
+    page,
+  }, info) => {
+    const dialogue = await openDialogue(page, "ru", width, [
+      { text: everything("ru") },
+    ]);
+    const boxes = dialogue.locator(".markdown").getByRole("checkbox");
+    await expect(boxes.first()).toBeVisible();
+    await boxes
+      .first()
+      .evaluate((element) => element.scrollIntoView({ block: "center" }));
+    await shot(page, {
+      path: info.outputPath(`ade-583-markdown-tasks-ru-${width}.png`),
+      animations: "disabled",
+    });
+  });
+}

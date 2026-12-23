@@ -4203,3 +4203,53 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+for (const width of [390, 1440]) {
+  test(`probe frame of the import of team records at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const team = reverieRoles(raceProject, raceAt);
+    await addCoreBridge(page, runBridge, {
+      ...raceBridge,
+      roles: team.roles,
+      terminals: [...raceBridge.terminals, team.tab],
+      ownerPages: true,
+    });
+    await page.addInitScript(() => {
+      const bridge = (
+        window as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke(command: string, args: unknown): Promise<unknown>;
+          };
+        }
+      ).__TAURI_INTERNALS__;
+      const invoke = bridge.invoke.bind(bridge);
+      bridge.invoke = (command, args) =>
+        command === "plugin:dialog|open"
+          ? Promise.resolve("/home/owner/records/proposals")
+          : invoke(command, args);
+    });
+    await ready(page, `/?project=${raceProject.id}&tab=agents&team=decisions`);
+    await page
+      .getByRole("button", { name: "Импорт записей команды", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Импорт записей команды" });
+    await dialog
+      .getByRole("button", { name: "Выбрать папку предложений", exact: true })
+      .click();
+    const absent = dialog.getByRole("checkbox", {
+      name: "Для этих предложений нет журнала ответов",
+    });
+    await expect(absent).toBeVisible();
+    await shot(page, {
+      path: info.outputPath(`ade-583-owner-pages-empty-ru-${width}.png`),
+      animations: "disabled",
+    });
+    await absent.check();
+    await shot(page, {
+      path: info.outputPath(`ade-583-owner-pages-chosen-ru-${width}.png`),
+      animations: "disabled",
+    });
+  });
+}

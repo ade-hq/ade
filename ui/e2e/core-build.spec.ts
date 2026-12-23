@@ -4,6 +4,7 @@
 // hello, `core.status`, `events.subscribe` and `terminal.list`, so the
 // window's real core source and top bar render the notice and the question.
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { shot } from "./support/core-build";
 import type { Session_RestoreEntry } from "../src/ipc/wire.generated";
 
 const own = "0.1.0-43+1f2e3d4c5b6a";
@@ -672,3 +673,29 @@ test("Settings reflects the core's screen-reader preference without reloading", 
   });
   await expect(mode).toBeChecked();
 });
+
+for (const width of [390, 1440]) {
+  test(`probe frame of the window close setting at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 0,
+      folders,
+    });
+    await page.goto("./?section=settings&settings=general");
+    const choices = page.getByRole("radiogroup", { name: "При закрытии окна" });
+    const ask = choices.getByRole("radio", { name: "Спрашивать каждый раз" });
+    await ask.check();
+    await expect(ask).toBeChecked();
+    await choices.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+    await shot(page, {
+      path: info.outputPath(`ade-583-window-close-ru-${width}.png`),
+      animations: "disabled",
+    });
+  });
+}
