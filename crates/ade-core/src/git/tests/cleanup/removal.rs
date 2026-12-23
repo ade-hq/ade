@@ -78,12 +78,21 @@ impl Case {
 
     /// Told to remove a folder, Git runs these commands in it instead and exits with this code.
     fn git_does(&self, commands: &str, exit: u8) {
+        self.git_instead(
+            "worktree remove",
+            &format!(
+                "set -e\n  touch '{}'\n  for folder; do :; done\n  cd \"$folder\"\n  {commands}\n  \
+                 exit {exit}",
+                self.started().display(),
+            ),
+        );
+    }
+
+    /// Git runs this in place of one of its commands.
+    fn git_instead(&self, of: &str, script: &str) {
         let wrapper = self.f.root.path().join("git-wrapper");
         let script = format!(
-            "#!/bin/sh\ncase \" $* \" in\n*' worktree remove '*)\n  set -e\n  \
-             touch '{started}'\n  for folder; do :; done\n  cd \"$folder\"\n  {commands}\n  \
-             exit {exit};;\nesac\nexec '{git}' \"$@\"\n",
-            started = self.started().display(),
+            "#!/bin/sh\ncase \" $* \" in\n*' {of} '*)\n  {script};;\nesac\nexec '{git}' \"$@\"\n",
             git = self.f.git.display(),
         );
         ade_platform::fixture_fs::write_script(&wrapper, &script, 0o700).unwrap();
@@ -487,6 +496,111 @@ fn a_removal_that_git_refused_whole_leaves_the_folder_as_it_was() {
     assert_eq!((row.state, row.failure), (State::Ready, None));
     case.git_as_always();
     case.free(&folder);
+}
+
+/// What Git's exit proves where the system itself cannot say that a process tree ended (4.4.8): the
+/// named codes do, and no other. Each command of a removal is asked.
+#[test]
+fn only_the_named_exits_say_that_git_ended() {
+    let Some(case) = case() else {
+        return;
+    };
+    let commands: [(&[&str], &[u8], &[u8]); 5] = [
+        (&["worktree", "repair"], &[0, 1], &[2, 128, 255]),
+        (&["worktree", "remove"], &[0, 255], &[1, 128]),
+        (&["checkout-index"], &[0], &[1, 128]),
+        (&["update-ref"], &[0], &[1, 128]),
+        (&["config"], &[0], &[1, 128]),
+    ];
+    for (command, named, others) in commands {
+        let args: Vec<std::ffi::OsString> = command.iter().map(Into::into).collect();
+        for exit in named.iter().chain(others) {
+            case.git_instead(&command.join(" "), &format!("exit {exit}"));
+            let tag = format!("git:exit:{exit}");
+            let done = case.f.runner.mutate(&case.f.repo, &args, tag, |_| Ok(()));
+            let code = done.result.unwrap().exit_code();
+            assert_eq!(code, Some(i64::from(*exit)), "{command:?}");
+            let system_proves = case.f.runner.unit_kind().unwrap() != UnitKind::Session;
+            assert_eq!(
+                done.possible,
+                !system_proves && !named.contains(exit),
+                "{command:?} {exit}"
+            );
+        }
+    }
+}
+
+/// Git could not delete one of the files and says so. That needs no restart of the computer.
+#[test]
+fn a_deletion_that_git_reports_as_failed_is_settled_at_once() {
+    let Some(case) = case() else {
+        return;
+    };
+    let folder = case.done("not-deleted");
+    builds(&folder);
+    case.git_does("rm tracked.txt .git", 255);
+    let failure = case.remove_by_list(&folder).unwrap_err();
+    assert_eq!(failure.code, "git_failed");
+    assert_eq!(failure.details["exit_code"], 255);
+    assert_eq!(failure.details["finding"], "partly_removed");
+    assert_eq!(failure.details.get("survivors"), None);
+    case.git_as_always();
+    case.goes(&folder);
+}
+
+/// The finish stops at a Git command that may still run, and the next one starts again.
+#[test]
+fn a_finish_waits_while_git_may_still_change_the_folder() {
+    let Some(case) = case() else {
+        return;
+    };
+    let folder = case.done("waits");
+    builds(&folder);
+    case.git_does("rm tracked.txt package.json .git", 0);
+    case.remove_by_list(&folder).unwrap_err();
+    case.git_as_always();
+    for (command, exit) in [("worktree repair", 128), ("checkout-index", 1)] {
+        case.git_instead(command, &format!("exit {exit}"));
+        let failure = case.remove_by_list(&folder).unwrap_err();
+        // Another system proves that Git ended, and then a later check stops the removal.
+        if case.f.runner.unit_kind().unwrap() == UnitKind::Session {
+            assert_eq!(failure.code, "git_failed", "{command}");
+            assert!(!failure.admitted, "{command}");
+        }
+        assert!(folder.path.join("target/debug/app").is_file(), "{command}");
+        let row = case.row(&folder).unwrap();
+        assert_eq!(row.failure.unwrap().details["finding"], "partly_removed");
+    }
+    case.git_as_always();
+    case.goes(&folder);
+}
+
+#[test]
+fn the_missing_files_are_split_over_command_lines() {
+    let batches = |names: Vec<String>| -> Vec<Vec<String>> {
+        let names = names.into_iter().map(Into::into).collect();
+        let text = |name: std::ffi::OsString| name.into_string().unwrap();
+        crate::git::cleanup::batches(names)
+            .into_iter()
+            .map(|batch| batch.into_iter().map(text).collect())
+            .collect()
+    };
+    assert!(batches(Vec::new()).is_empty());
+    let names: Vec<_> = (0..1000).map(|at| format!("folder/file-{at:04}")).collect();
+    let split = batches(names.clone());
+    assert_eq!(split.len(), 2);
+    assert_eq!(split.concat(), names);
+    // One that fills a command line alone is still asked for.
+    let long = "n".repeat(20_000);
+    let split = batches(vec!["first".into(), long.clone(), "last".into()]);
+    assert_eq!(
+        split,
+        [
+            vec!["first".to_owned()],
+            vec![long],
+            vec!["last".to_owned()]
+        ]
+    );
 }
 
 #[test]

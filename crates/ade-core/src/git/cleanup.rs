@@ -41,6 +41,8 @@ const PAGE_TIME: Duration = Duration::from_secs(10);
 const PROGRAMS: usize = 5;
 const MEASURE_TIME: Duration = Duration::from_secs(10);
 const LOG_PAGE: u32 = 20;
+/// Windows takes 32767 characters in a command line, with Git's path and its options.
+const NAMES_BYTES: usize = 16 * 1024;
 
 /// The `finding` of a row whose removal Git began and did not end.
 const PARTLY_REMOVED: &str = "partly_removed";
@@ -358,34 +360,60 @@ pub(super) fn mend(
         return Ok(());
     };
     let path = path.as_path();
-    let tag = format!("git:mend:{}", row.id);
-    let run = |cwd: &Path, args: &[OsString]| -> Result<bool, Error> {
-        let CommandResult { result, possible } =
-            context.runner.mutate(cwd, args, tag.clone(), |_| Ok(()));
+    let run = |cwd: &Path, args: &[OsString]| -> Result<(), Error> {
+        let tag = format!("git:mend:{}", row.id);
+        let CommandResult { result, possible } = context.runner.mutate(cwd, args, tag, |_| Ok(()));
+        // A failure that ended is no answer: the checks that follow judge the folder.
         result?;
-        Ok(possible)
+        if possible {
+            return Err(git_failure("Git may still be changing the folder"));
+        }
+        Ok(())
     };
     if git_file_is_gone(path) {
-        // It exits 1 also when it mended the link, and that alone leaves some systems without a
-        // proof that nothing of it still runs. It starts no program that could outlive it.
         run(
             project.canonical_path.as_path(),
             &["worktree".into(), "repair".into(), "--".into(), path.into()],
         )?;
-        context.runner.release_tree(&tag)?;
     }
     // Without its link the folder is no checkout, and Git would find another repository above it.
     if git_file_is_gone(path) {
         return Ok(());
     }
-    // A filter of the project can outlive this one. What it left out shows in the checks.
-    if run(
+    let checkout = CheckoutRead {
+        runner: context.runner,
         path,
-        &["checkout-index".into(), "--quiet".into(), "--all".into()],
-    )? {
-        return Err(git_failure("Git may still be putting files back"));
+        record: None,
+    };
+    // Asked for a file that is there and differs from its index, Git exits as if it had failed.
+    // That is also every file that an earlier finish put back.
+    for files in batches(checkout.missing()?) {
+        let mut args: Vec<OsString> = vec!["checkout-index".into(), "--quiet".into(), "--".into()];
+        args.extend(files);
+        run(path, &args)?;
     }
     Ok(())
+}
+
+/// The names in as many parts as one command line each can hold, also on Windows.
+pub(super) fn batches(names: Vec<OsString>) -> Vec<Vec<OsString>> {
+    let mut batches = Vec::new();
+    let mut batch = Vec::new();
+    let mut room = NAMES_BYTES;
+    for name in names {
+        // Two quotes and a space.
+        let takes = name.len() + 3;
+        if takes > room && !batch.is_empty() {
+            batches.push(std::mem::take(&mut batch));
+            room = NAMES_BYTES;
+        }
+        room = room.saturating_sub(takes);
+        batch.push(name);
+    }
+    if !batch.is_empty() {
+        batches.push(batch);
+    }
+    batches
 }
 
 struct Judged {

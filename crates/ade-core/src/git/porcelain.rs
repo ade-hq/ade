@@ -130,6 +130,17 @@ impl CheckoutRead<'_> {
         parse_status(&self.git(&command)?.checked()?)
     }
 
+    /// The files of the index that are not in the checkout. One that a sparse checkout leaves out
+    /// is not missing.
+    pub(super) fn missing(&self) -> Result<Vec<OsString>, Error> {
+        let bytes = self.git(&["ls-files", "--deleted", "-z"])?.checked()?;
+        Ok(bytes
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+            .map(|name| ade_platform::file_name_from_git(name.to_vec()))
+            .collect())
+    }
+
     /// Every path of the index, and whether it is a submodule.
     pub(super) fn index(&self) -> Result<Vec<(bool, Vec<u8>)>, Error> {
         let bytes = self.git(&["ls-files", "--stage", "-z"])?.checked()?;

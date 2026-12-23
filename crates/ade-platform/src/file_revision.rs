@@ -27,6 +27,18 @@ pub fn has_single_file_link(file: &File, metadata: &Metadata) -> bool {
     }
 }
 
+/// A file name as Git prints it with `-z`: the bytes of the file system on Unix, UTF-8 on Windows.
+pub fn file_name_from_git(name: Vec<u8>) -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        std::os::unix::ffi::OsStringExt::from_vec(name)
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8_lossy(&name).into_owned().into()
+    }
+}
+
 /// The disk space that the removal of this name of a file gives back: none while the file has
 /// another name. Windows does not say so without opening the file, so its length counts there.
 pub fn freed_by_removal(metadata: &Metadata) -> u64 {
