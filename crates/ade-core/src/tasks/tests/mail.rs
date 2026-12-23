@@ -1035,8 +1035,13 @@ fn an_ordered_stop_answers_a_waiting_call_at_once_and_does_not_wait_for_it() {
         drop(core.service);
         let started = Instant::now();
         let stop = tokio::task::spawn_blocking(move || lifetime.stop(BOUND));
+        let mut seen = Vec::new();
         let waited = loop {
-            let message = owner.read().await;
+            let message = timeout(BOUND, owner.output.recv())
+                .await
+                .unwrap()
+                .unwrap_or_else(|| panic!("the connection ended after {seen:?}"));
+            seen.push(message.clone());
             if message["id"] == 900 {
                 break message;
             }
