@@ -93,7 +93,8 @@ fn level(name: &str) -> Option<Effort> {
 }
 
 /// The pair the agent had before the plan gave it the one it has. The launches of its session
-/// lead back to that choice; a new session that the plan did not choose ends the search.
+/// lead back to that choice; a new session that the plan did not choose ends the search. A
+/// replacement that never started has no launch here, and the role kept its pair.
 fn before(store: &Store, role: &AdapterRole, row: &TerminalRecord) -> Result<Option<Tuple>> {
     for generation in (1..=row.generation).rev() {
         let made = store
@@ -107,11 +108,11 @@ fn before(store: &Store, role: &AdapterRole, row: &TerminalRecord) -> Result<Opt
         {
             return Ok(made.own);
         }
-        let resumed = store
+        let began = store
             .claude_generation(&row.id, generation)
             .map_err(store_failure)?
-            .is_some_and(|adapter| adapter.binding.session_mode == AdapterSessionMode::Resume);
-        if !resumed {
+            .is_some_and(|adapter| adapter.binding.session_mode == AdapterSessionMode::New);
+        if began {
             break;
         }
     }
@@ -143,14 +144,15 @@ pub(in crate::pty::lifecycle) fn successor(
     })
 }
 
-/// Back to the account the agent left, and the accounts of the plan that this leaves out. `None`
-/// when no pair of the agent belongs there.
+/// Back to the account the agent left with this generation, and the accounts of the plan that this
+/// leaves out. `None` when no pair of the agent belongs there.
 pub(in crate::pty::lifecycle) fn failback(
     store: &Store,
     plan: &EffectiveAccountPlan,
     role: &AdapterRole,
     kind: Kind,
-    (account_id, left): (&str, &str),
+    account_id: &str,
+    (left, generation): (&str, u64),
 ) -> Result<Option<(Request, BTreeSet<String>)>> {
     let everywhere = BTreeSet::new();
     let left_client = store
@@ -163,8 +165,13 @@ pub(in crate::pty::lifecycle) fn failback(
     let fits = |pair: &&Tuple| Some(pair.client) == left_client;
     let moved = pairs.moved();
     let Some(pair) = [&pairs.own, &pairs.running].into_iter().find(fits).cloned() else {
-        // An agent that was started without a model left the account on one nobody recorded.
-        return Ok((!moved).then(|| (by_table(role, kind), everywhere)));
+        // An agent that ran there without a model left the account on one nobody recorded.
+        let row = roles::role_terminal(store, role)?;
+        let unnamed = store
+            .claude_generation(&row.id, generation)
+            .map_err(store_failure)?
+            .is_some_and(|adapter| adapter.binding.model.is_none());
+        return Ok(unnamed.then(|| (by_table(role, kind), everywhere)));
     };
     let request = pairs.request(role, kind, account_id, vec![pair], false);
     let excluded = if moved {

@@ -80,7 +80,8 @@ returns to its own account is not chosen anew, so of these only the ceiling and 
 apply to it.
 
 The request to the evaluator says which bound applies, and the caller sets it. The intent alone does
-not show it, because a failback has the intent `new`, as the start of a standing role does. At
+not show it: an agent that was started without a model moves by the kind table with the intent `new`,
+as a new session starts with it. At
 a press, an account that the request names or the person chose is checked against neither bound when a
 session starts or stays there. The stored verdict of a reading (Accounts §4.2) uses the move bound,
 so whatever goes by the start bound compares the reading's windows and does not ask for the verdict
@@ -219,14 +220,16 @@ third one.
 - After a move to another model only the account it left is weighed. If the agent's own pair belongs
   to another client than that account, the pair it runs on is weighed there instead.
 - When the pair cannot start there, the agent stays where it runs and the one chance is used up.
-- An agent that was started without a model goes back by the table when the account it left belongs
-  to another client than its present pair.
+- When neither pair belongs to that client, the agent stays. Event: it worked in Codex for a while, a
+  second Claude account brought its own model back, and then the Codex account resets.
+- Only an agent that ran on that account without a model goes back by the table then.
 
 **In the history.** A decision that gives the agent another pair than its own has `own`: that pair as
 `{client, model, effort}`. The accounts weighed for it are the first rows of `considered`, each with
 its reasons. A decision without `own` kept the agent's pair or was a new start. A later choice
 follows the launches of the agent's session back to the decision that gave it its present pair, and
-reads `own` there.
+reads `own` there. A replacement that was refused before its client started is passed over: the role
+kept its pair.
 
 ### An overloaded model
 

@@ -797,6 +797,7 @@ impl Manager {
             process.generation,
             super::moves::ManagedBoundary::Failback {
                 account: source,
+                left: generation,
                 input,
                 revision,
             },
