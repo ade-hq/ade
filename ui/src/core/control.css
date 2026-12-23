@@ -559,7 +559,6 @@
    held role (.role-tab-gate). */
 .role-permission-warning {
   display: grid;
-  grid-column: 1 / -1;
   gap: var(--space-1);
   padding: var(--space-2) var(--space-3);
   border-inline-start: 3px solid var(--warn);
@@ -571,15 +570,15 @@
   overflow-wrap: anywhere;
 }
 
+.single-agent-fields > .role-permission-warning {
+  grid-column: 1 / -1;
+}
+
 /* On its own in the options the field stands outside a form. */
 .role-options-popover
   > :is(.worktree-sandbox-field, .answer-language-field, .role-permission-field)
   > label {
   font-weight: 600;
-}
-
-.role-options-popover > .role-permission-warning {
-  margin-block-start: var(--space-2);
 }
 
 /* A chip like the state's in the tab's header, in a neutral tone. */

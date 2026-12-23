@@ -6,7 +6,11 @@
 // beside what waits for you, and the agent's limits beside CI. The agent's
 // terminal, as every other, is on «Терминалы»; «Диалог» opens its tab there with
 // the dialogue in view (ADE-83).
-import { RoleProfileFields, WorktreeSandboxField } from "./RoleControl";
+import {
+  PermissionWarning,
+  RoleProfileFields,
+  WorktreeSandboxField,
+} from "./RoleControl";
 import { shownLanguage, type RoleLanguage } from "./answer-language";
 import { profilePatch, shownPermission } from "./role-permission";
 import {
@@ -970,6 +974,7 @@ export function StartForm(props: {
     client: createUniqueId(),
     account: createUniqueId(),
     folder: createUniqueId(),
+    warning: createUniqueId(),
     reason: createUniqueId(),
   };
   const starts = createStarts(
@@ -1239,10 +1244,17 @@ export function StartForm(props: {
               )}
               busy={busy()}
               folderTrustOff={props.controls.folderTrustOff()}
+              warningId={ids.warning}
               changeLanguage={setLanguage}
               changePermission={setPermission}
             />
           </div>
+          <PermissionWarning
+            id={ids.warning}
+            client={client()}
+            value={shownPermission(client(), saved().permission, permission())}
+            folderTrustOff={props.controls.folderTrustOff()}
+          />
           <Show when={writesInDialogue(client())}>
             <SettingsSwitch
               class="single-agent-managed"

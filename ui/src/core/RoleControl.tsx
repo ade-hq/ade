@@ -160,6 +160,36 @@ export function AnswerLanguageField(props: {
   );
 }
 
+const accessWarnings = (
+  client: Common_AccountClient,
+  value: Common_RolePermission,
+  folderTrustOff: boolean,
+) =>
+  value === "full" && takesPermission(client)
+    ? fullAccessLines(client, folderTrustOff)
+    : [];
+
+/**
+ * What full access reaches. A form with several fields in a row draws it under
+ * the row, as wide as the row, and gives the fields its id.
+ */
+export function PermissionWarning(props: {
+  id: string;
+  client: Common_AccountClient;
+  value: Common_RolePermission;
+  folderTrustOff: boolean;
+}) {
+  const lines = () =>
+    accessWarnings(props.client, props.value, props.folderTrustOff);
+  return (
+    <Show when={lines().length}>
+      <div id={props.id} class="role-permission-warning">
+        <For each={lines()}>{(line) => <span>{line}</span>}</For>
+      </div>
+    </Show>
+  );
+}
+
 /**
  * Whether the client asks before it acts. Under full access the field says what
  * that reaches. For OpenCode it opens as the language does: a saved full access
@@ -174,59 +204,60 @@ export function PermissionField(props: {
   /** What the saved value does on this role, where the caller knows it. */
   note?: string;
   folderTrustOff: boolean;
+  /** The form draws the warning itself, with this id. */
+  warningId?: string;
   change: (value: Common_RolePermission) => void;
 }) {
   const words = strings.rolePermission;
   const id = createUniqueId();
-  const warnings = () =>
-    props.value === "full" && takesPermission(props.client)
-      ? fullAccessLines(props.client, props.folderTrustOff)
-      : [];
+  const warningId = () => props.warningId ?? `${id}-warning`;
+  const warned = () =>
+    accessWarnings(props.client, props.value, props.folderTrustOff).length > 0;
   const hints = () => {
     const own = takesPermission(props.client) ? [] : [words.unavailable];
     return props.note && !own.includes(props.note) ? [...own, props.note] : own;
   };
   return (
-    <>
-      <div
-        class="single-agent-field role-permission-field"
-        data-unavailable={takesPermission(props.client) ? undefined : ""}
-      >
-        <label for={id}>{words.label}</label>
-        <Dropdown
-          id={id}
-          label={words.label}
-          anchored={props.anchored}
+    <div
+      class="single-agent-field role-permission-field"
+      data-unavailable={takesPermission(props.client) ? undefined : ""}
+    >
+      <label for={id}>{words.label}</label>
+      <Dropdown
+        id={id}
+        label={words.label}
+        anchored={props.anchored}
+        value={props.value}
+        busy={props.busy}
+        describedBy={
+          [
+            ...(warned() ? [warningId()] : []),
+            ...hints().map((_, index) => `${id}-${String(index)}`),
+          ].join(" ") || undefined
+        }
+        options={(["default", "full"] as const).map((value) => ({
+          value,
+          label: permissionName(value),
+          disabled: value === "full" && !takesPermission(props.client),
+        }))}
+        onChange={props.change}
+      />
+      <Show when={!props.warningId}>
+        <PermissionWarning
+          id={warningId()}
+          client={props.client}
           value={props.value}
-          busy={props.busy}
-          describedBy={
-            [
-              ...(warnings().length ? [`${id}-warning`] : []),
-              ...hints().map((_, index) => `${id}-${String(index)}`),
-            ].join(" ") || undefined
-          }
-          options={(["default", "full"] as const).map((value) => ({
-            value,
-            label: permissionName(value),
-            disabled: value === "full" && !takesPermission(props.client),
-          }))}
-          onChange={props.change}
+          folderTrustOff={props.folderTrustOff}
         />
-        <For each={hints()}>
-          {(line, index) => (
-            <span id={`${id}-${String(index())}`} class="worktree-sandbox-hint">
-              {line}
-            </span>
-          )}
-        </For>
-      </div>
-      {/* Beside the field, not in it: in a row of fields it takes the whole row. */}
-      <Show when={warnings().length}>
-        <div id={`${id}-warning`} class="role-permission-warning">
-          <For each={warnings()}>{(line) => <span>{line}</span>}</For>
-        </div>
       </Show>
-    </>
+      <For each={hints()}>
+        {(line, index) => (
+          <span id={`${id}-${String(index())}`} class="worktree-sandbox-hint">
+            {line}
+          </span>
+        )}
+      </For>
+    </div>
   );
 }
 
@@ -238,6 +269,8 @@ export function RoleProfileFields(props: {
   busy?: boolean;
   anchored?: boolean;
   folderTrustOff: boolean;
+  /** The form draws the warning of full access itself, with this id. */
+  warningId?: string;
   changeLanguage: (value: RoleLanguage) => void;
   changePermission: (value: Common_RolePermission) => void;
 }) {
@@ -264,6 +297,7 @@ export function RoleProfileFields(props: {
             : undefined
         }
         folderTrustOff={props.folderTrustOff}
+        warningId={props.warningId}
         change={props.changePermission}
       />
     </>
