@@ -262,8 +262,18 @@ test("the parts of the Rust tests cover each target once", () => {
       ["--workspace", ...features, "--doc"],
       ["-p", "other", "--lib"],
     ],
-    "loopback-library": [[...loopback, "--lib", "--", "--skip", "tasks::"]],
-    "loopback-tasks": [[...loopback, "--lib", "--", "tasks::"]],
+    "loopback-library": [
+      [
+        ...loopback,
+        "--lib",
+        "--",
+        "--skip",
+        "tasks::",
+        "--skip",
+        "ipc::control",
+      ],
+    ],
+    "loopback-tasks": [[...loopback, "--lib", "--", "tasks::", "ipc::control"]],
     "loopback-rest": [
       [
         ...loopback,
@@ -279,9 +289,11 @@ test("the parts of the Rust tests cover each target once", () => {
 
 // What libtest does with the arguments after `--` that the two parts use.
 function selected(whole, args) {
-  const [first, second] = args.slice(args.indexOf("--") + 1);
-  return whole.filter((name) =>
-    first === "--skip" ? !name.includes(second) : name.includes(first),
+  const filters = args.slice(args.indexOf("--") + 1);
+  const paths = filters.filter((one) => one !== "--skip");
+  const skip = paths.length < filters.length;
+  return whole.filter(
+    (name) => skip !== paths.some((path) => name.includes(path)),
   );
 }
 
@@ -302,7 +314,7 @@ test("the two parts of the loopback library run each test of the whole list once
       return selected(whole, commands[part][0]);
     },
   );
-  assert.deepEqual([library.length, tasks.length], [3, 2]);
+  assert.deepEqual([library.length, tasks.length], [2, 3]);
   const check = (list, first, second) =>
     requireEachTestOnce(list, {
       "loopback-library": first,
