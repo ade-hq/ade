@@ -160,10 +160,17 @@ impl Before {
             let state = &past.state;
             let ended = match state.binding.client {
                 AccountClient::Codex => codex_binding::last_turn_done(state),
-                // One that saw no turn says nothing of the turn before it.
-                _ => state.last_turn().map(|_| {
-                    state.ended_in == Some(AdapterState::WaitingInput)
-                        && state.last_stop > state.last_prompt_submit
+                _ if state.last_turn().is_some()
+                    && !(state.ended_in == Some(AdapterState::WaitingInput)
+                        && state.last_stop > state.last_prompt_submit) =>
+                {
+                    Some(false)
+                }
+                // One that saw no turn says nothing of the turn before it. Neither does a turn
+                // that the client began itself: the work before it can still stand.
+                _ => state.last_own_turn().map(|_| {
+                    let (prompt, stop) = state.own_turn();
+                    stop > prompt
                 }),
             };
             if let Some(ended) = ended {
@@ -521,6 +528,37 @@ mod tests {
         // An attempt that saw no turn leaves the word to the one before it.
         assert!(ended(&[quiet, over], false));
         assert!(!ended(&[quiet, (Some(AT), None, Running)], false));
+    }
+
+    #[test]
+    fn a_turn_the_client_began_does_not_close_the_work_before_it() {
+        let home = tempfile::tempdir().unwrap();
+        type Turn = (Option<i64>, Option<i64>);
+        let after = |own: Turn, notice: Turn| {
+            let mut one = past(AccountClient::ClaudeCode, home.path(), 2);
+            one.state.before_notice = Some(own);
+            (one.state.last_prompt_submit, one.state.last_stop) = notice;
+            one.state.ended_in = Some(AdapterState::WaitingInput);
+            one
+        };
+        let ended = |generations| {
+            Before {
+                generations,
+                carried: None,
+            }
+            .terminal_turn_ended()
+        };
+        let whole = (Some(AT + 5), Some(AT + 6));
+        let done = (Some(AT), Some(AT + 1));
+        assert!(ended(vec![after(done, whole)]));
+        // The person's turn ended with an error, or was stopped.
+        assert!(!ended(vec![after((Some(AT), None), whole)]));
+        // The notice's own turn was cut.
+        assert!(!ended(vec![after(done, (Some(AT + 5), Some(AT + 1)))]));
+        // A limit cut the work, and the generation brought back after it saw only a notice.
+        let mut limited = past(AccountClient::ClaudeCode, home.path(), 1);
+        limited.limited = true;
+        assert!(!ended(vec![after((None, None), whole), limited]));
     }
 
     /// Codex keeps one rollout for the session, whichever generation wrote to it.

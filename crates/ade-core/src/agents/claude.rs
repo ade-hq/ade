@@ -265,6 +265,10 @@ pub struct Generation {
     /// When the latest turn ended with a `Stop` (control.md 7.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_stop: Option<i64>,
+    /// The last prompt and the last `Stop` from before the turns that the client began itself.
+    /// `None` when the latest turn was not one of those, and in a state an older core stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) before_notice: Option<(Option<i64>, Option<i64>)>,
     last_status: Option<(Option<String>, Option<u64>)>,
     /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
     /// (adapters.md 6.5), in milliseconds.
@@ -339,6 +343,7 @@ impl Generation {
             first_prompt_submit: None,
             last_prompt_submit: None,
             last_stop: None,
+            before_notice: None,
             last_status: None,
             quota_reset: None,
             limit_input: None,
@@ -379,6 +384,25 @@ impl Generation {
     /// When the agent last began or ended a turn.
     pub(crate) fn last_turn(&self) -> Option<i64> {
         self.last_prompt_submit.max(self.last_stop)
+    }
+
+    /// The last prompt and the last `Stop` of the turns that a person's line or the launch prompt
+    /// began.
+    pub(crate) fn own_turn(&self) -> (Option<i64>, Option<i64>) {
+        self.before_notice
+            .unwrap_or((self.last_prompt_submit, self.last_stop))
+    }
+
+    /// The point a possible draft is compared with (control.md 7.1): a turn that the client began
+    /// itself took no line from the tab, so neither its prompt nor its end counts.
+    pub(crate) fn last_own_turn(&self) -> Option<i64> {
+        let (prompt, stop) = self.own_turn();
+        prompt.max(stop)
+    }
+
+    /// Whether the client began the latest turn itself.
+    pub(crate) fn client_turn(&self) -> bool {
+        self.before_notice.is_some()
     }
 
     /// Whether the client reported a message or a turn of this generation. Codex reports its
@@ -567,6 +591,12 @@ impl Generation {
         use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
         let state = match event {
             Some("UserPromptSubmit") => {
+                if !super::client_began(report) {
+                    self.before_notice = None;
+                } else if !matches!(self.binding.state, Running | WaitingApproval) {
+                    // A notice that comes while a turn runs does not make that turn the client's.
+                    self.before_notice = Some(self.own_turn());
+                }
                 self.first_prompt_submit
                     .get_or_insert(self.last_prompt_submit.unwrap_or(at));
                 self.last_prompt_submit = Some(at);

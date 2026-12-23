@@ -549,6 +549,8 @@ A running generation of a role tab is at rest when nothing is queued, reserved o
 
 Input counts as a possible unsent draft only when it came after both reports. Keys typed during a turn, such as the answer to a permission dialog or Esc, are not a draft once that turn ended; a line typed after the turn ended still blocks. The stop and reap checks use this evidence. For example, a worker can finish a turn after the owner answers a permission dialog.
 
+Neither report counts here for a turn that Claude Code began itself. When a background command of the agent ends, Claude Code starts a turn whose `prompt` is a `<task-notification>` block, and the text in the input line stays there unsent. So the comparison keeps the last prompt and `Stop` from before such turns until a person's line begins the next one; a notice that comes while another turn runs leaves that turn what it was. The list of what a move lost (accounts.md 5.4) uses the same comparison.
+
 The adapter classifies focus, mouse and keyboard input for the idle check in adapters 6.1. An idle or draft check governs lifecycle operations only. It grants no permission to deliver a message.
 
 Codex's `notify` callback reports a turn's end. The TUI can then start a queued follow-up or open a dialog. A quiet tab is insufficient evidence for a lifecycle operation requiring rest. [Codex notify source](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/hooks/src/legacy_notify.rs), [Codex TUI turn handling](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/tui/src/chatwidget/turn_runtime.rs#L185-L272).

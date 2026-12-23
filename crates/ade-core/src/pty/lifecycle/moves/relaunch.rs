@@ -395,11 +395,8 @@ impl Pending<'_> {
         if evidence == Err("continuation_pending") {
             launch.lost.push(MoveLoss::PendingContinuation);
         }
-        if last_write.is_some_and(|write| {
-            adapter
-                .last_prompt_submit
-                .is_none_or(|submitted| write > submitted)
-        }) || hold.as_ref().is_some_and(|hold| hold.0.writer.unsettled())
+        if crate::pty::rest::drafted(last_write, adapter.last_own_turn())
+            || hold.as_ref().is_some_and(|hold| hold.0.writer.unsettled())
         {
             launch.lost.push(MoveLoss::PromptInput);
         }

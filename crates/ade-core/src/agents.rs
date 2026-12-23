@@ -55,6 +55,14 @@ pub(crate) fn prompt_text(report: &ReportArgs) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+/// Whether Claude Code began this turn itself: a background command of the agent ended, and the
+/// client wakes the agent with a notice where a person's words would be.
+pub(crate) fn client_began(report: &ReportArgs) -> bool {
+    report.source == AdapterReportSource::ClaudeHook
+        && report.event.as_deref() == Some("UserPromptSubmit")
+        && prompt_text(report).is_some_and(|text| text.starts_with("<task-notification>"))
+}
+
 const FORWARD_BOUND: Duration = Duration::from_secs(2);
 #[cfg(feature = "test-loopback")]
 pub(crate) const TEST_HOOK_ROOT: &str = "ADE_TEST_HOOK_ROOT";

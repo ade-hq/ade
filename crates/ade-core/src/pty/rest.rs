@@ -41,7 +41,7 @@ impl Manager {
             return Rest::NeedsOwner;
         }
         let last_write = process.writer.last_write();
-        if drafted(last_write, adapter.last_turn()) {
+        if drafted(last_write, adapter.last_own_turn()) {
             return Rest::DraftPossible;
         }
         if process.managed_busy()
@@ -62,7 +62,7 @@ impl Manager {
 /// Input may be an unsent draft only if it came after the later of the last
 /// prompt and the last turn end: keys typed during a turn, such as the answer
 /// to a dialog, are not one once that turn ended (control.md 7.1).
-fn drafted(last_write: Option<i64>, last_turn: Option<i64>) -> bool {
+pub(super) fn drafted(last_write: Option<i64>, last_turn: Option<i64>) -> bool {
     last_write.is_some_and(|at| last_turn.is_none_or(|turn| at > turn))
 }
 
