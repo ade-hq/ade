@@ -9,6 +9,7 @@
 }
 
 .wt-cleanup p,
+.wt-cleanup h4,
 .wt-cleanup h5 {
   margin: 0;
 }
@@ -18,6 +19,7 @@
 }
 
 .wt-cleanup h5 {
+  padding-block: var(--space-2);
   font-size: var(--text-sm);
   font-weight: 600;
 }

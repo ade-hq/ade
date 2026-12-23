@@ -703,7 +703,7 @@ function CleanupBlock(props: CleanupProps) {
           >
             <button
               type="button"
-              class="wt-cleanup-remove"
+              class="quiet wt-cleanup-remove"
               disabled={still() || chosen().length === 0}
               ref={(button) => (removeButton = button)}
               onClick={() => setAsking(chosen())}
