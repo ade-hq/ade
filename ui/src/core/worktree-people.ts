@@ -133,15 +133,15 @@ export function folderTasks(
 }
 
 /**
- * The folder of a task: it, "deleted" or "none"; null before the folders are
- * known. Deleting a folder clears the task's link to it and leaves the
- * branch, which the core only ever writes together with a folder.
+ * The folder of a task: it, "deleted" or "none"; null while it is not known.
+ * Deleting a folder clears the task's link to it and leaves the branch, which
+ * the core only ever writes together with a folder. So a link to a folder
+ * that is not listed is no proof: a new folder's task can come before it.
  */
 export function taskFolder(
   task: Pick<Task, "worktreeId" | "branch">,
   worktrees: readonly Worktree[] | null,
 ): Worktree | "deleted" | "none" | null {
   if (!task.worktreeId) return task.branch ? "deleted" : "none";
-  if (!worktrees) return null;
-  return worktrees.find((item) => item.id === task.worktreeId) ?? "deleted";
+  return worktrees?.find((item) => item.id === task.worktreeId) ?? null;
 }

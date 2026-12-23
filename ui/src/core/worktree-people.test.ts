@@ -153,9 +153,17 @@ test("a task's folder is found, deleted, absent or not known yet", () => {
   const folder = { id: "folder" } as Worktree;
   const linked = { worktreeId: "folder", branch: "fix" };
   expect(taskFolder(linked, [folder])).toBe(folder);
-  expect(taskFolder(linked, [])).toBe("deleted");
   expect(taskFolder(linked, null)).toBeNull();
   // The core clears the link of a deleted folder and leaves its branch.
   expect(taskFolder({ worktreeId: null, branch: "fix" }, [])).toBe("deleted");
   expect(taskFolder({ worktreeId: null, branch: null }, [folder])).toBe("none");
+});
+
+test("a linked folder that is not listed yet is unknown, not deleted", () => {
+  const linked = { worktreeId: "new", branch: "fix" };
+  const other = { id: "folder" } as Worktree;
+  expect(taskFolder(linked, [])).toBeNull();
+  expect(taskFolder(linked, [other])).toBeNull();
+  const listed = { id: "new" } as Worktree;
+  expect(taskFolder(linked, [other, listed])).toBe(listed);
 });

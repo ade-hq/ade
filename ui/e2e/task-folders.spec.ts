@@ -658,6 +658,10 @@ for (const width of [390, 1024, 1200, 1440]) {
         const shared = row(page, folder.shared);
         await expect(shared.locator("[data-terminal-row]")).toHaveCount(2);
         await expect(shared).toContainText(say.now);
+        for (const name of [say.worker, say.reviewer])
+          await expect(
+            shared.getByRole("button", { name: say.open(name), exact: true }),
+          ).toBeVisible();
         await expect(
           shared.locator(`[data-terminal-row="${tab.worker}"]`),
         ).toContainText(say.running);
@@ -717,12 +721,21 @@ for (const width of [390, 1024, 1200, 1440]) {
 
         await page.goto(`/?project=${teamId}&tab=worktree`);
         await expect(shared.locator("[data-terminal-row]")).toHaveCount(2);
+        // What the lost connection takes away and leaves is on screen first.
+        const emptyTask = empty.getByRole("button", { name: /^WEB-2 / });
+        await expect(empty).toContainText(say.last);
+        await expect(empty).toContainText(say.gone);
+        await expect(emptyTask).toBeVisible();
         await page.evaluate(() =>
           (window as unknown as { ADE_DROP: () => void }).ADE_DROP(),
         );
         await expect(shared).toContainText(say.offline);
         await expect(shared.locator("[data-terminal-row]")).toHaveCount(0);
+        await expect(empty).toContainText(say.offline);
         await expect(empty).not.toContainText(say.nobody);
+        await expect(empty).not.toContainText(say.last);
+        await expect(empty).not.toContainText(say.gone);
+        await expect(emptyTask).toBeVisible();
         await frame("offline", shared);
       });
     }
