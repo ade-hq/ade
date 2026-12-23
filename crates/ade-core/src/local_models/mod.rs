@@ -202,6 +202,10 @@ impl Registry {
             licence_exclusions: reviewed::CATALOGUE.exclusions.clone(),
             job: state.job.clone(),
             problem: state.problem.clone(),
+            // Rows and devices come with each engine's adapter and the device inventory
+            // (local-engines.md 8).
+            engines: Vec::new(),
+            devices: Vec::new(),
             using_managed: state.managed_api.is_some() && !lost,
             managed,
             llama: Some(llama),
@@ -214,6 +218,18 @@ impl Registry {
         disk: &Arc<dyn MachineLoadSource>,
         action: &Action,
     ) -> Result<View, Error<ErrorCode>> {
+        if let Action::Engine {
+            engine, backend, ..
+        } = action
+        {
+            // No serving engine has an adapter yet, so nothing is changed (local-engines.md 4).
+            return Err(ipc::error(
+                ErrorCode::Unsupported,
+                "This local engine is not available yet",
+                false,
+                json!({"what": "local_engine", "engine": engine, "backend": backend}),
+            ));
+        }
         let _command = self.commands.try_lock().map_err(|_| busy())?;
         if let Action::Llama { command } = action {
             if let Some(llama) = &self.llama {

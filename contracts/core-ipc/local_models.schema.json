@@ -256,6 +256,32 @@
             "command"
           ],
           "additionalProperties": false
+        },
+        {
+          "description": "local-engines.md 4. Core refuses it with `unsupported` until the adapter of that engine exists.",
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "engine"
+            },
+            "engine": {
+              "$ref": "#/$defs/serving_engine"
+            },
+            "backend": {
+              "description": "The row: Strata on Windows has a `hip` and a `cuda13` row.",
+              "$ref": "#/$defs/engine_backend"
+            },
+            "command": {
+              "$ref": "#/$defs/engine_command"
+            }
+          },
+          "required": [
+            "action",
+            "engine",
+            "backend",
+            "command"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -384,6 +410,20 @@
               "type": "null"
             }
           ]
+        },
+        "engines": {
+          "description": "local-engines.md 2.1. Older cores omit it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/engine"
+          }
+        },
+        "devices": {
+          "description": "local-engines.md 2.2. Older cores omit it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/device"
+          }
         }
       },
       "required": [
@@ -1594,6 +1634,370 @@
         "download"
       ],
       "additionalProperties": false
+    },
+    "engine_id": {
+      "enum": [
+        "ollama",
+        "llama_server",
+        "strata",
+        "vllm"
+      ]
+    },
+    "serving_engine": {
+      "description": "The engines that the `engine` action drives. Ollama and llama-server keep their own actions.",
+      "enum": [
+        "strata",
+        "vllm"
+      ]
+    },
+    "engine_platform": {
+      "enum": [
+        "linux-x86_64",
+        "linux-arm64",
+        "macos-arm64",
+        "windows-x86_64"
+      ]
+    },
+    "engine_backend": {
+      "enum": [
+        "cpu",
+        "cuda13",
+        "hip",
+        "metal",
+        "rocm",
+        "vulkan"
+      ]
+    },
+    "engine": {
+      "type": "object",
+      "properties": {
+        "engine": {
+          "$ref": "#/$defs/engine_id"
+        },
+        "platform": {
+          "$ref": "#/$defs/engine_platform"
+        },
+        "backend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/engine_backend"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "install": {
+          "enum": [
+            "not_installed",
+            "installing",
+            "staged",
+            "installed"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "process": {
+          "enum": [
+            "stopped",
+            "running",
+            "crashed",
+            "failed"
+          ]
+        },
+        "cpu_fallback": {
+          "type": "boolean"
+        },
+        "gpu": {
+          "enum": [
+            "none",
+            "verification_pending",
+            "verified"
+          ]
+        },
+        "refusal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/engine_refusal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "placement": {
+          "$ref": "#/$defs/engine_placement"
+        },
+        "progress": {
+          "description": "The running or last install of this row (local-engines.md 2.1).",
+          "$ref": "#/$defs/managed_install"
+        },
+        "failure": {
+          "description": "Why the last failed command of this row failed.",
+          "$ref": "#/$defs/managed_failure"
+        },
+        "transition": {
+          "enum": [
+            "starting",
+            "stopping",
+            "rolling_back"
+          ]
+        },
+        "model": {
+          "description": "The catalogue name of the model that runs or starts.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "engine",
+        "platform",
+        "backend",
+        "install",
+        "version",
+        "process",
+        "cpu_fallback",
+        "gpu",
+        "refusal"
+      ],
+      "additionalProperties": false
+    },
+    "engine_refusal": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "no_adapter",
+            "unsupported_system",
+            "no_package",
+            "incompatible_glibc",
+            "amdgpu_unavailable",
+            "kfd_access",
+            "render_node_access"
+          ]
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "device": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "backends": {
+          "description": "The `engine_backend` values the card can run; empty when the platform cannot tell (local-engines.md 2.2).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/engine_backend"
+          },
+          "maxItems": 6,
+          "uniqueItems": true
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "total_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "available_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "unified": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "backends",
+        "name",
+        "total_bytes",
+        "available_bytes",
+        "unified"
+      ],
+      "additionalProperties": false
+    },
+    "placement": {
+      "description": "Empty `devices` is the CPU. `tensor_parallel` is null for an engine without that setting.",
+      "type": "object",
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "tensor_parallel": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 16
+        }
+      },
+      "required": [
+        "devices",
+        "tensor_parallel"
+      ],
+      "additionalProperties": false
+    },
+    "engine_placement": {
+      "type": "object",
+      "properties": {
+        "requested": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/placement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effective": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/placement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refusal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/placement_refusal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "requested",
+        "effective",
+        "refusal"
+      ],
+      "additionalProperties": false
+    },
+    "placement_refusal": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "unknown_device",
+            "backend_unsupported",
+            "tensor_parallel_unsupported",
+            "device_count",
+            "no_cpu_path",
+            "shards"
+          ]
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "engine_command": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "install"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "cancel_install"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "start"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "placement": {
+              "$ref": "#/$defs/placement"
+            }
+          },
+          "required": [
+            "kind",
+            "model"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "stop"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "rollback"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
     }
   }
 }
