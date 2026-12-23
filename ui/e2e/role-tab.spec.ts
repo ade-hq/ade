@@ -1589,6 +1589,12 @@ for (const width of [390, 1440]) {
       animations: "disabled",
     });
 
+    // On a phone the open menu can cover the stopped card.
+    if (width === 390)
+      await header
+        .getByRole("button", { name: "Ещё действия" })
+        .press("Escape");
+
     // ADE-183: «Запустить» starts a new session when Resume is unavailable.
     await page
       .locator(".stopped-role")
@@ -2844,12 +2850,35 @@ test.describe("account move", () => {
         await header.getByRole("button", { name: action, exact: true }).click();
         const form = header.getByRole("form", { name, exact: true });
         await expect(form).toBeVisible();
-        await page.getByRole("tab", { name: /Другая роль/ }).click();
+        // On a phone the replacement's sheet covers the tabs (ADE-478).
+        const other = page.getByRole("tab", { name: /Другая роль/ });
+        await (width === 390 ? other.press("Enter") : other.click());
         await expect(form).toHaveCount(0);
         await page
           .getByRole("tab", { name: new RegExp(stopped.title) })
           .click();
         await expect(form).toHaveCount(0);
+        if (width !== 390) continue;
+
+        // By touch: the cross closes the panel, then both are in reach.
+        await header.getByRole("button", { name: "Ещё действия" }).click();
+        await header.getByRole("button", { name: action, exact: true }).click();
+        await form.getByRole("button", { name: "Закрыть параметры" }).click();
+        await expect(form).toHaveCount(0);
+        await other.click();
+        await expect(other).toHaveAttribute("aria-selected", "true");
+        const otherRole = page
+          .getByRole("tabpanel")
+          .getByRole("region", { name: "Другая роль", exact: true });
+        const more = otherRole.getByRole("button", { name: "Ещё действия" });
+        await more.click();
+        await expect(
+          otherRole.getByRole("group", { name: "Ещё действия" }),
+        ).toBeVisible();
+        await more.click();
+        await page
+          .getByRole("tab", { name: new RegExp(stopped.title) })
+          .click();
       }
     });
 
@@ -2877,7 +2906,8 @@ test.describe("account move", () => {
           () => form.getByRole("button", { name: "Отмена" }).click(),
           () => form.getByRole("button", { name: "Закрыть параметры" }).click(),
           () => page.keyboard.press("Escape"),
-          () => more.click(),
+          // On a phone the replacement's sheet covers the button (ADE-478).
+          () => (width === 390 ? more.press("Enter") : more.click()),
           () => form.getByRole("button", { name, exact: true }).click(),
         ];
         for (const close of dismiss) {
