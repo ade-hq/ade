@@ -551,6 +551,8 @@ Input counts as a possible unsent draft only when it came after both reports. Ke
 
 A prompt that is nothing but `<task-notification>` blocks (tasks 2.4), and the end of the turn it began, do not move the point that input is compared with. The text a person had typed before is still in the line then, recorded with 2.1.357. Until ADE-527 the core takes it for sent, so a handover, a move or the closing of a finished tab can end the agent together with the draft, and a restart does not name the loss. Event: the owner types half a sentence into the lead's tab, and a worker hands in.
 
+This goes before the rule above: input during a turn that Claude Code began by itself, also the answer to a permission dialog, stays a possible draft until the person's next line begins a turn. The core cannot tell such keys from a draft and keeps to the safe side: the tab is not at rest until then. ADE-531 brings the same check to the places that end a standing tab without it.
+
 The adapter classifies focus, mouse and keyboard input for the idle check in adapters 6.1. An idle or draft check governs lifecycle operations only. It grants no permission to deliver a message.
 
 Codex's `notify` callback reports a turn's end. The TUI can then start a queued follow-up or open a dialog. A quiet tab is insufficient evidence for a lifecycle operation requiring rest. [Codex notify source](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/hooks/src/legacy_notify.rs), [Codex TUI turn handling](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/tui/src/chatwidget/turn_runtime.rs#L185-L272).

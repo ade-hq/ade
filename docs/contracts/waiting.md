@@ -104,7 +104,7 @@ Two rows of the person come from tasks.md 3.6 and have no `waits`. Their words a
 | Row | Begins | Goes when |
 | --- | --- | --- |
 | a question that nobody answered | at step 3 of tasks.md 3.6 | the question is no longer open |
-| a role that does not read what happened to its tasks | at step 3 of tasks.md 3.6, which also says how a turn of the role holds it back | the role has read it |
+| a role that does not read what happened to its tasks | at step 3 of tasks.md 3.6, which also says how a turn of the role holds it back | the role has read them all |
 
 When the tab of the role that does not read has a wait of its own as its row begins, the person already has that row and its notice. The new row then comes without a notice, and none follows later. A question always has its notice.
 

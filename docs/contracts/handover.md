@@ -141,7 +141,7 @@ First prompt. The incoming generation's `prompt` (adapters.md 2.1, `Arg::Prompt`
 adehq handed the role "<title>" in this worktree over to you from <client> (<model>). Your context is in .adehq/handover/<id>/handover.md. Read it first, then the files it lists, in its order, before you change anything. It holds the task, the role's instructions, the state of this worktree, <the previous agent's note | the end of the previous conversation> and messages for the role. Then check the worktree yourself and continue the task. If the task is unclear, ask the owner.
 ```
 
-For a role with the set `pm` or `lead` that runs Claude Code in a terminal, the three lines about its open wait follow (tasks 2.3), beyond the 1 KiB. Not built yet.
+For a role with the set `pm` or `lead` that runs Claude Code in a terminal, the three lines about its open wait follow (tasks 2.3), beyond the 1 KiB. Not built yet: ADE-530.
 
 The path is relative to the role's cwd, which is the worktree root. ADE does not check that the agent read the pack: that would mean reading its screen. The dialogue view (adapters.md 13) shows the read as the session's first tool call.
 

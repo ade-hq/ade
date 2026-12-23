@@ -56,7 +56,7 @@ Nothing is typed into a terminal (adapters.md 6.6). A generation that saw no tur
 Two cases of Claude Code in a terminal, not built yet:
 
 - A turn that it began by itself because a background command ended (tasks.md 2.4) settles only itself. When the turn before it was cut, by a limit or an error, the work is still open and the line is sent, although the last turn has ended. Event: a lead is cut at its limit; after the reset a worker hands in, the lead reads that and ends its turn; then the computer restarts. ADE-527.
-- A lead or PM whose last `Stop` named its own open wait gets the line, although the turn had ended. The wait ended with the process, and without a turn the session would hear nothing (tasks.md 3.3).
+- A lead or PM whose last `Stop` named its own open wait gets the line, although the turn had ended. The wait ended with the process, and without a turn the session would hear nothing (tasks.md 3.3). It costs one turn per role and restart, and several restarts before that turn has ended give one line. The conditions are those of every line: recovery is on for the role, the account is a subscription without extra charges and has room, and no person has begun to write. With recovery off no line is sent, and the role shows «не слышит сообщения». ADE-530.
 
 ### Terminal: chosen and recorded before the launch
 
@@ -106,7 +106,7 @@ It is sent in the interface language, by the rule the notifications use. In a di
 - «adehq: сессия прервалась и теперь возобновлена. Причина: {лимит | перезапуск компьютера или adehq | сбой}. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись.»
 - "adehq: the session was interrupted and is now resumed. Cause: {a limit | a restart of the computer or adehq | a crash}. Read your rules again and go on with the task you had begun. If nothing was unfinished, say so and stop."
 
-For a role with the set `pm` or `lead` in Claude Code's terminal the text goes on, not built yet:
+For a role with the set `pm` or `lead` in Claude Code's terminal the text goes on, not built yet (ADE-530):
 
 - «В любом случае держи открытым одно ожидание: запусти в фоне ade event wait, именно эту команду. Когда оно закончится, прочитай, что пришло, и запусти его снова до конца хода.»
 - "In any case keep one wait open: run ade event wait in the background, exactly this command. When it ends, read what it brought, and start it again before you end your turn."
