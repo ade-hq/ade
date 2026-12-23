@@ -796,6 +796,32 @@ fn more_new_names_than_the_core_reads_do_not_hide_the_agents_own_file() {
 }
 
 #[test]
+fn a_small_new_folder_at_the_cut_does_not_keep_the_large_one_before_it_in_the_list() {
+    let Some(mut core) = Core::start(&[]) else {
+        return;
+    };
+    // Every name takes 240 bytes of the list. The large folder ends 6,304 bytes before the 4 MiB
+    // that the core reads, and the small one needs 14,400.
+    for (folder, files) in [("node_modules", 17_450), ("notes", 60)] {
+        let path = core.repo.join(folder);
+        fs::create_dir(&path).unwrap();
+        for file in 0..files {
+            let name = format!("{file:05}-{}", "n".repeat(232 - folder.len()));
+            File::create(path.join(name)).unwrap();
+        }
+    }
+    core.write("own.txt", "own\n");
+    let changes = core.changes();
+    let rows = shown(&changes);
+    assert_eq!(rows[0], "added node_modules/, folder");
+    let notes = rows.iter().filter(|row| row.starts_with("added notes/"));
+    assert_eq!(notes.count(), 60);
+    assert_eq!(rows[61..], ["added own.txt\n@@ -0,0 +1 @@\n+own"]);
+    assert_eq!(changes["total"], Value::Null);
+    assert_eq!(changes["truncated"], true);
+}
+
+#[test]
 fn reading_changes_nothing_in_the_folder_and_in_git() {
     let files = [("changed.txt", "one\n"), ("touched.txt", "one\n")];
     let Some(mut core) = Core::start(&files) else {
