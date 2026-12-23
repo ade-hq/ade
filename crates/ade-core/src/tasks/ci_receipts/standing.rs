@@ -113,7 +113,10 @@ impl Standing {
 /// The last evaluation of a commit, with the runs it was made from.
 pub(super) struct Seen {
     checks: TaskCiChecks,
-    asked: i64,
+    /// When the runs were asked for, also when GitHub did not answer.
+    pub(super) asked: i64,
+    answered: bool,
+    /// The last answer.
     runs: Vec<RunReading>,
     found: Vec<Standing>,
 }
@@ -137,20 +140,20 @@ fn limit(open: &[&CiEvidence], missing: &[&str], history: History<'_>) -> i64 {
 }
 
 /// The newest unfinished run a missing check belongs to: by the workflow its
-/// rule names, else by the one that produced it before in this project.
+/// rule names, else by the one that produced it before in this project. A run
+/// of an event the rule does not take can never give the check.
 fn run_of(rule: &TaskCiRequirement, runs: &[RunReading], history: History<'_>) -> Option<u64> {
     let workflow = rule.workflow.clone().or_else(|| {
         history(&rule.check)
             .into_iter()
             .find_map(|earlier| Some(earlier.receipt.run?.workflow))
     })?;
-    let allows_pull_requests = rule
-        .events
-        .as_ref()
-        .is_some_and(|events| events.iter().any(|event| event == "pull_request"));
     runs.iter()
         .filter(|run| run.workflow == workflow)
-        .filter(|run| run.event != "pull_request" || allows_pull_requests)
+        .filter(|run| match &rule.events {
+            Some(events) => events.contains(&run.event),
+            None => run.event != "pull_request",
+        })
         .map(|run| run.id)
         .max()
 }
@@ -328,8 +331,8 @@ fn asks_for_runs(
             })
 }
 
-/// What stands still on the commit now; `None` when GitHub did not say, and
-/// then what was known before stays.
+/// What stands still on the commit now. Without an answer about the runs
+/// nothing new is found, and what was known stays while its checks do.
 pub(super) fn read(
     service: &Service,
     store: &Mutex<Store>,
@@ -338,7 +341,7 @@ pub(super) fn read(
     checks: &TaskCiChecks,
     reading: &CommitReading,
     at: i64,
-) -> Option<Vec<Standing>> {
+) -> Vec<Standing> {
     let history = |check: &str| {
         store
             .lock()
@@ -350,17 +353,27 @@ pub(super) fn read(
     if !matches!(state, State::Running | State::Missing)
         || !asks_for_runs(checks, reading, &history, at)
     {
-        return Some(Vec::new());
+        return Vec::new();
     }
     let link = |id| service.hosts.check_web_link(binding, id).ok();
     let known = service.ci_receipts.with_seen(target, checks, |seen| {
-        Some((seen.asked, seen.runs.clone(), seen.found.clone()))
+        Some((
+            seen.asked,
+            seen.answered,
+            seen.runs.clone(),
+            seen.found.clone(),
+        ))
     });
-    let (asked, runs, told) = known.unwrap_or_default();
+    let (asked, answered, runs, told) = known.unwrap_or_default();
+    let known = |runs: &[RunReading]| {
+        evaluate(checks, reading, runs, &history, &link, at)
+            .into_iter()
+            .partition::<Vec<_>, _>(|standing| told.contains(standing))
+    };
     if at - asked < RUNS_MS {
-        let found = evaluate(checks, reading, &runs, &history, &link, at);
-        if found.iter().all(|standing| told.contains(standing)) {
-            return Some(found);
+        let (found, new) = known(&runs);
+        if new.is_empty() || !answered {
+            return found;
         }
     }
     let waiting: Vec<_> = reading
@@ -369,11 +382,15 @@ pub(super) fn read(
         .filter(|suite| suite.waiting)
         .filter_map(|suite| suite.id)
         .collect();
-    let runs = service
+    let answer = service
         .hosts
-        .read_commit_runs(&service.platform, binding, &target.head, &waiting)
-        .ok()?;
-    let found = evaluate(checks, reading, &runs, &history, &link, at);
+        .read_commit_runs(&service.platform, binding, &target.head, &waiting);
+    let answered = answer.is_ok();
+    let runs = answer.unwrap_or(runs);
+    let (mut found, new) = known(&runs);
+    if answered {
+        found.extend(new);
+    }
     service
         .ci_receipts
         .standing
@@ -384,12 +401,13 @@ pub(super) fn read(
             Seen {
                 checks: checks.clone(),
                 asked: at,
+                answered,
                 runs,
                 // `stand` takes over what was found once the reading is saved.
                 found: told,
             },
         );
-    Some(found)
+    found
 }
 
 /// What a task shows when more than one attempt stands: first what the user
@@ -438,13 +456,11 @@ impl Reader {
         before.as_ref() != shown(found)
     }
 
-    /// Put on the task what stands still on its commit.
-    pub(crate) fn show_standing(
-        &self,
-        store: &Store,
-        task: &mut TaskSummary,
-    ) -> Result<(), StoreError> {
+    /// Put on the task what stands still on its commit, and who was told of
+    /// failed or stalled CI. Nobody is looked up for any other task.
+    pub(crate) fn show_ci(&self, store: &Store, task: &mut TaskSummary) -> Result<(), StoreError> {
         task.ci_standing = None;
+        task.ci_told = None;
         if task.state == TaskState::Open
             && let Some(head) = &task.head
             && let Some(policy) = store.task_policy(&task.project_id)?
@@ -452,6 +468,13 @@ impl Reader {
             let target = Target::new(&task.project_id, head, TaskWaitForChecks::Merge);
             task.ci_standing =
                 self.with_seen(&target, &policy.ci, |seen| shown(&seen.found).cloned());
+            let stalled = task
+                .ci_standing
+                .as_ref()
+                .is_some_and(|standing| standing.state != Standstill::Approval);
+            if stalled || task.ci == State::Failed {
+                task.ci_told = Some(store.ci_told(&task.project_id, &task.id)?);
+            }
         }
         Ok(())
     }

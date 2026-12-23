@@ -469,7 +469,7 @@ impl Reader {
             task.ci = observed.summary();
             store.settle_task_status(task)?;
         }
-        self.show_standing(store, task)
+        self.show_ci(store, task)
     }
 }
 
@@ -541,7 +541,7 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
                 cached: if background { &old } else { &[] },
             },
         )?;
-        let standing = binding.filter(|_| publish).and_then(|binding| {
+        let standing = binding.filter(|_| publish).map(|binding| {
             standing::read(service, &store, &binding, target, &checks, &reading, at)
         });
         Ok((reading.receipts, standing))
@@ -572,7 +572,7 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
     }
     let result = match reading {
         Ok((mut receipts, standing)) => {
-            let (result, events) = store
+            let (result, mut events) = store
                 .save_ci(
                     &target.project,
                     &target.head,
@@ -593,27 +593,24 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
             let shown = standing
                 .as_ref()
                 .is_some_and(|found| service.ci_receipts.stand(target, &checks, found));
+            for stalled in standing.iter().flatten().filter(|found| found.stalled()) {
+                let stall = store.stall_notices(&target.project, &target.head, stalled, at);
+                events.extend(stall.map_err(|_| ())?);
+            }
+            // A new author or PM is told of the same result, and the task
+            // names the roles that were told.
+            let told = events
+                .iter()
+                .any(|event| matches!(event, SubscriptionData::MailUpdated(_)));
             let updated = events
                 .iter()
                 .any(|event| matches!(event, SubscriptionData::TaskUpdated(_)));
+            if (shown || told) && !updated {
+                let state = store.ci_state_updates(&target.project, &target.head, result.state);
+                events.extend(state.map_err(|_| ())?);
+            }
             for event in events {
                 publish_ci_event(service, &store, event);
-            }
-            if shown && !updated {
-                for event in store
-                    .ci_state_updates(&target.project, &target.head, result.state)
-                    .map_err(|_| ())?
-                {
-                    publish_ci_event(service, &store, event);
-                }
-            }
-            for stalled in standing.iter().flatten().filter(|found| found.stalled()) {
-                for event in store
-                    .stall_notices(&target.project, &target.head, stalled, at)
-                    .map_err(|_| ())?
-                {
-                    publish_ci_event(service, &store, event);
-                }
             }
             result
         }

@@ -350,10 +350,10 @@ pub(crate) fn publish(service: &Service, store: &Store, mut data: SubscriptionDa
     if let SubscriptionData::TaskUpdated(update) = &mut data
         && service
             .ci_receipts
-            .show_standing(store, &mut update.task)
+            .show_ci(store, &mut update.task)
             .is_err()
     {
-        service.trace("tasks.ci_standing_failed");
+        service.trace("tasks.ci_failed");
     }
     let mail = matches!(data, SubscriptionData::MailUpdated(_));
     if let SubscriptionData::MailUpdated(update) = &mut data {

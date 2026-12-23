@@ -5086,6 +5086,7 @@ export type Common_TaskSummary = {
   } | null;
   ci: "none" | "missing" | "running" | "passed" | "failed" | "unavailable";
   ci_standing?: Common_TaskCiStanding;
+  ci_told?: Common_Uuid7[];
   outcome: Common_TaskOutcome | null;
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;

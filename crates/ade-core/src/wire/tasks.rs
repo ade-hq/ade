@@ -461,6 +461,8 @@ pub struct TaskSummary {
     pub ci: TaskCiState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ci_standing: Option<TaskCiStanding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci_told: Option<Vec<Uuid7>>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub outcome: Option<TaskOutcome>,
     pub created_at: Timestamp,

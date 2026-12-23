@@ -701,6 +701,7 @@ fn summary(
         review: None,
         ci: TaskCiState::None,
         ci_standing: None,
+        ci_told: None,
         outcome,
         created_at: timestamp(row.get("created_at")?),
         updated_at: timestamp(row.get("updated_at")?),

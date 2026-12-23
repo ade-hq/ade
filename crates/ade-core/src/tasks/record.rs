@@ -189,6 +189,7 @@ pub(crate) fn create(
                 review: None,
                 ci: TaskCiState::None,
                 ci_standing: None,
+                ci_told: None,
                 outcome: None,
                 created_at: timestamp(at),
                 updated_at: timestamp(at),

@@ -154,8 +154,12 @@ impl Fixture {
         self.notices("ci_stalled")
     }
 
-    /// What was sent becomes this much older.
+    /// What was sent and asked for becomes this much older.
     fn pass(&self, minutes: i64) {
+        let reader = &self.core.service.ci_receipts;
+        for seen in reader.standing.lock().unwrap().values_mut() {
+            seen.asked -= minutes * 60_000;
+        }
         open_db(self.core.service.platform.paths.as_ref())
             .execute(
                 "UPDATE messages SET sent_at = sent_at - ?1",
@@ -361,6 +365,7 @@ fn no_answer_starts_no_count_and_keeps_an_earlier_stall() {
     assert_eq!(fixture.refresh(), State::Unavailable);
     assert!(fixture.stalls().is_empty());
 
+    fixture.pass(10);
     let list = json!({"workflow_runs": [listed(5, GATE, "queued", 90)]});
     *fixture.core.answers.lock().unwrap() = answers;
     let known = fixture.core.answers.clone();
@@ -368,6 +373,14 @@ fn no_answer_starts_no_count_and_keeps_an_earlier_stall() {
     fixture.refresh();
     let stall = fixture.shown();
     assert!(stall.is_some());
+    // The checks are read and the runs are not.
+    known
+        .lock()
+        .unwrap()
+        .retain(|endpoint, _| !endpoint.contains("head_sha="));
+    fixture.pass(10);
+    assert_eq!(fixture.refresh(), State::Running);
+    assert_eq!(fixture.shown(), stall);
     known.lock().unwrap().clear();
     for _ in 0..4 {
         fixture.refresh();
@@ -403,6 +416,68 @@ fn a_run_held_by_its_environment_waits_for_approval() {
         }
         assert!(fixture.stalls().is_empty(), "held is not stalled");
     }
+}
+
+#[test]
+fn a_refused_answer_is_not_asked_for_again_for_ten_minutes() {
+    let fixture = Fixture::new(required());
+    let asked = |part: &str| {
+        let asked = fixture.core.asked.lock().unwrap();
+        asked
+            .iter()
+            .filter(|endpoint| endpoint.contains(part))
+            .count()
+    };
+    let counted = || (asked("?head_sha="), asked("/pending_deployments"));
+    // GitHub lists the run and refuses to say what it waits for.
+    let runs = [listed(5, GATE, "waiting", 95)];
+    fixture.read(&[open(gate(), "waiting", 90)], &runs);
+    for _ in 0..3 {
+        fixture.refresh();
+    }
+    assert_eq!(counted(), (1, 1));
+    assert!(fixture.shown().is_none());
+    assert!(fixture.stalls().is_empty());
+    fixture.pass(10);
+    fixture.refresh();
+    fixture.refresh();
+    assert_eq!(counted(), (2, 2));
+}
+
+#[test]
+fn the_task_names_the_author_and_the_pm_who_were_told() {
+    let fixture = Fixture::new(required());
+    let told = || fixture.summary().ci_told;
+    let run = |status| [listed(5, GATE, status, 95)];
+    fixture.read(&[open(gate(), "in_progress", 10)], &run("in_progress"));
+    assert_eq!(told(), None, "nothing failed and nothing stands still");
+    fixture.read(&[open(gate(), "in_progress", 90)], &run("in_progress"));
+    assert_eq!(told().unwrap(), [AUTHOR, PM]);
+
+    // The PM the author's recovery policy names comes before the project's.
+    let db = open_db(fixture.core.service.platform.paths.as_ref());
+    db.execute(
+        "INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at, seat)
+         VALUES ('policy-pm', ?1, 'pm-2', 'PM', 'codex', 'never_started', 1, 1, 'pm')",
+        [PROJECT],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO role_recovery (role_id, on_reboot, on_reset, on_crash, armed_at, pm_role_id,
+                                    authority, revision, updated_at)
+         VALUES (?1, 0, 0, 0, 1, 'policy-pm', 'none', 0, 1)",
+        [AUTHOR],
+    )
+    .unwrap();
+    let red = finished(gate(), "failure", 95, 1);
+    fixture.read(std::slice::from_ref(&red), &[]);
+    assert_eq!(told().unwrap(), [AUTHOR, "policy-pm"]);
+    let notices = fixture.notices("ci_final").into_iter();
+    let recipients: Vec<_> = notices.map(|(to, _)| to).collect();
+    assert_eq!(recipients, [LEAD, AUTHOR, "policy-pm"]);
+
+    fixture.read(&[red, rerun(2, 5, 2, "push")], &[]);
+    assert_eq!(told(), None, "the cause is gone");
 }
 
 #[test]
@@ -481,6 +556,19 @@ fn a_missing_check_is_stalled_only_when_its_own_run_is_unfinished() {
 }
 
 #[test]
+fn a_run_of_an_event_the_rule_does_not_take_is_not_the_checks_run() {
+    // `gate` is required from a push.
+    for (event, stalled) in [("workflow_dispatch", false), ("push", true)] {
+        let fixture = Fixture::new(required());
+        let mut run = listed(6, GATE, "queued", 90);
+        run["event"] = json!(event);
+        assert_eq!(fixture.read(&[], &[run]), State::Missing);
+        assert_eq!(fixture.shown().is_some(), stalled, "{event}");
+        assert_eq!(fixture.stalls().is_empty(), !stalled, "{event}");
+    }
+}
+
+#[test]
 fn a_new_attempt_and_a_newer_commit_end_a_stall() {
     let fixture = Fixture::new(required());
     let first = open(gate(), "in_progress", 90);
@@ -492,9 +580,7 @@ fn a_new_attempt_and_a_newer_commit_end_a_stall() {
     let store = fixture.core.service.store_handle().unwrap();
     task.head = Some(OTHER.into());
     let reader = &fixture.core.service.ci_receipts;
-    reader
-        .show_standing(&store.lock().unwrap(), &mut task)
-        .unwrap();
+    reader.show_ci(&store.lock().unwrap(), &mut task).unwrap();
     assert!(task.ci_standing.is_none(), "a newer commit");
 
     let mut cancelled = finished(first, "cancelled", 90, 2);

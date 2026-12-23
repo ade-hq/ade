@@ -191,40 +191,17 @@ function mergeCheck(id: string, ready: boolean): Common_TaskMergeCheck {
   };
 }
 
-/** A task whose work `authorRole` returned, with its checks as `ci` says. */
-function ciTask(
+/** A task whose checks stand as `ci` says. */
+const ciTask = (
   id: string,
   key: string,
   title: string,
-  authorRole: string,
-  ci: Pick<Common_TaskDetail, "ci" | "ci_standing">,
-): Common_TaskDetail {
-  return {
-    ...mergeTask(id, key, title),
-    step: "lead",
-    assignments: [
-      {
-        id: uuid(5),
-        task_id: id,
-        parent_id: uuid(3),
-        holder: { kind: "role", role_id: authorRole },
-        purpose: "work",
-        attempt: 1,
-        by: { kind: "role", role_id: leadRole },
-        note: null,
-        subject: null,
-        continues: null,
-        same_maker_id: null,
-        state: "ended",
-        end: { reason: "returned", result: "ready", at: ago(130) },
-        worker_ended: null,
-        generations: [],
-        started_at: ago(290),
-      },
-    ],
-    ...ci,
-  };
-}
+  ci: Pick<Common_TaskDetail, "ci" | "ci_standing" | "ci_told">,
+): Common_TaskDetail => ({
+  ...mergeTask(id, key, title),
+  step: "lead",
+  ...ci,
+});
 
 const runLink = (id: number) =>
   `https://github.com/example/payments/actions/runs/${String(id)}`;
@@ -390,8 +367,9 @@ export const besideOtherTabs = () => {
 export const ciWaits = () => {
   const setup = nothingWaits();
   setup.waiting.tasks = [
-    ciTask(stalledTask, "PAY-9", "Возврат на закрытую карту", leadRole, {
+    ciTask(stalledTask, "PAY-9", "Возврат на закрытую карту", {
       ci: "running",
+      ci_told: [leadRole],
       ci_standing: {
         state: "not_started",
         check: "gate",
@@ -399,7 +377,7 @@ export const ciWaits = () => {
         url: runLink(41),
       },
     }),
-    ciTask(heldTask, "PAY-10", "Выгрузка сверки в банк", workerRole, {
+    ciTask(heldTask, "PAY-10", "Выгрузка сверки в банк", {
       ci: "missing",
       ci_standing: {
         state: "approval",
@@ -409,8 +387,9 @@ export const ciWaits = () => {
         can_approve: true,
       },
     }),
-    ciTask(watchedTask, "PAY-11", "Округление комиссии", workerRole, {
+    ciTask(watchedTask, "PAY-11", "Округление комиссии", {
       ci: "failed",
+      ci_told: [workerRole, leadRole],
     }),
   ];
   return setup;

@@ -46,6 +46,8 @@ pub(crate) struct FakeGh {
     pub(crate) platform: Platform,
     trace: Arc<Traces>,
     answers: Arc<Mutex<HashMap<String, String>>>,
+    /// Every endpoint that was asked for, answered or not.
+    asked: Arc<Mutex<Vec<String>>>,
     controller: Arc<dyn CoreLifetime>,
     _root: tempfile::TempDir,
 }
@@ -91,6 +93,8 @@ impl FakeGh {
         });
         let answers = Arc::new(Mutex::new(answers.into_iter().collect::<HashMap<_, _>>()));
         let replies = answers.clone();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let requests = asked.clone();
         machine.register_program(
             bin.join("gh"),
             Arc::new(move |ctx: ProcCtx, args| {
@@ -112,6 +116,7 @@ impl FakeGh {
                 assert!(vars.get(OsStr::new("GH_TOKEN")) == Some(OsStr::new(FAKE_AUTH)));
                 assert!(args.iter().all(|arg| !arg.contains(FAKE_AUTH)));
                 let endpoint = args.iter().find(|arg| arg.starts_with("repos/")).unwrap();
+                requests.lock().unwrap().push(endpoint.clone());
                 if endpoint.contains("/check-runs") {
                     assert_eq!(endpoint, &checks_endpoint());
                     assert!(args.iter().any(|arg| arg == "--paginate"));
@@ -133,6 +138,7 @@ impl FakeGh {
             platform,
             trace,
             answers,
+            asked,
             controller: machine.another_instance().lifetime,
             _root: root,
         }
@@ -981,6 +987,7 @@ fn due_respects_the_failure_window_and_retries_read_errors() {
 struct RunningCore {
     service: Arc<Service>,
     answers: Arc<Mutex<HashMap<String, String>>>,
+    asked: Arc<Mutex<Vec<String>>>,
     controller: Arc<dyn CoreLifetime>,
     thread: Option<JoinHandle<Result<(), StartError>>>,
     _root: tempfile::TempDir,
@@ -1001,6 +1008,7 @@ impl RunningCore {
         let core = Self {
             service: receive.recv_timeout(BOUND).unwrap(),
             answers: fixture.answers,
+            asked: fixture.asked,
             controller: fixture.controller,
             thread: Some(thread),
             _root: fixture._root,

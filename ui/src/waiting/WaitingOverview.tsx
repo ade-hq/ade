@@ -209,12 +209,14 @@ function Kind(props: {
         </Show>
       </h3>
       <For each={list().failed}>
-        {(projectId) => (
-          <ReadFailed
-            said={text.failed[props.kind](props.nameOf(projectId))}
-            onRetry={() => props.waiting.retry(projectId)}
-          />
-        )}
+        {(projectId) =>
+          props.kind === "ci" ? null : (
+            <ReadFailed
+              said={text.failed[props.kind](props.nameOf(projectId))}
+              onRetry={() => props.waiting.retry(projectId)}
+            />
+          )
+        }
       </For>
       <Show when={list().rows.length > 0}>{props.children}</Show>
     </section>

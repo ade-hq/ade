@@ -1571,8 +1571,6 @@ export const en = {
       moves: () => "Could not read the blocked account moves.",
       merges: (project: string) =>
         `Could not check what is ready to merge in “${project}”.`,
-      ci: (project: string) =>
-        `Could not read who works on the checks of “${project}”.`,
     },
     retry: "Retry",
     loading: "Checking what is waiting for you…",
@@ -1583,9 +1581,11 @@ export const en = {
     openTask: "Open task",
     /** Why a task's checks need the owner. */
     ciNeeds: {
-      failed: "checks failed, no agent is running",
-      not_started: "a check has not started, no agent is running",
-      no_change: "a check stands still, no agent is running",
+      failed: "checks failed, neither the author nor the PM is running",
+      not_started:
+        "a check has not started, neither the author nor the PM is running",
+      no_change:
+        "a check stands still, neither the author nor the PM is running",
       approval: "a run waits for your approval",
     },
     /** The count in the left panel, as it is read out. */

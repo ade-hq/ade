@@ -155,13 +155,30 @@ impl Store {
     fn ci_pms(&self, project: &str, head: &str) -> Result<Pms, StoreError> {
         let mut pms = Pms::new();
         for task in open_tasks(&self.connection, project, head)? {
-            let author = author(&self.connection, &task.id)?;
-            let (role, _) = holder_columns(author.as_ref().map(|author| &author.holder));
-            if let Some(pm) = crate::supervisor::duty::pm_of(self, project, role)? {
+            if let (_, Some(pm)) = self.ci_author_and_pm(project, &task.id)? {
                 pms.insert(task.id, pm);
             }
         }
         Ok(pms)
+    }
+
+    fn ci_author_and_pm(
+        &self,
+        project: &str,
+        task_id: &str,
+    ) -> Result<(Option<String>, Option<String>), StoreError> {
+        let author = author(&self.connection, task_id)?;
+        let (role, _) = holder_columns(author.as_ref().map(|author| &author.holder));
+        let pm = crate::supervisor::duty::pm_of(self, project, role)?;
+        Ok((role.map(str::to_owned), pm))
+    }
+
+    /// The roles a notice of failed or stalled CI goes to, beside the lead or
+    /// plan holder.
+    pub(crate) fn ci_told(&self, project: &str, task_id: &str) -> Result<Vec<String>, StoreError> {
+        let (author, pm) = self.ci_author_and_pm(project, task_id)?;
+        let pm = pm.filter(|pm| author.as_ref() != Some(pm));
+        Ok(author.into_iter().chain(pm).collect())
     }
 
     /// Tell of a stall those who hear of a failure. A notice newer than

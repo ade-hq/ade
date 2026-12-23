@@ -36,7 +36,6 @@ import { offersTasks } from "../team/core-team-source";
 import {
   awaitsMerge,
   ciAwaitsOwner,
-  ciStuck,
   openProjectReads,
   type ProjectReads,
 } from "./project-reads";
@@ -197,20 +196,12 @@ export function createWaiting(source: ProjectsSource) {
     failed: [],
   });
 
-  const runs = (projectId: string, roleId: string | null) =>
+  const runs = (projectId: string, roleId: string) =>
     (core?.terminals(projectId) ?? []).some(
       ({ agent, state }) =>
         agent?.role_id === roleId &&
         (state === "running" || state === "starting"),
     );
-  /** Null while this connection does not say who the project's PM is. */
-  const pmRuns = (projectId: string) =>
-    core
-      ?.liveRoles?.(projectId)
-      ?.some(
-        (role) => role.control?.set === "pm" && runs(projectId, role.id),
-      ) ?? null;
-
   /** One kind over all projects, each project's list as it was last read. */
   function gather<T extends { id: string }>(
     pick: (reads: ProjectReads) => Read<T> | undefined,
@@ -281,29 +272,15 @@ export function createWaiting(source: ProjectsSource) {
     ci: createMemo(() =>
       gather((feed) => {
         const read = feed.tasks?.read();
-        if (!read) return undefined;
-        const authors = feed.authors();
-        const states = [...authors.values()].map(({ state }) => state);
-        const pm = pmRuns(feed.projectId);
-        const alone = (task: Common_TaskSummary) => {
-          const author = authors.get(task.id);
-          return (
-            pm === false &&
-            author?.state === "ready" &&
-            !runs(feed.projectId, author.roleId)
-          );
-        };
-        return {
-          rows: read.rows.filter(
-            (task) => ciAwaitsOwner(task) || (ciStuck(task) && alone(task)),
-          ),
-          // The list itself says under «Готово к слиянию» that it failed.
-          state: states.includes("failed")
-            ? "failed"
-            : read.state === "loading" || states.includes("loading")
-              ? "loading"
-              : "ready",
-        };
+        return (
+          read && {
+            // The list itself says under «Готово к слиянию» that it failed.
+            state: read.state === "failed" ? "ready" : read.state,
+            rows: read.rows.filter((task) =>
+              ciAwaitsOwner(task, (roleId) => runs(feed.projectId, roleId)),
+            ),
+          }
+        );
       }, waitsSince.ci),
     ),
   } satisfies Record<WaitingKind, () => WaitingRows<{ id: string }>>;

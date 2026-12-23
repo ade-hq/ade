@@ -15,7 +15,7 @@ import {
 const words = {
   ru: {
     kind: "Проверки ждут вас",
-    stalledRow: "проверка не началась, агенты не запущены",
+    stalledRow: "проверка не началась, ни автор, ни ПМ не запущены",
     heldRow: "прогон ждёт вашего одобрения",
     stalled: "Проверка gate не началась.",
     held: "GitHub ждёт вашего одобрения, чтобы запустить deploy.",
@@ -23,7 +23,8 @@ const words = {
   },
   en: {
     kind: "Checks that need you",
-    stalledRow: "a check has not started, no agent is running",
+    stalledRow:
+      "a check has not started, neither the author nor the PM is running",
     heldRow: "a run waits for your approval",
     stalled: "The check gate has not started.",
     held: "GitHub holds deploy until you approve it",
