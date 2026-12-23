@@ -578,6 +578,8 @@ export type ControlSetup = {
   dialogueTurn?: Result<"dialogue.turn">["current"];
   /** The whole answer to `dialogue.read`, in place of the two around it. */
   dialogueRead?: Result<"dialogue.read">;
+  /** The core offers «Новый проект» (projects.md): the wizard reads its accounts. */
+  createProject?: boolean;
   /** The accounts of this core, in place of the shared ones. */
   accounts?: Common_Account[];
   /**
@@ -834,6 +836,9 @@ function controlBridge(setup: BridgeSetup) {
     ...(setup.available ? ["control"] : []),
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
     ...(waiting ? ["tasks"] : []),
+    ...(setup.createProject ? ["create_project"] : []),
+    // Without it the page does not ask for an account's model options.
+    ...(setup.hooksQuestion ? ["account_model_catalog"] : []),
   ];
 
   /** The owner's verdict or answer, recorded and published. */

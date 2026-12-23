@@ -18,10 +18,12 @@ import {
   accounts,
   addControlCore,
   agentRole,
+  agentTerminal,
   ago,
   keyAccount,
   leadRole,
   mainAccount,
+  publishTerminal,
   roles,
   singleId,
   teamId,
@@ -40,6 +42,8 @@ const labels = {
     client: "Клиент",
     account: "Аккаунт",
     openStart: "Запустить агента",
+    answer: "Ответить Codex о хуках adehq",
+    nothing: "Ждёт вас: ничего",
     asking: "Codex, новый",
     approved: "Codex, основной",
     worker: "Разработчик",
@@ -55,6 +59,8 @@ const labels = {
     client: "Client",
     account: "Account",
     openStart: "Start the agent",
+    answer: "Answer Codex about adehq's hooks",
+    nothing: "Waiting for you: nothing",
     asking: "Codex, new",
     approved: "Codex, main",
     worker: "Developer",
@@ -106,15 +112,16 @@ async function choose(page: Page, scope: Locator, field: string, name: string) {
   await page.getByRole("option", { name, exact: true }).click();
 }
 
-/** The worker's tab with Codex on the new account. */
+/** A role's tab with Codex on the new account: the worker's, unless named. */
 function codexTab(
   language: Language,
   agent: Partial<NonNullable<Common_Terminal["agent"]>>,
   tab: Partial<Common_Terminal> = {},
+  ids = { terminal: workerTerminal, role: workerRole },
 ): Pick<ControlSetup, "roles" | "terminals" | "dialogueRead"> {
   const title = labels[language].worker;
-  const source = terminals.find((item) => item.id === workerTerminal)!;
-  const role = roles.find((item) => item.id === workerRole)!;
+  const source = terminals.find((item) => item.id === ids.terminal)!;
+  const role = roles.find((item) => item.id === ids.role)!;
   return {
     terminals: [
       {
@@ -265,6 +272,73 @@ for (const language of ["ru", "en"] as const) {
         );
         await expect(line.locator("p")).toHaveText(text.asks);
         await frame(page, info, "asks");
+      });
+
+      test("the overview's waiting list names the question until it closes", async ({
+        page,
+      }, info) => {
+        const ids = { terminal: agentTerminal, role: agentRole };
+        const asking = codexTab(
+          language,
+          {
+            state: "waiting_approval",
+            notes: ["hooks_pending", "session_pending"],
+          },
+          {},
+          ids,
+        );
+        await open(page, language, `/?project=${singleId}`, asking);
+        const overview = page.locator(".project-panel-overview");
+        const entry = overview.locator(".ov-agent-waiting .ov-row-main");
+        await expect(entry).toHaveText(text.answer);
+        await entry.scrollIntoViewIfNeeded();
+        await frame(page, info, "waiting-list");
+        // Codex closed the question; its approval is saved, no message yet.
+        const answered = codexTab(
+          language,
+          { state: "unknown", notes: ["session_pending"] },
+          {},
+          ids,
+        );
+        await publishTerminal(page, answered.terminals![0]!);
+        await expect(overview.locator(".ov-agent-waiting")).toHaveCount(0);
+        await expect(overview.locator(".single-agent-waiting-none")).toHaveText(
+          text.nothing,
+        );
+      });
+
+      test("the new project's closed row says it for the role that starts now", async ({
+        page,
+      }, info) => {
+        // The first two steps are answered; both roles take the new account.
+        await page.addInitScript((account) => {
+          const pick = { client: "codex", account, model: "", prompt: null };
+          sessionStorage.setItem(
+            "ade.newProject",
+            JSON.stringify({
+              title: "Shop",
+              folder: "shop",
+              agents: { pm: pick, lead: pick },
+            }),
+          );
+        }, keyAccount);
+        await open(page, language, "/?new=agents", { createProject: true });
+        const pm = page.locator('[data-agent="pm"]');
+        const sentence = pm.locator(".hooks-question");
+        await expect(sentence).toHaveText(text.question);
+        await expect(pm.locator(".wizard-agent-fields")).toBeHidden();
+        // The lead starts later, from the roster, which says it there.
+        const lead = page.locator('[data-agent="lead"]');
+        await expect(lead).toBeVisible();
+        await expect(lead.locator(".hooks-question")).toHaveCount(0);
+        await sentence.scrollIntoViewIfNeeded();
+        await frame(page, info, "wizard");
+        const settings = pm.locator("button[aria-expanded]").first();
+        await settings.click();
+        await choose(page, pm, text.account, text.approved);
+        await settings.click();
+        await expect(pm.locator(".wizard-agent-fields")).toBeHidden();
+        await expect(sentence).toHaveCount(0);
       });
 
       test("a stopped automatic move names the missing approval", async ({
