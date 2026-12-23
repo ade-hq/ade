@@ -132,9 +132,25 @@ export function StartError(props: {
 }) {
   const attempted = () =>
     props.byPlan ? props.attempted : props.controls.attemptedLaunch();
+  /** A refusal stops nothing, so the role's earlier agent may still work. */
+  const running = () => {
+    const launch = attempted();
+    const id =
+      launch?.op === "agent.relaunch"
+        ? launch.args.role_id
+        : details(props.error).role_id;
+    return (
+      typeof id === "string" &&
+      props.controls
+        .terminals()
+        .some((tab) => tab.agent?.role_id === id && tab.state === "running")
+    );
+  };
   const line = () =>
-    launchErrorText(props.error, (id) =>
-      accountName(props.controls.accounts(), id),
+    launchErrorText(
+      props.error,
+      (id) => accountName(props.controls.accounts(), id),
+      running(),
     );
   const again = (plan: ByPlan) => {
     if (props.byPlan) {

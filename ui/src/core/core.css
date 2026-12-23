@@ -667,6 +667,11 @@
     flex-direction: column;
   }
 
+  /* In this column the error's basis is a height: it keeps to its own lines. */
+  .project-terminals > .core-error {
+    flex: none;
+  }
+
   /* Neither the screen's lines nor the dialogue's messages size the row: it
      takes the room the window leaves, at least 18rem. */
   .terminal-panel > .role-view {
