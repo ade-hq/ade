@@ -1157,12 +1157,11 @@ impl Manager {
                 row.updated_at,
             ));
         }
-        if let Some(account) = &commit.account {
-            changes.push(Change::PutRoleAccount {
-                role: &commit.role.id,
-                binding: account,
-            });
-        }
+        changes.extend(commit.choice.change(
+            &commit.role.id,
+            commit.account.as_ref(),
+            commit.saves_account,
+        ));
         let result = |store: &Store| {
             let mut role =
                 store

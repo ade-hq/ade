@@ -1457,9 +1457,26 @@ pub enum AccountPlanPreviewTarget {
     NewAgent,
 }
 
+/// The account the next press on a role starts on (accounts.md 3.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPlanLaunchPreview {
+    pub project_id: Uuid7,
+    pub role_id: Uuid7,
+    pub session: super::agents::AdapterSessionMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<AccountClient>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum AccountPlanPreviewArgs {
+    /// Before the others: its `session` is what tells it from a role's preview.
+    Launch(AccountPlanLaunchPreview),
     Role {
         project_id: Uuid7,
         role_id: Uuid7,

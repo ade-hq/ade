@@ -23,6 +23,10 @@ use super::{
     now, store_failure,
 };
 
+pub(super) mod route;
+
+/// The evaluator's reason for an account a choice leaves out.
+const EXCLUDED: &str = "source_account";
 /// The evaluator's reason for an account on hold.
 const HELD: &str = "account_held";
 
@@ -135,7 +139,7 @@ impl Criteria {
     fn account_blocker(&self, candidate: &Candidate) -> Option<&'static str> {
         let id = candidate.account_id.as_deref()?;
         if self.excluded.contains(id) {
-            return Some("source_account");
+            return Some(EXCLUDED);
         }
         let account = self.models.iter().find(|account| account.id == id)?;
         let Some(model) = account
@@ -204,6 +208,13 @@ impl Pick {
         let mut excluded = self.criteria.excluded.clone();
         excluded.insert(self.selected.account_id.clone());
         excluded
+    }
+
+    /// Keep to this account at every later check: a form showed it, so another one that gets
+    /// room meanwhile does not replace it.
+    fn only(mut self) -> Self {
+        self.criteria.excluded = others(&self.criteria.plan, &self.selected.account_id);
+        self
     }
 
     pub(super) fn apply(&self, role: &mut AdapterRole) {
@@ -286,6 +297,15 @@ impl Pick {
             Err(billing_unverified(&self.selected.account_id))
         }
     }
+}
+
+/// The plan's accounts without this one.
+fn others(plan: &EffectiveAccountPlan, account: &str) -> BTreeSet<String> {
+    crate::accounts::gate::managed::entries(&plan.plan)
+        .map(|(id, _)| id)
+        .filter(|id| *id != account)
+        .map(str::to_owned)
+        .collect()
 }
 
 pub(super) fn new_start(project_id: &str, kind: Kind, unbound: bool) -> pick::Request {
@@ -623,18 +643,23 @@ pub(super) fn choose(
     cwd: &Path,
     excluded: BTreeSet<String>,
 ) -> Result<Pick> {
-    let (policy, criteria) = prepare(
-        service,
-        db,
-        plan,
-        request,
-        review,
-        cwd,
-        Scan {
-            excluded,
-            refresh: true,
-        },
-    )?;
+    let scan = Scan {
+        excluded,
+        refresh: true,
+    };
+    choose_with(service, db, plan, request, review, cwd, scan)
+}
+
+fn choose_with(
+    service: &Service,
+    db: &SharedStore,
+    plan: EffectiveAccountPlan,
+    request: pick::Request,
+    review: Option<pick::ReviewInput>,
+    cwd: &Path,
+    scan: Scan,
+) -> Result<Pick> {
+    let (policy, criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
     let store = db.lock().expect("store poisoned");
     if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
         return Err(changed());
@@ -921,6 +946,7 @@ pub(crate) fn preview(
     };
 
     let (project_id, role_id, draft) = match args {
+        AccountPlanPreviewArgs::Launch(args) => return route::preview_launch(service, db, args),
         AccountPlanPreviewArgs::Role {
             project_id,
             role_id,

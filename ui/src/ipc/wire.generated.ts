@@ -2041,6 +2041,8 @@ export type Common_adapter_start_args = {
     confirm_stop: boolean;
   };
   account_id?: Common_Uuid7;
+  by_plan?: boolean;
+  expect_account_id?: Common_Uuid7;
   model?: Common_AdapterModel;
   effort?: Common_AdapterEffort;
   prompt?: Common_AdapterPrompt;
@@ -2062,6 +2064,8 @@ export type Common_adapter_relaunch_args = {
   session: Common_AdapterSessionMode;
   client?: Common_AccountClient;
   account_id?: Common_Uuid7;
+  by_plan?: boolean;
+  expect_account_id?: Common_Uuid7;
   model?: Common_AdapterModel | null;
   effort?: Common_AdapterEffort | null;
   prompt?: Common_AdapterPrompt;
@@ -2276,6 +2280,16 @@ export type Common_account_plan_preview_args =
       target: "new_agent";
       role_id?: never;
       plan?: never;
+    }
+  | {
+      project_id: Common_Uuid7;
+      role_id: Common_Uuid7;
+      session: Common_AdapterSessionMode;
+      client?: Common_AccountClient;
+      model?: Common_AdapterModel;
+      effort?: Common_AdapterEffort;
+      plan?: never;
+      target?: never;
     };
 
 export type Common_account_plan_preview_result = {
@@ -2290,6 +2304,7 @@ export type Common_account_plan_preview_result = {
     account_id: Common_Uuid7;
     reason: string;
   }[];
+  choice?: Common_AccountPlanRoleChoice | null;
 };
 
 export type Accounts_profile_review_args = {
@@ -4554,6 +4569,14 @@ export type Common_AccountPlanChoice = {
   client: Common_AccountClient;
   model: string;
   transition: "start" | "resume" | "handover";
+};
+
+export type Common_AccountPlanRoleChoice = {
+  account_id: Common_Uuid7;
+  client: Common_AccountClient;
+  applies: boolean;
+  reason: string | null;
+  retry_at: Common_Timestamp | null;
 };
 
 export type Accounts_profile_choice = {
