@@ -30,6 +30,32 @@ fn store(core: &Core) -> Shared {
     core.service().store_handle().unwrap()
 }
 
+/// The next choice for a project, stopped right after it was made and before anything is admitted.
+struct Choice {
+    account: mpsc::Receiver<String>,
+    go_on: mpsc::Sender<()>,
+}
+
+fn next_choice(project: &str) -> Choice {
+    let (chosen, account) = mpsc::channel();
+    let (go_on, resumed) = mpsc::channel();
+    after_choice::set(project, move |account| {
+        let _ = chosen.send(account.to_owned());
+        let _ = resumed.recv_timeout(BOUND);
+    });
+    Choice { account, go_on }
+}
+
+impl Choice {
+    /// The choice was `account`: put that account on hold, then let the choice go on.
+    fn hold(self, core: &Core, account: &Account) {
+        let chosen = self.account.recv_timeout(BOUND).expect("a choice");
+        assert_eq!(chosen, account.id, "the account of the first choice");
+        write_hold(&store(core), &account.id, now() + HOUR);
+        self.go_on.send(()).expect("the choice still waits");
+    }
+}
+
 /// Put an account on hold as its owner does, with the impact confirmed when asked.
 async fn hold(core: &Core, project: &str, account: &Account) -> Value {
     let mut owner = core.owner().await;
@@ -125,11 +151,11 @@ async fn a_hold_set_after_the_choice_makes_the_start_choose_again() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
-    let (shared, account) = (store(&core), pair.first.id.clone());
-    after_choice::set(&pair.project, move || {
-        write_hold(&shared, &account, now() + HOUR);
-    });
-    let response = start(&mut owner, &pair.project, "worker").await;
+    let choice = next_choice(&pair.project);
+    let project = pair.project.clone();
+    let starting = tokio::spawn(async move { start(&mut owner, &project, "worker").await });
+    choice.hold(&core, &pair.first);
+    let response = starting.await.unwrap();
     assert_account(ok(&response), &pair.second);
     assert_home(&last_launch(&core), &pair.second);
     assert_no_launch(&core);
@@ -197,16 +223,17 @@ async fn move_past_a_hold(after_the_choice: bool) {
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &source, false).await;
     idle(&core, &mut peer, terminal, &source).await;
-    if after_the_choice {
-        let (shared, account) = (store(&core), pair.second.id.clone());
-        after_choice::set(&pair.project, move || {
-            write_hold(&shared, &account, now() + HOUR);
-        });
+    let choice = if after_the_choice {
+        Some(next_choice(&pair.project))
     } else {
         hold(&core, &pair.project, &pair.second).await;
-    }
+        None
+    };
     pair.first.reading(&core, 100, now() + HOUR);
     check_gates(&core, &pair.project);
+    if let Some(choice) = choice {
+        choice.hold(&core, &pair.second);
+    }
     assert_resume(&last_launch(&core), &third, &source);
     assert_no_launch(&core);
 }
@@ -349,6 +376,42 @@ async fn recovery_waits_for_a_held_account_and_resumes_when_the_hold_is_lifted()
 
     lift(&core, &pair.project, &first).await;
     assert_resume(&last_launch(&core), &pair.first, &source);
+}
+
+/// The episode's next look would come a minute later at the earliest, so the launch here is the
+/// same attempt's second choice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_whose_successor_was_held_after_the_choice_chooses_again() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let third =
+        Account::register(&core, &mut owner, "third", AccountClient::ClaudeCode, false).await;
+    third.reading(&core, 20, now() + HOUR);
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None), (&third, None)],
+        &[],
+        true,
+    );
+    let response = start(&mut owner, &pair.project, "worker").await;
+    let started = ok(&response);
+    assert_account(started, &pair.first);
+    let source = last_launch(&core);
+    let peer = verified_claude(&core, &started["terminal"], &source, false).await;
+    reboot_policy(&mut owner, started).await;
+    pair.first.reading(&core, 100, now() + HOUR);
+    drop(peer);
+    let choice = next_choice(&pair.project);
+    core.restart();
+    choice.hold(&core, &pair.second);
+    assert_resume(&last_launch(&core), &third, &source);
+    assert_no_launch(&core);
 }
 
 /// A role that stopped at its limit with both other accounts of its plan on hold.

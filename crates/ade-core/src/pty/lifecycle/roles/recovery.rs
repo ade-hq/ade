@@ -741,7 +741,11 @@ impl Manager {
                 }
                 Err(cause) => return Err(cause),
             };
-            let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
+            let checked = pick.recheck(service, &store.lock().expect("store poisoned"), None);
+            let account = match checked {
+                Err(cause) if managed_plan::held_since_choice(&cause) => continue,
+                checked => checked?,
+            };
             let admission = Admission {
                 episode: episode.clone(),
                 op_id: op_id.into(),
@@ -791,12 +795,15 @@ impl Manager {
                 }
                 result => result,
             };
-            if let Ok(result) = result {
-                return Ok(Some(Attempt::Started {
-                    target: exact.row.generation + 1,
-                    result: duty.is_some().then_some(result),
-                }));
-            }
+            let cause = match result {
+                Ok(result) => {
+                    return Ok(Some(Attempt::Started {
+                        target: exact.row.generation + 1,
+                        result: duty.is_some().then_some(result),
+                    }));
+                }
+                Err(cause) => cause,
+            };
             let db = store.lock().expect("store poisoned");
             if db
                 .open_episode(&episode.role_id)
@@ -811,7 +818,10 @@ impl Manager {
             if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
                 return Ok(Some(Attempt::Cancel("superseded")));
             }
-            excluded.insert(account.account.id);
+            // One held since the choice stays in the plan, so the next choice names its hold.
+            if !managed_plan::held_since_choice(&cause) {
+                excluded.insert(account.account.id);
+            }
         }
     }
 
@@ -824,7 +834,7 @@ impl Manager {
         (pick, admission): (Arc<super::super::managed_plan::Pick>, Admission),
         duty: Option<(&str, &Receipt)>,
     ) -> Result<Result<JsonObject>> {
-        use super::super::{handovers, moves};
+        use super::super::{handovers, managed_plan, moves};
         let operations = self.project_role_operations(&exact.project.id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &exact.project.id)?;
@@ -848,7 +858,11 @@ impl Manager {
             let mut next = current;
             next.generation += 1;
             admission.admit(service, &db, &next)?;
-            (pick.recheck(service, &db, None)?, role, location)
+            let target = match pick.recheck(service, &db, None) {
+                Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
+                checked => checked?,
+            };
+            (target, role, location)
         };
         if let Err(cause) = moves::prepare_recovery_resume(service, adapter, &target, id) {
             return Ok(Err(cause));

@@ -21,25 +21,25 @@ pub use policy::{
     ProjectRule, Revision, Risk, load,
 };
 
-/// What a test does right after the next choice for a project, where a person can change a hold
-/// before the start is admitted.
+/// What a test does right after the next choice for a project, given the chosen account, where a
+/// person can change a hold before the start is admitted.
 #[cfg(test)]
 pub(crate) mod after_choice {
     use std::{collections::BTreeMap, sync::Mutex};
 
-    type Step = Box<dyn FnOnce() + Send>;
+    type Step = Box<dyn FnOnce(&str) + Send>;
 
     static STEPS: Mutex<BTreeMap<String, Step>> = Mutex::new(BTreeMap::new());
 
-    pub(crate) fn set(project: &str, step: impl FnOnce() + Send + 'static) {
+    pub(crate) fn set(project: &str, step: impl FnOnce(&str) + Send + 'static) {
         let mut steps = STEPS.lock().unwrap();
         steps.insert(project.into(), Box::new(step));
     }
 
-    pub(crate) fn run(project: &str) {
+    pub(crate) fn run(project: &str, account: &str) {
         let step = STEPS.lock().unwrap().remove(project);
         if let Some(step) = step {
-            step();
+            step(account);
         }
     }
 }

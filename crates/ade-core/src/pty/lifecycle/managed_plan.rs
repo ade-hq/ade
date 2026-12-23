@@ -641,14 +641,16 @@ pub(super) fn choose(
     }
     let decision = criteria.evaluate(&store, &policy, None, None)?;
     drop(store);
-    #[cfg(test)]
-    pick::after_choice::run(&criteria.request.project_id);
     match decision.outcome {
-        pick::Outcome::Selected(selected) => Ok(Pick {
-            selected,
-            criteria,
-            policy: decision.policy,
-        }),
+        pick::Outcome::Selected(selected) => {
+            #[cfg(test)]
+            pick::after_choice::run(&criteria.request.project_id, &selected.account_id);
+            Ok(Pick {
+                selected,
+                criteria,
+                policy: decision.policy,
+            })
+        }
         pick::Outcome::Refused { .. } => Err(no_room(&decision)),
     }
 }

@@ -268,10 +268,19 @@ slot reservation and assignment/operation receipt where applicable. Recheck muta
 gates immediately before spawning using the same tuple. If they change, settle that launch
 as refused and require a fresh start operation for another tuple.
 
-A hold set after the choice counts too. Until the start is admitted, ADE chooses again within the
-same operation. Once it is admitted, the launch settles as `pick_state_changed` with the held
-`account_id` and its `until`, no process starts, and the next start chooses another account. An
-automatic move and a recovery choose again by themselves.
+A hold set after the choice counts too. A launch is admitted by the write that records its new
+generation. Until then a start, an automatic move at a limit and a recovery on another account
+choose again within the same operation, and the held account is passed over. A failback has only
+one possible target: a hold found before its move is recorded leaves the agent running where it is,
+and one found later fails the move with the agent already stopped.
+
+Once the launch is admitted, that operation does not choose again and no process starts:
+
+- A start settles as `pick_state_changed` with the held `account_id` and its `until`. The next start
+  chooses another account.
+- An automatic move is recorded as failed, and the agent stays stopped until someone starts it.
+- A recovery's attempt is recorded as failed. The episode's next attempt, after its retry delay and
+  while it has attempts left, looks for an account again.
 
 Duplicate `op_id` plus
 identical arguments returns the original receipt. A reused ID with different arguments
