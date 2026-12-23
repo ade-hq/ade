@@ -1943,6 +1943,10 @@
   margin-block-start: var(--space-4);
 }
 
+.core-role-refusal {
+  scroll-margin-block: var(--space-3);
+}
+
 .roster-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
