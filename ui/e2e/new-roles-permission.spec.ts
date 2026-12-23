@@ -1,6 +1,7 @@
 // ADE-419 (control.md 4.1 and section 10): the app-wide permission of new roles,
 // the separate action that puts it on the roles that exist, and the chip and the
 // start forms, which compare with it.
+import { writeFileSync } from "node:fs";
 import {
   expect,
   test,
@@ -148,6 +149,106 @@ const set = (value: Common_RolePermission) => ({
   id: "new_roles_permission",
   value,
 });
+
+interface Seen {
+  at: number;
+  what: string;
+  [key: string]: unknown;
+}
+
+/** Notes what the page itself sees around the press; it changes nothing. */
+function record() {
+  const log: Seen[] = [];
+  Object.assign(window, { pressLog: log });
+  const name = (node: unknown) => {
+    if (!(node instanceof Element)) return String(node);
+    const own = node.closest("button, form, [role=option]") ?? node;
+    return `${node.tagName}.${node.getAttribute("class") ?? ""} in ${own.tagName}.${own.getAttribute("class") ?? ""} "${(own.textContent ?? "").slice(0, 30)}"`;
+  };
+  let held: Element | null = null;
+  const button = () =>
+    document.querySelector<HTMLButtonElement>(
+      ".core-role-form .role-form-actions > button[type=submit]",
+    );
+  const state = () => {
+    const node = button();
+    const box = node?.getBoundingClientRect();
+    return {
+      box: box && [box.x, box.y, box.width, box.height].map(Math.round),
+      disabled: node?.disabled,
+      scroll: [window.scrollY, document.scrollingElement?.scrollHeight],
+      warning: Boolean(
+        document.querySelector(".core-role-form .role-permission-warning"),
+      ),
+    };
+  };
+  const note = (what: string, more: Record<string, unknown> = {}) =>
+    log.push({ at: Math.round(performance.now() * 10) / 10, what, ...more });
+  for (const type of [
+    "pointerdown",
+    "mousedown",
+    "pointerup",
+    "mouseup",
+    "pointercancel",
+    "click",
+    "submit",
+    "focusin",
+    "focusout",
+    "scroll",
+  ])
+    window.addEventListener(
+      type,
+      (event) => {
+        const mouse = event instanceof MouseEvent ? event : undefined;
+        if (type === "mousedown") held = button();
+        note(type, {
+          target: name(event.target),
+          at_point: mouse && [mouse.clientX, mouse.clientY],
+          under:
+            mouse &&
+            name(document.elementFromPoint(mouse.clientX, mouse.clientY)),
+          focus: name(document.activeElement),
+          same_button: held === button(),
+          ...state(),
+        });
+      },
+      true,
+    );
+  let last = "";
+  const watch = () => {
+    const now = state();
+    const key = JSON.stringify(now);
+    if (key !== last) note("frame", now);
+    last = key;
+    requestAnimationFrame(watch);
+  };
+  requestAnimationFrame(watch);
+  document.addEventListener("DOMContentLoaded", () =>
+    new MutationObserver((changes) => {
+      for (const change of changes) {
+        const node = change.target;
+        if (!(node instanceof Element) || !node.closest(".core-role-form"))
+          continue;
+        if (change.type === "attributes")
+          note("disabled", {
+            of: name(node),
+            now: node.hasAttribute("disabled"),
+          });
+        else
+          note("nodes", {
+            in: name(node),
+            added: [...change.addedNodes].map(name),
+            removed: [...change.removedNodes].map(name),
+          });
+      }
+    }).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["disabled"],
+    }),
+  );
+}
 
 for (const language of ["ru", "en"] as const) {
   const text = labels[language];
@@ -371,7 +472,8 @@ for (const language of ["ru", "en"] as const) {
     // The form does not offer OpenCode; its value is in role-permission.test.ts.
     test("the form keeps the setting for another client and sends another choice", async ({
       page,
-    }) => {
+    }, info) => {
+      await page.addInitScript(record);
       await open(page, `/?project=${teamId}&tab=agents`, {
         newRolesPermission: "full",
         launches: ["started"],
@@ -392,7 +494,24 @@ for (const language of ["ru", "en"] as const) {
       await expect(field.getByRole("combobox")).toHaveText(text.full);
       await choose(field, text.client);
       await form.getByRole("button", { name: text.start, exact: true }).click();
-      await expect(form).toBeHidden();
+      let failed = true;
+      try {
+        await expect(form).toBeHidden();
+        failed = false;
+      } finally {
+        const seen = await page.evaluate(() => ({
+          focus: document.activeElement?.outerHTML.slice(0, 200),
+          log: (window as unknown as { pressLog: unknown[] }).pressLog,
+        }));
+        const all = {
+          run: `${language}-${String(info.repeatEachIndex)}`,
+          failed,
+          sent: (await controlRequests(page)).map((item) => item.op),
+          ...seen,
+        };
+        writeFileSync(info.outputPath("press.json"), JSON.stringify(all));
+        if (failed) console.log(`PRESS ${JSON.stringify(all)}`);
+      }
       expect(await sent(page, "agent.start")).toEqual([
         expect.objectContaining({
           client: "codex",
