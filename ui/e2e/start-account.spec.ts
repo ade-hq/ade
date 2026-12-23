@@ -1,7 +1,13 @@
 // ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). The menu and the
 // replace form name it before the press, the press sends what they named, and a refusal about it
 // offers the plan or another account. The fake core keeps every request that changes something.
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import type { Args, ClientFrame, Result } from "../src/ipc/wire";
@@ -442,6 +448,18 @@ const frame = (
   width: number,
 ) => info.outputPath(`ade-485-${name}-${language}-${width}.png`);
 
+/** The refusal is as high as its own lines and buttons, whatever room the page has. */
+async function expectOwnHeight(refusal: Locator) {
+  const [shown, own] = await refusal.evaluate((element: HTMLElement) => {
+    const shown = element.offsetHeight;
+    element.style.flex = "none";
+    const own = element.offsetHeight;
+    element.style.flex = "";
+    return [shown, own];
+  });
+  expect(shown).toBe(own);
+}
+
 const refusedChoice: Refusal = {
   code: "account_unusable",
   details: {
@@ -523,6 +541,7 @@ for (const [language, width] of sizes) {
       refusal.getByRole("button", { name: view.words.chooseAnother }),
     ).toBeVisible();
     await refusal.scrollIntoViewIfNeeded();
+    await expectOwnHeight(refusal);
     await shot(page, { path: frame(info, "refused", language, width) });
     // The refused press and nothing else, until the person chooses.
     expect(await view.changed()).toEqual(["agent.relaunch"]);
@@ -553,6 +572,7 @@ for (const [language, width] of sizes) {
     const refusal = page.locator(".launch-refusal");
     await expect(refusal.getByText(view.words.planNoRoom)).toBeVisible();
     await refusal.scrollIntoViewIfNeeded();
+    await expectOwnHeight(refusal);
     await shot(page, { path: frame(info, "no-room", language, width) });
     expect(await view.changed()).toEqual(["agent.relaunch"]);
     await refusal
@@ -584,6 +604,7 @@ for (const [language, width] of sizes) {
       view.words.changed(own.label, planned.label),
     );
     await notice.scrollIntoViewIfNeeded();
+    await expectOwnHeight(notice);
     await shot(page, { path: frame(info, "changed", language, width) });
     expect(await view.changed()).toEqual(["agent.relaunch"]);
     await view.openMenu();
