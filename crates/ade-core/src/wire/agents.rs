@@ -212,6 +212,16 @@ pub struct AdapterBinding {
     pub profile: Option<RoleProfile>,
 }
 
+/// An OpenCode session that this launch took up goes on with another model than it last ran on
+/// (adapters.md 6.8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterModelChange {
+    pub model: String,
+    pub before: String,
+    /// `model` is the person's choice in ADE, and else what OpenCode's settings name.
+    pub picked: bool,
+}
+
 wire_enum!(AnswerLanguage { Ru, En });
 
 /// What the client may do without asking the person.

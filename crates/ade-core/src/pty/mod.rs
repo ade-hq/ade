@@ -75,6 +75,9 @@ use self::{
 
 type Failure = Error<ErrorCode>;
 type Result<T> = std::result::Result<T, Failure>;
+/// By terminal and generation, every tree that is not proved gone: the tab's, and that of its
+/// private server.
+type Kept = HashMap<(String, u64), Vec<Arc<dyn ProcessTree>>>;
 pub(crate) type InputCompletion = tokio::sync::oneshot::Receiver<Result<u32>>;
 
 enum ClaudeReport {
@@ -89,7 +92,7 @@ pub(crate) struct Manager {
     grace: Duration,
     stopping: AtomicBool,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
-    survivors: Mutex<HashMap<(String, u64), Arc<dyn ProcessTree>>>,
+    survivors: Mutex<Kept>,
     role_operations: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     /// The threads of account moves that run (accounts.md 5.4).
     move_threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
@@ -121,6 +124,8 @@ struct Session {
 
 struct Running {
     opencode: Mutex<Option<crate::agents::opencode::monitor::Monitor>>,
+    /// The private server of an OpenCode tab. It ends with the generation, whatever ends that.
+    server: Mutex<Option<crate::agents::opencode::server::Lease>>,
     managed: Mutex<Option<crate::agents::managed::Runtime>>,
     /// A Codex role's tab: its N, recorded by the launch-time poll of homes.md 3.3.
     codex_role: bool,
@@ -1069,9 +1074,19 @@ impl Manager {
             terminal.accounts = store
                 .claude_account(&terminal.id, terminal.generation)?
                 .map(|binding| vec![binding]);
+            let model_change = adapter
+                .session_model
+                .as_ref()
+                .zip(adapter.model_before.as_ref())
+                .and_then(|(model, before)| model.change(before, adapter.binding.model.is_some()));
+            // The client can change its session's model, and then the header says so.
+            if let Some(model) = &adapter.session_model {
+                model.show(&mut adapter.binding);
+            }
             terminal.agent = Some(crate::wire::terminals::TerminalAgent {
                 binding: adapter.binding,
                 sandbox: Some(store.generation_sandbox(&terminal.id, terminal.generation)?),
+                model_change,
             });
         }
         Ok(terminal)
@@ -1671,7 +1686,7 @@ impl Manager {
             .filter(|row| row.survivors == Survivors::Possible)
         {
             let key = (row.terminal_id.clone(), row.n);
-            let tree = self
+            let kept = self
                 .survivors
                 .lock()
                 .expect("PTY survivors poisoned")
@@ -1679,8 +1694,9 @@ impl Manager {
                 .cloned();
             let ended = if boot.proves_reboot_since(&row.boot) {
                 true
-            } else if let Some(tree) = tree {
-                tree.unit().is_ok_and(|unit| unit.proves_empty())
+            } else if let Some(kept) = kept {
+                kept.iter()
+                    .all(|tree| tree.unit().is_ok_and(|unit| unit.proves_empty()))
             } else if row.core_instance == instance && row.tree.is_some() {
                 false
             } else if row.tree.is_none()
@@ -1847,7 +1863,9 @@ pub(crate) fn wire_failure(failure: Failure) -> Error {
 pub(crate) mod tests_hook {
     use std::sync::{Arc, Condvar, Mutex};
 
-    use crate::wire::common::Size;
+    use ade_platform::ProcessTree;
+
+    use crate::{agents::opencode::server::Lease, wire::common::Size};
 
     #[derive(Default)]
     pub(crate) struct Gate {
@@ -1892,6 +1910,39 @@ pub(crate) mod tests_hook {
     static REDRAW: Mutex<Option<(u16, u64)>> = Mutex::new(None);
     static SETTLE: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
     static INSTALL: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
+    static LAUNCH: Mutex<Option<(String, Lease)>> = Mutex::new(None);
+
+    /// Gives a running tab the private server that only an OpenCode launch starts. Returns the
+    /// tab's own processes.
+    pub(crate) fn give_server(
+        manager: &super::Manager,
+        terminal: &str,
+        server: Lease,
+    ) -> Arc<dyn ProcessTree> {
+        let session = manager
+            .sessions
+            .lock()
+            .expect("PTY manager poisoned")
+            .get(terminal)
+            .cloned()
+            .expect("the tab is there");
+        let process = session.running().expect("the tab runs");
+        *process.server.lock().expect("OpenCode server poisoned") = Some(server);
+        process.tree.clone()
+    }
+
+    /// The next role launch in this project fails after its private server started.
+    pub(crate) fn fail_after_server(project: &str, server: Lease) {
+        *LAUNCH.lock().expect("launch hook poisoned") = Some((project.to_owned(), server));
+    }
+
+    pub(super) fn started_server(project: Option<&str>) -> Option<Lease> {
+        let mut slot = LAUNCH.lock().expect("launch hook poisoned");
+        match slot.as_ref() {
+            Some((id, _)) if Some(id.as_str()) == project => slot.take().map(|(_, server)| server),
+            _ => None,
+        }
+    }
 
     /// Parks the first request that is about to apply a size of exactly `cols`
     /// columns, until `Gate::open`.

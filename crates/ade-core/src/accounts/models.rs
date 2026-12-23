@@ -22,7 +22,7 @@ impl Service {
     }
 }
 
-pub(super) fn valid_effort(value: &str) -> bool {
+pub(crate) fn valid_effort(value: &str) -> bool {
     value.len() <= 32
         && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         && value.bytes().all(|byte| {
@@ -30,7 +30,7 @@ pub(super) fn valid_effort(value: &str) -> bool {
         })
 }
 
-pub(super) fn model_id(value: &str) -> Option<String> {
+pub(crate) fn model_id(value: &str) -> Option<String> {
     (value.len() <= 200
         && value
             .as_bytes()

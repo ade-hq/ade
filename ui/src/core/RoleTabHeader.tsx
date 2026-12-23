@@ -56,6 +56,7 @@ import {
 } from "./RoleControl";
 import { RecoveryForm } from "./RoleRecovery";
 import { hookStatus } from "./hook-status";
+import { modelChangeText } from "./opencode-model";
 import {
   HookStatusLine,
   explainsLaunch,
@@ -1468,6 +1469,13 @@ export function RoleTabHeader(props: {
       </Show>
       <Show when={hookProblem()}>
         {(kind) => <HookStatusLine kind={kind()} client={agent().client} />}
+      </Show>
+      <Show when={agent().model_change}>
+        {(change) => (
+          <p class="role-tab-notice" role="status">
+            {modelChangeText(change())}
+          </p>
+        )}
       </Show>
       <Show when={limitUnknown()}>
         <p class="role-tab-notice" data-limit="unknown">

@@ -326,6 +326,7 @@ export function failureLines(handover: Common_AdapterHandover): string[] {
     platform_code: failure.reason,
     what: failure.reason,
     reason: failure.reason,
+    model: handover.to.model,
   });
   if (why) lines.push(why);
   lines.push(runningLine(handover.running));

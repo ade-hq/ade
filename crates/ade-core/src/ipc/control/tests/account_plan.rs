@@ -12,6 +12,7 @@ mod open_wait;
 mod past_sessions;
 mod paused;
 mod permission;
+mod private_server;
 mod role_profile;
 mod standing;
 mod team_dialogue;

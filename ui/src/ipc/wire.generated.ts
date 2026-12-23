@@ -4203,6 +4203,7 @@ export type Common_AdapterBinding = {
   usage: Common_AdapterTokens | null;
   notes: Common_AdapterNote[];
   gate_stop?: Common_AccountGateStop;
+  model_change?: Common_AdapterModelChange;
 };
 
 export type Common_AccountMoveBlocked = {
@@ -6776,6 +6777,12 @@ export type Common_AccountGateStop = {
   percent: number | null;
   window: string | null;
   resets_at: Common_Timestamp | null;
+};
+
+export type Common_AdapterModelChange = {
+  model: Common_AdapterModel;
+  before: Common_AdapterModel;
+  picked: boolean;
 };
 
 export type Common_AccountMoveEvidence = {

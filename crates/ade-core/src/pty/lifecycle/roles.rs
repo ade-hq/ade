@@ -5,6 +5,8 @@ mod adoption;
 mod introduction_tests;
 #[cfg(test)]
 mod launchers_in_use_tests;
+#[cfg(test)]
+mod lease_tests;
 pub(crate) mod recovery;
 pub(crate) mod window_close;
 
@@ -17,7 +19,9 @@ pub(super) mod roles_approval;
 use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
-    agents::{continuation, role_profile::check_permission, standing::Line},
+    agents::{
+        continuation, opencode::server::Refusal, role_profile::check_permission, standing::Line,
+    },
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
     projects::sandbox,
     store::{HistoryRow, ProjectRecord},
@@ -274,8 +278,8 @@ fn relaunchable(
     Ok((role, row, Some(binding)))
 }
 
-/// OpenCode has no way to pass a profile that ADE has seen work, so a request that sets one for it
-/// is refused. A clear is not (control.md 4.1).
+/// A client without the `role_profile` capability (OpenCode today) takes no profile, so a request
+/// that sets one for it is refused. A clear is not (control.md 4.1).
 pub(super) fn refuse_profile_client(
     profile: Option<RoleProfileInput>,
     client: AccountClient,
@@ -3179,6 +3183,25 @@ fn plan_start(
         );
         refuse_command_file(&service.platform, &plan, profile)?;
     }
+    if scenario.is_none() && role.client == AccountClient::OpenCode2 {
+        // The role's own server, while it has one. Nothing of the role is stopped yet.
+        let running = service
+            .pty
+            .get(&row.id)
+            .and_then(|session| session.running())
+            .and_then(|process| {
+                let monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+                monitor.as_ref().map(|monitor| monitor.endpoint.clone())
+            });
+        crate::agents::opencode::server::settle(&mut plan, running.as_ref())
+            .map_err(opencode_refused)?;
+        if let Some(session) = options.resume.and_then(|binding| binding.id.as_deref()) {
+            let store = service.store_handle().ok_or_else(internal)?;
+            let store = store.lock().expect("store poisoned");
+            plan.generation.model_before =
+                store.last_session_model(session).map_err(store_failure)?;
+        }
+    }
     // Recorded with a real Claude Code in the terminal and in the dialogue (control.md 7.4).
     if service.control_availability.available
         && role.control.as_ref().is_some_and(|control| {
@@ -3273,6 +3296,60 @@ fn plan_start(
         past: None,
         sent: None,
     })
+}
+
+/// Why OpenCode does not start (adapters.md 6.8). A launch without a model that the person chose
+/// or set could send their text to one that they did not.
+pub(super) fn opencode_refused(cause: Refusal) -> Failure {
+    match cause {
+        Refusal::NotChosen => error(
+            ErrorCode::Unsupported,
+            "Choose a model: adehq found none in OpenCode's settings. Without one, OpenCode may \
+             send your text to a free model of its own.",
+            false,
+            json!({"what": "opencode_model_not_chosen", "reason": "opencode_model_not_chosen"}),
+        ),
+        Refusal::NotListed(model) => error(
+            ErrorCode::Unsupported,
+            &format!(
+                "OpenCode did not find the model {model}. Check OpenCode's sign-in and settings, \
+                 or choose another model."
+            ),
+            false,
+            json!({
+                "what": "opencode_model_not_found", "reason": "opencode_model_not_found",
+                "model": model,
+            }),
+        ),
+        Refusal::NotTaken(model) => error(
+            ErrorCode::Unsupported,
+            &format!(
+                "OpenCode did not confirm the model {model}. The agent was not started and no \
+                 text was sent. Try again."
+            ),
+            false,
+            json!({
+                "what": "opencode_model_not_confirmed", "reason": "opencode_model_not_confirmed",
+                "model": model,
+            }),
+        ),
+        Refusal::Unreadable => error(
+            ErrorCode::Unsupported,
+            "adehq did not start OpenCode: it could not read its settings in the environment \
+             variable OPENCODE_CONFIG_CONTENT. Correct the value or remove the variable, then \
+             restart the adehq core.",
+            false,
+            json!({
+                "what": "opencode_content_unreadable", "reason": "opencode_content_unreadable",
+            }),
+        ),
+        Refusal::Server => error(
+            ErrorCode::SpawnFailed,
+            "OpenCode 2 private server could not start",
+            false,
+            json!({"platform_code": "opencode_server"}),
+        ),
+    }
 }
 
 /// Full access for Codex has quotes in its arguments, which `cmd.exe` cannot pass on, so a Codex

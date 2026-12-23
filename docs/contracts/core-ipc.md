@@ -1684,7 +1684,7 @@ On `agent.relaunch`, omitted `model` and `effort` keep the role's saved settings
 
 ### 13.2 Entities and events
 
-- `Terminal.agent` (`AdapterBinding`): present exactly when the terminal is a role tab (adapters.md 1.1). `Terminal.accounts` is ADE-14's.
+- `Terminal.agent` (`AdapterBinding`): present exactly when the terminal is a role tab (adapters.md 1.1). Its optional `model_change` is for OpenCode 2 (adapters.md 6.8). `Terminal.accounts` is ADE-14's.
 - `Project.agent_mode` (`AdapterAgentMode`): `single` or `team` (adapters.md 9).
 - `AdapterRole`: the role entity.
 - Topic `roles` (`AdapterTopic`): `role.added` and `role.updated` with `adapter_role_data`, `role.removed` with `adapter_role_removed_data`. Agent state changes publish `terminal.updated` and `role.updated`, coalesced to at most four per second per role (7.1). `terminal.dialogue_updated` (`dialogue_updated_data`, topic `terminals`) tells that a role tab's session file grew (adapters.md 13.4); it carries a size and no text.

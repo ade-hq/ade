@@ -50,6 +50,23 @@ function unusableText(
     : undefined;
 }
 
+/** Why OpenCode does not start: most often its model (adapters.md 6.8). */
+function openCodeModelText(
+  details: Record<string, unknown>,
+): string | undefined {
+  const model = typeof details.model === "string" ? details.model : "";
+  switch (details.what) {
+    case "opencode_model_not_chosen":
+      return text.openCodeModel.notChosen;
+    case "opencode_model_not_found":
+      return text.openCodeModel.notFound(model);
+    case "opencode_model_not_confirmed":
+      return text.openCodeModel.notConfirmed(model);
+    case "opencode_content_unreadable":
+      return text.openCodeModel.contentUnreadable;
+  }
+}
+
 /** What an error's reason code says in words, where the app has them. */
 export function reasonText(
   code: string,
@@ -62,6 +79,7 @@ export function reasonText(
     sandboxReason(details.platform_code ?? details.what) ??
     heldText(code, details) ??
     unusableText(code, details) ??
+    openCodeModelText(details) ??
     (details.what === "role_profile_client"
       ? strings.answerLanguage.unavailable
       : details.what === "permission_profile_blocked"

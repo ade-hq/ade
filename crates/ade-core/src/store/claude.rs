@@ -14,6 +14,7 @@ use super::{
     entities::{sqlite_integer, unsigned},
 };
 use crate::{
+    agents::opencode::choice::Model,
     claude::{
         Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope, Transcript,
         UsageRecord,
@@ -126,6 +127,29 @@ impl Store {
         Ok(Some(state))
     }
 
+    /// The model an OpenCode session last ran on, in whichever tab (adapters.md 6.8). A launch
+    /// whose program never started ran on none.
+    pub(crate) fn last_session_model(&self, session: &str) -> Result<Option<Model>, StoreError> {
+        let model = self
+            .connection
+            .query_row(
+                "SELECT json_extract(launch, '$.adapter.session_model') FROM generations
+                 WHERE json_extract(launch, '$.client') = ?1 AND process IS NOT NULL
+                   AND json_extract(launch, '$.adapter.binding.session.id') = ?2
+                   AND json_extract(launch, '$.adapter.session_model') IS NOT NULL
+                 ORDER BY started_at DESC, n DESC LIMIT 1",
+                params![
+                    super::entities::enum_text(AccountClient::OpenCode2)?,
+                    session
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        model
+            .map(|model| serde_json::from_str(&model).map_err(StoreError::from))
+            .transpose()
+    }
+
     fn generation_profile(
         &self,
         client: AccountClient,
@@ -196,7 +220,10 @@ impl Store {
                 .role_session(terminal)?
                 .filter(|session| session.client == state.binding.client);
         }
-        let boundaries = if state.binding.session_mode == AdapterSessionMode::Resume {
+        // OpenCode keeps its sessions in the account's database, so there is no file to read on from.
+        let boundaries = if state.binding.session_mode == AdapterSessionMode::Resume
+            && state.binding.client != AccountClient::OpenCode2
+        {
             let id = state
                 .binding
                 .session
@@ -1344,6 +1371,103 @@ mod tests {
         );
     }
 
+    /// OpenCode keeps its sessions in the account's database, so a resume has no file to find.
+    #[test]
+    fn an_opencode_session_is_resumed_without_a_file_and_counted_once() {
+        use crate::{
+            claude::{LaunchAccount, LaunchRequest},
+            wire::{
+                accounts::{AccountKind, ResolvedBy},
+                agents::{AdapterBoundBy, AdapterTokens},
+            },
+        };
+
+        let mut fixture = fixture();
+        let root = fixture.root.path().canonicalize().unwrap();
+        let session = AdapterSession {
+            client: AccountClient::OpenCode2,
+            id: Some("ses_d5bff689fffeD80tR5rCZwq9ZS".into()),
+            bound_by: Some(AdapterBoundBy::Launch),
+            verification: AdapterVerification::Verified,
+            resumable: true,
+            bound_at: None,
+        };
+        let plan = |generation, resume| {
+            let request = LaunchRequest {
+                terminal_id: TERMINAL,
+                role_id: ROLE,
+                generation,
+                cwd: &root,
+                owner_home: &root,
+                account: &LaunchAccount {
+                    account_id: "account-one".into(),
+                    resolved_by: ResolvedBy::Explicit,
+                    kind: AccountKind::Subscription,
+                    program: root.join("opencode"),
+                    home: Some(root.join("account")),
+                    client_version: Some("2.5.1".into()),
+                },
+                resume,
+                model: None,
+                effort: None,
+                prompt: None,
+                title: "Agent",
+                forwarder: &root.join("ade-core"),
+                generation_dir: &root.join("generation"),
+            };
+            let client = AccountClient::OpenCode2.definition();
+            let env = ade_platform::Environment::new();
+            client.adapter.launch(request, env, 0).unwrap()
+        };
+        let answer = |id: &str| UsageRecord {
+            id: id.into(),
+            model: "standin/preset".into(),
+            hour: 0,
+            at: 1000,
+            tokens: AdapterTokens {
+                input_tokens: 12,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                output_tokens: 5,
+                reasoning_tokens: Some(0),
+            },
+        };
+        let id = session.id.as_deref().unwrap();
+        let store = &mut fixture.store;
+        store.put_claude_plan(TERMINAL, &plan(1, None)).unwrap();
+        store
+            .write_opencode_usage(TERMINAL, 1, id, &[answer("msg_first")])
+            .unwrap();
+        store
+            .connection
+            .execute_batch(&format!(
+                "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                   core_instance, started_at, launch)
+                   VALUES ('{TERMINAL}', 2, 'running', 'boot', 'session', '/', 'core', 2000, '{{}}');
+                 UPDATE terminals SET generation = 2 WHERE id = '{TERMINAL}';"
+            ))
+            .unwrap();
+
+        let resumed = store.put_claude_plan(TERMINAL, &plan(2, Some(&session)));
+        assert!(resumed.is_ok(), "the resume is refused: {resumed:?}");
+        let state = store.claude_generation(TERMINAL, 2).unwrap().unwrap();
+        assert_eq!(state.binding.session_mode, AdapterSessionMode::Resume);
+        assert_eq!(state.binding.session.id.as_deref(), Some(id));
+        // The server lists the whole session, the answers of the generation before included.
+        store
+            .write_opencode_usage(
+                TERMINAL,
+                2,
+                id,
+                &[answer("msg_first"), answer("msg_second")],
+            )
+            .unwrap();
+        for generation in [1, 2] {
+            let usage = store.generation_usage(TERMINAL, Some(generation)).unwrap();
+            assert_eq!(usage, Some(answer("").tokens), "generation {generation}");
+        }
+    }
+
     fn generation() -> Generation {
         let binding = AdapterBinding {
             role_id: ROLE.into(),
@@ -1430,6 +1554,46 @@ mod tests {
         launch("claude_code");
         assert_eq!(holder(AccountClient::ClaudeCode).unwrap().role, ROLE);
         assert!(holder(AccountClient::QwenCode).is_none());
+    }
+
+    /// A stop, a failed start and another session in between do not hide what the session ran on.
+    #[test]
+    fn a_session_is_remembered_with_the_model_its_last_running_launch_had() {
+        let fixture = fixture();
+        let launched = |n: i64, session: &str, model: Option<&str>, ran: bool| {
+            let mut state = generation();
+            state.binding.client = AccountClient::OpenCode2;
+            state.binding.session.client = AccountClient::OpenCode2;
+            state.binding.session.id = Some(session.into());
+            state.session_model = Model::picked(model, None).unwrap();
+            fixture
+                .store
+                .connection
+                .execute(
+                    "INSERT OR REPLACE INTO generations (terminal_id, n, state, boot, process,
+                       unit_kind, cwd_canonical, core_instance, started_at, launch)
+                     VALUES (?1, ?2, 'ended', 'boot', ?3, 'session', '/', 'core', ?2, ?4)",
+                    params![
+                        TERMINAL,
+                        n,
+                        ran.then_some("{}"),
+                        serde_json::json!({"client": "open_code2", "adapter": state}).to_string()
+                    ],
+                )
+                .unwrap();
+        };
+        let last = |session: &str| {
+            let model = fixture.store.last_session_model(session).unwrap();
+            model.map(|model| model.name)
+        };
+        launched(1, "ses_one", Some("standin/preset"), true);
+        assert_eq!(last("ses_one").as_deref(), Some("standin/preset"));
+        launched(2, "ses_one", Some("standin/changed"), true);
+        launched(3, "ses_two", Some("standin/other"), true);
+        launched(4, "ses_one", Some("standin/preset"), false);
+        launched(5, "ses_one", None, true);
+        assert_eq!(last("ses_one").as_deref(), Some("standin/changed"));
+        assert_eq!(last("ses_none"), None);
     }
 
     #[test]

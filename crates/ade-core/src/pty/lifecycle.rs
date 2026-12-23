@@ -31,14 +31,15 @@ use std::{
 };
 
 use ade_platform::{
-    CanonicalPath, Containment, Environment, ExitStatus, LaunchSpec, PlatformError, Settled, Stage,
-    StopReport, UnitState,
+    CanonicalPath, Containment, Environment, ExitStatus, LaunchSpec, PlatformError, ProcessTree,
+    Settled, Stage, StopReport, UnitState,
 };
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
     accounts::{SIGN_IN_MARK, is_account_login, is_account_variable},
+    agents::opencode::server::Lease,
     claude::LaunchPlan,
     clients::start,
     ipc::{Receipt, error, internal, not_found, object, operation_view},
@@ -638,6 +639,7 @@ impl Manager {
         let contained = real_sandbox(service, sandbox);
         let mut inner_pid = None;
         let mut opencode = None;
+        let mut server = None;
         let mut managed_runtime = None;
         let child = role
             .as_mut()
@@ -750,20 +752,28 @@ impl Manager {
                 } else {
                     (None, None)
                 };
+                #[cfg(test)]
+                if let Some(started) = super::tests_hook::started_server(row.project_id.as_deref())
+                {
+                    server = Some(started);
+                    return Err(roles::opencode_refused(
+                        crate::agents::opencode::server::Refusal::Server,
+                    ));
+                }
                 if let Some(plan) = role.as_ref().filter(|plan| {
                     plan.generation.binding.client == crate::wire::agents::AccountClient::OpenCode2
                 }) {
-                    let attached =
-                        crate::agents::opencode::server::attach(&service.platform, &mut spec, plan)
-                            .and_then(crate::agents::opencode::monitor::Monitor::start)
-                            .map_err(|_| {
-                                error(
-                                    ErrorCode::SpawnFailed,
-                                    "OpenCode 2 private server could not start",
-                                    false,
-                                    json!({"platform_code": "opencode_server"}),
-                                )
-                            })?;
+                    let attached = crate::agents::opencode::server::attach(
+                        &service.platform,
+                        &mut spec,
+                        plan,
+                        &mut server,
+                    )
+                    .and_then(|attached| {
+                        crate::agents::opencode::monitor::Monitor::start(attached)
+                            .map_err(Into::into)
+                    })
+                    .map_err(roles::opencode_refused)?;
                     opencode = Some(attached);
                 }
                 let mut spawn = |spec: &LaunchSpec| {
@@ -877,6 +887,15 @@ impl Manager {
                 generation.end_reason = Some(EndReason::SpawnFailed);
                 generation.ended_at = Some(at);
                 generation.final_seq = Some(seq);
+                // The launch can fail after its private server started.
+                drop(opencode.take());
+                if let Some(left) = server.as_mut().and_then(Lease::end) {
+                    generation.unit_kind = unit_kind(left.tree.containment());
+                    generation.tree = Some(left.record);
+                    generation.survivors = Survivors::Possible;
+                    self.keep(&row.id, row.generation, vec![left.tree]);
+                }
+                let gone = generation.survivors == Survivors::None;
                 let mut store = store.lock().expect("store poisoned");
                 if let Some(mut adapter) = store
                     .claude_generation(&row.id, row.generation)
@@ -886,11 +905,13 @@ impl Manager {
                     store
                         .save_claude(&row.id, &adapter)
                         .map_err(store_failure)?;
-                    store.clean_claude_directory(
-                        &service.platform.paths.dirs().state,
-                        &row.id,
-                        row.generation,
-                    );
+                    if gone {
+                        store.clean_claude_directory(
+                            &service.platform.paths.dirs().state,
+                            &row.id,
+                            row.generation,
+                        );
+                    }
                     publish_role(
                         service,
                         &store,
@@ -911,11 +932,13 @@ impl Manager {
                 )?;
                 crate::project_run::changes(&run, &mut changes);
                 if let Some(commit) = &mut handover {
-                    store.clean_claude_directory(
-                        &service.platform.paths.dirs().state,
-                        &row.id,
-                        row.generation,
-                    );
+                    if gone {
+                        store.clean_claude_directory(
+                            &service.platform.paths.dirs().state,
+                            &row.id,
+                            row.generation,
+                        );
+                    }
                     handovers::fail(&mut commit.row, &failure);
                     changes.push(Change::PutHandover(&commit.row));
                 }
@@ -958,11 +981,7 @@ impl Manager {
         }
         generation.process = Some(child.tree.identity().clone());
         generation.tree = child.tree.record().ok();
-        generation.unit_kind = match child.tree.containment() {
-            Containment::Cgroup { .. } => UnitKind::Cgroup,
-            Containment::Job => UnitKind::Job,
-            Containment::Session { .. } => UnitKind::Session,
-        };
+        generation.unit_kind = unit_kind(child.tree.containment());
         {
             let mut kind = service.unit_kind.lock().expect("containment kind poisoned");
             if *kind == UnitKind::Unknown {
@@ -988,8 +1007,14 @@ impl Manager {
             )
         });
         let launch_view = launch.as_ref().map(|launch| launch.view(Instant::now()));
+        if let Some(monitor) = &opencode
+            && let Some(message) = role.as_ref().and_then(|plan| plan.managed_prompt.clone())
+        {
+            monitor.send_first(message);
+        }
         let process = Arc::new(Running {
             opencode: Mutex::new(opencode),
+            server: Mutex::new(server),
             managed: Mutex::new(managed_runtime),
             codex_role: codex_account.is_some(),
             codex_native: std::sync::OnceLock::new(),
@@ -1396,12 +1421,21 @@ impl Manager {
         Ok(result)
     }
 
+    /// What `recheck` asks until every tree of the ended generation is proved gone.
+    fn keep(&self, terminal: &str, generation: u64, trees: Vec<Arc<dyn ProcessTree>>) {
+        self.survivors
+            .lock()
+            .expect("PTY survivors poisoned")
+            .insert((terminal.to_owned(), generation), trees);
+    }
+
     fn remember(&self, session: &Session, generation: &GenerationRecord, process: Arc<Running>) {
         if generation.survivors == Survivors::Possible {
-            self.survivors
-                .lock()
-                .expect("PTY survivors poisoned")
-                .insert((session.id.clone(), generation.n), process.tree.clone());
+            let server = process.server.lock().expect("OpenCode server poisoned");
+            let trees = std::iter::once(process.tree.clone())
+                .chain(server.as_ref().map(Lease::tree))
+                .collect();
+            self.keep(&session.id, generation.n, trees);
         }
         session
             .running
@@ -1420,7 +1454,7 @@ impl Manager {
         stop_receipt: Option<(&Receipt, &OperationProgress)>,
     ) -> Result<Option<JsonObject>> {
         let (reason, status, grace) = exit;
-        let end = if let Some(status) = status
+        let mut end = if let Some(status) = status
             && session.ring.is_closed()
             && process.tree.unit().is_ok_and(|unit| unit.proves_empty())
         {
@@ -1465,6 +1499,7 @@ impl Manager {
         {
             monitor.reconcile_at_exit();
         }
+        end_server(&process, &mut end);
         let mut store = store.lock().expect("store poisoned");
         let mut row = terminal(&store, &session.id)?;
         let mut generation = store
@@ -2271,6 +2306,7 @@ fn update_adapter(
         .adapter_dirty
         .swap(false, std::sync::atomic::Ordering::AcqRel)
         || adapter.binding != before.binding
+        || adapter.session_model != before.session_model
         || launch_expired
     {
         let row = terminal(&store, &session.id)?;
@@ -2449,6 +2485,43 @@ fn stop_generation(process: &Running, grace: Duration) -> End {
     });
     process.control.detach_output();
     End { stop, tree }
+}
+
+/// End the private server of the generation, if it has one, and wait for it: it writes the session,
+/// so the generation leaves no survivors only when its tab and this server are both proved gone.
+/// The tab has ended and the server has answered the last look at its session.
+fn end_server(process: &Running, end: &mut End) {
+    let mut server = process.server.lock().expect("OpenCode server poisoned");
+    let Some(lease) = server.as_mut() else {
+        return;
+    };
+    if let Some(monitor) = process
+        .opencode
+        .lock()
+        .expect("OpenCode monitor poisoned")
+        .as_mut()
+    {
+        monitor.detach();
+    }
+    let Some(left) = lease.end() else {
+        *server = None;
+        return;
+    };
+    // One tree is recorded for the next core, and an empty tab says nothing about the server.
+    if end.stop.unit.proves_empty() {
+        end.stop.unit = UnitState::Unknown {
+            reason: "the private server is not proved gone",
+        };
+        end.tree = Some(left.record);
+    }
+}
+
+fn unit_kind(containment: &Containment) -> UnitKind {
+    match containment {
+        Containment::Cgroup { .. } => UnitKind::Cgroup,
+        Containment::Job => UnitKind::Job,
+        Containment::Session { .. } => UnitKind::Session,
+    }
 }
 
 fn apply_end(
