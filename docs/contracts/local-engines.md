@@ -113,8 +113,8 @@ The Strata bridge (#50) names these types; the shared module keeps the names, an
 - `GpuStatus`, `GpuProfile`: the per-platform GPU status of section 3. A status changes only with its live evidence.
 - `EffectiveBackend {platform, backend, variant, gpu}`: the reviewed build of the attested instance.
 - `ModelReadiness` (`ready`, `unloaded`, `unknown`) and `Telemetry {backend, model, readiness, devices}`.
-- `ServingError`: `invalid_settings`, `runtime`, `bridge` (Strata), `engine_mismatch`, `not_serving`, `request`, `interrupted`.
-- The answer reader: server-sent events of `/v1/chat/completions`, with proxies and redirects disabled. It accepts a chunk that ends anywhere, also inside a character, and hands each text delta to the caller as it arrives. Tool-call deltas reach the engine's parser (20-A). An error event, an event over 1 MiB, invalid JSON, 120 s of silence or an end before `[DONE]` is `interrupted`; a partial answer is never complete.
+- `ServingError`: `invalid_settings`, `runtime`, `engine_mismatch`, `not_serving`, `request`, `interrupted`. An adapter's own failures, such as Strata's `bridge`, wrap it in the adapter's error.
+- The answer reader: server-sent events of `/v1/chat/completions`, with proxies and redirects disabled. It accepts a chunk that ends anywhere, also inside a character, and hands each piece to the caller as it arrives, in order: `AnswerDelta::Text`, or `AnswerDelta::ToolCall` with one element of `delta.tool_calls` for the engine's parser (20-A). An error event, an event over 1 MiB, invalid JSON, 120 s of silence or an end before `[DONE]` is `interrupted`; a partial answer is never complete.
 
 Every serving adapter keeps the rules of the Strata bridge (local-models.md, Strata serving bridge, Two processes and Stop and recovery):
 
@@ -140,7 +140,7 @@ The Engines block owns the page (#24), on phone and desktop at 390 and 1440 px. 
 | # | Card | Size | Needs | Acceptance |
 | --- | --- | --- | --- | --- |
 | IF-1 | This contract, the schema and its examples | ~600 | — | reviewed here before the rest |
-| IF-2 | `wire/local_models.rs`, `local_models/mod.rs` (rows, `no_adapter`, the `unsupported` refusal), the generated wire file | ~400 | IF-1 | the new examples round-trip; every engine command is refused |
+| IF-2 | `wire/local_models.rs`, `local_models/mod.rs` (the `unsupported` refusal), the generated wire file | ~400 | IF-1 | the new examples round-trip; every engine command is refused. Core sends no rows or devices yet: each adapter adds its rows (24-B), and the device inventory its list (26-A) |
 | IF-3 | `runtime_packages/serving.rs`: the types and the answer reader of section 5 | ~350 | IF-1 | reader tests: split chunks, error event, oversized event, early end |
 | 20-A | `runtime_packages/vllm/`: arguments, `TensorParallel`, device-mask and shard checks, text and tool-call parsing | ~700 | IF-3 | fixture tests per refusal of 2.3 |
 | 20-B | vLLM start, stop, recovery and rollback, and the CPU API path | ~800 | IF-3, #50 | section 5 rules on hosted Linux, macOS and Windows |
