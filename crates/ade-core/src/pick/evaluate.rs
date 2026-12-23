@@ -36,7 +36,8 @@ use super::{
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const BURST_SPAN_MS: i64 = 20 * MINUTE_MS;
-const CAPACITY_BLOCK_MS: i64 = 30 * MINUTE_MS;
+/// How long a model that refused for lack of capacity stays out.
+pub(crate) const CAPACITY_BLOCK_MS: i64 = 30 * MINUTE_MS;
 const PACE_SPAN_MS: i64 = 6 * HOUR_MS;
 const HIGH_RISK_PERCENT: u8 = 90;
 /// A Claude week used this far lets another subscription go first, while that one is below the

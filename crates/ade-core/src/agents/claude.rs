@@ -36,6 +36,7 @@ use uuid::Uuid;
 
 use super::{
     managed::Permission,
+    overload::{FailedTurn, Overload},
     turn_end::{Named, Turn, TurnOutcome},
 };
 use crate::{
@@ -286,6 +287,12 @@ pub struct Generation {
     /// What the client said at the end of the last turn (tasks.md 2.4).
     #[serde(default, skip_serializing_if = "Turn::is_empty")]
     pub(crate) turn: Turn,
+    /// The models whose provider refused this generation for lack of capacity, one entry each.
+    /// The next prompt leaves them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) overloads: Vec<Overload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) failed_turn: Option<FailedTurn>,
     last_status: Option<(Option<String>, Option<u64>)>,
     /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
     /// (adapters.md 6.5), in milliseconds.
@@ -363,6 +370,8 @@ impl Generation {
             before_notice: None,
             notice_limit: None,
             turn: Default::default(),
+            overloads: Vec::new(),
+            failed_turn: None,
             last_status: None,
             quota_reset: None,
             limit_input: None,

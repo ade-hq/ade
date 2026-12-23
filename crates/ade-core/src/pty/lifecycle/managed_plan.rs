@@ -374,13 +374,13 @@ pub(super) fn asked_effort(
     named: Option<&str>,
 ) -> Result<Option<Effort>> {
     if let Some(named) = named {
-        let level = successor::level(named);
+        let level = Effort::level(named);
         return level
             .map(Some)
             .ok_or_else(|| super::invalid("/args/effort"));
     }
     let saved = (role.effort.as_deref()).filter(|_| model.is_some() && client == role.client);
-    Ok(saved.and_then(successor::level))
+    Ok(saved.and_then(Effort::level))
 }
 
 pub(super) fn active_route(

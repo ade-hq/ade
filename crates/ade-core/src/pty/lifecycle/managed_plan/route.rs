@@ -665,7 +665,7 @@ impl Press {
                 model: model.clone(),
                 effort: named
                     .or(self.role.effort.as_deref().filter(|_| same))
-                    .and_then(successor::level),
+                    .and_then(Effort::level),
             },
             source,
         ))
@@ -729,7 +729,7 @@ pub(in crate::pty::lifecycle) fn again(
     };
     let excluded = others(&plan, account);
     let (kind, review) = active_route(db, role)?;
-    let level = to.effort.as_deref().and_then(successor::level);
+    let level = to.effort.as_deref().and_then(Effort::level);
     let asked = (to.client, Some(model.as_str()), level);
     let request = named_start(&role.project_id, kind, false, asked);
     let scan = Scan {

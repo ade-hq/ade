@@ -14,6 +14,8 @@ use super::Generation;
 use crate::{
     agents::{
         codex_binding, open_wait,
+        overload::{self, Evidence, FailedTurn, OVERLOADED, Overload},
+        qwen,
         turn_end::{Named, OwnTask, TaskKind, TurnOutcome, WakeUp},
     },
     wire::{
@@ -37,6 +39,14 @@ impl Generation {
             Some("PostToolUse") => return self.turn.began(),
             Some("Stop") => (TurnOutcome::Done, None, named(body, at)),
             Some("StopFailure") => {
+                let model = body.get("model").and_then(Value::as_str).map(str::to_owned);
+                self.failed_turn =
+                    model
+                        .zip(self.last_prompt_submit)
+                        .map(|(model, since)| FailedTurn {
+                            at,
+                            evidence: Evidence::Claude { model, since },
+                        });
                 let code = body.get("error").and_then(Value::as_str);
                 (outcome(code), code, Named::default())
             }
@@ -62,6 +72,7 @@ impl Generation {
         if self.profile.current() {
             codex_binding::read_turn(self);
             self.read_refusal();
+            self.read_overload();
         }
     }
 
@@ -70,6 +81,11 @@ impl Generation {
         let end = self.turn.end.as_ref();
         if end.is_some_and(|end| at.saturating_sub(end.at) <= REFUSAL_BOUND_MS) {
             self.read_refusal();
+        }
+        // The next prompt can come before this record.
+        let failed = self.failed_turn.as_ref();
+        if failed.is_some_and(|turn| at.saturating_sub(turn.at) <= REFUSAL_BOUND_MS) {
+            self.read_overload();
         }
     }
 
@@ -96,6 +112,34 @@ impl Generation {
         {
             end.outcome = TurnOutcome::Refused;
             end.code = category;
+        }
+    }
+
+    /// `StopFailure` gives an overloaded model the same error as any fault of the server, so the
+    /// session's record decides (adapters.md 6.7).
+    fn read_overload(&mut self) {
+        let Some(turn) = self.failed_turn.clone() else {
+            return;
+        };
+        let Ok(Some(transcript)) = self.transcript() else {
+            return;
+        };
+        let refused = match turn.evidence {
+            Evidence::Claude { model, since } => api_error(&transcript.path, since)
+                .map(|status| (status == Some(OVERLOADED)).then_some(model)),
+            Evidence::Qwen { prompt } => qwen::overloaded(&transcript.path, &prompt),
+        };
+        // Until the record has the error of this turn, nothing is known.
+        let Some(refused) = refused.filter(|_| self.profile.current()) else {
+            return;
+        };
+        self.failed_turn = None;
+        if let Some(model) = refused {
+            self.overloaded(Overload {
+                model,
+                effort: None,
+                at: turn.at,
+            });
         }
     }
 }
@@ -169,4 +213,25 @@ fn refusal(path: &Path, prompt: i64) -> Option<Option<String>> {
                     .is_some_and(|at| at >= prompt)
         })
         .map(|row| row["apiRefusalCategory"].as_str().map(str::to_owned))
+}
+
+/// The HTTP status of the error that ended the main conversation's last failed request since the
+/// prompt, `Some(None)` when the entry has none, as for a refused connection. The client's own
+/// retries are entries of another kind.
+fn api_error(path: &Path, prompt: i64) -> Option<Option<u64>> {
+    overload::tail(path, TAIL)?
+        .lines()
+        .rev()
+        .filter(|line| line.contains("isApiErrorMessage"))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|row| {
+            row["type"] == "assistant"
+                && row["isApiErrorMessage"] == true
+                && row["isSidechain"] != true
+                && row["timestamp"]
+                    .as_str()
+                    .and_then(parse_limit_timestamp)
+                    .is_some_and(|at| at >= prompt)
+        })
+        .map(|row| row["apiErrorStatus"].as_u64())
 }

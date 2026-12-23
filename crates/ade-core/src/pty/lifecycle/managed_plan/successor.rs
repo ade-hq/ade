@@ -22,11 +22,11 @@ impl Pairs {
             return Ok(None);
         };
         let row = roles::role_terminal(store, role)?;
-        let level = match role.effort.as_deref().and_then(level) {
+        let level = match role.effort.as_deref().and_then(Effort::level) {
             None => store
                 .claude_generation(&row.id, row.generation)
                 .map_err(store_failure)?
-                .and_then(|adapter| adapter.binding.effort.as_deref().and_then(level)),
+                .and_then(|adapter| adapter.binding.effort.as_deref().and_then(Effort::level)),
             named => named,
         };
         let running = Tuple {
@@ -81,14 +81,6 @@ impl Pairs {
             }),
             ..by_table(role, kind)
         }
-    }
-}
-
-/// The level of a saved effort. The ones above the order count as its last.
-pub(super) fn level(name: &str) -> Option<Effort> {
-    match name {
-        "ultracode" | "ultra" => Some(Effort::Max),
-        name => effort(name),
     }
 }
 

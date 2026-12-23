@@ -16,6 +16,7 @@ use super::{
         Generation, LaunchPlan, LaunchRequest, LaunchedGeneration, UsageRecord, random_uuid,
         version_at_least,
     },
+    overload::{Evidence, FailedTurn, OVERLOADED},
     turn_end::{Named, OwnTask, TaskKind, TurnOutcome, WakeUp},
 };
 use crate::{
@@ -652,6 +653,10 @@ impl Generation {
                 WaitingInput
             }
             Some("StopFailure") => {
+                self.failed_turn = prompt().map(|prompt| FailedTurn {
+                    at,
+                    evidence: Evidence::Qwen { prompt },
+                });
                 let error = body.get("error").and_then(Value::as_str);
                 if body.get("error_details").and_then(Value::as_str) == Some(SIGN_IN_REQUIRED) {
                     self.effects.push(Effect::SignInExpired);
@@ -808,6 +813,7 @@ struct ApiError {
     status: u64,
     auth_type: Option<String>,
     message: Option<String>,
+    model: Option<String>,
 }
 
 impl ApiError {
@@ -872,6 +878,7 @@ fn prompt_evidence(path: &Path, prompt: &str) -> PromptEvidence {
                     status,
                     auth_type: event["auth_type"].as_str().map(str::to_owned),
                     message: event["error_message"].as_str().map(str::to_owned),
+                    model: event["model"].as_str().map(str::to_owned),
                 });
                 evidence.success_auth = None;
             }
@@ -882,6 +889,18 @@ fn prompt_evidence(path: &Path, prompt: &str) -> PromptEvidence {
         }
     }
     evidence
+}
+
+/// The model that had no capacity for the failed prompt, `Some(None)` when its last error is
+/// another one, and `None` while the file has no error of it. A turn of an API-key provider run
+/// in the same session says nothing about the subscription's model.
+pub(super) fn overloaded(path: &Path, prompt: &str) -> Option<Option<String>> {
+    let evidence = prompt_evidence(path, prompt);
+    let error = evidence.error?;
+    let refused = error.status == OVERLOADED
+        && error.auth_type.as_deref() == Some(SUBSCRIPTION_AUTH)
+        && evidence.success_auth.is_none();
+    Some(error.model.filter(|_| refused))
 }
 
 /// One response of a Qwen Code session file (adapters.md 7).

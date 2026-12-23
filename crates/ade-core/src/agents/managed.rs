@@ -21,8 +21,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::overload::{OVERLOADED, Overload};
 use crate::{
     ipc::{error, internal},
+    supervisor::now,
     wire::{
         agents::{
             DialogueTurnAction, DialogueTurnResult, ManagedAllowAfter, ManagedAnswer,
@@ -253,6 +255,10 @@ struct TransportState {
     approvals: VecDeque<Approval>,
     /// The request `permission` last named as waiting.
     named: Option<String>,
+    /// The model of the turn that runs, by its `init`.
+    model: Option<String>,
+    /// The turns that an overloaded model refused since the last look.
+    overloads: Vec<Overload>,
 }
 
 /// Where the line that tells a recovered role to go on stands (recovery.md).
@@ -843,6 +849,10 @@ impl Runtime {
         self.queue.received(id, None) == Some(true)
     }
 
+    pub(crate) fn take_overloads(&mut self) -> Vec<Overload> {
+        std::mem::take(&mut self.transport.overloads)
+    }
+
     pub(crate) fn tick(&mut self, mail: Option<Uuid>, held: bool) -> Result<(), Failure> {
         for _ in 0..64 {
             match self.receive.try_recv() {
@@ -917,7 +927,21 @@ impl Runtime {
         let request_id = frame["request_id"]
             .as_str()
             .filter(|id| !id.is_empty() && id.len() <= 256);
+        // Whoever began the turn: the queue does not know the client's own ones.
+        if kind == Some("result")
+            && let Some(model) = self.transport.model.take()
+            && frame["api_error_status"] == OVERLOADED
+        {
+            self.transport.overloads.push(Overload {
+                model,
+                effort: None,
+                at: now(),
+            });
+        }
         match kind {
+            Some("system") if frame["subtype"] == "init" => {
+                self.transport.model = frame["model"].as_str().map(str::to_owned);
+            }
             Some("control_response") if frame["response"]["request_id"] == self.init => {
                 self.transport.ready = frame["response"]["subtype"] == "success";
                 self.transport.fault |= !self.transport.ready;

@@ -15,7 +15,7 @@ pub use evaluate::{
     Reserve, Review, ReviewInput, Selection, SessionUse, SlowReason, SlowedFrom, Snapshot,
     Successor, Tuple, WeekSpare, WindowUse, evaluate,
 };
-pub(crate) use evaluate::{ForNewWorkers, evaluate_with_account_check};
+pub(crate) use evaluate::{CAPACITY_BLOCK_MS, ForNewWorkers, evaluate_with_account_check};
 pub use policy::{
     AccountRule, ActivePolicy, ClaudeReserve, ENGINE_VERSION, Effort, Kind, MAX_POLICY_BYTES,
     OverflowRule, OwnerPolicy, POLICY_FILE, PausedModel, PickOption, Policy, PolicyError,

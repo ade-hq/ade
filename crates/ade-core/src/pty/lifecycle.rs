@@ -2196,6 +2196,10 @@ fn update_adapter(
     permission: Option<crate::agents::managed::Permission>,
     hook_review: Option<bool>,
 ) -> Result<Option<String>> {
+    let overloads = (process.managed.lock().expect("managed transport poisoned"))
+        .as_mut()
+        .map(crate::agents::managed::Runtime::take_overloads)
+        .unwrap_or_default();
     let mut store = store.lock().expect("store poisoned");
     let Some(mut adapter) = store
         .claude_generation(&session.id, process.generation)
@@ -2252,6 +2256,10 @@ fn update_adapter(
         store
             .sync_claude_usage(&session.id, &mut adapter, false)
             .map_err(store_failure)?;
+    }
+    // These come from the running process too.
+    for overload in overloads {
+        adapter.overloaded(overload);
     }
     adapter.binding.usage = store
         .generation_usage(&session.id, Some(process.generation))
