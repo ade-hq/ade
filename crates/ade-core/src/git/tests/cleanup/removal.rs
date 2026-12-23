@@ -1,7 +1,7 @@
 //! Removals by the list, their history and the finish of one that was cut off (core-ipc.md 4.4.9).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use super::*;
 use crate::store::WorktreeRecord;
@@ -223,7 +223,7 @@ impl Case {
 
 #[test]
 fn build_folders_go_with_a_finished_folder_and_its_branch_stays() {
-    let Some(case) = case() else {
+    let Some(case) = case().and_then(Case::where_programs_are_told) else {
         return;
     };
     let folder = case.done("finished");
@@ -432,7 +432,7 @@ fn a_removal_that_git_did_not_end_is_recorded_kept_and_finished() {
     ];
     for (name, cut) in cuts {
         for end in [End::Git, End::Core, End::Computer] {
-            let Some(case) = case() else {
+            let Some(case) = case().and_then(Case::where_programs_are_told) else {
                 return;
             };
             let folder = case.done("cut-off");
@@ -600,7 +600,7 @@ fn a_removal_from_the_row_finishes_a_cut_off_one_too() {
 
 #[test]
 fn a_removal_that_git_refused_whole_leaves_the_folder_as_it_was() {
-    let Some(case) = case() else {
+    let Some(case) = case().and_then(Case::where_programs_are_told) else {
         return;
     };
     let folder = case.done("refused");
