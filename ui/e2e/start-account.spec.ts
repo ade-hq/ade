@@ -1267,6 +1267,48 @@ for (const saved of ["no saved account", "a saved account without room"])
     });
   });
 
+// ADE-587 (accounts.md 3.4): the list says what to do about the refusal, as the other places do.
+for (const width of [390, 1024, 1200, 1440])
+  test(`Frame before: a refused start of a waiting role in the list, ${width}`, async ({
+    page,
+  }, info) => {
+    const lead: Common_AdapterRole = {
+      ...roles.find((role) => role.id === leadRole)!,
+      client: "codex",
+      model: "gpt-5.6",
+    };
+    const view = await open(
+      page,
+      "ru",
+      width,
+      {
+        previews: byChoice,
+        refusals: [
+          {
+            ...refusedChoice,
+            details: { ...refusedChoice.details, role_id: leadRole },
+          },
+        ],
+        roles: [lead],
+      },
+      "agents",
+    );
+    await page
+      .locator('.agent-row-waiting[data-role-key="lead"]')
+      .getByRole("button", {
+        name: catalogs.ru.team.roster.live.start(lead.title),
+        exact: true,
+      })
+      .click();
+    const refusal = page.getByRole("alert");
+    await expect(refusal).toBeVisible();
+    await refusal.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-587-before-refused-row-ru-${width}.png`),
+    });
+    expect(await view.changed()).toEqual(["agent.start"]);
+  });
+
 test("The start form in the common list has the focus before its account is named", async ({
   page,
 }) => {
