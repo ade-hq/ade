@@ -317,12 +317,17 @@ export function PlanGate(props: { value: Gate }) {
 }
 
 /** A role header and its dialogue share the same projected, durable outcome. */
-/** Whether the project starts its agents by an account plan. */
-export function useManagedPlan(input: {
+/**
+ * How the project picks accounts. `loading`: the core has not said yet, so no start may take an
+ * account for granted. `unknown`: it could not say, and it picks the account itself.
+ */
+export type PlanMode = "loading" | "managed" | "none" | "unknown";
+
+export function usePlanMode(input: {
   actions: () => AccountActions | null;
   projectId: () => string | undefined;
-}) {
-  const [managed, setManaged] = createSignal<string>();
+}): () => PlanMode {
+  const [read, setRead] = createSignal<{ project: string; mode: PlanMode }>();
   const { projectId } = input;
   createEffect(
     () => {
@@ -336,25 +341,28 @@ export function useManagedPlan(input: {
     },
     ({ actions, project }) => {
       if (!project || !actions) {
-        setManaged(undefined);
+        setRead(undefined);
         return;
       }
       let active = true;
+      const answer = (mode: PlanMode) => {
+        if (active) setRead({ project, mode });
+      };
       void actions.getPlan(project).then(
-        (saved) => {
-          if (active)
-            setManaged(saved.mode === "managed" ? project : undefined);
-        },
-        () => {
-          if (active) setManaged(undefined);
-        },
+        (saved) => answer(saved.mode === "managed" ? "managed" : "none"),
+        () => answer("unknown"),
       );
       return () => {
         active = false;
       };
     },
   );
-  return () => !!projectId() && managed() === projectId();
+  return () => {
+    const project = projectId();
+    if (!project || !input.actions()?.planAvailable()) return "none";
+    const last = read();
+    return last?.project === project ? last.mode : "loading";
+  };
 }
 
 export function useRoleAccountPlan(input: {
@@ -362,7 +370,8 @@ export function useRoleAccountPlan(input: {
   terminal: () => Common_Terminal | undefined;
 }) {
   const projectId = () => input.terminal()?.project_id ?? undefined;
-  const enabled = useManagedPlan({ actions: input.actions, projectId });
+  const mode = usePlanMode({ actions: input.actions, projectId });
+  const enabled = () => mode() === "managed";
   const preview = usePlanPreview({
     actions: input.actions,
     projectId: () => (enabled() ? projectId() : undefined),
@@ -407,5 +416,11 @@ export function useRoleAccountPlan(input: {
       ? text.switched(to, from)
       : text.switchedShare(to, from, strings.number(result.share_percent));
   };
-  return { enabled, preview, name, outcome };
+  return {
+    mode,
+    enabled,
+    preview,
+    name,
+    outcome,
+  };
 }

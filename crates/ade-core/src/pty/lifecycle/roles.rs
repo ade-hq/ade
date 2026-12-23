@@ -1350,7 +1350,8 @@ impl Manager {
                 super::handovers::refuse(&store, &role.id)?;
                 let row = role_terminal(&store, &role)?;
                 expect_generation(row.generation, Some(args.expect_generation))?;
-                super::moves::refuse_moving(&self.session(&row)?)?;
+                let session = self.session(&row)?;
+                super::moves::refuse_moving(&session)?;
                 route::Press::relaunch(service, &store, args)?
             } else {
                 None

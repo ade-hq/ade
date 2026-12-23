@@ -670,7 +670,7 @@ export const ru: typeof en = {
       newChosen: (account: string) =>
         `Начнётся на «${account}», этот аккаунт выбрали вы`,
       chosenBlocked: (account: string, reason: string) =>
-        `Вы выбрали «${account}», но ${reason}`,
+        `Вы выбрали «${account}», но ${reason}. Нажмите, чтобы начать по плану или сменить аккаунт.`,
       same: (account: string) => `Продолжится на «${account}»`,
       sameMoved: (account: string) =>
         `Продолжится на «${account}»: на прежнем аккаунте нет места`,

@@ -7,6 +7,7 @@ import {
   launchErrorText,
   launchLine,
   planItem,
+  refusedBeforePress,
   shownAccount,
   shownArgs,
   type LaunchPreview,
@@ -68,6 +69,21 @@ test("a choice without room is said before the press", () => {
   expect(launchLine(held, "new", "a", name)).toBe(
     text.chosenBlocked("MINE", text.reasons.held(until)),
   );
+});
+
+test("a press on a choice without room is refused in the core's own words", () => {
+  const full = preview("a", {
+    reason: "vendor_limit_reached",
+    retry_at: until,
+  });
+  expect(launchErrorText(refusedBeforePress(full, "role"), name)).toBe(
+    text.refused("MINE", text.reasons.limitUntil(until)),
+  );
+  // With room, for a session it does not apply to, or unknown: the core is asked.
+  expect(refusedBeforePress(preview("a", {}), "role")).toBeUndefined();
+  const stays = preview("a", { applies: false, reason: "share_reached" });
+  expect(refusedBeforePress(stays, "role")).toBeUndefined();
+  expect(refusedBeforePress(undefined, "role")).toBeUndefined();
 });
 
 test("the press sends the account that was shown", () => {

@@ -30,12 +30,13 @@ import type {
 } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { strings } from "../strings";
-import { useManagedPlan } from "../accounts/AccountPlanStatus";
+import { usePlanMode } from "../accounts/AccountPlanStatus";
 import {
   accountName,
   createLaunchPreview,
   launchLine,
   planItem,
+  refusedBeforePress,
   shownAccount,
   shownArgs,
 } from "./launch-account";
@@ -65,6 +66,8 @@ export type HandoverSubmit = {
   args: Omit<Args<"agent.relaunch">, "role_id" | "expect_generation">;
   /** A new session with the pack, rather than the session continued. */
   pack: boolean;
+  /** The chosen account cannot start: shown at once, and nothing is sent. */
+  refusal?: unknown;
   /** «Остановить и применить сейчас» on a working agent: ask first. */
   interrupts: boolean;
 };
@@ -200,10 +203,11 @@ export function HandoverPanel(props: {
   );
   // ADE-485: in a project with a plan the core names the account until the
   // person picks one here, and only a pick is sent. Empty is «По плану».
-  const planned = useManagedPlan({
+  const planMode = usePlanMode({
     actions: () => (props.sandbox ? null : props.controls.accounts()),
     projectId: props.controls.projectId,
   });
+  const planned = () => planMode() === "managed";
   const [picked, setPicked] = createSignal<string>();
   const pickAccount = (id: string) => {
     setListed(id);
@@ -640,7 +644,8 @@ export function HandoverPanel(props: {
     if (state === "loading") return text.estimating;
     if (state === "failed") return text.estimateFailed;
     // The account is named before the press.
-    if (!picked() && launch.loading()) return text.estimating;
+    if (planMode() === "loading" || (!picked() && launch.loading()))
+      return text.estimating;
     return undefined;
   };
   const send = () => {
@@ -658,14 +663,14 @@ export function HandoverPanel(props: {
     const next = launch.preview()?.next?.account_id;
     const planAccount = picked()
       ? { account_id: picked() }
-      : picked() === ""
+      : picked() === "" && planned()
         ? { by_plan: true, ...(next ? { expect_account_id: next } : {}) }
         : shownArgs(launch.preview());
     const args: HandoverSubmit["args"] = fresh()
       ? {
           session: "new",
           ...(sameClient() && !planned() ? {} : { client: client() }),
-          ...(planned()
+          ...(planMode() !== "none"
             ? planAccount
             : account()
               ? { account_id: account() }
@@ -680,7 +685,7 @@ export function HandoverPanel(props: {
         }
       : {
           session: "resume",
-          ...(planned()
+          ...(planMode() !== "none"
             ? planAccount
             : accountMoves()
               ? { account_id: account() }
@@ -692,6 +697,10 @@ export function HandoverPanel(props: {
       args,
       pack: fresh(),
       interrupts: running() && chosenWhen() === "now",
+      refusal:
+        picked() === undefined
+          ? refusedBeforePress(launch.preview(), agent().role_id)
+          : undefined,
     });
   };
 

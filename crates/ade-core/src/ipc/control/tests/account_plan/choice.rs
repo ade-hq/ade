@@ -72,6 +72,21 @@ impl Working {
     }
 }
 
+/// The person's choice, as it stands when the role runs on another account.
+pub(super) fn choose(core: &Core, role: &Value, account: &Account) {
+    let store = core.service().store_handle().unwrap();
+    let binding = AccountBinding {
+        client: account.client,
+        account_id: account.id.clone(),
+        resolved_by: crate::wire::accounts::ResolvedBy::Explicit,
+    };
+    let chosen = Change::ChooseRoleAccount {
+        role: role.as_str().unwrap(),
+        binding: &binding,
+    };
+    store.lock().unwrap().apply(&[chosen]).unwrap();
+}
+
 fn person_choice(core: &Core, started: &Value) -> Option<String> {
     let store = core.service().store_handle().unwrap();
     let store = store.lock().unwrap();
@@ -161,6 +176,48 @@ async fn a_chosen_account_without_room_is_refused_until_the_person_goes_back_to_
     assert_account(ok(&response), &pair.first);
     assert_home(&last_launch(&core), &pair.first);
     assert_eq!(person_choice(&core, &role.started), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_agent_runs_on_after_every_refusal_of_its_chosen_account() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let second = &pair.second;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (second, None)],
+        &[],
+        false,
+    );
+    let mut role = Working::start(&core, &mut owner, &pair.project, Some(second), second).await;
+    let terminal = role.terminal().clone();
+    let prompt = json!({"hook_event_name":"UserPromptSubmit",
+        "session_id":role.launch.session, "prompt":"Fix the build"});
+    hook(&mut role.peer, &terminal, "UserPromptSubmit", prompt).await;
+    let working = || adapter(&core, &terminal).unwrap()["binding"]["state"] == "running";
+    wait("the turn", || working().then_some(())).await;
+    second.reading(&core, 100, now() + HOUR);
+
+    // The plan has room, and still nothing stops before the person takes one of the two ways out.
+    for press in [
+        json!({"session":"new"}),
+        json!({"session":"resume"}),
+        json!({"session":"new", "wait_ms":0, "handover":{"note":"skip", "confirm":false}}),
+    ] {
+        let refused = role.relaunch(&mut owner, 1, press).await;
+        assert_refused_choice(&refused, second, "vendor_limit_reached");
+        assert_eq!(refused["error"]["admitted"], false, "{refused}");
+        role.assert_untouched(&core, 1);
+        assert!(working(), "the turn goes on");
+    }
+    let handovers: i64 = core
+        .db()
+        .query_row("SELECT COUNT(*) FROM role_handovers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(handovers, 0);
+    assert_eq!(person_choice(&core, &role.started), Some(second.id.clone()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -258,6 +315,42 @@ async fn the_same_session_stays_on_its_account_while_it_has_room() {
     assert_account(ok(&response), &pair.first);
     assert_resume(&last_launch(&core), &pair.first, &role.launch);
     assert!(move_states(&core, role.terminal()).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_that_cannot_go_to_the_chosen_account_stays_and_the_next_new_one_goes_there() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    // The chosen account keeps another history under this session's id, so it cannot go there.
+    let other = pair
+        .second
+        .home
+        .join("projects/team-fixture")
+        .join(format!("{}.jsonl", role.launch.session));
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(other, b"another history\n").unwrap();
+    choose(&core, &role.started["role"]["id"], &pair.second);
+
+    let shown = role.preview(&core, &pair.project, "resume").await;
+    assert_eq!(shown["choice"]["account_id"], pair.second.id, "{shown}");
+    assert_eq!(shown["choice"]["applies"], false, "{shown}");
+    assert_eq!(shown["next"]["account_id"], pair.first.id, "{shown}");
+    let same = json!({"session":"resume", "expect_account_id":pair.first.id});
+    let response = role.relaunch(&mut owner, 1, same).await;
+    assert_account(ok(&response), &pair.first);
+    assert_resume(&last_launch(&core), &pair.first, &role.launch);
+    let kept = Some(pair.second.id.clone());
+    assert_eq!(person_choice(&core, &role.started), kept);
+
+    let shown = role.preview(&core, &pair.project, "new").await;
+    assert_eq!(shown["choice"]["applies"], true, "{shown}");
+    let new = json!({"expect_account_id":pair.second.id});
+    let response = role.relaunch(&mut owner, 2, new).await;
+    assert_account(ok(&response), &pair.second);
+    assert_home(&last_launch(&core), &pair.second);
+    assert_eq!(person_choice(&core, &role.started), kept);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

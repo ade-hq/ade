@@ -25,7 +25,7 @@ import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
 import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
-import { useManagedPlan } from "../accounts/AccountPlanStatus";
+import { usePlanMode } from "../accounts/AccountPlanStatus";
 import {
   accountName,
   createLaunchPreview,
@@ -290,14 +290,14 @@ function WaitingRow(props: {
   const live = text.roster.live;
   const control = useRoleControl(() => props.role.id);
   const title = () => rosterTitle(props.role.title, control());
-  const planned = useManagedPlan({
+  const planMode = usePlanMode({
     actions: props.controls.accounts,
     projectId: props.controls.projectId,
   });
   const launch = createLaunchPreview({
     actions: props.controls.accounts,
     args: () =>
-      planned()
+      planMode() === "managed"
         ? {
             project_id: props.controls.projectId(),
             role_id: props.role.id,
@@ -310,10 +310,14 @@ function WaitingRow(props: {
       props.controls.operationError(),
     ],
   });
+  /** The core has not named the account yet, so a press starts nothing. */
+  const naming = () => planMode() === "loading" || launch.loading();
   const account = () =>
+    (naming() ? strings.accounts.plan.checking : undefined) ??
     launchLine(launch.preview(), "new", undefined, (id) =>
       accountName(props.controls.accounts(), id),
-    ) ?? live.accountAtLaunch;
+    ) ??
+    live.accountAtLaunch;
   const start = () =>
     startWaitingRole(
       props.controls,
@@ -364,7 +368,7 @@ function WaitingRow(props: {
         <button
           type="button"
           class="ov-button"
-          disabled={props.controls.busy()}
+          disabled={props.controls.busy() || naming()}
           aria-label={live.start(title())}
           onClick={start}
         >

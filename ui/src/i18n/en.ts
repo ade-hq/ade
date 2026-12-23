@@ -667,7 +667,7 @@ export const en = {
       newChosen: (account: string) =>
         `Starts on “${account}”, the account you chose`,
       chosenBlocked: (account: string, reason: string) =>
-        `You chose “${account}”, but ${reason}`,
+        `You chose “${account}”, but ${reason}. Press to start by the plan or change the account.`,
       same: (account: string) => `Continues on “${account}”`,
       sameMoved: (account: string) =>
         `Continues on “${account}”: the previous account has no room`,

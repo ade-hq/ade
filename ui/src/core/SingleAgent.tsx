@@ -42,7 +42,7 @@ import type {
 import type { AccountActions, ControlActions } from "../data/projects-source";
 import { LimitRing } from "../overview/LimitRing";
 import { Card } from "../overview/parts";
-import { planReason } from "../accounts/AccountPlanStatus";
+import { planReason, usePlanMode } from "../accounts/AccountPlanStatus";
 import { CoreError, type CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
@@ -941,6 +941,16 @@ export function StartForm(props: {
   const past = createPastSessions(props.controls, () =>
     props.open && !props.collapsed ? client() : undefined,
   );
+  /** Read here where the page around the form does not show the selection itself. */
+  const ownSelection =
+    "selection" in props
+      ? undefined
+      : createSingleStartSelection(
+          props.controls,
+          client,
+          () => props.open && !props.collapsed,
+        );
+  const selection = () => props.selection ?? ownSelection?.();
   const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
   const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
@@ -967,7 +977,7 @@ export function StartForm(props: {
     props.controls.accounts,
     props.controls.projectId,
     supported,
-    () => props.open && !props.selection?.managed,
+    () => props.open && !selection()?.managed,
   );
   const resolved = () =>
     starts.starts()?.find((entry) => entry.client === client())?.start;
@@ -975,13 +985,21 @@ export function StartForm(props: {
     (props.controls.accounts()?.list() ?? []).filter(
       (account) => account.client === selected,
     );
+  const planMode = usePlanMode({
+    actions: props.controls.accounts,
+    projectId: props.controls.projectId,
+  });
+  /** The core has not named the account yet, so the form starts nothing. */
+  const naming = () =>
+    planMode() === "loading" ||
+    (planMode() === "managed" && selection() === undefined);
   /** ADE-485: the plan's account; the core's answer to the last press is the newer one. */
   const plannedAccount = () =>
-    props.selection?.managed
-      ? (changedAccount(props.controls.operationError()) ?? props.selection.id)
+    selection()?.managed
+      ? (changedAccount(props.controls.operationError()) ?? selection()?.id)
       : undefined;
   const launchOrder = () => {
-    if (props.selection?.managed) {
+    if (selection()?.managed) {
       const words = strings.core.launchAccount;
       const id = plannedAccount();
       return id
@@ -995,7 +1013,7 @@ export function StartForm(props: {
   };
   /** What stops the default start before the core is asked. */
   const blocked = () => {
-    if (props.selection?.managed) return undefined;
+    if (selection()?.managed) return undefined;
     const start = resolved();
     if (start?.kind === "notInstalled") {
       if (client() === "claude_code" && managed())
@@ -1024,7 +1042,14 @@ export function StartForm(props: {
         aria-describedby={ids.lead}
         onSubmit={(event) => {
           event.preventDefault();
-          if (past.loading() || busy() || blocked() || sandboxBlocked()) return;
+          if (
+            past.loading() ||
+            busy() ||
+            blocked() ||
+            sandboxBlocked() ||
+            naming()
+          )
+            return;
           const values = new FormData(event.currentTarget);
           const resume = past.resume();
           const account = resume
@@ -1224,7 +1249,9 @@ export function StartForm(props: {
           <button
             type="submit"
             class="primary"
-            disabled={busy() || Boolean(blocked()) || sandboxBlocked()}
+            disabled={
+              busy() || Boolean(blocked()) || sandboxBlocked() || naming()
+            }
             aria-disabled={past.loading() ? "true" : undefined}
             aria-busy={past.loading() ? "true" : undefined}
             aria-describedby={blocked() ? ids.reason : undefined}

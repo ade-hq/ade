@@ -694,6 +694,22 @@ export function createProjectTerminals(
     activity,
     attemptedAgent,
     attemptedLaunch,
+    /** Shows a refusal the page already knows of, without asking the core. */
+    refuseLaunch(
+      roleId: string,
+      attempted: Extract<AttemptedLaunch, { op: "agent.relaunch" }>,
+      error: unknown,
+    ) {
+      if (busy()) return;
+      if (attempted.args.handover) {
+        setWork(roleId, { running: false, error, attempted });
+        return;
+      }
+      setAttemptedAgent(undefined);
+      setManagedLaunch(undefined);
+      setAttemptedLaunch(attempted);
+      void action.run(() => Promise.reject(error));
+    },
     /** The role whose account its person wants to choose; its header opens the list. */
     accountAsked,
     askAccount(roleId: string | undefined) {

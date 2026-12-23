@@ -158,6 +158,32 @@ export function details(error: unknown): Record<string, unknown> {
   return error instanceof CoreError ? error.payload.details : {};
 }
 
+/**
+ * The refusal the core would give: the press shows it at once, asks nothing about a running agent
+ * and sends nothing, so the agent works on until the person takes one of the two ways out.
+ */
+export function refusedBeforePress(
+  preview: LaunchPreview | undefined,
+  roleId: string,
+): CoreError | undefined {
+  const choice = preview?.choice;
+  if (!choice?.applies || !choice.reason) return undefined;
+  const { account_id, reason, retry_at } = choice;
+  return new CoreError({
+    code: "account_unusable",
+    message: "The chosen account cannot start",
+    retryable: false,
+    admitted: false,
+    details: {
+      chosen_by: "person",
+      role_id: roleId,
+      account_id,
+      reason,
+      ...(retry_at ? { retry_at } : {}),
+    },
+  });
+}
+
 /** The account that would have started instead of the one the form showed. */
 export function changedAccount(error: unknown): string | undefined {
   const { reason, account_id } = details(error);

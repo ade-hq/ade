@@ -24,7 +24,7 @@ import {
   type RoleLanguage,
 } from "./answer-language";
 import { ManagedLaunchNotice } from "./RoleTabHeader";
-import { useManagedPlan } from "../accounts/AccountPlanStatus";
+import { usePlanMode } from "../accounts/AccountPlanStatus";
 import {
   accountName,
   changedAccount,
@@ -135,10 +135,11 @@ export function CoreRoleForm(props: {
     accounts().find((entry) => entry.id === account())?.id ?? "";
   const busy = () => props.controls.busy();
   // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
-  const planned = useManagedPlan({
+  const planMode = usePlanMode({
     actions: props.controls.accounts,
     projectId: props.controls.projectId,
   });
+  const planned = () => planMode() === "managed";
   const launch = createLaunchPreview({
     actions: props.controls.accounts,
     args: () =>
@@ -150,6 +151,11 @@ export function CoreRoleForm(props: {
       props.controls.accounts()?.projectRevision(props.controls.projectId()),
     ],
   });
+  /** The first item has no account yet, so the form starts nothing on it. */
+  const naming = () =>
+    !resume() &&
+    !selectedAccount() &&
+    (planMode() === "loading" || launch.loading());
   /** The core's own answer to the last press is newer than the list's. */
   const changed = () => changedAccount(props.controls.operationError());
   const nameOf = (id: string) => accountName(props.controls.accounts(), id);
@@ -212,7 +218,7 @@ export function CoreRoleForm(props: {
         busy={busy()}
         fixedName={props.single ? strings.terminal.role.title : undefined}
         submitLabel={submitLabel()}
-        submitDisabled={sandboxBlocked()}
+        submitDisabled={sandboxBlocked() || naming()}
         onCancel={props.onClose}
         onSubmit={({ area, name }) => {
           key ??= `role-${area}-${newOpId()}`;
