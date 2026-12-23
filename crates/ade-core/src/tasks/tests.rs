@@ -384,6 +384,20 @@ impl Client {
     }
 }
 
+/// Probe only: red with "the core did not stop by itself", and not a hang.
+#[test]
+fn probe_a_core_that_never_ends_fails_its_case() {
+    let mut core = Core::start();
+    let held = core.service.clone();
+    core.running.thread = Some(thread::spawn(|| {
+        loop {
+            thread::park();
+        }
+    }));
+    drop(core);
+    drop(held);
+}
+
 fn run(test: impl Future<Output = ()>) {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

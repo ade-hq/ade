@@ -950,6 +950,13 @@ pub(crate) async fn connection(
                     break;
                 }
                 mut output => {
+                    // Probe only: the answer of a stop goes out late.
+                    if output
+                        .text()
+                        .is_some_and(|text| text.contains("shutting_down"))
+                    {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                    }
                     let write = async {
                         match &output {
                             Output::Binary { data, .. } => carrier.send_binary(data).await,
