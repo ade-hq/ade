@@ -296,7 +296,7 @@ for (const { width, height } of [
         "true",
       );
       await expect(part(task, "Путь задачи")).toContainText(
-        "закончил ход, но не вернул задачу",
+        "ход закончен, задача не сдана",
       );
     });
 
@@ -667,6 +667,9 @@ for (const { width, height } of [
         .getByRole("button", { name: "Все задачи", exact: true })
         .click();
       task = await openTask(page, "F-92", "Пагинация курсором в /v2/orders");
+      await expect(task.locator(".team-view-head")).toContainText(
+        "ход закончен, задача не сдана",
+      );
       await task.getByRole("button", { name: "Отозвать", exact: true }).click();
       const recall = task.getByRole("form", { name: "Отозвать F-92" });
       await recall
@@ -677,7 +680,7 @@ for (const { width, height } of [
         .click();
       await expect(task.locator(".team-facts")).toContainText("Лид");
       await expect(task.locator(".team-view-head")).not.toContainText(
-        "закончил ход, но не вернул задачу",
+        "ход закончен, задача не сдана",
       );
     });
 

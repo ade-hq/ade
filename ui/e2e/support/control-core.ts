@@ -17,6 +17,7 @@ import type {
   Common_RoleProfileInput,
   Common_RoleRecovery,
   Common_TaskDetail,
+  Common_TaskEvent,
   Common_TaskMail,
   Common_TaskMergeCheck,
   Common_Terminal,
@@ -520,6 +521,8 @@ export type WaitingFixture = {
   proposals: Owner_pages_proposal[];
   questions: Common_TaskMail[];
   tasks: Common_TaskDetail[];
+  /** `task.events` by task id; a task without them has none. */
+  events?: Record<string, Common_TaskEvent[]>;
   /** `merge.check` by task id. */
   checks: Record<string, Common_TaskMergeCheck>;
   /** What a tab in «Писать в диалоге» asks to allow, by terminal id. */
@@ -1093,7 +1096,11 @@ function controlBridge(setup: BridgeSetup) {
         return () => (task ? reply(id, { task }) : refuse(id, "not_found"));
       }
       case "task.events":
-        return () => reply(id, { events: [], next: null });
+        return () =>
+          reply(id, {
+            events: waiting.events?.[String(args.task_id)] ?? [],
+            next: null,
+          });
       case "merge.check": {
         const check = waiting.checks[String((args.task_ids as string[])[0])];
         return () => (check ? reply(id, { check }) : refuse(id, "not_found"));
