@@ -1521,6 +1521,23 @@ Someone can open ADE in the moment between that check and the copy. NSIS skips a
 | 1 | the person cancelled |
 | 2 | given up: the core did not stop or a program is in use, and nothing was changed. NSIS ends with 2 also when it breaks off during the copy, for example on a full disk or when the person chooses "Abort" for a file in use, and then files may have changed |
 | 3 | not fully installed: a program was in use during the copy |
+| 4 | without questions (`/S`, `/P`) only: agents or commands work, or the core did not say. Nothing was stopped or changed |
+
+**Who works is asked first (ADE-446, not built yet)**, in an install over a running ADE and in a removal, while the window is still open. The core that the installer carries asks the running one: `ade-core --installer working` connects as the window does, sends `core.working` (core-ipc.md 4.11) and ends within 15 s. Exit 0 prints `<agents> <other>`, the role tabs that work and the other tabs and steps; `0 0` also when no core runs or it is `degraded`. Exit 1: the core did not answer or does not know the question.
+
+With `0 0` the installer goes on without a word. Otherwise it shows a box, and the agents work on while it stands. It is Windows' own box with Cancel, Try Again and Continue ([MessageBox](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messagebox)), called through NSIS' System plugin, because [NSIS' command](https://nsis.sourceforge.io/Reference/MessageBox) does not list that kind. Try Again, the default, asks the core anew and goes on when all have finished; Cancel ends with exit code 1.
+
+| Case | Russian | English |
+| --- | --- | --- |
+| Update | «Сейчас работают агенты: {n}. Если продолжить, их работа прервётся. Когда вы снова откроете adehq, сами продолжат только агенты с включённым восстановлением.» | "Agents at work now: {n}. If you continue, their work will be cut off. When you open adehq again, only agents with recovery turned on go on by themselves." |
+| Removal | «Сейчас работают агенты: {n}. Если продолжить, их работа прервётся, а adehq будет удалён.» | "Agents at work now: {n}. If you continue, their work will be cut off and adehq will be removed." |
+| Other work | «Прервутся и другие действия: {n}.» | "Other actions will be cut off too: {n}." |
+| Unknown | «Не удалось узнать, работают ли агенты. Если продолжить, их работа может прерваться.» | "It is not known whether agents are working. If you continue, their work may be cut off." |
+| Last line | «Повторить: подождать и проверить снова. Продолжить: прервать. Отмена: ничего не менять.» | "Try Again: wait and check again. Continue: cut off. Cancel: change nothing." |
+
+An update then stops the core with the verb `stop-for-update`, which sends `core.prepare_update {if_quiet: false}` first and stops the core also when that fails; the roles come back when ADE is next opened. A removal keeps `stop`. The uninstaller that the installer runs counts as an update. A silent install has no switch that cuts agents off.
+
+The number covers the person who installs. ADE is installed per user: another person signed in on the same PC has their own programs, core and pipe, which this installer neither stops nor can ask.
 
 The installer starts nothing by itself in a silent install; the core runs again with the window or at the next login. When a person lets the installer remove the old version first, the uninstaller leaves a mark under `HKCU\Software\DXVSI\adehq` that start at login was on, and the installer turns it on again.
 
@@ -1557,6 +1574,15 @@ What the installed app needs, and who provides it (decision 15's acceptance runs
 | Manifests | W3 | both Windows manifests with `longPathAware` (4.5): the app's, `app/src-tauri/platform/windows/ade.manifest`, embedded through P0's hook in `app/src-tauri/build.rs`; and the core's, `crates/ade-core/windows/ade-core.manifest`, embedded by `crates/ade-core/build.rs` with the MSVC linker options `/MANIFEST:EMBED` and `/MANIFESTINPUT:` ([/MANIFESTINPUT](https://learn.microsoft.com/en-us/cpp/build/reference/manifestinput-specify-manifest-input)), so no new crate; that build script does nothing for other targets. The fixture needs no manifest |
 
 Before W4 can pass: P0, W1, W2 and W3 merged; the S1 core service card (it serves the panes), the desktop shell card (it starts the core from `bundled_exe` and writes the app's markers) and the UI terminal view card (`ADE_RENDERER=dom`, reply suppression) merged. W4 lands after all of them, though it can be written earlier.
+
+### 9.5 Packages on Linux and macOS (ADE-446)
+
+A package manager cannot ask, so **a package replaces files and touches no running core**; the update waits in the window (core-ipc.md 4.11).
+
+- **RPM.** Today it has no scripts: both running programs go on from the deleted files, and the unit is the user's own file (3.3), which systemd's package triggers do not see. When a package ships the unit, no scriptlet stops or restarts it (no `%systemd_user_postun_with_restart`).
+- **Removal** leaves a running core until logout, and its agents lose the `ade` command and their hooks. Accepted, since nothing can be said there.
+- **macOS.** The person replaces `ADE.app`. Whether Finder allows that while the core runs is not checked. With a role open an update never begins by itself (`stays`).
+- **The core's own path (not built yet).** On Linux `current_exe()` of a program whose file was replaced ends in ` (deleted)`, and the core puts it into the hooks of agents it launches. A core that waits for its update would so start agents whose reports never arrive. It has to read its path once, at its start.
 
 ## 10. Card split
 

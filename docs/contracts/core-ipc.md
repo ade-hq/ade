@@ -76,7 +76,7 @@ platform.md 3.3 states that a core crash, a logout without lingering and a reboo
 | --- | --- | --- | --- |
 | Core crash | Every terminal ends. Who restarts the core differs (platform.md 3.3): on Linux the user unit's `Restart=on-failure` when the core runs under systemd; a detached core (no user manager) and the core on Windows and macOS are started again by the app's next `CoreLifetime::start`. | Store: projects, worktrees, terminal rows (tabs) and generations, operations. Terminal rows come back `lost`, ready for `terminal.respawn` in the same tab, cwd, shell and size. | Running processes, their screens and scrollback (output is not persisted, open choice O2), input queued but not yet written (4.5.5). |
 | Stop-all on window close | The desktop prepares the agent generations, then requests the platform’s ordered stop. Phone connections end until a new core starts. | The stored tab IDs and order, plus the role sessions selected by 4.10. A role at its account limit stays stopped. | The old processes, scrollback, and in-flight turns. |
-| Ordered stop (logout, service stop, upgrade) | 1.5. | As for a crash. | As for a crash. |
+| Ordered stop (logout, service stop, replacement after an update, 4.11) | 1.5. | As for a crash; after an update also the roles of 4.11. | As for a crash. |
 | Logout | The core lives as long as the user's service manager does (platform.md 3.3): on Linux it ends with the last session unless an administrator turned lingering on, in which case the core and its terminals keep running. ADE does not turn lingering on (open choice O3). | As for an ordered stop. | As for a crash. |
 | Reboot or power loss | Nothing runs. A reboot counts only when `BootId::proves_reboot_since` says so: the generation's recorded boot (`BootId::parse` of its `ProcessIdentity.boot`) and `ProcessSupervisor::boot_id()` are both `Known` and differ (lead decision 18, platform.md 1.3). Then the generation ends with `reboot` and its survivor flag clears, because nothing survives a reboot. When either is `Unknown` the core assumes no reboot: the generation ends with `core_crash` and keeps its flag. Windows reports `Unknown` always, so there a reboot looks like a crash; its Job Objects end every tree with the old core anyway (platform.md 1.5.2). | As for a crash. | As for a crash, plus store transactions not yet synced (6.3 uses `synchronous=FULL`). |
 
@@ -161,7 +161,7 @@ Every JSON frame is an object with `t` (frame type). Schemas: `envelope.schema.j
 Rules:
 
 - `core.installation_id` is the store's UUIDv7, created once on initialization or migration to schema 2. It survives restarts and updates. The field is absent until the store is ready or if it cannot open. Clients that connect during startup can read it from `core.updated` or `core.status` once the store is ready.
-- `core.build` is the build id compiled into the core (ADE-10r): `<version>-<release>+<commit>`, such as `0.1.0-42+314159265358`, with the RPM's release number and the first 12 characters of the commit; a build outside the packaging script reads `<version>-dev+unknown`. `welcome`, `core.status` and `core.updated` carry it, and the instance record's `core_version` holds the same string (platform.md 3.1). The desktop window compares it with its own build id and, when they differ, offers to restart the core (stop, then start through `CoreLifetime`). A core older than ADE-10r omits the field, which a client treats as another build.
+- `core.build` is the build id compiled into the core (ADE-10r): `<version>-<release>+<commit>`, such as `0.1.0-42+314159265358`, with the RPM's release number and the first 12 characters of the commit; a build outside the packaging script reads `<version>-dev+unknown`. `welcome`, `core.status` and `core.updated` carry it, and the instance record's `core_version` holds the same string (platform.md 3.1). The desktop window compares it with its own build id and, when they differ, replaces the core by 4.11 (stop, then start through `CoreLifetime`). A core older than ADE-10r omits the field, which a client treats as another build.
 - `id` is chosen by the client, an integer from 0 to 2^32-1. A `req` whose `id` equals one still waiting for its `res` on the same connection closes the connection with `bye` `bad_frame`, `details.reason: "duplicate_id"`. Responses may arrive in any order.
 - Integers in JSON are at most 2^53-1. Timestamps are RFC 3339 `date-time` strings in UTC with milliseconds, such as `2026-12-08T09:12:03.120Z` ([RFC 3339](https://www.rfc-editor.org/rfc/rfc3339), section 5.6).
 - No secret is placed in any frame the core logs. The core logs `op`, `id`, `op_id`, the error code and timing, never `args` values, environment values or terminal data.
@@ -966,6 +966,56 @@ At the next start, after ordinary recovery, the core consumes the committed list
 
 With the feature negotiated, `core.status` includes optional `close_behavior` and `restore_summary`. The summary describes each role's outcome and is available until dismissal or the next stop-all. The core also delivers one summary to enabled notification channels under 4.9, using the host's local time for reset dates.
 
+### 4.11 Replacing the core after an update (ADE-446)
+
+Contract; not built yet. An update is pending when the running core's build differs from the window's and the `ade-core` beside the window is of the window's build. Replacing the core ends every terminal, so it waits until nothing works. The window does it; without an open window the old core runs on until the next window, login or reboot.
+
+The feature `core_update` adds two operations, for the local owner only. With a core that lacks it the window asks with the number of running terminals, as before, and never replaces the core by itself.
+
+| Operation | Args | Result |
+| --- | --- | --- |
+| `core.working` (read) | `{}` | `{tabs, steps}`. `tabs` has every live terminal: `{terminal_id, project_id, role_id, title, works, since, after}`, all but the first and `title` nullable. `steps` counts the core's own running operations, moves, handovers, installations and imports. |
+| `core.prepare_update` (control, by value) | `{if_quiet}` | `{}`. Saves which roles come back, for a stop that begins within 60 s; stops nothing. With `if_quiet: true` it answers `conflict` (`reason: "working"`) when anything works. |
+
+**What works.** The core derives `works` at each read, as it does `waits` (waiting.md). The first that holds:
+
+| `works` | Holds when |
+| --- | --- |
+| `permission`, `question` | the tab waits for the person with an open request (`permission`, `hooks_question`, `question` in waiting.md): the turn is open |
+| `turn` | the adapter is `running` or a dialogue has a queued message; in `starting` and `unknown`, when the terminal had input or output in the last 60 s |
+| `limit` | the adapter is `at_limit`, unless recovery after a limit reset is on for the role: the live process may go on at the reset, a stopped one does not |
+| `wait` | the turn has ended with an `event.wait` open, unless recovery after a restart is on for the role: nothing else wakes it |
+| `typing` | the person typed in the tab in the last 60 s |
+| `command` | a tab without a role runs something in the foreground besides its shell, an agent started by hand included; where the platform cannot tell, input or output in the last 60 s |
+
+A finished turn and a shell at its prompt do not work. A command that an agent left in the background after its turn is not seen, as in tasks.md 2.4. `command` needs `PtyControl::foreground_command() -> Option<bool>`: the terminal's foreground process group against the shell's on Linux and macOS, a process in the job besides the shell and `conhost.exe` on Windows.
+
+**What becomes of a role** is `after`:
+
+| `after` | Roles | How |
+| --- | --- | --- |
+| `goes_on` | at work or with an `event.wait` open, Claude Code or Codex, with ADE's recovery on for this end (a restart, or a limit reset at a limit) | recovery.md: same session and tab, with the line that tells it to go on. Account, room and sign-in are checked then |
+| `returns` | any other whose session can be resumed | same session and tab, no message. One that was at work stands until the person writes; the restore summary of 4.10 names it |
+| `stays` | no resumable session, an outside launcher's role, or old processes that cannot be proved gone: macOS, and Linux without a user manager (platform.md 1.5.1) | the person restarts it |
+
+`core.prepare_update` puts the `returns` roles in the restore list of 4.10. Unlike a window close it interrupts nothing, and 1.5 still records the drain of the others, so no role comes back twice. An open `event.wait` is saved with the ended generation. Both are fields of stored JSON: no schema step.
+
+**The window** asks `core.working` every 5 s while an update is pending. When nothing has worked for 60 s, `steps` is 0 and no role `stays`, it sends `core.prepare_update {if_quiet: true}` and restarts the core. The minute covers a handover of work between agents. The notice stands where the one of another build stands today, across the full width under the top bar; at 390 px the text, the rows and the buttons stand under each other.
+
+| Moment | Russian | English |
+| --- | --- | --- |
+| Something works | «Обновление adehq готово. Установим, когда закончат: {n}.» | "An adehq update is ready. It will be installed when these finish: {n}." |
+| Three rows, then "{n} more"; a press opens the tab | «{роль}, {проект}: работает / ждёт вашего ответа / у лимита / ждёт сообщений / вы печатаете», «{вкладка}: выполняется команда», «ещё {n}» | "{role}, {project}: working / waiting for your answer / at its limit / waiting for messages / you are typing", "{tab}: a command is running" |
+| Nothing works | «Все закончили. adehq обновится через минуту, открытые терминалы закроются.» | "Everyone has finished. adehq will update in a minute, and open terminals will close." |
+| A role `stays` | «Само обновление не начнётся: этих агентов потом придётся запустить вручную: {n}.» | "The update will not begin by itself: you will have to start these agents by hand afterwards: {n}." |
+| Buttons | «Обновить сейчас», «Позже» | "Update now", "Later" |
+| "Update now" while something works; only the parts that have names | «Обновление прервёт работу: {n}. Продолжат сами: … Откроются и будут ждать вашего сообщения: … Придётся запустить вручную: … Команды прервутся: …», «Прервать и обновить», «Отмена» | "The update will cut off work: {n}. Will go on by themselves: … Will reopen and wait for your message: … You will have to start by hand: … Commands cut off: …", "Cut off and update", "Cancel" |
+| New files beside an open old window | «Установлена новая версия adehq. Закройте окно и откройте снова.» | "A new version of adehq is installed. Close the window and open it again." |
+
+"Update now" ends a turn where it is: the unfinished answer and an open question are lost, the conversation before them is kept. "Later" holds for 24 hours or until the window is opened again. For the last row the window reads its sibling's build again when it gets the focus, and says whether closing keeps the agents running, by the close setting of 4.10.
+
+**Terminals that outlive the core** are not designed here. So as not to stand in their way, clients learn who is cut off and what comes back only from `works` and `after`, and nothing else assumes that a new core means new processes. A later card compares a small holder of our own with [shpool](https://github.com/shell-pool/shpool), WezTerm's multiplexer server, VS Code's pty host and, on Linux, systemd's [file descriptor store](https://systemd.io/FILE_DESCRIPTOR_STORE). Windows decides, since it needs a holder for the pseudoconsole and the job.
+
 ## 5. Terminal streams
 
 ### 5.1 Output path: sink, ring, emulator, marks
@@ -1366,7 +1416,7 @@ Each S1 requirement this contract covers is stated in the section that implement
 
 | # | Choice | Recommendation |
 | --- | --- | --- |
-| O1 | A terminal holder process separate from the core, so terminals survive a core crash or upgrade (`docs/product.md` item 12). | Not in S1: the core holds the PTYs. Before S7 ships upgrades, add a handover of PTYs to the new core on upgrade, because a package upgrade restarts the core and today that ends every terminal. |
+| O1 | A terminal holder process separate from the core, so terminals survive a core crash or upgrade (`docs/product.md` item 12). | Not in S1: the core holds the PTYs. Replacing the core ends every terminal, so an update waits until no agent works (4.11), which also says what a later card starts from. |
 | O2 | Persist terminal output (last screen or scrollback) across a core restart. | Off in S1, since output can hold secrets. Later as an opt-in bounded history in the state directory, per terminal. |
 | O3 | Lingering, so agents keep running after logout. | ADE does not enable it. The UI says that logout stops terminals unless an administrator has turned lingering on (platform.md 3.3). The owner decides whether ADE offers it. |
 | O4 | Registering a repository outside the projects root. | Refused in S1 (`path_outside_root`), keeping one projects folder (`docs/product.md`); S5's "existing code" path can move or clone it in. |
