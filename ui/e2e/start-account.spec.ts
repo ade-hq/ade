@@ -1186,6 +1186,17 @@ for (const width of [390, 1440])
     await expect(why).toHaveText(words.noPlan);
     await why.scrollIntoViewIfNeeded();
     await shot(page, { path: picture("replace-new") });
+    // The pause stays in sight whatever account is picked, and by the plan again.
+    await field.click();
+    await page.getByRole("option", { name: chosen.label }).click();
+    await expect(field).toContainText(chosen.label);
+    await expect(why).toHaveText(catalogs.ru.accounts.plan.paused);
+    await expect(why).toBeVisible();
+    await why.scrollIntoViewIfNeeded();
+    await shot(page, { path: picture("replace-picked") });
+    await field.click();
+    await page.getByRole("option", { name: words.planItem }).click();
+    await expect(why).toHaveText(words.noPlan);
     expect(await view.changed()).toEqual([]);
   });
 

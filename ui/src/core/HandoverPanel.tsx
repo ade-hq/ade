@@ -555,17 +555,19 @@ export function HandoverPanel(props: {
   });
   /** The project's pause, or why the field shows no account that can start. */
   const choiceLine = press.hold(() => {
-    const choice = launch.preview()?.choice;
-    return picked() === undefined &&
-      (isPaused(launch.preview()) ||
-        (choice && (!choice.applies || choice.reason)))
-      ? launchLine(
-          launch.preview(),
-          chosenContext(),
-          props.currentAccount(),
-          nameOf,
-        )
-      : undefined;
+    const shown = launch.preview();
+    const line = (preview: typeof shown) =>
+      launchLine(preview, chosenContext(), props.currentAccount(), nameOf);
+    const choice = shown?.choice;
+    if (picked() === undefined)
+      return isPaused(shown) || (choice && (!choice.applies || choice.reason))
+        ? line(shown)
+        : undefined;
+    if (!shown || !isPaused(shown)) return undefined;
+    // The core has not weighed an account picked here, so only the pause is said of it.
+    return picked()
+      ? strings.accounts.plan.paused
+      : line({ ...shown, choice: null });
   });
   const accountMoves = () =>
     sameClient() &&
