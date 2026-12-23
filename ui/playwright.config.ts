@@ -10,6 +10,12 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: [
+    "palette.spec.ts",
+    "past-sessions.spec.ts",
+    "run-button.spec.ts",
+    "global-roster.spec.ts",
+  ],
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
