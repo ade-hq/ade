@@ -43,6 +43,7 @@ pub struct Platform {
     pub shells: Arc<dyn Shells>,
     pub secrets: Arc<dyn SecretStore>,
     pub sandbox: Arc<dyn Sandbox>,
+    pub desktop: Arc<DesktopLink>,
     pub trace: Arc<Trace>,
 }
 
@@ -1604,6 +1605,8 @@ Versions, dates and licences checked against the package registry. Cards may use
 | zeroize | 1.9.2 | 2026-11-17 | Apache-2.0 OR MIT | `SecretValue` |
 | libc | 0.2.191 | 2026-10-16 | MIT OR Apache-2.0 | Unix system calls, libproc, kqueue |
 | windows-sys | 0.101.0 | 2026-11-30 | MIT OR Apache-2.0 | ConPTY, jobs, pipes, security, credentials, known folders, environment blocks, file ids, the session window |
+| futures-core | 0.3.34 | 2026-08-11 | MIT OR Apache-2.0 | `Stream`, to read the signals zbus delivers (17); already brought by zbus |
+| gtk | 0.19.0 | 2026-09-08 | MIT | `raise_window!` (17), only with the feature `window`, which the desktop crate enables; already brought by Tauri |
 | oo7 | 0.7.3 | 2026-11-21 | MIT | Secret Service client; brings zbus 6.6.0 (MIT) |
 | security-framework | 3.7.0 | 2026-02-20 | MIT OR Apache-2.0 | Keychain through SecItem |
 | core-foundation | 0.10.1 | 2025-05-26 | MIT OR Apache-2.0 | User locale and typed dictionaries for SecItem |
@@ -1693,3 +1696,14 @@ pub struct InterfaceAddress {
 | Fakes | `Unsupported`; tests of the core pass the addresses to bind directly |
 
 Listening needs no macOS local-network permission (11.2), so the listener adds nothing to M4's check. The Linux source is the one exercised by the gate; macOS shares its code and is only compiled.
+
+## 17. A press on a desktop notice (ADE-452)
+
+`DesktopLink` is the way from a notice the core shows to the row it is about in ADE's window. Linux only; elsewhere its functions do nothing and return `false`.
+
+- The core calls `notify(title, body, link, label, address)`. The notice goes to `org.freedesktop.Notifications` with the one action `default`, if the service lists `actions` among its capabilities. The core keeps that bus connection and the last 64 notices that can be pressed, each with the unique bus name of the service that shows it: a restarted service counts from one again. A restarted core knows no earlier notice and does nothing on its press.
+- `ActivationToken` comes before `ActionInvoked` and is kept with the notice; `NotificationClosed` forgets it.
+- The window owns `ai.adehq.Window` (with `-<instance_suffix>` for a test instance) on the session bus and serves `Open(address: s, token: s) -> b` of the interface of the same name at `/ai/adehq/Window`. An empty token means none. `false` means there is no window to open the address in.
+- When nobody took the address, the core starts `ade-desktop --open <address>` beside its own executable, with the token in `DESKTOP_STARTUP_ID`, the variable GTK 3 reads. A core that systemd runs starts it through `systemd-run --user`, because a child in the core's own unit would end with the core. A core with an `instance_suffix` starts nothing: a window of the user's own ADE could not know the row.
+- A window started on an address that finds the name taken hands the address over and exits. A window started without one opens as before and waits for the name.
+- `raise_window!` uses the token. On Wayland `gtk_window_set_startup_id` sends it through xdg-activation, and nothing more is asked; without a token, and on X11, the window is also presented. The compositor may decline, and the row is open all the same.
