@@ -429,6 +429,8 @@ A reading's `verdict`:
 - A Claude gateway spend percentage above 100 is stored as 100 with `reached: true` and a `full` verdict.
 - `unknown`: anything else: no reading, a reading with no windows or fewer than the source reports, a failed or unparsable read, a window without `used_percent`, a reading older than `limit_fresh_ms` (config, default 300,000) when a move needs it.
 
+`limit_room_percent` is one of the measures that slow an account down near its limit. The verdict itself does not depend on the account's pace. A routed start that `full` pace covers compares the same windows with the vendor's limit instead of this threshold, while every move keeps the verdict ([pick.md](pick.md#the-pace-of-an-account)).
+
 Unknown counts as full: an empty or partial reading never qualifies a move target, an account whose limits cannot be read is never a move target, and the UI shows "unknown", never a guessed number.
 
 One stated exception, for a move by hand to a Qwen Code account (an accepted exception of card S10-o): The Qwen console reading is for display (4.1), so a Qwen target with no stored CLI reading counts as `room`. The reason is that nothing else could qualify any Qwen target, and that no money is at stake, since a target is a subscription without overage (5.3 check 4): a wrong guess costs one more limit stop, which the departure rule (5.3 check 2) keeps from bouncing the role back. A stored `qwen_quota_error` reading is `full`, whatever its age, until a successful subscription turn clears it (4.1) or a reset time in one of its windows has passed, when it counts as `room`. The exception does not cover automatic moves (S4), which take no target on a guess.
@@ -637,6 +639,8 @@ An automatic move takes candidates only from the project's allowed list (3.4), i
 
 An account on hold is not a target, for a move by hand or an automatic one. A hand target is refused with `account_unusable` (`account_held`, `until`) before the four checks. An automatic move skips it with the reason `account_held` and the `until` of its hold in `AccountMoveSkip`; in a standing record `until` goes when that hold is over (waiting.md 2). A record that no limit caused, as after a restart of the computer, has the evidence signal `account_held`. The check runs again right before the target's spawn.
 
+A move chooses as if every account were `slowed`, also where a person set `full` pace ([pick.md](pick.md#the-pace-of-an-account)). In a managed plan, an account that only `no_room`, `reserve_reached`, `new_worker_room` or `high_risk_margin` keeps out is skipped with the reason `slowed`, and `until` is the time those checks lift, absent when it is not known. Without a managed plan, check 3 gives `reading_full` as before.
+
 A move by hand checks the owner's target against the same four checks, in the order 1, 2, 4, 3: check 4 needs no reading, and an `api_key` or `prepaid` account, which has none, must be told it is metered and not that its reading is unknown. A failing check is refused with `no_move_target`, whose `skipped` holds that one target and its reason. The exception is a metered target, which gets `metered_target` (5.1). Before the checks, the target must exist (`not_found`), be of the tab's client (`invalid_argument`, `reason: "client_mismatch"`) and not be the source account (`invalid_argument`, `reason: "same_account"`).
 
 "A reading of T taken now" (check 3) means the core reads T's limits by the path of 4.3 (`account.read_limits`, with its minimum interval) and then rechecks the stored reading with the move's freshness, `limit_fresh_ms` (`refresh_verdict` with the move limit): a reading older than that, or one whose reset time has passed, is `unknown`. So a reading that was too old when the move was asked is read again first, and one that the read could not refresh (a Claude account with a running session keeps only its status-line reading) refuses the move with `reading_unknown`.
@@ -700,6 +704,7 @@ Conventions are core-ipc 4.1's (class, target, idempotency). Op names follow cor
 | `account.create` | write | none | `op_id` | 2.4 |
 | `account.update` | write | account | by value | 1.3, 1.4, 2.5 |
 | `account.set_default` | write | account | by value | 1.6 |
+| `account.pace.set` | write | account | by value | [pick.md](pick.md#the-pace-of-an-account) |
 | `account.remove` | write | account | `op_id` | 2.6 |
 | `account.check_sign_in` | write (stores the result) | account | by value | 1.5 |
 | `account.sign_in` | write | account | `op_id` | 1.8 |
@@ -729,7 +734,7 @@ Topic `accounts` (`AccountTopic`), added to `events.subscribe`'s topics by S10-a
 
 | Event | `data` def | When |
 | --- | --- | --- |
-| `account.added`, `account.updated` | `account_data` | register, create, update, default change (both accounts), sign-in check, new reading, home state change |
+| `account.added`, `account.updated` | `account_data` | register, create, update, default change (both accounts), sign-in check, new reading, home state change, change of pace |
 | `account.removed` | `account_removed_data` | remove |
 | `account.client_version.updated` | client, program, version | version probe reported a different result (2.1) |
 | `account.project.updated` | `account_project_data` | project settings set or changed by a removal |
@@ -755,11 +760,12 @@ A tab whose bindings change publishes `terminal.updated` as usual.
 | `no_move_target` | yes | The owner's target fails the admission rule (5.3). `skipped`: the one `AccountMoveSkip`. |
 | `metered_target` | no | The target is metered or its overage is unknown (5.1, 5.3). `account_id`, `missing`: a list of `enforced_cap` (always before S4; after S4 when the project has no cap for the account) and `confirm_spend`. |
 | `move_not_supported` | no | `reason`: `single_account`, `continuation_pending` (5.2, Claude Code only), `no_session_id`, `no_resume`, `history_conflict` (Claude Code only), `plain_home` (5.5: a Qwen or Codex home without the respective shared store, as source or as target. An adopted Claude Code source is allowed), `codex_trust_pending` (5.3, the target's Codex config lacks approval for an enabled ADE SessionStart hook, in `hooks.json` or as a launch hook), and for the limit prompt (5.2) `not_idle`, `not_at_limit`. |
+| `pace_reset_unknown` | yes | `full` pace needs the next weekly reset and none could be read. `account_id`, `why`: `signed_out`, `no_reading`, `no_weekly_window`, `no_reset`. The account stays `slowed`. |
 | `projection_needs_confirm` | no | `projection: ade` on an adopted home without `confirm_sole_writer` (2.5). `account_id` or `path`. |
 
 New `invalid_argument` reasons: `account_variable` (3.2), `owner_setup` (1.8), `home_fixed` (2.4), `auto_move_unavailable` (3.4), `not_a_candidate` (2.2), `same_account` (5.3, the target is the source).
 
-- `subscription_required`: `account.update` sets a ceiling on a non-subscription account (`/args/limit_ceiling_percent`, 3.4).
+- `subscription_required`: `account.update` sets a ceiling on a non-subscription account (`/args/limit_ceiling_percent`, 3.4), or `account.pace.set` names one (`/args/account_id`).
 - `duplicate_account`: `account.project.set` lists the same account more than once (`/args/allowed/{index}/account_id`, 3.4).
 - `conflict` with `details.state`: `client_installed` (`account.install` for a client detection already finds: `program`) `install_running` (`install_id`) and `install_elevated` (the core runs as root), 2.7; and `unsupported` (`details.what: "account.install"`) where the offer is not made.
 - `client_mismatch`: `account.project.set` supplies a client that differs from the account's client (`/args/allowed/{index}/client`, 3.4).

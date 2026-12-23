@@ -26,7 +26,7 @@ the owner-controlled `projects` table keyed by ADE project UUID.
 | `kinds` | Every built-in kind maps to a nonempty ordered array of options. Each option requires `client`, `model`, `tier` (nonnegative integer, higher is stronger) and `effort` (enum or null for a fixed-effort model). Optional `risk` lists the allowed risks (default all). Optional Boolean `while_lasts` (default false) applies the weekly pace preference in step 6. Order is preference, tier is strength. |
 | `fallback_kind` | Optional, defaults to `critical`. A kind can consult its fallback at most once, only when its table has no option after the static filters for risk or retry strength. Review exclusions and the requested kind still apply. |
 | `paused_models` | Optional list of exact `{client, model, since, reason_code}` records. A global pause applies to every project. |
-| `account_rules` | Optional map keyed by ADE account UUID. Each entry may set `reserve_pct`, `new_worker_room_pct` (both whole percentages 0–100, default 0) and `burst_max` (positive integer, default 8 new sessions per rolling 20 minutes). |
+| `account_rules` | Optional map keyed by ADE account UUID. Each entry may set `reserve_pct`, `new_worker_room_pct` (both whole percentages 0–100, default 0) and `burst_max` (positive integer, default 8 new sessions per rolling 20 minutes). Whether the account slows down near its limits is kept outside this file, see [The pace of an account](#the-pace-of-an-account). |
 | `claude_reserve` | Optional `{enabled, stay_kinds, min_sample_hours, weekly_floor_pct}`. Defaults are enabled, `["design"]`, 12 hours and 50%. The limits store supplies timestamps and verified samples. |
 | `projects` | Optional map keyed by project UUID. May replace named `kinds` arrays for that project and add `paused_models`. `paused: true` blocks all routed starts and every non-owner explicit start of the project. Optional `overflow` is an ordered list of `{account_id, window, max_used_pct}` referencing overflow entries in the owner-approved project plan. Omitted fields inherit global policy. |
 
@@ -55,6 +55,75 @@ and cannot be reduced in the lifetime of a dispatched task by a retry. R4 reads 
 kind, risk and needs. A caller without them can use its own classifier and submit explicit
 values, with the task's review purpose always determining a review.
 
+### The pace of an account
+
+Close to its limits an account slows down by itself. Routed starts then leave the last part of a
+window alone or try another account or model first. Every account does this without a setting. A
+person can take the slowdown off one subscription until its week resets, so that the rest of the
+week is used before the reset instead of being lost with it. The two values are `slowed`, the
+default, and `full`.
+
+| Reason | The slowdown | Step |
+| --- | --- | --- |
+| `no_room` | A window above `limit_room_percent` (Accounts §4.2, default 90) takes no start. | 5 |
+| `reserve_reached` | A window that has reached the account's `reserve_pct` takes no start. | 5 |
+| `new_worker_room` | A window within `new_worker_room_pct` of that stop takes no new session. | 5 |
+| `high_risk_margin` | A window at or above 90% takes no high-risk start, since a limit in the middle would leave that work half done. | 5 |
+| `claude_week_spare` | A Claude subscription with 90% or more of its week used lets another one go first. | 6 |
+| `weekly_pace` | A `while_lasts` row goes behind the kind's other options when the week would run out before its reset. | 6 |
+
+`full` takes all six off that account for a start, continuation, override or retry of a kind other
+than `standing`. New workers also take the account first (step 7). Standing roles, recovery,
+failback, a move at a limit or a gate, and a retry after `limit` choose as if the account were
+`slowed`. The slowdown and its removal concern the choice for a start. Neither stops, moves or
+restarts work that already runs, and neither changes a start on an account that a person names.
+
+`full` never lifts:
+
+- the vendor's own limit, an unknown reading or a needed sign-in;
+- the account's ceiling, a project's share or an overflow maximum;
+- a hold, a model pause or a project pause;
+- the burst cap;
+- membership in the project's plan, the primary pool before overflow, and an account saved for a role;
+- the review rules;
+- the ban on extra charges, spend caps and API budgets;
+- the Claude reserve of step 6, which weighs the accounts of a pool against each other.
+
+**Who.** Only a person sets it, in the window or on the paired phone, with `account.pace.set`
+below. No role, named session or `ade` caller can, no approval stands in for the person, and the
+CLI has no command for it.
+
+**Until when.** The end is the next reset of the account's general weekly window, read when the
+person sets the value. For Antigravity that is the week of the Gemini models. The core first
+refreshes the reading (Accounts §4.3). Where a running session is the account's only source, its
+last reading counts while the reset in it is still ahead. The reset has to come from the vendor. One
+inferred from the window's length does not count. Without it nothing changes, and the person is told
+why. Setting `full` again while it is in force keeps the stored end.
+
+`full` is over at the first of these, and the account is `slowed` again without anyone's action:
+
+- the stored end has passed;
+- the newest reading shows the reset of that window more than 12 hours away from the stored end. The
+  events are an early reset, after which the week that the person meant is over, and, below the
+  bound, a barely used week whose reset slides by some hours between readings;
+- the person sets `slowed`.
+
+**Where it is kept.** `account-pace.json` lies beside the policy file and maps an ADE account UUID to
+`{pace, window, until, set_at}`. It is not a field of `pick-policy.json` for two reasons. Publishing
+that file writes the whole policy, so one press of the switch would freeze the release's model table
+for good. And an unknown value there disables routed picks, while here it has to mean `slowed`. The
+core writes the file atomically and reads a regular file of at most 256 KiB. An absent or unreadable
+file, an unknown `pace`, a missing or invalid `until` and an account ADE does not know all mean
+`slowed`, and none of them blocks a start. The next write keeps the entries that are valid and in
+force and drops the rest.
+
+**Open.** Four cases are not decided, and the code that stores and ends `full` waits for them:
+
+1. The moment of the mark: which reading counts when one arrives while the person sets the value.
+2. A later reading that has the weekly window without a reset time.
+3. An account whose sign-in expires while `full` is in force.
+4. An early reset of a Codex week, up to the first reading that shows it.
+
 ### Policy, holds and exceptions operations
 
 See [Control §4.3](control.md#43-the-sets) for the operation matrix. The local owner has all operations in this table.
@@ -71,10 +140,13 @@ an identical resend. A replacement sends a revision object with the policy diges
 | `pick.hold.set` | `{project_id, account_id, until, why, confirm_impact?}`. Store one active account-wide hold with issuer, reason, expiry and a new hold ID. Require a future expiry at most 30 days from admission. | P, for an account in the effective plan or its approved overflow. |
 | `pick.hold.lift` | `{project_id, account_id, hold_id}`. Lift that hold and record who lifted it and when. A stale ID conflicts if another hold replaced it. Repeating a lift of the same expired or lifted hold has no further effect. | P, for an account in the effective plan or its approved overflow. |
 | `pick.exception.record` | `{project_id, start_op_id, tuple, owner_words, said_at}`. Record the owner's exact dated authorization for this named start and supported tuple. Return its ID. | P. The PM records the owner's authorization. |
+| `account.pace.set` | `{account_id, pace}` with `slowed` or `full`. Return the pace in force and, for `full`, its `until`. Set by value, so a resend changes nothing. `full` without a readable weekly reset returns `pace_reset_unknown` with its `why` (Accounts §6.4) and changes nothing. An unknown value is `invalid_argument`. | None. |
 
 The CLI exposes these as `ade pick policy get|replace`, `ade pick hold list|set|lift`
 and `ade pick exception record` with the same grants. The owner editor uses the same operations. The CLI also exposes
-`ade pick history` with optional task, role, cursor and page size filters. Keep holds in the store so policy replacement preserves them. Holds affect
+`ade pick history` with optional task, role, cursor and page size filters. `account.pace.set`
+is an operation of the `accounts` feature and has no CLI command. The pace in force is read with
+`usage.limits` ([Usage §2.8](usage.md#28-pace-near-the-limit)). Keep holds in the store so policy replacement preserves them. Holds affect
 all projects using the account and expire at `until`.
 
 Every start where ADE chooses the account reads the holds in force from the store at that
@@ -163,7 +235,11 @@ round of probes for the same evaluation.
    Accounts §4.2 room verdict and §4.4 ceiling/share gates. When a configured reserve
    applies, exclude at or above `100 - reserve_pct`; for a new session also require
    `new_worker_room_pct` points below that stop. Independent of these rules, a high-risk
-   start excludes a window at or above 90%. A stale reading after reset needs a fresh read
+   start excludes a window at or above 90%. For a start that `full` pace covers
+   ([The pace of an account](#the-pace-of-an-account)), leave out the room threshold, the
+   reserve, the new worker room and the high-risk margin on that account. Its windows are then
+   open up to the vendor's limit, and the ceiling, share and overflow gates still apply.
+   A stale reading after reset needs a fresh read
    even if the ceiling or share has lifted. Unknown mandatory readings exclude the tuple.
    Qwen's documented manual-move exception belongs to that path. A routed Qwen start
    requires a qualified reading even when an interactive manual start is available.
@@ -180,10 +256,25 @@ round of probes for the same evaluation.
    Project each applicable window using its positive utilization change per hour since the
    oldest available sample in the current window. Require the configured minimum sample span
    and weekly floor on the current Claude account before projecting any window. Use the
-   earliest projected stop. For a fresh pick of an option marked `while_lasts`, project each
+   earliest projected stop. For an account at `full` pace the stop is the one in force for it.
+
+   For a new, unbound worker, pass over a Claude subscription that has used 90% or more of its
+   general weekly window when another Claude subscription of the same pool has used less than
+   50% of its own and passes every gate for the same tuple. The account passed over stays
+   eligible and goes behind the pool's other accounts for that tuple (step 7). The event is two
+   subscriptions of which the first in the plan is nearly used up while the week of the second
+   goes unused. At the default `limit_room_percent` of 90 an account above 90% takes no start
+   anyway, so the rule then decides at exactly 90%. With a higher threshold it decides from 90%
+   up to it. It does not apply to an account at `full` pace.
+
+   For a fresh pick of an option marked `while_lasts`, project each
    eligible account's applicable weekly usage at its positive rate over the last six hours.
    Use verified samples that span those hours in the current weekly window, with a known reset.
    Compare the projected time to the account's applicable weekly stop with that window's reset.
+   While less than 10% of the window is used, the projection counts only when its samples span
+   at least four hours, which the six hours above already ensure, and the stop comes no later
+   than 48 hours after the last sample. The event is a burst at the start of a week, which says
+   little about its other days. An account at `full` pace counts as one without a projection.
    When every account in the pool that could start that tuple reaches its stop before reset,
    rank the row behind its kind's other options in the same reserve group. Keep kind-table
    order among demoted rows. Apply Claude reserve first when both preferences apply.
@@ -195,6 +286,9 @@ round of probes for the same evaluation.
    below. For each pool, rank remaining candidates by kind-table row (client, model, effort)
    after the reserve and weekly pace preferences in step 6. Within the same tuple, break ties
    by ADE-272 plan position in the primary pool or overflow-list position in the overflow pool.
+   For a new, unbound worker two things go before that position: accounts at `full` pace come
+   first, the earliest weekly reset leading, and an account that step 6 passed over comes last.
+   Neither moves an account to another pool or changes the order of models.
    Exhaust the primary pool before considering overflow. For overflow, read the named window
    and require known use at or below the stated maximum, including equality, under the same
    gates. Routed starts, R3 moves and R6 recovery use this ranking. R3 and R6 apply their
@@ -260,7 +354,7 @@ rules accept it. The core distinguishes a route from proof of spawn, session ide
 receipt of a first brief.
 
 Evaluate outside the start's write transaction. At admission, compare the policy, hold and plan
-revisions, the readings and usage revision that determine eligibility, the task subject and
+revisions, the pace in force on the accounts, the readings and usage revision that determine eligibility, the task subject and
 holder, and the role generation against the evaluated snapshot. Re-evaluate on a changed
 input before committing, within the request deadline. If a needed input cannot be revalidated
 within that bound return `pick_state_changed`. Atomically write the decision, start intent,
@@ -299,8 +393,8 @@ or assignment. If the decision cannot be persisted, the start cannot proceed.
 
 | Record | Required fields |
 | --- | --- |
-| Decision | Decision ID, UTC time, operation ID, actor, project, role/worktree and optional task and subject IDs, intent and parent, assignment method (`rule` or `hand`), hand reason if applicable, original/effective kind and risk where supplied, capability bits, policy/engine, hold and plan revisions, optional exception ID, and selection or refusal code. |
-| Evidence | Ordered considered account/client/model/effort tuples with eligibility or reason codes, relevant limits (window, measured percentage, evidence time, reset), ceiling/share verdict, reserve/pace facts used, excluded model makers and journal revision. Use the snapshot's actual ordered rows, never a later reconstruction from current settings. |
+| Decision | Decision ID, UTC time, operation ID, actor, project, role/worktree and optional task and subject IDs, intent and parent, assignment method (`rule` or `hand`), hand reason if applicable, original/effective kind and risk where supplied, capability bits, policy/engine, hold and plan revisions, optional exception ID, and selection or refusal code. When slowing down changed the result, `slowed_from`: the first candidate that would have been chosen without it, as `{account_id, reason, window, used_percent, until}` with a reason of [The pace of an account](#the-pace-of-an-account) or `claude_reserve`. `until` is null when no reset is known. |
+| Evidence | Ordered considered account/client/model/effort tuples with eligibility or reason codes, relevant limits (window, measured percentage, evidence time, reset), ceiling/share verdict, reserve/pace facts used, the end of `full` pace on an account where it was in force, for `claude_week_spare` the other account and both weekly percentages, excluded model makers and journal revision. Use the snapshot's actual ordered rows, never a later reconstruction from current settings. |
 | Outcome event | Decision ID, sequence and time, state (`admitted`, `spawned`, `verified`, `refused`, `failed` or `interrupted`), generation/assignment and reason code when present. Publish from committed state so a reconnect sees the same history. |
 
 Keep task-linked rows as long as the task journal retains them. Apply the terminal retention
@@ -308,6 +402,13 @@ period to settled taskless rows, preserving referenced parents until their last 
 child expires. Use ADE IDs and typed metadata. Brief text, raw vendor responses, output,
 executables, filesystem paths, credentials, transcript and vendor session IDs stay out of
 this history. Display names are joined through existing ADE permissions when rendering.
+
+`slowed_from` is the one source for what a person reads about slowing down at an agent. A role
+that started elsewhere shows it from the decision of its current generation. A refused start
+returns it in the details of `no_account` beside the candidates and `retry_at`, and a queued
+dispatch shows it with its task. A standing role that found no account carries the reason in its
+skipped accounts ([Accounts §5.3](accounts.md#53-the-admission-rule-and-choosing-the-target)).
+The words are in [Usage §2.8](usage.md#28-pace-near-the-limit).
 
 ## Private tools and platform proof
 
