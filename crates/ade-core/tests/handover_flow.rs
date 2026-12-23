@@ -1168,15 +1168,30 @@ fn a_handover_carries_the_saved_full_access_to_the_other_client() {
     assert_eq!(ok(&result)["role"]["profile"], profile);
     let incoming = fixture.launch.recv_timeout(BOUND).unwrap();
     assert_eq!(incoming.client, "codex");
-    assert_eq!(
-        incoming.args[..4],
-        [
-            "-c",
-            "approval_policy=\"never\"",
-            "-c",
-            "sandbox_mode=\"danger-full-access\""
-        ]
-    );
+    // Codex reads `-c` before a subcommand or the prompt; other launch settings stand there too.
+    let args = &incoming.args;
+    let mut options = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest
+        .next()
+        .filter(|arg| *arg != "--" && arg.starts_with('-'))
+    {
+        match arg.as_str() {
+            "-c" => options.push(rest.next().expect("a value after -c").as_str()),
+            "--model" => _ = rest.next(),
+            _ => {}
+        }
+    }
+    for (key, pair) in [
+        ("approval_policy", "approval_policy=\"never\""),
+        ("sandbox_mode", "sandbox_mode=\"danger-full-access\""),
+    ] {
+        let before = options.iter().filter(|option| **option == pair).count();
+        assert_eq!(before, 1, "{pair} before a subcommand or prompt: {args:#?}");
+        // No second value of the same key anywhere, which could win over this one.
+        let named = args.iter().filter(|arg| arg.contains(key)).count();
+        assert_eq!(named, 1, "{key} once: {args:#?}");
+    }
 }
 
 /// Event: the Claude Code settings of the account that takes over forbid full access. Known in
