@@ -1472,3 +1472,22 @@ for (const { width, height } of [
     });
   });
 }
+
+for (const width of [390, 1440]) {
+  test(`probe frame of the account of an agent on a task at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await openPage(page, "/?project=demo-lotos&tab=agents");
+    const agent = await openAgent(page, "Воркер 1");
+    await control(agent, "Сменить аккаунт").click();
+    const accounts = page.getByRole("dialog", {
+      name: "Аккаунт агента «Воркер 1»",
+    });
+    await expect(accounts.getByRole("radio")).toHaveCount(2);
+    await shot(page, {
+      path: info.outputPath(`ade-583-agent-account-ru-${width}.png`),
+      animations: "disabled",
+    });
+  });
+}

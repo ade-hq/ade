@@ -218,3 +218,32 @@ for (const width of [390, 1024, 1200, 1440]) {
     }
   });
 }
+
+for (const width of [390, 1440]) {
+  test(`probe frame of the first run of the catalogue at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const take = (name: string) =>
+      shot(page, {
+        path: info.outputPath(`ade-583-catalogue-${name}-ru-${width}.png`),
+        animations: "disabled",
+      });
+    await ready(
+      page,
+      "/?data=empty&section=settings&settings=catalogue",
+      (at) => at.locator("[data-first-run]"),
+    );
+    const bundled = page.locator(
+      '[data-setup="memory"] input[value="bundled"]',
+    );
+    await bundled.check();
+    await bundled.scrollIntoViewIfNeeded();
+    await take("memory");
+    await page.locator("[data-first-run] [data-next]").click();
+    const boxes = page.locator("[data-question] input[type=checkbox]");
+    await boxes.first().check();
+    await boxes.first().scrollIntoViewIfNeeded();
+    await take("question");
+  });
+}
