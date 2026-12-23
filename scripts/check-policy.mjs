@@ -1504,7 +1504,16 @@ function requireChangedBrowserFiles(jobs, gateJobs) {
     BROWSER_FILES: "true",
     BROWSER: "success",
   };
-  const { env: names } = quick.steps[0];
+  // The script below is run here by its text, so GitHub must run it too, and
+  // take its exit code.
+  const [result] = quick.steps;
+  assert.ok(
+    result.if === undefined &&
+      !result["continue-on-error"] &&
+      !quick["continue-on-error"],
+    "quick must always run its result step and fail with it",
+  );
+  const { env: names } = result;
   assert.ok(
     names.BROWSER === "${{ needs.browser.result }}" &&
       names.BROWSER_FILES === "${{ needs.plan.outputs.browser }}",
@@ -1584,6 +1593,18 @@ function checkChangedBrowserFiles(file, jobs) {
       ({ quick }) =>
         (quick.needs = quick.needs.filter((need) => need !== "browser")),
       /quick must need browser/,
+    ],
+    [
+      ({ quick }) => (quick.steps[0].if = "${{ false }}"),
+      /must always run its result step/,
+    ],
+    [
+      ({ quick }) => (quick.steps[0]["continue-on-error"] = true),
+      /must always run its result step/,
+    ],
+    [
+      ({ quick }) => (quick["continue-on-error"] = true),
+      /must always run its result step/,
     ],
     [
       ({ quick }) =>
