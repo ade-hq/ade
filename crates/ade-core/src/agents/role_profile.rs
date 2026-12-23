@@ -13,10 +13,10 @@ use super::{
     qwen,
 };
 use crate::{
-    ipc::{Result, error},
+    ipc::error,
     wire::{
         agents::{AccountClient, AnswerLanguage, RolePermission},
-        common::ErrorCode,
+        common::{Error, ErrorCode},
     },
 };
 
@@ -38,7 +38,7 @@ pub(crate) fn check_permission(
     home: &Path,
     cwd: &Path,
     env: &Environment,
-) -> Result<()> {
+) -> Result<(), Error<ErrorCode>> {
     if client != AccountClient::ClaudeCode
         || permission != RolePermission::Full
         || !claude::forbids_full_access(home, cwd, env)

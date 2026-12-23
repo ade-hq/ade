@@ -284,8 +284,13 @@ for (const language of ["ru", "en"] as const) {
         });
         await expect(choice).toHaveText(text.client);
         await expect(choice).toHaveAccessibleDescription("");
+        // A warning, in the strip of a held role, not a muted hint.
+        const warning = field.locator(".role-permission-warning");
+        await expect(warning).toHaveCount(0);
         await choose(field, text.full);
         await expect(choice).toHaveAccessibleDescription(text.note);
+        await expect(warning).toHaveText(text.note);
+        await expect(warning).toHaveCSS("border-inline-start-width", "3px");
         await field.scrollIntoViewIfNeeded();
         await expect(field).toBeInViewport({ ratio: 1 });
         await frame(page, info, "start");

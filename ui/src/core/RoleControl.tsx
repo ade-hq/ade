@@ -177,13 +177,12 @@ export function PermissionField(props: {
 }) {
   const words = strings.rolePermission;
   const id = createUniqueId();
-  const lines = () => {
-    const full = props.value === "full";
-    const own = takesPermission(props.client)
-      ? full
-        ? fullAccessLines(props.client)
-        : []
-      : [words.unavailable];
+  const warnings = () =>
+    props.value === "full" && takesPermission(props.client)
+      ? fullAccessLines(props.client)
+      : [];
+  const hints = () => {
+    const own = takesPermission(props.client) ? [] : [words.unavailable];
     return props.note && !own.includes(props.note) ? [...own, props.note] : own;
   };
   return (
@@ -199,9 +198,10 @@ export function PermissionField(props: {
         value={props.value}
         busy={props.busy}
         describedBy={
-          lines()
-            .map((_, index) => `${id}-${String(index)}`)
-            .join(" ") || undefined
+          [
+            ...(warnings().length ? [`${id}-warning`] : []),
+            ...hints().map((_, index) => `${id}-${String(index)}`),
+          ].join(" ") || undefined
         }
         options={(["default", "full"] as const).map((value) => ({
           value,
@@ -210,7 +210,12 @@ export function PermissionField(props: {
         }))}
         onChange={props.change}
       />
-      <For each={lines()}>
+      <Show when={warnings().length}>
+        <div id={`${id}-warning`} class="role-permission-warning">
+          <For each={warnings()}>{(line) => <span>{line}</span>}</For>
+        </div>
+      </Show>
+      <For each={hints()}>
         {(line, index) => (
           <span id={`${id}-${String(index())}`} class="worktree-sandbox-hint">
             {line}
