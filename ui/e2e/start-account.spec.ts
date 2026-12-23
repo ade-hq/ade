@@ -110,7 +110,7 @@ type Setup = FixtureBuild & {
   roles: Common_AdapterRole[];
   terminal: Common_Terminal;
   previews: Previews;
-  /** Answer the first relaunches, one each; the later ones wait for good. */
+  /** Answer the first starts and relaunches, one each; the later ones wait for good. */
   refusals?: Refusal[];
   /** The previews after the first refusal, when it changes them. */
   after?: Previews;
@@ -254,7 +254,6 @@ function bridge(setup: Setup) {
           parts: [],
         });
       case "agent.start":
-        return;
       case "agent.relaunch": {
         const refusal = refusals.shift();
         if (!refusal) return;
@@ -335,6 +334,7 @@ async function open(
   width: number,
   scene: Pick<Setup, "previews" | "refusals" | "after" | "naming">,
   tab = "terminals",
+  running = true,
 ) {
   const source = terminals[0]!;
   const agent = source.agent!;
@@ -346,7 +346,7 @@ async function open(
     roles: roles.filter((role) => role.id === agent.role_id),
     terminal: {
       ...source,
-      state: "running",
+      state: running ? "running" : "exited",
       generation: 2,
       title: "Worker 1",
       accounts: [
@@ -460,6 +460,8 @@ async function expectOwnHeight(refusal: Locator) {
   expect(shown).toBe(own);
 }
 
+const texts = ru.core.launchAccount;
+
 const refusedChoice: Refusal = {
   code: "account_unusable",
   details: {
@@ -531,7 +533,10 @@ for (const [language, width] of sizes) {
     await view.press(view.role.newSession);
     const refusal = page.locator(".launch-refusal");
     await expect(refusal).toContainText(
-      view.words.refused(chosen.label, view.words.reasons.limitUntil(until)),
+      view.words.refusedRunning(
+        chosen.label,
+        view.words.reasons.limitUntil(until),
+      ),
     );
     const byPlanButton = refusal.getByRole("button", {
       name: view.words.startByPlan(planned.label),
@@ -601,7 +606,7 @@ for (const [language, width] of sizes) {
     await view.press(view.role.newSession);
     const notice = page.locator(".launch-refusal");
     await expect(notice).toContainText(
-      view.words.changed(own.label, planned.label),
+      view.words.changedRunning(own.label, planned.label),
     );
     await notice.scrollIntoViewIfNeeded();
     await expectOwnHeight(notice);
@@ -647,7 +652,7 @@ for (const session of ["new", "resume"] as const) {
     // At once: no question about the running agent, and nothing sent.
     const refusal = page.locator(".launch-refusal");
     await expect(refusal).toContainText(
-      view.words.refused(chosen.label, reason),
+      view.words.refusedRunning(chosen.label, reason),
     );
     await expect(page.locator(".core-confirm")).toHaveCount(0);
     await expect(
@@ -683,7 +688,7 @@ test("A start by the plan whose account changed offers the new one", async ({
     .getByRole("button", { name: view.words.startByPlan(planned.label) })
     .click();
   await expect(refusal).toContainText(
-    view.words.changed(planned.label, own.label),
+    view.words.changedRunning(planned.label, own.label),
   );
   await expect(
     refusal.getByRole("button", { name: view.words.chooseAnother }),
@@ -705,6 +710,61 @@ test("A start by the plan whose account changed offers the new one", async ({
     by_plan: true,
     expect_account_id: own.id,
   });
+});
+
+for (const [refused, refusal, words] of [
+  [
+    "whose chosen account is refused",
+    refusedChoice,
+    texts.refused(chosen.label, texts.reasons.limitUntil(until)),
+  ],
+  [
+    "whose account changed",
+    accountChanged(own, planned),
+    texts.changed(own.label, planned.label),
+  ],
+] as const) {
+  test(`A stopped agent ${refused} did not start`, async ({ page }) => {
+    const view = await open(
+      page,
+      "ru",
+      1440,
+      { previews: byPlan, refusals: [refusal] },
+      "terminals",
+      false,
+    );
+    await page
+      .getByRole("button", { name: view.role.start, exact: true })
+      .click();
+    await expect(page.locator(".launch-refusal")).toContainText(words);
+    expect(await view.changed()).toEqual(["agent.relaunch"]);
+  });
+}
+
+test("A first start whose account changed did not start an agent", async ({
+  page,
+}) => {
+  const view = await open(
+    page,
+    "ru",
+    1440,
+    { previews: byPlan, refusals: [accountChanged(planned, own)] },
+    "agents",
+  );
+  const { roleForm, roster } = catalogs.ru.team;
+  await page.getByRole("button", { name: roster.add, exact: true }).click();
+  const form = page.getByRole("form", { name: roleForm.title });
+  await form
+    .getByRole("radio", { name: roleForm.areas.design, exact: true })
+    .check();
+  await form
+    .getByRole("button", { name: roster.live.startShort, exact: true })
+    .click();
+  // Another role's agent works in this project, and the words are about this one.
+  await expect(form.locator(".launch-refusal")).toContainText(
+    view.words.changed(planned.label, own.label),
+  );
+  expect(await view.changed()).toEqual(["agent.start"]);
 });
 
 test("The menu starts nothing until the core names the account", async ({

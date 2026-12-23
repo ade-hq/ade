@@ -196,18 +196,24 @@ export function changedAccount(error: unknown): string | undefined {
     : undefined;
 }
 
-/** A refusal about the account in words; undefined for every other error. */
-export function launchErrorText(error: unknown, name: Name) {
+/**
+ * A refusal about the account in words; undefined for every other error. `running`: the role's
+ * earlier agent works on.
+ */
+export function launchErrorText(error: unknown, name: Name, running = false) {
   const { reason, chosen_by, account_id, expected_account_id, ...rest } =
     details(error);
   if (typeof account_id !== "string") return undefined;
   if (chosen_by === "person")
-    return text.refused(
+    return (running ? text.refusedRunning : text.refused)(
       name(account_id),
       choiceReason(reason, rest.until ?? rest.resets_at ?? rest.retry_at),
     );
   return reason === "account_changed" && typeof expected_account_id === "string"
-    ? text.changed(name(expected_account_id), name(account_id))
+    ? (running ? text.changedRunning : text.changed)(
+        name(expected_account_id),
+        name(account_id),
+      )
     : undefined;
 }
 
