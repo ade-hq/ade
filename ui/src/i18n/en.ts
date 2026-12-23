@@ -1468,7 +1468,7 @@ export const en = {
       codexSetup: {
         missing: `The ${appName} hooks are missing from this Codex home.`,
         missingManaged: `${appName} cannot see this session: Codex runs without ${appName}'s hooks here. Update Codex to 0.178 or later and restart the agent: ${appName} passes its hooks to that Codex at the start.`,
-        approval_needed: `${appName} may not see this session: Codex is not running all of ${appName}'s hooks yet. In this agent's terminal, trust them when Codex asks, or type /hooks, then turn them on and trust them. If the agent is stopped, start it first; if you have already sent a message, start a new session after that.`,
+        approval_needed: `${appName} may not see what the agent is doing: Codex is not running all of ${appName}'s hooks. Start the agent if it is stopped, and trust the hooks when Codex asks in the terminal. If it does not ask, type /hooks, turn ${appName}'s hooks on, trust them and start a new session.`,
         approval_recorded: `Codex has saved an approval for the ${appName} hooks.`,
         unreadable: "The hook file could not be checked for this Codex home.",
         stopped: `The role is stopped. Dialogue will appear after you start the role and ${appName} confirms its session.`,
