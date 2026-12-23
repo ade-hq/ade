@@ -9,6 +9,7 @@ import {
   Switch,
   createEffect,
   createUniqueId,
+  onCleanup,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ApprovalRows, KeptConsents } from "../core/ApprovalRows";
@@ -59,6 +60,7 @@ export function WaitingOverview(props: {
       row.scrollIntoView({ block: "start" });
     },
   );
+  onCleanup(() => props.waiting.unmark());
   const shown = () =>
     waitingKinds.filter((kind) => {
       const { rows, failed } = waiting()[kind]();

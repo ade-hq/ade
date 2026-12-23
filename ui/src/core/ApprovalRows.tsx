@@ -33,6 +33,7 @@ import { ListPreview } from "../overview/parts";
 import { ChevronDown, ShieldIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
+import { NoticeMark } from "../waiting/NoticeMark";
 import {
   approvalTags,
   approvalWhat,
@@ -412,6 +413,7 @@ function ApprovalText(props: { text: string; truncated: boolean }) {
 /** Which rows are open, where the page keeps that: a notice opens one there. */
 interface Panels {
   isOpen(id: string): boolean;
+  isMarked(id: string): boolean;
   setOpen(id: string, open: boolean): void;
 }
 
@@ -434,6 +436,7 @@ function ApprovalRow(props: {
   const hintId = createUniqueId();
   const [own, setOwn] = createSignal(false);
   const open = () => props.panels?.isOpen(props.approval.id) ?? own();
+  const marked = () => props.panels?.isMarked(props.approval.id) ?? false;
   const toggle = () =>
     props.panels
       ? props.panels.setOpen(props.approval.id, !open())
@@ -537,6 +540,7 @@ function ApprovalRow(props: {
       data-approval={props.approval.id}
       data-waiting={props.waiting}
       data-open={open() ? "" : undefined}
+      data-from-notice={marked() ? "" : undefined}
     >
       <button
         type="button"
@@ -555,6 +559,9 @@ function ApprovalRow(props: {
               <For each={approvalTags(props.approval)}>
                 {(tag) => <span class="approval-tag">{tag}</span>}
               </For>
+              <Show when={marked()}>
+                <NoticeMark />
+              </Show>
             </span>
           </span>
           <span class="approval-what">{what()}</span>
