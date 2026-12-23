@@ -914,11 +914,23 @@ for (const width of [390, 1024, 1200, 1440])
         await expect(box).toBeInViewport({ ratio: 0.95 });
         // It lies over the screen, so the program's grid does not change.
         expect(await settled()).toEqual(before);
-        const { height } = (await screen.boundingBox())!;
-        await screen.hover({ position: { x: 24, y: height - 24 } });
-        await expect(screen.locator(".scrollbar.vertical")).toHaveClass(
-          /\bvisible\b/,
-        );
+        // xterm shows its scrollbar while the pointer is over the rows, which
+        // end above the frame's bottom by the part of a row that does not fit.
+        // The row right under the notice needs no scroll of the page either.
+        const rows = screen.locator(".xterm-screen");
+        const over = (await box.boundingBox())!;
+        const { y } = (await rows.boundingBox())!;
+        await rows.hover({
+          position: { x: 24, y: over.y + over.height - y + 9 },
+        });
+        const scrollbar = screen.locator(".scrollbar.vertical");
+        await expect(scrollbar).toHaveClass(/\bvisible\b/);
+        // The Russian notice reaches the scrollbar at every width; the English
+        // one is too short for that at 1440 px.
+        if (locale === "ru") {
+          const track = (await scrollbar.boundingBox())!;
+          expect(over.x + over.width).toBeGreaterThan(track.x + track.width);
+        }
         // The scrollbar runs under the notice's right end, not over it.
         expect(
           await box.evaluate((element) => {
