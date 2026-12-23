@@ -61,7 +61,7 @@ export function FilePages<File extends ChangeFile>(props: {
       <For each={props.pages[props.page]}>
         {({ file, lines }) => (
           <section class="tc-file">
-            <h5>
+            <h5 class="tc-scroll" tabindex="0">
               <Show when={!props.folder?.(file)}>{t()[file.status]} · </Show>
               <bdi translate="no">{fileName(file)}</bdi>
             </h5>
