@@ -239,10 +239,11 @@ impl Tree {
     }
 
     /// Blocking, bounded by 1 s. Control 3.3: `pid` is inside when it, or one of its parents, is
-    /// the root or a process of the root's session, and every process on that line started no
-    /// earlier than the root. `None`: `pid` is gone or a zombie, a parent was reused during the
-    /// walk, or the walk passed its bound.
-    fn contains(&self, pid: u32) -> Option<bool> {
+    /// the root, a process of the root's session, or a process started with every one of
+    /// `variables`, and every process on that line started no earlier than the root. A failed
+    /// read of the variables finds nothing. `None`: `pid` is gone or a zombie, a parent was reused
+    /// during the walk, or the walk passed its bound.
+    fn contains(&self, pid: u32, variables: &[(&str, &str)]) -> Option<bool> {
         let root = self.identity.pid;
         let deadline = Instant::now() + MEMBERS_BOUND;
         let mut current = ProcInfo::read(pid).ok().filter(|info| info.alive)?;
@@ -250,7 +251,9 @@ impl Tree {
             if current.started < self.started {
                 return Some(false);
             }
-            if (current.pid == root && current.started == self.started) || current.in_session(root)
+            if (current.pid == root && current.started == self.started)
+                || current.in_session(root)
+                || started_with(current.pid, variables)
             {
                 return Some(true);
             }
@@ -553,7 +556,11 @@ impl ProcessTree for ProcessHandle {
     }
 
     fn contains(&self, pid: u32) -> Option<bool> {
-        self.tree.contains(pid)
+        self.tree.contains(pid, &[])
+    }
+
+    fn contains_started_with(&self, pid: u32, variables: &[(&str, &str)]) -> Option<bool> {
+        self.tree.contains(pid, variables)
     }
 
     fn members(&self) -> Result<Members, PlatformError> {
@@ -857,4 +864,20 @@ impl ProcessSupervisor for Host {
         // SAFETY: getuid has no preconditions and cannot fail.
         UserId::Uid(unsafe { libc::getuid() })
     }
+}
+
+/// Control 3.3: whether `pid` was started with every one of `variables`. None asked, or a
+/// failed read, is `false`: the variables only find a process of a tab.
+fn started_with(pid: u32, variables: &[(&str, &str)]) -> bool {
+    if variables.is_empty() {
+        return false;
+    }
+    let Some(found) = super::identity::start_variables(pid) else {
+        return false;
+    };
+    variables.iter().all(|&(name, value)| {
+        found
+            .iter()
+            .any(|(found_name, found_value)| found_name == name && found_value == value)
+    })
 }

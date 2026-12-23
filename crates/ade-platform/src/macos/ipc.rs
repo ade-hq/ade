@@ -16,8 +16,9 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::UnixStream;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
+use super::identity::unique_ids;
 use super::kqueue::cloexec;
-use super::libproc::positive_pid;
+use super::libproc::{ProcInfo, positive_pid};
 use crate::unix::{process, socket};
 use crate::{
     BoxFuture, EndpointAddress, InstanceGuard, IpcConnection, IpcListener, LocalIpc, NativeContext,
@@ -36,6 +37,11 @@ pub(super) fn local_ipc(
         paths: paths.clone(),
         uid,
         open: Arc::default(),
+        owners: Owners {
+            core: std::process::id(),
+            desktop: desktop_program(),
+            launchd: unique_ids(1).map(|ids| ids.own),
+        },
     }))
 }
 
@@ -43,6 +49,29 @@ struct MacIpc {
     paths: Arc<dyn Paths>,
     uid: u32,
     open: OpenPeers,
+    owners: Owners,
+}
+
+/// What tells the owner's callers apart (control 3.3), read once at start-up.
+struct Owners {
+    /// The core's own process.
+    core: u32,
+    /// The desktop program of the same installation: `ade-desktop` beside the core's program.
+    /// `None` when the core's folder cannot be read.
+    desktop: Option<PathBuf>,
+    /// The unique id of `launchd`. `None` when it cannot be read; then no line reaches the
+    /// owner through `launchd`.
+    launchd: Option<u64>,
+}
+
+/// The bound of one walk of a peer's line.
+const LINE_BOUND: Duration = Duration::from_secs(1);
+
+/// `proc_pidpath` names a program's real path, so the folder is resolved once here.
+fn desktop_program() -> Option<PathBuf> {
+    let core = crate::portable::paths::own_exe().ok()?;
+    let folder = core.parent()?.canonicalize().ok()?;
+    Some(folder.join(crate::portable::names::DESKTOP_EXE))
 }
 
 /// The audit token of every connection the listener accepted and the core still holds
@@ -242,6 +271,42 @@ impl LocalIpc for MacIpc {
             .iter()
             .filter(|peer| peer.pid == pid)
             .all(|peer| *peer == live)
+    }
+
+    /// Control 3.3. Each step first asks whether the process is the core or runs the desktop
+    /// program, which needs no unique id: the window is known by its path, also when the old
+    /// window started it and exited. At `launchd` the line belongs to the owner only when
+    /// `launchd` started the last process; one it adopted names the parent that ended.
+    fn reaches_owner(&self, pid: u32) -> bool {
+        let deadline = std::time::Instant::now() + LINE_BOUND;
+        let Some(mut current) = ProcInfo::read(pid).ok().filter(|info| info.alive) else {
+            return false;
+        };
+        loop {
+            if current.pid == self.owners.core {
+                return true;
+            }
+            if self.owners.desktop.is_some() && current.executable() == self.owners.desktop {
+                return true;
+            }
+            if current.parent <= 1 {
+                return self.owners.launchd.is_some_and(|launchd| {
+                    unique_ids(current.pid).is_some_and(|ids| ids.starter == launchd)
+                });
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            let Ok(parent) = ProcInfo::read(current.parent) else {
+                return false;
+            };
+            // A parent younger than its child holds a pid that its real parent gave up
+            // during the walk.
+            if parent.started > current.started {
+                return false;
+            }
+            current = parent;
+        }
     }
 
     fn connect(&self, timeout: Duration) -> BoxFuture<'_, Result<IpcConnection, PlatformError>> {

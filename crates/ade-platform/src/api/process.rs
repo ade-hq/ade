@@ -29,6 +29,12 @@ pub trait ProcessTree: Send + Sync {
     fn contains(&self, _pid: u32) -> Option<bool> {
         None
     }
+    /// `contains`, where on macOS a process on the line that was started with every one of
+    /// `variables` is inside too (control 3.3). The variables only find a member, never prove
+    /// that the unit is empty. Systems that do not read them answer `contains`.
+    fn contains_started_with(&self, pid: u32, _variables: &[(&str, &str)]) -> Option<bool> {
+        self.contains(pid)
+    }
     /// Blocking, bounded by 1 s. Live members, the root included while it lives. Past the bound:
     /// what was found so far, with `complete: false`.
     fn members(&self) -> Result<Members, PlatformError>;

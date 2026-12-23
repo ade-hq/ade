@@ -38,6 +38,14 @@ pub trait LocalIpc: Send + Sync {
     fn same_peer_process(&self, _pid: u32) -> bool {
         true
     }
+    /// Blocking, bounded by 1 s. Whether the line of `pid` and its parents belongs to one of the
+    /// owner's callers (control 3.3): on macOS it runs this installation's desktop program,
+    /// reaches the core's own process, or reaches `launchd` through a process `launchd` started.
+    /// The core asks it only for a peer outside every role tab. A failed read answers `false`.
+    /// Other systems answer `true`.
+    fn reaches_owner(&self, _pid: u32) -> bool {
+        true
+    }
 }
 
 pub trait IpcListener: Send {
