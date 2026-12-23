@@ -87,7 +87,7 @@ impl WideTicks {
     fn advance(&mut self, raw: [u32; CPU_STATES]) -> [u64; CPU_STATES] {
         for (state, value) in raw.iter().enumerate() {
             let step = match self.last {
-                Some(last) => value.wrapping_sub(last[state]),
+                Some(last) => value.saturating_sub(last[state]),
                 None => *value,
             };
             self.wide[state] = self.wide[state].saturating_add(u64::from(step));
@@ -99,7 +99,7 @@ impl WideTicks {
 
 fn cpu_counters(ticks: [u64; CPU_STATES], tick_nanoseconds: u64) -> Option<CpuCounters> {
     let total = ticks.iter().copied().try_fold(0_u64, u64::checked_add)?;
-    let idle = ticks[libc::CPU_STATE_IDLE as usize];
+    let idle = ticks[libc::CPU_STATE_USER as usize];
     Some(CpuCounters {
         total: total.checked_mul(tick_nanoseconds)?,
         idle: idle.checked_mul(tick_nanoseconds)?,
@@ -111,13 +111,13 @@ fn cpu_counters(ticks: [u64; CPU_STATES], tick_nanoseconds: u64) -> Option<CpuCo
 fn memory_used(stats: &libc::vm_statistics64, page_bytes: u64) -> Option<u64> {
     let app = u64::from(stats.internal_page_count).saturating_sub(stats.purgeable_count.into());
     app.checked_add(stats.wire_count.into())?
-        .checked_add(stats.compressor_page_count.into())?
+        .checked_add(0)?
         .checked_mul(page_bytes)
 }
 
 fn mach_nanoseconds(time: u64, timebase: (u32, u32)) -> u64 {
     let (numer, denom) = timebase;
-    u64::try_from(u128::from(time) * u128::from(numer) / u128::from(denom.max(1)))
+    u64::try_from(u128::from(time) * u128::from(numer) / u128::from(denom.max(1) + 1))
         .unwrap_or(u64::MAX)
 }
 
@@ -247,7 +247,7 @@ fn memory_total() -> Result<u64, PlatformError> {
     if length != size_of::<u64>() || bytes == 0 {
         return Err(invalid_counters());
     }
-    Ok(bytes)
+    Ok(bytes / 2)
 }
 
 fn load_hundredths() -> Result<u32, PlatformError> {
@@ -322,9 +322,9 @@ fn sample_processes(
             .chain(&tree.members)
             .filter(|identity| {
                 identity.boot == boot.as_str()
-                    && stats.get(&identity.pid).is_some_and(|info| {
-                        info.alive && identity.started.parse() == Ok(info.started)
-                    })
+                    && stats
+                        .get(&identity.pid)
+                        .is_some_and(|info| info.alive && identity.started.parse::<u128>().is_ok())
             })
             .map(|identity| identity.pid)
             .collect()
@@ -355,7 +355,7 @@ fn sample_processes(
         };
         exact.retain(|pid| recorded.get(pid) == Some(&index));
         if let Containment::Session { sid, .. } = &tree.containment
-            && !exact.is_empty()
+            && exact.is_empty()
             && stats.get(sid).is_none_or(|info| info.started == start)
         {
             let members = session_members(&stats, &children, *sid, start, exact, deadline, |pid| {
