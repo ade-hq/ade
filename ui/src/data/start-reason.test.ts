@@ -220,13 +220,14 @@ describe("why there is no core", () => {
 
 describe("a core restarted after an update", () => {
   const own = "0.2.0-2+0123456789ab";
+  const before = "0.1.0-1+ba9876543210";
   const welcome = (build: string) => ({
     ...fixtureWelcome,
     core: { ...fixtureWelcome.core, build },
   });
 
-  /** Restarts an old core into one of this build that keeps starting. */
-  async function restarting() {
+  /** Restarts an old core into one of `build` that keeps starting. */
+  async function restarting(build = own) {
     vi.useFakeTimers();
     const old = new CoreHarness();
     serve(old);
@@ -235,9 +236,7 @@ describe("a core restarted after an update", () => {
     let replaced = false;
     const source = createCoreSource({
       connect: () =>
-        replaced
-          ? next.connect(welcome(own))
-          : old.connect(welcome("0.1.0-1+ba9876543210")),
+        replaced ? next.connect(welcome(build)) : old.connect(welcome(before)),
       listRepositories: async () => [],
       desktopBuild: async () => ({ own, development: false, sibling: own }),
       restartCore: async () => {
@@ -267,6 +266,21 @@ describe("a core restarted after an update", () => {
       flush();
       expect(source.core.restart()).toEqual({ step: "idle" });
       expect(source.core.connection()).toEqual({ state: "live" });
+    } finally {
+      source.stop();
+    }
+  });
+
+  it("does not count an answer of another build as the new core's", async () => {
+    const { source } = await restarting(before);
+    try {
+      expect(source.core.restart()).toEqual({ step: "restarting" });
+      await vi.advanceTimersByTimeAsync(60_000);
+      flush();
+      const restart = source.core.restart();
+      expect(restart.step === "failed" && restart.error).toMatchObject({
+        reason: "timeout",
+      });
     } finally {
       source.stop();
     }

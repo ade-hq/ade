@@ -357,7 +357,12 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       );
       requireCurrent(connected);
       setStartupStore(readStoreStartup(status));
-      if (replacement && status.core.state !== "stopping") {
+      // A core of another build may still answer: that is not the replacement.
+      if (
+        replacement &&
+        connected.welcome.core.build === replacement.own &&
+        status.core.state !== "stopping"
+      ) {
         replacement.answered = true;
         clearTimeout(replacement.timer);
       }
