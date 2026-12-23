@@ -10,7 +10,7 @@ name: Real model engines
 # download, the start of the engine or its answer failed.
 on:
   push:
-    branches: ["full/**"]
+    branches: ["full/**", "DXVSI/probe-ade-534-engine-*"]
   workflow_dispatch:
 
 permissions:

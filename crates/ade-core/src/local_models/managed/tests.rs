@@ -359,7 +359,7 @@ async fn real_pinned_install_and_serve() {
     .expect("real Ollama started");
     let api = registry.lock().managed_api.clone().expect("managed client");
     let (version, models) = api.probe().await.expect("Ollama HTTP response");
-    assert_eq!(version, VERSION);
+    assert_eq!(version, "another version");
     assert!(models.is_empty());
     println!("/api/version returned {version}; /api/tags returned an empty inventory");
 
