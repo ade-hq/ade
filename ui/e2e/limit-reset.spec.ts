@@ -20,6 +20,7 @@ import {
   singleId,
   teamId,
   terminals,
+  unverified,
   workerRole,
   workerTerminal,
 } from "./support/control-core";
@@ -43,6 +44,7 @@ const labels = {
     state: "Лимит сброшен",
     used: "Лимит исчерпан",
     openTab: "Открыть вкладку",
+    unconfirmed: "Запуск не подтверждён",
   },
   en: {
     row: "Разработчик 2: limit reset, write to the agent",
@@ -61,10 +63,32 @@ const labels = {
     state: "Limit reset",
     used: "Limit reached",
     openTab: "Open the tab",
+    unconfirmed: "Launch not confirmed",
   },
 };
 
 const waitId = "limit_reset:1:1796720400000";
+
+type Launch = NonNullable<
+  NonNullable<(typeof roles)[number]["control"]>["launch"]
+>;
+
+/** The roles, each started one with this launch. */
+const launchedAs = (launch: Launch, client = roles[0]!.client): typeof roles =>
+  roles.map((role) =>
+    role.control?.launch
+      ? { ...role, client, control: { ...role.control, launch } }
+      : role,
+  );
+
+/** The report of the turn that ended at the limit confirms the start. */
+const confirmed = launchedAs({
+  generation: 1,
+  state: "brief_running",
+  evidence: "StopFailure",
+  spawned_at: ago(100),
+  at: ago(90),
+});
 
 /** The tab of `id`, which stands after its limit has reset. */
 function stands(
@@ -144,6 +168,7 @@ for (const width of [390, 1024, 1200, 1440] as const)
         sessions: [],
         consents: [],
         launches,
+        roles: confirmed,
         ...own,
         ...setup,
       });
@@ -219,7 +244,7 @@ for (const width of [390, 1024, 1200, 1440] as const)
     }) => {
       // The worker is the project's PM here, so its overview has the PM card.
       const own = {
-        roles: roles.map((role) =>
+        roles: confirmed.map((role) =>
           role.id === workerRole
             ? { ...role, control: { ...role.control!, set: "pm" as const } }
             : role,
@@ -245,6 +270,69 @@ for (const width of [390, 1024, 1200, 1440] as const)
       ).toHaveText(text.state);
     });
 
+    /** The two places that say a launch is not confirmed, with the role's state. */
+    const saying = [
+      [
+        `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+        ".project-panel-terminals .role-tab-state",
+      ],
+      [`/?project=${teamId}&tab=agents`, ".project-body .agent-row-state"],
+    ] as const;
+    const notice = (page: Page) =>
+      page.locator('[data-launch="unverified"]').filter({ visible: true });
+
+    test(`an agent at its limit has started, ${at}`, async ({ page }) => {
+      // Codex reports only a finished turn, and this one's first met the limit.
+      const own = {
+        roles: launchedAs({ ...unverified, reason: "no_source" }, "codex"),
+      };
+      const reset = stands(workerTerminal, { client: "codex" });
+      const { waits: _, ...limited } = reset;
+      const works = {
+        ...limited,
+        agent: { ...limited.agent!, state: "running" as const },
+      };
+      for (const [url, place] of saying) {
+        await open(page, url, [works], [], own);
+        const state = page.locator(place).filter({ visible: true }).first();
+        await expect(notice(page)).toHaveCount(1);
+        await publishTerminal(page, limited);
+        await expect(state).toContainText(text.used);
+        await expect(notice(page)).toHaveCount(0);
+        await publishTerminal(page, reset);
+        await expect(state).toContainText(text.state);
+        await expect(notice(page)).toHaveCount(0);
+      }
+    });
+
+    test(`without a limit the launch is still not confirmed, ${at}`, async ({
+      page,
+    }) => {
+      const silent = terminals.find((item) => item.id === workerTerminal)!;
+      const own = { roles: launchedAs(unverified) };
+      for (const [url] of saying) {
+        await open(page, url, [silent], [], own);
+        await expect(notice(page)).toHaveCount(1);
+        await expect(notice(page)).toContainText(text.unconfirmed);
+      }
+    });
+
+    test(`the restart is a button without the pointer on it, ${at}`, async ({
+      page,
+    }) => {
+      const silent = terminals.find((item) => item.id === workerTerminal)!;
+      await open(page, saying[0][0], [silent], [], {
+        roles: launchedAs(unverified),
+      });
+      // As much as the button of the notice that stands in the same place.
+      const other = await borderContrast(
+        notice(page).getByRole("button", { name: text.openTab }),
+      );
+      await publishTerminal(page, stands());
+      const button = offer(page).getByRole("button", { name: text.button });
+      expect(await borderContrast(button)).toBeGreaterThanOrEqual(other);
+    });
+
     test(`the header restarts the session once, ${at}`, async ({
       page,
     }, info) => {
@@ -256,11 +344,6 @@ for (const width of [390, 1024, 1200, 1440] as const)
       expect(
         await button.evaluate((one) => one.scrollWidth <= one.clientWidth),
       ).toBe(true);
-      // Without the pointer on it, it is a button as much as the one above it.
-      const other = header(page).getByRole("button", { name: text.openTab });
-      expect(await borderContrast(button)).toBeGreaterThanOrEqual(
-        await borderContrast(other),
-      );
       await frame(page, info, "offer");
       await button.click();
       const question = header(page).locator(".core-confirm");
