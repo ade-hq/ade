@@ -346,6 +346,8 @@ impl Supervisor {
         // A runtime starts its own children while it gets ready, so the record is taken again
         // with every member before success is reported. Recovery after a core restart ends only
         // recorded identities.
+        let tree = running.tree.record().map_err(|_| Failure::Process)?;
+        running.slot.save(PROCESS, &Ownership::Recorded { tree })?;
         match which {
             StartPackage::Active => {}
             StartPackage::Staged => inventory.previous = inventory.active.replace(package),
