@@ -1019,9 +1019,10 @@ function checkBrowserShardGate(file, jobs) {
 // `quick` and `gate` see the unit matrix as one result, and a row or a step that is gone leaves
 // that result green. So the rows, and the tests each of them runs, are fixed here.
 const unitSuites = {
-  "core-library": ["bun run test:rust:core-library"],
+  "core-library": ["bun run test:rust:library"],
   workspace: ["bun run test:ui", "bun run test:rust:rest"],
-  features: ["bun run test:rust:loopback\nbun run test:rust:desktop-e2e"],
+  "loopback-library": ["bun run test:rust:loopback:library"],
+  features: ["bun run test:rust:loopback:rest\nbun run test:rust:desktop-e2e"],
 };
 
 function requireUnitSuites(jobs, aggregate) {
@@ -1067,36 +1068,40 @@ function checkUnitSuites(file, jobs, aggregate) {
     fail(file, error.message);
     return;
   }
-  const core = (step) => step.run === unitSuites["core-library"][0];
-  for (const [change, message] of [
-    [
-      ({ unit }) => {
-        const { matrix } = unit.strategy;
-        matrix.include = matrix.include.filter(
-          ({ suite }) => suite !== "core-library",
-        );
-      },
-      /must have exactly the suites/,
-    ],
-    [
-      ({ unit }) => {
-        unit.steps = unit.steps.filter((step) => !core(step));
-      },
-      /suite core-library must run exactly its own tests/,
-    ],
-    [
-      ({ unit }) => {
-        unit.steps.find(core)["continue-on-error"] = true;
-      },
-      /suite core-library must run exactly its own tests/,
-    ],
+  const changes = [
     [
       (changed) => {
         changed[aggregate].needs = ["plan", "check"];
       },
       /must need the unit jobs/,
     ],
-  ]) {
+  ];
+  for (const suite of ["core-library", "loopback-library"]) {
+    const own = (step) => step.run === unitSuites[suite][0];
+    const lost = new RegExp(`suite ${suite} must run exactly its own tests`);
+    changes.push(
+      [
+        ({ unit }) => {
+          const { matrix } = unit.strategy;
+          matrix.include = matrix.include.filter((row) => row.suite !== suite);
+        },
+        /must have exactly the suites/,
+      ],
+      [
+        ({ unit }) => {
+          unit.steps = unit.steps.filter((step) => !own(step));
+        },
+        lost,
+      ],
+      [
+        ({ unit }) => {
+          unit.steps.find(own)["continue-on-error"] = true;
+        },
+        lost,
+      ],
+    );
+  }
+  for (const [change, message] of changes) {
     const changed = structuredClone(jobs);
     change(changed);
     assert.throws(() => requireUnitSuites(changed, aggregate), message);

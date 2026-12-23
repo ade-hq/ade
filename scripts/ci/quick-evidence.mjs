@@ -15,9 +15,13 @@ const requiredSteps = {
     "Run the other Rust workspace tests",
     "Prove the local-test guard",
   ],
+  "Unit tests (core library, loopback)": [
+    "Build web assets",
+    "Run the core library's Rust loopback tests",
+  ],
   "Unit tests (loopback and desktop)": [
     "Build web assets",
-    "Run Rust loopback and desktop tests",
+    "Run the other Rust loopback tests and the desktop tests",
   ],
   quick: ["Require the quick lane to pass"],
 };

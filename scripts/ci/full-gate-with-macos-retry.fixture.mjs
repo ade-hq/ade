@@ -110,16 +110,21 @@ for (const [runId, macOSId] of [
   });
 
   test(`run ${runId}: no retry when a unit job failed or was cancelled`, () => {
-    // The recorded runs predate the core library's own job.
+    // The recorded runs predate the core library's own jobs.
     const unit = jobs.find((job) => job.name === "Unit tests");
-    const core = { ...unit, id: 1, name: "Unit tests (core library)" };
-    assert.equal(selectUnassignedMacOS([...jobs, core], attempt), macOS);
-    for (const conclusion of ["failure", "cancelled", "timed_out", null])
-      assert.equal(
-        selectUnassignedMacOS([...jobs, { ...core, conclusion }], attempt),
-        undefined,
-        String(conclusion),
-      );
+    for (const name of [
+      "Unit tests (core library)",
+      "Unit tests (core library, loopback)",
+    ]) {
+      const library = { ...unit, id: 1, name };
+      assert.equal(selectUnassignedMacOS([...jobs, library], attempt), macOS);
+      for (const conclusion of ["failure", "cancelled", "timed_out", null])
+        assert.equal(
+          selectUnassignedMacOS([...jobs, { ...library, conclusion }], attempt),
+          undefined,
+          `${name}: ${conclusion}`,
+        );
+    }
   });
 
   test(`run ${runId}: retry with GitHub's unexpanded matrix names`, () => {

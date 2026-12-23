@@ -100,6 +100,8 @@ jobs:
             name: Unit tests (core library)
           - suite: workspace
             name: Unit tests
+          - suite: loopback-library
+            name: Unit tests (core library, loopback)
           - suite: features
             name: Unit tests (loopback and desktop)
     steps:
@@ -133,20 +135,24 @@ jobs:
         run: bun run test:ui
       - name: Build web assets
         run: bun run build
-      # The two parts of `test:rust`: together they run each of its tests once.
+      # `test:rust` and `test:rust:loopback` run in two parts each, every test in one of them.
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
         timeout-minutes: 14
-        run: bun run test:rust:core-library
+        run: bun run test:rust:library
       - name: Run the other Rust workspace tests
         if: matrix.suite == 'workspace'
         timeout-minutes: 17
         run: bun run test:rust:rest
-      - name: Run Rust loopback and desktop tests
+      - name: Run the core library's Rust loopback tests
+        if: matrix.suite == 'loopback-library'
+        timeout-minutes: 13
+        run: bun run test:rust:loopback:library
+      - name: Run the other Rust loopback tests and the desktop tests
         if: matrix.suite == 'features'
         timeout-minutes: 20
         run: |
-          bun run test:rust:loopback
+          bun run test:rust:loopback:rest
           bun run test:rust:desktop-e2e
       # ADE-86: with a marker file in a temporary HOME and CI unset, as on the owner's workstation,
       # every test entry point refuses, and the escape lets through one named script or spec.

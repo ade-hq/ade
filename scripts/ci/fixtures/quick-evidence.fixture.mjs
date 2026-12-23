@@ -36,9 +36,13 @@ const jobs = Object.entries({
     "Run the other Rust workspace tests",
     "Prove the local-test guard",
   ],
+  "Unit tests (core library, loopback)": [
+    "Build web assets",
+    "Run the core library's Rust loopback tests",
+  ],
   "Unit tests (loopback and desktop)": [
     "Build web assets",
-    "Run Rust loopback and desktop tests",
+    "Run the other Rust loopback tests and the desktop tests",
   ],
   quick: ["Require the quick lane to pass"],
 }).map(([name, steps]) => ({
@@ -93,7 +97,8 @@ test("reused quick checks and full checks have the same commands and step limits
         "Build web assets",
         "Run the core library's Rust tests",
         "Run the other Rust workspace tests",
-        "Run Rust loopback and desktop tests",
+        "Run the core library's Rust loopback tests",
+        "Run the other Rust loopback tests and the desktop tests",
         "Prove the local-test guard",
       ],
     ],
@@ -136,7 +141,7 @@ test("require a successful push from the exact branch, commit and workflow", () 
 test("a docs-only result, missing job, skipped step or partial listing cannot replace checks", () => {
   assert.equal(evidence(run, jobs, jobs.length + 1), "");
   const units = jobs.filter(({ name }) => name.startsWith("Unit tests"));
-  assert.equal(units.length, 3);
+  assert.equal(units.length, 4);
   for (const unit of units) {
     assert.equal(
       evidence(
@@ -181,7 +186,7 @@ test("the quick job is green only when every unit job passed or the lane has non
     assert.ok(!passes("quick", "success", unit), unit);
 });
 
-test("the two parts of the Rust tests cover each target once", () => {
+test("the parts of the Rust tests cover each target once", () => {
   const target = (name, kind, more = {}) => ({
     name,
     kind: [kind],
@@ -208,8 +213,9 @@ test("the two parts of the Rust tests cover each target once", () => {
     { name: "app", targets: [target("app", "bin")] },
   ];
   const features = ["--features", "ade-core/sandbox"];
+  const loopback = ["-p", "ade-core", "--features", "test-loopback,sandbox"];
   assert.deepEqual(rustTestCommands({ packages }), {
-    "core-library": [["-p", "ade-core", "-p", "app", ...features, "--lib"]],
+    library: [["-p", "ade-core", "-p", "app", ...features, "--lib"]],
     rest: [
       [
         "--workspace",
@@ -222,6 +228,17 @@ test("the two parts of the Rust tests cover each target once", () => {
       ],
       ["--workspace", ...features, "--doc"],
       ["-p", "other", "--lib"],
+    ],
+    "loopback-library": [[...loopback, "--lib"]],
+    "loopback-rest": [
+      [
+        ...loopback,
+        "--bin=ade-core",
+        "--test=search",
+        "--test=replay",
+        "--test=create",
+      ],
+      [...loopback, "--doc"],
     ],
   });
 });

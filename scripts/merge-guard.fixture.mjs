@@ -70,12 +70,16 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
   );
 
   const guard = fileURLToPath(new URL("./merge-guard.mjs", import.meta.url));
-  const coreLibrary = "Unit tests (core library)";
+  const libraryJobs = [
+    "Unit tests (core library)",
+    "Unit tests (core library, loopback)",
+  ];
   const gateCheck = { id: 1, name: "gate" };
   const unitChecks = [
     { id: 2, name: "Unit tests" },
-    { id: 3, name: coreLibrary },
-    { id: 4, name: "Unit tests (loopback and desktop)" },
+    { id: 3, name: libraryJobs[0] },
+    { id: 4, name: libraryJobs[1] },
+    { id: 5, name: "Unit tests (loopback and desktop)" },
   ];
   const hosted = {
     labels: ["ubuntu-24.04"],
@@ -145,16 +149,14 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
       error: "merge-guard: no gate check run on exact head: run the full gate",
     },
   ];
-  const noCoreLibrary = `merge-guard: gate run has no successful job "${coreLibrary}"`;
-  const withoutCoreLibrary = unitChecks.filter(
-    (check) => check.name !== coreLibrary,
-  );
+  const lacks = (name) =>
+    `merge-guard: gate run has no successful job "${name}"`;
   const quickUnits = unitChecks.map((check) => ({
     ...check,
     id: check.id + 10,
     suite: 2,
   }));
-  for (const [name, checks, error] of [
+  const jobCases = [
     [
       "a gate that skipped the unit jobs: the quick run has them",
       [
@@ -165,26 +167,37 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
       null,
     ],
     [
-      "a gate run without the core library's job, as before the split",
-      [gateCheck, ...withoutCoreLibrary],
-      noCoreLibrary,
-    ],
-    [
-      "the job the gate run lacks passed in another run only",
-      [gateCheck, ...withoutCoreLibrary, ...quickUnits],
-      noCoreLibrary,
+      "a gate run from before the core library had its own jobs",
+      [
+        gateCheck,
+        ...unitChecks.filter(({ name }) => !libraryJobs.includes(name)),
+      ],
+      lacks(libraryJobs[0]),
     ],
     [
       "a gate run with only the core library's job",
       [gateCheck, unitChecks[1]],
-      'merge-guard: gate run has no successful job "Unit tests"',
+      lacks("Unit tests"),
     ],
-    ...["failure", "cancelled", "skipped"].map((conclusion) => [
-      `the core library's job ended as ${conclusion}`,
-      [gateCheck, ...withoutCoreLibrary, { ...unitChecks[1], conclusion }],
-      noCoreLibrary,
-    ]),
-  ])
+  ];
+  for (const library of libraryJobs) {
+    const own = unitChecks.find(({ name }) => name === library);
+    const others = [gateCheck, ...unitChecks.filter((check) => check !== own)];
+    jobCases.push(
+      [`${library} is missing`, others, lacks(library)],
+      [
+        `${library} is missing and passed in another run only`,
+        [...others, ...quickUnits],
+        lacks(library),
+      ],
+      ...["failure", "cancelled", "skipped"].map((conclusion) => [
+        `${library} ended as ${conclusion}`,
+        [...others, { ...own, conclusion }],
+        lacks(library),
+      ]),
+    );
+  }
+  for (const [name, checks, error] of jobCases)
     cases.push({ name, fixture: { ...hosted, checks }, error });
   for (const { name, fixture, error } of cases) {
     await t.test(name, () => {
