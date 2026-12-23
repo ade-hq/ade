@@ -124,13 +124,13 @@ Only Claude Code has a dialogue of adehq's.
 
 Steps 1 to 3 are for every role that stands at its limit, with the recovery switch or without it. Otherwise Limits, the choice of an account and the wait would go on saying that the limit is used up after it has reset.
 
-1. At the limit the core reads the account. The latest reset of the reached windows is the one it waits for. Without a reached window, as after a short 429, or without a date, there is nothing to prove.
-2. From that time it reads again, with the probe delays below. A reading taken after the reset that shows room is the proof. A later date moves the wait.
+1. At the limit the core reads the account. The latest reset of the reached windows is the one it waits for; where Codex marks both windows of a limit, the one at 100% counts. Without a reached window, as after a short 429, or without a date, there is nothing to prove.
+2. From that time it reads again, with the probe delays below. A reading taken after the reset that shows room is the proof: no window is used up, and each awaited window is gone or has a reset of its own later than the awaited one. The same figures with a new time of reading prove nothing, since a reader can repeat what it has kept. A window without a reset date is gone too: nobody has used it since. The status line has no windows of single models, so it says nothing about them. A later date moves the wait.
 3. 60 seconds after the proof the agent still stands if the same generation is in the same `at_limit`, with no turn, move, handover or open request since. In a dialogue the transport is also idle, with nothing queued and no uncertain turn. The 60 seconds are those that waiting.md gives Claude Code.
 
 The switch decides only whether adehq writes to the agent by itself. The line in a dialogue needs the authority `ade` and the switch "After limit reset" on. Without them the role gets the wait `limit_reset` and, in a terminal, the same button, which the person presses. The line and the restart both need a verified binding, a subscription without overage and clear ceiling and share gates, checked right before each.
 
-Today a live role on a Claude account blocks the probe of that account, so a standing role would hide its own reset. accounts.md 4.3 allows the probe here. Claude Code on Windows has no probe and Qwen Code no reading that shows room, so nothing is proved there and the `limit` wait stays.
+Today a live role on a Claude account blocks the probe of that account, so a standing role would hide its own reset. accounts.md 4.3 allows the probe here; when it cannot run or fails, the session's last reading stays. Claude Code on Windows has no probe and Qwen Code no reading that shows room, so nothing is proved there and the `limit` wait stays.
 
 ### Dialogue: one line
 

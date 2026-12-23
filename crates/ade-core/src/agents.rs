@@ -24,6 +24,7 @@ pub mod memory;
 pub(crate) mod opencode;
 pub(crate) mod qwen;
 mod role_profile;
+pub(crate) mod standing;
 pub(crate) mod waits;
 
 use ade_platform::{PlatformConfig, Stage, hook_shell_command};
