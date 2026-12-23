@@ -63,14 +63,10 @@
   border-radius: var(--radius);
 }
 
-/* The CPU label stays neutral; only a GPU verified with live evidence is
-   green (ADE-24). */
+/* The CPU label and a GPU waiting for verification stay neutral; only a GPU
+   verified with live evidence is green (ADE-24). */
 .engines-facts [data-gpu="verified"] {
   color: var(--ok);
-}
-
-.engines-facts [data-gpu="verification_pending"] {
-  color: var(--warn);
 }
 
 .engines-refusal {

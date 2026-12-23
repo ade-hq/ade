@@ -1,10 +1,11 @@
 // ADE-24: the Engines block of Local models on fixture snapshots
 // (local-engines.md 2.1 to 2.4 and 7). Core sends no engine rows yet, so the
-// fake core below answers with one of four snapshots, chosen by the `engines`
+// fake core below answers with one of five snapshots, chosen by the `engines`
 // query parameter of the page address: Linux today with Ollama under adehq
 // installed and stopped, Windows with a second backend installing, Linux with
 // recorded GPU evidence, Windows with a second backend staged after a failed
-// start, and an older core without `engines`.
+// start, Linux with a choice of models while another row installs, and an
+// older core without `engines`.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import type { Args, Result } from "../src/ipc/wire";
@@ -13,7 +14,8 @@ import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 type View = Result<"local_models.get">;
 type Row = NonNullable<View["engines"]>[number];
 type Device = NonNullable<View["devices"]>[number];
-type Scenario = "linux" | "windows" | "verified" | "staged" | "older";
+type Scenario =
+  "linux" | "windows" | "verified" | "staged" | "choice" | "older";
 
 const reviewedCatalogue = JSON.parse(
   readFileSync(
@@ -89,6 +91,22 @@ function linuxRows(): Row[] {
   ];
 }
 
+/** Ollama under adehq, installed and stopped. */
+function managedOllama(): NonNullable<View["managed"]> {
+  return {
+    pin_version: "0.40.22",
+    download_bytes: 1_800_000_000,
+    installed_version: "0.40.22",
+    staged_version: null,
+    can_install: true,
+    can_rollback: false,
+    process: { state: "stopped" },
+    transition: null,
+    install: null,
+    failure: null,
+  };
+}
+
 const scenarios: Record<
   Exclude<Scenario, "older">,
   Pick<View, "engines" | "devices" | "managed" | "using_managed">
@@ -98,18 +116,7 @@ const scenarios: Record<
   linux: {
     engines: linuxRows(),
     devices: [radeonCard(radeon)],
-    managed: {
-      pin_version: "0.40.22",
-      download_bytes: 1_800_000_000,
-      installed_version: "0.40.22",
-      staged_version: null,
-      can_install: true,
-      can_rollback: false,
-      process: { state: "stopped" },
-      transition: null,
-      install: null,
-      failure: null,
-    },
+    managed: managedOllama(),
     using_managed: true,
   },
   windows: {
@@ -215,6 +222,44 @@ const scenarios: Record<
     ],
     devices: [radeonCard(radeon)],
   },
+  // vLLM is installed and verified on the card, so it offers a run with a
+  // choice of models, while Strata installs and keeps the page polling; the
+  // first start of Ollama under adehq failed.
+  choice: {
+    engines: [
+      row({
+        engine: "vllm",
+        backend: "rocm",
+        cpu_fallback: true,
+        gpu: "verified",
+        install: "installed",
+        version: "0.14.1",
+      }),
+      row({
+        engine: "strata",
+        backend: "hip",
+        gpu: "verification_pending",
+        install: "installing",
+        progress: {
+          phase: "downloading",
+          downloaded_bytes: 610_000_000,
+          total_bytes: 2_440_000_000,
+          failure: null,
+        },
+      }),
+      row({
+        engine: "ollama",
+        backend: "cpu",
+        cpu_fallback: true,
+        install: "installed",
+        version: "0.40.22",
+        process: "failed",
+      }),
+    ],
+    devices: [radeonCard(radeon)],
+    managed: managedOllama(),
+    using_managed: true,
+  },
 };
 
 function bridge(
@@ -262,7 +307,8 @@ function bridge(
     scenario === "linux" ||
     scenario === "windows" ||
     scenario === "verified" ||
-    scenario === "staged"
+    scenario === "staged" ||
+    scenario === "choice"
       ? setup.scenarios[scenario]
       : {};
   const local: View = {
@@ -279,7 +325,8 @@ function bridge(
     ...engines,
   };
   const actions: Args<"local_models.action">[] = [];
-  Object.assign(window, { adeEngineActions: actions });
+  const reads = { count: 0 };
+  Object.assign(window, { adeEngineActions: actions, adeEngineReads: reads });
 
   function engineRow(
     args: Extract<Args<"local_models.action">, { action: "engine" }>,
@@ -316,6 +363,12 @@ function bridge(
     }
     return local;
   }
+
+  // A Strata or vLLM process that was running exits.
+  window.addEventListener("ade-fixture-engine-exit", () => {
+    for (const target of local.engines ?? [])
+      if (target.process === "running") target.process = "failed";
+  });
 
   window.addEventListener("ade-fixture-engine-failure", () => {
     for (const target of local.engines ?? []) {
@@ -362,7 +415,10 @@ function bridge(
     }),
     "events.unsubscribe": () => ({ sub: 1 }),
     "terminal.list": () => ({ terminals: [] }),
-    "local_models.get": () => local,
+    "local_models.get": () => {
+      reads.count += 1;
+      return local;
+    },
     "local_models.action": modelAction,
   };
 
@@ -661,6 +717,10 @@ for (const viewport of sizes) {
         "value",
         "610000000",
       );
+      await expect(cuda.getByRole("progressbar")).toHaveAttribute(
+        "max",
+        "2440000000",
+      );
       await expect(cuda.getByText(word.downloading)).toBeVisible();
       await expect(cuda.getByText("0.3.1")).toHaveCount(0);
       await expect(cuda.getByRole("button")).toHaveText([word.cancel]);
@@ -723,6 +783,10 @@ test("an install for the CPU sends the engine action of its row and shows its pr
     "value",
     "1200000000",
   );
+  await expect(vllm.getByRole("progressbar")).toHaveAttribute(
+    "max",
+    "4800000000",
+  );
   await expect(vllm.getByRole("button")).toHaveText([words.ru.cancel]);
   const sent = await page.evaluate(
     () =>
@@ -756,7 +820,7 @@ test("each backend row shows its own install and failure, and only the active ro
     "installed",
   );
   await expect(hip.locator("[data-install]")).toHaveText(words.ru.installed);
-  await expect(hip.getByText(words.ru.version, { exact: true })).toBeVisible();
+  await expect(hip.locator("[data-version]")).toHaveText(words.ru.version);
   await expect(hip.locator("[data-process]")).toHaveAttribute(
     "data-process",
     "running",
@@ -768,9 +832,7 @@ test("each backend row shows its own install and failure, and only the active ro
     "staged",
   );
   await expect(cuda.locator("[data-install]")).toHaveText(words.ru.staged);
-  await expect(cuda.getByText(words.ru.version, { exact: true })).toHaveCount(
-    0,
-  );
+  await expect(cuda.locator("[data-version]")).toHaveCount(0);
   await expect(cuda.locator("[data-process]")).toHaveCount(0);
   await expect(cuda.getByRole("alert")).toHaveText(words.ru.readinessFailed);
 });
@@ -798,6 +860,7 @@ test("a row not verified on a GPU and without a CPU path says when it can be ins
   const strata = engineRow(block, "Strata");
   await expect(strata.getByRole("button")).toHaveCount(0);
   await expect(strata.locator("[data-gpu-wait]")).toHaveText(words.ru.gpuWait);
+  await expect(strata.locator("[data-gpu-wait]")).toBeVisible();
   await expect(engineRow(block, "vLLM").locator("[data-gpu-wait]")).toHaveCount(
     0,
   );
@@ -813,6 +876,8 @@ test("Ollama shows once: its row is inside its own block", async ({ page }) => {
   const facts = ollama.locator('.engines-hosted[data-engine="ollama"]');
   await expect(facts.getByText("Linux x86-64")).toBeVisible();
   await expect(facts.locator("[data-install]")).toHaveText(words.ru.installed);
+  await expect(body.locator('[data-engine="ollama"]')).toHaveCount(1);
+  await expect(ollama.locator('[data-engine="ollama"]')).toHaveCount(1);
 });
 
 test("an installed Ollama that is stopped is offered Start, not Install", async ({
@@ -822,6 +887,64 @@ test("an installed Ollama that is stopped is offered Start, not Install", async 
   const simple = await openSimple(body);
   const ollama = simple.getByRole("region", { name: words.ru.ollama });
   await expect(ollama.getByRole("button")).toHaveText([words.ru.startOllama]);
+  await expect(ollama.getByRole("button")).toBeEnabled();
+});
+
+test("an installed Ollama whose start failed is offered Start, not Install", async ({
+  page,
+}) => {
+  const { body } = await block390(page, "choice");
+  const simple = await openSimple(body);
+  const ollama = simple.getByRole("region", { name: words.ru.ollama });
+  await expect(ollama.getByRole("button")).toHaveText([words.ru.startOllama]);
+});
+
+test("the chosen model stays across a poll, and the run sends it", async ({
+  page,
+}) => {
+  const { block } = await block390(page, "choice");
+  const vllm = engineRow(block, "vLLM");
+  const second = await vllm.locator("option").nth(1).getAttribute("value");
+  expect(second).toBeTruthy();
+  await vllm.getByRole("combobox").selectOption(second ?? "");
+  const reads = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { adeEngineReads: { count: number } })
+          .adeEngineReads.count,
+    );
+  const before = await reads();
+  await expect.poll(reads).toBeGreaterThan(before + 1);
+  await expect(vllm.getByRole("combobox")).toHaveValue(second ?? "");
+  await vllm.getByRole("button", { name: words.ru.runGpu }).click();
+  const sent = await page.evaluate(
+    () =>
+      (window as unknown as { adeEngineActions: unknown[] }).adeEngineActions,
+  );
+  expect(sent).toContainEqual({
+    action: "engine",
+    engine: "vllm",
+    backend: "rocm",
+    command: { kind: "start", model: second },
+  });
+});
+
+test("a running Strata or vLLM row keeps the page polling, so its exit shows", async ({
+  page,
+}) => {
+  const { block } = await block390(page, "verified");
+  const vllm = engineRow(block, "vLLM");
+  await expect(vllm.locator("[data-process]")).toHaveAttribute(
+    "data-process",
+    "running",
+  );
+  await page.evaluate(() =>
+    dispatchEvent(new Event("ade-fixture-engine-exit")),
+  );
+  await expect(vllm.locator("[data-process]")).toHaveAttribute(
+    "data-process",
+    "failed",
+  );
 });
 
 test("identical cards are counted in the placement and in the device list", async ({
@@ -882,6 +1005,17 @@ test("the CPU label is neutral and only a GPU verified is green", async ({
   await expect(labels.locator('[data-cpu-fallback="yes"]')).toHaveCSS(
     "color",
     neutral,
+  );
+  const waiting = engineRow(
+    (await visit(page, "linux")).getByRole("region", {
+      name: words.ru.title,
+      exact: true,
+    }),
+    "vLLM",
+  ).locator(".engines-facts");
+  await expect(waiting.locator('[data-gpu="verification_pending"]')).toHaveCSS(
+    "color",
+    await color(waiting),
   );
 });
 

@@ -462,14 +462,16 @@ export function LocalModelsPage(props: { title: string }) {
       managedFailure(llamaRuntime()),
     );
   });
-  // ADE-24: a row that installs or changes state keeps the snapshot fresh.
+  // ADE-24: a row that installs, changes state or runs keeps the snapshot
+  // fresh, so a Strata or vLLM process that stops is seen like a managed one.
   const enginesWorking = createMemo(() =>
     Boolean(
       view()?.engines?.some(
         (row) =>
           row.install === "installing" ||
           installRunning(row.progress) ||
-          row.transition,
+          row.transition ||
+          row.process === "running",
       ),
     ),
   );

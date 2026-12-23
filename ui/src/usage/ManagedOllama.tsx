@@ -44,9 +44,10 @@ export function ManagedOllama(props: {
 }) {
   const install = () => props.engine.install;
   // The row carries the package store's state (local-engines.md 2.1): an
-  // installed Ollama that is stopped is offered Start, not Install (ADE-24).
-  const installedStopped = () =>
-    props.row?.install === "installed" && props.row.process === "stopped";
+  // installed Ollama that is not running, stopped or after a failed start, is
+  // offered Start, not Install (ADE-24).
+  const installedIdle = () =>
+    props.row?.install === "installed" && props.row.process !== "running";
   const running = () => props.engine.process.state === "running";
   const crashed = () => props.engine.process.state === "crashed";
   const staged = () => props.engine.staged_version;
@@ -111,7 +112,7 @@ export function ManagedOllama(props: {
           <Show
             when={
               props.engine.can_install &&
-              !installedStopped() &&
+              !installedIdle() &&
               !running() &&
               !crashed() &&
               !installing(install())
@@ -126,7 +127,7 @@ export function ManagedOllama(props: {
             </button>
           </Show>
           <Show
-            when={!running() && (installed() || staged() || installedStopped())}
+            when={!running() && (installed() || staged() || installedIdle())}
           >
             <button
               class="primary"
