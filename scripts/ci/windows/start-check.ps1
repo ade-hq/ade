@@ -115,14 +115,25 @@ function Invoke-UserStep([string] $step) {
         }
         # ADE's folders are closed to the runner's account, an administrator too.
         'look' {
+            $desktop = "$env:LOCALAPPDATA\ADE\logs\desktop.log"
+            if (Test-Path $desktop) { 'desktop.log:'; Get-Content $desktop -Tail 60 -Encoding utf8 }
+            else { "there is no $desktop" }
+            foreach ($log in @(Get-ChildItem "$env:LOCALAPPDATA\ADE" -Recurse -Filter '*.log' -ErrorAction Ignore | Where-Object Name -ne 'desktop.log')) {
+                "$($log.Name), $($log.Length) bytes:"
+                Get-Content $log.FullName -Tail 20 -Encoding utf8
+            }
+            # Names only: the web view's own files are its database.
             foreach ($folder in "$env:LOCALAPPDATA\ADE", "$env:LOCALAPPDATA\io.github.dxvsi.ade") {
                 if (-not (Test-Path $folder)) { "there is no $folder"; continue }
-                Get-ChildItem $folder -Recurse -Depth 2 | ForEach-Object { '{0:HH:mm:ss} {1}' -f $_.LastWriteTimeUtc, $_.FullName }
+                Get-ChildItem $folder -Recurse -Depth 1 | Select-Object -First 40 | ForEach-Object { '{0:HH:mm:ss} {1}' -f $_.LastWriteTimeUtc, $_.FullName }
             }
-            foreach ($log in @(Get-ChildItem "$env:LOCALAPPDATA\ADE", "$env:LOCALAPPDATA\io.github.dxvsi.ade" -Recurse -Filter '*.log' -ErrorAction Ignore)) {
-                "$($log.Name), $($log.Length) bytes:"
-                Get-Content $log.FullName -Tail 40 -Encoding utf8
-            }
+        }
+        # Only when no start failed: the message as ADE's second process shows it.
+        'message' {
+            $process = Start-Process "$env:LOCALAPPDATA\adehq\ade-desktop.exe" -PassThru -ArgumentList '--start-failed', "`"$env:LOCALAPPDATA\ADE\logs\desktop.log`""
+            $null = $process.SafeHandle
+            $process.WaitForExit()
+            "the process of the message ended with exit code $($process.ExitCode)"
         }
         'core' {
             Start-Process "$env:LOCALAPPDATA\adehq\ade-core.exe" -ArgumentList '--service' -WorkingDirectory $env:TEMP -WindowStyle Hidden
@@ -355,9 +366,14 @@ function Save-Frame([string] $name, [IntPtr] $window) {
     finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
 
+# A failed start shows its message from a second process of the same program (ADE-480).
+function Test-Message([int] $id) {
+    [bool]((Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Ignore)?.CommandLine -match '--start-failed')
+}
+
 function Get-AdeWindow {
-    $process = Get-Process ade-desktop -ErrorAction Ignore | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-    if ($process) { $process }
+    Get-Process ade-desktop -ErrorAction Ignore |
+        Where-Object { $_.MainWindowHandle -ne 0 -and -not (Test-Message $_.Id) } | Select-Object -First 1
 }
 
 # Every process of the standard account, whoever its parent is.
@@ -472,51 +488,74 @@ function Stop-Ade {
     $null = Wait-For 'ADE did not end' 20 { -not (Get-Process ade-desktop, ade-core -ErrorAction Ignore) }
 }
 
+# The message of a failed start: its words, its frame, its button. The program that failed waits
+# for it, and so would the next start.
+function Close-Message([Diagnostics.Process] $process, [string] $name) {
+    try {
+        $box = Wait-For "process $($process.Id) shows no message" 10 {
+            [AdeDesk]::Windows($process.Id) | Where-Object Class -eq '#32770' | Select-Object -First 1
+        }
+        $items = @([AdeDesk]::Children($box.Handle))
+        Say "  THE MESSAGE of process $($process.Id), title '$($box.Text)': $(@($items | Where-Object Text | ForEach-Object { $_.Text -replace '\s+', ' ' }) -join ' | ')"
+        Start-Sleep -Milliseconds 500
+        Save-Frame $name $box.Handle
+        $button = $items | Where-Object Class -eq 'Button' | Select-Object -First 1
+        if ($button) { [AdeDesk]::Press($box.Handle, $button) }
+        if ($process.WaitForExit(5000)) { Say '  its button closed it' }
+        else { Say '  its button did not close it, the check ends that process'; $process.Kill() }
+    }
+    catch { Say "  $($_.Exception.Message)"; Stop-Process -Id $process.Id -Force -ErrorAction Ignore }
+}
+
+function Send-Ask([string] $step, [string] $out) {
+    Set-Content "$Shared\signin.new" "$step $out"
+    Move-Item "$Shared\signin.new" "$Shared\signin.ask"
+}
+
 # One start of ADE and all that can be seen of it. True: its window is there 20 s after it came.
 $script:Trials = 0
+$script:Told = $false
 function Test-Start([string] $how, [string] $step, [bool] $signedIn) {
     $script:Trials++
     $out = "trial-$script:Trials"
     $copies = @(Get-Process ade-desktop -ErrorAction Ignore).Count
     Say "TRIAL $script:Trials ${how}: $step; copies of ade-desktop before it: $copies"
     $since = [DateTime]::Now
-    if ($signedIn) {
-        Set-Content "$Shared\signin.new" "$step $out"
-        Move-Item "$Shared\signin.new" "$Shared\signin.ask"
-    }
+    if ($signedIn) { Send-Ask $step $out }
     else { $null = Start-AsUser $step; $out = $step }
     $seen = [Collections.Generic.HashSet[string]]::new()
+    $isMessage = @{}
     $came = $null
     $told = $false
-    $deadline = [DateTime]::UtcNow.AddSeconds(45)
     $lives = $false
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
     while (-not $lives -and [DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 100
-        $ade = Get-Process ade-desktop -ErrorAction Ignore | Select-Object -First 1
-        if (-not $ade) { if ($came -or (Get-Content "$Shared\$out.out.txt" -Raw -ErrorAction Ignore) -match 'exit code|at line') { break }; continue }
-        foreach ($window in [AdeDesk]::Windows($ade.Id)) {
-            if ($seen.Add("$($window.Class)|$($window.Text)")) {
-                # ADE's own message about a failed start (ADE-480) is a dialog, not its window.
-                $dialog = $window.Class -eq '#32770'
-                if (-not $came -and -not $dialog) { $came = [DateTime]::UtcNow }
+        $own = 0
+        foreach ($process in @(Get-Process ade-desktop -ErrorAction Ignore)) {
+            if (-not $isMessage.ContainsKey($process.Id)) { $isMessage[$process.Id] = Test-Message $process.Id }
+            if ($isMessage[$process.Id]) {
+                if (-not $told) { $told = $true; Close-Message $process "98-message-$script:Trials" }
+                continue
+            }
+            $own++
+            foreach ($window in [AdeDesk]::Windows($process.Id)) {
+                if (-not $seen.Add("$($window.Class)|$($window.Text)")) { continue }
+                if (-not $came -and $window.Class -ne '#32770') { $came = [DateTime]::UtcNow }
                 $words = @([AdeDesk]::Children($window.Handle) | Where-Object Text | ForEach-Object Text) -join ' | '
-                Say "  a window of ade-desktop: class $($window.Class), title '$($window.Text)', inside: $words"
-                if ($dialog) {
-                    $told = $true
-                    Start-Sleep -Milliseconds 500
-                    try { Save-Frame "98-message-$script:Trials" $window.Handle } catch { Say "  $($_.Exception.Message)" }
-                    $button = [AdeDesk]::Children($window.Handle) | Where-Object Class -eq 'Button' | Select-Object -First 1
-                    if ($button) { [AdeDesk]::Press($window.Handle, $button) }
-                }
+                Say "  a window of ade-desktop $($process.Id): class $($window.Class), title '$($window.Text)', inside: $words"
             }
         }
-        $lives = [bool](-not $told -and $came -and ([DateTime]::UtcNow - $came).TotalSeconds -ge 20)
+        $lives = [bool]($own -and -not $told -and $came -and ([DateTime]::UtcNow - $came).TotalSeconds -ge 20)
+        if (-not $own -and (Get-Content "$Shared\$out.out.txt" -Raw -ErrorAction Ignore) -match 'exit code|at line') { break }
     }
+    if ($told) { $script:Told = $true }
     Start-Sleep -Seconds 1
     Show-User $out
     $browsers = @(Get-Process msedgewebview2 -ErrorAction Ignore).Count
     Say "TRIAL $script:Trials ${how}: the window $($lives ? 'lives' : ($came ? 'came and went' : 'never came')); $browsers processes of WebView2"
-    if (-not $lives) { Show-Events $since; Invoke-AsUser 'look' 60; Stop-Ade }
+    Invoke-AsUser 'look' 60
+    if (-not $lives) { Show-Events $since; Stop-Ade }
     $lives
 }
 
@@ -577,6 +616,7 @@ $failed = $false
 try {
     Say "Windows: $((Get-CimInstance Win32_OperatingSystem).Caption), build $([Environment]::OSVersion.Version)"
     Say "the installer's SHA-256: $((Get-FileHash $Setup).Hash.ToLowerInvariant())"
+    Say "the runner's session is $((Get-Process -Id $PID).SessionId)"
     & powershell.exe -NoProfile -Command 'Set-DisplayResolution -Width 1920 -Height 1080 -Force' 2>&1 | Out-Null
     & powershell.exe -NoProfile -Command 'Add-Type -AssemblyName System.Windows.Forms; "screen: " + [Windows.Forms.Screen]::PrimaryScreen.Bounds' |
         ForEach-Object { Say $_ }
@@ -630,6 +670,16 @@ try {
         $code = $LASTEXITCODE
     }
     if ($code -ne 0) { $failed = $true }
+    if (-not $script:Told) {
+        Say 'no start failed, so the message is shown by itself'
+        Send-Ask 'message' 'message'
+        $message = Wait-For 'the message did not start' 30 {
+            Get-Process ade-desktop -ErrorAction Ignore | Where-Object { Test-Message $_.Id } | Select-Object -First 1
+        }
+        Close-Message $message '98-message-8'
+        Start-Sleep -Seconds 1
+        Show-User 'message'
+    }
 }
 catch {
     $failed = $true
