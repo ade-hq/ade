@@ -96,15 +96,15 @@ name_package_entry() {
 
 # Gives apt the restored files that fit. apt checks the hash of what it downloads, but only the
 # size of a file it finds in its archives, so each file is first compared with the SHA-256 in
-# apt's signed index. A file that does not fit stays out, and apt downloads that package.
+# apt's signed index. A file that does not fit stays out, and apt downloads that package. Nothing
+# that goes wrong here fails the job: apt then downloads everything, as with a miss.
 reuse_packages() {
   local archives=$1 uris=$2 restored=$3 start=$SECONDS state=miss
   local uri name size hash sums='' bytes=0 fit_bytes=0
   local -A sizes=()
   local -a fit=()
   package_entry=''
-  mkdir -p "$package_dir"
-  [[ ! -f $package_dir/entry ]] || package_entry=$(<"$package_dir/entry")
+  [[ ! -f $package_dir/entry ]] || package_entry=$(<"$package_dir/entry") || package_entry=''
   if [[ $package_entry == "$package_list-$package_week" ]]; then
     state=hit
   elif [[ -n $package_entry ]]; then
@@ -115,29 +115,38 @@ reuse_packages() {
     sizes[$name]=$size
     bytes=$((bytes + size))
     sums+="${hash#SHA256:}  $name"$'\n'
-  done <<<"$uris"
+  done < <(printf '%s\n' "$uris")
   package_files=("${!sizes[@]}")
-  mapfile -t fit < <(cd "$package_dir" &&
+  mapfile -t fit < <(cd "$package_dir" 2>/dev/null &&
     LC_ALL=C sha256sum --check --ignore-missing 2>/dev/null <<<"$sums" | sed -n 's/: OK$//p')
+  if [[ ${#fit[@]} -gt 0 ]] &&
+    ! sudo install -o root -g root -m 0644 -t "$archives" "${fit[@]/#/$package_dir/}"; then
+    sudo rm -f "${fit[@]/#/$archives}" || true
+    state='miss (the restored packages could not be copied to apt)'
+    fit=()
+  fi
   for name in "${fit[@]}"; do
     fit_bytes=$((fit_bytes + ${sizes[$name]}))
   done
-  [[ ${#fit[@]} -eq 0 ]] ||
-    sudo install -o root -g root -m 0644 -t "$archives" "${fit[@]/#/$package_dir/}"
   echo "Package cache: $state, ${#fit[@]} of ${#package_files[@]} packages fit" \
     "($((fit_bytes / 1000000)) of $((bytes / 1000000)) MB)," \
     "restored in $restored s, checked in $((SECONDS - start)) s"
 }
 
 # Leaves in the folder what this job installs, for the save step: the packages alone, without
-# apt's lock and partial downloads or the older versions of the restored entry.
+# apt's lock and partial downloads or the older versions of the restored entry. If that fails, the
+# folder goes, so that the save step finds nothing to store, and the install goes on.
 keep_packages() {
-  local archives=$1
+  local archives=$1 error
   [[ $package_entry != "$package_list-$package_week" && ${#package_files[@]} -gt 0 ]] || return 0
-  rm -rf "$package_dir"
-  mkdir "$package_dir"
-  cp "${package_files[@]/#/$archives}" "$package_dir"
-  echo "$package_list-$package_week" >"$package_dir/entry"
+  if ! error=$({
+    rm -rf "$package_dir" && mkdir "$package_dir" &&
+      cp "${package_files[@]/#/$archives}" "$package_dir" &&
+      echo "$package_list-$package_week" >"$package_dir/entry"
+  } 2>&1); then
+    rm -rf "$package_dir" || true
+    echo "Package cache: the entry is not saved: ${error%%$'\n'*}"
+  fi
 }
 
 apt_install() {

@@ -27,7 +27,18 @@ const programs = {
   // Only the runner has apt's source files, which the script prints with grep.
   grep: "exit 0",
   "apt-config": `echo "archives='$APT_ROOT/archives/'"`,
+  // A full disk: a part of the copy is there, and the program fails.
+  cp: `if [[ $APT_FULL == cache && "\${!#}" == */ade-packages ]]; then
+  echo part >"\${!#}/good_1_amd64.deb"
+  echo "cp: error writing: No space left on device" >&2
+  exit 1
+fi
+exec /usr/bin/cp "$@"`,
   install: `echo "$*" >>"$APT_ROOT/installed-with"
+if [[ $APT_FULL == archives ]]; then
+  echo part >"$APT_ROOT/archives/good_1_amd64.deb"
+  exit 1
+fi
 args=()
 while [[ $# -gt 0 ]]; do
   case $1 in -o | -g) shift 2 ;; *) args+=("$1") && shift ;; esac
@@ -38,6 +49,7 @@ while read -r name size hash; do
   file="$APT_ROOT/archives/$name"
   if [[ " $* " == *" --no-download "* ]]; then
     [[ $(sha256sum <"$file") == "$hash "* ]] || exit 100
+    echo "$name" >>"$APT_ROOT/installed"
   elif [[ ! -f $file || $(stat -c %s "$file") != "$size" ]]; then
     if [[ " $* " == *" --print-uris "* ]]; then
       echo "'mirror+file:/etc/apt/apt-mirrors.txt/pool/$name' $name $size SHA256:$hash"
@@ -82,6 +94,7 @@ function runner(t) {
   }
   writeFileSync(join(apt, "index"), index);
   const output = join(temp, "output");
+  let full = "";
   const run = (...steps) => {
     writeFileSync(output, "");
     const result = spawnSync("bash", [setup, ...steps], {
@@ -93,6 +106,7 @@ function runner(t) {
         GITHUB_PATH: join(temp, "path"),
         GITHUB_OUTPUT: output,
         APT_ROOT: apt,
+        APT_FULL: full,
       },
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -103,6 +117,7 @@ function runner(t) {
   return {
     cache,
     run,
+    fill: (where) => (full = where),
     key(...steps) {
       run("package-key", ...steps);
       return Object.fromEntries(
@@ -118,6 +133,7 @@ function runner(t) {
         writeFileSync(join(cache, name), content);
     },
     downloaded: () => read("downloaded").trim().split("\n").filter(Boolean),
+    installed: () => read("installed").trim().split("\n").filter(Boolean),
     installedWith: () => read("installed-with"),
   };
 }
@@ -207,6 +223,35 @@ test("a restore that broke off counts as a miss, and its whole files are used", 
     /^Package cache: miss, 1 of 5 packages fit /,
   );
   assert.equal(downloaded().length, 4);
+});
+
+test("a failed copy into the cache folder leaves no entry and still installs", (t) => {
+  const { cache, run, key, restore, fill, installed } = runner(t);
+  const { list } = key("build");
+  restore({ ...packages, entry: `${list}-2020-W01\n` });
+  fill("cache");
+  const lines = summary(run("build"));
+  assert.equal(lines.length, 2);
+  assert.equal(
+    lines[1],
+    "Package cache: the entry is not saved: cp: error writing: No space left on device",
+  );
+  // The save step stores this folder, so neither a part nor the older entry stays.
+  assert.equal(existsSync(cache), false);
+  assert.deepEqual(installed().sort(), Object.keys(packages).sort());
+});
+
+test("a failed copy into apt's archives counts as a miss and still installs", (t) => {
+  const { run, key, restore, fill, downloaded, installed } = runner(t);
+  const { list, week } = key("build");
+  restore({ ...packages, entry: `${list}-${week}\n` });
+  fill("archives");
+  assert.match(
+    summary(run("build")).join(),
+    /^Package cache: miss \(the restored packages could not be copied to apt\), 0 of 5 packages fit /,
+  );
+  assert.deepEqual(downloaded().sort(), Object.keys(packages).sort());
+  assert.deepEqual(installed().sort(), Object.keys(packages).sort());
 });
 
 test("a job without the cache steps installs as before", (t) => {

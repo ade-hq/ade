@@ -1154,6 +1154,19 @@ function requireCacheRules(jobs) {
           !/\b(?:always|failure|cancelled)\s*\(/.test(step.if),
           `job ${id}: a job that failed saves no cache entry`,
         );
+        if (step.with?.path === packageFolder) {
+          const restore = job.steps.find(
+            (other) =>
+              other.uses?.startsWith("actions/cache/restore@") &&
+              other.with?.path === packageFolder,
+          );
+          assert.ok(
+            restore?.id &&
+              step.with.key ===
+                `\${{ steps.${restore.id}.outputs.cache-primary-key }}`,
+            `job ${id}: the packages are saved under the key of the restore step`,
+          );
+        }
         continue;
       }
       const { path, key } = step.with ?? {};
@@ -1240,6 +1253,12 @@ function checkCaches(file, jobs) {
       /fall back to/,
     );
   }
+  refuses(
+    "save",
+    packageFolder,
+    (step) => (step.with.key = "${{ steps.packages.outputs.list }}-"),
+    /saved under the key of the restore step/,
+  );
   refuses(
     "restore",
     packageFolder,
