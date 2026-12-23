@@ -465,6 +465,27 @@ async function expectWholeWords(words: Locator) {
   expect(problems).toEqual([]);
 }
 
+/** Badges and names do not stick out of the card they stand on. */
+async function expectInsideCard(parts: Locator) {
+  const { seen, outside } = await parts.evaluateAll((elements) => {
+    const shown = elements.filter((element) => element.getClientRects().length);
+    return {
+      seen: shown.length,
+      outside: shown
+        .filter((element) => {
+          const card = element.closest(".board-card, .team-card");
+          if (!card) return true;
+          const around = card.getBoundingClientRect();
+          const own = element.getBoundingClientRect();
+          return own.left < around.left - 1 || own.right > around.right + 1;
+        })
+        .map((element) => element.textContent ?? ""),
+    };
+  });
+  expect(seen).toBeGreaterThan(0);
+  expect(outside, "these stick out of their card").toEqual([]);
+}
+
 async function frame(page: Page, info: TestInfo, name: string) {
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
@@ -487,15 +508,16 @@ for (const language of ["ru", "en"] as const)
       page,
     }, info) => {
       // Tall enough for every row of the table above in one frame.
-      await open(page, language, width, 3600, "agents");
-      for (const [n, stop] of stops.entries())
-        await expect(
-          page
-            .locator(".roster-item", {
-              has: page.locator(`[data-opener="roster:${tabId(n)}"]`),
-            })
-            .locator(".roster-task-ended"),
-        ).toHaveText(pattern(stop.words[language], true));
+      await open(page, language, width, width === 390 ? 6800 : 4200, "agents");
+      for (const [n, stop] of stops.entries()) {
+        const ended = page
+          .locator(".roster-item", {
+            has: page.locator(`[data-opener="roster:${tabId(n)}"]`),
+          })
+          .locator(".roster-task-ended");
+        await expect(ended).toHaveText(pattern(stop.words[language], true));
+        await expect(ended).toBeInViewport({ ratio: 0.9 });
+      }
       await expectWholeWords(page.locator(".roster-task-ended"));
       await frame(page, info, `roster-${at}`);
 
@@ -505,6 +527,7 @@ for (const language of ["ru", "en"] as const)
           page.locator(`[data-board-card="${key(n)}"] .board-chips`),
         ).toHaveText(pattern((stop.review ?? stop.words)[language]));
       await expectWholeWords(page.locator(".board-chips .team-badge"));
+      await expectInsideCard(page.locator(".board-card .team-badge"));
       await frame(page, info, `board-${at}`);
     });
 
@@ -542,6 +565,10 @@ for (const language of ["ru", "en"] as const)
           stop.reason === "refused" ? 1 : 0,
         );
         await expectWholeWords(page.locator(".team-badge[data-wraps]"));
+        await expectInsideCard(path.locator(".team-badge"));
+        await expectInsideCard(
+          path.locator(".stepper-label, .stepper-holder, .stepper-holder > *"),
+        );
         if (n !== unknown) {
           await line.scrollIntoViewIfNeeded();
           const name =
@@ -583,6 +610,9 @@ for (const language of ["ru", "en"] as const)
           ),
         );
         await expectWholeWords(note);
+        // On a phone it stands below the list of the tabs.
+        await note.scrollIntoViewIfNeeded();
+        await expect(note).toBeInViewport({ ratio: 0.9 });
         await frame(
           page,
           info,
