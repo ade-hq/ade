@@ -21,6 +21,9 @@ impl Working {
         named: Option<&Account>,
         on: &Account,
     ) -> Self {
+        // The idle report below starts a gate check on a thread of its own. A late one would meet
+        // the reading that the case writes next, and stop the role before the press.
+        core.service().pty.test_queue_turn_gates();
         let mut args = json!({"project_id":project, "role":{"key":"worker","title":"worker"},
             "client":"claude_code", "cwd":{"kind":"project"}, "control":{"set":"worker"}});
         if let Some(account) = named {
