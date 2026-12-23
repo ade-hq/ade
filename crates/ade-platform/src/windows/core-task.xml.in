@@ -1,12 +1,10 @@
 <?xml version="1.0" encoding="UTF-16"?>
-<!-- The core's per-user Task Scheduler task (contract 3.3). Card W2 owns this file; `install()`
-     registers it as ADE\Core-<SID> with @CORE_EXE@ and @USER_SID@ filled in. No triggers: the
-     login trigger is added only by set_autostart. -->
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
+    <Source>@SOURCE@</Source>
     <Description>adehq core</Description>
   </RegistrationInfo>
-  <Triggers />
+  @TRIGGERS@
   <Principals>
     <Principal id="Author">
       <UserId>@USER_SID@</UserId>
@@ -20,13 +18,14 @@
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <AllowHardTerminate>true</AllowHardTerminate>
+    <Priority>5</Priority>
     <StartWhenAvailable>false</StartWhenAvailable>
     <Enabled>true</Enabled>
   </Settings>
   <Actions Context="Author">
     <Exec>
       <Command>@CORE_EXE@</Command>
-      <Arguments>--service</Arguments>
+      <Arguments>@ARGUMENTS@</Arguments>
     </Exec>
   </Actions>
 </Task>

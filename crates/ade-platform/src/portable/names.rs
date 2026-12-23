@@ -24,6 +24,12 @@ pub const SYSTEMD_UNIT_STEM: &str = "ade-core";
 pub const LAUNCHD_LABEL: &str = "io.github.dxvsi.ade.core";
 /// `ADE\Core-<SID>` in Task Scheduler (3.3).
 pub const WINDOWS_TASK_PREFIX: &str = "ADE\\Core-";
+/// `ADE\ade-core-test-<run>`: the task of a test instance (9.3).
+pub const WINDOWS_TEST_TASK_PREFIX: &str = "ADE\\ade-core-test-";
+/// The `Run` value that starts the core at login when the task cannot be registered (3.3).
+pub const WINDOWS_RUN_VALUE: &str = "ADE Core";
+/// The same for a test instance: `ade-core-test-<run>`.
+pub const WINDOWS_TEST_RUN_VALUE_PREFIX: &str = "ade-core-test-";
 /// `\\.\pipe\ade-core-<SID>` (2.1).
 pub const PIPE_PREFIX: &str = "\\\\.\\pipe\\ade-core-";
 /// `Global\ade-core-stop-<SID>` (3.3).

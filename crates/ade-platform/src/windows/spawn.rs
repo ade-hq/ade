@@ -5,24 +5,27 @@
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::io::OwnedHandle;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use windows_sys::Win32::Foundation::{
-    HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    ERROR_ACCESS_DENIED, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
 };
 use windows_sys::Win32::Globalization::{CSTR_LESS_THAN, CompareStringOrdinal};
 use windows_sys::Win32::System::Console::{HPCON, SetConsoleCtrlHandler};
+use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_CREATION_FLAGS,
+    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
     UpdateProcThreadAttribute,
 };
 
 use super::job::Job;
-use super::win::{check, owned, spawn_error, units, wide_path};
+use super::win::{check, is_code, owned, raw, spawn_error, units, wide_path};
 use crate::portable::win_cmdline;
 use crate::{LaunchSpec, PlatformError};
 
@@ -183,12 +186,15 @@ impl Drop for Inheritable<'_> {
     }
 }
 
-/// Starts `spec` inside `job` with `stdio`. The caller has checked `spec`.
-pub(super) fn create(
-    spec: &LaunchSpec,
-    job: &Job,
-    stdio: ChildStdio,
-) -> Result<Started, PlatformError> {
+/// `spec` as `CreateProcessW` takes it, each string NUL-terminated.
+struct Launch {
+    application: Vec<u16>,
+    command_line: Vec<u16>,
+    environment: Vec<u16>,
+    cwd: Vec<u16>,
+}
+
+fn prepare(spec: &LaunchSpec) -> Result<Launch, PlatformError> {
     match std::fs::metadata(&spec.cwd) {
         Ok(meta) if meta.is_dir() => {}
         _ => {
@@ -207,9 +213,141 @@ pub(super) fn create(
     application.push(0);
     let mut command_line = line.line;
     command_line.push(0);
-    let environment = environment_block(spec)?;
-    let cwd = wide_path(&spec.cwd);
+    Ok(Launch {
+        application,
+        command_line,
+        environment: environment_block(spec)?,
+        cwd: wide_path(&spec.cwd),
+    })
+}
 
+/// Held by a launch elsewhere that passes on every inheritable handle, as `std::process` does.
+pub(super) fn spawn_lock() -> MutexGuard<'static, ()> {
+    SPAWN_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Whether `process` is in any job.
+fn in_a_job(process: HANDLE) -> io::Result<bool> {
+    let mut inside = 0;
+    // SAFETY: a process handle with query access; a null job asks about every job.
+    check(unsafe { IsProcessInJob(process, std::ptr::null_mut(), &mut inside) })?;
+    Ok(inside != 0)
+}
+
+/// Starts `spec` without a console and outside every job, so it outlives this process (3.3); it
+/// inherits exactly `stdio`, three different handles. None when this process's job lets no child out.
+pub(super) fn create_detached(
+    spec: &LaunchSpec,
+    stdio: [HANDLE; 3],
+) -> Result<Option<Started>, PlatformError> {
+    let mut launch = prepare(spec)?;
+    // SAFETY: the pseudo handle of this process needs no closing.
+    let confined = in_a_job(unsafe { GetCurrentProcess() })
+        .map_err(|e| PlatformError::io("check this process's job", e))?;
+    // A job that lets children out silently refuses the explicit flag, so both are tried.
+    let attempts: &[PROCESS_CREATION_FLAGS] = if confined {
+        &[CREATE_BREAKAWAY_FROM_JOB, 0]
+    } else {
+        &[0]
+    };
+    for &breakaway in attempts {
+        let info = match create_suspended(&mut launch, &stdio, breakaway) {
+            Ok(info) => info,
+            Err(e) if breakaway != 0 && is_code(&e, ERROR_ACCESS_DENIED) => continue,
+            Err(e) => return Err(spawn_error("start process", e)),
+        };
+        // SAFETY: CreateProcessW returned both handles to us.
+        let (process, thread) = (owned(info.hProcess), owned(info.hThread));
+        let process = process.map_err(|e| PlatformError::io("own the process handle", e))?;
+        let resumed = (|| {
+            let thread = thread?;
+            if in_a_job(raw(&process))? {
+                return Ok(false);
+            }
+            // SAFETY: the suspended primary thread of the process created above.
+            if unsafe { ResumeThread(raw(&thread)) } == u32::MAX {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(true)
+        })();
+        if matches!(resumed, Ok(true)) {
+            return Ok(Some(Started {
+                process,
+                pid: info.dwProcessId,
+            }));
+        }
+        // It has run nothing yet.
+        // SAFETY: the process created above.
+        unsafe { TerminateProcess(raw(&process), 1) };
+        resumed.map_err(|e| PlatformError::io("release the detached process", e))?;
+    }
+    Ok(None)
+}
+
+fn create_suspended(
+    launch: &mut Launch,
+    stdio: &[HANDLE; 3],
+    breakaway: PROCESS_CREATION_FLAGS,
+) -> io::Result<PROCESS_INFORMATION> {
+    let mut attributes = Attributes::new(1)?;
+    // SAFETY: `stdio` outlives the list, past CreateProcessW.
+    unsafe {
+        attributes.set(
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            stdio.as_ptr() as *const c_void,
+            std::mem::size_of_val(stdio),
+        )
+    }?;
+    // SAFETY: an all-zero STARTUPINFOEXW is valid; the fields set below complete it.
+    let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    [
+        startup.StartupInfo.hStdInput,
+        startup.StartupInfo.hStdOutput,
+        startup.StartupInfo.hStdError,
+    ] = *stdio;
+    startup.lpAttributeList = attributes.list();
+    // SAFETY: an all-zero PROCESS_INFORMATION is a valid output buffer.
+    let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let _lock = spawn_lock();
+    let _inheritable = Inheritable::mark(stdio)?;
+    // SAFETY: every pointer is NUL-terminated or a valid structure that outlives the call; the
+    // command line buffer is writable, as CreateProcessW requires.
+    check(unsafe {
+        CreateProcessW(
+            launch.application.as_ptr(),
+            launch.command_line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+            EXTENDED_STARTUPINFO_PRESENT
+                | CREATE_UNICODE_ENVIRONMENT
+                | CREATE_SUSPENDED
+                | DETACHED_PROCESS
+                | CREATE_NEW_PROCESS_GROUP
+                | breakaway,
+            launch.environment.as_ptr() as *const c_void,
+            launch.cwd.as_ptr(),
+            &startup.StartupInfo,
+            &mut info,
+        )
+    })?;
+    Ok(info)
+}
+
+/// Starts `spec` inside `job` with `stdio`. The caller has checked `spec`.
+pub(super) fn create(
+    spec: &LaunchSpec,
+    job: &Job,
+    stdio: ChildStdio,
+) -> Result<Started, PlatformError> {
+    let Launch {
+        application,
+        mut command_line,
+        environment,
+        cwd,
+    } = prepare(spec)?;
     let jobs = [job.raw()];
     let mut attributes =
         Attributes::new(2).map_err(|e| PlatformError::io("create the attribute list", e))?;
@@ -285,7 +423,7 @@ pub(super) fn create(
     // SAFETY: an all-zero PROCESS_INFORMATION is a valid output buffer.
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     let created = {
-        let _lock = SPAWN_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _lock = spawn_lock();
         let _inheritable = if inherit != 0 {
             Some(
                 Inheritable::mark(&handles)

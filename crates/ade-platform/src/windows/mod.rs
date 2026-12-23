@@ -13,6 +13,8 @@ mod pipe;
 mod pipes;
 mod process;
 mod pty;
+mod run_value;
+mod schtasks;
 mod secrets;
 mod security;
 mod session_window;
