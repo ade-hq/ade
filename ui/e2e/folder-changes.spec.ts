@@ -497,15 +497,26 @@ const words = {
   },
 };
 
-/** The group stays inside the window and breaks no word of its own texts. */
-async function expectFits(page: Page) {
+/**
+ * The page is as wide as the screen. `innerWidth` cannot tell: on a phone
+ * Chromium widens it together with the page.
+ */
+async function expectNarrow(page: Page, width: number) {
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+  expect(wide).toBeLessThanOrEqual(width);
+  const panel = await page
+    .locator(".project-panel-code .tab-panel")
+    .evaluate((node) => node.getBoundingClientRect().right);
+  expect(panel).toBeLessThanOrEqual(width);
+}
+
+/** The group stays on the screen and breaks no word of its own texts. */
+async function expectFits(page: Page, width: number) {
+  await expectNarrow(page, width);
   const problem = await page
     .locator(".project-panel-code .folder-changes")
     .evaluate((node) => {
-      const rect = node.getBoundingClientRect();
-      if (rect.left < 0 || rect.right > innerWidth + 1) return "outside";
       if (node.scrollWidth > node.clientWidth + 1) return "wide";
-      if (document.documentElement.scrollWidth > innerWidth + 1) return "page";
       for (const element of node.querySelectorAll("button, p, h4")) {
         const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
         while (walker.nextNode()) {
@@ -593,7 +604,7 @@ for (const width of [390, 1024, 1200, 1440]) {
         await expect(row("src/cart.ts")).toContainText("<b>discount</b>");
         await expect(group.locator(".tc-lines b")).toHaveCount(0);
         await expect(group.locator(".tc-row button")).toHaveCount(0);
-        await expectFits(page);
+        await expectFits(page, width);
         await capture("list");
 
         await group.getByRole("button", { name: say.refresh }).click();
@@ -602,16 +613,13 @@ for (const width of [390, 1024, 1200, 1440]) {
         await expect(group.locator(".tc-facts")).toHaveText(say.newFacts);
         await expect(group.locator(".tc-file")).toHaveCount(0);
         await expect(title).toHaveText(`${say.title} · payments`);
-        await expectFits(page);
+        await expectFits(page, width);
         await capture("none");
 
         await picker(page).click();
         await page.getByRole("option", { name: longFolder }).click();
         await expect(paragraph(say.note(longFolder))).toBeVisible();
-        const fits = await page.evaluate(
-          () => document.documentElement.scrollWidth <= innerWidth + 1,
-        );
-        expect(fits).toBe(true);
+        await expectNarrow(page, width);
         await capture("long-name");
 
         await page.evaluate(() => {
