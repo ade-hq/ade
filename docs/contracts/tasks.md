@@ -221,7 +221,7 @@ For a role continuing in its current generation, the notice of `task.dispatch` c
 
 ### 2.4 When a worker finishes, asks or stops
 
-Contract of ADE-492, not built yet: ADE-521 reads what each client says at the end of a turn, ADE-522 adds the reasons, their times and words, ADE-524 the warnings. Until then the code knows the reasons `exited`, `at_limit`, `needs_approval` and `turn_ended` and has no warnings.
+Contract of ADE-492. ADE-521 is built: the core keeps what each client says at the end of a turn (adapters 6.7), and nothing is told from it yet. ADE-522 adds the reasons, their times and words, ADE-524 the warnings. Until then the code knows the reasons `exited`, `at_limit`, `needs_approval` and `turn_ended` and has no warnings.
 
 Whoever gave out an open `work` or `review` assignment hears each of these once, as a notice (3.1):
 
@@ -267,7 +267,7 @@ Then `turn_ended` is recorded 60 s after the end where the client itself says 1 
 | --- | --- | --- | --- |
 | Claude Code, terminal and dialogue | `Stop`; in a dialogue also the settled turn (adapters 13.6) | the lists `background_tasks` and `session_crons` of that `Stop`. Recorded with 2.1.357, both ways of writing, for shell commands and wake-ups; other kinds are documented ([Stop input](https://code.claude.com/docs/en/hooks#stop-input)) | 60 s when both lists are there and empty |
 | Codex 0.180.0 | `task_complete` in the verified session's record, else its `notify` report | not said: `Stop` [has no such field](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/hooks/src/schema.rs#L618-L637), and the record [does not keep](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/rollout/src/policy.rs) the start of a command. Processes decide | five minutes |
-| Qwen Code 0.31.0 | `Stop` | jobs and subagents are [documented](https://github.com/QwenLM/qwen-code/blob/v0.31.0/docs/users/features/hooks.md#stop), shell commands are not. Processes decide | five minutes |
+| Qwen Code 0.31.0 | `Stop` | jobs and subagents are [documented](https://github.com/QwenLM/qwen-code/blob/v0.31.0/docs/users/features/hooks.md#stop), shell commands are not. The list [keeps subagents that have finished](https://github.com/QwenLM/qwen-code/blob/v0.31.0/packages/core/src/hooks/hookEventHandler.ts), so their `status` counts. Without a running one the processes decide | five minutes |
 | Antigravity CLI | `Stop` with `fullyIdle: true`, or the status line `idle` | `fullyIdle: false` is [documented](https://antigravity.google/docs/hooks) and was never recorded. Processes decide too | five minutes |
 | OpenCode | the end of its execution (`agents/opencode/monitor.rs`) | not known. ADE starts no OpenCode role | five minutes |
 

@@ -176,10 +176,10 @@ fn claude_names_its_background_work_or_that_there_is_none() {
             work == OwnWork::Unknown,
             "the client's word is enough"
         );
+        // The command can hold a secret, so it is not stored.
+        let stored = serde_json::to_string(&agent.state.turn).unwrap();
+        assert!(!stored.contains("npm run"), "{stored}");
     }
-    // The command can hold a secret, so it is not stored.
-    let stored = serde_json::to_string(&agent.state.turn).unwrap();
-    assert!(!stored.contains("npm run"), "{stored}");
 }
 
 #[test]

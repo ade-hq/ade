@@ -625,7 +625,7 @@ What the recordings changed from the docs:
 - The first status line of a launch has `agent_state: authenticating` and, in the recorded API-key mode, no `quota`.
 - `PreToolUse` fires before the approval dialog and `PostToolUse` after the tool ran (recorded). The dialog is visible only in the status line (`tool_confirmation_pending`).
 - A failed request is not a stop at once. On HTTP 429 the CLI retried nine times in about three and a half minutes ("Model unavailable (attempt a/9), retrying in Ns...", recorded), with `agent_state: working` throughout, and then sent `Stop` with `terminationReason: "ERROR"` and `error: "generating and executing: Error 429, Message: Resource has been exhausted (e.g. check quota)., Status: RESOURCE_EXHAUSTED, Details: []"` (recorded). HTTP 401 gave the same `Stop` with no retry and `error` "... Error 401, Message: API key not valid. Please pass a valid API key., Status: UNAUTHENTICATED, Details: []" (recorded). Both are the Gemini API key route, the only one that can run against a loopback server.
-- `fullyIdle: true` came with every recorded `Stop`. A `false` value is from the docs; ADE shows no state on it.
+- `fullyIdle: true` came with every recorded `Stop`. A `false` value is from the docs; ADE shows no state on it and keeps it as work that goes on (6.7).
 
 Errors. The adapter reads the `error` text of a `Stop` with `terminationReason: "ERROR"`: `Error 429` or `RESOURCE_EXHAUSTED` is a limit (`at_limit`, `limit.kind: usage_limit` when the last status line had a `quota` bucket with nothing left (`remaining_fraction` 0 or `remaining_amount` 0) and its `reset_time` in the future, which then is `limit.resets_at`; else `rate_limit` with no reset time), `Error 401` or `UNAUTHENTICATED` sets `last_error: "authentication_failed"`, any other error sets `last_error: "error"`. The limit stays until the next turn starts (`PreInvocation` or `working`). Not recordable here, and therefore not handled: what a signed-in subscription's `Stop` carries when its quota is used up, the `quota` map's values (the loopback mode has none; the example in the docs is the only source for its field names), and what the CLI shows and sends when the subscription sign-in is lost. Producing them needs a real Google account on the subscription, the OS keyring and a real quota, which ADE-91's task does not have. So no account effect is written: the account's sign-in mark and limit reading stay with ADE-14's `agy usage` check (accounts.md 1.5, 4.1; S10-k), and a recorded 401 of the API-key route is not evidence about a subscription (accounts.md 1.7).
 
@@ -678,6 +678,29 @@ Sizes are estimates of changed lines, including fixtures. Each task names the pr
 - On Codex and Qwen Code, submit an owner prompt during the return turn. Its end leaves the stop pending. Wait for the turn that processed the owner prompt to end with no later owner input. Cover Antigravity CLI turn-end evidence and Claude Code's confirmed idle after owner input, and a case where the adapter cannot show the prompt settled. Repeat with an unsent draft. The owner sees **Stop now** with its input warning. The lead's stop exits 5 with `adapter_stop_result.outcome: "pending"` while input is unresolved. Explicit owner confirmation can end the generation. After the stop the tab shows `exited` and needs a resume for another prompt.
 - With owner approval pending the dispatch stays queued while the old generation can finish. Restart and ask again under the original dispatcher, after the end and lease checks. Approval admits one generation on the approved terms. Denial, expiry or other launch refusal gives the dispatcher a `dispatch_settled` notice with the refusal. Recall, close or role removal withdraws the queue. A valid replacement dispatch sets `superseded_at` and settles the old entry. Retry and restart preserve the queue outcome and do not duplicate an assignment, start or notice.
 - A lead or PM inside ADE without a wake or open wait sees `queued` mail with `reach: on_read` and an unread mark in its tab and in Agents. It reads or waits when it chooses. A forgotten return still reports `worker_ended`, an eligible stopped worker is reaped after close and a rest-gated handover completes.
+
+### 6.7 The end of a turn (ADE-521)
+
+Beside the display state each generation keeps what its client said at the end of the last turn, in one form for every client (`agents/turn_end.rs`). The names and codes of a client stay in its adapter. Nothing of it is on the wire; tasks 2.4 says what is told from it.
+
+| Value | Content |
+| --- | --- |
+| `outcome` | `done`, `interrupted`, `failed`, `signed_out`, `refused`, or `over` when the client does not say how the turn ended |
+| `code` | the client's own code of the error, never its message |
+| named work | background tasks with their kind and the time the client first named them, and wake-ups with their time. The command itself is not kept, since it can hold a secret. ADE's own `event wait` has a kind of its own, when the command is that one call and nothing else |
+| own work | goes on, nothing, or unknown: from the client's lists where they are whole, else from the tab's processes |
+
+| Client | `signed_out` | `refused` |
+| --- | --- | --- |
+| Claude Code | `authentication_failed` | the record's entry (tasks 2.4), looked for until 60 s after the `StopFailure` and once more when the generation ends |
+| Codex | `unauthorized` | `cyber_policy`, `bio_policy`, `misalignment_policy_violation` |
+| Qwen Code, Antigravity CLI | `authentication_failed` | not known |
+
+The end is taken back by the next prompt, tool or request. A cut report of a `Stop` says that the turn is over and nothing more. A state that an older core stored has no end and reads as unknown. The values are stored with the generation, so they are the same after the core has started again; the end that Codex or Claude Code wrote to its record just before the core stopped is read then.
+
+**Processes.** At the first report of a generation that comes before a turn's first request to the model (`UserPromptSubmit`, for Codex `SessionStart`, for Antigravity CLI `SessionStart` or `PreInvocation`) the core lists the tab's processes. After the end of a turn whose client does not say whether work goes on, it looks every 5 s: a process that is not in that list goes on, and none means nothing, which then holds until the next turn. It is unknown when the first report did not come, as for a Codex without ADE's hooks, or when a list is not complete, as always on macOS and on Linux without a user manager (platform 1.5.1). Event: Codex starts a build, answers a short question in the next turn, and the build goes on.
+
+No adapter names a client's own helpers yet: which ones a client starts after its first turn began was not recorded. Such a helper counts as work.
 
 ## 7. Token usage
 
