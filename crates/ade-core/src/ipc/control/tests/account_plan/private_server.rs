@@ -262,7 +262,14 @@ async fn a_private_server_that_does_not_go_keeps_the_session() {
         let recorded = tree == Some(role.server);
         let held = survivors == "possible";
         seen.push((way, role.watched.in_time(), survivors, recorded));
-        if way == Way::CoreStop || !held {
+        if way == Way::CoreStop {
+            continue;
+        }
+        if !held {
+            // A restart that was let through has started a client: the next role must not meet it.
+            if let Some(answer) = answer {
+                role.assert_resumed(&core, &answer);
+            }
             continue;
         }
         let refused = match answer {
