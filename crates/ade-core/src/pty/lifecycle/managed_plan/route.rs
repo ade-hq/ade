@@ -150,7 +150,9 @@ pub(in crate::pty::lifecycle) fn no_plan() -> super::super::Failure {
 /// The person's choice cannot start: it is never replaced in silence, so the refusal says that
 /// the account is theirs, and the form offers the plan or another account.
 fn refused_choice(mut cause: super::super::Failure, account: &str) -> super::super::Failure {
+    let reason = reason_of(&cause);
     let details = &mut cause.details;
+    details.insert("reason".into(), json!(reason));
     details.insert("chosen_by".into(), json!("person"));
     details.insert("account_id".into(), json!(account));
     cause
@@ -172,6 +174,7 @@ fn stands_in_the_way(cause: &super::super::Failure) -> bool {
         ErrorCode::AccountUnusable
             | ErrorCode::MeteredTarget
             | ErrorCode::MoveNotSupported
+            | ErrorCode::NoMoveTarget
             | ErrorCode::NotFound
             | ErrorCode::NotResumable
     )
@@ -714,6 +717,9 @@ fn reason_of(cause: &super::super::Failure) -> String {
         });
     first
         .or_else(|| cause.details.get("reason")?.as_str())
+        // A refused move target names its reason per account.
+        .or_else(|| cause.details.get("skipped")?["reason"].as_str())
+        .or((cause.code == ErrorCode::MeteredTarget).then_some("metered"))
         .unwrap_or("unavailable")
         .to_owned()
 }

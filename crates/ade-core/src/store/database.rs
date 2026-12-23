@@ -2686,6 +2686,39 @@ mod tests {
     }
 
     #[test]
+    fn a_populated_v32_store_keeps_its_role_accounts_as_nobodys_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let old = table_rows(&populated_profile_store(paths, 32));
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_table_rows(&store.connection, 33, &old);
+        let backups = assert_migration_backups(&store, &[(32, 33)]);
+        assert_stored_rows(&backups[0], 32, &old);
+
+        let rows: Vec<(String, Option<String>)> = store
+            .connection
+            .prepare("SELECT account_id, chosen_by FROM role_accounts")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, [("original".to_owned(), None)]);
+        assert_eq!(store.role_choice("r").unwrap(), None);
+
+        let error = store
+            .connection
+            .execute("UPDATE role_accounts SET chosen_by = 'agent'", [])
+            .unwrap_err();
+        assert_eq!(
+            error.sqlite_error().unwrap().extended_code,
+            rusqlite::ffi::SQLITE_CONSTRAINT_CHECK
+        );
+    }
+
+    #[test]
     fn a_populated_v31_store_gains_an_empty_role_profiles_table() {
         use crate::{
             store::Change,
