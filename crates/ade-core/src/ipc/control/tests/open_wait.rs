@@ -430,8 +430,10 @@ async fn a_role_that_stands_without_a_wait_is_deaf_until_a_wait_opens_or_a_turn_
     until("the end of the wait", || !lead.listed(&core)).await;
     let service = core.service();
     let look = |at| service.pty.test_look_for_wait(&service, &lead.terminal, at);
-    // The client repeats short waits, so a gap between two is no deafness.
-    assert!(!look(now() + 1_000));
+    // The client repeats short waits, so a gap between two is no deafness. It takes a minute.
+    let waits = &service.mail.waits;
+    let (_, closed) = waits.quiet_activity(&lead.role, &lead.terminal, 1);
+    assert!(!look(closed.unwrap() + 59_000));
     assert!(look(now() + SILENCE));
     assert_eq!(lead.shown(&mut owner).await["deaf"], true);
 

@@ -9,7 +9,10 @@ use crate::{
     claude::Generation,
     store::Store,
     supervisor::{Service, now},
-    wire::agents::{AdapterNote, AdapterState, AdapterVerification, PromptContextArgs},
+    wire::agents::{
+        AdapterNote, AdapterReportSource, AdapterState, AdapterVerification, PromptContextArgs,
+        ReportArgs,
+    },
 };
 
 /// How long the client reports nothing and the tab puts out nothing before the role is deaf.
@@ -46,6 +49,22 @@ fn stands(adapter: &Generation) -> bool {
             adapter.binding.state,
             AdapterState::WaitingInput | AdapterState::AtLimit
         )
+}
+
+/// Notes at a `Stop` the wait that the core itself has open. The client's list names only the
+/// exact command, so a wait that the agent wrapped in another one is not seen there.
+pub(super) fn note_wait(service: &Service, adapter: &mut Generation, report: &ReportArgs) {
+    if report.source == AdapterReportSource::ClaudeHook
+        && report.event.as_deref() == Some("Stop")
+        && adapter.binding.session.verification == AdapterVerification::Verified
+        && service.mail.waits.takes_mail_now(
+            &adapter.binding.role_id,
+            &report.terminal_id,
+            report.generation,
+        )
+    {
+        adapter.turn.kept_wait = true;
+    }
 }
 
 impl Running {

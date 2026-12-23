@@ -17,6 +17,8 @@ import {
 const labels = {
   ru: {
     deaf: "не слышит сообщения",
+    advice:
+      "Роль не ждёт сообщений команды. Напишите ей в терминале: после ответа adehq напомнит ей слушать.",
     pm: "PM",
     lead: "Лид разработки",
     limited: "Лид интеграции",
@@ -24,6 +26,8 @@ const labels = {
   },
   en: {
     deaf: "does not hear messages",
+    advice:
+      "The role is not waiting for team messages. Write to it in the terminal: after its answer adehq reminds it to listen.",
     pm: "PM",
     lead: "Development lead",
     limited: "Integration lead",
@@ -129,7 +133,7 @@ async function frame(page: Page, info: TestInfo, name: string) {
 }
 
 for (const language of ["ru", "en"] as const) {
-  const { deaf } = labels[language];
+  const { deaf, advice } = labels[language];
   for (const width of [390, 1024, 1200, 1440]) {
     test(`both rosters mark a lead or PM that does not hear its messages, ${language}, ${width}px`, async ({
       page,
@@ -170,6 +174,8 @@ for (const language of ["ru", "en"] as const) {
         }
         await expect(row(worker)).toBeVisible();
         await expect(row(worker).getByText(deaf)).toHaveCount(0);
+        // What to do stands in the role's own tab only.
+        await expect(page.getByText(advice)).toHaveCount(0);
         await frame(page, info, `${place}-${language}-${width}`);
       }
     });
@@ -189,21 +195,43 @@ for (const language of ["ru", "en"] as const) {
         ).toBeAttached();
       };
       const mark = header.getByText(deaf, { exact: true });
+      const note = header.getByText(advice, { exact: true });
+      const marked = async () => {
+        await expect(mark).toBeVisible();
+        await expect(note).toBeVisible();
+        const [above, below] = [
+          await mark.boundingBox(),
+          await note.boundingBox(),
+        ];
+        expect(below!.y).toBeGreaterThanOrEqual(above!.y + above!.height);
+      };
+      const unmarked = async () => {
+        await expect(mark).toHaveCount(0);
+        await expect(note).toHaveCount(0);
+      };
 
       await visit(limited);
-      await expect(mark).toHaveCount(0);
+      await unmarked();
       await visit(worker);
-      await expect(mark).toHaveCount(0);
+      await unmarked();
       await visit(lead);
-      await expect(mark).toBeVisible();
+      await marked();
       await frame(page, info, `tab-lead-${language}-${width}`);
       await visit(pm);
-      await expect(mark).toBeVisible();
+      await marked();
       await frame(page, info, `tab-pm-${language}-${width}`);
+
+      // Claude Code can go on by itself at the reset, so its limit is no wait of the tab yet.
+      await publishTerminal(page, {
+        ...pm,
+        agent: { ...pm.agent!, state: "at_limit" },
+      });
+      await expect(note).toHaveCount(0);
+      await expect(mark).toBeVisible();
 
       const { deaf: _, ...hears } = pm;
       await publishTerminal(page, hears);
-      await expect(mark).toHaveCount(0);
+      await unmarked();
     });
   }
 }

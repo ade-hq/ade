@@ -103,17 +103,18 @@ async fn the_new_session_of_a_leads_handover_gets_the_lines_at_its_end() {
     ok(&pressed.await.unwrap());
 }
 
-/// A turn of the session, whose end names `wait` among the client's background work.
-async fn turn(peer: &mut Client, terminal: &Value, launch: &Launch, wait: bool) {
+const WAIT: &str = "ade event wait";
+
+/// A turn of the session, whose end names `command` as the client's background work.
+async fn turn(peer: &mut Client, terminal: &Value, launch: &Launch, command: Option<&str>) {
     let session = &launch.session;
     let prompt = json!({"hook_event_name": "UserPromptSubmit", "session_id": session,
         "prompt": "Take ALPHA-1"});
     hook(peer, terminal, "UserPromptSubmit", prompt).await;
-    let tasks = if wait {
-        json!([{"id": "b1", "type": "shell", "status": "running", "command": "ade event wait"}])
-    } else {
-        json!([])
-    };
+    let tasks = command.map_or(
+        json!([]),
+        |command| json!([{"id": "b1", "type": "shell", "status": "running", "command": command}]),
+    );
     let stop = json!({"hook_event_name": "Stop", "session_id": session,
         "background_tasks": tasks});
     hook(peer, terminal, "Stop", stop).await;
@@ -159,16 +160,16 @@ async fn a_restart_tells_a_lead_whose_ended_turn_had_a_wait_and_each_restart_cos
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
-    let (started, launch) = start_role(&core, &mut owner, &pair, "lead", None).await;
+    let (started, source) = start_role(&core, &mut owner, &pair, "lead", None).await;
     let terminal = started["terminal"].clone();
-    let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+    let mut peer = verified_claude(&core, &terminal, &source, false).await;
     reboot_policy(&mut owner, &started).await;
-    turn(&mut peer, &terminal, &launch, true).await;
+    turn(&mut peer, &terminal, &source, Some(WAIT)).await;
     ended(&core, &terminal, 1).await;
 
     let line = format!("{} {}", restart_line(&core), addition(&core));
     let (launch, message) = brought_back(&mut core, peer).await;
-    assert_resume(&launch, &pair.first, &launch);
+    assert_resume(&launch, &pair.first, &source);
     assert_eq!(message.as_deref(), Some(line.as_str()));
 
     // The line arrived, and its turn has not ended: the next restart sends no second one.
@@ -189,16 +190,103 @@ async fn a_restart_tells_a_lead_whose_ended_turn_had_a_wait_and_each_restart_cos
     let third = json!({"id": terminal["id"], "generation": 3});
     let mut peer = verified_claude(&core, &third, &launch, true).await;
     watched(&core, 3).await;
-    turn(&mut peer, &third, &launch, true).await;
+    turn(&mut peer, &third, &launch, Some(WAIT)).await;
     ended(&core, &terminal, 3).await;
     let (_, message) = brought_back(&mut core, peer).await;
     assert_eq!(message.as_deref(), Some(line.as_str()));
     assert_no_launch(&core);
 }
 
+/// The agent wrapped the command, so the client's list shows a command like any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_tells_a_lead_whose_open_wait_only_the_core_knew() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, launch) = start_role(&core, &mut owner, &pair, "lead", None).await;
+    let terminal = started["terminal"].clone();
+    let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+    reboot_policy(&mut owner, &started).await;
+
+    let (mut open, _) = core.capability(&launch).await;
+    let args = json!({"for": [{"kind": "mail"}], "wait_ms": 20_000});
+    open.send(&json!({"t": "req", "id": 1, "op": "event.wait", "args": args}))
+        .await;
+    let (role, id) = (&started["role"]["id"], &terminal["id"]);
+    wait("the open wait", || {
+        let waits = &core.service().mail.waits;
+        waits
+            .takes_mail_now(role.as_str()?, id.as_str()?, 1)
+            .then_some(())
+    })
+    .await;
+    let wrapped = format!("cd /tmp && {WAIT}");
+    turn(&mut peer, &terminal, &launch, Some(&wrapped)).await;
+    ended(&core, &terminal, 1).await;
+
+    let line = format!("{} {}", restart_line(&core), addition(&core));
+    let (_, message) = brought_back(&mut core, peer).await;
+    assert_eq!(message.as_deref(), Some(line.as_str()));
+}
+
+/// The person resumes such a role, and nothing begins a turn in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_with_recovery_off_gets_no_line_after_a_restart_and_is_deaf() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (lead, source) = start_role(&core, &mut owner, &pair, "lead", None).await;
+    let (pm, other) = start_role(&core, &mut owner, &pair, "pm", None).await;
+    let mut peers = Vec::new();
+    for (started, launch) in [(&lead, &source), (&pm, &other)] {
+        let terminal = &started["terminal"];
+        let mut peer = verified_claude(&core, terminal, launch, false).await;
+        turn(&mut peer, terminal, launch, Some(WAIT)).await;
+        ended(&core, terminal, 1).await;
+        peers.push(peer);
+    }
+    reboot_policy(&mut owner, &pm).await;
+
+    // Recovery looks at every role before it starts one, so the PM's line proves its look.
+    let line = format!("{} {}", restart_line(&core), addition(&core));
+    let peer = peers.pop().unwrap();
+    drop(peers);
+    let (launch, message) = brought_back(&mut core, peer).await;
+    assert_resume(&launch, &pair.first, &other);
+    assert_eq!(message.as_deref(), Some(line.as_str()));
+    let episodes: i64 = core
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM recovery_episodes WHERE role_id = ?1",
+            [lead["role"]["id"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(episodes, 0);
+
+    let mut owner = core.owner().await;
+    let args = json!({"role_id": lead["role"]["id"], "expect_generation": 1,
+        "session": "resume", "account_id": pair.first.id});
+    ok(&owner.mutation("agent.relaunch", args, Uuid::now_v7()).await);
+    let launch = last_launch(&core);
+    assert_resume(&launch, &pair.first, &source);
+    assert_eq!(first_message(&launch), None);
+
+    let terminal = json!({"id": lead["terminal"]["id"], "generation": 2});
+    let _proof = verified_claude(&core, &terminal, &launch, true).await;
+    let (service, id) = (core.service(), terminal["id"].as_str().unwrap());
+    let later = now() + 61_000;
+    assert!(service.pty.test_look_for_wait(&service, id, later));
+    let list = owner.req("terminal.list", json!({})).await;
+    let tabs = ok(&list)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == id).unwrap();
+    assert_eq!(tab["deaf"], true);
+    assert_no_launch(&core);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ended_turn_without_a_wait_or_of_a_worker_gets_no_line_after_a_restart() {
-    for (set, wait) in [("lead", false), ("worker", true)] {
+    for (set, command) in [("lead", None), ("worker", Some(WAIT))] {
         let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
@@ -206,7 +294,7 @@ async fn an_ended_turn_without_a_wait_or_of_a_worker_gets_no_line_after_a_restar
         let terminal = started["terminal"].clone();
         let mut peer = verified_claude(&core, &terminal, &launch, false).await;
         reboot_policy(&mut owner, &started).await;
-        turn(&mut peer, &terminal, &launch, wait).await;
+        turn(&mut peer, &terminal, &launch, command).await;
         ended(&core, &terminal, 1).await;
         let (_, message) = brought_back(&mut core, peer).await;
         assert_eq!(message, None, "{set}");

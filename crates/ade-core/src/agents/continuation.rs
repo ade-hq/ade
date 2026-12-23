@@ -221,8 +221,8 @@ impl Before {
         self.launched_with(generation, at, cause, session)
     }
 
-    /// A terminal's launch of a role that keeps a wait open. When its last `Stop` named the wait,
-    /// the wait ended with the process, and without a turn the session would hear nothing. So the
+    /// A terminal's launch of a role that keeps a wait open. When the wait was open at its last
+    /// `Stop`, it ended with the process, and without a turn the session would hear nothing. So the
     /// line goes out although the turn had ended: one turn for each restart after an ended turn.
     fn waiting(&self, cause: RecoveryCause, session: &str) -> Choice {
         let choice = self.terminal(cause, session);

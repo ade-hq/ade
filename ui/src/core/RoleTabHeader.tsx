@@ -1383,9 +1383,15 @@ export function RoleTabHeader(props: {
       {(entry) => <RestoreTabNote entry={entry()} />}
     </Show>
   );
+  /** A wait of the tab itself comes first (docs/contracts/tasks.md 9.2). */
+  const deaf = () => props.terminal.deaf && !props.terminal.waits;
   /** Why the role waits, and a launch the client did not confirm. */
   const roleNotes = () => (
     <>
+      {/* At a limit a message only meets the limit again. */}
+      <Show when={deaf() && agent().state !== "at_limit"}>
+        <p class="role-tab-notice">{text.deafAdvice}</p>
+      </Show>
       {/* ADE-75: why a ceiling or a project share holds the role. */}
       <Show when={gateReason()}>
         {(reason) => (
@@ -1669,8 +1675,7 @@ export function RoleTabHeader(props: {
               shown={props.terminal.unread_mail}
               count={props.terminal.unread_mail_count}
             />
-            {/* A wait of the tab itself comes first (tasks.md 9.2). */}
-            <DeafMark shown={props.terminal.deaf && !props.terminal.waits} />
+            <DeafMark shown={deaf()} />
             {/* The sandbox's stand-in shows the mark of the client it plays. */}
             <ClientName client={agent().client}>
               {props.sandbox

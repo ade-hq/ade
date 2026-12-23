@@ -97,7 +97,8 @@ pub(crate) struct Turn {
     /// What the last report of an end named, and nothing of an earlier one.
     #[serde(default)]
     named: Named,
-    /// The last `Stop` named an open wait of ADE's own that takes the role's mail (tasks.md 3.3).
+    /// At the last `Stop` a wait that takes the role's mail was open: the client named it, or the
+    /// core had it (tasks.md 3.3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) kept_wait: bool,
     /// When each task was first named, by the client's id. Only for `since`: a failed or cut turn

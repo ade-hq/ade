@@ -196,12 +196,12 @@ Work in this folder. When you are done, commit.
 Then run: ade task return <KEY> --ready --head <commit> --summary "<what changed>" --report <file>
 If you cannot go on, run: ade task return <KEY> --blocked --summary "<what you need decided>"
 [If you need an answer and can go on after it: ade mail send --question --task <KEY> --text-file <file>, then ade event wait. Do not use your own question dialog: nobody may be at your screen.]
-[Keep one wait open: run "ade event wait" in the background, exactly this command.]
-[When it ends, read what it brought.]
-[Start it again before you end your turn.]
 [When the return succeeds, finish this turn.]
 Your messages: ade mail inbox. To write to whoever gave you the task: ade mail send --text-file <file>
 [<the prompt given with the start, such as a handoff brief>]
+[Keep one wait open: run "ade event wait" in the background, exactly this command.]
+[When it ends, read what it brought.]
+[Start it again before you end your turn.]
 ```
 
 For `review` the lines after the note are:
@@ -217,7 +217,7 @@ When the verdict is accepted, finish this turn.
 
 The line about a question is left out when the owner gave the task, since `dispatcher` then has no mailbox (3.1) and `blocked` is the way. Event: a worker opens its client's question dialog at night; its lead knows the answer and cannot press a key there (control 7.2).
 
-The line about a question is ADE-523 and not built yet. The three lines about the wait go to a role with the set `pm` or `lead` that runs Claude Code in a terminal (3.3). They stand at the end of its first message, whatever that is: this prompt, the prompt given with a start without a task, the role's stored first prompt (core-ipc 13.4), or the first message after a handover (handover 2.2). A start without any message gets none, since they would begin a turn; the request at the end of its first turn takes their place (3.3). The line that sends a role on after a restart has the same three sentences (recovery.md, The text).
+The line about a question is ADE-523 and not built yet. The three lines about the wait go to a role with the set `pm` or `lead` that runs Claude Code in a terminal (3.3). They stand at the end of its first message, whatever that is: this prompt, the prompt given with a start without a task, the role's stored first prompt (core-ipc 13.4), or the first message after a handover (handover 2.2). A start without any message gets none, since they would begin a turn; the request at the end of its first turn takes their place (3.3). The line that sends a role on after a restart repeats these instructions in its own words and language (recovery.md, The text).
 
 For a role continuing in its current generation, the notice of `task.dispatch` carries the same instructions by mail. For a worker or reviewer on the return and resume path, those instructions are the brief of its next generation (2.2). The command names are those of 9.1.
 
@@ -1761,7 +1761,7 @@ The views exist on demo data and keep their layout. A core-backed `TeamSource` r
 | The section Overview | everything that waits for the owner over all projects, by kind, the oldest first in each, with the project on every row: open proposals (owner-pages), questions, what each running agent waits with, whatever its client (waiting.md: a permission request, a question, a limit, a start that nothing confirmed), pending approvals (control 10), blocked account moves, tasks at the step `merge` whose check is ready and has no approval yet, and CI that only the owner can move: a failed or stalled one when none of the roles in `ci_told` runs, and an approval that `can_approve` says the owner can give. A proposal, a question, a request of a managed dialogue (adapters 13.6) and an approval are answered in place with the operation their own screen uses. Every other wait of an agent opens its tab: a request in a raw terminal, Codex's question about ADE's hooks included, can be answered only there. A finished turn gives no row. A blocked move opens its terminal, a merge its task, where the diff is inspected first, and CI its task. A list that could not be read says so in its place. The left panel shows the number of rows, marked while a list did not answer. No event says that only the target branch moved, so a ready merge is checked again when its task changes or another task of the project closes. | `proposal.list` with `state: open`, `owner_pages.changed`; `mail.list` with `to_owner` and `unanswered`, `mail.updated`; `task.list`, `task.updated`, `ci_told`, `merge.check`; `control.approval.list`; the terminals with their `waits`, and `dialogue.turn` while a permission request of a managed dialogue is open |
 | A closed task | the close record (2.6). What is in `missing` reads «не записано», and typed values are marked. | `TaskDetail.close` |
 | «Обзор», the row for the team | as today, with real numbers, at most eight open tasks | `task.list` |
-| «Агенты», a role | its task beside the set and the starter of control 10, and after `worker_ended` or with a `worker_warning` the words for its reason (below), with the time. The role tab's header has the same line, unless it already shows the tab's own wait. A lead or PM without an open wait shows «не слышит сообщения» in both places (3.3). The task shows it under «Путь задачи» | `TaskSummary.holder`, `worker_ended`, `worker_warning`; `deaf` on the terminal |
+| «Агенты», a role | its task beside the set and the starter of control 10, and after `worker_ended` or with a `worker_warning` the words for its reason (below), with the time. The role tab's header has the same line, unless it already shows the tab's own wait. A lead or PM without an open wait shows «не слышит сообщения» in both places (3.3), and the tab says under it what to do, except while the agent is at its limit: a message then only meets the limit again. The task shows it under «Путь задачи» | `TaskSummary.holder`, `worker_ended`, `worker_warning`; `deaf` on the terminal |
 | Project «Настройки», new part «Слияние» | the policy as plain choices: who reviews, how many rounds, which checks, the target branch | `task.policy.get`, `task.policy.set` |
 | «Модели» | 8.2 in place of «Рейтинга пока нет» | `usage.models` |
 
@@ -1790,6 +1790,7 @@ New strings, in `ru.ts` and `en.ts`. The names are proposals for the card's scre
 | `repeating` | «повторяет одно и то же действие» | "keeps repeating the same action" |
 | `refusals` | «снова просит то, что ему не разрешено» | "keeps asking for what it is not allowed to do" |
 | `deaf` | «не слышит сообщения» | "does not hear messages" |
+| `deaf`, under the mark in the role's own tab, not in the state `at_limit` | «Роль не ждёт сообщений команды. Напишите ей в терминале: после ответа adehq напомнит ей слушать.» | "The role is not waiting for team messages. Write to it in the terminal: after its answer adehq reminds it to listen." |
 | a raised question, under who asks | «{role}: нет ответа уже {n} мин»; with both «{role} и {pm}: нет ответа» | "No answer from {role} for {n} min"; "No answer from {role} or {pm}" |
 | a role that does not read (row; notice) | «{role} не читает сообщения о своих задачах: {n}»; «Не читает сообщения о задачах: напишите этой роли» | "{role} does not read messages about its tasks: {n}"; "Does not read messages about its tasks: write to it" |
 | outcomes | «влита», «отменена», «заменена задачей {key}», «исход неизвестен» | "merged", "abandoned", "replaced by {key}", "outcome unknown" |

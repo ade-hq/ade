@@ -56,7 +56,7 @@ Nothing is typed into a terminal (adapters.md 6.6). A generation that saw no tur
 Two cases of Claude Code in a terminal:
 
 - A turn that it began by itself because a background command ended (tasks.md 2.4) settles only itself. When the turn before it was cut, by a limit or an error, the work is still open and the line is sent, although the last turn has ended. Event: a lead is cut at its limit; after the reset a worker hands in, the lead reads that and ends its turn; then the computer restarts. ADE-527.
-- A lead or PM whose last `Stop` named its own open wait gets the line, although the turn had ended. The wait ended with the process, and without a turn the session would hear nothing (tasks.md 3.3). It costs one turn per role and restart, and several restarts before that turn has ended give one line. The conditions are those of every line: recovery is on for the role, the account is a subscription without extra charges and has room, and no person has begun to write. With recovery off no line is sent, and the role shows «не слышит сообщения».
+- A lead or PM whose own wait was open at its last `Stop` gets the line, although the turn had ended: `background_tasks` named the wait, or the core had it open. The wait ended with the process, and without a turn the session would hear nothing (tasks.md 3.3). It costs one turn per role and restart, and several restarts before that turn has ended give one line. The conditions are those of every line: recovery is on for the role, the account is a subscription without extra charges and has room, and no person has begun to write. With recovery off no line is sent, and the role shows «не слышит сообщения».
 
 ### Terminal: chosen and recorded before the launch
 
