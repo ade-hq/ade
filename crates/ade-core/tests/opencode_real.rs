@@ -1192,7 +1192,7 @@ fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
 fn the_core_can_prove_here_that_a_tab_is_gone() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().canonicalize().unwrap();
-    let (_core, mut link) = Core::start(&root, scratch_home(&root), None);
+    let (core, mut link) = Core::start(&root, scratch_home(&root), None);
     let deadline = Instant::now() + BOUND;
     let status = loop {
         let status = link.read("core.status", json!({}));
@@ -1204,13 +1204,30 @@ fn the_core_can_prove_here_that_a_tab_is_gone() {
     };
     assert_eq!(status["control"]["available"], true, "{status}");
     let project = Project::make(&mut link, &root, "one");
-    let shell = json!({"program": "/bin/sh", "args": ["-c", "sleep 600 & exec cat"]});
+    let shell = json!({
+        "program": "/bin/sh", "args": ["-c", "sleep 600 & echo child $!; exec cat"],
+    });
     let created = link.write(
         "terminal.create",
         json!({"cwd": {"kind": "project", "project_id": project.id}, "shell": shell}),
     );
-    let tab = json!({"terminal_id": created["terminal"]["id"]});
-    let closed = link.write("terminal.close", tab);
+    let tab = &created["terminal"];
+    // The tab is closed only when its child is seen running beside it.
+    loop {
+        let lines = screen(&core.platform, tab);
+        let runs = lines.iter().any(|line| {
+            line.trim().strip_prefix("child ").is_some_and(|pid| {
+                fs::read_to_string(Path::new("/proc").join(pid).join("comm"))
+                    .is_ok_and(|name| name.trim() == "sleep")
+            })
+        });
+        if runs {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no child runs: {lines:?}");
+        thread::sleep(Duration::from_millis(100));
+    }
+    let closed = link.write("terminal.close", json!({"terminal_id": tab["id"]}));
     assert_eq!(closed["terminal"]["survivors"], "none", "{closed}");
 }
 
