@@ -1330,6 +1330,137 @@ for (const locale of locales)
     await expect(confirm).toBeDisabled();
   });
 
+/** The strongest contrast to what is around it on each side of a control, out of the drawn points. */
+async function edges(page: Page, control: Locator): Promise<number[]> {
+  await control.scrollIntoViewIfNeeded();
+  const box = await control.boundingBox();
+  if (!box) throw new Error("The control is not drawn");
+  const around = 3;
+  const image = await shot(page, {
+    animations: "disabled",
+    clip: {
+      x: Math.floor(box.x) - around,
+      y: Math.floor(box.y) - around,
+      width: Math.ceil(box.width) + 2 * around,
+      height: Math.ceil(box.height) + 2 * around,
+    },
+  });
+  return page.evaluate(async (png) => {
+    const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
+    const drawn = await createImageBitmap(
+      new Blob([bytes], { type: "image/png" }),
+    );
+    const { width, height } = drawn;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("no canvas");
+    context.drawImage(drawn, 0, 0);
+    const light = (x: number, y: number) => {
+      const [red = 0, green = 0, blue = 0] = [
+        ...context.getImageData(x, y, 1, 1).data,
+      ].map((value) => {
+        const part = value / 255;
+        return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    };
+    const [middle, centre] = [Math.floor(width / 2), Math.floor(height / 2)];
+    const sides = [
+      Array.from({ length: middle }, (_, at) => light(at, centre)),
+      Array.from({ length: middle }, (_, at) => light(width - 1 - at, centre)),
+      Array.from({ length: centre }, (_, at) => light(middle, at)),
+      Array.from({ length: centre }, (_, at) => light(middle, height - 1 - at)),
+    ];
+    return sides.map(([ground = 0, ...rest]) =>
+      Math.max(
+        ...rest.map(
+          (value) =>
+            (Math.max(value, ground) + 0.05) / (Math.min(value, ground) + 0.05),
+        ),
+      ),
+    );
+  }, image.toString("base64"));
+}
+
+// ADE-583: WebKit draws the Linux window, and an empty box or radio was hardly to be seen there.
+// 3:1 is what WCAG asks of a control's edge.
+test("an empty box and radio of the import stand out in every engine", async ({
+  page,
+}, info) => {
+  const say = words("ru");
+  const first = role("Example notes", "notes", {
+    disposition: "reuse",
+    standing: false,
+    model: { ...pair, current_model: "fixture-older-model" },
+  });
+  const asked: Role = {
+    ...first,
+    selected_account: claude,
+    model: {
+      ...pair,
+      status: "listed",
+      outcome: "choose",
+      current_model: "fixture-older-model",
+    },
+  };
+  const dialog = await openImport(page, 390, {
+    locale: "ru",
+    previews: [
+      { ...withClaude, roles: [first] },
+      { ...withClaude, roles: [asked] },
+    ],
+    receipts: [{ accounts: 0, pins: 0, roles: 0 }],
+  });
+  const row = dialog.locator("article").filter({
+    has: page.getByRole("heading", { name: "Example notes", exact: true }),
+  });
+  await row.getByRole("button", { name: "Подтвердить ключ роли" }).click();
+  await row
+    .getByRole("combobox", { name: "Аккаунт роли", exact: true })
+    .click();
+  await dialog
+    .getByRole("option", { name: "main · Claude Code", exact: true })
+    .click();
+  await dialog.getByRole("button", { name: say.review }).click();
+  const take = row.getByRole("radio", { name: say.take });
+  const keep = row.getByRole("radio", { name: say.keep });
+  const skip = row.getByRole("checkbox", { name: "Пропустить строку" });
+  const standing = row.getByRole("checkbox", { name: "Постоянная роль" });
+  const state = (name: string) =>
+    frame(page, dialog, row, info.outputPath(`ade-583-${name}-ru-390.png`));
+
+  for (const control of [take, keep, skip, standing]) {
+    await expect(control).not.toBeChecked();
+    for (const side of await edges(page, control))
+      expect(side).toBeGreaterThanOrEqual(3);
+  }
+  await state("empty");
+
+  await take.check();
+  await standing.check();
+  await state("chosen");
+
+  // The keyboard goes on as before: the arrows within the question, Tab to the box after it.
+  await take.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(keep).toBeFocused();
+  await expect(keep).toBeChecked();
+  await state("focused-radio");
+  await page.keyboard.press("Tab");
+  await expect(skip).toBeFocused();
+  await state("focused");
+
+  // Nothing in this row is disabled by itself, and the style is the same everywhere.
+  for (const control of [take, keep, skip, standing])
+    await control.evaluate((node) => {
+      (node as HTMLInputElement).disabled = true;
+    });
+  await expect(standing).toBeDisabled();
+  await state("disabled");
+});
+
 for (const locale of locales)
   test(`import says why files cannot be reread in ${locale}`, async ({
     page,
