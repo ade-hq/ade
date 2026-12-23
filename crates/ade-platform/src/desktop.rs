@@ -47,6 +47,10 @@ pub async fn place_qwen_window(_directory: &std::path::Path, _title: &str, _park
 /// Windows (snap layouts) and macOS (traffic lights) keep the system frame until their own work.
 pub const OWN_WINDOW_FRAME: bool = cfg!(target_os = "linux");
 
+/// Whether a window cannot open when the system names no version of its web view. Tauri tries
+/// anyway on macOS, where the web view is part of the system.
+pub const WEBVIEW_MUST_BE_FOUND: bool = cfg!(not(target_os = "macos"));
+
 /// How the desktop WebView can persist each account in its own browser profile.
 pub enum WebviewProfile {
     Directory,
@@ -111,6 +115,32 @@ pub fn interface_locale() -> Option<String> {
         None
     }
 }
+
+/// The system's interface language as a BCP 47 tag, where no page can tell it: on Linux
+/// `interface_locale`, elsewhere the first of the languages the user chose in the system, which
+/// WebView2 and WKWebView follow too.
+pub fn system_language() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    return crate::windows::message::language();
+    #[cfg(target_os = "macos")]
+    return crate::macos::locale::preferred_language();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    interface_locale()
+}
+
+#[cfg(all(target_os = "linux", feature = "window"))]
+mod message;
+
+#[cfg(all(target_os = "macos", feature = "window"))]
+pub use crate::macos::message::system_message;
+#[cfg(all(target_os = "windows", feature = "window"))]
+pub use crate::windows::message::system_message;
+#[cfg(all(target_os = "linux", feature = "window"))]
+pub use message::{on_toolkit_end, system_message};
+
+/// Only GTK ends the process by itself; elsewhere a lost display is an error or a panic.
+#[cfg(all(not(target_os = "linux"), feature = "window"))]
+pub fn on_toolkit_end(_ended: impl Fn(&str) + Send + Sync + 'static) {}
 
 /// What a press on a notice opens: an address of ADE's interface, with the activation token the
 /// desktop gave for that press.
