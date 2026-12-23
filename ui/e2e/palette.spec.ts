@@ -4196,3 +4196,67 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+/** The rows the palette has chosen over the next frames, and the moves the page heard meanwhile. */
+function rowsOverTime(field: Locator) {
+  return field.evaluate(async (input) => {
+    const rows: string[] = [];
+    const moves: string[] = [];
+    const heard = (event: PointerEvent) =>
+      moves.push(`${event.isTrusted} ${event.clientX},${event.clientY}`);
+    window.addEventListener("pointermove", heard, true);
+    for (let frame = 0; frame < 60; frame++) {
+      await new Promise((done) => requestAnimationFrame(done));
+      const id = input.getAttribute("aria-activedescendant") ?? "";
+      const row = document.getElementById(id)?.getAttribute("aria-label") ?? "";
+      if (rows.at(-1) !== row) rows.push(row);
+    }
+    window.removeEventListener("pointermove", heard, true);
+    return { rows, moves };
+  });
+}
+
+// ADE-592: a measurement. The mouse lies still over the list, the keys choose.
+test("the palette's keys over a mouse that lies still", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 600 });
+  const text = words.ru;
+  await ready(page, "/?project=demo-lotos");
+  const palette = page.getByRole("dialog", { name: text.palette });
+  const field = palette.getByRole("combobox");
+  const options = palette.getByRole("option");
+  await page.keyboard.press("Control+K");
+  await expect(field).toBeFocused();
+  const names = await options.evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute("aria-label")),
+  );
+  const room = await palette
+    .locator(".command-palette-results")
+    .evaluate((list) => list.scrollHeight - list.clientHeight);
+  const box = await options.nth(2).boundingBox();
+  if (!box) throw new Error("The list is not drawn");
+  await page.mouse.move(
+    Math.round(box.x + box.width / 3),
+    Math.round(box.y + box.height / 2),
+  );
+  await expect(options.nth(2)).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Escape");
+  await expect(palette).toBeHidden();
+
+  await page.keyboard.press("Control+K");
+  const opened = await rowsOverTime(field);
+  await page.keyboard.press("ArrowUp");
+  const scrolled = await rowsOverTime(field);
+  await page.keyboard.press("ArrowUp");
+  const up = await rowsOverTime(field);
+  await page.keyboard.press("ArrowDown");
+  const down = await rowsOverTime(field);
+  console.log(
+    `ADE-592 ${JSON.stringify({ names, room, opened, scrolled, up, down })}`,
+  );
+  await page.keyboard.press("Enter");
+  expect(room).toBeGreaterThan(0);
+  expect.soft(opened.rows).toEqual([names[0]]);
+  expect.soft(scrolled.rows).toEqual([text.settings]);
+  expect.soft(down.rows).toEqual([text.settings]);
+  await expect(page).toHaveURL(/[?&]section=settings(?:&|$)/);
+});
