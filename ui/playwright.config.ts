@@ -10,6 +10,36 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: [
+    "account-holds.spec.ts",
+    "account-plan.spec.ts",
+    "account-skills.spec.ts",
+    "add-role.spec.ts",
+    "approvals.spec.ts",
+    "client-icons.spec.ts",
+    "core-build.spec.ts",
+    "daily-backups.spec.ts",
+    "design-refs.spec.ts",
+    "import-plan.spec.ts",
+    "install-client.spec.ts",
+    "known-at-once.spec.ts",
+    "navigation-focus.spec.ts",
+    "new-roles-permission.spec.ts",
+    "opencode-accounts.spec.ts",
+    "open-ide.spec.ts",
+    "palette.spec.ts",
+    "pick-policy.spec.ts",
+    "projects.spec.ts",
+    "qwen-accounts.spec.ts",
+    "registries-i18n.spec.ts",
+    "research-account-plan.spec.ts",
+    "router-import.spec.ts",
+    "s11-settings.spec.ts",
+    "setup-checks.spec.ts",
+    "shell.spec.ts",
+    "store-diagnostics.spec.ts",
+    "terminal.spec.ts",
+  ],
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
