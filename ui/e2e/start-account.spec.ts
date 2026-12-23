@@ -111,6 +111,8 @@ type Setup = FixtureBuild & {
   roles: Common_AdapterRole[];
   terminal: Common_Terminal;
   previews: Previews;
+  /** The preview of a new session for these roles, instead of `previews`. */
+  byRole?: Record<string, Preview>;
   /** Answer the first starts and relaunches, one each; the later ones wait for good. */
   refusals?: Refusal[];
   /** The previews after the first refusal, when it changes them. */
@@ -215,6 +217,9 @@ function bridge(setup: Setup) {
       case "account.plan.preview": {
         const { session } = args as { session?: "new" | "resume" };
         const name = () => result(previews[session ?? "new"]);
+        const { role_id } = args as { role_id?: string };
+        const ofRole = setup.byRole?.[role_id ?? ""];
+        if (ofRole) return result(ofRole);
         if (naming === "refuse")
           return send({
             t: "res",
@@ -358,6 +363,7 @@ async function open(
   language: Language,
   width: number,
   scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
+    Pick<Setup, "byRole"> &
     Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
@@ -1207,7 +1213,7 @@ for (const [scene, previews] of [
       const line =
         scene === "chosen"
           ? words.starts(view.words.newChosen(chosen.label))
-          : words.noPlan;
+          : words.noPlanHere;
       const row = page.locator('.agent-row-waiting[data-role-key="lead"]');
       const account = row.getByText(line, { exact: true });
       await expect(account).toBeVisible();
@@ -1224,3 +1230,53 @@ for (const [scene, previews] of [
         .click();
       await expect.poll(view.changed).toEqual(["agent.start"]);
     });
+
+test("Both pause lines go across the whole row under the role, 1440", async ({
+  page,
+}, info) => {
+  const byPlanRole: Common_AdapterRole = {
+    ...roles.find((role) => role.id === leadRole)!,
+    client: "codex",
+    model: "gpt-5.6",
+  };
+  const chosenRole: Common_AdapterRole = {
+    ...byPlanRole,
+    id: "01a254bc-f780-7003-8003-5eed00000565",
+    key: "reviewer",
+    title: "Ревьюер",
+  };
+  const view = await open(
+    page,
+    "ru",
+    1440,
+    {
+      previews: paused,
+      byRole: { [chosenRole.id]: pausedChoice.new },
+      roles: [byPlanRole, chosenRole],
+    },
+    "agents",
+  );
+  const words = catalogs.ru.core.paused;
+  for (const [key, line] of [
+    [byPlanRole.key, words.noPlanHere],
+    [chosenRole.key, words.starts(view.words.newChosen(chosen.label))],
+  ] as const) {
+    const row = page.locator(`.agent-row-waiting[data-role-key="${key}"]`);
+    const account = row.getByText(line, { exact: true });
+    await expect(account).toBeVisible();
+    const [whole, mark, state, said] = await Promise.all(
+      [
+        row,
+        row.locator(".agent-mark"),
+        row.locator(".agent-row-state"),
+        account,
+      ].map(async (part) => (await part.boundingBox())!),
+    );
+    expect(said!.width).toBeGreaterThan(whole!.width * 0.9);
+    expect(said!.y).toBeGreaterThanOrEqual(mark!.y + mark!.height);
+    // One line of text, and the state stays beside the role.
+    expect(said!.height).toBeLessThan(30);
+    expect(state!.y).toBeLessThan(mark!.y + mark!.height);
+  }
+  await shot(page, { path: info.outputPath("ade-565-rows-ru-1440.png") });
+});

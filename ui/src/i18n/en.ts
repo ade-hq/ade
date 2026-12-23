@@ -738,6 +738,8 @@ export const en = {
       starts: (line: string) => `The project is paused. ${line}`,
       noPlan:
         "The project is paused, so the plan starts no agent. To start one anyway, choose an account.",
+      /** Where no list of accounts is at hand. */
+      noPlanHere: "The project is paused, so the plan starts no agent.",
       planItem: "By the project plan: the project is paused",
     },
     unusableFix: {

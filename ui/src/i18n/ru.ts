@@ -742,6 +742,8 @@ export const ru: typeof en = {
       starts: (line: string) => `Проект на паузе. ${line}`,
       noPlan:
         "Проект на паузе, по плану агент не запустится. Чтобы запустить его всё равно, выберите аккаунт.",
+      /** Where no list of accounts is at hand. */
+      noPlanHere: "Проект на паузе, по плану агент не запустится.",
       planItem: "По плану проекта: проект на паузе",
     },
     unusableFix: {

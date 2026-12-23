@@ -140,11 +140,13 @@ export function launchLine(
   session: LaunchSession,
   current: string | undefined,
   name: Name,
+  /** Said of a paused project whose plan gives no account. */
+  noPlan: string = paused.noPlan,
 ): string | undefined {
   if (!preview) return undefined;
   const line = accountLine(preview, session, current, name);
   if (!isPaused(preview)) return line ?? text.byPlanNone;
-  return line === undefined ? paused.noPlan : paused.starts(line);
+  return line === undefined ? noPlan : paused.starts(line);
 }
 
 /** `undefined`: neither the person's choice nor the plan gives an account. */

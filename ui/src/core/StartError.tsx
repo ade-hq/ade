@@ -82,7 +82,9 @@ function LaunchRefusal(props: {
           <Show when={planned.preview()}>
             <p>
               {isPaused(planned.preview())
-                ? strings.core.paused.noPlan
+                ? tabRole()
+                  ? strings.core.paused.noPlan
+                  : strings.core.paused.noPlanHere
                 : text.planNoRoom}
             </p>
           </Show>

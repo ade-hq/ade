@@ -68,6 +68,9 @@ test("a paused project is said before the press, with the account or without one
   );
   expect(launchLine(held(preview(null)), "new", "b", name)).toBe(paused.noPlan);
   expect(
+    launchLine(held(preview(null)), "new", "b", name, paused.noPlanHere),
+  ).toBe(paused.noPlanHere);
+  expect(
     launchLine(
       held(preview(null, { applies: false })),
       "resume",
