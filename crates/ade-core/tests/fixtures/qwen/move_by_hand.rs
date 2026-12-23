@@ -936,6 +936,112 @@ fn relaunch_refuses_a_plain_qwen_home_before_admission() {
     assert_eq!(setup.fixture.qw_tab(&tab)["state"], "running");
 }
 
+impl Fixture {
+    /// A plain terminal whose program goes on with a saved session, as a past session opens it.
+    fn qw_opened(&mut self, session: &str) -> Value {
+        let args = json!({
+            "cwd":{"kind":"project","project_id":self.project},
+            "shell":{"program":self.bin.join("qwen"),"args":["--resume",session]},
+        });
+        ok(self.write("terminal.create", args))["terminal"].clone()
+    }
+
+    /// The refusal names the terminal that has the conversation open, and it still runs.
+    fn qw_assert_open_in(&mut self, reply: Value, plain: &Value) {
+        assert_eq!(
+            failed(reply, "not_resumable", false),
+            json!({"reason":"lease_held","terminal":{
+                "id":plain["id"],"client":"qwen_code","position":plain["position"],
+            }})
+        );
+        assert_eq!(self.qw_tab(&plain["id"])["state"], "running");
+    }
+}
+
+/// No way through adehq leads here any more, so the terminal's arguments are set by hand: it has
+/// the conversation of an agent that runs.
+#[test]
+fn a_session_open_in_a_plain_terminal_is_not_moved_and_its_agent_is_not_stopped() {
+    let mut setup = at_limit(false, false);
+    let (tab, generation) = (setup.tab(), setup.generation());
+    let plain = setup.fixture.qw_opened("another-session");
+    let changed = setup.fixture.db().execute(
+        "UPDATE terminals SET shell_args = json_array('--resume', ?1) WHERE id = ?2",
+        rusqlite::params![setup.id, plain["id"].as_str().unwrap()],
+    );
+    assert_eq!(changed.unwrap(), 1);
+
+    let reply = setup.request_move();
+    setup.fixture.qw_assert_open_in(reply, &plain);
+    let running = setup.fixture.qw_tab(&tab);
+    assert_eq!(running["state"], "running");
+    assert_eq!(running["generation"], generation);
+    let moves = "SELECT COUNT(*) FROM account_moves";
+    assert_eq!(setup.fixture.qw_count(moves, []), 0);
+
+    let close = json!({"terminal_id":plain["id"]});
+    ok(setup.fixture.write("terminal.close", close));
+    let started = setup.start_move();
+    setup.fixture.qw_wait_generation(&tab, generation + 1);
+    let record = setup.record();
+    setup.resumed(generation + 1, &record);
+    setup.fixture.qw_wait(&started["move_id"], "done");
+}
+
+#[test]
+fn a_qwen_agent_waits_for_the_terminal_that_has_its_conversation() {
+    let (mut fixture, launches) = fixture();
+    let (account, _) = fixture.qw_created("qwen-one");
+    let mut args = fixture.start_args();
+    args["client"] = json!("qwen_code");
+    args["account_id"] = account;
+    let first = ok(fixture.write("agent.start", args));
+    let tab = first["terminal"]["id"].clone();
+    let id = first["terminal"]["agent"]["session"]["id"].clone();
+    let session = id.as_str().unwrap();
+    let record = fixture.qw_runtime().join(SLUG);
+    fs::create_dir_all(&record).unwrap();
+    let record = record.join(format!("{session}.jsonl"));
+    fs::write(&record, RECORD).unwrap();
+    fixture.qw_report(
+        &tab,
+        1,
+        "SessionStart",
+        json!({
+            "hook_event_name":"SessionStart","session_id":id,"source":"startup",
+            "transcript_path":record,
+        }),
+    );
+    poll("a verified session", || {
+        let session = &fixture.qw_tab(&tab)["agent"]["session"];
+        (session["verification"] == "verified" && session["resumable"] == true).then_some(())
+    });
+    ok(fixture.write("agent.stop", target(&first)));
+    let plain = fixture.qw_opened(session);
+    let count = || launches.lock().unwrap().len();
+    poll("the terminal's client", || (count() == 2).then_some(()));
+
+    let refused = fixture.relaunch(&first, "resume", json!({}));
+    fixture.qw_assert_open_in(refused, &plain);
+    assert_eq!(count(), 2);
+    assert_eq!(fixture.qw_tab(&tab)["generation"], 1);
+    let core = &fixture.core;
+    let mut connection = core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts"]);
+    core.write(&mut *connection, &greeting);
+    core.read(&mut *connection);
+    let preview = json!({"role_id":first["role"]["id"],"target":{"session":"resume"}});
+    let preview = ok(core.request(&mut *connection, 13, "agent.handover_pack", preview));
+    assert_eq!(preview["resume"]["reasons"], json!(["lease_held"]));
+
+    let close = json!({"terminal_id":plain["id"]});
+    ok(fixture.write("terminal.close", close));
+    let resumed = ok(fixture.relaunch(&first, "resume", json!({})));
+    assert_eq!(resumed["terminal"]["generation"], 2);
+    poll("the resumed client", || (count() == 3).then_some(()));
+}
+
 /// recovery.md, one recovery authority (ADE-274): taking a Qwen session back
 /// from an outside launcher looks for its record where the resume would, in
 /// the runtime folder every created home shares, not in the account's home.
