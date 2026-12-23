@@ -1,6 +1,7 @@
 //! macOS: assembles the platform from the OS cards' modules (contract section 10). Owned by P0;
 //! each card replaces only its own files, whose constructors keep the signatures called here.
 //!
+mod identity;
 mod ipc;
 mod kqueue;
 mod launchd;
