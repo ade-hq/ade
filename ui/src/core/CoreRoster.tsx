@@ -13,27 +13,19 @@ import {
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
-import { createModelOptions } from "../clients/ModelPicker";
+import { createModelOptions, heldModelOptions } from "../clients/ModelPicker";
 import { modelIdAttributes, modelName } from "../clients/model-name";
-import { clientModel } from "../team/session";
 import type {
   Common_AdapterRole,
   Common_ControlRole,
   Common_Terminal,
 } from "../ipc/wire.generated";
+import { createPress, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
 import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
-import { usePlanMode } from "../accounts/AccountPlanStatus";
-import {
-  accountName,
-  createLaunchPreview,
-  isPaused,
-  launchLine,
-  namedArgs,
-  shownArgs,
-} from "./launch-account";
+import { namedArgs } from "./launch-account";
 import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
 import type { RoleAdoption } from "./RoleAdoption";
 import {
@@ -43,19 +35,14 @@ import {
 } from "./RoleControl";
 import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
+import { PressNote } from "./parts";
+import { rosterModel } from "./roster-model";
 import { StartError } from "./StartError";
+import { createWaitingLaunch, type WaitingLaunch } from "./waiting-launch";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.team;
 const role = strings.terminal.role;
-
-/** The roster's short client names, as the team's table has them. */
-const teamClient = {
-  claude_code: "claude",
-  codex: "codex",
-  qwen_code: "qwen",
-  antigravity: "antigravity",
-} as const;
 
 type Tone = "ok" | "warn" | "danger" | "muted";
 
@@ -72,16 +59,6 @@ export function rosterTone(terminal: Common_Terminal): Tone {
     default:
       return "muted";
   }
-}
-
-export function rosterModel(
-  roleInfo: Pick<Common_AdapterRole, "client" | "model">,
-) {
-  if (roleInfo.client === "open_code2") return roleInfo.model ?? role.default;
-  return clientModel({
-    client: teamClient[roleInfo.client],
-    model: roleInfo.model ?? role.default,
-  });
 }
 
 function folder(path: string): string {
@@ -286,54 +263,18 @@ export function startWaitingRole(
 function WaitingRow(props: {
   controls: ProjectTerminalActions;
   role: Common_AdapterRole;
+  launch: WaitingLaunch;
 }) {
   const nameId = createUniqueId();
   const modelId = createUniqueId();
   const live = text.roster.live;
   const control = useRoleControl(() => props.role.id);
   const title = () => rosterTitle(props.role.title, control());
-  const planMode = usePlanMode({
-    actions: props.controls.accounts,
-    projectId: props.controls.projectId,
-  });
-  const launch = createLaunchPreview({
-    actions: props.controls.accounts,
-    args: () =>
-      planMode() === "managed"
-        ? {
-            project_id: props.controls.projectId(),
-            role_id: props.role.id,
-            session: "new",
-            ...namedArgs(props.role),
-          }
-        : undefined,
-    version: () => [
-      props.controls.accounts()?.list(),
-      props.controls.accounts()?.projectRevision(props.controls.projectId()),
-      props.controls.operationError(),
-    ],
-  });
-  /** The core has not named the account yet, so a press starts nothing. */
-  const naming = () => planMode() === "loading" || launch.loading();
-  const account = () =>
-    (naming() ? strings.accounts.plan.checking : undefined) ??
-    launchLine(
-      launch.preview(),
-      "new",
-      undefined,
-      (id) => accountName(props.controls.accounts(), id),
-      // This row has no list of accounts to send the person to.
-      strings.core.paused.noPlanHere,
-    ) ??
-    live.accountAtLaunch;
+  const { launch } = props;
+  const { naming } = launch;
   const start = () => {
-    if (naming()) return;
-    startWaitingRole(
-      props.controls,
-      props.role,
-      undefined,
-      shownArgs(launch.preview()),
-    );
+    const shown = launch.press();
+    if (shown) startWaitingRole(props.controls, props.role, undefined, shown);
   };
   return (
     <div
@@ -342,7 +283,7 @@ function WaitingRow(props: {
       data-role-key={props.role.key}
       role="group"
       aria-labelledby={nameId}
-      aria-describedby={props.role.model ? modelId : undefined}
+      aria-describedby={launch.pair()?.model ? modelId : undefined}
     >
       <span class="agent-mark" data-tone="muted" aria-hidden="true">
         {agentShort(title())}
@@ -359,17 +300,22 @@ function WaitingRow(props: {
         </Show>
       </span>
       <span class="agent-row-details">
-        <span class="agent-row-model" {...modelIdAttributes(props.role.model)}>
-          <ClientName client={props.role.client}>
-            {rosterModel(props.role)}
-          </ClientName>
+        <span
+          class="agent-row-model"
+          {...modelIdAttributes(launch.pair()?.model)}
+        >
+          <Show when={launch.pair()?.client} fallback={launch.model()}>
+            {(client) => (
+              <ClientName client={client()}>{launch.model()}</ClientName>
+            )}
+          </Show>
         </span>
         <span
           class="agent-row-account"
-          data-paused={!naming() && isPaused(launch.preview()) ? "" : undefined}
-          title={account()}
+          data-paused={launch.paused() ? "" : undefined}
+          title={launch.line()}
         >
-          {account()}
+          {launch.line()}
         </span>
         <span class="agent-row-state">
           <span class="agent-state" data-tone="muted">
@@ -406,7 +352,7 @@ function WaitingRow(props: {
           {live.removeShort}
         </button>
       </span>
-      <Show when={props.role.model}>
+      <Show when={launch.pair()?.model}>
         {(model) => (
           <span id={modelId} hidden>
             {model()}
@@ -421,17 +367,23 @@ function WaitingRow(props: {
 function WaitingRowQuestion(props: {
   controls: ProjectTerminalActions;
   role: Common_AdapterRole;
+  launch: WaitingLaunch;
+  hold: Hold;
 }) {
-  const options = createModelOptions(props.controls.accounts, () =>
-    props.role.client === "codex"
-      ? {
-          client: props.role.client,
-          project_id: props.controls.projectId(),
-          role_id: props.role.id,
-        }
-      : undefined,
-  );
-  return <HooksQuestion live={options} />;
+  const options = createModelOptions(props.controls.accounts, () => {
+    const { launch } = props;
+    if (launch.pair()?.client !== "codex") return undefined;
+    const account = launch.account();
+    // Codex asks per account, and the plan has not named one.
+    if (launch.planned() && !account) return undefined;
+    return {
+      client: "codex",
+      ...(account ? { account_id: account } : {}),
+      project_id: props.controls.projectId(),
+      role_id: props.role.id,
+    };
+  });
+  return <HooksQuestion live={heldModelOptions(options, props.hold)} />;
 }
 
 /**
@@ -595,6 +547,11 @@ export function CoreRoster(props: {
           : [],
       );
   const [defaults, setDefaults] = createSignal<RoleLaunchDefaults>();
+  // A line that comes under one row moves the rows below it, so it waits for a press to end.
+  const press = createPress();
+  /** The refused start is of a role that waits here: its row says why. */
+  const rowRefused = () =>
+    waiting().some((role) => props.controls.startRefusal(role.key));
   let addButton: HTMLButtonElement | undefined;
   let opener: HTMLButtonElement | undefined;
   const add = (from: HTMLButtonElement, seed?: RoleLaunchDefaults) => {
@@ -637,6 +594,7 @@ export function CoreRoster(props: {
           controls={props.controls}
           team={team()}
           defaults={props.terminalDefaults ?? defaults()}
+          hideOperation={rowRefused()}
           onClose={close}
         />
       </Show>
@@ -666,7 +624,11 @@ export function CoreRoster(props: {
             <span>{columns.state}</span>
             <span>{text.roster.live.folder}</span>
           </div>
-          <ul class="roster" aria-label={text.roster.title}>
+          <ul
+            class="roster"
+            aria-label={text.roster.title}
+            onPointerDown={press.begin}
+          >
             <For each={terminals()} keyed={(item) => item.id}>
               {(item) => (
                 <li class="roster-item">
@@ -693,12 +655,38 @@ export function CoreRoster(props: {
               )}
             </For>
             <For each={waiting()} keyed={(item) => item.id}>
-              {(item) => (
-                <li class="roster-item">
-                  <WaitingRow controls={props.controls} role={item()} />
-                  <WaitingRowQuestion controls={props.controls} role={item()} />
-                </li>
-              )}
+              {(item) => {
+                const { controls } = props;
+                const launch = createWaitingLaunch(controls, item, press.hold);
+                const refusal = press.hold(() =>
+                  controls.startRefusal(item().key),
+                );
+                return (
+                  <li class="roster-item">
+                    <WaitingRow
+                      controls={controls}
+                      role={item()}
+                      launch={launch}
+                    />
+                    <WaitingRowQuestion
+                      controls={controls}
+                      role={item()}
+                      launch={launch}
+                      hold={press.hold}
+                    />
+                    <Show when={launch.why()}>
+                      {(why) => (
+                        <PressNote presses={launch.asked()}>{why()}</PressNote>
+                      )}
+                    </Show>
+                    <Show when={refusal()}>
+                      {(error) => (
+                        <StartError controls={controls} error={error()} />
+                      )}
+                    </Show>
+                  </li>
+                );
+              }}
             </For>
             <For each={standalone()} keyed={({ terminal }) => terminal.id}>
               {(item) => {
@@ -802,7 +790,10 @@ export function CoreRoster(props: {
       </Show>
       <Show
         when={
-          !props.adding && waiting().length > 0 && props.controls.action.error()
+          !props.adding &&
+          waiting().length > 0 &&
+          !rowRefused() &&
+          props.controls.action.error()
         }
       >
         {(error) => <StartError controls={props.controls} error={error()} />}

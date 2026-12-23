@@ -1967,6 +1967,12 @@
   align-items: center;
 }
 
+/* Under a waiting role's row: why its press started nothing. */
+.roster-item > :is(.press-note, .core-error) {
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-2);
+}
+
 /* shell.css comes later and clears an icon button's border. */
 .icon-button.role-manage {
   border: 1px solid var(--border);
@@ -2317,6 +2323,11 @@ textarea.role-input {
 
   .roster-item > :is(.roster-task, .roster-launch) {
     grid-column: 1 / -1;
+  }
+
+  .roster-item > :is(.press-note, .core-error) {
+    grid-column: 1 / -1;
+    padding-inline: var(--space-3);
   }
 
   .roster-columns {

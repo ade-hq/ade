@@ -9,6 +9,7 @@ import type {
   Common_Account,
   Common_AccountClient,
   Common_AccountModelOption,
+  Common_AdapterRole,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 
@@ -151,6 +152,26 @@ export function planPick(
     strings.accounts.clients[client],
     models?.find(({ id }) => id === model)?.display_name ?? modelName(model),
   );
+}
+
+/** A client and its model; without a model it starts on its own default. */
+export type LaunchPair = Pick<Common_AdapterRole, "client" | "model">;
+
+/**
+ * What a new session of the role runs. The plan sets the client and the model; an account the
+ * person chose keeps the role's model on the role's own client. `undefined`: the core names nobody.
+ */
+export function newSessionPair(
+  preview: LaunchPreview | undefined,
+  role: LaunchPair,
+): LaunchPair | undefined {
+  const choice = preview?.choice;
+  if (choice?.applies)
+    return choice.client === role.client
+      ? { client: role.client, model: role.model }
+      : { client: choice.client, model: null };
+  const next = preview?.next;
+  return next ? { client: next.client, model: next.model || null } : undefined;
 }
 
 /** The client of the account the plan's item names. */
