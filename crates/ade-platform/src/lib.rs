@@ -59,7 +59,7 @@ pub use desktop::{
 pub use desktop::{on_toolkit_end, system_message};
 pub use desktop_log::record_desktop_failure;
 pub use error::{OsCode, PathRefusal, PlatformError};
-pub use file_revision::{has_single_file_link, same_file_revision};
+pub use file_revision::{FileIdentity, file_identity, has_single_file_link, same_file_revision};
 pub use host::{
     GpuMemory, HostOs, InferenceMemory, copy_executable, covering_mount, host_os, inference_memory,
     is_runnable_file, link_executable, refresh_copy, replace_process, restrict_to_owner,

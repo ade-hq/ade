@@ -3,7 +3,9 @@
 //! A package update puts another file at that path while this core runs on. The new file is the
 //! better forwarder as long as its reports reach this core, so its build does not matter, only the
 //! protocol it speaks (adapters.md 3). The core asks it when it starts an agent: it runs the new
-//! file's forwarder once with a test report, over the same endpoint the agent's hooks will use.
+//! file's forwarder with a test report, over the same endpoint the agent's hooks will use. A file
+//! that has passed is not asked again: a move or a handover asks before it stops the agent, and
+//! the start after the stop must not depend on a second answer in time.
 
 use std::{
     io::Write,
@@ -34,7 +36,7 @@ const TEST_BOUND: Duration = Duration::from_secs(5);
 /// The caller does not hold the store's lock.
 pub(crate) fn forwarder(service: &Service) -> Result<PathBuf> {
     let own = ade_platform::own_exe().map_err(|_| internal())?;
-    if ade_platform::own_exe_replaced() && !delivers(service, own)? {
+    if ade_platform::own_exe_replaced() && !serves(service, own)? {
         service.trace("forwarder.replaced_incompatible");
         return Err(error(
             ErrorCode::Unavailable,
@@ -44,6 +46,22 @@ pub(crate) fn forwarder(service: &Service) -> Result<PathBuf> {
         ));
     }
     Ok(own.to_owned())
+}
+
+/// Whether the file at `program` can report here, from its last answer if it is still that file.
+fn serves(service: &Service, program: &Path) -> Result<bool> {
+    // Read before the test: a file that lands during it is another one to the next start.
+    let file = ade_platform::file_identity(program);
+    let serving = &service.adapter_reports.serving;
+    if file.is_some() && *serving.lock().expect("serving file poisoned") == file {
+        return Ok(true);
+    }
+    service.trace("forwarder.replaced_asked");
+    let delivered = delivers(service, program)?;
+    if delivered {
+        *serving.lock().expect("serving file poisoned") = file;
+    }
+    Ok(delivered)
 }
 
 /// Whether a report that `program` forwards arrives here.

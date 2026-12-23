@@ -542,6 +542,8 @@ pub(crate) struct ReportDiagnostics {
     counts: [AtomicU64; ReportOutcome::StoreUnavailable as usize + 1],
     /// The terminal ids of the test reports `own_program` waits for.
     awaited: Mutex<HashSet<String>>,
+    /// The file at the core's path whose test report arrived last.
+    serving: Mutex<Option<ade_platform::FileIdentity>>,
 }
 
 impl ReportDiagnostics {

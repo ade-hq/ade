@@ -75,6 +75,7 @@ impl SandboxCore {
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_RUNTIME_DIR", &xdg)
+            .env("ADE_PLATFORM_TRACE", root.join("trace.jsonl"))
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .stdin(Stdio::null())
             .spawn()
@@ -164,6 +165,16 @@ impl SandboxCore {
                 "confirm_path": project["path"],
             }),
         )
+    }
+
+    /// The events of one stage that are in the core's trace file so far.
+    fn traced(&self, stage: &str) -> Vec<Value> {
+        fs::read_to_string(self._scratch.path().join("trace.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["stage"] == stage)
+            .collect()
     }
 
     fn until(&mut self, label: &str, mut ready: impl FnMut(&mut Self) -> bool) {
@@ -498,11 +509,16 @@ fn a_sandbox_handover_starts_its_replacement_without_the_default_account() {
 struct Installed(TempDir);
 
 impl Installed {
-    fn new() -> Self {
+    /// The folder and the core that runs from it; None where these cases do not run.
+    fn start() -> Option<(Self, SandboxCore)> {
+        if std::env::consts::OS != "linux" {
+            return None;
+        }
         let installed = Self(tempfile::tempdir().unwrap());
         installed.put(CORE, "ade-core");
         installed.put(REPLAY, "ade-replay");
-        installed
+        let core = SandboxCore::start_program(&installed.core(), None)?;
+        Some((installed, core))
     }
 
     fn core(&self) -> PathBuf {
@@ -550,8 +566,7 @@ fn start_again(core: &mut SandboxCore, tab: &Value) -> Value {
 /// hooks that name the new file, and only their report verifies its session.
 #[test]
 fn an_agent_started_after_the_cores_file_was_replaced_reports() {
-    let installed = Installed::new();
-    let Some(mut core) = SandboxCore::start_program(&installed.core(), None) else {
+    let Some((installed, mut core)) = Installed::start() else {
         return;
     };
     let project = core.create();
@@ -575,12 +590,43 @@ fn an_agent_started_after_the_cores_file_was_replaced_reports() {
     assert_eq!(removed["ok"], true, "{removed}");
 }
 
+/// ADE-503: a file that has passed is not asked again, so a start after a stop does not depend on a
+/// second answer in time; another file is asked.
+#[test]
+fn two_starts_after_one_replacement_ask_the_new_file_once() {
+    let Some((installed, mut core)) = Installed::start() else {
+        return;
+    };
+    let project = core.create();
+    let mut tab = verified_tab(&mut core, &project, None);
+    let role = tab["agent"]["role_id"].clone();
+
+    for (replace, asked) in [(true, 1), (false, 1), (true, 2)] {
+        if replace {
+            installed.put(CORE, "ade-core");
+        }
+        let started = start_again(&mut core, &tab);
+        assert_eq!(started["ok"], true, "{started}");
+        tab = started["result"]["terminal"].clone();
+        // The spawn is traced after the question, so once it is in the file the count is final.
+        let spawn = format!("{}:{}", tab["id"].as_str().unwrap(), tab["generation"]);
+        core.until("the start in the trace", |core| {
+            core.traced("spawn_begin")
+                .iter()
+                .any(|event| event["tag"] == spawn)
+        });
+        assert_eq!(core.traced("forwarder.replaced_asked").len(), asked);
+        tab = verified_tab(&mut core, &project, Some(&role));
+    }
+    let removed = core.remove(&project);
+    assert_eq!(removed["ok"], true, "{removed}");
+}
+
 /// ADE-503: the new file is a program whose reports do not reach the running core. The start is
 /// refused with the reason the window has words for, before the agent that runs is stopped.
 #[test]
 fn an_agent_does_not_start_when_the_replaced_file_cannot_report() {
-    let installed = Installed::new();
-    let Some(mut core) = SandboxCore::start_program(&installed.core(), None) else {
+    let Some((installed, mut core)) = Installed::start() else {
         return;
     };
     let project = core.create();
