@@ -458,7 +458,13 @@ fn a_damaged_model_name_is_refused_without_naming_it() {
     let name = "--fixture model";
     let accounts = fixture.root.path().join("accounts.json");
     let compact = fixture.root.path().join("compact.json");
-    fs::write(&accounts, r#"{"accounts":[]}"#).unwrap();
+    fs::write(
+        &accounts,
+        json!({"accounts":[{"id":"work", "client":"codex",
+            "codexHome":fixture.root.path().join("work")}]})
+        .to_string(),
+    )
+    .unwrap();
     fs::write(
         &compact,
         json!({"sessions":[{"role":"PM", "sessionId":"fixture", "model":name}]}).to_string(),
