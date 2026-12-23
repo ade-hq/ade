@@ -26,6 +26,8 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
     --client CLIENT [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] [--sandbox off|worktree]
     [--dialogue] [--brief FILE]
     [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY]]
+    --model and --effort count in a project with an account plan too: the plan picks the account
+    for them, or the start is refused with the reason.
     --dialogue opens the role in Write in Dialogue: a team message wakes it while it runs and
     is idle. Claude Code only, for a PM or lead. Idle compaction works only in an ordinary
     terminal.

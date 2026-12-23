@@ -342,6 +342,47 @@ pub(super) fn new_start(project_id: &str, kind: Kind, unbound: bool) -> pick::Re
     }
 }
 
+/// A new session on what the request names: the plan picks the account for it, and what is not
+/// named goes by the kind's table.
+pub(super) fn named_start(
+    project_id: &str,
+    kind: Kind,
+    unbound: bool,
+    (client, model, effort): (AccountClient, Option<&str>, Option<Effort>),
+) -> pick::Request {
+    let start = new_start(project_id, kind, unbound);
+    if model.is_none() && effort.is_none() {
+        return start;
+    }
+    pick::Request {
+        intent: pick::Intent::Named(pick::Named {
+            client,
+            model: model.map(str::to_owned),
+            effort,
+            unbound_worker: unbound && kind != Kind::Standing,
+        }),
+        ..start
+    }
+}
+
+/// The effort a new session asks for: the named one, or with a named model the one saved with the
+/// role for the same client.
+pub(super) fn asked_effort(
+    role: &AdapterRole,
+    client: AccountClient,
+    model: Option<&str>,
+    named: Option<&str>,
+) -> Result<Option<Effort>> {
+    if let Some(named) = named {
+        let level = successor::level(named);
+        return level
+            .map(Some)
+            .ok_or_else(|| super::invalid("/args/effort"));
+    }
+    let saved = (role.effort.as_deref()).filter(|_| model.is_some() && client == role.client);
+    Ok(saved.and_then(successor::level))
+}
+
 pub(super) fn active_route(
     db: &SharedStore,
     role: &AdapterRole,
@@ -760,9 +801,9 @@ fn model_support(
         .collect())
 }
 
-/// A session already runs on the agent's own model. Claude Code lists no models per account, so
-/// this one counts beside the ones that the table may name. Where a client names a model without
-/// its levels, the client's own levels count.
+/// A session already runs on the agent's own model, or a start names one. Claude Code lists no
+/// models per account, so this one counts beside the ones that the table may name. Where a client
+/// names a model without its levels, the client's own levels count.
 fn keep_own_models(
     request: &pick::Request,
     client: AccountClient,
@@ -771,13 +812,13 @@ fn keep_own_models(
     if account_models.is_empty() {
         return;
     }
-    for tuple in request.pairs().iter().filter(|pair| pair.client == client) {
-        let listed = (account_models.iter()).position(|model| model.id == tuple.model);
+    for (_, id) in request.models().filter(|(of, _)| *of == client) {
+        let listed = (account_models.iter()).position(|model| model.id == id);
         let index = match listed {
             Some(index) => index,
             None if client == AccountClient::ClaudeCode => {
                 account_models.push(ModelSupport {
-                    id: tuple.model.clone(),
+                    id: id.into(),
                     efforts: Vec::new(),
                 });
                 account_models.len() - 1

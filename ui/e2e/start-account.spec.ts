@@ -121,6 +121,8 @@ type Setup = FixtureBuild & {
   previews: Previews;
   /** The preview of a new session for these roles, instead of `previews`. */
   byRole?: Record<string, Preview>;
+  /** The preview of a start that names this model and this effort, instead of `previews`. */
+  named?: { model: string; effort: string; preview: Preview };
   /** Answer the first starts and relaunches, one each; the later ones wait for good. */
   refusals?: Refusal[];
   /** The previews after the first refusal, when it changes them. */
@@ -252,6 +254,10 @@ function bridge(setup: Setup) {
         const { role_id } = args as { role_id?: string };
         const ofRole = setup.byRole?.[role_id ?? ""];
         if (ofRole) return result(ofRole);
+        const { model, effort } = args as { model?: string; effort?: string };
+        const { named } = setup;
+        if (named && named.model === model && named.effort === effort)
+          return result(named.preview);
         if (naming === "refuse")
           return send({
             t: "res",
@@ -431,7 +437,7 @@ async function open(
   language: Language,
   width: number,
   scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
-    Pick<Setup, "byRole" | "models" | "secondPlanRead" | "resolves"> &
+    Pick<Setup, "byRole" | "named" | "models" | "secondPlanRead" | "resolves"> &
     Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
@@ -1229,6 +1235,117 @@ for (const way of ["common list", "palette"] as const)
         expect_account_id: planned.id,
       });
     });
+
+// ADE-587 (pick.md, "A start that names a model"): the row sends the role's own model and effort,
+// so the account it shows is the plan's for them. The one for the kind table would be refused.
+for (const saved of ["no saved account", "a saved account without room"])
+  test(`A waiting role with a model starts on the account the plan has for it, ${saved}`, async ({
+    page,
+  }) => {
+    const model = "gpt-5.6";
+    const effort = "low";
+    const lead: Common_AdapterRole = {
+      ...roles.find((role) => role.id === leadRole)!,
+      client: "codex",
+      model,
+      effort,
+    };
+    const choice = saved === "no saved account" ? undefined : { applies: true };
+    const view = await open(
+      page,
+      "ru",
+      1440,
+      {
+        previews: { ...byPlan, new: preview(planned, "start", choice) },
+        named: { model, effort, preview: preview(own, "start", choice) },
+        refusals: choice && [
+          {
+            ...refusedChoice,
+            details: { ...refusedChoice.details, role_id: leadRole },
+          },
+        ],
+        roles: [lead],
+      },
+      "agents",
+    );
+    const row = page.locator('.agent-row-waiting[data-role-key="lead"]');
+    await expect(row).toContainText(
+      choice
+        ? view.words.newChosen(chosen.label)
+        : view.words.newByPlan(own.label),
+    );
+    await row
+      .getByRole("button", {
+        name: catalogs.ru.team.roster.live.start(lead.title),
+        exact: true,
+      })
+      .click();
+    if (choice)
+      await page
+        .locator(".launch-refusal")
+        .getByRole("button", { name: view.words.startByPlan(own.label) })
+        .click();
+    await expect.poll(view.changed).toHaveLength(choice ? 2 : 1);
+    expect((await view.changes()).at(-1)).toMatchObject({
+      op: "agent.start",
+      args: {
+        role: { key: lead.key },
+        model,
+        effort,
+        expect_account_id: own.id,
+        ...(choice ? { by_plan: true } : {}),
+      },
+    });
+  });
+
+// ADE-587 (accounts.md 3.4): the list says what to do about the refusal, as the other places do.
+for (const width of [390, 1024, 1200, 1440])
+  test(`A refused start of a waiting role offers the plan in the list, ${width}`, async ({
+    page,
+  }, info) => {
+    const lead: Common_AdapterRole = {
+      ...roles.find((role) => role.id === leadRole)!,
+      client: "codex",
+      model: "gpt-5.6",
+    };
+    const view = await open(
+      page,
+      "ru",
+      width,
+      {
+        previews: byChoice,
+        refusals: [
+          {
+            ...refusedChoice,
+            details: { ...refusedChoice.details, role_id: leadRole },
+          },
+        ],
+        roles: [lead],
+      },
+      "agents",
+    );
+    await page
+      .locator('.agent-row-waiting[data-role-key="lead"]')
+      .getByRole("button", {
+        name: catalogs.ru.team.roster.live.start(lead.title),
+        exact: true,
+      })
+      .click();
+    // The hidden terminals tab holds the same refusal; the role finds the one on the screen.
+    const refusal = page.getByRole("alert");
+    await expect(refusal).toContainText(
+      texts.refused(chosen.label, texts.reasons.limitUntil(until)),
+    );
+    await expect(
+      refusal.getByRole("button", { name: texts.startByPlan(planned.label) }),
+    ).toBeVisible();
+    await refusal.scrollIntoViewIfNeeded();
+    await expectOwnHeight(refusal);
+    await shot(page, {
+      path: info.outputPath(`ade-587-refused-row-ru-${width}.png`),
+    });
+    expect(await view.changed()).toEqual(["agent.start"]);
+  });
 
 test("The start form in the common list has the focus before its account is named", async ({
   page,

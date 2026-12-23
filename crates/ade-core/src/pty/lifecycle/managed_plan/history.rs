@@ -79,8 +79,7 @@ impl Made {
             intent: match &criteria.request.intent {
                 pick::Intent::New { .. } => IntentLabel::New,
                 pick::Intent::Override { .. } => IntentLabel::Override,
-                // A start on a named model asks for it this way, with no session to go on with.
-                pick::Intent::Continue(prior) if !prior.session_verified => IntentLabel::New,
+                pick::Intent::Named(_) => IntentLabel::New,
                 pick::Intent::Continue(_) => IntentLabel::Continue,
                 // A failback leaves no limit behind: it is a choice among the accounts.
                 pick::Intent::Successor(successor) if !successor.table => IntentLabel::New,

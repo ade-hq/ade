@@ -10,6 +10,7 @@ import {
   details,
   isPaused,
   launchErrorText,
+  namedArgs,
   type AttemptedLaunch,
 } from "./launch-account";
 import { ErrorMessage } from "./parts";
@@ -50,8 +51,14 @@ function LaunchRefusal(props: {
       const attempted = props.attempted;
       if (!role_id || !attempted) return undefined;
       const project_id = props.controls.projectId();
+      // The button sends the model of the refused start again, so the account is the one for it.
       if (attempted.op === "agent.start")
-        return { project_id, role_id, session: "new" };
+        return {
+          project_id,
+          role_id,
+          session: "new",
+          ...namedArgs(attempted.args),
+        };
       const { session, client, model, effort } = attempted.args;
       return {
         project_id,

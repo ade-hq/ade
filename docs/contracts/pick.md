@@ -25,7 +25,7 @@ the owner-controlled `projects` table keyed by ADE project UUID.
 | `owner` | `allow_fable` (default false), `effort_ceiling` (default `xhigh`), and optional `effort_by_client` map. Fable also has an independent `fable_effort_ceiling` (default `high`). The stricter ceiling applies. |
 | `kinds` | Every built-in kind maps to a nonempty ordered array of options. Each option requires `client`, `model`, `tier` (nonnegative integer, higher is stronger) and `effort` (enum or null for a fixed-effort model). Optional `risk` lists the allowed risks (default all). Optional Boolean `while_lasts` (default false) applies the weekly pace preference in step 6. Order is preference, tier is strength. |
 | `fallback_kind` | Optional, defaults to `critical`. A kind can consult its fallback at most once, only when its table has no option after the static filters for risk or retry strength. Review exclusions and the requested kind still apply. |
-| `paused_models` | Optional list of exact `{client, model, since, reason_code}` records. A global pause applies to every project. |
+| `paused_models` | Optional list of exact `{client, model, since, reason_code}` records. A global pause applies to every project. A Claude name without a version (`opus`, `sonnet`, `haiku` or `fable`, also with a suffix such as `[1m]`) counts as paused while a pause that applies to the project names a model of that family, because Claude Code chooses the version itself. |
 | `account_rules` | Optional map keyed by ADE account UUID. Each entry may set `reserve_pct`, `new_worker_room_pct` (both whole percentages 0–100, default 0) and `burst_max` (positive integer, default 8 new sessions per rolling 20 minutes). Whether the account slows down near its limits is kept outside this file, see [The pace of an account](#the-pace-of-an-account). |
 | `claude_reserve` | Optional `{enabled, stay_kinds, min_sample_hours, weekly_floor_pct}`. Defaults are enabled, `["design"]`, 12 hours and 50%. The limits store supplies timestamps and verified samples. |
 | `projects` | Optional map keyed by project UUID. May replace named `kinds` arrays for that project and add `paused_models`. `paused: true` blocks all routed starts and every non-owner explicit start of the project. Optional `overflow` is an ordered list of `{account_id, window, max_used_pct}` referencing overflow entries in the owner-approved project plan. Omitted fields inherit global policy. |
@@ -230,6 +230,38 @@ its reasons. A decision without `own` kept the agent's pair or was a new start. 
 follows the launches of the agent's session back to the decision that gave it its present pair, and
 reads `own` there. A replacement that was refused before its client started is passed over: the role
 kept its pair.
+
+### A start that names a model
+
+A start can name a model, an effort or both and leave the account to the plan. What it names counts,
+or the start is refused with the reason. ADE never puts another model or effort in its place without
+a word. Event: a lead runs `ade role start` with a model and an effort and no account, and the worker
+runs on another model.
+
+- The plan picks an account for the named model among those that can take it: the primary accounts
+  first, then overflow. Other models with room are not weighed, so they do not keep the start from an
+  overflow account.
+- The model does not have to be in the kind table. Its client is the one that the start names. Codex
+  and Qwen Code list models per account, and the account has to offer this one. ADE's own list of
+  Claude models does not limit it.
+- What is not named goes by the kind table. A model without an effort runs at the effort saved with
+  the role for the same client, then at the table's effort for that model, then at the one that step 2
+  pins. An effort without a model applies to the table's options, and an option that cannot run at it
+  is passed over.
+- An effort above the order of efforts (`ultracode`, `ultra`) counts as `max`. One that ADE does not
+  know is refused with `invalid_argument`.
+- The owner's effort ceilings, a model pause, `allow_fable: false` and the billing rule refuse the
+  start. The effort is not lowered, since a start can be asked for again with another one.
+- An option's `risk` list does not apply to a named model. High-risk work still needs `high`.
+- The person's saved account of another client does not apply to a named model
+  ([Accounts](accounts.md#34-role-and-project-settings)). It stays saved. An effort named without a
+  model goes to that account, and one that its client does not have is refused.
+
+The refusal is `no_account`. Its `candidates` are the accounts weighed for the named model, each with
+its reasons, or one row with `no_account_in_plan` when the plan has no account of that client.
+`retry_at` is there when the time is known.
+
+A relaunch with a new session and its preview follow the same rules.
 
 ### An overloaded model
 

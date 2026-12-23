@@ -31,9 +31,9 @@ import {
   createLaunchPreview,
   isPaused,
   launchLine,
+  namedArgs,
   shownArgs,
 } from "./launch-account";
-import { ErrorMessage } from "./parts";
 import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
 import type { RoleAdoption } from "./RoleAdoption";
 import {
@@ -43,6 +43,7 @@ import {
 } from "./RoleControl";
 import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
+import { StartError } from "./StartError";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.team;
@@ -273,8 +274,7 @@ export function startWaitingRole(
       role: { key: role.key, title: role.title },
       client: role.client,
       cwd: { kind: "project" },
-      ...(role.model ? { model: role.model } : {}),
-      ...(role.effort ? { effort: role.effort } : {}),
+      ...namedArgs(role),
       ...shown,
     },
     undefined,
@@ -304,6 +304,7 @@ function WaitingRow(props: {
             project_id: props.controls.projectId(),
             role_id: props.role.id,
             session: "new",
+            ...namedArgs(props.role),
           }
         : undefined,
     version: () => [
@@ -804,7 +805,7 @@ export function CoreRoster(props: {
           !props.adding && waiting().length > 0 && props.controls.action.error()
         }
       >
-        {(error) => <ErrorMessage error={error()} />}
+        {(error) => <StartError controls={props.controls} error={error()} />}
       </Show>
     </section>
   );
