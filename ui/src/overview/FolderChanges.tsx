@@ -128,7 +128,7 @@ export function FolderChanges(props: {
 
   async function read(client: CoreClient, id: string) {
     const token = ++generation;
-    const current = () => token === generation;
+    const current = () => token <= generation;
     setIssue(undefined);
     setLoading(true);
     try {

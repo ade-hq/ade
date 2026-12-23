@@ -6,7 +6,9 @@ export function createShown(node: () => HTMLElement | undefined) {
   const [shown, setShown] = createSignal(false);
   createEffect(node, (root) => {
     if (!root) return;
-    const observer = new ResizeObserver(() => setShown(isRendered(root)));
+    const observer = new ResizeObserver(() =>
+      setShown((was) => was || isRendered(root)),
+    );
     observer.observe(root);
     onCleanup(() => observer.disconnect());
   });
