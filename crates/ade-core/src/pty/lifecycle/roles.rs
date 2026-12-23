@@ -268,7 +268,9 @@ pub(super) fn refuse_profile_client(
     profile: Option<RoleProfileInput>,
     client: AccountClient,
 ) -> Result<()> {
-    if client == AccountClient::OpenCode2 && profile.is_some_and(RoleProfileInput::sets_a_value) {
+    if !client.definition().capabilities.role_profile
+        && profile.is_some_and(RoleProfileInput::sets_a_value)
+    {
         return Err(error(
             ErrorCode::Unsupported,
             "The answer language and full access are not available for OpenCode yet",
@@ -554,7 +556,7 @@ impl Manager {
         let mut counts = ApplyPermissionDefaultResult::default();
         let mut changed = Vec::new();
         for mut role in store.roles(None, false).map_err(store_failure)? {
-            if role.client == AccountClient::OpenCode2 {
+            if !role.client.definition().capabilities.role_profile {
                 counts.unsupported += 1;
             } else if role.permission() == args.permission {
                 counts.unchanged += 1;

@@ -286,14 +286,15 @@ impl Service {
         Ok(())
     }
 
-    /// What a role gets as the core creates it (control.md 4.1). OpenCode does not take the value,
-    /// and a request that names a permission saves its own once the client has launched.
+    /// What a role gets as the core creates it (control.md 4.1). A client that does not take the
+    /// value gets the default. A request that names a permission saves its own once the client has
+    /// launched.
     pub(crate) fn new_role_profile(
         &self,
         client: AccountClient,
         request: Option<RoleProfileInput>,
     ) -> Option<RoleProfile> {
-        if client == AccountClient::OpenCode2
+        if !client.definition().capabilities.role_profile
             || request.is_some_and(|profile| profile.permission.is_some())
         {
             return None;
