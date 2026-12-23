@@ -25,6 +25,7 @@ import { strings } from "../strings";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import type { TeamSession } from "../team/session";
 import { AnswerForm } from "../team/TaskParts";
+import { moveBlockedText } from "../core/moves";
 import { agentWait, waitTitle } from "../waiting/agent-wait";
 import type { OwnerQuestion } from "../team/team-source";
 import type { WaitingItem, WaitingKind } from "./overview-source";
@@ -221,7 +222,7 @@ export function WaitingCard(props: {
                     >
                       <QuestionIcon />
                       <span class="ov-row-main">
-                        {strings.terminal.role.moveBlocked(terminal.title)}
+                        {moveBlockedText(terminal)}
                       </span>
                       <span class="ov-row-meta">{text.openTerminal}</span>
                     </button>

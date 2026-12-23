@@ -19,6 +19,7 @@ use crate::{
             LimitGateState, LimitVerdict, SignInState, parse_limit_timestamp,
         },
         agents::AccountClient,
+        pick::HoldRecord,
         tasks::{
             TaskAssignment, TaskHolder, TaskIndependence, TaskRef, TaskSameMaker, TaskState,
             TaskSubjectRef, TaskVendor,
@@ -348,6 +349,27 @@ pub struct Snapshot {
 pub struct Hold {
     pub account_id: String,
     pub until: i64,
+}
+
+impl Hold {
+    pub(crate) fn of(record: &HoldRecord) -> Option<Self> {
+        Some(Self {
+            account_id: record.account_id.clone(),
+            until: parse_limit_timestamp(&record.until)?,
+        })
+    }
+
+    /// The holds in force at `at`, for every place that picks or admits an account.
+    pub(crate) fn in_force(store: &Store, at: i64) -> Result<Vec<Self>, StoreError> {
+        let (_, records) = store.pick_holds(at)?;
+        Ok(records.iter().filter_map(Self::of).collect())
+    }
+
+    pub(crate) fn on(store: &Store, account: &str, at: i64) -> Result<Option<Self>, StoreError> {
+        Ok(Self::in_force(store, at)?
+            .into_iter()
+            .find(|hold| hold.account_id == account))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

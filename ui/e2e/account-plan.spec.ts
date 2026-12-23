@@ -326,6 +326,8 @@ async function open(
     collide?: boolean;
     reviewerSignedOut?: boolean;
     holdEditedPreview?: boolean;
+    /** The only other account of the plan is on hold until this moment. */
+    heldUntil?: string;
   } = {},
 ) {
   const source = terminals[0];
@@ -421,14 +423,16 @@ async function open(
     },
     preview: {
       active: { account_id: active.id, client: active.client },
-      next: {
-        account_id: next.id,
-        client: next.client,
-        model: "gpt-5.6",
-        transition: "resume",
-      },
-      reason: null,
-      retry_at: null,
+      next: options.heldUntil
+        ? null
+        : {
+            account_id: next.id,
+            client: next.client,
+            model: "gpt-5.6",
+            transition: "resume",
+          },
+      reason: options.heldUntil ? "account_held" : null,
+      retry_at: options.heldUntil ?? null,
       limits: observed,
       auto_move: true,
       skipped: [],
@@ -544,6 +548,46 @@ for (const language of ["ru", "en"] as const) {
         await expect(page.locator("dialog.drawer[open]")).toBeVisible();
         await capture("template-rail");
       }
+    });
+  }
+}
+
+for (const language of ["ru", "en"] as const) {
+  const text = catalogs[language];
+  for (const width of [390, 1440]) {
+    test(`The plan names the hold that keeps the next account out, ${language} ${width}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+      await open(page, language, projectSettings, {
+        heldUntil: new Date(Date.now() + 3_600_000).toISOString(),
+      });
+      const editor = page.locator(".account-plan");
+      await editor
+        .getByRole("button", { name: text.accounts.plan.edit })
+        .click();
+      const preview = editor.locator(".account-plan-preview");
+      await preview.locator("summary").click();
+      const blocked = preview.getByRole("status").filter({
+        hasText: text.accounts.plan.held,
+      });
+      await expect(blocked.first()).toContainText(
+        language === "ru" ? /До .*\d/ : /Until .*\d/,
+      );
+      await expect(
+        blocked
+          .first()
+          .getByRole("link", { name: text.core.pickPolicy.lift, exact: true }),
+      ).toHaveAttribute("href", /settings=pick_policy/);
+      await blocked.first().scrollIntoViewIfNeeded();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(page, {
+        path: info.outputPath(`ade-489-plan-${language}-${width}.png`),
+        animations: "disabled",
+      });
     });
   }
 }

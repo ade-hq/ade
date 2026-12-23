@@ -19,6 +19,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { SettingsSwitch } from "../components/SettingsSwitch";
+import { moveBlockedText } from "./moves";
 import { PastSessions, createPastSessions } from "./PastSessions";
 import { NoAccount } from "../accounts/NoAccount";
 import { createStarts } from "../accounts/StartAccounts";
@@ -614,7 +615,7 @@ function HandAgent(props: {
 function waitText(terminal: Common_Terminal, wait: Common_Waits): string {
   switch (wait.reason) {
     case "move_blocked":
-      return strings.terminal.role.moveBlocked(terminal.title);
+      return moveBlockedText(terminal);
     case "hooks_question":
       return strings.terminal.role.hookStatus.asksShort;
     default:

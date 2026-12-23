@@ -1,6 +1,10 @@
 // The account moves a role tab shows (accounts.md 5): one record per role, the
 // newest the core has told, and the line for a refused request.
-import type { Common_Account, Common_AccountMove } from "../ipc/wire.generated";
+import type {
+  Common_Account,
+  Common_AccountMove,
+  Common_Terminal,
+} from "../ipc/wire.generated";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
 
@@ -82,8 +86,24 @@ export const originBars = (
 
 const text = strings.terminal.role;
 
-export const moveSkipText = (reason: string) =>
-  text.moveSkipped[reason] ?? text.autoMoveSkipped[reason];
+export const moveSkipText = (reason: string, until?: string) =>
+  reason === "account_held" && until
+    ? text.moveSkippedHeld(until)
+    : (text.moveSkipped[reason] ?? text.autoMoveSkipped[reason]);
+
+/** When the hold ends that keeps a stopped or limited agent where it is. */
+export const blockedByHold = (terminal: Common_Terminal): string | undefined =>
+  terminal.account_move_blocked?.skipped
+    .flatMap((skip) => (skip.reason === "account_held" && skip.until) || [])
+    .sort()[0];
+
+/** Why the agent waits with a blocked move: a hold, or no room anywhere. */
+export function moveBlockedText(terminal: Common_Terminal): string {
+  const until = blockedByHold(terminal);
+  return until
+    ? text.moveHeld(terminal.title, until)
+    : text.moveBlocked(terminal.title);
+}
 
 /** The refusal of the owner's target says why that account was refused. */
 export const moveErrorText: ErrorTexts = (code, details) => {

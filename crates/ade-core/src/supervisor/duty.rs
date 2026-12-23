@@ -194,12 +194,15 @@ pub(crate) fn tick(service: &Arc<Service>) {
 }
 
 /// A wait on the account wakes before its due time when the account has a
-/// newer reading or the owner changed it since the wait last looked
-/// (recovery.md, account eligibility).
+/// newer reading or the owner changed it since the wait last looked, and a
+/// wait on a hold when it is lifted (recovery.md, account eligibility).
 fn newer_evidence(store: &Store, episode: &Episode) -> bool {
     let (Some(account), Some(checked)) = (episode.account_id.as_deref(), episode.checked_at) else {
         return false;
     };
+    if episode.wait_reason.as_deref() == Some("account_held") {
+        return matches!(crate::pick::Hold::on(store, account, now()), Ok(None));
+    }
     if !matches!(
         episode.wait_reason.as_deref(),
         Some("limit" | "reading" | "gate" | "sign_in_check")

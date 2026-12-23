@@ -75,7 +75,22 @@ an identical resend. A replacement sends a revision object with the policy diges
 The CLI exposes these as `ade pick policy get|replace`, `ade pick hold list|set|lift`
 and `ade pick exception record` with the same grants. The owner editor uses the same operations. The CLI also exposes
 `ade pick history` with optional task, role, cursor and page size filters. Keep holds in the store so policy replacement preserves them. Holds affect
-all projects using the account and expire at `until`. Before setting one, evaluate whether
+all projects using the account and expire at `until`.
+
+Every start where ADE chooses the account reads the holds in force from the store at that
+moment: a first start, a restart, a continuation, a move at a limit, a recovery on another
+account and the plan's preview. A lifted hold, or one whose `until` has passed, does not count.
+A held candidate has the blocker `account_held` and its `until`. When no account is left,
+`no_account` lists the candidates with their reasons, and a hold is the cause for one whose only
+reason is `account_held`. A role that stopped with a hold in its way waits for its person
+([Waiting §2](waiting.md#2-the-reasons)).
+
+A hold does not touch work that already runs on the account, and a move's rollback returns to
+it. An account that a person names is never replaced: the start, restart, move or handover is
+refused with `account_unusable`, `reason: "account_held"` and `until`, before a running agent is
+stopped.
+
+Before setting a hold, evaluate whether
 it removes the last usable subscription in any affected primary plan. Return
 `hold_last_room` with an impact confirmation for the same account, expiry and affected
 plan revisions. Show affected plans and give the owner or the authorized PM an explicit
@@ -251,7 +266,14 @@ input before committing, within the request deadline. If a needed input cannot b
 within that bound return `pick_state_changed`. Atomically write the decision, start intent,
 slot reservation and assignment/operation receipt where applicable. Recheck mutable launch
 gates immediately before spawning using the same tuple. If they change, settle that launch
-as refused and require a fresh start operation for another tuple. Duplicate `op_id` plus
+as refused and require a fresh start operation for another tuple.
+
+A hold set after the choice counts too. Until the start is admitted, ADE chooses again within the
+same operation. Once it is admitted, the launch settles as `pick_state_changed` with the held
+`account_id` and its `until`, no process starts, and the next start chooses another account. An
+automatic move and a recovery choose again by themselves.
+
+Duplicate `op_id` plus
 identical arguments returns the original receipt. A reused ID with different arguments
 conflicts. Startup settles interrupted intents via the normal launch reconciliation and
 never spawns twice from a receipt.

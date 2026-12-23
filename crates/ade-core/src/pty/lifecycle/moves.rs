@@ -224,9 +224,23 @@ fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
             .and_then(|skip| skip.get("reason"))
             .and_then(|reason| serde_json::from_value(reason.clone()).ok())
             .unwrap_or(MoveSkipReason::Unavailable),
+        ErrorCode::AccountUnusable
+            if error.details.get("reason") == Some(&json!("account_held")) =>
+        {
+            MoveSkipReason::AccountHeld
+        }
         _ => MoveSkipReason::Unavailable,
     };
-    AccountMoveSkip { account_id, reason }
+    let until = error
+        .details
+        .get("until")
+        .filter(|_| reason == MoveSkipReason::AccountHeld)
+        .and_then(|until| until.as_str().map(str::to_owned));
+    AccountMoveSkip {
+        account_id,
+        reason,
+        until,
+    }
 }
 
 /// Corroborate Codex's completed turn with the source account's own reached window.
@@ -470,7 +484,20 @@ impl Manager {
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount && !at_limit => return Ok(false),
-                Err(cause) => return Err(cause),
+                Err(cause) => {
+                    let mut skipped = Vec::new();
+                    managed_plan::move_skips(&cause, &excluded, &mut skipped);
+                    managed_plan::wait_for_hold(
+                        service,
+                        &store.lock().expect("store poisoned"),
+                        &role,
+                        generation,
+                        &source.account_id,
+                        None,
+                        skipped,
+                    )?;
+                    return Err(cause);
+                }
             };
             let candidate = &pick.selected.account_id;
             if let ManagedBoundary::Failback { account, .. } = &boundary
@@ -522,7 +549,10 @@ impl Manager {
                 {
                     return Ok(false);
                 }
-                excluded.insert(candidate.clone());
+                // One held since the choice stays in the plan, so the next choice names its hold.
+                if !matches!(&result, Err(cause) if managed_plan::held_since_choice(cause)) {
+                    excluded.insert(candidate.clone());
+                }
                 continue;
             }
             let operations = self.project_role_operations(&role.project_id);
@@ -533,7 +563,10 @@ impl Manager {
             refuse_moving(&session)?;
             let current = terminal(&db, terminal_id)?;
             expect_generation(current.generation, Some(generation))?;
-            pick.recheck(service, &db, None)?;
+            match pick.recheck(service, &db, None) {
+                Err(cause) if managed_plan::held_since_choice(&cause) => continue,
+                checked => checked?,
+            };
             let (hold, until) = match &boundary {
                 ManagedBoundary::Gate { .. } => {
                     check_respawn(&current, generation)?;
@@ -958,6 +991,7 @@ impl Manager {
                         skipped_targets.push(AccountMoveSkip {
                             account_id,
                             reason: MoveSkipReason::CodexTrustPending,
+                            until: None,
                         });
                     }
                 }
@@ -1021,8 +1055,11 @@ impl Manager {
                             if current.generation != generation || current.closed_at.is_some() {
                                 return Err(error);
                             }
-                            skipped_targets.push(skip_for(account_id.clone(), &error));
-                            excluded.insert(account_id);
+                            // One held since the choice is weighed again with its hold.
+                            if !managed_plan::held_since_choice(&error) {
+                                skipped_targets.push(skip_for(account_id.clone(), &error));
+                                excluded.insert(account_id);
+                            }
                             if current.state == State::Exited {
                                 self.move_at_boundary(
                                     service,
@@ -1112,8 +1149,24 @@ impl Manager {
                 .as_ref()
                 .is_some_and(|process| process.generation == row.generation);
             let at = now();
-            if let Some(pick) = &plan_pick {
-                pick.recheck(service, &store, None)?;
+            if let Some(pick) = &plan_pick
+                && let Err(cause) = pick.recheck(service, &store, None)
+            {
+                if !managed_plan::held_since_choice(&cause) {
+                    return Err(cause);
+                }
+                // This prompt is tried once: choose again here.
+                drop(store);
+                drop(_fence);
+                drop(_order);
+                return self.move_from_prompt(
+                    service,
+                    shared_store,
+                    terminal_id,
+                    generation,
+                    manual,
+                    automatic.map(|key| (key, excluded)),
+                );
             }
             if let Some(expected) = automatic
                 && (self.stopping.load(std::sync::atomic::Ordering::Acquire)
@@ -1201,7 +1254,9 @@ impl Manager {
                     .record_move_block(&block, &role.id, at)
                     .map_err(store_failure)?;
                 service.hub.publish(
-                    SubscriptionData::AccountMoveBlocked { block },
+                    SubscriptionData::AccountMoveBlocked {
+                        block: block.clone(),
+                    },
                     row.project_id,
                 );
                 self.publish_updated(service, &store, current)?;
@@ -1246,6 +1301,16 @@ impl Manager {
                                 "Stopped at the account limit: the project plan has no eligible successor".into(),
                             );
                         }
+                        // The stop answered the block above.
+                        managed_plan::wait_for_hold(
+                            service,
+                            &shared_store.lock().expect("store poisoned"),
+                            &role,
+                            generation,
+                            &block.from_account_id,
+                            Some(block.evidence),
+                            block.skipped,
+                        )?;
                     }
                 }
                 return Ok(JsonObject::new());
