@@ -3684,12 +3684,11 @@ mod tests {
         assert_eq!(home(None, &env), owner.join(".qwen"));
         assert_eq!(home(Some(&account), &env), account);
 
+        // Written as JSON, so a Windows path's backslashes are escaped and the file still parses.
         std::fs::write(
             account.join("settings.json"),
-            format!(
-                r#"{{"advanced": {{"runtimeOutputDir": "{}"}}}}"#,
-                root.path().join("runtime").display()
-            ),
+            serde_json::json!({"advanced": {"runtimeOutputDir": root.path().join("runtime")}})
+                .to_string(),
         )
         .unwrap();
         assert_eq!(home(Some(&account), &env), root.path().join("runtime"));

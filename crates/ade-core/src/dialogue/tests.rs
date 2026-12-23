@@ -458,10 +458,14 @@ fn a_verified_codex_session_is_found_by_its_id_in_the_rollout_folders() {
 fn a_kept_codex_home_needs_the_hook_and_a_new_generations_report() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().canonicalize().unwrap();
+    let paths = ade_platform::fake::test_paths(&root, "t1").unwrap();
+    // Codex keys a hook by the path of its file, and the core names that file by the platform's
+    // canonical home. On Windows that form drops the `\\?\` prefix `std::fs::canonicalize` adds
+    // (platform.md 4.3), so the expected keys start from the same form.
+    let root = paths.canonicalize(&root).unwrap().as_path().to_owned();
     let home = root.join("kept");
     let sessions = home.join("sessions");
     fs::create_dir_all(&sessions).unwrap();
-    let paths = ade_platform::fake::test_paths(&root, "t1").unwrap();
     let data = &paths.dirs().data;
     let home_fs = StdFs::new(paths.clone());
     let hooks = home.join("hooks.json");

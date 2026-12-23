@@ -1030,21 +1030,23 @@ mod tests {
         assert_eq!(dir(&env, None), owner.join(".qwen"));
         assert_eq!(dir(&env, Some(&account)), account);
 
-        // The settings, lowest layer first: system defaults, user, workspace, system.
+        // The settings, lowest layer first: system defaults, user, workspace, system. A value
+        // with a root and no drive resolves as Node's `path.resolve` does: on Windows it takes
+        // the drive of the working directory, so the expected path is joined to `cwd`.
         setting(&defaults, "/from/defaults");
-        assert_eq!(dir(&env, Some(&account)), Path::new("/from/defaults"));
+        assert_eq!(dir(&env, Some(&account)), cwd.join("/from/defaults"));
         setting(&account.join("settings.json"), "/from/user");
-        assert_eq!(dir(&env, Some(&account)), Path::new("/from/user"));
+        assert_eq!(dir(&env, Some(&account)), cwd.join("/from/user"));
         setting(&cwd.join(".qwen/settings.json"), "/from/workspace");
-        assert_eq!(dir(&env, Some(&account)), Path::new("/from/workspace"));
+        assert_eq!(dir(&env, Some(&account)), cwd.join("/from/workspace"));
         setting(&system, "/from/system");
-        assert_eq!(dir(&env, Some(&account)), Path::new("/from/system"));
+        assert_eq!(dir(&env, Some(&account)), cwd.join("/from/system"));
 
         // The environment outranks every setting; an empty value is no value.
         set(&mut env, "QWEN_RUNTIME_DIR", "/from/environment");
-        assert_eq!(dir(&env, Some(&account)), Path::new("/from/environment"));
+        assert_eq!(dir(&env, Some(&account)), cwd.join("/from/environment"));
         set(&mut env, "QWEN_RUNTIME_DIR", "");
-        assert_eq!(dir(&env, Some(&account)), Path::new("/from/system"));
+        assert_eq!(dir(&env, Some(&account)), cwd.join("/from/system"));
     }
 
     #[test]
@@ -1061,7 +1063,9 @@ mod tests {
         assert_eq!(dir("~"), owner);
         assert_eq!(dir("~/runtime"), owner.join("runtime"));
         assert_eq!(dir("~\\runtime"), owner.join("runtime"));
-        assert_eq!(dir("/abs/./x/../y"), Path::new("/abs/y"));
+        // A root without a drive takes the working directory's drive on Windows, as Node's
+        // `path.resolve` does; elsewhere `cwd.join` of an absolute path is that path.
+        assert_eq!(dir("/abs/./x/../y"), cwd.join("/abs/y"));
 
         // A setting may use the launch environment.
         let account = root.path().join("account");
@@ -1079,7 +1083,7 @@ mod tests {
         );
         assert_eq!(
             runtime_dir(&env, &cwd, &owner, Some(&account)),
-            Path::new("/mnt/data/qwen")
+            cwd.join("/mnt/data/qwen")
         );
     }
 

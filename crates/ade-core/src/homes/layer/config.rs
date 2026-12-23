@@ -652,10 +652,22 @@ mod tests {
         patch: 0,
     });
 
+    /// A Unix absolute path as an absolute path of this platform. On Windows a root without a
+    /// drive takes the drive of the run's working folder, so his line would depend on where his
+    /// runs start (homes.md 1.5); a real Windows root names its drive.
+    fn absolute(unix: &str) -> String {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            format!("C:{}", unix.replace('/', "\\"))
+        } else {
+            unix.to_owned()
+        }
+    }
+
     #[test]
     fn the_line_is_the_layer_then_his_roots_in_his_order() {
+        let (first, second) = (absolute("/a/.rulesync"), absolute("/b/.rulesync"));
         let plan = plan(
-            &source(keys(Some(&["/a/.rulesync", "/b/.rulesync"]), None)),
+            &source(keys(Some(&[first.as_str(), second.as_str()]), None)),
             KNOWN,
             Path::new(LAYER),
         );
@@ -663,24 +675,27 @@ mod tests {
         let parsed: Value = serde_json::from_str(&plan.line.content).unwrap();
         assert_eq!(
             parsed,
-            json!({"inputRoots": [LAYER, "/a/.rulesync", "/b/.rulesync"]})
+            json!({"inputRoots": [LAYER, first, second]})
         );
         assert_eq!(
             plan.line.content_hash,
             sha256_hex(plan.line.content.as_bytes())
         );
 
-        let single = super::plan(&source(keys(None, Some("/c"))), KNOWN, Path::new(LAYER));
+        let root = absolute("/c");
+        let single = super::plan(&source(keys(None, Some(root.as_str()))), KNOWN, Path::new(LAYER));
         assert!(single.writable());
         assert_eq!(
             single.line.roots,
-            [PathBuf::from(LAYER), PathBuf::from("/c/.rulesync")]
+            [PathBuf::from(LAYER), PathBuf::from(absolute("/c/.rulesync"))]
         );
     }
 
     #[test]
     fn each_condition_that_fails_is_named_and_the_line_is_still_shown() {
-        let layer = Path::new(LAYER);
+        let layer_text = absolute(LAYER);
+        let layer = Path::new(&layer_text);
+        let root = absolute("/a");
         let blockers = |source: &LayerSource, version| plan(source, version, layer).blockers;
 
         // No root key: his runs read the `.rulesync` of the folder they start in.
@@ -690,7 +705,7 @@ mod tests {
         assert_eq!(
             shown.line.roots,
             [
-                PathBuf::from(LAYER),
+                layer.to_path_buf(),
                 PathBuf::from("/srv/o/.config/rulesync/.rulesync")
             ]
         );
@@ -698,7 +713,8 @@ mod tests {
         assert_eq!(shown.line.base_file, none.base_file);
 
         // A relative entry, resolved against the folder the line assumes.
-        let relative = source(keys(Some(&["/a/.rulesync", "mine/.rulesync"]), None));
+        let rulesync = absolute("/a/.rulesync");
+        let relative = source(keys(Some(&[rulesync.as_str(), "mine/.rulesync"]), None));
         assert_eq!(
             blockers(&relative, KNOWN),
             [Blocker::RelativeEntry("mine/.rulesync".into())]
@@ -712,21 +728,21 @@ mod tests {
             [Blocker::RelativeEntry("~/rs".into())]
         );
 
-        let mut second = source(keys(Some(&["/a"]), None));
+        let mut second = source(keys(Some(&[root.as_str()]), None));
         second.other_base_files = vec!["wrapper.jsonc".into()];
         assert_eq!(
             blockers(&second, KNOWN),
             [Blocker::SecondBaseFile("wrapper.jsonc".into())]
         );
 
-        let mut local = source(keys(Some(&["/a"]), None));
+        let mut local = source(keys(Some(&[root.as_str()]), None));
         local.local = Some(LocalFile { keys: None });
         assert_eq!(blockers(&local, KNOWN), [Blocker::ExistingLocalFile]);
 
         let mut global = source(ConfigKeys {
             has_global: true,
             global: Some(true),
-            ..keys(Some(&["/a"]), None)
+            ..keys(Some(&[root.as_str()]), None)
         });
         assert_eq!(
             blockers(&global, KNOWN),
@@ -741,7 +757,7 @@ mod tests {
         });
         assert!(blockers(&global, KNOWN).contains(&Blocker::GlobalKey(ConfigFile::Local)));
 
-        let fine = source(keys(Some(&["/a"]), None));
+        let fine = source(keys(Some(&[root.as_str()]), None));
         let old = RulesyncVersion::Known(Version::parse("43.18.0").unwrap());
         assert_eq!(
             blockers(&fine, old),
@@ -755,9 +771,9 @@ mod tests {
         );
         assert!(blockers(&fine, RulesyncVersion::Known(MINIMUM_VERSION)).is_empty());
 
-        let named = source(keys(Some(&[LAYER]), None));
+        let named = source(keys(Some(&[layer_text.as_str()]), None));
         assert_eq!(blockers(&named, KNOWN), [Blocker::LayerNamed]);
-        let mut wrong = source(keys(Some(&["/a"]), None));
+        let mut wrong = source(keys(Some(&[root.as_str()]), None));
         wrong.base.roots_invalid = true;
         assert_eq!(blockers(&wrong, KNOWN), [Blocker::InvalidRoots]);
     }
