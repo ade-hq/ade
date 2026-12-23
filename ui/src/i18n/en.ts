@@ -6387,6 +6387,7 @@ export const en = {
         sign_in_check: "for the account's sign-in check",
         account_held: "for the account's hold to end",
         project_paused: "for the project's pause to be lifted",
+        invalid_pick_policy: "for the model selection rules to be fixed",
       } as Record<string, string>,
       nextCheck: (at: string) => `next check ${moment(at)}`,
       causes: {
@@ -6404,6 +6405,7 @@ export const en = {
         deadline: "eight days passed",
         no_evidence: "no limit reading for a day",
         project_paused: "the project is paused",
+        invalid_pick_policy: "the model selection rules cannot be read",
         crash_budget: "three crash recoveries today",
         possible_survivors: "the old process may still run",
         unverified: "the session is not confirmed",

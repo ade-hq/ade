@@ -6407,6 +6407,7 @@ export const ru: typeof en = {
         sign_in_check: "проверки входа в аккаунт",
         account_held: "конца паузы аккаунта",
         project_paused: "снятия паузы проекта",
+        invalid_pick_policy: "исправления правил выбора моделей",
       } as Record<string, string>,
       nextCheck: (at: string) => `следующая проверка ${moment(at)}`,
       causes: {
@@ -6424,6 +6425,7 @@ export const ru: typeof en = {
         deadline: "прошло восемь дней",
         no_evidence: "сутки нет данных о лимите",
         project_paused: "проект на паузе",
+        invalid_pick_policy: "правила выбора моделей не читаются",
         crash_budget: "три восстановления после сбоя за сутки",
         possible_survivors: "старый процесс может ещё работать",
         unverified: "сессия не подтверждена",

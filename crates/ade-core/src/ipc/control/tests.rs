@@ -351,9 +351,13 @@ impl Core {
         let release = crate::pick::ActivePolicy::release();
         let mut policy = serde_json::to_value(&*release).unwrap();
         policy["projects"][project] = json!({"paused": true});
+        self.write_pick_policy(&policy.to_string());
+    }
+
+    fn write_pick_policy(&self, text: &str) {
         let config = self.service().platform.paths.dirs().config.clone();
         fs::create_dir_all(&config).unwrap();
-        fs::write(config.join(crate::pick::POLICY_FILE), policy.to_string()).unwrap();
+        fs::write(config.join(crate::pick::POLICY_FILE), text).unwrap();
     }
 
     async fn account(&self, owner: &mut Client) -> String {

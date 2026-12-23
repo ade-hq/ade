@@ -763,11 +763,10 @@ fn schedule_wait(
         // No usable evidence: probe at 1, 5, then 15 minutes for a day at most.
         let started = *episode.wait_started_at.get_or_insert(at);
         if at.saturating_sub(started) >= DAY_MS {
-            // A day on pause says nothing about a reading.
-            let why = if reason == "project_paused" {
-                reason
-            } else {
-                "no_evidence"
+            // A day on pause or with an invalid policy says nothing about a reading.
+            let why = match reason {
+                "project_paused" | crate::pick::PolicyError::CODE => reason,
+                _ => "no_evidence",
             };
             return finish_failed(service, store, &mut episode, why, Vec::new(), at);
         }

@@ -176,16 +176,60 @@ async fn a_recovery_waits_for_the_end_of_the_pause() {
     core.restart();
 
     let mut owner = core.owner().await;
+    recovery_waits(&mut owner, &pair.project, "project_paused").await;
+    assert_no_launch(&core);
+}
+
+async fn recovery_waits(owner: &mut Client, project: &str, reason: &str) {
     let until = Instant::now() + BOUND;
     loop {
-        let args = json!({"project_id":pair.project});
-        let response = owner.req("role.list", args).await;
+        let response = owner.req("role.list", json!({"project_id":project})).await;
         let role = &ok(&response)["roles"][0];
-        if role["recovery"]["waiting"] == "project_paused" {
-            break;
+        if role["recovery"]["waiting"] == reason {
+            return;
         }
-        assert!(Instant::now() < until, "waiting for the pause: {role}");
+        assert!(Instant::now() < until, "waiting for {reason}: {role}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// Event: the computer restarted after an edit by hand had left the policy file damaged. Nobody
+/// can tell then whether a project is paused, with an account plan or without one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_waits_for_a_damaged_policy_to_be_repaired() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        RECOVERY,
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let first = &pair.first;
+    let projects = [pair.project.clone(), core.project("without-a-plan")];
+    let mut sessions = Vec::new();
+    for project in &projects {
+        let role = Working::start(&core, &mut owner, project, Some(first), first).await;
+        reboot_policy(&mut owner, &role.started).await;
+        sessions.push(role.launch.session.clone());
+    }
+    core.write_pick_policy("{");
+    drop(owner);
+    core.restart();
+
+    let mut owner = core.owner().await;
+    for project in &projects {
+        recovery_waits(&mut owner, project, "invalid_pick_policy").await;
+    }
     assert_no_launch(&core);
+
+    let release = crate::pick::ActivePolicy::release();
+    core.write_pick_policy(&serde_json::to_string(&*release).unwrap());
+    // The next look is a minute away.
+    core.db()
+        .execute("UPDATE recovery_episodes SET due_at = 0", [])
+        .unwrap();
+    let mut resumed = [last_launch(&core).session, last_launch(&core).session];
+    resumed.sort();
+    sessions.sort();
+    assert_eq!(resumed.as_slice(), sessions);
 }

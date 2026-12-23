@@ -735,9 +735,8 @@ impl Manager {
                     .and_then(|value| value.as_str());
                 Ok(match reason {
                     _ if policy == Some(PAUSED) => wait(PAUSED, None, false),
-                    _ if policy == Some(PolicyError::CODE) => {
-                        Attempt::GiveUp(PolicyError::CODE.into())
-                    }
+                    // Whether the project is paused is unknown until the file is repaired.
+                    _ if policy == Some(PolicyError::CODE) => wait(PolicyError::CODE, None, false),
                     Some("changed") => Attempt::Cancel("superseded"),
                     Some("stopped") => Attempt::Cancel("stopped"),
                     Some("policy") => Attempt::Cancel("authority_changed"),
