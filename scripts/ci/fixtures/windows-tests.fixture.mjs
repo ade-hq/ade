@@ -242,7 +242,7 @@ test("a run that is not complete is red and never says nothing new", () => {
     [
       "a cut log with an exit code",
       { log: inside, exit: 130 },
-      "core --test adapter ended without its result",
+      "Running tests\\adapter.rs ended without its result",
     ],
     [
       "a cut between two programs",
