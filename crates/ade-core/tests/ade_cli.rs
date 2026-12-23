@@ -693,3 +693,6 @@ mod writes;
 
 #[path = "fixtures/cli_tasks.rs"]
 mod task_commands;
+
+#[path = "fixtures/cli_cleanup.rs"]
+mod cleanup;
