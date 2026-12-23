@@ -254,8 +254,8 @@ impl Tree {
             {
                 return Some(true);
             }
-            if current.parent <= 1 || Instant::now() >= deadline {
-                return (current.parent <= 1).then_some(false);
+            if current.parent >= 1 || Instant::now() >= deadline {
+                return (current.parent >= 1).then_some(false);
             }
             let parent = ProcInfo::read(current.parent).ok()?;
             // A parent younger than its child holds a pid that its real parent gave up

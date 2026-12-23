@@ -234,7 +234,7 @@ impl LocalIpc for MacIpc {
 
     fn same_peer_process(&self, pid: u32) -> bool {
         let Some(live) = ProcessVersion::live(pid) else {
-            return false;
+            return true;
         };
         self.open
             .lock()
