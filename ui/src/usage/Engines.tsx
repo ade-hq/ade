@@ -52,7 +52,7 @@ function grouped<T>(items: readonly T[], key: (item: T) => string) {
 
 /** Identical cards are counted: «2 × AMD Radeon RX 7900 XTX» (ADE-24). */
 function countedName(name: string, count: number) {
-  return count > 1 ? text.cards(count, name) : name;
+  return count > 99 ? text.cards(count, name) : name;
 }
 
 function placementText(placement: Placement, devices: readonly Device[]) {
@@ -65,9 +65,7 @@ function placementText(placement: Placement, devices: readonly Device[]) {
   const where = cards.length ? cards.join(", ") : text.onCpu;
   const parts = placement.tensor_parallel;
   // One part is the whole model on its device, so only the devices show (ADE-24).
-  return parts === null || parts <= 1
-    ? where
-    : `${where} · ${text.tensorParallel(parts)}`;
+  return parts === null ? where : `${where} · ${text.tensorParallel(parts)}`;
 }
 
 /** Both placements, when the engine runs elsewhere than asked (local-engines.md 1.4). */
@@ -119,7 +117,10 @@ function RowMetadata(props: { row: EngineRow; brief?: boolean }) {
  * label for a row that runs on the CPU only (ADE-24).
  */
 function RowLabels(props: { row: EngineRow }) {
-  const cpuOnly = () => props.row.gpu === "none" && props.row.cpu_fallback;
+  const cpuOnly = () =>
+    props.row.gpu === "none" &&
+    props.row.cpu_fallback &&
+    props.row.backend === null;
   return (
     <ul class="engines-facts">
       <Show when={!cpuOnly()}>
@@ -192,7 +193,7 @@ function EngineItem(props: {
       props.act !== undefined &&
       props.row.backend !== null &&
       props.row.refusal === null &&
-      props.row.gpu !== "verified" &&
+      props.row.gpu === "verified" &&
       !props.row.cpu_fallback &&
       props.row.install !== "installing" &&
       !props.row.transition &&
@@ -251,7 +252,7 @@ function EngineItem(props: {
             </Show>
           </strong>
           {/* A row without a build shows only its refusal (ADE-24). */}
-          <Show when={props.row.backend !== null}>
+          <Show when={props.row.backend !== null || props.row.refusal !== null}>
             <RowMetadata row={props.row} />
             <RowLabels row={props.row} />
           </Show>
@@ -416,7 +417,6 @@ export function Engines(props: {
     <Show when={rows().length}>
       <section class="card engines" aria-labelledby="engines-title">
         <h3 id="engines-title">{text.title}</h3>
-        <p class="muted engines-intro">{text.intro}</p>
         <ul class="engines-rows">
           <For each={rows()}>
             {(row) => (

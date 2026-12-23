@@ -65,7 +65,8 @@
 
 /* The CPU label stays neutral; only a GPU verified with live evidence is
    green (ADE-24). */
-.engines-facts [data-gpu="verified"] {
+.engines-facts [data-gpu="verified"],
+.engines-facts [data-cpu-fallback="yes"] {
   color: var(--ok);
 }
 

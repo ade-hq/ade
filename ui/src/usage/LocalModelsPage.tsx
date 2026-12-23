@@ -783,7 +783,7 @@ export function LocalModelsPage(props: { title: string }) {
               {(rows) => (
                 <SimpleEngines
                   rows={rows()}
-                  hosted={hostedEngines()}
+                  hosted={hostedEngines().slice(2)}
                   devices={view()?.devices}
                   size={decimalSize}
                 />

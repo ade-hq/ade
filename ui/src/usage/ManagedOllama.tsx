@@ -111,7 +111,6 @@ export function ManagedOllama(props: {
           <Show
             when={
               props.engine.can_install &&
-              !installedStopped() &&
               !running() &&
               !crashed() &&
               !installing(install())
