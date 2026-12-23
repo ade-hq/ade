@@ -18,6 +18,7 @@ pub mod api;
 pub mod backup;
 mod build_id;
 mod desktop;
+mod desktop_log;
 pub mod error;
 pub mod fake;
 mod file_revision;
@@ -52,8 +53,11 @@ pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
 pub use desktop::{
     DesktopLink, EDITOR_SUPPORTED, EditorOption, OWN_WINDOW_FRAME, Opening, WebviewProfile,
     desktop_notification, editor_options, interface_locale, open_editor, place_qwen_window,
-    webview_profile,
+    system_language, webview_profile,
 };
+#[cfg(feature = "window")]
+pub use desktop::{on_toolkit_end, system_message};
+pub use desktop_log::record_desktop_failure;
 pub use error::{OsCode, PathRefusal, PlatformError};
 pub use file_revision::{has_single_file_link, same_file_revision};
 pub use host::{
@@ -285,15 +289,24 @@ pub fn native(config: PlatformConfig) -> Result<Platform, PlatformError> {
             .map_err(|e| PlatformError::io("open the trace file", e))?;
         file = Some(sink);
     }
-    let ctx = Arc::new(NativeContext {
+    native_for_os(context(config, file))
+}
+
+/// This OS's `Paths` alone: for what must work when the rest of `native` or its caller cannot.
+pub fn native_paths(config: PlatformConfig) -> Result<Arc<dyn Paths>, PlatformError> {
+    config.check()?;
+    paths_for_os(&context(config, None))
+}
+
+fn context(config: PlatformConfig, file: Option<trace::FileSink>) -> Arc<NativeContext> {
+    Arc::new(NativeContext {
         root_override: config.root_override,
         instance_suffix: config.instance_suffix,
         paths_override: config.paths_override,
         probe_exe: config.probe_exe,
         trace: Arc::new(Trace::new(config.trace_sinks, file)),
         shared: Mutex::new(HashMap::new()),
-    });
-    native_for_os(ctx)
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -301,9 +314,19 @@ fn native_for_os(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
     linux::native(ctx)
 }
 
+#[cfg(target_os = "linux")]
+fn paths_for_os(ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, PlatformError> {
+    linux::native_paths(ctx)
+}
+
 #[cfg(target_os = "macos")]
 fn native_for_os(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
     macos::native(ctx)
+}
+
+#[cfg(target_os = "macos")]
+fn paths_for_os(ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, PlatformError> {
+    macos::native_paths(ctx)
 }
 
 #[cfg(target_os = "windows")]
@@ -311,8 +334,18 @@ fn native_for_os(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
     windows::native(ctx)
 }
 
+#[cfg(target_os = "windows")]
+fn paths_for_os(ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, PlatformError> {
+    windows::native_paths(ctx)
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn native_for_os(_ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
+    Err(PlatformError::unsupported("this operating system"))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn paths_for_os(_ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, PlatformError> {
     Err(PlatformError::unsupported("this operating system"))
 }
 

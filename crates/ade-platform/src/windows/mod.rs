@@ -8,6 +8,7 @@ mod ipc;
 mod job;
 mod lifetime;
 mod machine;
+pub(crate) mod message;
 mod paths;
 mod pipe;
 mod pipes;
@@ -27,15 +28,19 @@ pub(crate) use process::{process_children, process_facts, process_program, proce
 use std::sync::Arc;
 
 use crate::api::sandbox::NoSandbox;
-use crate::{DesktopLink, NativeContext, Platform, PlatformError, Sandbox};
+use crate::{DesktopLink, NativeContext, Paths, Platform, PlatformError, Sandbox};
+
+pub(crate) fn native_paths(ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, PlatformError> {
+    match ctx.paths_override.clone() {
+        Some(paths) => Ok(paths),
+        None => paths::paths(ctx),
+    }
+}
 
 pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
     let processes = process::supervisor(&ctx)?;
     let pty = pty::pty_system(&ctx)?;
-    let paths = match ctx.paths_override.clone() {
-        Some(paths) => paths,
-        None => paths::paths(&ctx)?,
-    };
+    let paths = native_paths(&ctx)?;
     let ipc = ipc::local_ipc(&ctx, &paths, &processes)?;
     let lifetime = lifetime::core_lifetime(&ctx, &paths, &processes)?;
     let shells = shell::shells(&ctx, &paths, &processes)?;
