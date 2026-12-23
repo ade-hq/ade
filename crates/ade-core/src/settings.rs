@@ -1,6 +1,6 @@
 //! Settings metadata shared by the core, CLI and Settings screen.
 
-pub(crate) use crate::wire::settings::{Definition, Scope};
+pub(crate) use crate::wire::settings::{Definition, NotYet, Scope};
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -8,11 +8,28 @@ pub(crate) static REGISTRY: LazyLock<Vec<Definition>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("settings/registry.json")).expect("valid settings registry")
 });
 
+pub(crate) const CLEANUP_MODE: &str = "worktree_cleanup";
+pub(crate) const CLEANUP_DAYS: &str = "worktree_cleanup_days";
+pub(crate) const CLEANUP_PROJECT_MODE: &str = "worktree_cleanup_project";
+
 pub(crate) fn definition(id: &str) -> Option<&'static Definition> {
     REGISTRY.iter().find(|entry| entry.id == id)
 }
 
 impl Definition {
+    /// Why this build refuses a value that the contract has (core-ipc 4.4.9). The computer's cleanup
+    /// mode says it for the project's as well, and the screens read the same `not_yet` of the
+    /// registry, so taking that one entry out lifts all of it.
+    pub(crate) fn not_yet(&self, value: &Value) -> Option<&'static NotYet> {
+        if ![CLEANUP_MODE, CLEANUP_PROJECT_MODE].contains(&self.id.as_str()) {
+            return None;
+        }
+        definition(CLEANUP_MODE)?
+            .not_yet
+            .as_ref()
+            .filter(|not_yet| not_yet.value == *value)
+    }
+
     pub(crate) fn accepts(&self, value: &Value) -> bool {
         match self.kind.as_str() {
             "boolean" | "choice" => self

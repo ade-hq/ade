@@ -823,6 +823,7 @@ Env and key names, compared without case: `.env` and `.env.*` (not `.env.example
 - `suggest`: the pass judges and stores the counts; the person removes.
 - `automatic`: the pass removes what no reason keeps. Where the system cannot tell the working directories of other programs, it acts as `suggest`, and the plan says so with `automatic_available: false`.
 - The effective mode is the project's value, or the computer's for `inherit`. The pass reads mode, days and pin for each folder in the queue before admission, and once more in the last check, right before Git starts. A change therefore also stops a removal that has not begun to delete; once Git has started, it ends as usual. Settings that cannot be read count as `off`.
+- Until the pass below is built, the core does not take `automatic` for the computer or for a project: it refuses the value with `invalid_argument`, `reason: "not_yet_available"` and the words for it, and a saved one counts as `off`, so that no update begins to delete folders without a new choice of the person; the card that builds the pass lifts this.
 
 **The pass** runs in the core, one at a time for all projects.
 
@@ -2271,7 +2272,8 @@ available in English and Russian.
   `owner_only`. See 24.
 - The local owner sets and resets `worktree_cleanup`, `worktree_cleanup_days` and
   `worktree_cleanup_project`. Other callers receive `permission_denied` with
-  `owner_only`; those with `settings.get` read them. See 4.4.9.
+  `owner_only`; those with `settings.get` read them, and a paired phone may name
+  these three ids, and no other, in `settings.get`. See 4.4.9.
 - `new_roles_permission` is `default` or `full`, `default` at first
   ([control 4.1](control.md#41-fields-of-a-role)). The local owner and the paired phone
   change it, and every other caller receives `permission_denied` with `owner_only`.

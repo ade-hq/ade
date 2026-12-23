@@ -12,11 +12,13 @@ use super::{Config, Service};
 use crate::{
     ipc::{error, internal},
     lan::records::write_private,
+    settings::{CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE, definition},
     wire::{
         agents::{AccountClient, RolePermission, RoleProfile, RoleProfileInput},
         common::{Error, ErrorCode, Principal},
         events::SubscriptionData,
         session::{SetFolderTrustResult, SetProjectsRootResult},
+        worktrees::{CleanupMode, CleanupPlanResult, CleanupProjectMode},
     },
 };
 
@@ -25,6 +27,71 @@ type Preferences = serde_json::Map<String, serde_json::Value>;
 const ROOT_OP: &str = "core.set_projects_root";
 const TRUST_OP: &str = "core.set_folder_trust";
 pub(crate) const NEW_ROLES_PERMISSION: &str = "new_roles_permission";
+
+/// The cleanup settings as they hold for one project (core-ipc 4.4.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CleanupSettings {
+    /// The project's own mode, or the computer's where the project has none.
+    pub(crate) mode: CleanupMode,
+    pub(crate) project_mode: CleanupProjectMode,
+    pub(crate) days: u32,
+}
+
+impl CleanupSettings {
+    /// What cannot be read counts as `off`: no folder goes by a guess.
+    fn read(preferences: &Preferences, project: &str) -> Self {
+        let project_mode = saved(
+            preferences,
+            CLEANUP_PROJECT_MODE,
+            &project_key(project, CLEANUP_PROJECT_MODE),
+        )
+        .unwrap_or(CleanupProjectMode::Off);
+        let days = saved(preferences, CLEANUP_DAYS, CLEANUP_DAYS);
+        let mode = match project_mode {
+            _ if days.is_none() => CleanupMode::Off,
+            CleanupProjectMode::Inherit => {
+                saved(preferences, CLEANUP_MODE, CLEANUP_MODE).unwrap_or(CleanupMode::Off)
+            }
+            CleanupProjectMode::Off => CleanupMode::Off,
+            CleanupProjectMode::Suggest => CleanupMode::Suggest,
+            CleanupProjectMode::Automatic => CleanupMode::Automatic,
+        };
+        Self {
+            mode,
+            project_mode,
+            days: days.unwrap_or(DEFAULT_CLEANUP_DAYS),
+        }
+    }
+
+    pub(crate) fn on(self, plan: CleanupPlanResult) -> CleanupPlanResult {
+        CleanupPlanResult {
+            mode: self.mode,
+            project_mode: self.project_mode,
+            days: self.days,
+            ..plan
+        }
+    }
+}
+
+const DEFAULT_CLEANUP_DAYS: u32 = 3;
+
+fn project_key(project: &str, id: &str) -> String {
+    format!("{project}/{id}")
+}
+
+/// The saved value or the registry's default; none for a value that this build does not take.
+fn saved<T: serde::de::DeserializeOwned>(
+    preferences: &Preferences,
+    id: &str,
+    key: &str,
+) -> Option<T> {
+    let setting = definition(id)?;
+    let value = preferences.get(key).unwrap_or(&setting.default);
+    if !setting.accepts(value) || setting.not_yet(value).is_some() {
+        return None;
+    }
+    serde_json::from_value(value.clone()).ok()
+}
 
 impl Service {
     pub(crate) fn set_projects_root(&self, path: &str) -> Result<SetProjectsRootResult, RootError> {
@@ -240,7 +307,7 @@ impl Service {
     ) -> Result<Option<serde_json::Value>, RootError> {
         let paths = self.platform.paths.as_ref();
         let (path, mut preferences) = self.ui_preferences()?;
-        let key = project.map_or_else(|| id.to_owned(), |project| format!("{project}/{id}"));
+        let key = project.map_or_else(|| id.to_owned(), |project| project_key(project, id));
         if let Some(value) = change {
             preferences.insert(key.clone(), value);
             let body = serde_json::to_vec(&preferences).map_err(|_| internal())?;
@@ -313,6 +380,19 @@ impl Service {
         let (_, preferences) = self.ui_preferences().ok()?;
         let chosen = preferences.get("language")?.as_str()?;
         (chosen != "system").then(|| chosen.to_owned())
+    }
+
+    /// All three from one read of the file, so an answer never mixes two states. Like
+    /// `chosen_language` it takes no settings lock.
+    pub(crate) fn cleanup_settings(&self, project: &str) -> CleanupSettings {
+        match self.ui_preferences() {
+            Ok((_, preferences)) => CleanupSettings::read(&preferences, project),
+            Err(_) => CleanupSettings {
+                mode: CleanupMode::Off,
+                project_mode: CleanupProjectMode::Off,
+                days: DEFAULT_CLEANUP_DAYS,
+            },
+        }
     }
 
     fn ui_preferences(&self) -> Result<(PathBuf, Preferences), RootError> {
@@ -392,6 +472,13 @@ mod tests {
             (
                 "terminal_history_lines",
                 json!(store.terminal_history("project").unwrap()),
+            ),
+            // What the plan says of a project whose person never chose (core-ipc 4.4.9).
+            ("worktree_cleanup", json!(CleanupMode::Suggest)),
+            ("worktree_cleanup_days", json!(DEFAULT_CLEANUP_DAYS)),
+            (
+                "worktree_cleanup_project",
+                json!(CleanupProjectMode::Inherit),
             ),
         ]);
         for setting in REGISTRY.iter() {

@@ -16,6 +16,7 @@ import { AccountsSettings } from "../accounts/AccountsSettings";
 import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
 import { SettingsSwitch } from "../components/SettingsSwitch";
+import { CleanupSettings } from "../core/CleanupSettings";
 import { CliSessions } from "../core/CliSessions";
 import { DailyBackupSettings } from "../core/DailyBackups";
 import { EditorSetting } from "../core/Editor";
@@ -395,7 +396,10 @@ export function SettingsPage(props: {
         return <CliSessions />;
       case "folder":
         return core ? (
-          <ProjectsRootSettings />
+          <>
+            <ProjectsRootSettings />
+            <CleanupSettings core={core} />
+          </>
         ) : (
           <NeedsCore section={section} />
         );
