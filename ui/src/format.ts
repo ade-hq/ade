@@ -15,12 +15,15 @@ export function initial(name: string): string {
 
 /** The folder a worktree lives in: its task folder, or the last path segment. */
 export function folderName(worktree: Worktree): string {
-  if (worktree.task) return worktree.task;
+  return worktree.task || lastSegment(worktree.path);
+}
+
+export function lastSegment(path: string): string {
   return (
-    worktree.path
+    path
       .split(/[\\/]+/)
       .filter(Boolean)
-      .at(-1) ?? worktree.path
+      .at(-1) ?? path
   );
 }
 

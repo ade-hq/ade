@@ -121,6 +121,12 @@ const phaseNames: Partial<Record<string, string>> = {
   deleting_branch: "удаление ветки",
 };
 
+/** ADE-545: коммиты папки завершённой задачи, которых здесь нет в основной ветке. */
+const notInMain = (mergeRecorded: boolean): string =>
+  mergeRecorded
+    ? "Слияние ещё не видно на этом компьютере. Обновите основную ветку проекта."
+    : "Этих изменений ещё нет в основной ветке на этом компьютере. Если их уже влили, обновите её.";
+
 export const ru: typeof en = {
   locale,
   appName,
@@ -615,6 +621,108 @@ export const ru: typeof en = {
         more: (count: number) => `Ещё ${numbers.format(count)}`,
         noTask: "Без задачи",
         tasksFailed: "Не удалось загрузить задачи",
+      },
+      /** ADE-545: уборка папок завершённых задач (core-ipc.md 4.4.9). */
+      cleanup: {
+        title: "Уборка",
+        summary: (ready: number, stay: number) =>
+          `Можно убрать: ${numbers.format(ready)}. Останутся: ${numbers.format(stay)}.`,
+        nothing: "Убирать пока нечего",
+        checking: (done: number, total: number) =>
+          `Проверяем папки: ${numbers.format(done)} из ${numbers.format(total)}`,
+        ready: "Можно убрать",
+        byHand: "Можно убрать вручную",
+        stays: "Останутся",
+        remove: (count: number) =>
+          `Убрать выбранные (${numbers.format(count)})`,
+        confirm: "Удалить эти папки? Ветки останутся.",
+        removing: (done: number, total: number) =>
+          `Убираем: ${numbers.format(done)} из ${numbers.format(total)}`,
+        removed: (count: number, size: string | null) =>
+          `Убрано: ${numbers.format(count)}.${size ? ` Освободилось ${size}.` : ""}`,
+        kept: (count: number) =>
+          `Не убрано: ${numbers.format(count)}. Причина указана у каждой папки.`,
+        finish: "Закончить удаление",
+        off: "Уборка выключена в настройках",
+        pin: "Не убирать эту папку",
+        pinned: "Закреплена",
+        history: "Что убрано за 30 дней",
+        historyEmpty: "За 30 дней ничего не убрано",
+        historyMore: "Показать ещё",
+        removedAt: (iso: string) => moment(iso),
+        sizeUnknown: "размер неизвестен",
+        by: {
+          automatic: "автоматически",
+          owner: "вами",
+          phone: "с телефона",
+          role: "агентом",
+          cli: "из командной строки",
+        },
+        leftover: (path: string) =>
+          `Папка удалена не полностью, остаток: ${path}`,
+        failed: (error: string) => `Удалить не получилось: ${error}`,
+        files: (names: string, more: number, count: number) =>
+          `${names}${more ? ` и ещё ${numbers.format(more)}` : ""}, всего файлов: ${numbers.format(count)}`,
+        closed: (iso: string) => `Задача закрыта ${at(iso)}.`,
+        cutOff:
+          "Удаление прервалось на середине, часть файлов уже удалена. Ветка цела, удаление можно закончить.",
+        cutOffNew: (count: number) =>
+          `Удаление прервалось на середине, а в папке есть новые файлы: ${numbers.format(count)}. Перенесите их в другое место, потом закончите удаление.`,
+        reasons: {
+          pinned: () =>
+            "Закреплена вами. Снимите отметку «Не убирать эту папку», если она больше не нужна.",
+          external: () =>
+            "Лежит вне папки проектов. Удалить её можно в её строке ниже.",
+          busy: () => "Папка сейчас создаётся или удаляется.",
+          missing: () =>
+            "Папки нет на месте. Подключите диск или верните папку.",
+          in_use: (names: readonly string[]) =>
+            names.length === 0
+              ? "Здесь открыт терминал. Завершите работу в нём."
+              : names.length === 1
+                ? `Здесь открыт терминал: ${names.join()}. Завершите работу в нём.`
+                : `Здесь открыты терминалы: ${names.join(", ")}. Завершите работу в них.`,
+          may_be_in_use: () =>
+            `Здесь могли остаться запущенные программы. После перезагрузки компьютера ${appName} проверит ещё раз.`,
+          outside_program: (programs: readonly string[]) =>
+            programs.length === 1
+              ? `В папке работает программа: ${programs.join()}. Закройте её.`
+              : `В папке работают программы: ${programs.join(", ")}. Закройте их.`,
+          will_resume: (name: string | undefined) =>
+            `Агент ${name ? `${name} ` : ""}должен продолжить здесь работу. Дайте ему продолжить или остановите его.`,
+          task_open: (keys: readonly string[]) =>
+            keys.length === 0
+              ? "Задача ещё открыта."
+              : keys.length === 1
+                ? `Задача ${keys.join()} ещё открыта.`
+                : `Задачи ${keys.join(", ")} ещё открыты.`,
+          run_folder: () =>
+            "В этой папке запускается проект. Выберите для запуска другую папку.",
+          locked: (reason: string | null) =>
+            `Папка заблокирована в Git${reason ? `: ${reason}` : ""}. Снимите блокировку: git worktree unlock.`,
+          submodules: () =>
+            `В папке есть подмодули Git, такие папки ${appName} не удаляет. Удалите её в терминале.`,
+          uncommitted: (count: number) =>
+            `Есть несохранённые в Git файлы: ${numbers.format(count)}. Сохраните их коммитом или удалите.`,
+          changed_since_close: () =>
+            "После закрытия задачи ветка или коммит в папке изменились. Проверьте, что добавилось.",
+          not_in_main: (recorded: boolean) => notInMain(recorded),
+          pushed_only: (recorded: boolean) => notInMain(recorded),
+          ignored_files: (names: string) =>
+            `Есть файлы, которых нет в Git: ${names}. Проверьте их и удалите папку в её строке ниже.`,
+          not_by_ade: () => `Папку создал не ${appName}, сам он её не удалит.`,
+          no_closed_task: () => "У папки нет задачи.",
+          removal_failed: (error: string) =>
+            `В прошлый раз удалить не получилось: ${error}. ${appName} попробует ещё раз.`,
+          waiting: (until: string) =>
+            `Можно будет убрать автоматически ${at(until)}.`,
+          not_checked: (onlyPrograms: boolean): string =>
+            onlyPrograms
+              ? `На этой системе ${appName} не видит, какие программы открыты в папке, поэтому только предлагает.`
+              : "Не удалось проверить папку, поэтому она остаётся. Откройте вкладку ещё раз или проверьте папку в терминале.",
+          changed_since_plan: () =>
+            "Пока список был открыт, папка изменилась. Она осталась.",
+        },
       },
     },
     sandbox: {

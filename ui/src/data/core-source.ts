@@ -102,6 +102,7 @@ export function toWorktree(worktree: Common_Worktree): Worktree {
     task: worktree.task,
     branch: worktree.branch,
     state: worktree.state,
+    ...(worktree.pinned_at ? { pinned: true } : {}),
   };
 }
 
@@ -1076,6 +1077,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           delete_branch: input.deleteBranch,
           ignored_digest: input.ignoredDigest,
         },
+        track,
+      );
+    },
+    async cleanWorktree({ worktreeId, branch, head }, track) {
+      await perform(
+        "worktree.remove",
+        { worktree_id: worktreeId, cleanup: { branch, head } },
         track,
       );
     },

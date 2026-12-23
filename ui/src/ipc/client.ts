@@ -167,6 +167,7 @@ export class CoreClient {
         "task_diff",
         "project_run",
         "owner_pages",
+        "worktree_cleanup",
       ],
       ...(auth ? { auth } : {}),
     };

@@ -119,6 +119,12 @@ const phaseNames: Partial<Record<string, string>> = {
   deleting_branch: "Deleting the branch",
 };
 
+/** ADE-545: commits of a finished task's folder that main does not have here. */
+const notInMain = (mergeRecorded: boolean): string =>
+  mergeRecorded
+    ? "The merge is not visible on this computer yet. Update the project's main branch."
+    : "These changes are not in the main branch on this computer yet. If they are already merged, update it.";
+
 export const en = {
   locale,
   appName,
@@ -614,6 +620,108 @@ export const en = {
         more: (count: number) => `${numbers.format(count)} more`,
         noTask: "No task",
         tasksFailed: "Could not load the tasks",
+      },
+      /** ADE-545: the cleanup of finished tasks' folders (core-ipc.md 4.4.9). */
+      cleanup: {
+        title: "Cleanup",
+        summary: (ready: number, stay: number) =>
+          `Can be removed: ${numbers.format(ready)}. Will stay: ${numbers.format(stay)}.`,
+        nothing: "Nothing to remove yet",
+        checking: (done: number, total: number) =>
+          `Checking the folders: ${numbers.format(done)} of ${numbers.format(total)}`,
+        ready: "Can be removed",
+        byHand: "Can be removed by hand",
+        stays: "Will stay",
+        remove: (count: number) => `Remove selected (${numbers.format(count)})`,
+        confirm: "Delete these folders? The branches stay.",
+        removing: (done: number, total: number) =>
+          `Removing: ${numbers.format(done)} of ${numbers.format(total)}`,
+        removed: (count: number, size: string | null) =>
+          `Removed: ${numbers.format(count)}.${size ? ` ${size} freed.` : ""}`,
+        kept: (count: number) =>
+          `Not removed: ${numbers.format(count)}. Each folder says why.`,
+        finish: "Finish the removal",
+        off: "Cleanup is off in Settings",
+        pin: "Do not remove this folder",
+        pinned: "Pinned",
+        history: "Removed in the last 30 days",
+        historyEmpty: "Nothing was removed in 30 days",
+        historyMore: "Show more",
+        removedAt: (iso: string) => moment(iso),
+        sizeUnknown: "size unknown",
+        by: {
+          automatic: "automatically",
+          owner: "by you",
+          phone: "from the phone",
+          role: "by an agent",
+          cli: "from the command line",
+        },
+        leftover: (path: string) =>
+          `The folder was not deleted completely. What is left: ${path}`,
+        failed: (error: string) => `Could not be removed: ${error}`,
+        files: (names: string, more: number, count: number) =>
+          `${names}${more ? ` and ${numbers.format(more)} more` : ""}, ${numbers.format(count)} files in all`,
+        closed: (iso: string) => `The task closed ${at(iso)}.`,
+        cutOff:
+          "The removal was cut off half way, and some files are already deleted. The branch is intact, and the removal can be finished.",
+        cutOffNew: (count: number) =>
+          `The removal was cut off half way, and the folder has new files: ${numbers.format(count)}. Move them elsewhere, then finish the removal.`,
+        reasons: {
+          pinned: () =>
+            "You pinned it. Clear “Do not remove this folder” if you no longer need it.",
+          external: () =>
+            "It is outside the projects folder. Remove it from its own row below.",
+          busy: () => "The folder is being created or removed right now.",
+          missing: () =>
+            "The folder is not in its place. Connect the disk or put the folder back.",
+          in_use: (names: readonly string[]) =>
+            names.length === 0
+              ? "A terminal is open here. Finish the work in it."
+              : names.length === 1
+                ? `A terminal is open here: ${names.join()}. Finish the work in it.`
+                : `Terminals are open here: ${names.join(", ")}. Finish the work in them.`,
+          may_be_in_use: () =>
+            `Some programs may still be running here. ${appName} checks again after the computer restarts.`,
+          outside_program: (programs: readonly string[]) =>
+            programs.length === 1
+              ? `A program is running in the folder: ${programs.join()}. Close it.`
+              : `Programs are running in the folder: ${programs.join(", ")}. Close them.`,
+          will_resume: (name: string | undefined) =>
+            `${name ? `Agent ${name}` : "An agent"} is due to continue here. Let it continue or stop it.`,
+          task_open: (keys: readonly string[]) =>
+            keys.length === 0
+              ? "The task is still open."
+              : keys.length === 1
+                ? `Task ${keys.join()} is still open.`
+                : `Tasks ${keys.join(", ")} are still open.`,
+          run_folder: () =>
+            "The project's Run uses this folder. Choose another folder for it.",
+          locked: (reason: string | null) =>
+            `The folder is locked in Git${reason ? `: ${reason}` : ""}. Unlock it with git worktree unlock.`,
+          submodules: () =>
+            `The folder has Git submodules, and ${appName} does not remove such folders. Remove it in a terminal.`,
+          uncommitted: (count: number) =>
+            `Files not saved in Git: ${numbers.format(count)}. Commit or delete them.`,
+          changed_since_close: () =>
+            "The branch or commit in the folder changed after the task closed. Check what was added.",
+          not_in_main: (recorded: boolean) => notInMain(recorded),
+          pushed_only: (recorded: boolean) => notInMain(recorded),
+          ignored_files: (names: string) =>
+            `It has files that are not in Git: ${names}. Check them, then remove the folder from its own row below.`,
+          not_by_ade: () =>
+            `${appName} did not make this folder and will not remove it by itself.`,
+          no_closed_task: () => "The folder has no task.",
+          removal_failed: (error: string) =>
+            `The last removal failed: ${error}. ${appName} will try again.`,
+          waiting: (until: string) =>
+            `Can be removed automatically ${at(until)}.`,
+          not_checked: (onlyPrograms: boolean): string =>
+            onlyPrograms
+              ? `On this system ${appName} cannot see which programs are open in a folder, so it only suggests.`
+              : "The folder could not be checked, so it stays. Open the tab again or check the folder in a terminal.",
+          changed_since_plan: () =>
+            "The folder changed while the list was open. It stays.",
+        },
       },
     },
     sandbox: {

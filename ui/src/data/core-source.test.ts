@@ -352,6 +352,36 @@ describe("core-backed projects source", () => {
     source.stop();
   });
 
+  it("removes a folder of the cleanup list with what the list showed", async () => {
+    const core = new CoreHarness();
+    serve(core);
+    const source = createCoreSource({
+      connect: () => core.connect(),
+      listRepositories: async () => [],
+      wait: immediate,
+    });
+    const projects = source.listProjects();
+    source.start();
+    await projects;
+
+    // A detached folder has no branch, and the core compares that too.
+    const head = "a".repeat(40);
+    let operation = "";
+    const remove = source.core.cleanWorktree(
+      { worktreeId: "w2", branch: null, head },
+      (id) => (operation = id),
+    );
+    const removal = await sent(core, "worktree.remove");
+    expect(removal.args).toEqual({
+      worktree_id: "w2",
+      cleanup: { branch: null, head },
+    });
+    expect(operation).toBe(removal.op_id);
+    core.reply(removal, {});
+    await remove;
+    source.stop();
+  });
+
   it("reads a project's worktrees at once once the core has published them", async () => {
     const core = new CoreHarness();
     serve(core);
