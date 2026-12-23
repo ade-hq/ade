@@ -174,8 +174,10 @@ for (const language of ["ru", "en"] as const) {
         }
         await expect(row(worker)).toBeVisible();
         await expect(row(worker).getByText(deaf)).toHaveCount(0);
-        // What to do stands in the role's own tab only.
-        await expect(page.getByText(advice)).toHaveCount(0);
+        // What to do stands in the role's own tab only, which the page keeps hidden here.
+        await expect(
+          page.getByText(advice).filter({ visible: true }),
+        ).toHaveCount(0);
         await frame(page, info, `${place}-${language}-${width}`);
       }
     });
