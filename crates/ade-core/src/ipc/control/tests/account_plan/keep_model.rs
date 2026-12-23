@@ -4,11 +4,11 @@
 use super::*;
 use crate::pick::Kind;
 
-const HOUR: i64 = 3_600_000;
-const OPUS: &str = "claude-opus-5-5";
+pub(super) const HOUR: i64 = 3_600_000;
+pub(super) const OPUS: &str = "claude-opus-5-5";
 const SONNET: &str = "claude-sonnet-5-5";
-const SOL: &str = "gpt-6.2-sol";
-const CLAUDE: &str = "claude_code";
+pub(super) const SOL: &str = "gpt-6.2-sol";
+pub(super) const CLAUDE: &str = "claude_code";
 
 /// An agent that somebody started on this account, model and effort, idle in a verified session.
 struct Named {
@@ -56,7 +56,7 @@ impl Named {
 }
 
 /// The kind's table does not offer the pair, in the policy as it is now.
-fn assert_unlisted(core: &Core, project: &str, [model, effort]: [&str; 2]) {
+pub(super) fn assert_unlisted(core: &Core, project: &str, [model, effort]: [&str; 2]) {
     let service = core.service();
     let handle = service.store_handle().unwrap();
     let config = &service.platform.paths.dirs().config;
@@ -106,13 +106,13 @@ fn assert_started_on(launch: &Launch, [model, effort]: [&str; 2]) {
 }
 
 /// The client was started on the pair, and the role keeps it.
-async fn assert_on(core: &Core, started: &Value, launch: &Launch, pair: [&str; 2]) {
+pub(super) async fn assert_on(core: &Core, started: &Value, launch: &Launch, pair: [&str; 2]) {
     assert_started_on(launch, pair);
     assert_saved(core, started, [CLAUDE, pair[0], pair[1]]).await;
 }
 
 /// The role's choices as the history keeps them, oldest first.
-fn decisions(core: &Core, started: &Value) -> Vec<Value> {
+pub(super) fn decisions(core: &Core, started: &Value) -> Vec<Value> {
     let db = core.db();
     let mut rows = db
         .prepare(
@@ -128,7 +128,11 @@ fn decisions(core: &Core, started: &Value) -> Vec<Value> {
     .collect()
 }
 
-fn reasons<'a>(decision: &'a Value, account: &Account, [model, effort]: [&str; 2]) -> Vec<&'a str> {
+pub(super) fn reasons<'a>(
+    decision: &'a Value,
+    account: &Account,
+    [model, effort]: [&str; 2],
+) -> Vec<&'a str> {
     let considered = decision["considered"].as_array().unwrap();
     let row = considered
         .iter()
@@ -149,7 +153,7 @@ fn own(model: &str, effort: &str) -> Value {
 }
 
 /// The owner's policy as the release has it, with a change.
-fn policy(core: &Core, change: impl FnOnce(&mut Value)) {
+pub(super) fn policy(core: &Core, change: impl FnOnce(&mut Value)) {
     let release = crate::pick::ActivePolicy::release();
     let mut policy = serde_json::to_value(&*release).unwrap();
     change(&mut policy);

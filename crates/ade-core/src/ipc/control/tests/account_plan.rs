@@ -5,6 +5,7 @@ mod history;
 mod holds;
 mod introduction;
 mod keep_model;
+mod named_model;
 mod new_roles;
 mod past_sessions;
 mod paused;
