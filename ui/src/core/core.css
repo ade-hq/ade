@@ -72,6 +72,36 @@
   overflow-wrap: anywhere;
 }
 
+/* Why there is no core: the reason stands still while tries come and go. */
+.core-status[data-core="failed"] p {
+  margin: 0;
+}
+
+.core-problem {
+  display: grid;
+  gap: var(--space-1);
+  flex: 1 1 100%;
+  min-inline-size: 0;
+}
+
+.core-problem-what {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* Copied into a problem report. */
+.core-problem-detail {
+  flex: 1 1 100%;
+  min-inline-size: 0;
+  cursor: text;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.core-problem-try {
+  color: var(--text-muted);
+}
+
 .repository-scan-error {
   gap: var(--space-2);
   justify-items: start;

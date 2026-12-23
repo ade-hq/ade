@@ -1,7 +1,8 @@
 //! A start that ends before the window is open (ADE-480). An installed desktop has no console, so
 //! the reason goes into `desktop.log` beside the core's log, and one system message names that
 //! file. Three things end a start: an error of `main`, a panic on the main thread, and GTK's own
-//! exit, which only Linux has.
+//! exit, which only Linux has. A start that hangs instead is given up after `PAGE_BOUND` (ADE-507).
+//! The page adds why it cannot reach the core to the same file, for as long as the window is open.
 //!
 //! The message is shown by a second, short process of this same executable (`--start-failed`).
 //! The failing one cannot always show it: its event loop may be in the middle of the callback that
@@ -19,8 +20,11 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, ThreadId};
+use std::time::Duration;
 
-use ade_platform::{Paths, PlatformConfig, native_paths, record_desktop_failure, system_language};
+use ade_platform::{
+    Paths, PlatformConfig, PlatformError, native_paths, record_desktop_failure, system_language,
+};
 
 /// The first argument of the process that only shows the message; the log's path may follow.
 pub const MESSAGE_FLAG: &str = "--start-failed";
@@ -28,6 +32,11 @@ pub const MESSAGE_FLAG: &str = "--start-failed";
 const SILENT: [&str; 2] = ["ADE_NO_START_MESSAGE", "ADE_SMOKE_TEST"];
 /// What a panic of the main thread ends with anyway.
 const FAILED: i32 = 101;
+/// How long the page may take, from the start of this process, to report that it is in the window.
+/// A healthy start needs nothing outside this program for that: the page and its files are inside
+/// it, and it reports before it turns to the core, so no migration and no network is in this time,
+/// only the start of the web view's own processes.
+const PAGE_BOUND: Duration = Duration::from_secs(60);
 
 struct Start {
     paths: Option<Arc<dyn Paths>>,
@@ -58,6 +67,40 @@ pub fn watch(config: PlatformConfig) {
             tell(log);
         }
     });
+    let _ = thread::Builder::new()
+        .name("page-watch".into())
+        .spawn(give_up_on_the_page);
+}
+
+/// Ends a start whose page never came: nothing in its empty window can say what is wrong.
+fn give_up_on_the_page() {
+    thread::sleep(PAGE_BOUND);
+    // A start that failed by itself may have its message open now, waiting to be read.
+    if OPENED.load(Ordering::Acquire) || TOLD.load(Ordering::Acquire) {
+        return;
+    }
+    tell(save(&format!(
+        "the window's page did not report that it is ready within {PAGE_BOUND:?}"
+    )));
+    // It may have come after all while the message was open.
+    if !OPENED.load(Ordering::Acquire) {
+        std::process::exit(FAILED);
+    }
+}
+
+/// Why the page cannot reach the core. The page calls this once per change of the reason.
+#[tauri::command(async)]
+pub fn core_not_reached(webview: tauri::Webview, reason: String) {
+    if webview.label() == "main"
+        && let Some(paths) = START.get().and_then(|start| start.paths.as_ref())
+    {
+        let _ = record_core_reason(paths.as_ref(), &reason)
+            .inspect_err(|error| print(&format!("adehq could not write its log: {error}")));
+    }
+}
+
+fn record_core_reason(paths: &dyn Paths, reason: &str) -> Result<PathBuf, PlatformError> {
+    record_desktop_failure(paths, &format!("the window has no core: {reason}"))
 }
 
 /// The page is in the window: from here a failure is no failed start.
@@ -232,5 +275,29 @@ mod tests {
         assert!(set("ADE_SMOKE_TEST", "1"));
         assert!(!set("ADE_NO_START_MESSAGE", "0"));
         assert!(!silent(|_| None));
+    }
+    #[test]
+    fn the_reason_the_page_has_no_core_joins_the_same_file() {
+        let root = std::env::temp_dir().join(format!("ade-no-core-log-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = ade_platform::fake::test_paths(&root, "log").unwrap();
+        record_desktop_failure(paths.as_ref(), "an earlier start").unwrap();
+        let path = record_core_reason(
+            paths.as_ref(),
+            "no_answer: core_unreachable: connect to the core did not finish within 10s",
+        )
+        .unwrap();
+        assert_eq!(path, paths.dirs().logs.join("desktop.log"));
+        let text = std::fs::read_to_string(path).unwrap();
+        let newest = text.trim_end().rsplit("\n\n").next().unwrap();
+        let (heading, reason) = newest.split_once('\n').unwrap();
+        assert!(heading.contains(&format!(" adehq {} ", ade_platform::build_id())));
+        assert_eq!(
+            reason,
+            "  the window has no core: no_answer: core_unreachable: \
+             connect to the core did not finish within 10s"
+        );
+        assert!(text.contains("  an earlier start\n"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

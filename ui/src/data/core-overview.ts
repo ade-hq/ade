@@ -12,6 +12,7 @@ import type {
 } from "../overview/overview-source";
 import { strings } from "../strings";
 import type { CoreSource } from "./core-source";
+import { connectionProblem } from "./projects-source";
 
 const empty: ProjectOverview = {
   runs: [],
@@ -150,7 +151,7 @@ export function createCoreOverviewSource(core: CoreSource): OverviewSource {
         return (
           (id === null ? undefined : ci().get(id)) ?? {
             state:
-              failed() || core.core.connection().state === "failed"
+              failed() || connectionProblem(core.core.connection())
                 ? "unavailable"
                 : "loading",
             runs: [],

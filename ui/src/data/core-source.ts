@@ -4,7 +4,13 @@
 import { createSignal, untrack } from "solid-js";
 import { showLocalIcons } from "../clients/marks";
 import { readStoreStartup, type StoreStartup } from "../core/store-diagnostics";
-import { CoreClient, CoreError, prepareOperation } from "../ipc/client";
+import {
+  ClosedHere,
+  CoreClient,
+  CoreError,
+  CoreSilent,
+  prepareOperation,
+} from "../ipc/client";
 import { createCoreStore, offersControl } from "../ipc/store";
 import type { Args, Mutation, Result } from "../ipc/wire";
 import type {
@@ -32,6 +38,9 @@ import {
   type RestartState,
   type Worktree,
 } from "./projects-source";
+import { CoreNotReady, startReason } from "./start-reason";
+
+export { CoreNotReady };
 
 /**
  * The id right after `id` in the core's order of message ids (lower-case
@@ -134,6 +143,8 @@ export interface CoreSourceOptions {
   restartCore?: () => Promise<void>;
   /** How long a restart waits for the replacement to be live or degraded. */
   restartBoundMs?: number;
+  /** Keeps why there is no core, once per change; the desktop writes its log. */
+  recordReason?: (reason: string) => void;
 }
 
 export interface CoreSource extends ProjectsSource {
@@ -154,8 +165,22 @@ export interface CoreSource extends ProjectsSource {
 /** The feature of the creation operations (core-ipc 15.1). */
 const CREATE_FEATURE = "create_project";
 
-/** How long a starting core may take to become ready before the attempt fails. */
-const READY_BOUND_MS = 60_000;
+/**
+ * How long a core that keeps answering `starting` may take to become ready.
+ * It answers all through the backup and migration of its store, which a first
+ * start after an update may spend minutes on, so only a start that does not
+ * end at all comes to this.
+ */
+const READY_BOUND_MS = 600_000;
+/**
+ * How long the core may take to answer `core.status`. It answers from memory,
+ * while its store migrates too, so a longer silence is no slow start.
+ */
+const STATUS_BOUND_MS = 30_000;
+/** The same for the first snapshot, which is larger and may cross a phone's link. */
+const SNAPSHOT_BOUND_MS = 60_000;
+/** A connection that held this long was a working one: its end is news again. */
+const HELD_MS = 60_000;
 /** How long a restart waits for the replacement to be live or degraded. */
 const RESTART_BOUND_MS = 60_000;
 
@@ -181,6 +206,26 @@ function deferred() {
   return { promise, resolve };
 }
 
+/** The answer, or `CoreSilent` when it does not come in time. */
+async function answered<T>(
+  what: string,
+  ms: number,
+  answer: Promise<T>,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const silence = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new CoreSilent(`${what} timed out after ${ms / 1000} s`)),
+      ms,
+    );
+  });
+  try {
+    return await Promise.race([answer, silence]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function delay(ms: number, cancel: Promise<void>): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, ms);
@@ -191,12 +236,6 @@ function delay(ms: number, cancel: Promise<void>): Promise<void> {
   });
 }
 
-export class CoreNotReady extends Error {
-  constructor(readonly state: string) {
-    super(`The core is ${state}`);
-  }
-}
-
 export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const store = createCoreStore(
     { topics: ["core", "projects", "worktrees", "terminals", "operations"] },
@@ -205,6 +244,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const wait = options.wait ?? delay;
   const [connection, setConnection] = createSignal<CoreConnection>({
     state: "connecting",
+    last: null,
   });
   const [startupStore, setStartupStore] = createSignal<StoreStartup | null>(
     null,
@@ -299,7 +339,11 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     const deadline = Date.now() + READY_BOUND_MS;
     for (let pause = 100; ; pause = Math.min(pause * 2, 1_000)) {
       requireCurrent(connected);
-      const status = await connected.request("core.status", {});
+      const status = await answered(
+        "core.status",
+        STATUS_BOUND_MS,
+        connected.request("core.status", {}),
+      );
       requireCurrent(connected);
       setStartupStore(readStoreStartup(status));
       if (status.core.state === "ready" || status.core.state === "degraded")
@@ -310,10 +354,25 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     }
   }
 
+  // Why there is no core, until there is one.
+  let last: { error: unknown } | null = null;
+  let recorded: string | undefined;
+  /** An orderly stop and a try still under way are no reasons to keep. */
+  function record(error: unknown) {
+    const { cause, detail } = startReason(error);
+    if (cause === "stopped" || cause === "pending") return;
+    const reason = `${cause}: ${detail}`;
+    if (reason === recorded) return;
+    recorded = reason;
+    options.recordReason?.(reason);
+  }
+
   async function run() {
     for (let attempt = 0; !stopped; attempt++) {
-      setConnection({ state: "connecting" });
+      setConnection({ state: "connecting", last });
       let connected: CoreClient | undefined;
+      let ended: Error | undefined;
+      let liveSince: number | undefined;
       try {
         connected = await options.connect();
         if (stopped) {
@@ -324,6 +383,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         const current = connected;
         const lost = new Promise<Error>((resolve) => {
           current.onClose((error) => {
+            ended = error;
             if (client === current) {
               client = undefined;
               setStartupStore(null);
@@ -343,7 +403,11 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           setControlOffer(status.control ?? null);
           updateCloseStatus(status);
           // The snapshot can defer the UI's signal updates while views reload.
-          const subscription = await store.connect(connected);
+          const subscription = await answered(
+            "events.subscribe",
+            SNAPSHOT_BOUND_MS,
+            store.connect(connected),
+          );
           requireCurrent(connected);
           if (!subscription.ok)
             throw (
@@ -351,6 +415,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
             );
           everLive = true;
           setSnapshotKnown(true);
+          last = null;
+          liveSince = Date.now();
           setConnection({ state: "live" });
           // A later healthy connection can supersede a completed restart's failure.
           if (
@@ -373,12 +439,25 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
               : new RestartIncomplete("other_build", build),
           );
         throw await lost;
-      } catch (error) {
+      } catch (problem) {
+        // What ended the connection says more than what then found it closed.
+        const error =
+          ended && problem instanceof CoreNotReady ? ended : problem;
         connected?.close();
         if (client === connected) client = undefined;
         if (stopped) return;
         const retryInMs = Math.min(10_000, 1_000 * 2 ** Math.min(attempt, 4));
-        setConnection({ state: "failed", error, retryInMs });
+        if (error instanceof ClosedHere) {
+          // Such as a phone's page that went to the background.
+          setConnection({ state: "connecting", last });
+        } else {
+          // Another try still under way hides why the one before it failed.
+          if (!last || startReason(error).cause !== "pending") last = { error };
+          if (liveSince !== undefined && Date.now() - liveSince > HELD_MS)
+            recorded = undefined;
+          record(error);
+          setConnection({ state: "failed", error: last.error, retryInMs });
+        }
         await wait(retryInMs, wake.promise);
         wake = deferred();
       }

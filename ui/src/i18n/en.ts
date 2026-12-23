@@ -258,9 +258,98 @@ export const en = {
   },
   core: {
     connecting: "Connecting to the adehq core…",
-    failed: (seconds: number) =>
-      `Could not connect to the adehq core. Retrying in ${numbers.format(seconds)} sec.`,
+    nextTry: (seconds: number) => `Next try in ${numbers.format(seconds)} sec.`,
+    trying: "Trying again…",
     retry: "Retry now",
+    /** Why there is no core (ADE-507): what happened, then what to do. */
+    noCore: {
+      desktop: {
+        program_missing: [
+          "The adehq core file was not found.",
+          "Install adehq again. If the file disappears once more, look in your antivirus quarantine.",
+        ],
+        exited: [
+          "The adehq core started and closed at once.",
+          "adehq keeps trying. If this does not pass, restart the computer.",
+        ],
+        confined: [
+          "Windows did not let adehq start its core apart from this window.",
+          "Open adehq from the Start menu under your own account, not with “Run as different user” and not from another program.",
+        ],
+        pending: [
+          "The previous start of the adehq core has not finished yet.",
+          "Wait a little: adehq goes on by itself.",
+        ],
+        previous_core: [
+          "The previous adehq core is still closing.",
+          "Wait a minute. If this does not pass, restart the computer.",
+        ],
+        no_answer: [
+          "The adehq core is not answering.",
+          "adehq keeps trying. If this does not pass, close adehq and open it again, then restart the computer.",
+        ],
+        start_timeout: [
+          "The adehq core did not start in time.",
+          "adehq keeps trying. If the computer is busy with an update or an antivirus scan, let it finish.",
+        ],
+        denied: [
+          "The system did not let adehq start its core or open its files.",
+          "Check whether your antivirus blocked adehq and whether your account may use its folders.",
+        ],
+        disk_full: [
+          "The disk is full, and the adehq core cannot write its files.",
+          "Free some space. adehq then goes on by itself.",
+        ],
+        session: [
+          "adehq could not prepare its folders.",
+          "Close adehq and open it again. If this does not help, sign out of the system and sign in again.",
+        ],
+        stopped: ["The adehq core was stopped.", "adehq is starting it again."],
+        still_starting: [
+          "The adehq core has been starting for more than 10 minutes.",
+          "After an update it prepares its data first, so do not switch the computer off yet. If it never finishes, restart the computer.",
+        ],
+        lost: [
+          "The connection to the adehq core was lost.",
+          "adehq is restoring it. If it keeps breaking, restart the computer.",
+        ],
+        other_version: [
+          "The adehq core is of another version than this window.",
+          "Restart the computer: adehq then starts the core of its own version.",
+        ],
+        unknown: [
+          "The adehq core did not start or is not answering.",
+          "adehq keeps trying. If this does not pass, restart the computer and add the line below to your problem report.",
+        ],
+      },
+      /** A browser has no core to start: what to do is at the computer. */
+      browser: {
+        no_answer: [
+          "adehq on the computer is not answering.",
+          "Check that the computer is on and awake and that adehq is running on it.",
+        ],
+        stopped: [
+          "adehq on the computer was stopped.",
+          "Open adehq on the computer. This page then connects by itself.",
+        ],
+        still_starting: [
+          "adehq on the computer has been starting for more than 10 minutes.",
+          "After an update it prepares its data first. Look at the computer's screen.",
+        ],
+        lost: [
+          "The connection to adehq on the computer was lost.",
+          "This page is restoring it. If it keeps breaking, check the network here and on the computer.",
+        ],
+        other_version: [
+          "This page and adehq on the computer are of different versions.",
+          "Reload this page.",
+        ],
+        unknown: [
+          "There is no connection to adehq on the computer.",
+          "Check that the computer is on and awake, that adehq is running on it, and that this device is online.",
+        ],
+      },
+    },
     errorCode: (code: string) => `Response code: ${code}`,
     working: (what: string, phase: string | null) =>
       phase ? `${what}: ${phaseNames[phase] ?? phase}…` : `${what}…`,

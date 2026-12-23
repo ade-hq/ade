@@ -15,6 +15,7 @@ mod frames;
 mod opens;
 mod qwen_console;
 mod repositories;
+mod start_cause;
 mod upgrade;
 #[cfg(not(feature = "e2e"))]
 mod window_close;
@@ -85,6 +86,7 @@ fn platform_config() -> PlatformConfig {
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
+        failed_start::core_not_reached,
         open_output_url,
         editors::editor_options,
         editors::open_editor,
@@ -112,6 +114,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
+        failed_start::core_not_reached,
         open_output_url,
         editors::editor_options,
         editors::open_editor,
@@ -182,7 +185,7 @@ fn main() {
                 )));
             }
             // Returned from here, an error would become a panic that names only its last cause.
-            if let Err(error) = window_frame::open(app.handle()) {
+            if let Err(error) = window_frame::open_waiting(app.handle()) {
                 failed_start::end(error.as_ref());
             }
             qwen_console::start(app.handle());

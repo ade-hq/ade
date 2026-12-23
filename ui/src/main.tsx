@@ -53,6 +53,8 @@ function coreSourceFor(): CoreSource | null {
         invoke<Repository[]>("list_repositories", { root: folder }),
       desktopBuild: () => invoke<DesktopBuild>("desktop_build"),
       restartCore: restartDesktopCore,
+      recordReason: (reason) =>
+        void invoke("core_not_reached", { reason }).catch(() => undefined),
     });
   if (token)
     return createCoreSource({

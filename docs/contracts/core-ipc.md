@@ -131,7 +131,7 @@ The desktop bridge is the Tauri shell process (`app/src-tauri`). It holds one en
 
 | Call | What the bridge does |
 | --- | --- |
-| `core_open()` returns `{conn}` and takes a channel | `CoreLifetime::start(StartWait::No)`, then `LocalIpc::connect(10 s)`. Every frame read from the core becomes one channel message: the type byte followed by the payload. Failure fails the command with `{code: "core_unreachable", detail}`, a bridge error outside the protocol. |
+| `core_open()` returns `{conn}` and takes a channel | `CoreLifetime::start(StartWait::No)`, then `LocalIpc::connect(10 s)`. Every frame read from the core becomes one channel message: the type byte followed by the payload. Failure fails the command with `{code: "core_unreachable", detail, cause?}`, a bridge error outside the protocol; `cause` names what kept the core from starting or answering, where the bridge can tell (`app/src-tauri/src/start_cause.rs`). |
 | `core_send(conn, body)` | `body` is a raw request body: type byte 0x00 and one JSON frame. The bridge writes it as one socket frame and resolves the call after the write. The client library sends one `core_send` at a time per connection and awaits it, so frames keep their order. |
 | `core_close(conn)` | Closes the socket. |
 | End of stream | When the core closes the connection or the socket fails, the bridge sends a last channel message, type byte 0xFF followed by UTF-8 JSON `{"reason": "eof" or "error", "detail"}`, and nothing after it. |

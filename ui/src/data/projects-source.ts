@@ -271,9 +271,23 @@ export interface Repository {
 }
 
 export type CoreConnection =
-  | { state: "connecting" }
+  /** `last` is why there was no core before this try; null on a first one. */
+  | { state: "connecting"; last: { error: unknown } | null }
   | { state: "live" }
   | { state: "failed"; error: unknown; retryInMs: number };
+
+/**
+ * Why there is no core, for as long as that holds: between two tries and
+ * during the next one, which has no `retryInMs` (ADE-507).
+ */
+export function connectionProblem(
+  connection: CoreConnection,
+): { error: unknown; retryInMs: number | null } | null {
+  if (connection.state === "failed") return connection;
+  if (connection.state === "connecting" && connection.last)
+    return { error: connection.last.error, retryInMs: null };
+  return null;
+}
 
 /** The core's own state while connected (core-ipc 3): `ready` when it serves. */
 export type CoreState = "starting" | "ready" | "degraded" | "stopping";

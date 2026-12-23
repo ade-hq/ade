@@ -30,6 +30,15 @@ export class CoreBye extends Error {
   }
 }
 
+/** The core did not answer in time, and nothing said why. */
+export class CoreSilent extends Error {}
+
+/** This side closed the connection itself, so its end is no failure. */
+export class ClosedHere extends Error {}
+
+/** How long the core may take from an open connection to its `welcome`. */
+const WELCOME_BOUND_MS = 15_000;
+
 type EventFrame =
   Wire["streamEvent"] | Wire["subscriptionEvent"] | Wire["lagged"];
 type Response = Extract<ServerFrame, { t: "res" }>;
@@ -161,13 +170,20 @@ export class CoreClient {
       ],
       ...(auth ? { auth } : {}),
     };
-    const timeout = setTimeout(
-      () => client.fail(new Error("Core welcome timed out")),
-      15_000,
-    );
+    const bound = (message: string, ms: number) =>
+      setTimeout(() => client.fail(new CoreSilent(message)), ms);
+    let timeout = carrier.openBoundMs
+      ? bound("Opening the core timed out", carrier.openBoundMs)
+      : bound("Core welcome timed out", WELCOME_BOUND_MS);
     void carrier
       .open(client.handlers)
-      .then(() => client.send(hello))
+      .then(() => {
+        if (carrier.openBoundMs && !client.failure) {
+          clearTimeout(timeout);
+          timeout = bound("Core welcome timed out", WELCOME_BOUND_MS);
+        }
+        return client.send(hello);
+      })
       .catch((error: unknown) => client.fail(asError(error)));
     try {
       await signal.promise;
@@ -201,7 +217,7 @@ export class CoreClient {
   }
 
   close() {
-    this.fail(new Error("Core connection closed by client"));
+    this.fail(new ClosedHere("Core connection closed by client"));
   }
 
   /** Apply attach/subscribe responses before the next frame can be delivered. */
