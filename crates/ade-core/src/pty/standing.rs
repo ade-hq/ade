@@ -2,27 +2,37 @@
 //! that stands at its limit). Every such role is looked at, whatever its recovery switches say;
 //! the switch decides only whether a dialogue gets the line.
 
+use serde_json::json;
 use uuid::Uuid;
 
-use super::{Manager, Result, Store, StoreError, lifecycle::SharedStore, store_failure};
+use super::{
+    Manager, Result, Running, Store, StoreError, lifecycle::SharedStore, store_failure,
+    terminal as terminal_row,
+};
 use crate::{
+    accounts::{gate, moves::metered_refusal},
     agents::{
         continuation::{self, leaves_standing},
         managed::{GoOn, conflict},
         standing::{Line, Outcome, Standing},
+        waits::{Reset, limit_reset_id},
     },
+    ipc::{error, not_found},
     notifications::Language,
     store::{Change, HistoryRow, RecoveryWrite},
     supervisor::{Service, duty, now},
     wire::{
         accounts::{ResolveArgs, parse_limit_timestamp},
         agents::{
-            AdapterState, AdapterVerification, RecoveryAuthority, RecoveryCause,
-            RecoveryHistoryKind, RecoverySource,
+            AccountClient, AdapterState, AdapterVerification, RecoveryCause, RecoveryHistoryKind,
+            RecoverySource,
         },
-        common::CoreState,
+        common::{CoreState, ErrorCode},
     },
 };
+
+/// How long a restarted session may take to prove itself before its line is judged.
+const PROOF_BOUND: i64 = 600_000;
 
 /// A running role whose client is in `at_limit`.
 struct AtLimit {
@@ -34,6 +44,7 @@ struct AtLimit {
     busy: bool,
     /// It writes in adehq's dialogue.
     dialogue: bool,
+    submissions: u64,
 }
 
 fn put(store: &mut Store, row: HistoryRow) -> std::result::Result<(), StoreError> {
@@ -70,6 +81,7 @@ impl Manager {
                     account: account.account_id,
                     busy,
                     dialogue: super::managed::writes_in_dialogue(&adapter),
+                    submissions: process.writer.owner_input().submissions,
                 });
             }
         }
@@ -141,7 +153,10 @@ impl Manager {
                 Some(Outcome::Waits)
             };
             if outcome.is_some() {
-                self.with_standing(role, |one| one.outcome = outcome);
+                self.with_standing(role, |one| {
+                    one.outcome = outcome;
+                    one.submissions = role.submissions;
+                });
                 self.wait_changed(&role.terminal, role.generation);
             }
         }
@@ -198,9 +213,7 @@ impl Manager {
         let allowed = guard
             .recovery_policy(&binding.role_id)
             .map_err(store_failure)?
-            .is_some_and(|policy| {
-                policy.authority == RecoveryAuthority::Ade && policy.switch(RecoveryCause::Reset)
-            });
+            .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset));
         let told = guard.told_reset(&binding.role_id).map_err(store_failure)?;
         let kept = if !allowed {
             Some("policy")
@@ -257,16 +270,13 @@ impl Manager {
         let until = service.recovery.confirm_ms;
         let kept = match step {
             GoOn::Submitted | GoOn::Received => {
-                self.standing
-                    .lines
-                    .lock()
-                    .expect("standing lines poisoned")
-                    .push(Line {
-                        terminal: role.terminal.clone(),
-                        turn,
-                        sent,
-                        until: at.saturating_add(until),
-                    });
+                self.standing.follow(Line {
+                    terminal: role.terminal.clone(),
+                    turn: Some(turn),
+                    record: None,
+                    sent,
+                    until: at.saturating_add(until),
+                });
                 service.trace("recovery.standing_line");
                 None
             }
@@ -291,7 +301,7 @@ impl Manager {
         let lines =
             std::mem::take(&mut *self.standing.lines.lock().expect("standing lines poisoned"));
         let mut on_the_way = Vec::new();
-        for line in lines {
+        for mut line in lines {
             let generation = line.sent.to_generation;
             let process = self
                 .get(&line.terminal)
@@ -300,13 +310,16 @@ impl Manager {
             let Some(process) = process else {
                 continue;
             };
-            let received = process
-                .managed
-                .lock()
-                .expect("managed transport poisoned")
-                .as_ref()
-                .is_some_and(|runtime| runtime.received(line.turn));
             let at = now();
+            let received = match line.turn {
+                Some(turn) => process
+                    .managed
+                    .lock()
+                    .expect("managed transport poisoned")
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.received(turn)),
+                None => restarted(service, store, &mut line, process.generation, at),
+            };
             if !received && at < line.until {
                 on_the_way.push(line);
                 continue;
@@ -342,5 +355,131 @@ impl Manager {
             .lock()
             .expect("standing lines poisoned")
             .extend(on_the_way);
+    }
+}
+
+/// Whether the line of a restart is in the client's own record. Its wait begins with the proof of
+/// the session: a client can stand at a question of its own before that.
+fn restarted(
+    service: &Service,
+    store: &SharedStore,
+    line: &mut Line,
+    generation: u64,
+    at: i64,
+) -> bool {
+    let adapter = store
+        .lock()
+        .expect("store poisoned")
+        .claude_generation(&line.terminal, generation);
+    let Ok(Some(adapter)) = adapter else {
+        return false;
+    };
+    let session = &adapter.binding.session;
+    if session.verification == AdapterVerification::Pending
+        && at.saturating_sub(line.sent.at) < PROOF_BOUND
+    {
+        line.until = at.saturating_add(service.recovery.confirm_ms);
+    }
+    let Some(id) = &session.id else {
+        return false;
+    };
+    if line.record.is_none() {
+        line.record = continuation::record(&adapter, id);
+    }
+    line.record.as_ref().is_some_and(|path| {
+        continuation::arrived(
+            adapter.binding.client,
+            path,
+            RecoveryCause::Reset,
+            line.sent.at,
+        )
+    })
+}
+
+impl Manager {
+    /// Where the core is with the reset of the limit this generation stands at.
+    pub(super) fn limit_reset(&self, terminal: &str, process: &Running) -> Option<Reset> {
+        let (at, outcome, submissions) = {
+            let roles = self.standing.roles.lock().expect("standing roles poisoned");
+            let one = roles
+                .get(terminal)
+                .filter(|one| one.generation == process.generation)?;
+            (one.resets_at()?, one.outcome, one.submissions)
+        };
+        Some(Reset {
+            at,
+            stands: outcome == Some(Outcome::Waits),
+            written: process.writer.owner_input().submissions > submissions,
+        })
+    }
+
+    /// Everything that can refuse the restart, asked before the process is stopped: the wait still
+    /// holds, and the account may start a turn. Returns the reset.
+    pub(super) fn check_go_on(
+        &self,
+        service: &Service,
+        store: &Store,
+        (terminal, generation): (&str, u64),
+        wait: &str,
+        account: Option<&str>,
+    ) -> Result<i64> {
+        let over = || {
+            error(
+                ErrorCode::Conflict,
+                "The agent no longer waits after its limit",
+                false,
+                json!({"reason": "wait_over"}),
+            )
+        };
+        let adapter = store
+            .claude_generation(terminal, generation)
+            .map_err(store_failure)?
+            .ok_or_else(over)?;
+        let binding = &adapter.binding;
+        if super::managed::writes_in_dialogue(&adapter)
+            || !matches!(
+                binding.client,
+                AccountClient::ClaudeCode | AccountClient::Codex
+            )
+        {
+            // A dialogue is written to, and another client cannot take the line.
+            return Err(error(
+                ErrorCode::Unsupported,
+                "This agent cannot be restarted with a message",
+                false,
+                json!({"what": "agent.relaunch.go_on"}),
+            ));
+        }
+        let since = parse_limit_timestamp(&binding.state_since).ok_or_else(over)?;
+        let reset = self
+            .asked(terminal, generation)
+            .reset
+            .filter(|reset| reset.stands && !reset.written)
+            .filter(|_| binding.state == AdapterState::AtLimit)
+            .filter(|_| wait == limit_reset_id(generation, since))
+            .ok_or_else(over)?;
+        if let Some(account) = account {
+            let record = store
+                .account(account)
+                .map_err(store_failure)?
+                .ok_or_else(|| not_found("account", account))?;
+            service.require_account_home(&record)?;
+            if let Some(refusal) = metered_refusal(&record) {
+                return Err(refusal);
+            }
+            let project = terminal_row(store, terminal)?.project_id;
+            if let Some(refusal) = gate::start_refusal(
+                store,
+                &record,
+                project.as_deref(),
+                now(),
+                service.accounts.limits.fresh_ms,
+            )
+            .map_err(store_failure)?
+            {
+                return Err(refusal);
+            }
+        }
+        Ok(reset.at)
     }
 }

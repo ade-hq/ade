@@ -122,7 +122,8 @@ fn go_on(
         )
     };
     let mut choice = before.choose(service, episode, managed, duty);
-    if let Some(line) = &line {
+    if let Some((generation, at, turn)) = &line {
+        let line = (*generation, *at, turn.as_deref());
         choice = before.after_line(service, episode, line, choice);
     }
     let line = (choice == Choice::Sent).then(|| {

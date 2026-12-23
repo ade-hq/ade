@@ -8,6 +8,7 @@ use crate::{
         accounts::{AccountClient, parse_limit_timestamp},
         agents::{
             AdapterBinding, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
+            RecoveryCause,
         },
         terminals::{State, WaitReason, Waits},
     },
@@ -22,6 +23,11 @@ const SILENT_START_BOUND: i64 = 300_000;
 const OWN_MOVE_BOUND: i64 = 60_000;
 /// Claude Code often goes on by itself at the reset.
 const RESUME_BOUND: i64 = 60_000;
+/// How long after a reset the core may take to prove it and to look whether the agent stands. No
+/// limit begins to wait meanwhile, so one reset gives one notice.
+const DECIDE_BOUND: i64 = 600_000;
+/// The core reads the account as soon as the limit is reached, and then knows the reset.
+const FIRST_READING_BOUND: i64 = 60_000;
 
 /// What the terminal shows beside the stored state: the permission request that is open now, where
 /// the state alone cannot tell it from the one before, and a start that stands still.
@@ -37,6 +43,17 @@ pub(crate) struct Asked {
     pub silent: Option<i64>,
     /// The person sent a message to this generation.
     pub addressed: bool,
+    /// The reset of the limit it stands at, once the core knows one.
+    pub reset: Option<Reset>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Reset {
+    pub at: i64,
+    /// The reset is proved, and the core does not make the agent go on.
+    pub stands: bool,
+    /// The person has written to it since.
+    pub written: bool,
 }
 
 pub(crate) struct Tab<'a> {
@@ -72,7 +89,17 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
             _ => false,
         },
     };
-    let wait = rule(tab, &moves, now);
+    let mut wait = rule(tab, &moves, now);
+    if wait
+        .as_ref()
+        .is_some_and(|wait| wait.reason == WaitReason::Limit)
+        && line_bound(tab).is_some_and(|bound| now < bound)
+        && store
+            .recovery_policy(&tab.binding.role_id)?
+            .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset))
+    {
+        wait = None;
+    }
     if matches!(
         &wait,
         Some(Waits {
@@ -148,6 +175,22 @@ pub(crate) fn permission_id(generation: u64, asked: &Asked, since: i64) -> Strin
     }
 }
 
+pub(crate) fn limit_reset_id(generation: u64, since: i64) -> String {
+    format!("limit_reset:{generation}:{since}")
+}
+
+/// Until when a dialogue at its limit goes on by adehq's line, where the person allowed that.
+fn line_bound(tab: &Tab) -> Option<i64> {
+    if !tab.binding.notes.contains(&AdapterNote::ManagedDialogue) {
+        return None;
+    }
+    match tab.asked.reset {
+        Some(reset) => (!reset.stands).then(|| reset.at.saturating_add(DECIDE_BOUND)),
+        None => parse_limit_timestamp(&tab.binding.state_since)
+            .map(|since| since.saturating_add(FIRST_READING_BOUND)),
+    }
+}
+
 fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
     let binding = tab.binding;
     let since = parse_limit_timestamp(&binding.state_since).unwrap_or(now);
@@ -189,6 +232,15 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
     if moves.running {
         return None;
     }
+    let limited = runs && binding.state == AdapterState::AtLimit;
+    let reset = tab.asked.reset.filter(|_| limited);
+    if reset.is_some_and(|reset| reset.stands && !reset.written) {
+        return Some(Waits {
+            id: limit_reset_id(tab.generation, since),
+            reason: WaitReason::LimitReset,
+            since: timestamp(since),
+        });
+    }
     if let Some((id, at)) = &moves.blocked {
         return Some(Waits {
             id: id.clone(),
@@ -197,10 +249,13 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
         });
     }
     let own_move = if moves.automatic { OWN_MOVE_BOUND } else { 0 };
-    (runs
-        && binding.state == AdapterState::AtLimit
-        && stands_since(binding, since, now).is_some_and(|at| now.saturating_sub(at) >= own_move))
-    .then(|| wait(WaitReason::Limit, "limit"))
+    let begins = stands_since(binding, since, now)
+        .filter(|_| limited)?
+        .saturating_add(own_move);
+    let over = reset.is_some_and(|reset| {
+        reset.stands || begins >= reset.at && now < reset.at.saturating_add(DECIDE_BOUND)
+    });
+    (now >= begins && !over).then(|| wait(WaitReason::Limit, "limit"))
 }
 
 fn silent_start(tab: &Tab) -> bool {
@@ -438,6 +493,93 @@ mod tests {
             automatic: true,
         };
         assert_eq!(reason(&codex, &moving, OWN_MOVE_BOUND), None);
+    }
+
+    #[test]
+    fn a_reset_takes_the_place_of_the_limit_until_the_person_writes() {
+        let codex = binding(Codex, AtLimit, Verified);
+        let at = |stands, written, after: i64| {
+            let reset = Some(Reset {
+                at: AT + 100_000,
+                stands,
+                written,
+            });
+            let tab = Tab {
+                asked: Asked {
+                    reset,
+                    ..Asked::default()
+                },
+                ..tab(&codex)
+            };
+            rule(&tab, &Moves::default(), AT + after)
+        };
+        let limit = |after| at(false, false, after).map(|wait| wait.reason);
+        // A limit that waited already goes on waiting while the core looks.
+        assert_eq!(limit(50_000), Some(WaitReason::Limit));
+        assert_eq!(limit(100_001), Some(WaitReason::Limit));
+        let wait = at(true, false, 160_000).unwrap();
+        assert_eq!(wait.reason, WaitReason::LimitReset);
+        assert_eq!(wait.id, limit_reset_id(3, AT));
+        assert_eq!(wait.since, timestamp(AT));
+        assert_eq!(at(true, false, 900_000).unwrap(), wait);
+        assert_eq!(at(true, true, 160_000), None);
+    }
+
+    #[test]
+    fn no_limit_begins_to_wait_between_a_reset_and_the_decision() {
+        let mut claude = binding(ClaudeCode, AtLimit, Verified);
+        claude.limit = Some(AdapterLimit {
+            kind: AdapterLimitKind::UsageLimit,
+            resets_at: Some(timestamp(AT + 10_000)),
+            source: AdapterLimitSource::Forwarder,
+        });
+        let reason = |after| {
+            let reset = Some(Reset {
+                at: AT + 10_000,
+                stands: false,
+                written: false,
+            });
+            let tab = Tab {
+                asked: Asked {
+                    reset,
+                    ..Asked::default()
+                },
+                ..tab(&claude)
+            };
+            rule(&tab, &Moves::default(), AT + after).map(|wait| wait.reason)
+        };
+        assert_eq!(reason(10_000 + RESUME_BOUND), None);
+        assert_eq!(reason(10_000 + DECIDE_BOUND - 1), None);
+        // The core could not decide, so the limit is what the person is told.
+        assert_eq!(reason(10_000 + DECIDE_BOUND), Some(WaitReason::Limit));
+    }
+
+    #[test]
+    fn only_a_dialogue_waits_for_adehqs_line() {
+        let mut dialogue = binding(ClaudeCode, AtLimit, Verified);
+        assert_eq!(line_bound(&tab(&dialogue)), None);
+        dialogue.notes.push(AdapterNote::ManagedDialogue);
+        let bound = |reset| {
+            line_bound(&Tab {
+                asked: Asked {
+                    reset,
+                    ..Asked::default()
+                },
+                ..tab(&dialogue)
+            })
+        };
+        assert_eq!(bound(None), Some(AT + FIRST_READING_BOUND));
+        let reset = Reset {
+            at: AT + 100_000,
+            stands: false,
+            written: false,
+        };
+        assert_eq!(bound(Some(reset)), Some(AT + 100_000 + DECIDE_BOUND));
+        let stands = Reset {
+            stands: true,
+            ..reset
+        };
+        assert_eq!(bound(Some(stands)), None);
     }
 
     #[test]

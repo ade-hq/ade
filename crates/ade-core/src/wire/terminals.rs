@@ -31,7 +31,8 @@ wire_enum!(WaitReason {
     Limit,
     MoveBlocked,
     StartUnconfirmed,
-    ResumedIdle
+    ResumedIdle,
+    LimitReset
 });
 
 /// What a role's tab waits for the person with (docs/contracts/waiting.md).

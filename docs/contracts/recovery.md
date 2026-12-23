@@ -105,7 +105,7 @@ A role that is still running at its limit has no qualifying end, so it has no ep
 
 ## A role that stands at its limit (ADE-484)
 
-The process is alive and a used-up limit cut its turn. If it still stands after the reset, the core gives it the same line in a dialogue, where the person allowed that, and offers a restart in a terminal. Not built yet.
+The process is alive and a used-up limit cut its turn. If it still stands after the reset, the core gives it the same line in a dialogue, where the person allowed that, and offers a restart in a terminal.
 
 ### What each client does by itself
 
@@ -148,7 +148,7 @@ Nothing is typed. In Claude Code and Codex the person can restart the session wi
 | Button | «Перезапустить и продолжить» | "Restart and go on" |
 | Price, to confirm | «Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.» | "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost." |
 
-The button calls `agent.relaunch` with `session: "resume"` and a new optional field `go_on`, the id of the wait. The core refuses with `conflict` if that wait is over, runs every check before it stops the process, and writes `sent` in the spawn transaction. A line that does not arrive becomes `resumed_idle`, as above.
+The button calls `agent.relaunch` with `session: "resume"` and a new optional field `go_on`, the id of the wait. Nothing else about the restart can be chosen with it. The core refuses with `conflict` if that wait is over, runs every check before it stops the process, and writes `sent` in the spawn transaction. A line that does not arrive becomes `resumed_idle`, as above.
 
 ### Otherwise the person waits
 

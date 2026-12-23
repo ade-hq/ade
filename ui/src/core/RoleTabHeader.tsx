@@ -336,19 +336,23 @@ export function RoleTabHeader(props: {
     label: string;
     target: RoleTarget;
     run: (target: RoleTarget) => void;
+    /** What is lost, where the usual warning does not say it. */
+    warning?: string;
   }>();
   const [restarted, setRestarted] = createSignal(false);
   let confirmButton: HTMLButtonElement | undefined;
-  const guarded = (label: string, run: (target: RoleTarget) => void) => () => {
-    setRestarted(false);
-    const shown = target();
-    if (props.terminal.state !== "running") {
-      run(shown);
-      return;
-    }
-    setPending({ label, target: shown, run });
-    onSettled(() => focusQuietly(confirmButton));
-  };
+  const guarded =
+    (label: string, run: (target: RoleTarget) => void, warning?: string) =>
+    () => {
+      setRestarted(false);
+      const shown = target();
+      if (props.terminal.state !== "running") {
+        run(shown);
+        return;
+      }
+      setPending({ label, target: shown, run, warning });
+      onSettled(() => focusQuietly(confirmButton));
+    };
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
     setPending(undefined);
     const now = target();
@@ -713,6 +717,30 @@ export function RoleTabHeader(props: {
         ? { account_id: currentAccount() }
         : {}),
     });
+  /** The limit has reset and the agent stands (recovery.md, ADE-484). */
+  const resetWait = () => {
+    const { waits } = props.terminal;
+    return waits?.reason === "limit_reset" ? waits : undefined;
+  };
+  /** The clients the core can restart with its line; a dialogue is written to. */
+  const canGoOn = () =>
+    (agent().client === "claude_code" || agent().client === "codex") &&
+    !agent().notes.includes("managed_dialogue");
+  /** Bound to the wait it was pressed for: the core refuses it once that is over. */
+  const goOn = () => {
+    const wait = resetWait();
+    if (!wait) return;
+    guarded(
+      text.goOn,
+      (at) =>
+        props.controls.mutateRole("agent.relaunch", {
+          ...at,
+          session: "resume",
+          go_on: wait.id,
+        }),
+      text.goOnWarning,
+    )();
+  };
   const total = () => {
     if (!agent().usage) return undefined;
     const count = strings.number(usageTotal(props.terminal));
@@ -752,6 +780,12 @@ export function RoleTabHeader(props: {
           (limitHolds() || managedFallback() ? undefined : sessionReason()) ??
           restoreLimitReason(),
         restore: true,
+        describes: false,
+      };
+    if (resetWait())
+      return {
+        line: text.limitReset(currentAccountLabel(), canGoOn()),
+        restore: false,
         describes: false,
       };
     const reached = reachedLimit();
@@ -1173,9 +1207,10 @@ export function RoleTabHeader(props: {
           }}
         >
           <p>
-            {action().label === text.stopNow
-              ? text.returnStopWarning
-              : text.confirmDetail(action().label)}
+            {action().warning ??
+              (action().label === text.stopNow
+                ? text.returnStopWarning
+                : text.confirmDetail(action().label))}
           </p>
           <button
             type="button"
@@ -1678,13 +1713,27 @@ export function RoleTabHeader(props: {
             <p id={limitNoteId} role={note().restore ? "status" : undefined}>
               {note().line}
             </p>
-            <RoleAction
-              label={text.changeAccount}
-              reason={busyReason()}
-              run={changeAccount}
-              expanded={panel() === accountPanel()}
-              compact
-            />
+            <Show
+              when={resetWait()}
+              fallback={
+                <RoleAction
+                  label={text.changeAccount}
+                  reason={busyReason()}
+                  run={changeAccount}
+                  expanded={panel() === accountPanel()}
+                  compact
+                />
+              }
+            >
+              <Show when={canGoOn()}>
+                <RoleAction
+                  label={text.goOn}
+                  reason={busyReason()}
+                  run={goOn}
+                  compact
+                />
+              </Show>
+            </Show>
           </div>
         )}
       </Show>

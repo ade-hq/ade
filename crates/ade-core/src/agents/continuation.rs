@@ -185,6 +185,17 @@ impl Before {
         if delivered {
             return Choice::AlreadySent;
         }
+        self.launched_with(generation, at, cause, session)
+    }
+
+    /// The choice after a terminal's launch that carried the line at `at`.
+    fn launched_with(
+        &self,
+        generation: u64,
+        at: i64,
+        cause: RecoveryCause,
+        session: &str,
+    ) -> Choice {
         let Some(past) = self
             .generations
             .iter()
@@ -232,19 +243,23 @@ impl Before {
     }
 
     /// The core stopped with a standing role's line on its way, so nobody wrote down whether it
-    /// arrived. The queue and the transcript know: a line that is in neither was never sent.
+    /// arrived. A dialogue's queue and the client's record know: a line that is in neither was
+    /// never sent.
     pub(crate) fn after_line(
         &self,
         service: &Service,
         episode: &Episode,
-        line: &str,
+        (generation, at, turn): (u64, i64, Option<&str>),
         choice: Choice,
     ) -> Choice {
         let Some((_, session)) = &episode.session else {
             return choice;
         };
-        let (Choice::AfterProof, Ok(turn), Ok(id)) =
-            (choice, Uuid::parse_str(line), Uuid::parse_str(session))
+        if choice == Choice::Sent {
+            return self.launched_with(generation, at, RecoveryCause::Reset, session);
+        }
+        let (Choice::AfterProof, Some(Ok(turn)), Ok(id)) =
+            (choice, turn.map(Uuid::parse_str), Uuid::parse_str(session))
         else {
             return choice;
         };

@@ -2,7 +2,7 @@
 //! (docs/contracts/recovery.md, a role that stands at its limit). A reading proves it, never the
 //! clock. Nothing here is stored: no standing role outlives the core.
 
-use std::{collections::HashMap, sync::Mutex};
+use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 
 use uuid::Uuid;
 
@@ -30,11 +30,23 @@ pub(crate) struct Standings {
     pub looking: Mutex<()>,
 }
 
-/// A line that was written to a dialogue. The role stands no more once its turn begins, so this
-/// is kept beside the standing roles.
+impl Standings {
+    pub(crate) fn follow(&self, line: Line) {
+        self.lines
+            .lock()
+            .expect("standing lines poisoned")
+            .push(line);
+    }
+}
+
+/// A line that was written to a dialogue, or that a restart carried as its first message. The
+/// role stands no more once its turn begins, so this is kept beside the standing roles.
 pub(crate) struct Line {
     pub terminal: String,
-    pub turn: Uuid,
+    /// The turn of a dialogue; a restart has none.
+    pub turn: Option<Uuid>,
+    /// The client's own record of a restarted session, once it is found.
+    pub record: Option<PathBuf>,
     /// The row `sent`; the second row repeats it with what became of the line.
     pub sent: HistoryRow,
     /// When the wait for Claude's own word on it ends.
@@ -148,6 +160,8 @@ pub(crate) struct Standing {
     /// When the second look found it still standing.
     stands_at: Option<i64>,
     pub outcome: Option<Outcome>,
+    /// How many lines the person had sent to the terminal by then.
+    pub submissions: u64,
 }
 
 impl Standing {
@@ -162,6 +176,7 @@ impl Standing {
             asked_since: None,
             stands_at: None,
             outcome: None,
+            submissions: 0,
         }
     }
 
@@ -241,6 +256,10 @@ impl Standing {
         }
         self.stands_at = Some(at);
         true
+    }
+
+    pub(crate) fn resets_at(&self) -> Option<i64> {
+        self.awaited.as_ref().map(|awaited| awaited.resets_at)
     }
 
     /// The reset and the time of the second look, while nothing has come of it yet.

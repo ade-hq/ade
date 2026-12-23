@@ -68,6 +68,11 @@ impl RecoveryPolicy {
         }
     }
 
+    /// Whether adehq itself may write to the role after a stop of this cause.
+    pub(crate) fn writes_after(&self, cause: RecoveryCause) -> bool {
+        self.authority == RecoveryAuthority::Ade && self.switch(cause)
+    }
+
     /// Who may ask for this role's recovery: ADE's own writer, the assigned
     /// integrated duty, or nobody. Episodes open only under one of the first two.
     pub fn writer(&self) -> Option<RecoverySource> {
@@ -456,16 +461,16 @@ impl Store {
         .flatten())
     }
 
-    /// The turn id of such a line when the core stopped before it wrote down what became of it,
-    /// for a generation in `from..=to`.
+    /// Such a line when the core stopped before it wrote down what became of it, for a generation
+    /// in `from..=to`: its generation, when, and its turn id.
     pub(crate) fn undecided_line(
         &self,
         role: &str,
         (from, to): (u64, u64),
-    ) -> Result<Option<String>, StoreError> {
-        Ok(read_one(
+    ) -> Result<Option<(u64, Millis, Option<String>)>, StoreError> {
+        read_one(
             &self.connection,
-            "SELECT s.op_id FROM recovery_history s
+            "SELECT s.to_generation, s.at, s.op_id FROM recovery_history s
              WHERE s.role_id = ?1 AND s.episode_id IS NULL
                AND s.kind = 'continuation' AND s.reason = 'sent'
                AND s.to_generation BETWEEN ?2 AND ?3
@@ -474,9 +479,8 @@ impl Store {
                      AND d.kind = 'continuation' AND d.seq > s.seq)
              ORDER BY s.seq DESC LIMIT 1",
             params![role, sqlite_integer(from)?, sqlite_integer(to)?],
-            |row| Ok(row.get(0)?),
-        )?
-        .flatten())
+            |row| Ok((unsigned(row.get(0)?)?, row.get(1)?, row.get(2)?)),
+        )
     }
 
     pub(crate) fn recovery_history(

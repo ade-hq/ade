@@ -562,3 +562,194 @@ async fn a_line_that_was_on_its_way_when_the_core_stopped_is_not_sent_again() {
     two_looks().await;
     assert_eq!(dialogue.told(), 1);
 }
+
+const NOTICE: &str = "notifications.owner_limit_reset";
+
+/// What the tab waits for the person with, as a client is shown it.
+async fn waits(owner: &mut Client, pair: &Pair, role: &Role) -> Value {
+    let listed = owner
+        .req("terminal.list", json!({"project_id": pair.project}))
+        .await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == role.terminal["id"]);
+    tab.unwrap()["waits"].clone()
+}
+
+async fn waits_for(owner: &mut Client, pair: &Pair, role: &Role, reason: &str) -> Value {
+    let until = Instant::now() + BOUND;
+    loop {
+        let wait = waits(owner, pair, role).await;
+        if wait["reason"] == reason {
+            return wait;
+        }
+        assert!(Instant::now() < until, "waiting for {reason}: {wait}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn go_on(role: &Role, wait: &Value) -> Value {
+    json!({"role_id": role.id, "expect_generation": role.terminal["generation"],
+           "session": "resume", "go_on": wait, "grace_ms": 0})
+}
+
+/// The first generation still runs and stands, and nothing was started in its place.
+async fn untouched(core: &Core, owner: &mut Client, pair: &Pair, role: &Role, wait: &Value) {
+    assert_eq!(role.state(core), "at_limit");
+    assert_eq!(waits(owner, pair, role).await, *wait);
+    assert!(reasons(core, role).is_empty());
+    assert_no_launch(core);
+}
+
+/// The person's press: the same session starts again with adehq's line.
+async fn pressed(core: &Core, owner: &mut Client, role: Role, wait: &Value) -> (Role, String) {
+    let args = go_on(&role, &wait["id"]);
+    let op = Uuid::now_v7();
+    let answer = owner.mutation("agent.relaunch", args.clone(), op).await;
+    let result = ok(&answer).clone();
+    let launch = last_launch(core);
+    assert_eq!(launch.session, role.launch.session);
+    assert!(launch.args.iter().any(|arg| arg == "--resume"));
+    let line = launch.args.iter().find(|arg| arg.starts_with("adehq: "));
+    let line = line.expect("the restart carries the line").clone();
+    // A lost answer that is asked for again, and a second press.
+    let again = owner.mutation("agent.relaunch", args.clone(), op).await;
+    assert_eq!(ok(&again)["terminal"]["generation"], 2);
+    let second = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(second["error"]["code"], "generation_mismatch", "{second}");
+    assert_no_launch(core);
+    let sent = lines(core, &role);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (sent[0].0.as_str(), &sent[0].2),
+        ("sent", &Some(op.to_string()))
+    );
+    let terminal =
+        json!({"id": role.terminal["id"], "generation": result["terminal"]["generation"]});
+    let role = Role {
+        id: role.id,
+        terminal,
+        launch,
+        peer: role.peer,
+    };
+    (role, line)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_says_so() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    super::wait("the notice", || (traced(&core, NOTICE) > 0).then_some(())).await;
+    two_looks().await;
+    assert_eq!(traced(&core, NOTICE), 1, "one wait, one notice");
+
+    // A press on a button that stands for an earlier limit.
+    let stale = owner
+        .mutation(
+            "agent.relaunch",
+            go_on(&role, &json!("limit_reset:1:1")),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(stale["error"]["code"], "conflict", "{stale}");
+    // The restart brings the session back as it was, with no text of another's.
+    for (field, value) in [
+        ("prompt", json!("Do something else")),
+        ("model", json!("claude-opus-5-5")),
+        ("account_id", json!(pair.second.id)),
+        ("session", json!("new")),
+    ] {
+        let mut args = go_on(&role, &wait["id"]);
+        args[field] = value;
+        let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        assert_eq!(
+            refused["error"]["code"], "invalid_argument",
+            "{field}: {refused}"
+        );
+    }
+    untouched(&core, &mut owner, &pair, &role, &wait).await;
+
+    let (mut role, line) = pressed(&core, &mut owner, role, &wait).await;
+    role.peer = verified_claude(&core, &role.terminal, &role.launch, true).await;
+    let path = transcript(&role.launch);
+    let said = json!({"type": "user", "timestamp": timestamp(now()), "uuid": Uuid::now_v7(),
+                      "sessionId": role.launch.session,
+                      "message": {"role": "user", "content": line}});
+    let before = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{before}{said}\n")).unwrap();
+    decided(&core, &role, &["sent", "delivered"]).await;
+    assert!(waits(&mut owner, &pair, &role).await.is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_gate_refuses_the_restart_and_leaves_the_agent_as_it_is() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    let ceiling = |percent: Option<u8>| {
+        core.db()
+            .execute(
+                "UPDATE accounts SET limit_ceiling_percent = ?1 WHERE id = ?2",
+                params![percent, pair.first.id],
+            )
+            .unwrap();
+    };
+    // 2% is used.
+    ceiling(Some(1));
+    let refused = owner
+        .mutation("agent.relaunch", go_on(&role, &wait["id"]), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "account_unusable", "{refused}");
+    assert_eq!(refused["error"]["details"]["reason"], "ceiling_reached");
+    untouched(&core, &mut owner, &pair, &role, &wait).await;
+    ceiling(None);
+    pressed(&core, &mut owner, role, &wait).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_line_of_a_restart_that_shows_up_nowhere_becomes_a_wait_of_its_own() {
+    if !has_a_probe() {
+        return;
+    }
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 1000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let (core, _vendor, mut owner, pair) = with_pair(core).await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    let (mut role, _line) = pressed(&core, &mut owner, role, &wait).await;
+    // Its time begins with the proof of the session.
+    two_looks().await;
+    assert_eq!(reasons(&core, &role), ["sent"]);
+    role.peer = verified_claude(&core, &role.terminal, &role.launch, true).await;
+    decided(&core, &role, &["sent", "unconfirmed"]).await;
+    waits_for(&mut owner, &pair, &role, "resumed_idle").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialogue_without_the_switch_waits_and_is_written_to_rather_than_restarted() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    let refused = owner
+        .mutation("agent.relaunch", go_on(&role, &wait["id"]), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "unsupported", "{refused}");
+    untouched(&core, &mut owner, &pair, &role, &wait).await;
+    assert_eq!(dialogue.told(), 0);
+}

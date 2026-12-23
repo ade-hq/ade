@@ -614,6 +614,7 @@ pub(crate) fn duty_relaunch(
         ("/args/effort", args.effort.is_some()),
         ("/args/prompt", args.prompt.is_some()),
         ("/args/handover", args.handover.is_some()),
+        ("/args/go_on", args.go_on.is_some()),
     ];
     if let Some((pointer, _)) = plain.iter().find(|(_, given)| *given) {
         // A recovery resumes the saved session as it was: no prompt, no

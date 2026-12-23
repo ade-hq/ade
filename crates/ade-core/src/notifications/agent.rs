@@ -177,7 +177,7 @@ impl Agent {
             question: activity.question,
             again_at: activity.asked_again_at,
             silent: activity.silent(Instant::now()),
-            addressed: false,
+            ..Asked::default()
         }
     }
 
