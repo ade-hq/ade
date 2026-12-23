@@ -1782,6 +1782,7 @@ export const en = {
       call: "Call",
       callFailed: "The call failed",
       noResult: "No answer yet",
+      compacted: "Context compacted",
       result: "Result",
       error: "Error",
       truncated: "The text is cut.",
@@ -6381,7 +6382,7 @@ export const en = {
       contextUsed: (percent: number) => `Context ${percent}%`,
       restartPath: "Restart instructions file",
       correctionsPath: "Corrections file",
-      rereadHint: "Applies after relaunch on a qualified Claude Code session.",
+      rereadHint: "Takes effect after the role is restarted.",
       rereadSaved: "Compaction reread settings saved.",
     },
     projectCompaction: {

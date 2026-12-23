@@ -3293,6 +3293,20 @@
             "text": { "type": "string", "maxLength": 2000 }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "ADE-564: the client compacted the session's context here. text is the client's own summary.",
+          "type": "object",
+          "required": ["kind", "offset", "n", "text", "truncated"],
+          "properties": {
+            "kind": { "const": "compaction" },
+            "offset": { "$ref": "#/$defs/Seq" },
+            "n": { "$ref": "#/$defs/U32" },
+            "at": { "$ref": "#/$defs/Timestamp" },
+            "text": { "type": "string", "maxLength": 8000 },
+            "truncated": { "type": "boolean" }
+          },
+          "additionalProperties": false
         }
       ]
     },

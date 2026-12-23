@@ -1778,6 +1778,7 @@ export const ru: typeof en = {
       call: "Вызов",
       callFailed: "Вызов завершился ошибкой",
       noResult: "Ответа пока нет",
+      compacted: "Контекст сжат",
       result: "Результат",
       error: "Ошибка",
       truncated: "Текст обрезан.",
@@ -6400,8 +6401,7 @@ export const ru: typeof en = {
       contextUsed: (percent: number) => `Контекст ${percent}%`,
       restartPath: "Файл инструкций для продолжения",
       correctionsPath: "Файл поправок",
-      rereadHint:
-        "Включается после перезапуска в проверенной сессии Claude Code.",
+      rereadHint: "Подействует после перезапуска роли.",
       rereadSaved: "Настройки перечитывания сохранены.",
     },
     projectCompaction: {
