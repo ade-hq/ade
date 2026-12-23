@@ -104,6 +104,15 @@ test("a file over the limit runs, and small files fill the other workers", () =>
   assert.deepEqual(splitFiles(files, "webkit"), { jobs: [files], left: [] });
 });
 
+test("a file goes to a job with a free worker before it is left out", () => {
+  // Eight files at the limit fill two jobs; the last file fits beside the large one.
+  const large = spec("a", 150);
+  const full = Array.from({ length: 8 }, (_, i) => spec(`b${i}`, 90));
+  const { jobs, left } = splitFiles([large, ...full, spec("c", 45)], "webkit");
+  assert.equal(jobs.length, mostJobs);
+  assert.deepEqual(left, []);
+});
+
 test("what does not fit into the last job is named", () => {
   const files = Array.from({ length: 13 }, (_, i) => spec(`f${i + 10}`, 80));
   const plan = planJobs(files);

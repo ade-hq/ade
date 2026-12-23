@@ -54,12 +54,12 @@ export function splitFiles(files, engine) {
     for (const file of order) {
       const [best] = jobs
         .map((job) => ({ job, length: longestWorker([...job, file]) }))
-        .sort((a, b) => a.length - b.length);
-      if (
-        !best.job.length ||
-        best.length <= Math.max(limit, longestWorker(best.job))
-      )
-        best.job.push(file);
+        .filter(
+          ({ job, length }) =>
+            !job.length || length <= Math.max(limit, longestWorker(job)),
+        )
+        .sort((a, b) => a.length - b.length || a.job.length - b.job.length);
+      if (best) best.job.push(file);
       else left.push(file);
     }
     if (!left.length || count === mostJobs)
@@ -132,7 +132,7 @@ export function summary({ files, helpers, rows, left }) {
   if (helpers.length)
     lines.push(
       "",
-      "**Changed helpers**: the spec files that use them were not run on that account; the full run shows them.",
+      "**Changed helpers**: the spec files that use them were not looked for and not run; the full run shows them.",
       "",
       ...list(helpers),
     );
