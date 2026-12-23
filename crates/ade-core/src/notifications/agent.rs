@@ -15,6 +15,7 @@ use serde_json::json;
 use super::{Episode, Message, Reason, Signal, Typed, turns::Turns};
 use crate::{
     agents::{
+        client_began,
         managed::QUESTION_TOOL,
         prompt_text,
         waits::{self, Asked, Tab},
@@ -334,7 +335,13 @@ impl Agent {
             let mut activity = self.activity.lock().expect("agent activity poisoned");
             if begins {
                 let message = prompt_text(report);
-                return activity.turns.began(message, briefed, typed, now());
+                match message.filter(|_| client_began(report)) {
+                    // It came while another turn ran, and that one keeps who began it.
+                    Some(_) if !adapter.client_turn() => {}
+                    Some(notice) if activity.turns.woke(notice, typed) => {}
+                    _ => activity.turns.began(message, briefed, typed, now()),
+                }
+                return;
             }
             if codex {
                 let field = |name: &str| report.payload.get(name);
@@ -362,7 +369,9 @@ impl Agent {
                 return;
             }
         };
-        self.turn_ended(service, &adapter, typed.dialogue.or(by));
+        // The dialogue knows only the messages that the core sent, not a turn of the client's own.
+        let sent = typed.dialogue.filter(|_| !adapter.client_turn());
+        self.turn_ended(service, &adapter, sent.or(by));
     }
 
     fn follow_state(&self, service: &Arc<Service>, adapter: &Generation) {

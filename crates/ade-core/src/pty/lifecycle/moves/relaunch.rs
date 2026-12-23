@@ -395,11 +395,9 @@ impl Pending<'_> {
         if evidence == Err("continuation_pending") {
             launch.lost.push(MoveLoss::PendingContinuation);
         }
-        if last_write.is_some_and(|write| {
-            adapter
-                .last_prompt_submit
-                .is_none_or(|submitted| write > submitted)
-        }) || hold.as_ref().is_some_and(|hold| hold.0.writer.unsettled())
+        // A line typed while a turn ran is still in the input after its end.
+        if crate::pty::rest::drafted(last_write, adapter.own_turn().0)
+            || hold.as_ref().is_some_and(|hold| hold.0.writer.unsettled())
         {
             launch.lost.push(MoveLoss::PromptInput);
         }
