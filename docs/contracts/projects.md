@@ -35,7 +35,7 @@ Arguments are `ProjectCreateArgs` (section 2.1). Client names map `claude` to `c
 | Агенты, team | ПМ, fixed (`fixedRoles`, `:606-633`): client, model, account | `roles[]`: `{key: "pm", title: «ПМ», client, model?, account_id?, start: "now", prompt?}`, the prompt being its first message (1.1) | yes |
 | Агенты, team | Разработка, fixed (`:625-631`) | `{key: "lead", title: «Разработка», client, model?, account_id?, start: "later", prompt?}` **[owner]**, the prompt being its first message (1.1) | yes |
 | Агенты, team | each added `RoleChoice` (`roles.ts:35-43`): `area`, `name`, `client`, `model`, `account`, `reason`, `instruction` | `{key, title: name, client, model?, account_id?, start: "later", standing: {area, reason}, prompt?: instruction}`, the instruction starting from an introduction (1.1). `key` is the area (`design`, `marketing`, `content`, `outreach`, `devops`); for `other` it is `folderFor(name)`, or `role-<n>` when that is empty or not a key the core takes on every platform (a title in another script, or a Windows device name such as `aux`); a key already taken in the list gets `-2`, `-3` | yes; `reason` and `area` are kept for the roster (section 9), `instruction` becomes the role's first prompt at its first start |
-| Агенты, single | client, account and model, as the single-agent start form asks them (`ui/src/core/SingleAgent.tsx:380-410`) | `roles: [{key: "agent", title, client, model?, account_id?, start: "now"}]`, the title as that form sets it | yes |
+| Агенты, single | client, account and model, as the single-agent start form asks them (`ui/src/core/SingleAgent.tsx:380-410`) | `roles: [{key: "agent", title, client, model?, account_id?, start: "now", introduction?}]`, the title as that form sets it, the introduction from 1.2 | yes |
 | Агенты | effort | not asked: `effort` omitted, the client's own default | |
 | Агенты | account on demo data is a name (`team-source.ts:220-223`) | on the real core the UI offers `account.list` entries and sends `account_id` | yes |
 | План | cost per role and in total (`teamCost`, `:635-640`) | none: not part of the plan | hidden on the real core until S4's spend ledger gives costs; never shown as zero |
@@ -53,7 +53,18 @@ Each role of a team starts from an introduction, its first message: who the role
 - The text is in the interface's language at the time of the plan. `introduction()` in `ui/src/wizard/creation.ts` is the one place that chooses it; a language of the role's own belongs there.
 - Every command in the texts stands between backticks, and a unit test of `crates/ade-core/src/cli` runs each through the parser of `ade`, so a renamed command or flag fails it.
 - Where the core does not offer the feature `control` (control.md 3.3), it refuses every `ade` command, so no introduction is used: the field starts empty, nothing is sent unless the person types a text, and the choice between the worker's and the reviewer's text is not shown. The last `welcome` decides; a dropped connection changes nothing.
-- The single agent has no introduction. Neither has a role added after the creation.
+- A role added after the creation has no introduction. The single agent's is another kind of text (1.2).
+
+### 1.2 The introduction of a single agent
+
+A project's one agent is introduced without a turn: it does nothing and uses nothing of the account's limits before the person writes. Its text is therefore no `prompt`. It goes out as `roles[].introduction` and reaches the client as additional instructions, in the client's own way, at every launch of the role (adapters.md 4.6). The person's first message is the first turn, and the model reads the text with it.
+
+- The core takes the field with `agent_mode: "single"` only. A role of a team that has one is a problem of the plan: `invalid_argument` at `/roles/<n>/introduction` with `reason: "single_only"`. A text that is blank or longer than 4,000 characters has `reason: "length"`, and one with a NUL character `reason: "characters"`. Without the field nothing is passed.
+- The plan holds `introduction_sha256` and never the text, as with a prompt, so the person's yes binds to it. A launch record has `<introduction>` in its place.
+- The text belongs to the role and is no brief: a handover pack does not carry it, and the launch that takes the handover over gets it as every launch does.
+- It is passed while the project's mode is `single`. In a project that becomes a team the stored text stays and is not passed, since it says that the agent is the only one. When the project goes back to one agent, the next launch passes it again. It is deleted with the role.
+- The default text names only commands the core takes from a single agent (control.md 4.3); an agent without a team has no task commands of its own. It is offered where the core offers the feature `control`, as in 1.1. Elsewhere, which today includes Windows and macOS, the core refuses every `ade` command, so the field starts empty and the person's own text works the same way.
+- Projects that exist already have no text, and no operation changes it after the creation.
 
 ## 2. Operations
 
@@ -79,7 +90,7 @@ ProjectCreateRole = {
   start: "now" | "later",
   standing?: {area: "development"|"design"|"marketing"|"content"|"outreach"|"devops"|"other",
               reason: "account"|"channel"|"schedule"|"queue"|"approval"},
-  prompt?: AdapterPrompt
+  prompt?: AdapterPrompt, introduction?: AdapterIntroduction
 }
 ```
 
@@ -90,11 +101,11 @@ Rules: `single` has exactly one role, key `agent`. `team` has a role with key `p
 - `root` and `target` (display and canonical), `root_missing` (the root will be created, section 4), `kind`, and `found`: for `new` or `clone` `none` or `empty_dir`, and for a continue also `own_leftover` (section 7.2); for `folder` `repository`.
 - For `new`: `branch` `main` **[owner]** and `identity`, the author and committer of the first commit (section 3). For `folder`: the repository's evidence that the register step checks again (section 7.1): the canonical top level and its file id, the canonical common directory and its file id, the checked-out branch (null when detached) and the `HEAD` commit (null before the first commit). A `clone` plan gives `clone_url` after validation and has `branch: null`. An invalid URL is omitted from the plan and gives `invalid_argument` at `/code/url` with `reason: "clone_url"`.
 - `key`, `name`, `agent_mode`.
-- `roles`: each role as given, with `prompt` replaced by `prompt_sha256`. For each role with `start: "now"`, `account_id` is the account the start will use: the role's own `account_id` when given, else the account `account.resolve` names now (accounts.md 3.1); the start passes exactly that id (section 5). For a role with `start: "later"`, `account_id` is the given one or null.
+- `roles`: each role as given, with `prompt` replaced by `prompt_sha256` and `introduction` by `introduction_sha256`. For each role with `start: "now"`, `account_id` is the account the start will use: the role's own `account_id` when given, else the account `account.resolve` names now (accounts.md 3.1); the start passes exactly that id (section 5). For a role with `start: "later"`, `account_id` is the given one or null.
 - `writes`: every write in order, each `{step, what, path?, key?}`: `root` (only when the root is missing), `dir`, `git_init` and `commit` (with its message) for `new`, or `clone` for `clone`, then `register`, `role` per key, `start` per key with `start: "now"`. ADE writes nothing outside this list (section 4).
 - `problems`: `[{code, pointer?, details}]`, the refusals of section 2.2, in the order of the checks.
 
-`plan_hash` is SHA-256 in hex of the plan without `problems`, canonicalised by RFC 8785 as core-ipc 2.8 does. It covers the target and base, the declared writes and the roles with their accounts, so «Да» binds to all of them (ADE-1b S5). A prompt is covered by its hash only.
+`plan_hash` is SHA-256 in hex of the plan without `problems`, canonicalised by RFC 8785 as core-ipc 2.8 does. It covers the target and base, the declared writes and the roles with their accounts, so «Да» binds to all of them (ADE-1b S5). A prompt and an introduction are covered by their hashes only.
 
 ### 2.2 `project.create` (`op_id`)
 

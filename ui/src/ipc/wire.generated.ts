@@ -4017,6 +4017,7 @@ export type Common_ProjectCreatePlanRole = {
   start: "now" | "later";
   standing?: Common_ProjectCreateStanding;
   prompt_sha256?: Common_Sha256Hex;
+  introduction_sha256?: Common_Sha256Hex;
 };
 
 export type Common_ProjectCreateWrite = {
@@ -6280,6 +6281,7 @@ export type Common_ProjectCreateDraftRole = {
   start: "now" | "later";
   standing?: Common_ProjectCreateStanding;
   prompt?: Common_AdapterPrompt;
+  introduction?: string;
 };
 
 export type Common_ProjectCreateStanding = {
@@ -6304,6 +6306,7 @@ export type Common_ProjectCreateRole = {
   start: "now" | "later";
   standing?: Common_ProjectCreateStanding;
   prompt?: Common_AdapterPrompt;
+  introduction?: Common_AdapterIntroduction;
 };
 
 export type Common_ControlRole = {
@@ -7542,6 +7545,8 @@ export type Events_process_load = {
 };
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
+
+export type Common_AdapterIntroduction = string;
 
 export type Common_ControlStartedBy =
   | {

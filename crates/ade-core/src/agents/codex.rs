@@ -175,6 +175,7 @@ pub(crate) fn launch(
         generation,
         settings: None,
         files: Vec::new(),
+        texts: Vec::new(),
         recorded,
     })
 }
@@ -202,6 +203,31 @@ pub(crate) fn install_notify(spec: &mut LaunchSpec, owner_home: &Path, executabl
     let array = toml::Value::Array(command.into_iter().map(toml::Value::String).collect());
     spec.args
         .splice(0..0, ["-c".into(), format!("notify={array}").into()]);
+}
+
+/// The person's own `developer_instructions` in the `config.toml` of this launch's home, which a
+/// value on the command line hides. `Err`: the file is there and cannot be read, or its value is
+/// no text.
+pub(super) fn owner_instructions(
+    spec: &LaunchSpec,
+    owner_home: &Path,
+) -> io::Result<Option<String>> {
+    #[derive(serde::Deserialize)]
+    struct Config {
+        developer_instructions: Option<String>,
+    }
+
+    let path = spec
+        .cwd
+        .join(codex_home(spec, owner_home))
+        .join("config.toml");
+    match std::fs::read_to_string(path) {
+        Ok(source) => toml::from_str::<Config>(&source)
+            .map(|config| config.developer_instructions)
+            .map_err(io::Error::other),
+        Err(failure) if failure.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(failure) => Err(failure),
+    }
 }
 
 fn codex_home(spec: &LaunchSpec, owner_home: &Path) -> PathBuf {

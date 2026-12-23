@@ -308,6 +308,24 @@ Side effects of the launch, which the owner can see. The CLI stores the folders 
 
 Credential variables (for accounts.md 1.7). Two routes move an Antigravity request off the Google sign-in. (1) A Gemini API key: `modelProvider: "gemini"` in `settings.json` with `GEMINI_API_KEY` in the environment ("Only setting a `GEMINI_API_KEY` environment variable on its own has no effect"), with `GOOGLE_GEMINI_BASE_URL` redirecting those requests [ag-install "Using a Gemini API key", "Point the CLI to a custom endpoint"; ag-settings `modelProvider`]. The page says a key set through `GOOGLE_API_KEY` has no effect. (2) Google Cloud Application Default Credentials: `AGY_ADC_AUTH=true` turns them on for the CLI, `GOOGLE_CLOUD_QUOTA_PROJECT` and `GOOGLE_CLOUD_LOCATION` qualify them, and the credentials come from the standard ADC file (`GOOGLE_APPLICATION_CREDENTIALS` or the `gcloud` file) [ag-install "Application Default Credentials (ADC)"; ag-enterprise "How ADC resolves credentials, project, and location"]; `userSettings.enableAdc` in `~/.gemini/config/config.json` is the same switch for the App and IDE [ag-enterprise]. The SDK pages add `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_GENAI_USE_ENTERPRISE` [ag-install "Programmatic authentication"]. A launch on a `subscription` account removes `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GEMINI_BASE_URL`, `AGY_ADC_AUTH`, `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_GENAI_USE_ENTERPRISE` from the child's environment on every version, and leaves `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`, which only qualify a route another variable has to switch on. It adds no Antigravity name to the refused account variables of accounts.md 3.2, because `GEMINI_API_KEY` and `GOOGLE_API_KEY` are also other clients' API-key names. The two settings-file routes are the Provider row's. The environment filter was not recorded against a live key or ADC request (no vendor service is called, and no Antigravity client is launched on the team's workstation), so it rests on the pages above. The sign-in itself is in the OS keyring; ADE never reads it (accounts.md 1.7).
 
+### 4.6 The introduction of a single agent
+
+A project's one agent can have an introduction (projects.md 1.2). It is no prompt: `prompt_passed` stays as it was and no turn starts. The step `LaunchPlan::introduce` adds it to a finished plan, at a start, a resume, a relaunch and the new session of a handover alike, because no client's saved session can be relied on to bring it back.
+
+| Client | How it is passed | Notes |
+| --- | --- | --- |
+| Claude Code | `--append-system-prompt <text>`, before the `--` of a prompt | Rebuilt from the flags of the launch after a compaction, so every launch has it. |
+| Codex | `-c developer_instructions=<text as a TOML string>` | See below for the person's own value. |
+| Qwen Code | `--append-system-prompt=<text>`, one argument | Left out below 0.29.9 (4.4), where an option the version lacks would stop the client. |
+| Antigravity CLI | `<generation_dir>/agy-workspace/.agents/plugins/ade/rules/introduction.md`, a rule of ADE's workspace plugin with `trigger: always_on` | Documented by the vendor, not recorded by ADE. Left out below 1.5.28, which gets no plugin (4.5). |
+| OpenCode 2 | not passed | ADE starts no OpenCode 2 role today. |
+
+Codex reads one `developer_instructions`, and the command line outranks every file of the person's. ADE reads `config.toml` of the launch's home (`CODEX_HOME`, else `~/.codex`) and passes that value, a blank line and the introduction together. When this file is there and cannot be read or parsed, ADE does not pass the introduction at that launch, so the person's own value is never lost to it. ADE reads no other place. A value in the project's `.codex/config.toml`, in the person's profile, in the enterprise configuration or in the system's `config.toml` is hidden for a launch that has an introduction. A value in a legacy `managed_config.toml` outranks the command line and hides the introduction.
+
+On Windows the text needs a program or a script that Node runs (accounts.md 2.1). `cmd.exe` takes no quote and no line break in an argument, so a launch that would go through a command file starts without the introduction, and the trace says so.
+
+The launch record has `<introduction>` in place of the text and of the person's own Codex value. Antigravity's rule is a private file of the generation's directory, in ADE's state folder and outside the project, and goes with the directory's clean-up.
+
 ## 5. Vendor session: assignment, binding, resume
 
 ### 5.1 Rules

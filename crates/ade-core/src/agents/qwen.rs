@@ -247,6 +247,7 @@ pub(crate) fn launch(
         }),
         settings,
         files: Vec::new(),
+        texts: Vec::new(),
         recorded,
     })
 }
