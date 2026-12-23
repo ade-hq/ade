@@ -461,18 +461,6 @@
   cursor: pointer;
 }
 
-.accounts-form input[type="radio"],
-.accounts-form input[type="checkbox"],
-.account-plan input[type="checkbox"] {
-  flex-shrink: 0;
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
-  min-block-size: 0;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent-primary);
-}
-
 /* The project page: the accounts a start uses, and the open tab's */
 
 .start-accounts {
@@ -611,7 +599,7 @@
 }
 
 .project-account-fields .check > input {
-  width: auto;
+  width: 1.25rem;
 }
 
 /* The found folders (FoundHomes), folded under «Найдено: N»: a folder is one
@@ -951,20 +939,7 @@
 }
 
 .account-import input[type="checkbox"] {
-  min-block-size: 0;
   margin-inline-end: var(--space-2);
-}
-
-/* WebKit, which draws the Linux window, leaves an empty radio or box almost as dark as the
-   dialog, so each has a ring of its own. */
-.account-import input:is([type="checkbox"], [type="radio"]) {
-  border-radius: 0.1875rem;
-  box-shadow: 0 0 0 1px
-    color-mix(in srgb, var(--text-muted) 70%, var(--surface));
-}
-
-.account-import input[type="radio"] {
-  border-radius: 50%;
 }
 
 .account-import .import-answer {
@@ -979,16 +954,6 @@
   gap: var(--space-2);
   min-block-size: var(--touch-target);
   cursor: pointer;
-}
-
-.account-import .import-answer input {
-  flex-shrink: 0;
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
-  min-block-size: 0;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent-primary);
 }
 
 .account-import input:not([type="checkbox"], [type="radio"]) {

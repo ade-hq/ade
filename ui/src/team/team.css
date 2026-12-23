@@ -1754,14 +1754,6 @@
   cursor: not-allowed;
 }
 
-.choice input {
-  flex-shrink: 0;
-  inline-size: 1.125rem;
-  block-size: 1.125rem;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
 .choice-text {
   display: grid;
   min-inline-size: 0;
@@ -2161,14 +2153,6 @@ textarea.role-input {
 .role-chip:has(input:checked) {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent-primary) 16%, var(--surface));
-}
-
-.role-chip input {
-  flex-shrink: 0;
-  inline-size: 1.125rem;
-  block-size: 1.125rem;
-  margin: 0;
-  accent-color: var(--accent);
 }
 
 .role-account .ov-bar {

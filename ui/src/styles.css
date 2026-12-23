@@ -1167,6 +1167,75 @@ select {
   outline-offset: 2px;
 }
 
+/* Every box and radio but the switches below (ADE-583). WebKit, which draws
+   the Linux window, leaves its own empty one almost as dark as the card and
+   puts no shadow on it. The selectors weigh no more than `input`, so a place
+   can still set the layout of its own. The states differ in shape, not in
+   colour alone: a tick or a dot, and a dashed edge when disabled. */
+input:where([type="checkbox"], [type="radio"]):where(:not([role="switch"])) {
+  appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  margin: 0;
+  border: 1px solid color-mix(in srgb, var(--text-muted) 70%, var(--surface));
+  border-radius: 0.25rem;
+  background: var(--canvas);
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+input:where([type="radio"]) {
+  border-radius: 50%;
+}
+
+input:where([type="checkbox"], [type="radio"]):where(
+    :checked:not([role="switch"])
+  ) {
+  border-color: var(--accent);
+  background: var(--accent-primary);
+}
+
+/* Both marks are borders, which stay when the system forces its own colours. */
+input:where([type="checkbox"]:checked:not([role="switch"]))::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 12.5%;
+  inline-size: 35%;
+  block-size: 65%;
+  margin: auto;
+  border: solid var(--on-accent);
+  border-width: 0 0.125rem 0.125rem 0;
+  transform: rotate(45deg);
+}
+
+input:where([type="radio"]:checked)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  margin: auto;
+  border: 0.25rem solid var(--on-accent);
+  border-radius: 50%;
+}
+
+input:where([type="checkbox"], [type="radio"]):where(
+    :disabled:not([role="switch"])
+  ) {
+  border-color: color-mix(in srgb, var(--text-muted) 70%, var(--surface));
+  border-style: dashed;
+  background: transparent;
+  cursor: not-allowed;
+}
+
+input:where([type="checkbox"], [type="radio"]):where(
+    :disabled:not([role="switch"])
+  )::before {
+  border-color: var(--text-muted);
+}
+
 /* A setting that turns on or off slides, as in the references (ADE-73);
    it stays a checkbox with role="switch" for the keyboard and readers. */
 input[type="checkbox"][role="switch"] {
