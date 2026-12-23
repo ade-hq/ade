@@ -1,0 +1,96 @@
+name: opencode probe
+
+# ADE-537, a diagnosis and no check: it walks a first turn of the official OpenCode 2 builds step by
+# step, started the way ADE starts them, and prints how far each walk came. The job is green when it
+# has walked everything, whatever it found; the finding is what it prints. The model provider is a
+# local stand-in (aimock, MIT): no account, no key, nothing to pay, and every value is made up.
+# This file and scripts/ci/opencode-probe.mjs live on this one branch and do not go to main.
+on:
+  push:
+    branches: [DXVSI/probe-ade-537-walk]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-opencode-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  walk:
+    name: Walk ${{ matrix.version }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The builds and digests of opencode-real.yml.
+        include:
+          - version: "2.4.1"
+            sha256: 9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47
+          - version: "2.5.1"
+            sha256: 44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the official build and the stand-in
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/opencode" "$RUNNER_TEMP/aimock"
+          get() {
+            curl --fail --location --silent --show-error --retry 3 --proto '=https' "$1" -o "$2" || {
+              echo "::error title=Download failed::$1 could not be fetched. Nothing was walked."
+              exit 1
+            }
+          }
+          get "https://github.com/anomalyco/opencode/releases/download/v$VERSION/opencode-linux-x64.tar.gz" \
+            "$RUNNER_TEMP/opencode.tar.gz"
+          get https://registry.npmjs.org/@copilotkit/aimock/-/aimock-1.62.0.tgz "$RUNNER_TEMP/aimock.tgz"
+
+      - name: Check the pinned hashes
+        env:
+          SHA256: ${{ matrix.sha256 }}
+          AIMOCK_SHA512: oggjCqQKl2u9/Ps5WNWLpj27txUHsEJBaMPdyBTdjd4wug7hWfgEPZJBR+mRJcmwEvqKcztyxDacIboHjCw7Jw==
+        run: |
+          echo "$SHA256  $RUNNER_TEMP/opencode.tar.gz" | sha256sum --check --strict
+          have=$(openssl dgst -sha512 -binary "$RUNNER_TEMP/aimock.tgz" | base64 --wrap=0)
+          [[ $have == "$AIMOCK_SHA512" ]] || { echo '::error title=Wrong hash::aimock is not the pinned package'; exit 1; }
+          tar -xzf "$RUNNER_TEMP/opencode.tar.gz" -C "$RUNNER_TEMP/opencode" opencode
+          tar -xzf "$RUNNER_TEMP/aimock.tgz" -C "$RUNNER_TEMP/aimock" --strip-components=1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      # The same surroundings as in opencode-real.yml, where the turns hung.
+      - name: Install the policy of a made-up organization
+        if: matrix.version == '2.5.1'
+        run: |
+          sudo mkdir -p /etc/opencode
+          echo '{"policies":[{"action":"experimental.tool.auto","resource":"read:guarded.txt","effect":"deny"}]}' |
+            sudo tee /etc/opencode/opencode.json
+
+      - name: Walk without a network
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/scratch"
+          cat > "$RUNNER_TEMP/walk.sh" <<'EOS'
+          set -euo pipefail
+          if curl --silent --max-time 5 https://github.com > /dev/null; then
+            echo '::error title=Wrong setup::the walks can reach the network'
+            exit 1
+          fi
+          exec node scripts/ci/opencode-probe.mjs
+          EOS
+          sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
+            CI=true HOME="$HOME" PATH="$PATH" \
+            PROBE_SCRATCH="$RUNNER_TEMP/scratch" PROBE_VERSION="$VERSION" \
+            PROBE_OPENCODE="$RUNNER_TEMP/opencode/opencode" \
+            PROBE_AIMOCK="$RUNNER_TEMP/aimock/dist/cli.js" \
+            bash "$RUNNER_TEMP/walk.sh"
