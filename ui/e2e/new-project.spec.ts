@@ -2889,7 +2889,9 @@ for (const language of ["ru", "en"] as const) {
       await button(words.setUp(words.pm)).click();
       const pm = box.locator('[data-agent="pm"]');
       // The list's line under «Модель» comes with the account's models.
-      await expect(pm.locator(".model-catalog-footer")).toContainText("17");
+      await expect(pm.locator(".model-catalog-footer")).toContainText(
+        language === "ru" ? "Из настроек клиента" : "From client settings",
+      );
       await frame("role", pm);
       await button(words.setUp(words.pm)).click();
 
