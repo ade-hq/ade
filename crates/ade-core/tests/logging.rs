@@ -64,7 +64,7 @@ fn a_terminal_spawn_and_exit_are_logged_without_its_environment_values() {
     fs::create_dir_all(&work).unwrap();
     let secret = format!("logged-secret-{}", Uuid::now_v7().simple());
 
-    let core = Core::start(platform, machine.another_instance());
+    let mut core = Core::start(platform, machine.another_instance());
     let mut events = core.connect();
     core.greet(&mut *events);
     core.wait_initialized(&mut *events);
@@ -83,7 +83,7 @@ fn a_terminal_spawn_and_exit_are_logged_without_its_environment_values() {
         &json!({"t": "req", "id": 3, "op": "terminal.create", "op_id": Uuid::now_v7(), "args": {
             "cwd": {"kind": "path", "path": work},
             "shell": {"program": program, "args": []},
-            "env": [{"name": "ADE_LOGGED_VALUE", "value": secret}],
+            "env": [{"name": "LOGGED_VALUE", "value": secret}],
         }}),
     );
     let created = core.read(&mut *control);
@@ -96,6 +96,7 @@ fn a_terminal_spawn_and_exit_are_logged_without_its_environment_values() {
         }),
         "the terminal did not exit"
     );
+    core.stop(&mut *control);
 
     let text = log.text();
     let spawned = line_of(&text, "terminal spawned", terminal);
