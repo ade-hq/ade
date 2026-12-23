@@ -1,9 +1,10 @@
 // ADE-24: the Engines block of Local models on fixture snapshots
 // (local-engines.md 2.1 to 2.4 and 7). Core sends no engine rows yet, so the
 // fake core below answers with one of four snapshots, chosen by the `engines`
-// query parameter of the page address: Linux today, Windows with a second
-// backend installing, Linux with recorded GPU evidence, Windows with a second
-// backend staged after a failed start, and an older core without `engines`.
+// query parameter of the page address: Linux today with Ollama under adehq
+// installed and stopped, Windows with a second backend installing, Linux with
+// recorded GPU evidence, Windows with a second backend staged after a failed
+// start, and an older core without `engines`.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import type { Args, Result } from "../src/ipc/wire";
@@ -90,9 +91,27 @@ function linuxRows(): Row[] {
 
 const scenarios: Record<
   Exclude<Scenario, "older">,
-  Pick<View, "engines" | "devices">
+  Pick<View, "engines" | "devices" | "managed" | "using_managed">
 > = {
-  linux: { engines: linuxRows(), devices: [radeonCard(radeon)] },
+  // Ollama under adehq is installed and stopped, as its row says, so the page
+  // shows it once, in its own block (ADE-24).
+  linux: {
+    engines: linuxRows(),
+    devices: [radeonCard(radeon)],
+    managed: {
+      pin_version: "0.40.22",
+      download_bytes: 1_800_000_000,
+      installed_version: "0.40.22",
+      staged_version: null,
+      can_install: true,
+      can_rollback: false,
+      process: { state: "stopped" },
+      transition: null,
+      install: null,
+      failure: null,
+    },
+    using_managed: true,
+  },
   windows: {
     engines: [
       row({
@@ -427,11 +446,16 @@ const words = {
   ru: {
     page: "Локальные модели",
     title: "Движки",
+    intro: "Программы, которые запускают модели на этом компьютере.",
     simple: "Простые движки",
-    pending: "Ожидает проверки на видеокарте",
+    pending: "На видеокарте пока не проверен",
     verified: "Проверен на видеокарте",
-    cpu: "Работает на процессоре",
-    noCpu: "Без режима процессора",
+    cpu: "Можно запустить на процессоре",
+    noCpu: "Нужна видеокарта",
+    cpuOnly: "Только на процессоре",
+    gpuWait: "Установить и запустить можно будет после проверки на видеокарте.",
+    ollama: "Ollama под управлением adehq",
+    startOllama: "Запустить Ollama",
     installCpu: "Установить для процессора",
     install: "Установить",
     runGpu: "Запустить на видеокарте",
@@ -441,12 +465,12 @@ const words = {
     downloadFailed:
       "Не удалось скачать пакет. Проверьте подключение и повторите установку.",
     card: "AMD Radeon RX 7900 XTX · 24 ГБ",
-    unsupported: "Для этой платформы сборки нет",
+    cards: "2 × AMD Radeon RX 7900 XTX · 24 ГБ",
+    unsupported: "Для этой системы сборки нет",
     noPackage: "Проверенного пакета этой сборки пока нет",
     noBuild: "Без сборки",
-    requested:
-      "Запрошено: AMD Radeon RX 7900 XTX, AMD Radeon RX 7900 XTX · тензорный параллелизм 2",
-    effective: "Фактически: AMD Radeon RX 7900 XTX · тензорный параллелизм 1",
+    requested: "Выбрано: 2 × AMD Radeon RX 7900 XTX · частей модели: 2",
+    effective: "Сейчас: AMD Radeon RX 7900 XTX",
     installed: "Установлен",
     staged: "Новая версия готова к запуску",
     running: "Работает",
@@ -456,11 +480,16 @@ const words = {
   en: {
     page: "Local models",
     title: "Engines",
+    intro: "Programs that run models on this computer.",
     simple: "Simple engines",
-    pending: "GPU verification pending",
+    pending: "Not verified on a GPU yet",
     verified: "Verified on the GPU",
-    cpu: "Runs on the CPU",
-    noCpu: "No CPU mode",
+    cpu: "Can run on the CPU",
+    noCpu: "Needs a GPU",
+    cpuOnly: "CPU only",
+    gpuWait: "You can install and run it once it is verified on a GPU.",
+    ollama: "Ollama managed by adehq",
+    startOllama: "Start Ollama",
     installCpu: "Install for the CPU",
     install: "Install",
     runGpu: "Run on the GPU",
@@ -470,12 +499,12 @@ const words = {
     downloadFailed:
       "Could not download the package. Check the connection and install again.",
     card: "AMD Radeon RX 7900 XTX · 24 GB",
-    unsupported: "No build for this platform",
+    cards: "2 × AMD Radeon RX 7900 XTX · 24 GB",
+    unsupported: "No build for this system",
     noPackage: "No reviewed package for this build yet",
     noBuild: "No build",
-    requested:
-      "Requested: AMD Radeon RX 7900 XTX, AMD Radeon RX 7900 XTX · tensor parallel 2",
-    effective: "Effective: AMD Radeon RX 7900 XTX · tensor parallel 1",
+    requested: "Chosen: 2 × AMD Radeon RX 7900 XTX · model parts: 2",
+    effective: "Now: AMD Radeon RX 7900 XTX",
     installed: "Installed",
     staged: "New version ready to start",
     running: "Running",
@@ -547,6 +576,30 @@ async function capture(page: Page, name: string) {
   }
 }
 
+/**
+ * The block itself at 1440 px: the page shot at that width ends above it
+ * (ADE-24).
+ */
+async function captureBlock(target: Locator, name: string) {
+  const width = target.page().viewportSize()?.width ?? 0;
+  if (width !== 1440) return;
+  await shot(target, {
+    path: test
+      .info()
+      .outputPath(
+        `${test.info().project.name}-${width}-engines-${name}-block.png`,
+      ),
+    animations: "disabled",
+  });
+}
+
+/** Opens «Простые движки» and returns it. */
+async function openSimple(body: Locator) {
+  const simple = body.locator(".local-models-engines");
+  await simple.locator(":scope > summary").click();
+  return simple;
+}
+
 async function checkLinux(page: Page, body: Locator, word: Words) {
   const block = body.getByRole("region", { name: word.title, exact: true });
   await expect(block).toBeVisible();
@@ -568,16 +621,15 @@ async function checkLinux(page: Page, body: Locator, word: Words) {
   await expect(simple.locator(":scope > summary")).toHaveText(word.simple);
   await simple.locator(":scope > summary").click();
   const simpleRows = simple.locator(".engines-simple > li");
-  await expect(simpleRows.locator("strong")).toHaveText([
-    "llama-server Vulkan",
-    "Ollama CPU",
-  ]);
+  await expect(engineRow(simple, "llama-server Vulkan")).toBeVisible();
   await expect(simpleRows.first().getByText(word.pending)).toBeVisible();
   await expect(simpleRows.getByRole("button")).toHaveCount(0);
   await expect(simple.locator('[aria-labelledby="engines-title"]')).toHaveCount(
     0,
   );
   await capture(page, "linux");
+  await captureBlock(block, "linux");
+  await captureBlock(simple, "linux-simple");
   return block;
 }
 
@@ -600,7 +652,7 @@ for (const viewport of sizes) {
       });
       await expect(
         block.locator(":scope > .engines-rows > li strong"),
-      ).toHaveText(["Strata HIP", "Strata CUDA 13", `vLLM ${word.noBuild}`]);
+      ).toHaveText(["Strata HIP", "Strata CUDA 13", "vLLM"]);
       const hip = engineRow(block, "Strata HIP");
       await expect(hip.getByText("0.3.1")).toBeVisible();
       await expect(hip.getByRole("button")).toHaveCount(0);
@@ -627,7 +679,9 @@ for (const viewport of sizes) {
       await expect(hip.getByRole("alert")).toHaveCount(0);
       await windows.locator(".local-models-engines > summary").click();
       await expect(
-        windows.locator('.engines-simple [data-refusal="no_package"]'),
+        windows.locator(
+          '.local-models-engines .engines-hosted[data-engine="ollama"] [data-refusal="no_package"]',
+        ),
       ).toHaveText(word.noPackage);
 
       const verified = await visit(page, "verified", english);
@@ -651,6 +705,7 @@ for (const viewport of sizes) {
       ).toHaveText([word.install]);
       await wordsIntact(accelerated);
       await capture(page, "verified");
+      await captureBlock(accelerated, "verified");
     });
   }
 }
@@ -718,6 +773,116 @@ test("each backend row shows its own install and failure, and only the active ro
   );
   await expect(cuda.locator("[data-process]")).toHaveCount(0);
   await expect(cuda.getByRole("alert")).toHaveText(words.ru.readinessFailed);
+});
+
+/** The Engines block of a snapshot, in Russian at 390 px. */
+async function block390(page: Page, scenario: Scenario) {
+  await page.setViewportSize(sizes[0]);
+  await prepare(page);
+  const body = await visit(page, scenario);
+  return {
+    body,
+    block: body.getByRole("region", { name: words.ru.title, exact: true }),
+  };
+}
+
+test("the block says what its engines are", async ({ page }) => {
+  const { block } = await block390(page, "linux");
+  await expect(block.getByText(words.ru.intro, { exact: true })).toBeVisible();
+});
+
+test("a row not verified on a GPU and without a CPU path says when it can be installed and run", async ({
+  page,
+}) => {
+  const { block } = await block390(page, "linux");
+  const strata = engineRow(block, "Strata");
+  await expect(strata.getByRole("button")).toHaveCount(0);
+  await expect(strata.locator("[data-gpu-wait]")).toHaveText(words.ru.gpuWait);
+  await expect(engineRow(block, "vLLM").locator("[data-gpu-wait]")).toHaveCount(
+    0,
+  );
+});
+
+test("Ollama shows once: its row is inside its own block", async ({ page }) => {
+  const { body } = await block390(page, "linux");
+  const simple = await openSimple(body);
+  await expect(
+    simple.locator(".engines-simple .engines-row strong"),
+  ).toHaveText(["llama-server Vulkan"]);
+  const ollama = simple.getByRole("region", { name: words.ru.ollama });
+  const facts = ollama.locator('.engines-hosted[data-engine="ollama"]');
+  await expect(facts.getByText("Linux x86-64")).toBeVisible();
+  await expect(facts.locator("[data-install]")).toHaveText(words.ru.installed);
+});
+
+test("an installed Ollama that is stopped is offered Start, not Install", async ({
+  page,
+}) => {
+  const { body } = await block390(page, "linux");
+  const simple = await openSimple(body);
+  const ollama = simple.getByRole("region", { name: words.ru.ollama });
+  await expect(ollama.getByRole("button")).toHaveText([words.ru.startOllama]);
+});
+
+test("identical cards are counted in the placement and in the device list", async ({
+  page,
+}) => {
+  const { block } = await block390(page, "verified");
+  await expect(
+    engineRow(block, "vLLM").locator('[data-placement="requested"]'),
+  ).toHaveText(words.ru.requested);
+  await expect(block.locator(".engines-devices li")).toHaveText([
+    words.ru.cards,
+  ]);
+});
+
+test("a placement in one model part shows only its device", async ({
+  page,
+}) => {
+  const { block } = await block390(page, "verified");
+  await expect(
+    engineRow(block, "vLLM").locator('[data-placement="effective"]'),
+  ).toHaveText(words.ru.effective);
+});
+
+test("a row without a build shows only its refusal, with no labels", async ({
+  page,
+}) => {
+  const { block } = await block390(page, "windows");
+  const vllm = engineRow(block, "vLLM");
+  await expect(vllm.locator("strong")).toHaveText("vLLM");
+  await expect(vllm.getByText(words.ru.noBuild)).toHaveCount(0);
+  await expect(vllm.locator(".engines-facts")).toHaveCount(0);
+  await expect(vllm.locator("[data-install]")).toHaveCount(0);
+  await expect(vllm.locator("[data-refusal]")).toHaveText(words.ru.unsupported);
+});
+
+test("a row that runs on the CPU only has one label", async ({ page }) => {
+  const { body } = await block390(page, "windows");
+  const simple = await openSimple(body);
+  await expect(
+    engineRow(simple, "llama-server CPU").locator(".engines-facts li"),
+  ).toHaveText([words.ru.cpuOnly]);
+  await expect(
+    simple.locator('.engines-hosted[data-engine="ollama"] .engines-facts li'),
+  ).toHaveText([words.ru.cpuOnly]);
+});
+
+test("the CPU label is neutral and only a GPU verified is green", async ({
+  page,
+}) => {
+  const { block } = await block390(page, "verified");
+  const labels = engineRow(block, "vLLM").locator(".engines-facts");
+  const color = (label: Locator) =>
+    label.evaluate((element) => getComputedStyle(element).color);
+  const neutral = await color(labels);
+  expect(await color(labels.locator('[data-gpu="verified"]'))).not.toBe(
+    neutral,
+  );
+  await expect(labels.locator('[data-cpu-fallback="yes"]')).toHaveCSS(
+    "color",
+    neutral,
+  );
 });
 
 test("an older core without engine rows shows the page as before", async ({
