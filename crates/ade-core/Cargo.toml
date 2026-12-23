@@ -87,6 +87,8 @@ ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 [dev-dependencies]
 # The remote endpoint's tests run their own relay on loopback, never n0's or ours.
 iroh-relay = { version = "=1.6.0", default-features = false, features = ["server"] }
+# The schema of a message family from its Rust types (src/wire/schema.rs), for the check only.
+schemars = "1.2.3"
 tempfile = "3"
 # The remote tests run the relay and the phone endpoint beside the core's own runtime.
 tokio = { version = "=1.54.1", features = ["rt-multi-thread"] }
