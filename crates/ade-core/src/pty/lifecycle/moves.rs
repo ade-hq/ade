@@ -511,7 +511,7 @@ impl Manager {
                     managed_plan::move_skips(&cause, &excluded, &mut skipped);
                     managed_plan::wait_for_hold(
                         service,
-                        &store.lock().expect("store poisoned"),
+                        &mut store.lock().expect("store poisoned"),
                         &role,
                         generation,
                         &source.account_id,
@@ -1292,6 +1292,14 @@ impl Manager {
                 store
                     .record_move_block(&block, &role.id, at)
                     .map_err(store_failure)?;
+                crate::tasks::ended::no_account(
+                    service,
+                    &mut store,
+                    &role.id,
+                    (&row.id, generation),
+                    &block,
+                    at,
+                )?;
                 service.hub.publish(
                     SubscriptionData::AccountMoveBlocked {
                         block: block.clone(),
@@ -1343,7 +1351,7 @@ impl Manager {
                         // The stop answered the block above.
                         managed_plan::wait_for_hold(
                             service,
-                            &shared_store.lock().expect("store poisoned"),
+                            &mut shared_store.lock().expect("store poisoned"),
                             &role,
                             generation,
                             &block.from_account_id,

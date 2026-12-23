@@ -1514,6 +1514,7 @@ impl Manager {
                 limited = crate::store::held_limit(&adapter);
                 adapter.read_turn_end();
             }
+            confirm_notices(&mut store, &row.id, &adapter)?;
             adapter.end(at);
             store
                 .save_claude(&row.id, &adapter)
@@ -1529,6 +1530,13 @@ impl Manager {
         }
         let since = store.task_max_event().map_err(store_failure)?;
         apply_end(&mut generation, end, reason, final_seq, at);
+        let after = crate::supervisor::duty::after_exit(
+            &store,
+            &generation,
+            &std::collections::HashMap::new(),
+            limited.is_some(),
+        )
+        .map_err(store_failure)?;
         row.state = if reason == EndReason::CoreStop {
             State::Lost
         } else {
@@ -1536,7 +1544,7 @@ impl Manager {
         };
         row.updated_at = at;
         let mut changes = vec![
-            Change::PutGeneration(&generation),
+            Change::EndGeneration(&generation, after),
             Change::PutTerminal(&row),
         ];
         if let Some(handover) = &captured {
@@ -2270,6 +2278,9 @@ fn update_adapter(
         );
         service.pty.publish_updated(service, &store, row)?;
     }
+    if confirm_notices(&mut store, &session.id, &adapter)? {
+        crate::tasks::mail::flush(service, &store);
+    }
     observe_task_turn(service, &mut store, session, process, &adapter, now())?;
     let grown = process
         .dialogue
@@ -2294,6 +2305,20 @@ fn update_adapter(
         .claude_account(&session.id, process.generation)
         .map_err(store_failure)?
         .map(|binding| binding.account_id))
+}
+
+/// The agent has read what an idle wait brought it, once a later turn has ended by itself.
+fn confirm_notices(
+    store: &mut Store,
+    terminal: &str,
+    adapter: &crate::claude::Generation,
+) -> Result<bool> {
+    match adapter.read_through() {
+        Some(read) => store
+            .confirm_notices(terminal, adapter.generation, read)
+            .map_err(store_failure),
+        None => Ok(false),
+    }
 }
 
 fn observe_task_turn(

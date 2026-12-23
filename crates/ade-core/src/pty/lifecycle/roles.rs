@@ -2450,6 +2450,12 @@ impl Manager {
                 }
                 changes.extend(choice.change(&role.id, account.as_ref(), saves_account));
             }
+            if plan.generation.binding.session_mode == AdapterSessionMode::New {
+                changes.push(Change::RepeatNotices {
+                    role: &role.id,
+                    within: service.mail.lease_ms,
+                });
+            }
             if let Some((episode, history)) = &recovery {
                 changes.push(Change::PutRecovery(crate::store::RecoveryWrite {
                     policy: None,

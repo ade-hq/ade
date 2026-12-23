@@ -21,7 +21,7 @@ use crate::{
             RecoveryHistoryKind, RecoveryLast, RecoveryOutcome, RecoverySource, RecoveryState,
             RoleRecovery,
         },
-        tasks::{TaskActor, TaskNotice, TaskNoticeEvent},
+        tasks::{TaskActor, TaskHolder, TaskNotice, TaskNoticeEvent},
     },
 };
 
@@ -203,7 +203,7 @@ impl HistoryRow {
 pub struct RecoveryMail {
     pub id: String,
     pub project_id: String,
-    pub to_role_id: String,
+    pub to: TaskHolder,
     pub event: TaskNoticeEvent,
     pub text: String,
     pub at: Millis,
@@ -772,19 +772,24 @@ fn put_mail(connection: &Connection, mail: &RecoveryMail) -> Result<(), StoreErr
         result: None,
         run: None,
     };
+    let (role, session) = match &mail.to {
+        TaskHolder::Role { role_id } => (Some(role_id), None),
+        TaskHolder::Cli { session } => (None, Some(session)),
+    };
     connection.execute(
         "INSERT INTO messages (id, project_id, task_id, origin_installation_id, from_actor,
              to_role_id, to_session, kind, notice, text, sent_at, state)
-         VALUES (?1, ?2, NULL, (SELECT id FROM installation WHERE singleton = 1), ?3, ?4, NULL,
+         VALUES (?1, ?2, NULL, (SELECT id FROM installation WHERE singleton = 1), ?3, ?4, ?8,
              'notice', ?5, ?6, ?7, 'queued')",
         params![
             mail.id,
             mail.project_id,
             to_json(&TaskActor::Core)?,
-            mail.to_role_id,
+            role,
             to_json(&notice)?,
             mail.text,
             mail.at,
+            session,
         ],
     )?;
     Ok(())

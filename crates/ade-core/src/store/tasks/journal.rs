@@ -2,7 +2,10 @@ use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use super::*;
-use crate::wire::tasks::*;
+use crate::{
+    tasks::stop_text::{StopText, reason_name, subject_ref},
+    wire::tasks::*,
+};
 
 #[derive(Debug)]
 pub(crate) enum TaskWrite {
@@ -500,7 +503,15 @@ pub(in crate::store) fn remove_holders(
                 &assignment,
                 &crate::tasks::chain::end(reason, at),
             )?;
-            let n = assignment_event(connection, &task, &project, at, "withdrawn", &assignment)?;
+            let n = assignment_event(
+                connection,
+                &task,
+                &project,
+                at,
+                "withdrawn",
+                &assignment,
+                None,
+            )?;
             let notice = |recipient| Notice {
                 to: Some(recipient),
                 text: format!("{key}: {result}"),
@@ -540,6 +551,7 @@ fn assignment_event(
     at: Millis,
     kind: &str,
     assignment: &str,
+    worker_ended: Option<&TaskWorkerEnded>,
 ) -> Result<u64, StoreError> {
     connection.execute(
         "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
@@ -547,27 +559,71 @@ fn assignment_event(
     )?;
     unsigned(connection.query_row(
         "INSERT INTO task_events (task_id, project_id, kind, by_actor, at, data)
-         VALUES (?1, ?2, ?3, ?4, ?5, json_object('assignment_id', ?6)) RETURNING n",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING n",
         params![
             task,
             project,
             kind,
             to_json(&TaskActor::Core)?,
             at,
-            assignment
+            to_json(&TaskEventData {
+                assignment_id: Some(assignment.into()),
+                worker_ended: worker_ended.cloned(),
+                ..Default::default()
+            })?
         ],
         |row| row.get::<_, i64>(0),
     )?)
 }
 
+/// The round of the review that is given out or runs now.
+pub(in crate::store) fn review_round(
+    connection: &Connection,
+    task: &str,
+) -> Result<u64, StoreError> {
+    unsigned(connection.query_row(
+        "SELECT coalesce(max(round), 0) + 1 FROM review_receipts WHERE task_id = ?1",
+        [task],
+        |row| row.get::<_, i64>(0),
+    )?)
+}
+
+/// An open assignment whose generation ends.
+struct EndedWork {
+    id: String,
+    task: String,
+    project: String,
+    key: String,
+    purpose: TaskPurpose,
+    subject: Option<TaskSubject>,
+    prior: Option<TaskWorkerEnded>,
+    role: Option<String>,
+    dispatcher: Option<TaskHolder>,
+}
+
+fn ended_work(row: &Row<'_>) -> Result<EndedWork, StoreError> {
+    let by: TaskActor = from_json(row, "by_actor")?;
+    Ok(EndedWork {
+        id: row.get("id")?,
+        task: row.get("task_id")?,
+        project: row.get("project_id")?,
+        key: row.get("key")?,
+        purpose: from_text(row, "purpose")?,
+        subject: optional_json(row, "subject")?,
+        prior: optional_json(row, "worker_ended")?,
+        role: row.get("role")?,
+        dispatcher: holder(row.get("parent_role")?, row.get("parent_session")?)
+            .ok()
+            .or_else(|| crate::tasks::chain::actor_holder(&by)),
+    })
+}
+
 pub(in crate::store) fn end_generation(
     connection: &Connection,
     generation: &crate::store::GenerationRecord,
+    after: crate::store::AfterExit,
 ) -> Result<(), StoreError> {
-    use crate::{
-        store::EndReason,
-        wire::tasks::{TaskAssignmentEndReason, TaskWorkerEndedEvidence, TaskWorkerEndedReason},
-    };
+    use crate::store::{AfterExit, EndReason};
     let Some(at) = generation.ended_at else {
         return Ok(());
     };
@@ -577,77 +633,143 @@ pub(in crate::store) fn end_generation(
          WHERE g.terminal_id = ?1 AND g.n = ?2 AND g.state = 'spawning'
              AND o.op IN ('agent.start', 'task.dispatch') AND json_extract(o.scope, '$.task') IS NOT NULL",
         params![generation.terminal_id, number], |row| Ok(row.get(0)?))?;
-    let rows = read_many(connection,
-        "SELECT a.id, a.task_id, t.project_id, t.key, a.purpose, a.worker_ended,
-                p.role_id AS parent_role, p.session AS parent_session
+    let rows = read_many(
+        connection,
+        "SELECT a.id, a.task_id, t.project_id, t.key, a.purpose, a.subject, a.by_actor, a.worker_ended,
+                r.key AS role, p.role_id AS parent_role, p.session AS parent_session
          FROM assignment_generations g JOIN task_assignments a ON a.id = g.assignment_id
          JOIN tasks t ON t.id = a.task_id LEFT JOIN task_assignments p ON p.id = a.parent_id
+         LEFT JOIN roles r ON r.id = a.role_id
          WHERE g.terminal_id = ?1 AND g.generation = ?2 AND g.ended_at IS NULL AND a.ended_at IS NULL",
-        params![generation.terminal_id, number], |row| Ok((
-            row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?, from_text::<TaskPurpose>(row, "purpose")?,
-            optional_json::<TaskWorkerEnded>(row, "worker_ended")?,
-            row.get::<_, Option<String>>("parent_role")?, row.get::<_, Option<String>>("parent_session")?,
-        )))?;
+        params![generation.terminal_id, number],
+        ended_work,
+    )?;
     connection.execute(
         "UPDATE assignment_generations SET ended_at = ?3
          WHERE terminal_id = ?1 AND generation = ?2 AND ended_at IS NULL",
         params![generation.terminal_id, number, at],
     )?;
     super::mail::release_generation(connection, &generation.terminal_id, number, at)?;
-    for (id, task, project, key, purpose, prior, role, session) in rows {
-        let (kind, notice, result) = if start_failed.as_ref() == Some(&task) {
+    for work in rows {
+        let mut notice = TaskNotice {
+            event: TaskNoticeEvent::Withdrawn,
+            queued_dispatch_id: None,
+            error: None,
+            n: None,
+            subject: None,
+            assignment_id: Some(work.id.clone()),
+            receipt_id: None,
+            result: Some("start_failed".into()),
+            run: None,
+        };
+        let (kind, text, ended) = if start_failed.as_ref() == Some(&work.task) {
             finish_assignment(
                 connection,
-                &id,
+                &work.id,
                 &crate::tasks::chain::end(TaskAssignmentEndReason::StartFailed, at),
             )?;
-            ("withdrawn", TaskNoticeEvent::Withdrawn, "start_failed")
-        } else if matches!(purpose, TaskPurpose::Work | TaskPurpose::Review)
+            ("withdrawn", format!("{}: start_failed", work.key), None)
+        } else if matches!(work.purpose, TaskPurpose::Work | TaskPurpose::Review)
             && matches!(
                 generation.end_reason,
                 Some(EndReason::Exited | EndReason::CoreCrash | EndReason::Reboot)
             )
-            && !prior.is_some_and(|ended| ended.reason == TaskWorkerEndedReason::Exited)
+            && !work
+                .prior
+                .as_ref()
+                .is_some_and(|ended| ended.reason == TaskWorkerEndedReason::Exited)
         {
-            let ended = TaskWorkerEnded {
-                reason: TaskWorkerEndedReason::Exited,
-                evidence: TaskWorkerEndedEvidence::ProcessExit,
-                at: timestamp(at),
-            };
+            let ended = exited(at, after != AfterExit::Stays);
             connection.execute(
                 "UPDATE task_assignments SET worker_ended = ?2 WHERE id = ?1",
-                params![id, to_json(&ended)?],
+                params![work.id, to_json(&ended)?],
             )?;
-            ("worker_ended", TaskNoticeEvent::WorkerStopped, "exited")
+            // The recovery that made this attempt still decides about the same stop.
+            if after == AfterExit::SameStop {
+                continue;
+            }
+            let review = if work.purpose == TaskPurpose::Review {
+                notice.subject = work.subject.as_ref().map(subject_ref);
+                Some((review_round(connection, &work.task)?, work.subject.as_ref()))
+            } else {
+                None
+            };
+            let text = StopText {
+                key: &work.key,
+                role: work.role.as_deref().unwrap_or("the worker"),
+                ended: &ended,
+                since: at,
+                quiet_ms: 0,
+                review,
+            }
+            .text();
+            notice.event = TaskNoticeEvent::WorkerStopped;
+            notice.result = Some(reason_name(ended.reason));
+            ("worker_ended", text, Some(ended))
         } else {
             continue;
         };
-        let n = assignment_event(connection, &task, &project, at, kind, &id)?;
+        let n = assignment_event(
+            connection,
+            &work.task,
+            &work.project,
+            at,
+            kind,
+            &work.id,
+            ended.as_ref(),
+        )?;
         put_notice(
             connection,
-            &project,
-            &task,
+            &work.project,
+            &work.task,
             at,
             n,
             &Notice {
-                to: holder(role, session).ok(),
-                text: format!("{key}: {result}"),
+                to: work.dispatcher,
+                text,
                 event_index: 0,
-                data: TaskNotice {
-                    event: notice,
-                    queued_dispatch_id: None,
-                    error: None,
-                    n: None,
-                    subject: None,
-                    assignment_id: Some(id),
-                    receipt_id: None,
-                    result: Some(result.into()),
-                    run: None,
-                },
+                data: notice,
             },
         )?;
     }
+    Ok(())
+}
+
+fn exited(at: Millis, goes_on: bool) -> TaskWorkerEnded {
+    TaskWorkerEnded {
+        reason: TaskWorkerEndedReason::Exited,
+        evidence: TaskWorkerEndedEvidence::ProcessExit,
+        at: timestamp(at),
+        wait: None,
+        until: None,
+        goes_on: goes_on.then_some(true),
+        error: None,
+    }
+}
+
+/// Recovery gave up on this role: nothing says any more that its agent goes on. Its last attempt
+/// can have cleared the record of the stop, so an ended one gets it again. The notice of the
+/// failed recovery tells it, and no second one (tasks.md 2.4).
+pub(in crate::store) fn stays_stopped(
+    connection: &Connection,
+    role: &str,
+    at: Millis,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "UPDATE task_assignments SET worker_ended = json_remove(worker_ended, '$.goes_on')
+         WHERE role_id = ?1 AND ended_at IS NULL AND purpose IN ('work', 'review')
+             AND worker_ended IS NOT NULL",
+        [role],
+    )?;
+    connection.execute(
+        "UPDATE task_assignments SET worker_ended = ?2
+         WHERE role_id = ?1 AND ended_at IS NULL AND purpose IN ('work', 'review')
+             AND worker_ended IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM assignment_generations g
+                 WHERE g.assignment_id = task_assignments.id AND g.ended_at IS NULL
+             )",
+        params![role, to_json(&exited(at, false))?],
+    )?;
     Ok(())
 }
 
