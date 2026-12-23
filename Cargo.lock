@@ -98,6 +98,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "windows-sys 0.101.0",
  "zbus 6.6.0",
  "zeroize",

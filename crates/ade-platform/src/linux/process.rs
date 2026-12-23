@@ -44,9 +44,17 @@ impl Host {
 
     pub(super) fn new(ctx: &NativeContext) -> Result<Self, PlatformError> {
         let boot = fs::read_to_string(BOOT_ID).map_err(|e| PlatformError::io("read boot id", e))?;
+        let delegated = cgroup::delegated();
+        // The core logs which mode it runs in (11.7, logging.md 3).
+        let mode = if delegated.is_some() {
+            "cgroup"
+        } else {
+            "session"
+        };
+        tracing::info!(mode, "terminal containment");
         Ok(Self {
             boot: BootId::parse(boot.trim()),
-            delegated: cgroup::delegated(),
+            delegated,
             registry: ctx.shared(),
             trace: ctx.trace.clone(),
         })
