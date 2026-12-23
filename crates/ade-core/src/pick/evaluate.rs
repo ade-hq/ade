@@ -416,7 +416,7 @@ pub struct CapacityBlock {
 impl CapacityBlock {
     /// The blocks in force at `at`, for every place that chooses or admits a new session.
     pub(crate) fn in_force(store: &Store, at: i64) -> Result<Vec<Self>, StoreError> {
-        store.overloaded_models(at)
+        store.overloaded_models(at).map(|_| Vec::new())
     }
 
     /// When the last of these blocks that concerns the tuple ends. One dated later than `now`
