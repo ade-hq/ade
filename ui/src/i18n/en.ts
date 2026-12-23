@@ -2008,6 +2008,39 @@ export const en = {
         "a check stands still, neither the author nor the PM is running",
       approval: "a run waits for your approval",
     },
+    /** «Обзор» under what waits: each project's agents and limits in short. */
+    now: {
+      title: "Projects right now",
+      stands: (count: number) => `${numbers.format(count)} stuck`,
+      works: (count: number) => `${numbers.format(count)} working`,
+      idle: (count: number) => `${numbers.format(count)} idle`,
+      stopped: "stopped",
+      lost: "interrupted",
+      noTask: "no task",
+      tasksLoading: "reading tasks…",
+      tasksFailed: "tasks not read",
+      openProject: "Open project",
+      openLimits: "Open the project’s limits",
+      left: (percent: string) => `${percent} left`,
+      reached: "limit reached",
+      unknown: "limit unknown",
+      noAccounts: "no accounts",
+      limitLoading: "reading limit…",
+      others: (count: number) => `${numbers.format(count)} more`,
+      othersUnknown: (count: number) => `${numbers.format(count)} unknown`,
+      withoutAgents: (count: number) =>
+        `No agents: ${counted(count, {
+          one: "project",
+          few: "projects",
+          many: "projects",
+          other: "projects",
+        })}`,
+      noProjects: "No projects yet.",
+      /** Around the link to the section «Проекты». */
+      createIn: { before: "Create one in ", after: "." },
+      away: "No connection to the adehq core. Who is doing what is unknown for now.",
+      loading: "Loading projects…",
+    },
     /** The count in the left panel, as it is read out. */
     count: (count: number) => `Waiting for you: ${count}`,
     countFailed: (count: number) =>

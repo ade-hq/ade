@@ -301,6 +301,54 @@ test("red CI leaves with its cause, and nobody asks for the task itself", async 
   reads.close();
 });
 
+test("a task that is handed on, renamed or closed is read again", async () => {
+  const holder = (role_id: string) => ({
+    holder: { kind: "role", role_id },
+    assignment_id: "assignment",
+    purpose: "work",
+  });
+  let task: Record<string, unknown> = {
+    id: taskId,
+    project_id: projectId,
+    state: "open",
+    step: "work",
+    title: "First title",
+    holder: holder("lead"),
+    head: null,
+  };
+  const core = fakeCore({
+    "mail.list": () => ({ messages: [], next: null }),
+    "task.list": () => ({
+      tasks: task.state === "open" ? [task] : [],
+      next: null,
+    }),
+  });
+  const reads = openProjectReads(
+    core.client,
+    projectId,
+    { proposals: false, tasks: true },
+    queues(),
+  );
+  const rows = () => reads.tasks?.latest().rows;
+  await expect.poll(rows).toMatchObject([{ holder: holder("lead") }]);
+
+  const change = (next: object) => {
+    task = { ...task, ...next };
+    core.publish("task.updated", { task, event: null });
+  };
+  change({ holder: holder("worker") });
+  await expect.poll(rows).toMatchObject([{ holder: holder("worker") }]);
+  change({ title: "Second title" });
+  await expect.poll(rows).toMatchObject([{ title: "Second title" }]);
+  // Nothing «Обзор» shows has changed.
+  const asked = core.asked.length;
+  change({ updated_at: "2026-12-23T06:00:00.000Z", comment_count: 3 });
+  expect(core.asked).toHaveLength(asked);
+  change({ state: "closed", holder: null });
+  await expect.poll(rows).toEqual([]);
+  reads.close();
+});
+
 test("65 projects stay within the core's limit of requests, and a closed one asks nothing", async () => {
   const limit = 64;
   const subscribed: unknown[] = [];

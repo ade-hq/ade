@@ -1,0 +1,250 @@
+/* «Сейчас в проектах»: a row per project. A wide card has three columns, the
+   counts under the project's name; a phone has the name and what is left on
+   one line and the agents under it. The card's own frame is in waiting.css. */
+
+.project-summary {
+  container-type: inline-size;
+}
+
+.project-now-rows,
+.project-now-names {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.project-now-names[hidden] {
+  display: none;
+}
+
+.project-now {
+  display: grid;
+  grid-template:
+    "name limit"
+    "lines lines"
+    / minmax(0, 1fr) auto;
+  column-gap: var(--space-3);
+  padding-block: var(--space-1);
+  border-block-start: 1px solid var(--border);
+}
+
+.project-now-name,
+.project-now-limit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  min-block-size: var(--touch-target);
+  color: var(--text);
+  font-size: var(--text-sm);
+  text-decoration: none;
+}
+
+.project-now-name {
+  grid-area: name;
+}
+
+.project-now-project {
+  overflow: hidden;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-now-counts,
+.project-now-basis {
+  display: none;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.project-now-limit {
+  grid-area: limit;
+}
+
+.project-now-left {
+  white-space: nowrap;
+}
+
+/* Who stands, who works */
+
+.project-now-lines {
+  grid-area: lines;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+
+.project-now-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  gap: var(--space-2);
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  font-weight: 400;
+  text-align: start;
+}
+
+.project-now-line[data-line="stands"] .state-dot {
+  background: var(--warn);
+}
+
+.project-now-line[data-line="works"] .state-dot {
+  background: var(--ok);
+}
+
+/* The reason is never cut: it goes under a name that leaves it no room. */
+.project-now-said {
+  display: flex;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+}
+
+.project-now-lead,
+.project-now-who {
+  display: flex;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+:is(.project-now-count[data-beside], .project-now-who, .project-now-key) {
+  margin-inline-end: 0.3em;
+}
+
+/* Of a task only the title is cut. */
+.project-now-said[data-task] {
+  flex-wrap: nowrap;
+}
+
+.project-now-count,
+.project-now-key {
+  flex: none;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.project-now-said[data-task] .project-now-lead {
+  flex: none;
+  max-inline-size: 60%;
+}
+
+.project-now-agent,
+.project-now-title,
+.project-now-account {
+  overflow: hidden;
+  min-inline-size: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-now-title {
+  flex: 1 1 0;
+}
+
+.project-now-why {
+  min-inline-size: 0;
+}
+
+/* What is left, and by which window of which account */
+
+.project-now-window,
+.project-now-others {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* The projects without agents */
+
+.project-now-without {
+  border-block-start: 1px solid var(--border);
+}
+
+.project-now-fold {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  inline-size: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 400;
+  text-align: start;
+}
+
+.project-now-fold .chevron {
+  display: inline-flex;
+  transition: transform var(--press);
+}
+
+.project-now-fold .chevron .icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+.project-now-fold[aria-expanded="true"] .chevron {
+  transform: rotate(180deg);
+}
+
+/* Instead of the rows, or the reason why the limits are not known */
+
+.project-now-note {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: break-word;
+}
+
+.project-now-note a {
+  color: var(--accent-text);
+}
+
+@media (hover: hover) {
+  :is(.project-now-name, .project-now-limit):hover
+    :is(.project-now-project, .project-now-left) {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+}
+
+@container (min-width: 34rem) {
+  .project-now {
+    grid-template: "name lines limit" / 10rem minmax(0, 1fr) 12rem;
+    column-gap: var(--space-4);
+    padding-block: var(--space-2);
+  }
+
+  .project-now-name,
+  .project-now-limit,
+  .project-now-line {
+    align-content: start;
+    min-block-size: 1.5rem;
+  }
+
+  .project-now-line,
+  .project-now-name,
+  .project-now-limit {
+    padding-block: 0.125rem;
+  }
+
+  .project-now-counts {
+    display: block;
+  }
+
+  .project-now-basis {
+    display: flex;
+    column-gap: 0.3em;
+  }
+
+  .project-now-said[data-task] .project-now-lead {
+    max-inline-size: 45%;
+  }
+
+  /* The count stands under the project's name. */
+  .project-now-count[data-beside] {
+    display: none;
+  }
+}

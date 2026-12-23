@@ -121,16 +121,7 @@ export function leadingAgentTerminal(terminals: readonly Common_Terminal[]) {
       (terminal.state === "starting" || terminal.state === "running") &&
       terminal.agent?.state !== "ended",
   );
-  return (
-    activeRole ??
-    ordered.find(
-      (terminal) =>
-        terminal.state === "running" &&
-        !terminal.agent &&
-        terminal.hand_session?.client,
-    ) ??
-    roles[0]
-  );
+  return activeRole ?? ordered.find(runsByHand) ?? roles[0];
 }
 
 /** The tab that has waited for the owner the longest, whatever its role. */
@@ -139,6 +130,20 @@ export function longestWaiting(terminals: readonly Common_Terminal[]) {
   return waiting.sort((a, b) =>
     a.waits!.since.localeCompare(b.waits!.since),
   )[0];
+}
+
+/** A session started by hand in a terminal, outside every role. */
+export const runsByHand = (terminal: Common_Terminal): boolean =>
+  terminal.state === "running" &&
+  !terminal.agent &&
+  Boolean(terminal.hand_session?.client);
+
+/** The short word for what a tab waits with; a refused move may be a hold. */
+export function waitWord(terminal: Common_Terminal): ProjectAgent["waits"] {
+  const reason = terminal.waits?.reason;
+  if (reason !== "move_blocked") return reason;
+  if (holdEnded(terminal)) return "hold_ended";
+  return blockedByHold(terminal) ? "account_held" : reason;
 }
 
 /** What the project's card says: a role that waits comes before the leading one. */
@@ -154,17 +159,8 @@ export function leadingAgent(
   return {
     client: agent.client,
     state: chosen.state === "lost" ? "unknown" : agent.state,
-    ...(waiting?.waits
-      ? {
-          waits:
-            waiting.waits.reason !== "move_blocked"
-              ? waiting.waits.reason
-              : holdEnded(waiting)
-                ? ("hold_ended" as const)
-                : blockedByHold(waiting)
-                  ? ("account_held" as const)
-                  : waiting.waits.reason,
-        }
+    ...(waiting
+      ? { waits: waitWord(waiting) }
       : awaitsFirstMessage(chosen)
         ? { firstMessage: true as const }
         : {}),
