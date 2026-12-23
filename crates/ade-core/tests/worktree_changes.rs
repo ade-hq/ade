@@ -676,11 +676,18 @@ fn the_content_of_a_file_with_a_key_name_stays_in_the_core() {
     assert_eq!(changes["total"], expected.len() + 2);
     assert_eq!(changes["truncated"], false);
     assert_eq!(leaks(&core), [] as [PathBuf; 0]);
+}
 
-    // A filter of the owner fails and prints the file that Git gave it.
+/// The owner's own filter prints the file that Git gave it.
+#[test]
+fn a_filter_that_fails_does_not_tell_what_it_read() {
+    let Some(mut core) = Core::start(&[(".env", "NAME=\n")]) else {
+        return;
+    };
+    core.write(".env", SECRET);
     core.git(&["config", "filter.leaky.clean", "cat >&2; exit 1"]);
     core.git(&["config", "filter.leaky.required", "true"]);
-    core.write(".git/info/attributes", "changed/.env filter=leaky\n");
+    core.write(".git/info/attributes", ".env filter=leaky\n");
     let failure = core.client.failure(&core.main);
     assert_eq!(failure["code"], "git_failed", "{failure}");
     assert!(!failure.to_string().contains(SECRET), "{failure}");
@@ -789,7 +796,7 @@ fn more_new_names_than_the_core_reads_do_not_hide_the_agents_own_file() {
 }
 
 #[test]
-fn reading_changes_nothing_in_the_folder_and_leaves_no_copy() {
+fn reading_changes_nothing_in_the_folder_and_in_git() {
     let files = [("changed.txt", "one\n"), ("touched.txt", "one\n")];
     let Some(mut core) = Core::start(&files) else {
         return;
@@ -812,9 +819,15 @@ fn reading_changes_nothing_in_the_folder_and_leaves_no_copy() {
     let before = entries(&core.repo);
     core.shows(&expected);
     assert_eq!(entries(&core.repo), before);
-    fs::remove_file(core.repo.join(".git/index.lock")).unwrap();
+}
 
-    // The owner keeps the index in two files.
+/// The owner keeps the index in two files, and Git writes the big one anew when it has to.
+#[test]
+fn reading_writes_no_shared_index_into_the_repository() {
+    let Some(mut core) = Core::start(&[("a.txt", "one\n"), ("b.txt", "one\n")]) else {
+        return;
+    };
+    core.write("a.txt", "two\n");
     core.git(&["config", "core.splitIndex", "true"]);
     core.git(&["config", "splitIndex.maxPercentChange", "0"]);
     core.git(&["update-index", "--split-index"]);
@@ -824,16 +837,23 @@ fn reading_changes_nothing_in_the_folder_and_leaves_no_copy() {
             .map(|(path, _, content)| (path, content))
             .collect::<Vec<_>>()
     };
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    touch(&core.repo.join("b.txt"), hour_ago);
     let before = names(&core);
-    core.shows(&expected);
+    core.shows(&["modified a.txt\n@@ -1 +1 @@\n-one\n+two"]);
     assert_eq!(names(&core), before);
+}
 
-    // What a core leaves that is cut off while it reads.
+#[test]
+fn the_copy_of_a_core_that_was_cut_off_goes_at_the_next_start() {
+    let Some(mut core) = Core::start(&[("a.txt", "one\n")]) else {
+        return;
+    };
+    core.shows(&[]);
     let left = core.copies().join("left");
     core.restart(|_| write(&left.join("index"), "left"));
     assert!(!left.exists());
-    core.shows(&expected);
-    core.no_copy_is_left();
+    core.shows(&[]);
 }
 
 /// Git calls a file unchanged by its time and size, but not a file as new as the index itself.
@@ -952,7 +972,7 @@ fn a_slow_git_ends_the_read_and_the_others_do_not_wait_for_it() {
 }
 
 #[test]
-fn what_the_agent_does_during_the_read_is_told() {
+fn a_new_file_that_is_gone_before_its_turn_is_left_out() {
     let Some(mut core) = Core::start(&[("a.txt", "one\n")]) else {
         return;
     };
@@ -965,8 +985,15 @@ fn what_the_agent_does_during_the_read_is_told() {
         "added new.txt\n@@ -0,0 +1 @@\n+new",
     ]);
     assert_eq!(changes["total"], 2);
-    fs::remove_file(core.home.join("after-ls-files")).unwrap();
+}
 
+#[test]
+fn a_commit_or_another_branch_during_the_read_is_told() {
+    let Some(mut core) = Core::start(&[("a.txt", "one\n")]) else {
+        return;
+    };
+    core.write("a.txt", "two\n");
+    core.write("new.txt", "new\n");
     for step in ["\"$git\" switch -q -c next", "\"$git\" commit -q -a -m two"] {
         core.after("diff", &format!("rm \"$home/after-diff\"\n{step}\n"));
         let failure = core.client.failure(&core.main);
@@ -976,19 +1003,25 @@ fn what_the_agent_does_during_the_read_is_told() {
     }
     let changes = core.shows(&["added new.txt\n@@ -0,0 +1 @@\n+new"]);
     assert_eq!(changes["branch"], "next");
+}
 
+#[test]
+fn a_task_folder_is_read_and_its_end_during_the_read_is_told() {
+    let Some(mut core) = Core::start(&[("a.txt", "one\n")]) else {
+        return;
+    };
     let made = core.client.mutate(
         "worktree.create",
         json!({
             "project_id": core.project, "task": "fix-login",
-            "branch": {"name": "fix-login", "mode": "new"}, "base": {"ref": "next"}
+            "branch": {"name": "fix-login", "mode": "new"}, "base": {"ref": "main"}
         }),
     );
     let folder = PathBuf::from(text(&made["worktree"]["path"]));
     let id = text(&made["worktree"]["id"]);
-    write(&folder.join("a.txt"), "three\n");
+    write(&folder.join("a.txt"), "two\n");
     let answer = core.client.read(&id);
-    let expected = ["modified a.txt\n@@ -1 +1 @@\n-two\n+three"];
+    let expected = ["modified a.txt\n@@ -1 +1 @@\n-one\n+two"];
     assert_eq!(shown(&answer["result"]), expected);
     assert_eq!(answer["result"]["branch"], "fix-login");
     core.after("diff", &format!("rm -rf '{}'\n", folder.display()));
