@@ -1854,6 +1854,15 @@ pub(crate) mod tests_hook {
             }
         }
 
+        /// Whether a request parks at the gate within `bound`.
+        pub(crate) fn parks_within(&self, bound: std::time::Duration) -> bool {
+            let state = self.state.lock().expect("gate poisoned");
+            let waited = self
+                .changed
+                .wait_timeout_while(state, bound, |state| !state.0);
+            waited.expect("gate poisoned").0.0
+        }
+
         pub(crate) fn open(&self) {
             self.state.lock().expect("gate poisoned").1 = true;
             self.changed.notify_all();
@@ -1873,7 +1882,8 @@ pub(crate) mod tests_hook {
     static REDRAW: Mutex<Option<(u16, u64)>> = Mutex::new(None);
     static SETTLE: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
     static INSTALL: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
-    static RESTART: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
+    /// One for each terminal: the cases that park a restart run side by side.
+    static RESTARTS: Mutex<Vec<(String, Arc<Gate>)>> = Mutex::new(Vec::new());
 
     /// Parks the first request that is about to apply a size of exactly `cols`
     /// columns, until `Gate::open`.
@@ -1935,17 +1945,16 @@ pub(crate) mod tests_hook {
     /// Parks the core's own restart of this terminal after its last check and before its stop.
     pub(crate) fn park_restart_of(terminal: &str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
-        *RESTART.lock().expect("gate poisoned") = Some((terminal.to_owned(), gate.clone()));
+        let mut parked = RESTARTS.lock().expect("gate poisoned");
+        parked.push((terminal.to_owned(), gate.clone()));
         gate
     }
 
     pub(super) fn before_restart_stop(terminal: &str) {
         let gate = {
-            let mut slot = RESTART.lock().expect("gate poisoned");
-            match slot.as_ref() {
-                Some((id, _)) if id == terminal => slot.take().map(|(_, gate)| gate),
-                _ => None,
-            }
+            let mut parked = RESTARTS.lock().expect("gate poisoned");
+            let at = parked.iter().position(|(id, _)| id == terminal);
+            at.map(|at| parked.swap_remove(at).1)
         };
         if let Some(gate) = gate {
             gate.park();

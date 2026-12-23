@@ -1,7 +1,7 @@
 //! adehq restarts a role in a terminal by itself after its limit has reset, unless something
 //! stands in the way (docs/contracts/recovery.md, a terminal: a restart).
 use super::*;
-use crate::pty::tests_hook::park_restart_of;
+use crate::pty::tests_hook::{Gate, park_restart_of};
 
 /// The commands that the turns of the fixture's Claude start.
 struct Commands {
@@ -277,6 +277,26 @@ fn types(core: &Core, role: &Role, data: &[u8]) {
     core.service().pty.test_type(terminal, data);
 }
 
+/// The core's own restart of the role, held between its last check and its stop. A case that fails
+/// lets it go on, since the core cannot stop before that.
+struct Parked(Arc<Gate>);
+
+impl Parked {
+    fn of(role: &Role) -> Self {
+        Self(park_restart_of(role.terminal["id"].as_str().unwrap()))
+    }
+
+    fn arrives(&self) {
+        assert!(self.0.parks_within(BOUND), "waiting for the restart");
+    }
+}
+
+impl Drop for Parked {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
 /// Each step puts the next obstacle in place before it takes the last one away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn whatever_stands_in_the_way_at_the_role_holds_the_restart_back_alone() {
@@ -507,15 +527,27 @@ async fn a_list_of_processes_that_is_not_whole_holds_the_restart_back() {
     held_back(&core, &mut owner, &pair, &role, "background_unknown").await;
 }
 
-/// An open `event.wait` of the role, asked for by this process.
+/// An open `event.wait` of the role, asked for by this process. It is the longest one there is.
 async fn waits_for_mail(core: &Core, role: &Role, pid: u32) -> Client {
     let auth = json!({"scheme": "role-capability", "proof": read_proof(&role.launch)});
     let (mut client, _) = core.hello(pid, Some(auth), FEATURES).await;
-    let args = json!({"for": [{"kind": "mail"}], "wait_ms": 600_000});
+    let args = json!({"for": [{"kind": "mail"}], "wait_ms": 60_000});
     client
         .send(&json!({"t": "req", "id": 1, "op": "event.wait", "args": args}))
         .await;
-    client
+    let service = core.service();
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let generation = role.terminal["generation"].as_u64().unwrap();
+    let until = Instant::now() + BOUND;
+    loop {
+        let open = service.mail.waits.calls(terminal, generation);
+        let peers = service.control_roles.peers(terminal, generation, &open);
+        if peers.contains(&pid) {
+            return client;
+        }
+        assert!(Instant::now() < until, "no wait: {}", client.read().await);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// A lead has one open at all times: it would never come back otherwise. The line that the
@@ -566,11 +598,11 @@ async fn a_key_between_the_last_check_and_the_stop_leaves_the_agent_running() {
     let (core, _vendor, mut owner, pair) = fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
-    let stop = park_restart_of(role.terminal["id"].as_str().unwrap());
+    let stop = Parked::of(&role);
     has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
-    stop.wait_parked();
+    stop.arrives();
     types(&core, &role, b"h");
-    stop.open();
+    drop(stop);
     held_back(&core, &mut owner, &pair, &role, "typed").await;
     assert!(lines(&core, &role).is_empty());
     assert_eq!(ended(&core, &role, 1), None);
@@ -613,11 +645,11 @@ async fn a_start_that_is_refused_after_the_stop_is_left_to_the_recovery() {
     let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
-    let stop = park_restart_of(role.terminal["id"].as_str().unwrap());
+    let stop = Parked::of(&role);
     has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
-    stop.wait_parked();
+    stop.arrives();
     account(&core, &pair.first, "limit_ceiling_percent", Some("1"));
-    stop.open();
+    drop(stop);
     wait("the recovery", || {
         (episodes(&core, &role) == 1).then_some(())
     })
@@ -637,14 +669,14 @@ async fn a_start_that_fails_after_the_stop_is_left_to_the_recovery() {
     let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
-    let terminal = role.terminal["id"].as_str().unwrap().to_owned();
-    let stop = park_restart_of(&terminal);
+    let stop = Parked::of(&role);
     has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
-    stop.wait_parked();
+    stop.arrives();
     // Where the next generation keeps its settings.
     let state = core.service().platform.paths.dirs().state.clone();
-    fs::write(state.join("agents").join(&terminal).join("2"), "taken").unwrap();
-    stop.open();
+    let terminal = role.terminal["id"].as_str().unwrap();
+    fs::write(state.join("agents").join(terminal).join("2"), "taken").unwrap();
+    drop(stop);
     let role = goes_on_as(&core, role, 3);
     assert_eq!(ended(&core, &role, 1).as_deref(), Some("core_stop"));
     assert_eq!(ended(&core, &role, 2).as_deref(), Some("spawn_failed"));
@@ -680,6 +712,12 @@ async fn each_reset_gives_one_restart() {
     let role = limited_again(&core, role).await;
     has_room(&core, &pair, &role, reset).await;
     held_back(&core, &mut owner, &pair, &role, "already_restarted").await;
+    // The first restart was just after its reset, and the next reset came later.
+    let moved = core.db().execute(
+        "UPDATE recovery_history SET at = ?2 WHERE role_id = ?1",
+        params![role.id.as_str(), reset + MINUTE],
+    );
+    assert!(moved.unwrap() > 0);
     let next = reset + 10 * MINUTE;
     has_room(&core, &pair, &role, next).await;
     restarted(&core, role, next).await;
