@@ -1326,5 +1326,30 @@ for (const width of [390, 1440])
     await shot(page, {
       path: info.outputPath(`ade-565-new-role-picked-ru-${width}.png`),
     });
+    if (width === 1440) {
+      // The list of accounts has just closed: the fields below stay side by side.
+      const { answerLanguage, rolePermission, worktreeSandbox } = catalogs.ru;
+      const boxes = await Promise.all(
+        [worktreeSandbox.label, answerLanguage.label, rolePermission.label].map(
+          async (name) =>
+            (await form
+              .getByRole("combobox", { name, exact: true })
+              .boundingBox())!,
+        ),
+      );
+      const dialogue = (await form
+        .getByText(catalogs.ru.terminal.dialogue.composer.enable, {
+          exact: true,
+        })
+        .boundingBox())!;
+      for (const [index, box] of boxes.entries()) {
+        const before = boxes[index - 1];
+        if (before) {
+          expect(Math.abs(box.y - before.y)).toBeLessThan(2);
+          expect(box.x).toBeGreaterThanOrEqual(before.x + before.width);
+        }
+        expect(box.y + box.height).toBeLessThanOrEqual(dialogue.y);
+      }
+    }
     expect(await view.changed()).toEqual([]);
   });
