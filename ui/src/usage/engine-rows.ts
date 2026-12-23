@@ -83,9 +83,19 @@ export function engineOffer(row: EngineRow): EngineOffer {
   return {
     install: row.install === "not_installed" && !busy ? path(true) : null,
     cancel: installs && row.progress?.phase !== "cancelling",
-    run: built && !running && !busy ? path(!row.placement?.refusal) : null,
+    run: built && !running && !busy ? path(onCard(row.placement)) : null,
     stop: running && !busy,
   };
+}
+
+/**
+ * True when a run may use the card: no placement refusal, and the saved
+ * request is not the CPU. A start on the CPU saves an empty device list, and a
+ * run on the card sends no placement, so it would start on the CPU again
+ * (local-engines.md 1.3, ADE-24).
+ */
+function onCard(placement: EnginePlacement | undefined) {
+  return !placement?.refusal && placement?.requested?.devices.length !== 0;
 }
 
 function samePlacement(first: Placement, second: Placement) {

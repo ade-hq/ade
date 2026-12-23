@@ -78,6 +78,10 @@ function differing(placement: EnginePlacement) {
     : undefined;
 }
 
+/**
+ * The id of a row's name, and the key of its list item: each poll brings new
+ * row objects, and the item keeps the chosen model and focus (ADE-24).
+ */
 function rowId(row: EngineRow) {
   return `engine-${row.engine}-${row.backend ?? "none"}`;
 }
@@ -91,7 +95,7 @@ function RowMetadata(props: { row: EngineRow; brief?: boolean }) {
         {text.install[props.row.install]}
       </span>
       <Show when={!props.brief && props.row.version}>
-        {(version) => <span>{text.version(version())}</span>}
+        {(version) => <span data-version="">{text.version(version())}</span>}
       </Show>
       <Show
         when={props.row.transition}
@@ -418,10 +422,10 @@ export function Engines(props: {
         <h3 id="engines-title">{text.title}</h3>
         <p class="muted engines-intro">{text.intro}</p>
         <ul class="engines-rows">
-          <For each={rows()}>
+          <For each={rows()} keyed={rowId}>
             {(row) => (
               <EngineItem
-                row={row}
+                row={row()}
                 devices={props.devices ?? []}
                 size={props.size}
                 models={props.models}
@@ -487,10 +491,10 @@ export function SimpleEngines(props: {
   return (
     <Show when={rows().length}>
       <ul class="engines-rows engines-simple">
-        <For each={rows()}>
+        <For each={rows()} keyed={rowId}>
           {(row) => (
             <EngineItem
-              row={row}
+              row={row()}
               devices={props.devices ?? []}
               size={props.size}
             />

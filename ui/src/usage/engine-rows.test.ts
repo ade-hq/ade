@@ -58,17 +58,36 @@ test("a row without live GPU evidence offers only its CPU path, and nothing with
 });
 
 test("a refused row offers no command at all", () => {
-  for (const code of ["no_adapter", "no_package", "kfd_access"] as const) {
-    expect(
-      engineOffer(
-        row({
-          gpu: "verified",
-          cpu_fallback: true,
-          install: "installed",
-          refusal: { code },
-        }),
-      ),
-    ).toEqual({ install: null, cancel: false, run: null, stop: false });
+  const ready = { gpu: "verified", cpu_fallback: true } as const;
+  // Without the refusal, each row offers the command beside it.
+  const offered = [
+    [row({ ...ready, install: "installed" }), "run"],
+    [row(ready), "install"],
+    [
+      row({
+        ...ready,
+        install: "installing",
+        progress: {
+          phase: "downloading",
+          downloaded_bytes: 1_200_000_000,
+          total_bytes: 4_800_000_000,
+          failure: null,
+        },
+      }),
+      "cancel",
+    ],
+    [row({ ...ready, install: "installed", process: "running" }), "stop"],
+  ] as const;
+  for (const [each, command] of offered) {
+    expect(engineOffer(each)[command]).toBeTruthy();
+    for (const code of ["no_adapter", "no_package", "kfd_access"] as const) {
+      expect(engineOffer({ ...each, refusal: { code } })).toEqual({
+        install: null,
+        cancel: false,
+        run: null,
+        stop: false,
+      });
+    }
   }
 });
 
@@ -86,6 +105,32 @@ test("a refused placement keeps the run on the card away and leaves the CPU path
   });
   expect(engineOffer(refused).run).toBeNull();
   expect(engineOffer({ ...refused, cpu_fallback: true }).run).toBe("cpu");
+});
+
+test("a row last started on the CPU runs on the CPU again, even when verified on the card", () => {
+  const saved = row({
+    engine: "vllm",
+    backend: "rocm",
+    gpu: "verified",
+    cpu_fallback: true,
+    install: "installed",
+    placement: {
+      requested: { devices: [], tensor_parallel: null },
+      effective: null,
+      refusal: null,
+    },
+  });
+  expect(engineOffer(saved).run).toBe("cpu");
+  expect(
+    engineOffer({
+      ...saved,
+      placement: {
+        requested: { devices: ["pci:0000:03:00.0"], tensor_parallel: 1 },
+        effective: null,
+        refusal: null,
+      },
+    }).run,
+  ).toBe("accelerated");
 });
 
 test("requested and effective placements differ only when their devices or ranks differ", () => {
