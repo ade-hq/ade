@@ -179,7 +179,7 @@ impl Service {
     ) -> std::result::Result<Outcome, ProjectionError> {
         let lock = self.accounts.projections.lock(&home.account_id);
         let finder = self.accounts.projections.finder(&self.platform);
-        let core = std::env::current_exe()
+        let core = ade_platform::own_exe()
             .map_err(|_| ProjectionError::new(crate::homes::Reason::Io, "core"))?;
         let git = RunnerGit(&self.git);
         // Only a generation reads the projects; the drift check runs under the store's lock.
@@ -211,7 +211,7 @@ impl Service {
             },
             memory,
             seam: &NoSeam,
-            core: &core,
+            core,
         };
         let before = service::run(&ctx, home, Action::Get).ok();
         let outcome = service::run(&ctx, home, action);

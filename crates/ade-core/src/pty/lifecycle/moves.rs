@@ -1694,6 +1694,8 @@ impl Run {
         if self.record.state != MoveState::Stopping {
             self.enter(MoveState::Stopping)?;
         }
+        // The start would refuse this too, but then the agent has already ended.
+        crate::agents::own_program::forwarder(&self.service).map_err(Exit::Failed)?;
         let operations = self.manager().project_role_operations(&self.project);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = self

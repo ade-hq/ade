@@ -503,6 +503,8 @@ export const en = {
         "This window is a development build working with the installed core. There is no need to restart the core from here.",
       reopen:
         "There is no core of this window's build next to it. Close this window and open the installed adehq again; the core keeps running.",
+      replaced:
+        "The adehq files were updated, but the core still runs from the earlier build, so a new agent could not report what it is doing. Press “Restart core” at the top of the adehq window on the computer. If the button is not there, close the window and open adehq again.",
       failed: "The core did not restart.",
       reconnect: "Reconnect",
       incomplete: (reason: "timeout" | "other_build", build: string | null) =>

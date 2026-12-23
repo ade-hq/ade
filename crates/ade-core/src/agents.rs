@@ -1,11 +1,12 @@
 //! The agent CLI forwarder and the core's local report intake.
 
 use std::{
+    collections::HashSet,
     ffi::OsString,
     io::{self, Read, stdin},
     process::{Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -21,6 +22,7 @@ pub(crate) mod managed;
 pub mod mcp;
 pub mod memory;
 pub(crate) mod opencode;
+pub(crate) mod own_program;
 pub(crate) mod qwen;
 pub(crate) mod waits;
 
@@ -538,11 +540,26 @@ impl ReportOutcome {
 #[derive(Default)]
 pub(crate) struct ReportDiagnostics {
     counts: [AtomicU64; ReportOutcome::StoreUnavailable as usize + 1],
+    /// The terminal ids of the test reports `own_program` waits for.
+    awaited: Mutex<HashSet<String>>,
 }
 
 impl ReportDiagnostics {
     pub(crate) fn record(&self, outcome: ReportOutcome) {
         self.counts[outcome as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn await_test(&self, id: &str) {
+        let mut awaited = self.awaited.lock().expect("test reports poisoned");
+        awaited.insert(id.to_owned());
+    }
+
+    /// Ends the wait for `id`. False when nothing waited for it, or no longer.
+    fn end_test(&self, id: &str) -> bool {
+        self.awaited
+            .lock()
+            .expect("test reports poisoned")
+            .remove(id)
     }
 }
 
@@ -563,6 +580,9 @@ impl Service {
             return;
         };
         let args = report.args;
+        if self.adapter_reports.end_test(&args.terminal_id) {
+            return;
+        }
         if generation.is_some_and(|(terminal, generation)| {
             *terminal != args.terminal_id || *generation != args.generation
         }) {

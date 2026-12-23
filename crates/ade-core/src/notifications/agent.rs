@@ -162,6 +162,11 @@ impl Agent {
         })
     }
 
+    /// Whether ADE put its hooks into this launch.
+    pub(crate) fn has_hook(&self) -> bool {
+        self.hook.is_some()
+    }
+
     pub(crate) fn input(&self) {
         let mut activity = self.activity.lock().expect("agent activity poisoned");
         activity.episode.record(Signal::Active);
@@ -503,7 +508,7 @@ fn install_hook(
     spec: &mut LaunchSpec,
     client: AccountClient,
 ) -> Option<InstalledHook> {
-    let executable = std::env::current_exe().ok()?;
+    let executable = ade_platform::own_exe().ok()?;
     let executable = executable.to_str()?;
     let mut hook = InstalledHook { settings: None };
     match client {

@@ -663,6 +663,10 @@ impl Manager {
                     })
             })
             .and_then(|()| {
+                // A role's launch asked this when it was planned.
+                if role.is_none() && agent.as_ref().is_some_and(|agent| agent.has_hook()) {
+                    crate::agents::own_program::forwarder(service)?;
+                }
                 // Test build only: the spawn fails, as a missing program would (projects.md 7.2).
                 if crate::projects::create::fault::fails("spawn") {
                     return Err(error(
@@ -1892,7 +1896,7 @@ fn prepare_sandbox(
     paths
         .ensure_private_dir(&directory)
         .map_err(spawn_failure)?;
-    let mut executables = vec![std::env::current_exe().map_err(sandbox_io)?];
+    let mut executables = vec![ade_platform::own_exe().map_err(sandbox_io)?.to_owned()];
     if let Some(cli) = spec.env.get(OsStr::new("ADE_CLI")) {
         executables.push(PathBuf::from(cli));
     }
