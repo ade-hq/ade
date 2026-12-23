@@ -13,6 +13,7 @@ pub(crate) mod locale;
 mod machine;
 #[cfg(feature = "window")]
 pub(crate) mod message;
+pub(crate) mod notices;
 mod paths;
 pub(crate) use paths::path_for_file;
 mod process;
