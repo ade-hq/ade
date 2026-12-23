@@ -1004,6 +1004,17 @@ mod tests {
         assert_eq!(expand_variables("cost $ 5 $", &env), "cost $ 5 $");
     }
 
+    /// `path`, written with a root and no drive, as Node's `path.resolve` reads it from `cwd`: on
+    /// Windows it keeps the drive of `cwd`; elsewhere it is the path as written.
+    fn rooted(cwd: &Path, path: &str) -> PathBuf {
+        let mut rooted: PathBuf = cwd
+            .components()
+            .take_while(|part| matches!(part, std::path::Component::Prefix(_)))
+            .collect();
+        rooted.push(path);
+        rooted
+    }
+
     /// Adapter review B3: the order of qw-src `getRuntimeBaseDir` and `setRuntimeBaseDir`.
     #[test]
     fn the_runtime_directory_follows_the_environment_then_the_settings_then_the_home() {
@@ -1032,21 +1043,21 @@ mod tests {
 
         // The settings, lowest layer first: system defaults, user, workspace, system. A value
         // with a root and no drive resolves as Node's `path.resolve` does: on Windows it takes
-        // the drive of the working directory, so the expected path is joined to `cwd`.
+        // the drive of the working directory, so the expected path keeps the drive of `cwd`.
         setting(&defaults, "/from/defaults");
-        assert_eq!(dir(&env, Some(&account)), cwd.join("/from/defaults"));
+        assert_eq!(dir(&env, Some(&account)), rooted(&cwd, "/from/defaults"));
         setting(&account.join("settings.json"), "/from/user");
-        assert_eq!(dir(&env, Some(&account)), cwd.join("/from/user"));
+        assert_eq!(dir(&env, Some(&account)), rooted(&cwd, "/from/user"));
         setting(&cwd.join(".qwen/settings.json"), "/from/workspace");
-        assert_eq!(dir(&env, Some(&account)), cwd.join("/from/workspace"));
+        assert_eq!(dir(&env, Some(&account)), rooted(&cwd, "/from/workspace"));
         setting(&system, "/from/system");
-        assert_eq!(dir(&env, Some(&account)), cwd.join("/from/system"));
+        assert_eq!(dir(&env, Some(&account)), rooted(&cwd, "/from/system"));
 
         // The environment outranks every setting; an empty value is no value.
         set(&mut env, "QWEN_RUNTIME_DIR", "/from/environment");
-        assert_eq!(dir(&env, Some(&account)), cwd.join("/from/environment"));
+        assert_eq!(dir(&env, Some(&account)), rooted(&cwd, "/from/environment"));
         set(&mut env, "QWEN_RUNTIME_DIR", "");
-        assert_eq!(dir(&env, Some(&account)), cwd.join("/from/system"));
+        assert_eq!(dir(&env, Some(&account)), rooted(&cwd, "/from/system"));
     }
 
     #[test]
@@ -1064,8 +1075,8 @@ mod tests {
         assert_eq!(dir("~/runtime"), owner.join("runtime"));
         assert_eq!(dir("~\\runtime"), owner.join("runtime"));
         // A root without a drive takes the working directory's drive on Windows, as Node's
-        // `path.resolve` does; elsewhere `cwd.join` of an absolute path is that path.
-        assert_eq!(dir("/abs/./x/../y"), cwd.join("/abs/y"));
+        // `path.resolve` does; elsewhere the path stays as written.
+        assert_eq!(dir("/abs/./x/../y"), rooted(&cwd, "/abs/y"));
 
         // A setting may use the launch environment.
         let account = root.path().join("account");
@@ -1083,7 +1094,7 @@ mod tests {
         );
         assert_eq!(
             runtime_dir(&env, &cwd, &owner, Some(&account)),
-            cwd.join("/mnt/data/qwen")
+            rooted(&cwd, "/mnt/data/qwen")
         );
     }
 
