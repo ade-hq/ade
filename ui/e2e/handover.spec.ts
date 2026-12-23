@@ -17,6 +17,7 @@ import type {
 
 // No case leans on another, so each free worker takes the next one: in one process this file was
 // the longest of its part.
+// Probe: the times of the quick parts.
 test.describe.configure({ mode: "parallel" });
 
 const projectId = "01a254bc-f780-7001-8001-5eed00000101";
