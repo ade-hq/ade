@@ -5786,6 +5786,7 @@ export type Common_TaskEvent = {
     from?: Common_TaskHolder;
     to?: Common_TaskHolder;
     note?: Common_TaskText;
+    worker_ended?: Common_TaskWorkerEnded;
   };
 };
 
@@ -7807,6 +7808,34 @@ export type Common_TaskClose = {
   at: Common_Timestamp;
 };
 
+export type Common_TaskWorkerEnded = {
+  reason:
+    | "turn_ended"
+    | "exited"
+    | "at_limit"
+    | "needs_approval"
+    | "needs_answer"
+    | "limit_reset"
+    | "no_account"
+    | "resumed_idle"
+    | "start_unconfirmed"
+    | "signed_out"
+    | "turn_failed"
+    | "refused";
+  evidence:
+    | "confirmed_idle"
+    | "turn_report"
+    | "quiet"
+    | "process_exit"
+    | "adapter_state"
+    | "turn_error";
+  at: Common_Timestamp;
+  wait?: string;
+  until?: Common_Timestamp;
+  goes_on?: boolean;
+  error?: string;
+};
+
 export type Common_TaskPullRequestUrl = string;
 
 export type Common_ErrorV1 = Common_Error & {
@@ -8399,17 +8428,6 @@ export type Common_TaskAssignmentEnd = {
   report?: Common_TaskReportRef;
   head?: Common_CommitId;
   handin_receipt_ids?: Common_Uuid7[];
-  at: Common_Timestamp;
-};
-
-export type Common_TaskWorkerEnded = {
-  reason: "turn_ended" | "exited" | "at_limit" | "needs_approval";
-  evidence:
-    | "confirmed_idle"
-    | "turn_report"
-    | "quiet"
-    | "process_exit"
-    | "adapter_state";
   at: Common_Timestamp;
 };
 
