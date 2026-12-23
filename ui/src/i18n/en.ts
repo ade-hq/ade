@@ -1122,7 +1122,7 @@ export const en = {
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
         billing_route_unknown: "Subscription billing could not be verified.",
-        codex_trust_pending: `Codex has not approved ${appName}'s hooks in this account.`,
+        codex_trust_pending: `Codex has not approved ${appName}'s hooks in this account. Start an agent in it and trust the hooks when Codex asks.`,
         unavailable: "This account is unavailable for the move.",
       } as Partial<Record<string, string>>,
       moving: "Input to the terminal is closed while the move runs.",
@@ -1645,6 +1645,9 @@ export const en = {
     loading: "Checking what is waiting for you…",
     away: "Waiting for the adehq core.",
     asksPermission: (role: string) => `${role}: your permission is needed`,
+    asksAboutHooks: (role: string) =>
+      `${role}: Codex asks about ${appName}'s hooks`,
+    answerInTerminal: "Answer in the terminal",
     openDialogue: "Open dialogue",
     requestUnread: "Could not read the agent’s request.",
     openTask: "Open task",

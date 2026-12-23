@@ -1118,7 +1118,7 @@ export const ru: typeof en = {
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
         billing_route_unknown: "Не удалось подтвердить оплату по подписке.",
-        codex_trust_pending: `В этом аккаунте Codex ещё не подтвердил хуки ${appName}.`,
+        codex_trust_pending: `В этом аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента и подтвердите хуки, когда Codex спросит.`,
         unavailable: "Этот аккаунт недоступен для переноса.",
       } as Partial<Record<string, string>>,
       moving: "Пока идёт перенос, ввод в терминал закрыт.",
@@ -1633,6 +1633,9 @@ export const ru: typeof en = {
     loading: "Проверяем, что ждёт вас…",
     away: "Ждём подключения к ядру adehq.",
     asksPermission: (role: string) => `${role}: нужно ваше разрешение`,
+    asksAboutHooks: (role: string) =>
+      `${role}: Codex спрашивает о хуках ${appName}`,
+    answerInTerminal: "Ответьте в терминале",
     openDialogue: "Открыть диалог",
     requestUnread: "Не удалось прочитать запрос агента.",
     openTask: "Открыть задачу",

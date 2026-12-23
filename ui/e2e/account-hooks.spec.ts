@@ -44,6 +44,10 @@ const labels = {
     openStart: "Запустить агента",
     answer: "Ответить Codex о хуках adehq",
     nothing: "Ждёт вас: ничего",
+    waits: "Разработчик: Codex спрашивает о хуках adehq",
+    permission: "Разработчик: нужно ваше разрешение",
+    inTerminal: "Ответьте в терминале",
+    count: "Ждёт вас: 1",
     asking: "Codex, новый",
     approved: "Codex, основной",
     worker: "Разработчик",
@@ -51,7 +55,7 @@ const labels = {
       "При запуске Codex спросит о хуках adehq: подтвердите доверие, и adehq будет видеть, чем занят агент и когда он ждёт вас.",
     asks: "Агент ждёт вашего ответа: Codex спрашивает, доверять ли хукам adehq. Ответьте во вкладке агента: через хуки adehq видит, чем занят агент.",
     skipped:
-      "Codex, новый · В этом аккаунте Codex ещё не подтвердил хуки adehq.",
+      "Codex, новый · В этом аккаунте Codex ещё не подтвердил хуки adehq. Запустите в нём агента и подтвердите хуки, когда Codex спросит.",
   },
   en: {
     agents: "Agents",
@@ -61,6 +65,10 @@ const labels = {
     openStart: "Start the agent",
     answer: "Answer Codex about adehq's hooks",
     nothing: "Waiting for you: nothing",
+    waits: "Developer: Codex asks about adehq's hooks",
+    permission: "Developer: your permission is needed",
+    inTerminal: "Answer in the terminal",
+    count: "Waiting for you: 1",
     asking: "Codex, new",
     approved: "Codex, main",
     worker: "Developer",
@@ -68,7 +76,7 @@ const labels = {
       "At the start Codex will ask about adehq's hooks: trust them, and adehq will see what the agent is doing and when it waits for you.",
     asks: "The agent waits for your answer: Codex asks whether to trust adehq's hooks. Answer in the agent's tab: through the hooks adehq sees what the agent is doing.",
     skipped:
-      "Codex, new · Codex has not approved adehq's hooks in this account.",
+      "Codex, new · Codex has not approved adehq's hooks in this account. Start an agent in it and trust the hooks when Codex asks.",
   },
 } as const;
 
@@ -180,6 +188,27 @@ for (const language of ["ru", "en"] as const) {
       });
     };
 
+    /** The count beside «Обзор»; on a phone the panel is behind the menu. */
+    const counted = async (
+      page: Page,
+      count: string,
+      menuOpen?: () => Promise<void>,
+    ) => {
+      const said = ".section-count .visually-hidden";
+      if (width >= 1200) {
+        await expect(page.locator(`.workspace > .sections ${said}`)).toHaveText(
+          count,
+        );
+        return;
+      }
+      await page.locator(".topbar-menu").click();
+      const menu = page.locator("dialog.drawer[open]");
+      await expect(menu.locator(said)).toHaveText(count);
+      await menuOpen?.();
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+    };
+
     test.describe(`${language} at ${String(width)}px`, () => {
       test.use({ viewport: { width, height: width === 390 ? 844 : 950 } });
 
@@ -274,7 +303,87 @@ for (const language of ["ru", "en"] as const) {
         await frame(page, info, "asks");
       });
 
-      test("the overview's waiting list names the question until it closes", async ({
+      test("the section Overview lists and counts the role until the question closes", async ({
+        page,
+      }, info) => {
+        await open(
+          page,
+          language,
+          "/?section=overview",
+          codexTab(language, {
+            state: "waiting_approval",
+            notes: ["hooks_pending", "session_pending"],
+          }),
+        );
+        const row = page.locator(
+          `[data-kind="permissions"] [data-waiting="${workerTerminal}"]`,
+        );
+        await expect(row.locator(".waiting-title")).toHaveText(text.waits);
+        await expect(row.locator(".waiting-where")).toContainText(
+          text.inTerminal,
+        );
+        await expect(page.locator("[data-waiting]")).toHaveCount(1);
+        await frame(page, info, "overview");
+        await counted(page, text.count, () =>
+          frame(page, info, "overview-menu"),
+        );
+        await row.getByRole("button").click();
+        await expect(
+          page.locator(".role-tab-header [data-hook-status] p"),
+        ).toHaveText(text.asks);
+        const address = new URL(page.url()).searchParams;
+        expect(address.get("project")).toBe(teamId);
+        expect(address.get("tab")).toBe("terminals");
+        await page.goBack();
+        await expect(row).toBeVisible();
+        const answered = codexTab(language, {
+          state: "unknown",
+          notes: ["session_pending"],
+        });
+        await publishTerminal(page, answered.terminals![0]!);
+        await expect(page.locator("[data-waiting]")).toHaveCount(0);
+        await expect(page.locator(".section-count")).toHaveCount(0);
+      });
+
+      test("Overview lists an approval asked in a raw terminal, not a wait for a message", async ({
+        page,
+      }) => {
+        const states = {
+          [workerTerminal]: "waiting_approval",
+          [agentTerminal]: "waiting_input",
+        } as const;
+        await open(page, language, "/?section=overview", {
+          terminals: terminals.map((item) => ({
+            ...item,
+            ...(item.id === workerTerminal
+              ? { title: text.worker, title_user: text.worker }
+              : {}),
+            agent: {
+              ...item.agent!,
+              client: "claude_code",
+              state: states[item.id as keyof typeof states],
+              state_since: ago(1),
+              notes: [],
+            },
+          })),
+        });
+        const row = page.locator(
+          `[data-kind="permissions"] [data-waiting="${workerTerminal}"]`,
+        );
+        await expect(row.locator(".waiting-title")).toHaveText(text.permission);
+        await expect(row.locator(".waiting-where")).toContainText(
+          text.inTerminal,
+        );
+        await expect(page.locator("[data-waiting]")).toHaveCount(1);
+        await counted(page, text.count);
+        await row.getByRole("button").click();
+        await expect(page.locator(".role-tab-header").first()).toBeVisible();
+        const address = new URL(page.url()).searchParams;
+        expect(address.get("project")).toBe(teamId);
+        expect(address.get("tab")).toBe("terminals");
+      });
+
+      test("the single agent's overview names the question until it closes", async ({
         page,
       }, info) => {
         const ids = { terminal: agentTerminal, role: agentRole };

@@ -116,6 +116,13 @@ describe("the refusal of a target", () => {
       strings.terminal.role.autoMoveSkipped.codex_trust_pending,
     );
     expect(moveSkipText("codex_trust_pending")).toContain("Codex");
+    // Its next step stands once: a move by hand has its own, longer text.
+    expect(moveSkipText("codex_trust_pending")).toMatch(
+      /Запустите в нём агента|Start an agent in it/,
+    );
+    expect(strings.terminal.role.moveCodexTrustPending).not.toContain(
+      moveSkipText("codex_trust_pending"),
+    );
   });
 
   test("a move by hand to an account without the approval says what to do", () => {

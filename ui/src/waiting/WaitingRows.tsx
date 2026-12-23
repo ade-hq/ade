@@ -1,10 +1,12 @@
 // The rows of «Ждёт вас» over all projects. A proposal, a question and a
-// role's permission request open in place and are answered there, with the
-// card and the form their own screens use. A blocked move and a change ready to merge open where the
-// owner can act on them: the terminal, and the task with its diff.
+// permission request of a role's dialogue open in place and are answered
+// there, with the card and the form their own screens use. A request in a raw
+// terminal, a blocked move and a change ready to merge open where the owner
+// can act on them: the terminal, and the task with its diff.
 import { For, Show, createEffect, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { minutesSince } from "../core/approvals";
+import { codexAsksAboutHooks } from "../core/hook-status";
 import type {
   Common_TaskMail,
   Common_TaskSummary,
@@ -25,7 +27,7 @@ import { ManagedRequest } from "../dialogue/ManagedApproval";
 import { AnswerForm } from "../team/TaskParts";
 import { ProposalCard } from "../team/ProposalCard";
 import "../team/owner-pages.css";
-import { waitsSince, type Waiting } from "./waiting";
+import { answeredInDialogue, waitsSince, type Waiting } from "./waiting";
 import "./waiting.css";
 
 const text = strings.waiting;
@@ -209,14 +211,41 @@ export function QuestionRow(props: {
   );
 }
 
-/** Answered as in the role's dialogue, which the row opens for the rest. */
-export function PermissionRow(props: {
+interface PermissionProps {
   terminal: Common_Terminal;
   waiting: Waiting;
   projectId: string;
   project?: string;
   open: WaitingOpeners;
-}) {
+}
+
+export function PermissionRow(props: PermissionProps) {
+  return (
+    <Show
+      when={answeredInDialogue(props.terminal)}
+      fallback={
+        <LinkRow
+          id={props.terminal.id}
+          icon={<ShieldIcon />}
+          title={
+            codexAsksAboutHooks(props.terminal)
+              ? text.asksAboutHooks(props.terminal.title)
+              : text.asksPermission(props.terminal.title)
+          }
+          where={[props.project]}
+          at={waitsSince.permissions(props.terminal)}
+          action={text.answerInTerminal}
+          onOpen={() => props.open.terminal(props.projectId, props.terminal.id)}
+        />
+      }
+    >
+      <DialoguePermission {...props} />
+    </Show>
+  );
+}
+
+/** Answered as in the role's dialogue, which the row opens for the rest. */
+function DialoguePermission(props: PermissionProps) {
   return (
     <PanelRow
       id={props.terminal.id}
