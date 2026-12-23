@@ -18,6 +18,7 @@ import {
 import {
   approvalsWait,
   besideOtherTabs,
+  ciWaits,
   everythingWaits,
   longProject,
   longTitle,
@@ -31,6 +32,7 @@ import {
   readyTask,
   singleProposal,
   sourceFails,
+  stalledTask,
   storeId,
 } from "./support/waiting-core";
 
@@ -960,3 +962,159 @@ for (const width of [390, 1440]) {
     }
   }
 }
+
+// ADE-479: a row that opens a project is one step of the history, and Back
+// finds the list where it was left.
+
+/** A row of every kind that leads elsewhere, in a list longer than the window. */
+const leadsElsewhere = () => {
+  const setup = besideOtherTabs();
+  setup.approvals = approvalsWait(6).approvals;
+  setup.waiting.tasks.push(...ciWaits().waiting.tasks);
+  // A question about a task has a button that opens it.
+  setup.waiting.questions.find(({ id }) => id === newQuestion)!.task_id =
+    readyTask;
+  // The worker asks in its raw terminal too, so its tab is in two lists.
+  const worker = setup.waiting.terminals.find(
+    ({ id }) => id === workerTerminal,
+  )!;
+  worker.agent = { ...worker.agent!, state: "waiting_approval" };
+  return setup;
+};
+
+/** Each row, the button inside it that leads elsewhere, and where to. */
+const leads = [
+  ["a question's task", "questions", newQuestion, "Открыть задачу PAY-7"],
+  ["a dialogue's request", "permissions", agentTerminal, "Открыть диалог"],
+  ["a terminal's request", "permissions", workerTerminal, null],
+  ["a blocked move", "moves", workerTerminal, null],
+  ["a change to merge", "merges", readyTask, null],
+  ["a check that stands", "ci", stalledTask, null],
+] as const;
+
+const historyLength = (page: Page) => page.evaluate(() => history.length);
+/** How far the list is scrolled: in the shell, or in a phone's document. */
+const listScroll = (page: Page) =>
+  page.evaluate(() =>
+    Math.max(
+      document.getElementById("main")?.scrollTop ?? 0,
+      document.scrollingElement?.scrollTop ?? 0,
+    ),
+  );
+const topOf = async (item: Locator) => (await item.boundingBox())?.y ?? NaN;
+
+for (const width of [390, 1440]) {
+  for (const [name, list, id, inside] of leads) {
+    test(`one Back returns from ${name} to its place in the list, ${String(width)}`, async ({
+      page,
+    }) => {
+      await open(page, leadsElsewhere(), { width });
+      await settled(page);
+      const item = kind(page, list).locator(`[data-waiting="${id}"]`);
+      const header = item.getByRole("button").first();
+      const pressed = inside
+        ? item.getByRole("button", { name: inside, exact: true })
+        : header;
+      if (inside) await header.click();
+      if (id === agentTerminal)
+        await expect(item.locator(".managed-approval pre")).toBeVisible();
+      await pressed.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      // The kinds under the approvals are below the first screen.
+      if (["moves", "merges", "ci"].includes(list))
+        expect(await listScroll(page)).toBeGreaterThan(0);
+      const top = await topOf(item);
+      const before = { url: page.url(), length: await historyLength(page) };
+
+      await pressed.click();
+      await expect(page.locator(".project-page")).toBeVisible();
+      const address = new URL(page.url()).searchParams;
+      const project = id === agentTerminal ? singleId : teamId;
+      expect(address.get("project")).toBe(project);
+      expect(address.has("section")).toBe(false);
+      expect(address.get("tab")).toBe(
+        ["permissions", "moves"].includes(list) ? "terminals" : "tasks",
+      );
+      expect(await historyLength(page)).toBe(before.length + 1);
+      const opened = page.url();
+
+      await page.goBack();
+      await expect(header).toBeFocused();
+      expect(page.url()).toBe(before.url);
+      expect(await historyLength(page)).toBe(before.length + 1);
+      await expect
+        .poll(async () => Math.abs((await topOf(item)) - top))
+        .toBeLessThan(2);
+
+      await page.goForward();
+      await expect(page.locator(".project-page")).toBeVisible();
+      expect(page.url()).toBe(opened);
+      expect(await historyLength(page)).toBe(before.length + 1);
+      await page.goBack();
+      await expect(item).toBeVisible();
+      expect(page.url()).toBe(before.url);
+    });
+  }
+}
+
+test("the place in the list is let go once the owner scrolls", async ({
+  page,
+}) => {
+  await open(page, leadsElsewhere(), { width: 390 });
+  await settled(page);
+  const item = row(page, readyTask);
+  await item.getByRole("button").click();
+  await expect(page.locator(".project-page")).toBeVisible();
+  await page.goBack();
+  await expect(item.getByRole("button")).toBeFocused();
+  await page.evaluate(() => {
+    window.dispatchEvent(new WheelEvent("wheel"));
+    document.scrollingElement!.scrollTop = 0;
+  });
+  // The list changes, and stays where the owner put it.
+  await waitingCore(page, "answer", oldQuestion);
+  await expect(row(page, oldQuestion)).toHaveCount(0);
+  expect(await listScroll(page)).toBe(0);
+});
+
+test("«Все проекты» leads from a row's project to the projects, and Back from there to the list", async ({
+  page,
+}) => {
+  await open(page, everythingWaits(), { width: 390 });
+  const length = await historyLength(page);
+  await row(page, readyTask).getByRole("button").click();
+  await page.getByRole("button", { name: "Все проекты", exact: true }).click();
+  await expect(page.locator(".rail")).toBeVisible();
+  expect(new URL(page.url()).searchParams.has("project")).toBe(false);
+  expect(await historyLength(page)).toBe(length + 1);
+  await page.goBack();
+  await expect(row(page, readyTask)).toBeVisible();
+});
+
+test("another project chosen beside a row's project keeps Back to the list", async ({
+  page,
+}) => {
+  await open(page, everythingWaits());
+  const length = await historyLength(page);
+  await row(page, readyTask).getByRole("button").click();
+  await page.locator(`.rail [data-project-id="${singleId}"]`).click();
+  await expect(page).toHaveURL(new RegExp(`[?&]project=${singleId}(?:&|$)`));
+  expect(await historyLength(page)).toBe(length + 1);
+  await page.goBack();
+  await expect(row(page, readyTask)).toBeVisible();
+});
+
+test("a project opened by its address stays after a reload and leads to the projects", async ({
+  page,
+}) => {
+  const url = `/?project=${teamId}&tab=tasks`;
+  await open(page, everythingWaits(), { width: 390, url });
+  const length = await historyLength(page);
+  await page.reload();
+  await expect(page.locator(".project-page")).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("tab")).toBe("tasks");
+  await page.getByRole("button", { name: "Все проекты", exact: true }).click();
+  await expect(page.locator(".rail")).toBeVisible();
+  expect(await historyLength(page)).toBe(length);
+});

@@ -2,6 +2,7 @@
 // of a row. The page here is the window's own, with a bridge in place of
 // Tauri; the press itself is the core's part (ade-platform's notices.rs).
 import { expect, test, type Page } from "@playwright/test";
+import { shot } from "./support/core-build";
 import {
   addControlCore,
   controlRequests,
@@ -14,6 +15,7 @@ import {
   newProposal,
   newQuestion,
   oldQuestion,
+  readyTask,
 } from "./support/waiting-core";
 import type { Common_Sprint } from "../src/ipc/wire.generated";
 
@@ -77,8 +79,9 @@ async function open(
   setup: ReturnType<typeof everythingWaits>,
   url: string,
   sprints?: Common_Sprint[],
+  { width = 1440, language = "ru" } = {},
 ) {
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
   await addControlCore(page, {
     available: true,
     sessions: [],
@@ -114,8 +117,9 @@ async function open(
     };
   });
   if (sprints) await addSprints(page, sprints);
-  await page.addInitScript(() =>
-    localStorage.setItem("ade.ui.language.v1", "ru"),
+  await page.addInitScript(
+    (value) => localStorage.setItem("ade.ui.language.v1", value),
+    language,
   );
   await page.goto(url);
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
@@ -500,4 +504,118 @@ test("a notice channel that cannot be made leaves the window working and one lin
   await expect.poll(() => windowCalls(page)).toEqual(["editor code"]);
   expect(lines).toHaveLength(1);
   expect(uncaught).toEqual([]);
+});
+
+const historyLength = (page: Page) => page.evaluate(() => history.length);
+const marks = (page: Page) => page.locator("[data-from-notice]");
+
+for (const width of [390, 1440]) {
+  test(`Back from a pressed notice returns to where the app stood, ${String(width)}`, async ({
+    page,
+  }) => {
+    const url = `/?project=${teamId}&tab=tasks`;
+    await open(page, everythingWaits(), url, undefined, { width });
+    const before = { url: page.url(), length: await historyLength(page) };
+    await press(page, newQuestion);
+    await expect(opener(page, newQuestion)).toBeFocused();
+    const list = page.url();
+    expect(await historyLength(page)).toBe(before.length + 1);
+    // On from the list to a task: one more step, and one Back to the list.
+    await opener(page, readyTask).click();
+    await expect(page.locator(".project-page")).toBeVisible();
+    expect(await historyLength(page)).toBe(before.length + 2);
+    await page.goBack();
+    await expect(opener(page, readyTask)).toBeFocused();
+    expect(page.url()).toBe(list);
+    await page.goBack();
+    await expect(page.locator(".project-page")).toBeVisible();
+    expect(page.url()).toBe(before.url);
+    await page.goForward();
+    await expect(row(page, newQuestion)).toBeVisible();
+    expect(page.url()).toBe(list);
+    expect(await historyLength(page)).toBe(before.length + 2);
+  });
+
+  for (const [language, words] of [
+    ["ru", "Из уведомления"],
+    ["en", "From the notification"],
+  ] as const)
+    test(`the row a notice opened is marked among open ones, ${language}-${String(width)}`, async ({
+      page,
+    }, info) => {
+      await open(page, everythingWaits(), "/?section=overview", undefined, {
+        width,
+        language,
+      });
+      await opener(page, oldQuestion).click();
+      await expect(marks(page)).toHaveCount(0);
+      await press(page, newQuestion);
+      await expect(opener(page, newQuestion)).toBeFocused();
+      await expect(marks(page)).toHaveCount(1);
+      await expect(row(page, newQuestion)).toHaveAttribute(
+        "data-from-notice",
+        "",
+      );
+      // Said in words, also to a screen reader.
+      await expect(opener(page, newQuestion)).toContainText(words);
+      await expect(opener(page, oldQuestion)).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(
+          `ade-479-marked-row-${language}-${String(width)}.png`,
+        ),
+        animations: "disabled",
+        fullPage: true,
+      });
+    });
+}
+
+test("the mark stays while the owner answers in the row, and goes when they go on", async ({
+  page,
+}) => {
+  await open(page, everythingWaits(), "/?section=overview");
+  await opener(page, oldQuestion).click();
+  await press(page, newQuestion);
+  await expect(marks(page)).toHaveCount(1);
+  const reply = row(page, newQuestion).getByRole("textbox");
+  await reply.click();
+  await reply.pressSequentially("14 дней");
+  await expect(marks(page)).toHaveCount(1);
+  // A press on another row, and what is pressed does not move from under it.
+  await row(page, oldQuestion).getByRole("textbox").click();
+  await expect(row(page, oldQuestion).getByRole("textbox")).toBeFocused();
+  await expect(marks(page)).toHaveCount(0);
+  // The keyboard out of the row.
+  await press(page, newQuestion);
+  await expect(opener(page, newQuestion)).toBeFocused();
+  await expect(marks(page)).toHaveCount(1);
+  await page.keyboard.press("Shift+Tab");
+  await expect(marks(page)).toHaveCount(0);
+  // The next notice takes the mark over.
+  await press(page, newQuestion);
+  await press(page, newProposal);
+  await expect(marks(page)).toHaveCount(1);
+  await expect(row(page, newProposal)).toHaveAttribute("data-from-notice", "");
+  // Another page and back.
+  await opener(page, readyTask).click();
+  await expect(page.locator(".project-page")).toBeVisible();
+  await page.goBack();
+  await expect(row(page, newProposal)).toBeVisible();
+  await expect(marks(page)).toHaveCount(0);
+});
+
+test("an approval that a notice opened has the mark too", async ({ page }) => {
+  const setup = approvalsWait(3);
+  const id = setup.approvals[1]!.id;
+  await open(page, setup, "/?section=overview");
+  await press(page, id);
+  await expect(opener(page, id)).toBeFocused();
+  await expect(marks(page)).toHaveCount(1);
+  await expect(opener(page, id)).toContainText("Из уведомления");
 });

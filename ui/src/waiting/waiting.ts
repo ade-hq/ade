@@ -298,6 +298,8 @@ export function createWaiting(source: ProjectsSource) {
   const answers = new Map<string, string>();
   const first = takeNamedRow();
   const [named, setNamed] = createSignal(first);
+  // The row the last notice opened, told from the other open ones.
+  const [marked, setMarked] = createSignal(first);
   /**
    * The owner's next press or key lets the row go: it comes late, or never
    * when it is answered, and a later request can carry the same id.
@@ -311,7 +313,35 @@ export function createWaiting(source: ProjectsSource) {
     window.addEventListener("pointerdown", forget, true);
     window.addEventListener("keydown", forget, true);
   };
-  if (first) untilInput(first);
+  let unmark: (() => void) | undefined;
+  /**
+   * The mark stays while the owner reads or answers in the row itself. It
+   * goes on the click and not on the press before it: the row can get
+   * shorter, and what the owner presses must not move from under them.
+   */
+  const untilElsewhere = (id: string) => {
+    unmark?.();
+    const onInput = ({ target }: Event) => {
+      const row =
+        target instanceof Element
+          ? target.closest<HTMLElement>("[data-waiting]")
+          : null;
+      if (row?.dataset.waiting !== id) unmark?.();
+    };
+    window.addEventListener("click", onInput, true);
+    // After Tab the key comes up on the element it led to.
+    window.addEventListener("keyup", onInput, true);
+    unmark = () => {
+      unmark = undefined;
+      window.removeEventListener("click", onInput, true);
+      window.removeEventListener("keyup", onInput, true);
+      setMarked(undefined);
+    };
+  };
+  if (first) {
+    untilInput(first);
+    untilElsewhere(first);
+  }
   const [opened, setOpened] = createSignal<ReadonlySet<string>>(
     new Set(first ? [first] : []),
   );
@@ -402,6 +432,10 @@ export function createWaiting(source: ProjectsSource) {
       return id && ids.includes(id) ? id : undefined;
     },
     arrived: () => setNamed(undefined),
+    /** The row the last notice opened, until the owner goes on from it. */
+    isMarked: (id: string) => marked() === id,
+    /** The owner has left the list. */
+    unmark: () => unmark?.(),
     /** A notice pressed while the window is open (core-ipc.md 4.9). */
     openRow(address: string) {
       const id = rowOf(address);
@@ -409,6 +443,8 @@ export function createWaiting(source: ProjectsSource) {
       setOpen(id, true);
       setNamed(id);
       untilInput(id);
+      untilElsewhere(id);
+      setMarked(id);
     },
     drafts,
     answers,

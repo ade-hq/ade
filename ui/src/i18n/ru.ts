@@ -1667,6 +1667,8 @@ export const ru: typeof en = {
       merges: (project: string) =>
         `Не удалось проверить, что готово к слиянию в проекте «${project}».`,
     },
+    /** On the row a pressed notification opened. */
+    fromNotice: "Из уведомления",
     retry: "Повторить",
     loading: "Проверяем, что ждёт вас…",
     away: "Ждём подключения к ядру adehq.",

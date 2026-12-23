@@ -46,6 +46,24 @@
   background: var(--surface-raised);
 }
 
+/* The row a notification opened, beside other open ones: an edge, and words
+   in the row. The edge stands outside, so the row's text keeps its place. */
+:is(.waiting-item, .approval)[data-from-notice] {
+  margin-inline-start: -3px;
+  border-inline-start: 3px solid var(--accent);
+}
+
+.waiting-mark {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent-text);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
 .ov-row.waiting-row {
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: start;

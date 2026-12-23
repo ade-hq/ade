@@ -1680,6 +1680,8 @@ export const en = {
       merges: (project: string) =>
         `Could not check what is ready to merge in “${project}”.`,
     },
+    /** On the row a pressed notification opened. */
+    fromNotice: "From the notification",
     retry: "Retry",
     loading: "Checking what is waiting for you…",
     away: "Waiting for the adehq core.",
