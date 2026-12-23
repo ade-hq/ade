@@ -10,6 +10,7 @@ import {
   isFullPush,
   passedGate,
 } from "./ci/lane.mjs";
+import { unitJobNames } from "./ci/quick-evidence.mjs";
 
 const policy = process.argv[2];
 const checks = ["product", "workflows"];
@@ -1017,7 +1018,8 @@ function checkBrowserShardGate(file, jobs) {
 }
 
 // `quick` and `gate` see the unit matrix as one result, and a row or a step that is gone leaves
-// that result green. So the rows, and the tests each of them runs, are fixed here.
+// that result green. The merge guard finds the jobs by name, and takes a run with none of the names
+// for an intended skip. So the rows, their names and the tests each of them runs are fixed here.
 const unitSuites = {
   "core-library": ["bun run test:rust:library"],
   workspace: ["bun run test:ui", "bun run test:rust:rest"],
@@ -1032,6 +1034,11 @@ function requireUnitSuites(jobs, aggregate) {
     [Object.keys(axes), include?.map(({ suite }) => suite)],
     [[], Object.keys(unitSuites)],
     `the unit matrix must have exactly the suites ${Object.keys(unitSuites).join(", ")}`,
+  );
+  assert.deepEqual(
+    [unit.name, ...include.map(({ name }) => name)],
+    ["${{ matrix.name }}", ...unitJobNames],
+    `the unit jobs must be named ${unitJobNames.join("; ")}, as the merge guard knows them`,
   );
   assert.ok(
     !unit["continue-on-error"],
@@ -1074,6 +1081,12 @@ function checkUnitSuites(file, jobs, aggregate) {
         changed[aggregate].needs = ["plan", "check"];
       },
       /must need the unit jobs/,
+    ],
+    [
+      ({ unit }) => {
+        for (const row of unit.strategy.matrix.include) row.name += " (Linux)";
+      },
+      /the unit jobs must be named/,
     ],
   ];
   for (const suite of ["core-library", "loopback-library"]) {
