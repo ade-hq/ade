@@ -722,7 +722,7 @@ Settlement details on the operation's error (`interrupted`, `git_failed` or `tim
 
 #### 4.4.9 Cleaning up the folders of finished tasks
 
-Feature `worktree_cleanup` (2.7). A finished task leaves its folder on disk. The core judges each folder of a project by one list of reasons, and three callers use that judgement: the person's button, the automatic pass and `ade worktree cleanup`. Every removal is a `worktree.remove` (4.4.5) with all of its checks; there is no second way to delete a folder and no `--force`.
+Feature `worktree_cleanup` (2.7). A finished task leaves its folder on disk. The core judges each folder of a project by one list of reasons, and three callers use that judgement: the person's button, the automatic pass and `ade worktree cleanup`. Every removal is a `worktree.remove` (4.4.5) with all of its checks; there is no second way to delete a folder, and the cleanup adds no `--force`.
 
 **The judgement.** The core walks the table from the top. The first row that applies is the folder's one main reason. A fact that cannot be read ends the walk at its row with `not_checked` and the row's name in `details.what`: unknown never counts as free. Cheap facts from the registry come first, so a folder that is in use costs no Git call.
 
@@ -736,7 +736,7 @@ These reasons keep a folder from everybody who removes by the list:
 | 4 | `busy` | state `creating` or `removing` | Wait. |
 | 5 | `missing` | state `missing`; `details.prunable` holds Git's reason | Connect the disk, or let Git forget the folder with `git worktree prune`. |
 | 6 | `in_use` | a holder of kind `terminal`; `details.terminal_ids` | Open the terminal and end the work. |
-| 7 | `may_be_in_use` | a holder of kind `possible_survivors` or `possible_git_survivors`, after the core tried to clear it (4.5.10) | Restart the computer; the flag then clears. |
+| 7 | `may_be_in_use` | a holder of kind `possible_survivors` or `possible_git_survivors`; a removal first tries to clear it (4.5.10) | Restart the computer; the flag then clears. |
 | 8 | `outside_program` | a process of this user whose working directory is inside the folder and that no holder explains; `details.programs`, up to 5 names | Close the program. |
 | 9 | `will_resume` | a role of the folder has an open recovery episode (recovery.md), a place in the committed restore list (4.10), or a running move or handover | Resume the role, or stop it. |
 | 10 | `task_open` | an open task names the folder, or a role of the folder holds an open assignment; `details.task_ids` | Close the task. |
