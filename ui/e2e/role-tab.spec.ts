@@ -2734,8 +2734,11 @@ test.describe("account move", () => {
       move: form.getByRole("button", { name: "Перенести", exact: true }),
       /** The moves the core was asked for, once one went through. */
       moves: async (target: Common_Account) => {
+        // The overview, not shown here, has the same line.
         await expect(
-          page.getByText(`Сессия перенесена на «${target.label}».`),
+          page
+            .getByRole("region", { name: "Агент", exact: true })
+            .getByText(`Сессия перенесена на «${target.label}».`),
         ).toBeVisible({ timeout: 5000 });
         return page.evaluate(
           () =>
