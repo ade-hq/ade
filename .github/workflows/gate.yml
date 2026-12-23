@@ -292,7 +292,7 @@ jobs:
           overwrite: true
 
   browser-chromium:
-    name: Browser e2e (Chromium)${{ matrix.shard != 'all' && format(' shard {0}/3', matrix.shard) || '' }}
+    name: Browser e2e (Chromium)${{ matrix.shard != 'all' && format(' shard {0}/4', matrix.shard) || '' }}
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
@@ -305,10 +305,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.lane == 'full' && '["1","2","3"]' || needs.plan.outputs.shards) }}
+        shard: ${{ fromJSON(needs.plan.outputs.lane == 'full' && '["1","2","3","4"]' || needs.plan.outputs.shards) }}
     env:
       PLAYWRIGHT_PROJECT: chromium
-      ADE_BROWSER_SHARD_TOTAL: "3"
+      ADE_BROWSER_SHARD_TOTAL: "4"
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"

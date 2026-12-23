@@ -83,6 +83,14 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     { id: 5, name: libraryJobs[2] },
     { id: 6, name: "Unit tests (loopback and desktop)" },
   ];
+  const shardChecks = (engine, total, id) =>
+    Array.from({ length: total }, (_, index) => ({
+      id: id + index,
+      name: `Browser e2e (${engine}) shard ${index + 1}/${total}`,
+    }));
+  const webkitChecks = shardChecks("WebKit", 4, 30);
+  const chromiumChecks = shardChecks("Chromium", 4, 40);
+  const browserChecks = [...webkitChecks, ...chromiumChecks];
   const hosted = {
     labels: ["ubuntu-24.04"],
     runner: "GitHub Actions 7",
@@ -92,7 +100,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     path: ".github/workflows/gate.yml",
     repository: "ade-hq/ade",
     // The check runs of the head, as the API lists them.
-    checks: [gateCheck, ...unitChecks],
+    checks: [gateCheck, ...unitChecks, ...browserChecks],
   };
   const cases = [
     { name: "a push run on a hosted runner", fixture: hosted, error: null },
@@ -197,6 +205,50 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
         [...others, { ...own, conclusion }],
         lacks(library),
       ]),
+    );
+  }
+  const unexpanded = (engine, total) =>
+    `Browser e2e (${engine})\${{ (((matrix.shard != 'all') && format(' shard {0}/${total}', matrix.shard)) || '') }}`;
+  jobCases.push(
+    [
+      "a gate that skipped the browser jobs",
+      [
+        gateCheck,
+        ...unitChecks,
+        { id: 30, name: unexpanded("WebKit", 4), conclusion: "skipped" },
+        { id: 40, name: unexpanded("Chromium", 4), conclusion: "skipped" },
+      ],
+      null,
+    ],
+    [
+      "a gate run from before Chromium had four shards",
+      [
+        gateCheck,
+        ...unitChecks,
+        ...webkitChecks,
+        ...shardChecks("Chromium", 3, 40),
+      ],
+      lacks("Browser e2e (Chromium) shard 1/4"),
+    ],
+  );
+  for (const shard of browserChecks) {
+    const others = [
+      gateCheck,
+      ...unitChecks,
+      ...browserChecks.filter((check) => check !== shard),
+    ];
+    jobCases.push(
+      [`${shard.name} is missing`, others, lacks(shard.name)],
+      [
+        `${shard.name} is missing and passed in another run only`,
+        [...others, { ...shard, id: shard.id + 20, suite: 2 }],
+        lacks(shard.name),
+      ],
+      [
+        `${shard.name} ended as cancelled`,
+        [...others, { ...shard, conclusion: "cancelled" }],
+        lacks(shard.name),
+      ],
     );
   }
   for (const [name, checks, error] of jobCases)

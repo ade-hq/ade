@@ -256,25 +256,27 @@ function verifyReceipts(receipts, paths = ui) {
   }
 }
 
-test("four WebKit and three Chromium receipts with every test once pass", () => {
+test("four WebKit and four Chromium receipts with every test once pass", () => {
   assert.deepEqual(Object.keys(fullReceipts()), [
     "ade-shard-selection-webkit-1-of-4",
     "ade-shard-selection-webkit-2-of-4",
     "ade-shard-selection-webkit-3-of-4",
     "ade-shard-selection-webkit-4-of-4",
-    "ade-shard-selection-chromium-1-of-3",
-    "ade-shard-selection-chromium-2-of-3",
-    "ade-shard-selection-chromium-3-of-3",
+    "ade-shard-selection-chromium-1-of-4",
+    "ade-shard-selection-chromium-2-of-4",
+    "ade-shard-selection-chromium-3-of-4",
+    "ade-shard-selection-chromium-4-of-4",
   ]);
   const { status, stdout, stderr } = verifyReceipts(fullReceipts());
   assert.equal(status, 0, stderr);
   assert.equal(
     stdout,
-    "webkit: 8 test IDs across 4 shards\nchromium: 8 test IDs across 3 shards\n",
+    "webkit: 8 test IDs across 4 shards\nchromium: 8 test IDs across 4 shards\n",
   );
 });
 
 const lastWebkit = "ade-shard-selection-webkit-4-of-4";
+const lastChromium = "ade-shard-selection-chromium-4-of-4";
 for (const [description, change, message] of [
   [
     "a missing fourth WebKit receipt",
@@ -293,12 +295,34 @@ for (const [description, change, message] of [
     `Missing browser receipts: ${lastWebkit}`,
   ],
   [
-    "a fourth Chromium receipt",
+    "a missing fourth Chromium receipt",
+    (receipts) => delete receipts[lastChromium],
+    `Missing browser receipts: ${lastChromium}`,
+  ],
+  [
+    "a missing fourth Chromium receipt whose tests ran elsewhere",
     (receipts) => {
-      receipts["ade-shard-selection-chromium-4-of-3"] =
-        receipts["ade-shard-selection-chromium-1-of-3"];
+      const third = receipts["ade-shard-selection-chromium-3-of-4"];
+      const { selected } = receipts[lastChromium];
+      third.selected = [...third.selected, ...selected].sort();
+      delete receipts[lastChromium];
     },
-    "Unexpected browser receipts: ade-shard-selection-chromium-4-of-3",
+    `Missing browser receipts: ${lastChromium}`,
+  ],
+  [
+    "a test in no Chromium shard",
+    (receipts) => {
+      receipts[lastChromium].selected = ["d"];
+    },
+    "Missing test IDs: h",
+  ],
+  [
+    "a fifth Chromium receipt",
+    (receipts) => {
+      receipts["ade-shard-selection-chromium-5-of-4"] =
+        receipts["ade-shard-selection-chromium-1-of-4"];
+    },
+    "Unexpected browser receipts: ade-shard-selection-chromium-5-of-4",
   ],
   [
     "a receipt with the wrong total",
@@ -390,8 +414,8 @@ test("a manual run refuses a shard that its job does not have", () => {
     ],
     [
       "browser-chromium",
-      "4",
-      "Shard 4 does not fit job browser-chromium: it has shards 1 to 3",
+      "5",
+      "Shard 5 does not fit job browser-chromium: it has shards 1 to 4",
     ],
     [
       "browser-webkit",

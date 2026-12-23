@@ -138,7 +138,7 @@ for (const [runId, macOSId] of [
       ],
       [
         "Browser e2e (Chromium)",
-        "Browser e2e (Chromium)${{ (((matrix.shard != 'all') && format(' shard {0}/3', matrix.shard)) || '') }}",
+        "Browser e2e (Chromium)${{ (((matrix.shard != 'all') && format(' shard {0}/4', matrix.shard)) || '') }}",
       ],
     ];
     let planned = jobs.filter(
@@ -175,7 +175,7 @@ for (const [runId, macOSId] of [
   test(`run ${runId}: retry when the plan skipped any browser shard`, () => {
     for (const [engine, shards] of [
       ["WebKit", ["1/4", "2/4", "3/4", "4/4"]],
-      ["Chromium", ["1/3", "2/3", "3/3"]],
+      ["Chromium", ["1/4", "2/4", "3/4", "4/4"]],
     ])
       for (const shard of shards) {
         const name = `Browser e2e (${engine}) shard ${shard}`;
@@ -192,10 +192,11 @@ for (const [runId, macOSId] of [
       "Browser e2e (WebKit) shard 5/4",
       "Browser e2e (WebKit) shard 0/4",
       "Browser e2e (Chromium) shard 4/3",
-      "Browser e2e (Chromium) shard 4/4",
-      "Browser e2e (Chromium) shard 1/4",
+      "Browser e2e (Chromium) shard 3/3",
+      "Browser e2e (Chromium) shard 5/4",
+      "Browser e2e (Chromium) shard 0/4",
       unexpanded("WebKit", 3),
-      unexpanded("Chromium", 4),
+      unexpanded("Chromium", 3),
     ])
       assert.equal(skippedBrowser(name), undefined, name);
   });

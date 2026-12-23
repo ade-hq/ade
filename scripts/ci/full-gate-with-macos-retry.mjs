@@ -4,7 +4,11 @@
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { browserShards, shardNumbers } from "./browser-shards.mjs";
+import {
+  browserJobNames,
+  browserShards,
+  engineNames,
+} from "./browser-shards.mjs";
 import { fullGateBranch } from "./full-gate-ref.mjs";
 
 const repo = "repos/ade-hq/ade";
@@ -13,16 +17,8 @@ const acquisitionFailure =
   "The job was not acquired by Runner of type hosted even after multiple attempts";
 const jobsThePlanMaySkip =
   /^(?:Check Windows and macOS targets|Build phone wasm and run phone e2e|Desktop smoke|Packaged macOS app|Desktop real-core e2e \((?:scenarios|display)\)|Unit tests(?: \((?:core library(?:(?: tasks)?, loopback)?|loopback and desktop)\))?)$/;
-const engineNames = { webkit: "WebKit", chromium: "Chromium" };
 const browserEngines = Object.keys(browserShards);
-const browserShardNames = new Set(
-  browserEngines.flatMap((engine) =>
-    shardNumbers(engine).map(
-      (shard) =>
-        `Browser e2e (${engineNames[engine]}) shard ${shard}/${browserShards[engine]}`,
-    ),
-  ),
-);
+const browserShardNames = new Set(browserEngines.flatMap(browserJobNames));
 // GitHub uses the unexpanded job names when the job's if skips its matrix.
 const skippedMatrixNames = new Set([
   "matrix.name",
