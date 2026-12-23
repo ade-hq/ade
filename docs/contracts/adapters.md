@@ -230,7 +230,7 @@ The Claude Code values come from https://code.claude.com/docs/en/permission-mode
 
 #### 2.1.3 Whether the client asks when its own settings decide (ADE-550)
 
-A role with `permission: default` starts in the mode the client's own settings choose, and that can be full access. `agent.client_prompts` (8) says it before the start, for the account and folder the start would take. It changes no permission, and no launch reads the answer.
+A role with `permission: default` starts in the mode the client's own settings choose, and that can be full access. `agent.client_prompts` (8) says it before the start, for the account and folder the start would take. It changes no permission, and no launch reads the answer. The start forms, the replace form and the role's menu say every answer but `asks` beside **As the client**, and ask again when the person comes back to the window.
 
 | Answer | Meaning |
 | --- | --- |

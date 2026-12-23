@@ -83,6 +83,7 @@ import {
   type LaunchPreview,
   unnamedReason,
 } from "./launch-account";
+import { createClientPrompts } from "./client-prompts";
 import { StartError } from "./StartError";
 import { createAction, ErrorMessage, PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -998,11 +999,12 @@ export function StartForm(props: {
   const [language, setLanguage] = createSignal<RoleLanguage>();
   const [permission, setPermission] = createSignal<Common_RolePermission>();
   const saved = () => props.controls.savedProfile("agent", startClient());
-  const linked = () => {
+  const linkedFolder = () => {
     const source = past.selected();
     const id = source ? source.worktree_id : folder();
-    return props.controls.worktrees().some((tree) => tree.id === id);
+    return props.controls.worktrees().find((tree) => tree.id === id)?.id;
   };
+  const linked = () => linkedFolder() !== undefined;
   const sandboxBlocked = () =>
     mode() === "worktree" &&
     (!props.controls.worktreeSandbox()?.available || !linked());
@@ -1087,6 +1089,32 @@ export function StartForm(props: {
           props.controls.accounts()?.list(),
         )) ||
       client(),
+  );
+  // ADE-550: what «Как у клиента» means for the start that a press would make.
+  const clientPrompts = press.hold(
+    createClientPrompts({
+      client: props.controls.client,
+      resumes: () => Boolean(past.selected()),
+      args: () => {
+        if (!props.open || props.collapsed || naming()) return undefined;
+        const source = past.selected();
+        const from = source
+          ? (past.destination() ?? source.account_id)
+          : account() || shownPlanned();
+        const worktree = linkedFolder();
+        return {
+          client: startClient(),
+          project_id: props.controls.projectId(),
+          ...(from ? { account_id: from } : {}),
+          cwd: worktree
+            ? { kind: "worktree", worktree_id: worktree }
+            : { kind: "project" },
+          ...(managed() && writesInDialogue(startClient())
+            ? { managed: true }
+            : {}),
+        };
+      },
+    }),
   );
   const launchOrder = () => {
     if (selection()?.managed) {
@@ -1371,6 +1399,7 @@ export function StartForm(props: {
               )}
               busy={busy()}
               folderTrustOff={props.controls.folderTrustOff()}
+              clientPrompts={clientPrompts()}
               warningId={ids.warning}
               changeLanguage={setLanguage}
               changePermission={setPermission}
@@ -1385,6 +1414,7 @@ export function StartForm(props: {
               permission(),
             )}
             folderTrustOff={props.controls.folderTrustOff()}
+            clientPrompts={clientPrompts()}
           />
           <Show when={writesInDialogue(startClient())}>
             <SettingsSwitch

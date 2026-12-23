@@ -85,6 +85,7 @@ import {
   shownArgs,
   type LaunchSession,
 } from "./launch-account";
+import { clientPromptsLine, createClientPrompts } from "./client-prompts";
 import { StartError } from "./StartError";
 import {
   AnswerLanguageField,
@@ -1098,6 +1099,22 @@ export function RoleTabHeader(props: {
   const saved = () => props.controls.savedProfile(agent().role_id);
   const languageNote = () => savedLanguageNote(agent(), saved().language);
   const permissionNote = () => savedPermissionNote(agent(), saved());
+  // ADE-550: what «Как у клиента» means for the role's next start.
+  const clientPrompts = press.hold(
+    createClientPrompts({
+      client: props.controls.client,
+      args: () =>
+        !props.sandbox &&
+        saved().permission === "default" &&
+        (menuOpen() || panel() === "permission")
+          ? {
+              client: agent().client,
+              project_id: props.controls.projectId(),
+              role_id: agent().role_id,
+            }
+          : undefined,
+    }),
+  );
   /** OpenCode leaves both out: the permission's row names them in one note. */
   const languageHint = () =>
     saved().language &&
@@ -1815,6 +1832,7 @@ export function RoleTabHeader(props: {
             role="group"
             aria-label={text.more}
             hidden={!menuOpen()}
+            onPointerDown={press.begin}
             onScroll={(event) => {
               menuScroll.at = event.currentTarget.scrollTop;
             }}
@@ -1914,6 +1932,7 @@ export function RoleTabHeader(props: {
                         saved().permission,
                         props.controls.folderTrustOff(),
                       ),
+                      clientPromptsLine(clientPrompts()),
                     ]
                       .filter(Boolean)
                       .join(". ")}
@@ -2091,6 +2110,7 @@ export function RoleTabHeader(props: {
                 busy={props.controls.busy()}
                 note={permissionNote()}
                 folderTrustOff={props.controls.folderTrustOff()}
+                clientPrompts={clientPrompts()}
                 change={(permission) =>
                   props.controls.setProfile(agent().role_id, { permission })
                 }
@@ -2123,7 +2143,7 @@ export function RoleTabHeader(props: {
                     change={setReplacementSandbox}
                   />
                 }
-                answerLanguage={(client) => (
+                answerLanguage={(client, clientPrompts) => (
                   <RoleProfileFields
                     anchored
                     client={client()}
@@ -2139,6 +2159,7 @@ export function RoleTabHeader(props: {
                     )}
                     busy={props.controls.busy()}
                     folderTrustOff={props.controls.folderTrustOff()}
+                    clientPrompts={clientPrompts()}
                     changeLanguage={setReplacementLanguage}
                     changePermission={setReplacementPermission}
                   />

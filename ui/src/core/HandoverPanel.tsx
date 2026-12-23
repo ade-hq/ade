@@ -57,6 +57,7 @@ import {
   packRows,
   resumeReasons,
 } from "./handover";
+import { createClientPrompts, type ClientPrompts } from "./client-prompts";
 import { PackView } from "./HandoverPack";
 import { ProfileRecovery, profileProblem } from "./ProfileRecovery";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -133,8 +134,11 @@ export function HandoverPanel(props: {
   sandbox?: true;
   /** «Песочница рабочей копии», one of the panel's fields. */
   worktreeSandbox: JSX.Element;
-  /** «Язык ответов», for the client chosen in the panel. */
-  answerLanguage: (client: () => Common_AccountClient) => JSX.Element;
+  /** «Язык ответов» and «Права», for the client and the account chosen in the panel. */
+  answerLanguage: (
+    client: () => Common_AccountClient,
+    clientPrompts: () => ClientPrompts | undefined,
+  ) => JSX.Element;
   /** Why no operation of the role may start now, if one may not. */
   blocked: () => string | undefined;
   /** The header's own check of Resume, while the core's answer is missing. */
@@ -516,6 +520,21 @@ export function HandoverPanel(props: {
       planAsked(),
     ],
   });
+  // ADE-550: what «Как у клиента» means for the replacement that a press would make.
+  const clientPrompts = press.hold(
+    createClientPrompts({
+      client: props.controls.client,
+      args: () =>
+        props.sandbox || planMode() === "loading" || launch.loading()
+          ? undefined
+          : {
+              client: client(),
+              project_id: props.controls.projectId(),
+              role_id: agent().role_id,
+              ...(account() ? { account_id: account() } : {}),
+            },
+    }),
+  );
   /**
    * The account field shows the plan's item and no account in it. The role's own choice is no such
    * item, and a paused project says so itself.
@@ -899,7 +918,7 @@ export function HandoverPanel(props: {
             </div>
             <HooksQuestion live={modelOptions} />
             {props.worktreeSandbox}
-            {props.answerLanguage(client)}
+            {props.answerLanguage(client, clientPrompts)}
           </Show>
           <fieldset class="handover-choice">
             <legend>{text.context}</legend>
