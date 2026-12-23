@@ -116,6 +116,12 @@ pub(super) fn record_home(record: &AccountRecord) -> AccountHome {
     account_home(&record.account, record.canonical.as_path())
 }
 
+fn codex_home(record: &AccountRecord) -> Option<&Path> {
+    (record.account.client == AccountClient::Codex)
+        .then(|| record.account.home.canonical_path.as_deref().map(Path::new))
+        .flatten()
+}
+
 /// The engine's state as the wire shows it: paths without key paths, each once.
 pub(crate) fn wire_state(
     state: &ProjectionState,
@@ -441,9 +447,10 @@ impl Service {
             || (codex_hooks::scoped_session_start_approved(&fs, home) && launch_hooks())
     }
 
-    /// Whether the next launch on this account opens Codex's question about ADE's hooks.
+    /// Whether the next launch on this account opens Codex's question about ADE's hooks. Every
+    /// launch carries them, whoever the home's configuration belongs to.
     pub(crate) fn codex_will_ask(&self, record: &AccountRecord) -> bool {
-        self.created_codex_home(record).is_some_and(|home| {
+        codex_home(record).is_some_and(|home| {
             codex_hooks::scoped_review_pending(&StdFs::new(self.platform.paths.clone()), home)
                 && self.codex_takes_launch_hooks()
         })
@@ -453,16 +460,9 @@ impl Service {
     /// confirms the session is switched off. Nobody answers at an unattended start.
     pub(crate) fn codex_needs_person(&self, record: &AccountRecord) -> bool {
         self.codex_will_ask(record)
-            || (self.created_codex_home(record).is_some()
+            || (codex_home(record).is_some()
                 && !self.codex_hook_approved(record, || true)
                 && self.codex_takes_launch_hooks())
-    }
-
-    fn created_codex_home<'a>(&self, record: &'a AccountRecord) -> Option<&'a Path> {
-        let account = &record.account;
-        (account.client == AccountClient::Codex && account.projection == Projection::Ade)
-            .then(|| account.home.canonical_path.as_deref().map(Path::new))
-            .flatten()
     }
 
     /// Whether the Codex a launch would start takes ADE's hooks on its command line.
@@ -905,17 +905,20 @@ mod tests {
             let approved =
                 service.codex_hook_approved(&record, || service.codex_takes_launch_hooks());
             assert_eq!(approved, case.approved, "approved: {told}");
-            assert_eq!(service.codex_will_ask(&record), case.asks, "asks: {told}");
-            assert_eq!(
-                service.codex_needs_person(&record),
-                case.needs_person,
-                "needs a person: {told}"
-            );
-
-            // A kept account is not held back or announced, whatever its config says.
-            record.account.projection = Projection::External;
-            assert!(!service.codex_will_ask(&record), "{told}");
-            assert!(!service.codex_needs_person(&record), "{told}");
+            // An adopted account that keeps its configuration gets the same launch hooks.
+            for projection in [Projection::Ade, Projection::External] {
+                record.account.projection = projection;
+                assert_eq!(
+                    service.codex_will_ask(&record),
+                    case.asks,
+                    "asks, {projection:?}: {told}"
+                );
+                assert_eq!(
+                    service.codex_needs_person(&record),
+                    case.needs_person,
+                    "needs a person, {projection:?}: {told}"
+                );
+            }
         }
     }
 }
