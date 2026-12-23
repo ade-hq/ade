@@ -7,11 +7,9 @@ name: Windows unit tests
 # gone. It is not part of the gate and holds no merge: a red run means a new
 # failure, or a run that did not reach its end, and the summary says which.
 on:
-  # Once a night on main, about two hours before the gate's own nightly run.
-  schedule:
-    - cron: "23 19 * * *"
-  # By hand on any branch.
-  workflow_dispatch:
+  # Probe: one run by a push. Not for merging.
+  push:
+    branches: ["DXVSI/probe-ade-558-windows"]
 
 permissions:
   contents: read
@@ -97,3 +95,27 @@ jobs:
           name: windows-unit-tests
           path: out/
           retention-days: 7
+
+  # Expected to be red: the same logs against a list with one name taken out.
+  red-proof:
+    name: Red proof, one name taken out of the list
+    needs: windows-tests
+    if: always() && github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-unit-tests
+          path: out
+      - name: Compare with the shorter list
+        run: |
+          grep -v 'homes_generation: an_interrupted_initialization_is_made_again' scripts/ci/windows/known-failures.txt > shorter.txt
+          node scripts/ci/windows-tests.mjs out shorter.txt
