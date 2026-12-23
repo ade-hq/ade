@@ -161,6 +161,96 @@
         "action": "install_managed",
         "url": "https://example.invalid/archive.tar.zst"
       }
+    },
+    {
+      "name": "Engine action names Ollama",
+      "ref": "local_models.schema.json#/$defs/action_request",
+      "message": {
+        "t": "req",
+        "id": 804,
+        "op": "local_models.action",
+        "args": {
+          "action": "engine",
+          "engine": "ollama",
+          "command": {
+            "kind": "stop"
+          }
+        }
+      }
+    },
+    {
+      "name": "Engine start lacks a model",
+      "ref": "local_models.schema.json#/$defs/action",
+      "message": {
+        "action": "engine",
+        "engine": "vllm",
+        "command": {
+          "kind": "start"
+        }
+      }
+    },
+    {
+      "name": "Engine reports an unknown GPU state",
+      "ref": "local_models.schema.json#/$defs/engine",
+      "message": {
+        "engine": "strata",
+        "platform": "linux-x86_64",
+        "backend": "hip",
+        "install": "not_installed",
+        "version": null,
+        "process": "stopped",
+        "cpu_fallback": false,
+        "gpu": "ready",
+        "refusal": {
+          "code": "no_adapter"
+        }
+      }
+    },
+    {
+      "name": "Engine row lacks its refusal",
+      "ref": "local_models.schema.json#/$defs/engine",
+      "message": {
+        "engine": "llama_server",
+        "platform": "linux-x86_64",
+        "backend": "vulkan",
+        "install": "staged",
+        "version": "b13361",
+        "process": "stopped",
+        "cpu_fallback": false,
+        "gpu": "verification_pending"
+      }
+    },
+    {
+      "name": "Device lacks the unified flag",
+      "ref": "local_models.schema.json#/$defs/device",
+      "message": {
+        "id": "pci:0000:03:00.0",
+        "backend": "rocm",
+        "name": "AMD Radeon RX 7900 XTX",
+        "total_bytes": 25769803776,
+        "available_bytes": 24696061952
+      }
+    },
+    {
+      "name": "Placement asks for zero tensor-parallel ranks",
+      "ref": "local_models.schema.json#/$defs/placement",
+      "message": {
+        "devices": [
+          "pci:0000:03:00.0"
+        ],
+        "tensor_parallel": 0
+      }
+    },
+    {
+      "name": "Placement names a device twice",
+      "ref": "local_models.schema.json#/$defs/placement",
+      "message": {
+        "devices": [
+          "pci:0000:03:00.0",
+          "pci:0000:03:00.0"
+        ],
+        "tensor_parallel": 2
+      }
     }
   ]
 }

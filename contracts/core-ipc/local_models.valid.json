@@ -197,6 +197,160 @@
           }
         }
       }
+    },
+    {
+      "name": "Snapshot response with engines and devices",
+      "ref": "local_models.schema.json#/$defs/get_response",
+      "message": {
+        "t": "res",
+        "id": 801,
+        "ok": true,
+        "ev": 200,
+        "result": {
+          "runtime": "ollama",
+          "state": "unavailable",
+          "version": null,
+          "models": [],
+          "catalogue": [],
+          "job": null,
+          "problem": null,
+          "ram_available_bytes": null,
+          "vram_available_bytes": null,
+          "engines": [
+            {
+              "engine": "vllm",
+              "platform": "linux-x86_64",
+              "backend": "rocm",
+              "install": "installed",
+              "version": "0.34.0+rocm100",
+              "process": "running",
+              "cpu_fallback": true,
+              "gpu": "verification_pending",
+              "refusal": null,
+              "placement": {
+                "requested": {
+                  "devices": [
+                    "pci:0000:03:00.0"
+                  ],
+                  "tensor_parallel": 1
+                },
+                "effective": {
+                  "devices": [
+                    "pci:0000:03:00.0"
+                  ],
+                  "tensor_parallel": 1
+                },
+                "refusal": null
+              }
+            },
+            {
+              "engine": "strata",
+              "platform": "linux-x86_64",
+              "backend": "hip",
+              "install": "not_installed",
+              "version": null,
+              "process": "stopped",
+              "cpu_fallback": false,
+              "gpu": "verification_pending",
+              "refusal": {
+                "code": "no_adapter"
+              }
+            },
+            {
+              "engine": "llama_server",
+              "platform": "linux-x86_64",
+              "backend": "vulkan",
+              "install": "staged",
+              "version": "b13361",
+              "process": "stopped",
+              "cpu_fallback": false,
+              "gpu": "verification_pending",
+              "refusal": null
+            }
+          ],
+          "devices": [
+            {
+              "id": "pci:0000:03:00.0",
+              "backend": "rocm",
+              "name": "AMD Radeon RX 7900 XTX",
+              "total_bytes": 25769803776,
+              "available_bytes": 24696061952,
+              "unified": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Engine start on one card",
+      "ref": "local_models.schema.json#/$defs/action_request",
+      "message": {
+        "t": "req",
+        "id": 803,
+        "op": "local_models.action",
+        "args": {
+          "action": "engine",
+          "engine": "vllm",
+          "command": {
+            "kind": "start",
+            "model": "Gemma 4 12B",
+            "placement": {
+              "devices": [
+                "pci:0000:03:00.0"
+              ],
+              "tensor_parallel": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Engine install without arguments",
+      "ref": "local_models.schema.json#/$defs/action",
+      "message": {
+        "action": "engine",
+        "engine": "strata",
+        "command": {
+          "kind": "install"
+        }
+      }
+    },
+    {
+      "name": "Engine that cannot run on this system",
+      "ref": "local_models.schema.json#/$defs/engine",
+      "message": {
+        "engine": "vllm",
+        "platform": "windows-x86_64",
+        "backend": null,
+        "install": "not_installed",
+        "version": null,
+        "process": "stopped",
+        "cpu_fallback": false,
+        "gpu": "none",
+        "refusal": {
+          "code": "unsupported_system"
+        }
+      }
+    },
+    {
+      "name": "Unified memory of an Apple GPU",
+      "ref": "local_models.schema.json#/$defs/device",
+      "message": {
+        "id": "apple-gpu",
+        "backend": "metal",
+        "name": "Apple M4 Pro",
+        "total_bytes": 51539607552,
+        "available_bytes": null,
+        "unified": true
+      }
+    },
+    {
+      "name": "CPU placement",
+      "ref": "local_models.schema.json#/$defs/placement",
+      "message": {
+        "devices": [],
+        "tensor_parallel": null
+      }
     }
   ]
 }
