@@ -612,7 +612,7 @@ fn stop_core(core: &mut Core) {
 
 fn start_again(core: &mut Core) {
     let bin = core.root.path().canonicalize().unwrap().join("bin");
-    let (service, thread) = Core::serve(core.machine.another_instance(), &bin, None, None);
+    let (service, thread) = Core::serve(core.machine.another_instance(), &bin, None, false, None);
     core.service = service;
     core.thread = Some(thread);
 }

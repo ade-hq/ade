@@ -274,7 +274,13 @@ async fn a_core_lost_between_admission_and_start_leaves_an_interrupted_decision(
     }
     let bin = core.root.path().canonicalize().unwrap().join("bin");
     let machine = core.machine.another_instance();
-    let (service, thread) = Core::serve(machine, &bin, core.program_files.as_deref(), None);
+    let (service, thread) = Core::serve(
+        machine,
+        &bin,
+        core.program_files.as_deref(),
+        core.without_program_files,
+        None,
+    );
     core.service = service;
     core.thread = Some(thread);
     wait_blocking("the next core", || {
