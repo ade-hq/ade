@@ -591,41 +591,53 @@ async fn a_paused_model_goes_on_in_its_session_and_starts_no_new_one() {
     }
 }
 
-/// Event: the account of an agent at `ultracode` is used up, and a person restarts it on a model
-/// they name. The effort counts as `max`: over the owner's ceiling the restart is refused with the
-/// reason, and never runs lower without a word.
+/// Event: the account of an agent at `ultracode` is used up, and a person restarts the same session
+/// by the plan on a model they name. The effort counts as `max`: it runs there where the owner's
+/// ceiling allows it, and is refused with the reason where not. It never becomes `medium`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_on_a_named_model_does_not_lower_the_effort_without_a_word() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-    let mut owner = core.owner().await;
-    let two = Pair::claude(&core, &mut owner, false).await;
-    let pair = [SONNET, "ultracode"];
-    let agent = Named::start(&core, &mut owner, &two.project, &two.first, pair).await;
-    two.first.reading(&core, 100, now() + HOUR);
-    let args = json!({"role_id":agent.started["role"]["id"], "expect_generation":1,
-        "grace_ms":0, "session":"new", "model":OPUS});
-    let refused = owner
-        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
-        .await;
-    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
-    let candidates = refused["error"]["details"]["candidates"].as_array();
-    let weighed = candidates
-        .unwrap()
-        .iter()
-        .find(|candidate| candidate["account_id"] == two.second.id)
-        .unwrap_or_else(|| panic!("not weighed: {refused}"));
-    assert_eq!(weighed["model"], OPUS, "{refused}");
-    assert_eq!(weighed["reasons"], json!(["effort_above_ceiling"]));
-    assert_no_launch(&core);
-
-    policy(&core, |policy| {
-        policy["owner"]["effort_ceiling"] = json!("max");
-    });
-    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
-    assert_account(ok(&response), &two.second);
-    let launch = last_launch(&core);
-    assert_home(&launch, &two.second);
-    assert_started_on(&launch, [OPUS, "max"]);
+    for allowed in [true, false] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let two = Pair::claude(&core, &mut owner, false).await;
+        // Nothing moves on its own here: the press does it.
+        let accounts = [(&two.first, None), (&two.second, None)];
+        plan(&core, &two.project, &accounts, &[], false);
+        let pair = [SONNET, "ultracode"];
+        let agent = Named::start(&core, &mut owner, &two.project, &two.first, pair).await;
+        if allowed {
+            policy(&core, |policy| {
+                policy["owner"]["effort_ceiling"] = json!("max");
+            });
+        }
+        two.first.reading(&core, 100, now() + HOUR);
+        let args = json!({"role_id":agent.started["role"]["id"], "expect_generation":1,
+            "grace_ms":0, "session":"resume", "by_plan":true, "model":OPUS});
+        if allowed {
+            // The answer comes once the session is proven on the other account.
+            let pressed = tokio::spawn(async move {
+                owner.mutation("agent.relaunch", args, Uuid::now_v7()).await
+            });
+            let launch = last_launch(&core);
+            assert_resume(&launch, &two.second, &agent.launch);
+            assert_started_on(&launch, [OPUS, "max"]);
+            let _proof = verified_claude(&core, &agent.terminal(2), &launch, true).await;
+            assert_account(ok(&pressed.await.unwrap()), &two.second);
+        } else {
+            let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+            assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+            let candidates = refused["error"]["details"]["candidates"].as_array();
+            // The table's own rows stand beside it as not requested.
+            let asked = candidates.unwrap().iter().find(|candidate| {
+                candidate["account_id"] == two.second.id
+                    && candidate["model"] == OPUS
+                    && candidate["effort"] == "max"
+            });
+            let asked = asked.unwrap_or_else(|| panic!("not weighed: {refused}"));
+            assert_eq!(asked["reasons"], json!(["effort_above_ceiling"]));
+            assert_no_launch(&core);
+        }
+    }
 }
 
 /// Event: the owner edits the table while an agent that got its pair from the old one works.
