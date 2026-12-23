@@ -86,6 +86,11 @@ import {
   shownArgs,
   type LaunchSession,
 } from "./launch-account";
+import {
+  clientPromptsLine,
+  createClientPrompts,
+  longestClientPromptsLine,
+} from "./client-prompts";
 import { StartError } from "./StartError";
 import {
   AnswerLanguageField,
@@ -1103,6 +1108,36 @@ export function RoleTabHeader(props: {
   const saved = () => props.controls.savedProfile(agent().role_id);
   const languageNote = () => savedLanguageNote(agent(), saved().language);
   const permissionNote = () => savedPermissionNote(agent(), saved());
+  const clientDecides = () =>
+    !props.sandbox && saved().permission === "default";
+  // ADE-550: what «Как у клиента» means for the role's next start.
+  const clientPrompts = press.hold(
+    createClientPrompts({
+      client: props.controls.client,
+      args: () =>
+        clientDecides() && (menuOpen() || panel() === "permission")
+          ? {
+              client: agent().client,
+              project_id: props.controls.projectId(),
+              role_id: agent().role_id,
+            }
+          : undefined,
+    }),
+  );
+  const permissionHint = (line: string | undefined) =>
+    [
+      permissionName(saved().permission),
+      permissionNote(),
+      runningTrustNote(
+        props.terminal,
+        agent(),
+        saved().permission,
+        props.controls.folderTrustOff(),
+      ),
+      line,
+    ]
+      .filter(Boolean)
+      .join(". ");
   /** OpenCode leaves both out: the permission's row names them in one note. */
   const languageHint = () =>
     saved().language &&
@@ -1827,6 +1862,7 @@ export function RoleTabHeader(props: {
             role="group"
             aria-label={text.more}
             hidden={!menuOpen()}
+            onPointerDown={press.begin}
             onScroll={(event) => {
               menuScroll.at = event.currentTarget.scrollTop;
             }}
@@ -1917,18 +1953,12 @@ export function RoleTabHeader(props: {
                   <RoleAction
                     label={strings.rolePermission.label}
                     icon={<ShieldIcon />}
-                    hint={[
-                      permissionName(saved().permission),
-                      permissionNote(),
-                      runningTrustNote(
-                        props.terminal,
-                        agent(),
-                        saved().permission,
-                        props.controls.folderTrustOff(),
-                      ),
-                    ]
-                      .filter(Boolean)
-                      .join(". ")}
+                    hint={permissionHint(clientPromptsLine(clientPrompts()))}
+                    room={
+                      clientDecides()
+                        ? permissionHint(longestClientPromptsLine())
+                        : undefined
+                    }
                     run={closeThen(() => toggleOptions("permission"))}
                   />
                 </Show>
@@ -2103,6 +2133,7 @@ export function RoleTabHeader(props: {
                 busy={props.controls.busy()}
                 note={permissionNote()}
                 folderTrustOff={props.controls.folderTrustOff()}
+                clientPrompts={clientPrompts()}
                 change={(permission) =>
                   props.controls.setProfile(agent().role_id, { permission })
                 }
@@ -2135,7 +2166,7 @@ export function RoleTabHeader(props: {
                     change={setReplacementSandbox}
                   />
                 }
-                answerLanguage={(client) => (
+                answerLanguage={(client, clientPrompts) => (
                   <RoleProfileFields
                     anchored
                     client={client()}
@@ -2151,6 +2182,7 @@ export function RoleTabHeader(props: {
                     )}
                     busy={props.controls.busy()}
                     folderTrustOff={props.controls.folderTrustOff()}
+                    clientPrompts={clientPrompts()}
                     changeLanguage={setReplacementLanguage}
                     changePermission={setReplacementPermission}
                   />
@@ -2449,6 +2481,8 @@ export function RoleAction(props: {
   describedBy?: string;
   /** What running it will do, said under the label while no reason is. */
   hint?: string;
+  /** The longest hint that may still come while the menu is open. */
+  room?: string;
   /** Draws a compact action's reason under it, not in its tooltip. */
   showReason?: boolean;
 }) {
@@ -2456,9 +2490,10 @@ export function RoleAction(props: {
   const line = () => props.reason ?? props.hint;
   const drawn = () => !props.compact || props.showReason;
   // The longest line of this opening keeps its room, so the rows below stay
-  // put while a reason comes and goes (ADE-281 B9).
+  // put while a reason comes and goes (ADE-281 B9). A line the core still owes
+  // has its room from the start (ADE-550).
   const kept = createMemo((last: string = "") =>
-    [props.reason ?? "", props.hint ?? ""].reduce(
+    [props.reason ?? "", props.hint ?? "", props.room ?? ""].reduce(
       (longest, each) => (each.length > longest.length ? each : longest),
       last,
     ),

@@ -50,6 +50,7 @@ import {
   shownAccount,
   unnamedReason,
 } from "./launch-account";
+import { createClientPrompts } from "./client-prompts";
 import { StartError } from "./StartError";
 import { PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -130,14 +131,15 @@ export function CoreRoleForm(props: {
   const mode = () =>
     sandbox() ?? (props.single ? props.controls.savedSandbox("agent") : "off");
   const resume = () => props.defaults?.resume;
-  const linked = () => {
+  const linkedFolder = () => {
     const source = resume();
     const id = source
       ? props.controls.terminals().find((tab) => tab.id === source.terminal_id)
           ?.worktree_id
       : folder();
-    return props.controls.worktrees().some((tree) => tree.id === id);
+    return props.controls.worktrees().find((tree) => tree.id === id)?.id;
   };
+  const linked = () => linkedFolder() !== undefined;
   const sandboxBlocked = () =>
     mode() === "worktree" &&
     (!props.controls.worktreeSandbox()?.available || !linked());
@@ -225,6 +227,31 @@ export function CoreRoleForm(props: {
           props.controls.accounts()?.list(),
         )) ||
       client(),
+  );
+  // ADE-550: what «Как у клиента» means for the start that a press would make.
+  const clientPrompts = press.hold(
+    createClientPrompts({
+      client: props.controls.client,
+      resumes: () => Boolean(resume()) && !startsFresh(),
+      args: () => {
+        if (naming()) return undefined;
+        const account = resume()
+          ? props.defaults?.account_id
+          : selectedAccount() || shownPlanAccount();
+        const worktree = linkedFolder();
+        return {
+          client: startClient(),
+          project_id: props.controls.projectId(),
+          ...(account ? { account_id: account } : {}),
+          cwd: worktree
+            ? { kind: "worktree", worktree_id: worktree }
+            : { kind: "project" },
+          ...(!resume() && managed() && writesInDialogue(startClient())
+            ? { managed: true }
+            : {}),
+        };
+      },
+    }),
   );
   // A session taken over keeps its account; its models are not chosen here.
   const options = heldModelOptions(
@@ -492,6 +519,7 @@ export function CoreRoleForm(props: {
               )}
               busy={busy()}
               folderTrustOff={props.controls.folderTrustOff()}
+              clientPrompts={clientPrompts()}
               warningId={warningId}
               changeLanguage={setLanguage}
               changePermission={setPermission}
@@ -506,6 +534,7 @@ export function CoreRoleForm(props: {
               permission(),
             )}
             folderTrustOff={props.controls.folderTrustOff()}
+            clientPrompts={clientPrompts()}
           />
           <Show when={!resume() && writesInDialogue(startClient())}>
             <SettingsSwitch

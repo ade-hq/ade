@@ -245,6 +245,12 @@ export const en = {
     full: "Full access",
     nextStart: "Applies on next start",
     unavailable: "Not available for OpenCode yet",
+    clientDoesNotAsk:
+      "The client will not ask for permission: its own settings say so.",
+    clientReviews:
+      "The client decides itself when to ask you: its own model reviews the actions.",
+    clientUnknown:
+      "adehq cannot tell whether the client will ask for permission.",
     fullNote:
       "The client will run commands and edit files without asking. With the worktree sandbox off, that reaches everything this user can reach.",
     codexNote:

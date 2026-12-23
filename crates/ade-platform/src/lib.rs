@@ -193,6 +193,18 @@ pub fn system_config_paths(
     }
 }
 
+/// Whether Windows holds a value of that name under `key`, for the machine or for the user. A key
+/// that cannot be read counts as held. `false` on a system without a registry.
+pub fn policy_value_exists(key: &str, value: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    return windows::policy_value_exists(key, value);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (key, value);
+        false
+    }
+}
+
 /// Exchanges two entries of one directory in one step (`renameat2` with `RENAME_EXCHANGE` on
 /// Linux): after it, each name holds what the other held. Both must exist. Unsupported on an OS
 /// without such a call; nothing weaker is tried.

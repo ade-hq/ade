@@ -9,6 +9,7 @@ pub(crate) mod lifecycle;
 mod line;
 
 pub(crate) use lifecycle::RecoveryAttempt;
+pub(crate) use lifecycle::client_prompts;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
 mod managed;

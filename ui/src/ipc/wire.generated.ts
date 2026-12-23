@@ -668,6 +668,11 @@ export type Wire = {
       result: Common_role_apply_permission_default_result;
       idempotent: false;
     };
+    "agent.client_prompts": {
+      args: Common_agent_client_prompts_args;
+      result: Common_agent_client_prompts_result;
+      idempotent: false;
+    };
     "role.list": {
       args: Common_adapter_role_list_args;
       result: Common_adapter_role_list_result;
@@ -2307,6 +2312,19 @@ export type Common_role_apply_permission_default_result = {
   changed: number;
   unchanged: number;
   unsupported: number;
+};
+
+export type Common_agent_client_prompts_args = {
+  client: Common_AccountClient;
+  project_id: Common_Uuid7;
+  role_id?: Common_Uuid7;
+  account_id?: Common_Uuid7;
+  cwd?: Common_AdapterCwd;
+  managed?: boolean;
+};
+
+export type Common_agent_client_prompts_result = {
+  prompts: "asks" | "does_not_ask" | "reviews" | "unknown";
 };
 
 export type Common_adapter_role_list_args = {
