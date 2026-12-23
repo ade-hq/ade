@@ -195,8 +195,8 @@ const problems: {
       notes: ["session_pending", "hooks_pending"],
     },
     text: {
-      ru: "adehq не видит, чем занят агент: Codex не подтвердил хуки adehq в этом аккаунте. Следите за агентом в его вкладке.",
-      en: "adehq cannot see what the agent is doing: Codex has not approved adehq's hooks in this account. Follow the agent in its tab.",
+      ru: "adehq не видит, чем занят агент: Codex не подтвердил хуки adehq. Введите /hooks в терминале агента, включите хуки и подтвердите доверие. Если сообщение уже отправлено, начните после этого новую сессию. Если хуков adehq нет в списке, обновите Codex до версии 0.178 или новее и перезапустите агента.",
+      en: "adehq cannot see what the agent is doing: Codex has not approved adehq's hooks. Type /hooks in the agent's terminal, then turn the hooks on and trust them. If you have already sent a message, start a new session after that. If adehq's hooks are not in the list, update Codex to 0.178 or later and restart the agent.",
     },
   },
   {
