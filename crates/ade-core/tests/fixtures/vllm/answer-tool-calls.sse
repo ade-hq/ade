@@ -1,0 +1,20 @@
+data: {"id":"chatcmpl-0","object":"chat.completion.chunk","created":1766534400,"model":"gpt-oss-20b","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-0","object":"chat.completion.chunk","created":1766534400,"model":"gpt-oss-20b","choices":[{"index":0,"delta":{"reasoning_content":"The owner asks for the weather."},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-0","object":"chat.completion.chunk","created":1766534400,"model":"gpt-oss-20b","choices":[{"index":0,"delta":{"content":"Checking "},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-0","object":"chat.completion.chunk","created":1766534400,"model":"gpt-oss-20b","choices":[{"index":0,"delta":{"content":"the weather."},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-0","object":"chat.completion.chunk","created":1766534400,"model":"gpt-oss-20b","choices":[{"index":0,"delta":{"tool_calls":[{"id":"chatcmpl-tool-0","type":"function","index":0,"function":{"name":"get_weather","arguments":""}}]},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-0","object":"chat.completion.chunk","created":1766534400,"model":"gpt-oss-20b","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\": "}}]},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-0","object":"chat.completion.chunk","created":1766534400,"model":"gpt-oss-20b","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"Yerevan\"}"}}]},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-0","object":"chat.completion.chunk","created":1766534400,"model":"gpt-oss-20b","choices":[{"index":0,"delta":{"tool_calls":[{"id":"chatcmpl-tool-1","type":"function","index":1,"function":{"name":"get_time","arguments":"{}"}}]},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-0","object":"chat.completion.chunk","created":1766534400,"model":"gpt-oss-20b","choices":[{"index":0,"delta":{"content":null,"tool_calls":null},"logprobs":null,"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
