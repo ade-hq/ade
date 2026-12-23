@@ -620,6 +620,106 @@ fn lead_tab_writes_worker_tab_refuses_and_named_reap_leaves_other_roles() {
 }
 
 #[test]
+fn worktree_remove_asks_the_remote_main_and_a_refusal_says_what_to_do() {
+    if !waiting::in_delegated_scope(
+        "writes::worktree_remove_asks_the_remote_main_and_a_refusal_says_what_to_do",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (repo, project, account, _) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "lead", "lead");
+    let commit = |dir: &Path| {
+        let author = ["user.email=test@example.invalid", "user.name=Fixture"];
+        git(
+            dir,
+            &[
+                "-c",
+                author[0],
+                "-c",
+                author[1],
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Fixture",
+            ],
+        );
+    };
+    let tip = |name: &str| {
+        let mut command = Command::new("git");
+        let output = result(command.arg("-C").arg(&repo).args(["rev-parse", name]), 0);
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    // Fetched, and nobody updated the local main branch.
+    let local = tip("main");
+    commit(&repo);
+    let url = "https://example.invalid/alpha.git";
+    git(&repo, &["remote", "add", "origin", url]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&repo, &["reset", "--hard", "HEAD~1"]);
+    let remote = tip("origin/main");
+    assert_ne!(local, remote);
+
+    let create = |task: &str| {
+        let made = cli_tab(
+            &root,
+            "lead",
+            &[
+                "worktree",
+                "create",
+                task,
+                "--base",
+                "origin/main",
+                "--json",
+            ],
+            0,
+        );
+        assert_eq!(made["worktree"]["base_commit"], remote);
+        PathBuf::from(made["worktree"]["path"].as_str().unwrap())
+    };
+    let path = create("read-only");
+    let removed = cli_tab(
+        &root,
+        "lead",
+        &[
+            "worktree",
+            "remove",
+            "read-only",
+            "--delete-branch",
+            "--json",
+        ],
+        0,
+    );
+    assert_eq!(
+        removed["evidence"],
+        json!({"kind":"merged","ref":"refs/remotes/origin/main","commit":remote})
+    );
+    assert_eq!(removed["branch"]["outcome"], "deleted");
+    assert!(!path.exists());
+
+    let path = create("own-work");
+    commit(&path);
+    send(&root, "lead", &["worktree", "remove", "own-work"]);
+    let reply = answer(&root, "lead");
+    assert_eq!(reply["status"], 1, "{reply}");
+    let told = reply["stderr"].as_str().unwrap();
+    for part in [
+        "branch_not_merged_or_pushed",
+        &format!("refs/heads/main at {local}"),
+        &format!("refs/remotes/origin/main at {remote}"),
+        "git fetch --all",
+        "git push -u",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    assert!(path.is_dir());
+}
+
+#[test]
 fn worktree_cli_uses_explicit_base_and_reconfirms_changed_ignored_files() {
     if !waiting::in_delegated_scope(
         "writes::worktree_cli_uses_explicit_base_and_reconfirms_changed_ignored_files",

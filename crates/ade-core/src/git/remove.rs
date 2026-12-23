@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::fmt::Write;
 use std::path::Path;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::store::{Change, OperationRequest, ProjectRecord, WorktreeRecord};
@@ -137,7 +137,7 @@ pub(crate) fn remove_worktree_with_approval(
     {
         return Err(error(
             "branch_not_merged",
-            "Branch is not merged into the local default branch",
+            "Branch is not merged into the project's main branch",
             json!({
                 "branch": checkout.branch, "head": checkout.head, "default_branch": project.default_branch,
             }),
@@ -459,20 +459,16 @@ pub(super) fn publication_evidence(
     if let Some(default) = &project.default_branch
         && checkout.branch.as_ref() != Some(default)
     {
-        let reference = format!("refs/heads/{default}");
-        if let Some(commit) = resolve_ref(runner, cwd, &reference)? {
-            if ancestor(runner, cwd, head, &commit)? {
-                return Ok(Evidence {
-                    kind: EvidenceKind::Merged,
-                    r#ref: Some(reference),
-                    commit: Some(commit),
-                });
-            }
-            checked.push(json!({"ref": reference, "commit": commit}));
+        let main = in_main(runner, cwd, default, head)?;
+        if let Some(evidence) = main.evidence {
+            return Ok(evidence);
         }
+        checked = main.checked;
     }
     if let Some(branch) = &checkout.branch
         && let Some(reference) = upstream(read, branch)?
+        // A branch made from `origin/main` can follow it, and that ref was just asked.
+        && !checked.iter().any(|item| item["ref"] == reference)
         && let Some(commit) = resolve_ref(runner, cwd, &reference)?
     {
         if ancestor(runner, cwd, head, &commit)? {
@@ -486,11 +482,88 @@ pub(super) fn publication_evidence(
     }
     Err(error(
         "branch_not_merged_or_pushed",
-        "No local merge or remote-tracking ref contains the commit",
+        "Neither the main branch nor the branch's upstream contains the commit",
         json!({
             "branch": checkout.branch.as_deref().unwrap_or(""), "head": head, "checked": checked,
         }),
     ))
+}
+
+/// The answer of `in_main`: the ref that has the commit, or the refs that were asked.
+pub(super) struct InMain {
+    pub evidence: Option<Evidence>,
+    checked: Vec<Value>,
+}
+
+/// Whether the project's main branch has the commit: the local one or, as last fetched, that of
+/// its remote (§4.4.5, step 7). A team that branches from `origin/main` never updates the local
+/// one. Folders, merge receipts and the deletion of a branch all ask here.
+pub(super) fn in_main(
+    runner: &GitRunner,
+    cwd: &Path,
+    default: &str,
+    commit: &str,
+) -> Result<InMain, Error> {
+    let mut checked = Vec::new();
+    for local in [true, false] {
+        let reference = if local {
+            format!("refs/heads/{default}")
+        } else if let Some(remote) = main_remote(runner, cwd, default)? {
+            format!("refs/remotes/{remote}/{default}")
+        } else {
+            break;
+        };
+        let Some(tip) = resolve_ref(runner, cwd, &reference)? else {
+            continue;
+        };
+        if ancestor(runner, cwd, commit, &tip)? {
+            return Ok(InMain {
+                evidence: Some(Evidence {
+                    kind: EvidenceKind::Merged,
+                    r#ref: Some(reference),
+                    commit: Some(tip),
+                }),
+                checked,
+            });
+        }
+        checked.push(json!({"ref": reference, "commit": tip}));
+    }
+    Ok(InMain {
+        evidence: None,
+        checked,
+    })
+}
+
+/// The remote whose main branch is the project's: the one the local main branch follows, else the
+/// only one, else `origin`. A fork's main branch says nothing about the project's.
+fn main_remote(runner: &GitRunner, cwd: &Path, default: &str) -> Result<Option<String>, Error> {
+    let read = CheckoutRead {
+        runner,
+        path: cwd,
+        record: None,
+    };
+    let mut names = remotes(&read)?;
+    let followed = read.git(&["config", "--get", &format!("branch.{default}.remote")])?;
+    if followed.exit_code() != Some(1) {
+        let followed = followed.checked()?;
+        let followed = String::from_utf8_lossy(&followed);
+        let followed = followed.trim_end_matches(['\r', '\n']);
+        if names.iter().any(|name| name == followed) {
+            return Ok(Some(followed.to_owned()));
+        }
+    }
+    if names.len() == 1 {
+        return Ok(names.pop());
+    }
+    Ok(names.into_iter().find(|name| name == "origin"))
+}
+
+fn remotes(read: &CheckoutRead<'_>) -> Result<Vec<String>, Error> {
+    let names = read.git(&["remote"])?.checked()?;
+    Ok(String::from_utf8_lossy(&names)
+        .lines()
+        .map(str::to_owned)
+        .collect())
 }
 
 fn upstream(read: &CheckoutRead<'_>, branch: &str) -> Result<Option<String>, Error> {
@@ -512,9 +585,8 @@ fn upstream(read: &CheckoutRead<'_>, branch: &str) -> Result<Option<String>, Err
     if !upstream.starts_with("refs/remotes/") || remote.is_empty() || remote == "." {
         return Ok(None);
     }
-    let configured = read.git(&["remote"])?.checked()?;
-    Ok(String::from_utf8_lossy(&configured)
-        .lines()
+    Ok(remotes(read)?
+        .iter()
         .any(|name| name == remote)
         .then(|| upstream.to_owned()))
 }
@@ -530,12 +602,7 @@ fn branch_tip(
     }
 }
 
-pub(super) fn ancestor(
-    runner: &GitRunner,
-    cwd: &Path,
-    commit: &str,
-    target: &str,
-) -> Result<bool, Error> {
+fn ancestor(runner: &GitRunner, cwd: &Path, commit: &str, target: &str) -> Result<bool, Error> {
     let result = git(
         runner,
         cwd,
@@ -578,16 +645,9 @@ fn delete_branch_step(
     let Some(default) = plan.default_branch.as_ref() else {
         return Ok(kept(KeepReason::NotMerged));
     };
-    let merged =
-        resolve_ref(context.runner, cwd, &format!("refs/heads/{default}")).and_then(|commit| {
-            match commit {
-                Some(commit) => ancestor(context.runner, cwd, tip, &commit),
-                None => Ok(false),
-            }
-        });
-    match merged {
-        Ok(true) => {}
-        Ok(false) => return Ok(kept(KeepReason::NotMerged)),
+    match in_main(context.runner, cwd, default, tip) {
+        Ok(main) if main.evidence.is_some() => {}
+        Ok(_) => return Ok(kept(KeepReason::NotMerged)),
         Err(failure) => return Ok(branch_failure(&failure)),
     }
     operation.launch(context, "deleting_branch", &project.canonical_path)?;

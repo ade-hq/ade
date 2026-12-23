@@ -282,6 +282,7 @@ impl Failure {
                 (6, "Run the same command after the owner decides.")
             }
             "not_found" => (1, "Check the key or id and the selected project."),
+            "branch_not_merged_or_pushed" => (1, unpublished_hint(&error.details)),
             _ => (1, "Check the reported error before trying again."),
         };
         Self { exit, error, hint }
@@ -334,6 +335,9 @@ impl Failure {
                     }
                 }
             }
+            for (reference, commit) in compared(&self.error.details) {
+                eprintln!("  not in {reference} at {commit}");
+            }
             if let Some(id) = self
                 .error
                 .details
@@ -344,6 +348,25 @@ impl Failure {
             }
             eprintln!("{}", self.hint);
         }
+    }
+}
+
+/// The refs a refused removal looked for the commit in (`checked`), each with its own commit.
+fn compared(details: &JsonObject) -> impl Iterator<Item = (&str, &str)> {
+    details
+        .get("checked")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| Some((item["ref"].as_str()?, item["commit"].as_str()?)))
+}
+
+/// A remote-tracking ref is as old as the last fetch, so a fetch comes first where there is one.
+fn unpublished_hint(details: &JsonObject) -> &'static str {
+    if compared(details).any(|(reference, _)| reference.starts_with("refs/remotes/")) {
+        "If it was merged or pushed since the last fetch, run git fetch --all and repeat the command. Otherwise merge it, or push it with git push -u REMOTE BRANCH, first."
+    } else {
+        "Merge it into the main branch, or push it with git push -u REMOTE BRANCH, then repeat the command."
     }
 }
 
