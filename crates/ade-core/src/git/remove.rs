@@ -28,6 +28,31 @@ use super::{
     store_error,
 };
 
+/// Process trees that may still use the folder (§4.4.8, §4.5.10).
+pub(super) fn survivors(holders: &[Holder]) -> Option<Error> {
+    let terminal_ids: BTreeSet<_> = holders
+        .iter()
+        .filter_map(|holder| match holder {
+            Holder::PossibleSurvivors { terminal_id, .. } => Some(terminal_id),
+            _ => None,
+        })
+        .collect();
+    let op_ids: BTreeSet<_> = holders
+        .iter()
+        .filter_map(|holder| match holder {
+            Holder::PossibleGitSurvivors { op_id } => Some(op_id),
+            _ => None,
+        })
+        .collect();
+    (!terminal_ids.is_empty() || !op_ids.is_empty()).then(|| {
+        error(
+            "worktree_has_survivors",
+            "A process tree may still use this worktree",
+            json!({"terminal_ids": terminal_ids, "op_ids": op_ids}),
+        )
+    })
+}
+
 /// Handle worktree.remove with the dispatcher's authorized operation identity (§4.4.5, §2.8).
 pub fn remove_worktree(
     context: &GitContext<'_>,
@@ -59,7 +84,7 @@ pub(crate) fn remove_worktree_with_approval(
     let mut project = project(context, &row.project_id)?;
     check_row(&row, &args)?;
     check_pin(context, request, &row, by_list.is_some())?;
-    cleanup::mend(context, &project, &row)?;
+    cleanup::mend(context, &turn, request, &project, &row, by_list.is_some())?;
     let listed = read_for_project(context, &turn, &mut project, false)?;
     let found =
         find_listed(context, &row, &listed)?.ok_or_else(|| worktree_mismatch(&row, None))?;
@@ -92,28 +117,10 @@ pub(crate) fn remove_worktree_with_approval(
     holders = super::project_holders(context, &project.id)?
         .remove(&row.id)
         .unwrap_or_default();
-    let terminal_ids: BTreeSet<_> = holders
-        .iter()
-        .filter_map(|holder| match holder {
-            Holder::PossibleSurvivors { terminal_id, .. } => Some(terminal_id),
-            _ => None,
-        })
-        .collect();
-    let op_ids: BTreeSet<_> = holders
-        .iter()
-        .filter_map(|holder| match holder {
-            Holder::PossibleGitSurvivors { op_id } => Some(op_id),
-            _ => None,
-        })
-        .collect();
-    if by_list.is_none() && (!terminal_ids.is_empty() || !op_ids.is_empty()) {
-        return Err(error(
-            "worktree_has_survivors",
-            "A process tree may still use this worktree",
-            json!({
-                "terminal_ids": terminal_ids, "op_ids": op_ids,
-            }),
-        ));
+    if by_list.is_none()
+        && let Some(failure) = survivors(&holders)
+    {
+        return Err(failure);
     }
     let foreign_lock = foreign_lock(&row, found.locked.as_ref());
     let own_lock = found.locked.is_some() && foreign_lock.is_none();
@@ -238,8 +245,7 @@ pub(crate) fn remove_worktree_with_approval(
     }
 
     // Before the last check, so that nothing slow stands between it and Git.
-    let contents = cleanup::contents(path);
-    removal_record(&mut operation)?.freed_bytes = contents.bytes;
+    removal_record(&mut operation)?.freed_bytes = cleanup::disk_space(path);
     operation.launch(context, "removing_tree", &project.canonical_path)?;
     let last = if let Some(by_list) = by_list {
         cleanup::check_again(&inside, by_list, cut_off.as_ref())
@@ -263,7 +269,7 @@ pub(crate) fn remove_worktree_with_approval(
         }
         // The person can pin the folder while the checks above run.
         check_pin(context, request, &operation.row, by_list.is_some())?;
-        contents.unlink_junctions()
+        cleanup::unlink_junctions(path)
     });
     if let Err(failure) = last {
         operation.clear_launch();

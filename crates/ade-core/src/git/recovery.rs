@@ -183,6 +183,13 @@ fn settle(
             && operation.progress.phase.as_deref() == Some("deleting_branch")
         {
             finish_branch_with_survivors(context, &mut operation, cause)?;
+        } else if matches!(operation.plan.effect, Effect::Mend {}) {
+            let row = operation.row.clone();
+            settled_result(operation.finish(
+                context,
+                Change::PutWorktree(&row),
+                Err::<JsonObject, _>(cause),
+            ))?;
         } else {
             settled_result(operation.fail_with_survivors::<JsonObject>(context, cause))?;
         }
@@ -212,6 +219,16 @@ fn settle(
             cause,
             row_only,
         ))?,
+        Effect::Mend {} => {
+            let row = operation.row.clone();
+            settled_result(finish(
+                context,
+                &mut operation,
+                Change::PutWorktree(&row),
+                Err::<JsonObject, _>(cause),
+                row_only,
+            ))?;
+        }
         Effect::Unlock(plan) => {
             let mut row = operation.row.clone();
             let found = find_listed(context, &row, listed)?;
