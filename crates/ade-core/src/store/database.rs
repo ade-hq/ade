@@ -1711,6 +1711,7 @@ mod tests {
                         Value::Null,
                         Value::Text("off".into()),
                         Value::Null,
+                        Value::Null,
                     ]);
                 }
             }

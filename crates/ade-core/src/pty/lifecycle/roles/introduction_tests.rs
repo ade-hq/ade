@@ -65,6 +65,14 @@ impl Fixture {
     fn introduce(&self, host: HostOs, plan: &mut LaunchPlan) -> Option<&'static str> {
         introduce_on(host, &self.platform, plan, TEXT, &self.root).unwrap()
     }
+
+    /// The outcome, and whether this very plan's arguments and record are still the same. Two
+    /// plans never compare: Claude Code gets a random session id at each launch.
+    fn unchanged(&self, host: HostOs, plan: &mut LaunchPlan) -> (Option<&'static str>, bool, bool) {
+        let (args, recorded) = (plan.spec.args.clone(), plan.recorded.clone());
+        let left_out = self.introduce(host, plan);
+        (left_out, plan.spec.args == args, plan.recorded == recorded)
+    }
 }
 
 /// The length of the line Windows gets.
@@ -89,28 +97,27 @@ fn a_long_first_message_leaves_the_introduction_out_and_arrives_whole() {
         let mut short = fixture.plan(client, version, Some(MESSAGE));
         assert_eq!(fixture.introduce(HostOs::Windows, &mut short), None);
         let most = MAX_COMMAND_LINE - 1 - LATER_ARGS - line(&short);
-        for (more, left_out) in [(0, None), (1, Some("introduction.too_long"))] {
+        for (more, expected) in [
+            (0, (None, false, false)),
+            (1, (Some("introduction.too_long"), true, true)),
+        ] {
             let message = format!("{MESSAGE}{}", "x".repeat(most + more));
-            let plain = fixture.plan(client, version, Some(&message));
             let mut plan = fixture.plan(client, version, Some(&message));
             assert_eq!(
-                fixture.introduce(HostOs::Windows, &mut plan),
-                left_out,
+                fixture.unchanged(HostOs::Windows, &mut plan),
+                expected,
                 "{client:?} {more}"
             );
             let last = plan.spec.args.last().unwrap().to_str().unwrap();
             assert!(last.ends_with(&message), "{client:?} {more}");
-            assert_eq!(
-                plan.spec.args == plain.spec.args,
-                left_out.is_some(),
-                "{client:?} {more}"
-            );
-            assert_eq!(plan.recorded == plain.recorded, left_out.is_some());
 
             // Only Windows has this limit.
             let mut elsewhere = fixture.plan(client, version, Some(&message));
-            assert_eq!(fixture.introduce(HostOs::Linux, &mut elsewhere), None);
-            assert_ne!(elsewhere.spec.args, plain.spec.args);
+            assert_eq!(
+                fixture.unchanged(HostOs::Linux, &mut elsewhere),
+                (None, false, false),
+                "{client:?} {more}"
+            );
         }
     }
 }
@@ -124,16 +131,14 @@ fn long_own_codex_instructions_leave_the_introduction_out() {
             format!("developer_instructions = \"{}\"\n", "x".repeat(own)),
         )
         .unwrap();
-        let plain = fixture.plan(AccountClient::Codex, "codex-cli 0.178.0", None);
         let mut plan = fixture.plan(AccountClient::Codex, "codex-cli 0.178.0", None);
-        let left_out = fixture.introduce(HostOs::Windows, &mut plan);
-        (left_out, plan.spec.args == plain.spec.args)
+        fixture.unchanged(HostOs::Windows, &mut plan)
     };
-    assert_eq!(launch(1_000), (None, false));
+    assert_eq!(launch(1_000), (None, false, false));
     // Codex reads them from its file, as it does without an introduction.
     assert_eq!(
         launch(MAX_COMMAND_LINE),
-        (Some("introduction.too_long"), true)
+        (Some("introduction.too_long"), true, true)
     );
 }
 
