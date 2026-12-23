@@ -4,8 +4,13 @@
 
 use std::{collections::HashMap, sync::Mutex};
 
-use crate::wire::accounts::{
-    AccountLimitReading, AccountLimitWindow, LimitSource, LimitVerdict, parse_limit_timestamp,
+use uuid::Uuid;
+
+use crate::{
+    store::HistoryRow,
+    wire::accounts::{
+        AccountLimitReading, AccountLimitWindow, LimitSource, LimitVerdict, parse_limit_timestamp,
+    },
 };
 
 /// Claude Code goes on by itself just after the reset, so the role is looked at again this long
@@ -17,11 +22,32 @@ const PROBE_DELAYS_MS: [i64; 3] = [60_000, 300_000, 900_000];
 /// removed stays so until the person acts.
 const GIVE_UP_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// The standing roles by terminal, and the one runner that looks at them.
+/// The standing roles by terminal, the lines on their way, and the one runner that looks at both.
 #[derive(Default)]
 pub(crate) struct Standings {
     pub roles: Mutex<HashMap<String, Standing>>,
+    pub lines: Mutex<Vec<Line>>,
     pub looking: Mutex<()>,
+}
+
+/// A line that was written to a dialogue. The role stands no more once its turn begins, so this
+/// is kept beside the standing roles.
+pub(crate) struct Line {
+    pub terminal: String,
+    pub turn: Uuid,
+    /// The row `sent`; the second row repeats it with what became of the line.
+    pub sent: HistoryRow,
+    /// When the wait for Claude's own word on it ends.
+    pub until: i64,
+}
+
+/// What came of a role that was found standing after its reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// adehq's line was written to it.
+    Told,
+    /// The person has to write to it.
+    Waits,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,18 +110,24 @@ impl Awaited {
 
     /// Whether the reading is newer than the reset and shows room. A new time of reading proves
     /// nothing by itself, since a reader can repeat figures it has kept: each awaited window has
-    /// to be gone, or to have a reset of its own that is later than the awaited one. A window
-    /// that nobody has used since its reset has no date, so it is gone too.
+    /// to be gone, or to have a reset of its own that is later than the awaited one. It is later
+    /// than the reading as well: vendors give the time of one reset with other fractions of a
+    /// second. A window that nobody has used since its reset has no date, so it is gone too.
     fn over(&self, reading: &AccountLimitReading) -> bool {
-        parse_limit_timestamp(&reading.read_at).is_some_and(|read_at| read_at >= self.resets_at)
+        let Some(read_at) = parse_limit_timestamp(&reading.read_at) else {
+            return false;
+        };
+        let newer = |reset: i64| reset > self.resets_at && reset > read_at;
+        read_at >= self.resets_at
             && reading.verdict != LimitVerdict::Unknown
             && reading.windows.iter().all(|window| !window.reached)
             && self.windows.iter().all(|awaited| {
                 match reading.windows.iter().find(|window| awaited.is(window)) {
                     None => awaited.shown_by(reading.source),
-                    Some(window) => window.resets_at.as_deref().is_none_or(|reset| {
-                        parse_limit_timestamp(reset).is_some_and(|reset| reset > awaited.resets_at)
-                    }),
+                    Some(window) => window
+                        .resets_at
+                        .as_deref()
+                        .is_none_or(|reset| parse_limit_timestamp(reset).is_some_and(newer)),
                 }
             })
     }
@@ -113,8 +145,9 @@ pub(crate) struct Standing {
     due: i64,
     asked: usize,
     asked_since: Option<i64>,
-    /// The second look found it still standing.
-    stands: bool,
+    /// When the second look found it still standing.
+    stands_at: Option<i64>,
+    pub outcome: Option<Outcome>,
 }
 
 impl Standing {
@@ -127,7 +160,8 @@ impl Standing {
             due: since,
             asked: 0,
             asked_since: None,
-            stands: false,
+            stands_at: None,
+            outcome: None,
         }
     }
 
@@ -200,13 +234,21 @@ impl Standing {
     }
 
     /// The second look: whether the role is found standing for the first time. `busy` says that a
-    /// move, a handover or a turn of the dialogue has it now.
+    /// move or a handover has it now.
     pub(crate) fn still_stands(&mut self, busy: bool, at: i64) -> bool {
-        if self.stands || busy || self.over(at).is_none() {
+        if self.stands_at.is_some() || busy || self.over(at).is_none() {
             return false;
         }
-        self.stands = true;
+        self.stands_at = Some(at);
         true
+    }
+
+    /// The reset and the time of the second look, while nothing has come of it yet.
+    pub(crate) fn undecided(&self) -> Option<(i64, i64)> {
+        if self.outcome.is_some() {
+            return None;
+        }
+        Some((self.awaited.as_ref()?.resets_at, self.stands_at?))
     }
 }
 
@@ -291,6 +333,15 @@ mod tests {
             }
             assert_eq!(standing.over(RESET + 2 * HOUR), None, "{used}%");
         }
+    }
+
+    #[test]
+    fn the_old_reset_with_other_fractions_of_a_second_is_no_proof() {
+        let mut standing = standing();
+        for (read_at, reset) in [(RESET, RESET), (RESET + 900, RESET + 400)] {
+            standing.look(Some(&five_hour(read_at, 40, Some(reset))), read_at);
+        }
+        assert_eq!(standing.over(RESET + HOUR), None);
     }
 
     #[test]

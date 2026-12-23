@@ -441,6 +441,44 @@ impl Store {
         )
     }
 
+    /// The reset for which a standing role was last given the line (recovery.md, a role that
+    /// stands at its limit). Its rows belong to no episode.
+    pub(crate) fn told_reset(&self, role: &str) -> Result<Option<Millis>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT due_at FROM recovery_history
+             WHERE role_id = ?1 AND episode_id IS NULL
+               AND kind = 'continuation' AND reason = 'sent'
+             ORDER BY seq DESC LIMIT 1",
+            params![role],
+            |row| Ok(row.get(0)?),
+        )?
+        .flatten())
+    }
+
+    /// The turn id of such a line when the core stopped before it wrote down what became of it,
+    /// for a generation in `from..=to`.
+    pub(crate) fn undecided_line(
+        &self,
+        role: &str,
+        (from, to): (u64, u64),
+    ) -> Result<Option<String>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT s.op_id FROM recovery_history s
+             WHERE s.role_id = ?1 AND s.episode_id IS NULL
+               AND s.kind = 'continuation' AND s.reason = 'sent'
+               AND s.to_generation BETWEEN ?2 AND ?3
+               AND NOT EXISTS (SELECT 1 FROM recovery_history d
+                   WHERE d.role_id = s.role_id AND d.op_id = s.op_id
+                     AND d.kind = 'continuation' AND d.seq > s.seq)
+             ORDER BY s.seq DESC LIMIT 1",
+            params![role, sqlite_integer(from)?, sqlite_integer(to)?],
+            |row| Ok(row.get(0)?),
+        )?
+        .flatten())
+    }
+
     pub(crate) fn recovery_history(
         &self,
         role: &str,

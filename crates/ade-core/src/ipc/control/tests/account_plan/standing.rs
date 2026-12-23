@@ -98,6 +98,10 @@ impl Role {
         let (started, launch) = core
             .launch(owner, &pair.project, &pair.first.id, key, "worker")
             .await;
+        Self::reaches_its_limit(core, &started, launch).await
+    }
+
+    async fn reaches_its_limit(core: &Core, started: &Value, launch: Launch) -> Self {
         let terminal = started["terminal"].clone();
         let peer = verified_claude(core, &terminal, &launch, false).await;
         let mut role = Self {
@@ -186,7 +190,11 @@ async fn two_looks() {
 }
 
 async fn fixture() -> (Core, Arc<Vendor>, Client, Pair) {
-    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    with_pair(core).await
+}
+
+async fn with_pair(mut core: Core) -> (Core, Arc<Vendor>, Client, Pair) {
     let vendor = with_readings(&mut core);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
@@ -247,7 +255,7 @@ async fn old_figures_and_a_failed_reading_prove_nothing_and_the_last_reading_sta
     let reset = now() - 30 * MINUTE;
     two_hours_ago(&core, &pair, &[&role], reset);
     let before = stored(&core, &pair.first);
-    wait("the failed reading", || (vendor.asked() == 1).then_some(())).await;
+    wait("the failed reading", || (vendor.asked() >= 1).then_some(())).await;
     two_looks().await;
     assert_eq!(stored(&core, &pair.first), before);
 
@@ -293,4 +301,262 @@ async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
     .await;
     two_looks().await;
     assert_eq!(traced(&core, STANDS), 1);
+}
+
+/// Claude Code in adehq's dialogue: what it was told, and whether it answers.
+struct Dialogue {
+    told: Mutex<Vec<Value>>,
+    deaf: AtomicBool,
+    launches: Mutex<mpsc::Receiver<Launch>>,
+}
+
+impl Dialogue {
+    /// The managed Claude package, which is qualified on Linux x64 and arm64 only.
+    async fn install(core: &Core) -> Option<Arc<Self>> {
+        use crate::runtime_packages::{
+            NpmPackage,
+            tests::{install_npm_fixture, linux_platform},
+        };
+
+        let platform = linux_platform(&core.root.path().join("native"))?;
+        let native = match std::env::consts::ARCH {
+            "x86_64" => "@anthropic-ai/claude-code-linux-x64",
+            "aarch64" => "@anthropic-ai/claude-code-linux-arm64",
+            _ => return None,
+        };
+        let version = include_str!("../../../../../runtime/claude-managed-version.txt").trim();
+        let package = NpmPackage {
+            runtime: "claude-code",
+            version,
+            name: "@anthropic-ai/claude-code",
+            native,
+            executable: std::path::Path::new("package/claude"),
+        };
+        let mut installer = core.machine.another_instance();
+        installer.machine_load = platform.machine_load;
+        let program = install_npm_fixture(&installer, &package).await;
+        let (send, launches) = mpsc::channel();
+        let dialogue = Arc::new(Self {
+            told: Mutex::default(),
+            deaf: AtomicBool::new(false),
+            launches: Mutex::new(launches),
+        });
+        let double = dialogue.clone();
+        core.machine.register_program(
+            program,
+            Arc::new(move |ctx: ProcCtx, args| {
+                if args == ["--version"] {
+                    ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                        .unwrap();
+                    return;
+                }
+                let session = args
+                    .windows(2)
+                    .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
+                    .unwrap()[1]
+                    .clone();
+                send.send(Launch {
+                    pid: ctx.pid(),
+                    env: ctx.environment().clone(),
+                    session: session.clone(),
+                    args,
+                    input_bytes: Default::default(),
+                })
+                .unwrap();
+                double.answer(&ctx, &session);
+            }),
+        );
+        Some(dialogue)
+    }
+
+    fn answer(&self, ctx: &ProcCtx, session: &str) {
+        let write = |frame: Value| {
+            let _ = ctx.write_out(format!("{frame}\n").as_bytes());
+        };
+        let mut buffer = Vec::new();
+        loop {
+            match ctx.next_event(true, BOUND) {
+                Ok(Event::Input(bytes)) => buffer.extend(bytes),
+                Ok(Event::Tick | Event::Resize(_)) => {}
+                _ => return,
+            }
+            while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<_> = buffer.drain(..=end).collect();
+                let frame: Value = serde_json::from_slice(&line).unwrap();
+                if frame["type"] == "control_request" {
+                    write(json!({"type": "control_response", "response": {
+                        "subtype": "success", "request_id": frame["request_id"], "response": {},
+                    }}));
+                } else if frame["type"] == "user" {
+                    let turn = frame["uuid"].clone();
+                    self.told.lock().unwrap().push(frame);
+                    if !self.deaf.load(Ordering::SeqCst) {
+                        write(json!({"type": "user", "uuid": turn, "session_id": session,
+                                     "isReplay": true}));
+                        write(json!({"type": "result", "subtype": "success",
+                                     "session_id": session, "user_message_uuid": turn}));
+                    }
+                }
+            }
+        }
+    }
+
+    fn told(&self) -> usize {
+        self.told.lock().unwrap().len()
+    }
+
+    fn launch(&self) -> Launch {
+        let launches = self.launches.lock().unwrap();
+        launches.recv_timeout(BOUND).expect("the dialogue started")
+    }
+
+    async fn limited(&self, core: &Core, owner: &mut Client, pair: &Pair) -> Role {
+        let args = json!({
+            "project_id": pair.project, "client": "claude_code", "managed": true,
+            "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
+            "control": {"set": "worker"},
+        });
+        let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+        let launch = self.launch();
+        Role::reaches_its_limit(core, ok(&response), launch).await
+    }
+}
+
+/// The person allows adehq to bring this role back, or takes that back.
+async fn allow(owner: &mut Client, role: &Role, on: bool, revision: u64) {
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({"role_id": role.id, "on_reboot": on, "on_reset": on, "on_crash": on,
+                   "authority": "ade", "expect_revision": revision}),
+        )
+        .await);
+}
+
+/// The limit that ended at `reset` was read while it stood, and the account has had room for more
+/// than a minute.
+async fn has_room_after(core: &Core, pair: &Pair, role: &Role, reset: i64) {
+    let stood = traced(core, STANDS);
+    two_hours_ago(core, pair, &[role], reset);
+    two_looks().await;
+    let after = (2, now() + 300 * MINUTE);
+    five_hour(core, &pair.first, after, now() - MINUTE - 1000);
+    wait("the second look", || {
+        (traced(core, STANDS) > stood).then_some(())
+    })
+    .await;
+}
+
+/// What the history says of the lines to this role: the reason, the reset and the turn.
+fn lines(core: &Core, role: &Role) -> Vec<(String, Option<i64>, Option<String>)> {
+    let db = core.db();
+    let mut rows = db
+        .prepare(
+            "SELECT reason, due_at, op_id FROM recovery_history
+             WHERE role_id = ?1 AND kind = 'continuation' ORDER BY seq",
+        )
+        .unwrap();
+    rows.query_map([role.id.as_str()], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+fn reasons(core: &Core, role: &Role) -> Vec<String> {
+    lines(core, role).into_iter().map(|row| row.0).collect()
+}
+
+async fn decided(core: &Core, role: &Role, expected: &[&str]) {
+    wait("the decision about the line", || {
+        (reasons(core, role).len() >= expected.len()).then_some(())
+    })
+    .await;
+    assert_eq!(reasons(core, role), expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialogue_gets_one_line_for_a_reset_and_another_for_the_next_window() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, true, 0).await;
+    let reset = now() - 30 * MINUTE;
+    has_room_after(&core, &pair, &role, reset).await;
+    decided(&core, &role, &["sent", "delivered"]).await;
+    let told = dialogue.told.lock().unwrap()[0].clone();
+    let text = told["message"]["content"].as_str().unwrap();
+    assert!(text.starts_with("adehq: "), "{text}");
+    let turn = told["uuid"].as_str().map(String::from);
+    for (reason, due_at, op_id) in lines(&core, &role) {
+        assert_eq!((due_at, op_id), (Some(reset), turn.clone()), "{reason}");
+    }
+
+    // It came to the same limit again: this reset had its line.
+    has_room_after(&core, &pair, &role, reset).await;
+    decided(&core, &role, &["sent", "delivered", "already_sent"]).await;
+    two_looks().await;
+    assert_eq!(dialogue.told(), 1);
+
+    has_room_after(&core, &pair, &role, reset + 10 * MINUTE).await;
+    let both = ["sent", "delivered", "already_sent", "sent", "delivered"];
+    decided(&core, &role, &both).await;
+    assert_eq!(dialogue.told(), 2);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialogue_gets_no_line_without_the_switch_or_once_it_is_turned_off() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    two_looks().await;
+    assert_eq!(dialogue.told(), 0);
+
+    allow(&mut owner, &role, true, 0).await;
+    allow(&mut owner, &role, false, 1).await;
+    has_room_after(&core, &pair, &role, now() - 20 * MINUTE).await;
+    two_looks().await;
+    assert_eq!(dialogue.told(), 0);
+    assert!(lines(&core, &role).is_empty());
+}
+
+/// The core stops while Claude has not said that it got the line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_line_that_was_on_its_way_when_the_core_stopped_is_not_sent_again() {
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, true, 0).await;
+    dialogue.deaf.store(true, Ordering::SeqCst);
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    decided(&core, &role, &["sent"]).await;
+    wait("the line", || (dialogue.told() == 1).then_some(())).await;
+
+    drop(role.peer);
+    drop(owner);
+    core.restart();
+    let _owner = core.owner().await;
+    let launch = dialogue.launch();
+    assert!(launch.args.iter().any(|arg| arg == "--resume"));
+    let mut terminal = role.terminal.clone();
+    terminal["generation"] = json!(2);
+    let peer = verified_claude(&core, &terminal, &launch, true).await;
+    let role = Role {
+        id: role.id,
+        terminal,
+        launch,
+        peer,
+    };
+    decided(&core, &role, &["sent", "unconfirmed"]).await;
+    two_looks().await;
+    assert_eq!(dialogue.told(), 1);
 }

@@ -225,11 +225,38 @@ impl Before {
             .generations
             .first()
             .and_then(|past| record(&past.state, session));
-        match queue.received(id, transcript.as_deref()) {
-            Some(true) => Choice::AlreadySent,
-            Some(false) => Choice::Unconfirmed,
-            None => Choice::AfterProof,
-        }
+        carried(
+            queue.received(id, transcript.as_deref()),
+            Choice::AfterProof,
+        )
+    }
+
+    /// The core stopped with a standing role's line on its way, so nobody wrote down whether it
+    /// arrived. The queue and the transcript know: a line that is in neither was never sent.
+    pub(crate) fn after_line(
+        &self,
+        service: &Service,
+        episode: &Episode,
+        line: &str,
+        choice: Choice,
+    ) -> Choice {
+        let Some((_, session)) = &episode.session else {
+            return choice;
+        };
+        let (Choice::AfterProof, Ok(turn), Ok(id)) =
+            (choice, Uuid::parse_str(line), Uuid::parse_str(session))
+        else {
+            return choice;
+        };
+        let path = managed::queue_path(service.platform.paths.as_ref(), &episode.terminal_id, id);
+        let Ok(queue) = managed::Queue::load(&path) else {
+            return choice;
+        };
+        let transcript = self
+            .generations
+            .first()
+            .and_then(|past| record(&past.state, session));
+        carried(queue.received(turn, transcript.as_deref()), choice)
     }
 
     pub(crate) fn choose(
@@ -251,6 +278,15 @@ impl Before {
         } else {
             self.terminal(episode.cause, session)
         }
+    }
+}
+
+/// The choice after a line that an earlier launch carried: `received` as the queue has it.
+fn carried(received: Option<bool>, choice: Choice) -> Choice {
+    match received {
+        Some(true) => Choice::AlreadySent,
+        Some(false) => Choice::Unconfirmed,
+        None => choice,
     }
 }
 

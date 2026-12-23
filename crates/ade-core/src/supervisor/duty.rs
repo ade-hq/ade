@@ -1289,7 +1289,7 @@ pub(super) fn publish_role(service: &Service, store: &Arc<Mutex<Store>>, episode
     );
 }
 
-fn publish_roles(
+pub(crate) fn publish_roles(
     service: &Service,
     store: &Arc<Mutex<Store>>,
     roles: impl IntoIterator<Item = (String, String)>,
