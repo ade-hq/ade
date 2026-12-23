@@ -6,6 +6,7 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   onSettled,
   useContext,
@@ -347,10 +348,11 @@ export function SettingsPage(props: {
       control: source.control !== undefined,
       owner: owner(),
     });
-  const shown = (): SettingsSection => {
+  // The sections change once the core is live; the open one is not drawn anew.
+  const shown = createMemo((): SettingsSection => {
     const current = picked();
     return current && sections().includes(current) ? current : "general";
-  };
+  });
   let content: HTMLDivElement | undefined;
   const focusTitle = () =>
     requestAnimationFrame(() => {

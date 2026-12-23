@@ -1,7 +1,13 @@
 // «Уборка рабочих папок задач» (core-ipc 4.4.9): the computer's mode in
 // «Папка проектов» and a project's own in its settings. Only the person at the
 // computer changes them; a paired phone reads them.
-import { Show, createEffect, createSignal, createUniqueId } from "solid-js";
+import {
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+} from "solid-js";
 import { CoreNotReady } from "../data/core-source";
 import type { CoreActions } from "../data/projects-source";
 import { CoreError, type CoreClient } from "../ipc/client";
@@ -102,11 +108,13 @@ function createSaved(props: {
   );
   // A read that began before a change must not bring the old value back.
   let changes = 0;
+  // A notice that changes neither the client nor the project starts no new reading.
+  const reader = createMemo(() =>
+    props.open === false ? undefined : props.core.terminalClient(),
+  );
+  const project = createMemo(() => props.projectId);
   createEffect(
-    () => ({
-      client: props.open === false ? undefined : props.core.terminalClient(),
-      projectId: props.projectId,
-    }),
+    () => ({ client: reader(), projectId: project() }),
     ({ client, projectId }) => {
       if (!client) return;
       let active = true;
