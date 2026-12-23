@@ -221,6 +221,8 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `worktree_cleanup` adds `Worktree.pinned_at`, the `cleanup` argument of `worktree.remove`, the operations and the event of 4.4.9 and the error `worktree_kept`. The local owner, a paired phone, roles and `ade` can negotiate it.
 
+`worktree_changes` adds the operation `worktree.changes` (4.4.10). The same callers can negotiate it.
+
 ### 2.8 Operation ids: admission, idempotency, expiry
 
 Operations whose idempotency column in 4.1 says `op_id` require `op_id`, a UUIDv7 chosen by the client. UUIDv7 carries "the number of milliseconds since midnight 1 Jan 1970 UTC" in its first 48 bits ([RFC 9562](https://www.rfc-editor.org/rfc/rfc9562), section 5.7), which is what lets the core tell an expired id from an unseen one.
@@ -848,6 +850,73 @@ The judgement has its own case for such a folder, for the plan, the list and the
 | `partly_removed` | the computer is switched off during the daily pass |
 
 Not covered: a file written in the moment between the last check and Git's own walk (4.4.5), and a program without a working directory in the folder that only opens files there.
+
+#### 4.4.10 Changes that are not in Git yet
+
+Feature `worktree_changes` (2.7), operation `worktree.changes`, a read. It shows what an agent has changed in a folder since the folder's last commit. `task.diff` (tasks.md 1.3) cannot carry this: it compares two commits that a review and a line comment refer to, it needs a task, and it refuses a task without a commit, which is the usual state while an agent works. The shape of a file and its lines, the parser and the limits of `task.diff` are used again.
+
+**Request and answer.** `{worktree_id}` returns `{worktree_id, project_id, branch, head, merging, read_at, files, total, truncated}`. Any registered folder in state `ready` can be read, the main one included, with or without a task. `head` is the commit compared with, null before the first one (the comparison is then with Git's empty tree); `branch` is null when detached. `merging` is true while Git has a `MERGE_HEAD` there. Event: an agent resolves a conflict with main, and the list is full of other people's files. `total` is the number of changed files, also of those not listed, or null when they were too many to count.
+
+Each file has the six fields of `TaskDiffFile` and two more: `omitted`, why there is no content (below), or null, and `count`, only for a new folder shown as one row.
+
+**What is compared.**
+
+- Tracked files: the last commit with the files on disk. Staged and not staged changes are one list, since neither is saved and staging is only a step in the agent's work. A change that was staged and then undone on disk is no change. A file that was only touched is none either.
+- New files that Git does not ignore have `status: "added"`, like staged new ones. Ignored files and ADE's `.adehq/` are left out, also from `total`.
+- Renames are found among tracked and staged files, with the limits of `task.diff`. A file moved without `git mv` is one deleted and one added file, as in `git status`.
+- A file in conflict is `modified` and has Git's conflict marks in its text.
+- A deleted file has its old lines. A binary file has `binary: true` and no lines. Git also calls a tracked file over 4 MiB binary. Of a new file the core reads no more than the limit per file, whatever its size, and calls it binary when its first 8,000 bytes hold a NUL.
+- A link is never followed. Its content is the path it points to, one line.
+
+**Content that is not shown.** The row stays, with its path and status, `lines` empty and `omitted` set:
+
+| `omitted` | When |
+| --- | --- |
+| `key_name` | any part of the old or the new path is an env or key name of 4.4.9, compared without case. It holds for tracked, new and deleted files. The core drops such lines while it reads Git's answer, and does not open such a new file. |
+| `outside` | the canonical path of a new file is not inside the folder. Event: a Windows junction, which Git walks like a folder. |
+| `repository` | a new folder that is a Git repository of its own. Event: an agent clones a library to read it. |
+| `folder` | a new folder with more than 64 new files; `count` is their number, or null when unknown. Event: `npm install` in a project without a `.gitignore`. The agent's other new files stay visible. |
+| `unreadable` | the file cannot be opened: no permission, or another program holds it on Windows. |
+
+The rule knows names only. A key in a file with another name is shown, as it is in the folder itself.
+
+**Limits.** What is left out sets `truncated` on the file and on the answer.
+
+| Limit | Value | Reason |
+| --- | --- | --- |
+| Rows | 128, tracked files first | as `task.diff`; a mass of new files cannot push out the changes |
+| Text in one answer | 8,192 lines, 384 KiB; 8 KiB a line | as `task.diff`: fits the 4 MiB frame, also on a phone |
+| Text of one file | 2,048 lines, 96 KiB | a rewritten `package-lock.json` comes before `src/` and would use up the whole answer |
+| Read from Git | 4 MiB of comparison, 4 MiB of new paths | as `task.diff`; past the second, `total` is null |
+| Wait for the queue | 5 s | a running `worktree.create` may hold it for 120 s, and a person looking at a screen should not wait for that |
+| Git and files together | 10 s | an agent's start waits behind this read and gives up after 60 s (4.4.7) |
+| At once | 4, shared with `task.diff` | the same Git processes and the same disk |
+
+**How it reads.** The core takes the project's queue (4.4.7), so ADE does not remove the folder meanwhile; on Windows an open file can make that removal fail half way. The agent's own Git knows nothing of the queue and never waits for this read. The core proves the folder by its recorded paths and Git's record, as `task.diff` does, without writing to the registry. A paired device therefore gets the same answer.
+
+It copies the folder's index to a private file in ADE's runtime folder, and every command reads that copy through `GIT_INDEX_FILE`: `git diff` against the pinned commit, `git status --untracked-files=normal` for new files and whole new folders, and `git ls-files --others --exclude-standard` for the files in them. Two reasons, both seen with Git 2.56.1: `git diff` rewrites the index in place even with `GIT_OPTIONAL_LOCKS=0`, while its plumbing form, which does not, lists files that were only touched and gives them no text, so names and texts no longer pair. The copy also keeps a file from being both tracked and new when the agent runs `git add` between two commands. It is deleted after the answer, and leftovers at the core's start.
+
+The owner's Git configuration applies, unlike in `task.diff`: without it Git LFS files and Windows line ends would show as changed. So clean filters can run, as they do in every `git status` (4.4.3); external diff programs and text converters are switched off. File contents and paths are never logged or stored.
+
+**While the agent works.** The core takes no lock and does not ask the agent to pause. The answer is a look at `read_at`, not a snapshot: files are read one after another, and a file written at that moment may show a half-written state. A new file that is gone when its turn comes is left out. After reading, the core compares commit and branch with those at the start. If they moved, it answers `conflict` with `reason: "changed"`, and the client asks once more by itself. A commit between two looks needs no rule: the next answer has another `head` and no longer lists what was saved. Nothing announces a changed file, so the client reads on opening, on choosing a folder and on request, and shows `read_at`; it does not poll.
+
+A folder in another state is `conflict` with its `state`. One that disappears during the read, deleted by hand for example, is `conflict` with `state: "missing"`; the registry learns it at the next reconciliation.
+
+This answer is never a subject of review: its lines take no comments, and it does not count as an inspection of the task (tasks.md 5).
+
+**Who may read.** The local owner and a paired phone. `pm`, `lead` and `duty` in their project, and `ade` without a session everywhere, as for `task.diff`. `worker`, `reviewer` and `agent` only the folder their own role works in; another one is `permission_denied`, `outside_scope`. This is narrower than `task.diff`, because that shows what was handed in. Event: a reviewer reads the author's unfinished next step and judges it in place of the commit.
+
+Errors: `not_found`, `conflict`, `path_unsupported`, `path_too_long`, `unavailable`, `git_failed`, `timeout` (`what: "repo_queue"` or `"git"`), `too_many_requests`. Events: none. Store: nothing.
+
+**Systems.** Linux and macOS read alike. On Windows links may be plain files that hold the path (`core.symlinks`), so they show as text, and junctions are covered by `outside`. The core opens files so that the agent can still rename or delete them.
+
+| Protective measure | Ordinary event |
+| --- | --- |
+| Private copy of the index | the agent runs `git add` while the person looks, and Git finds `index.lock` |
+| `key_name` | an agent writes `.env`; its content would go to the phone, or through a lead's request to a model |
+| `outside` | a junction to a shared folder of pictures |
+| One row for a big new folder, limit per file | `npm install` |
+| Commit compared again after reading | the agent commits at that moment |
 
 ### 4.5 Terminals family (`terminals.schema.json`)
 
