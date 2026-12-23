@@ -15,6 +15,7 @@ import {
   useContext,
 } from "solid-js";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
+import { watchDesktopMenu } from "./core/desktop-menu";
 import { clearPage, watchDesktopOpens } from "./core/desktop-opens";
 import { DesktopWindowClose } from "./core/DesktopWindowClose";
 import { CoreStatus } from "./core/CoreStatus";
@@ -35,7 +36,7 @@ import { createNavigation, type Navigation } from "./navigation";
 import { actionEntry } from "./actions/registry";
 import { arriving, cancelArrival, focusQuietly } from "./actions/arrival";
 import { detectPlatform, shortcutOf } from "./actions/keys";
-import type { Surface } from "./actions/types";
+import type { ShortcutId, Surface } from "./actions/types";
 import { desktopWindow } from "./desktop";
 import { createPaletteContext } from "./shell/palette/live";
 import { FoundMail } from "./shell/palette/FoundMail";
@@ -416,39 +417,45 @@ export function App(props: {
   );
   // ADE-281: Ctrl+K (⌘K) opens the palette, Ctrl+, (⌘,) «Настройки»;
   // in the window Ctrl+Shift+T (⌘T) opens a terminal in the open project.
+  // Mac-4: the application menu starts the same actions (platform.md 8).
+  // `false` when another dialog keeps its keys and nothing ran.
+  const runShortcut = (shortcut: ShortcutId): boolean => {
+    // Another dialog keeps its keys; the palette's own chord closes it.
+    const open = document.querySelector("dialog[open]");
+    if (open && !open.classList.contains("command-palette")) return false;
+    if (shortcut === "palette") {
+      if (open) (open as HTMLDialogElement).close();
+      else askPalette();
+      return true;
+    }
+    if (open) (open as HTMLDialogElement).close();
+    if (shortcut === "settings") {
+      sections.open("settings");
+      return true;
+    }
+    const projectId = palette.ctx.place.projectId;
+    const entry = actionEntry("terminal.new");
+    if (!projectId || !entry) return true;
+    const target = { kind: "project", projectId } as const;
+    if (
+      entry
+        .targets(palette.ctx)
+        .some(
+          (each) => each.kind === "project" && each.projectId === projectId,
+        ) &&
+      entry.state(palette.ctx, target).kind === "ready"
+    )
+      entry.run(palette.ctx, target);
+    return true;
+  };
+  watchDesktopMenu((shortcut) => void runShortcut(shortcut));
   onSettled(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       const shortcut = shortcutOf(event, platform, surface);
-      if (!shortcut) return;
-      // Another dialog keeps its keys; the palette's own chord closes it.
-      const open = document.querySelector("dialog[open]");
-      if (open && !open.classList.contains("command-palette")) return;
+      if (!shortcut || !runShortcut(shortcut)) return;
       event.preventDefault();
       event.stopPropagation();
-      if (shortcut === "palette") {
-        if (open) (open as HTMLDialogElement).close();
-        else askPalette();
-        return;
-      }
-      if (open) (open as HTMLDialogElement).close();
-      if (shortcut === "settings") {
-        sections.open("settings");
-        return;
-      }
-      const projectId = palette.ctx.place.projectId;
-      const entry = actionEntry("terminal.new");
-      if (!projectId || !entry) return;
-      const target = { kind: "project", projectId } as const;
-      if (
-        entry
-          .targets(palette.ctx)
-          .some(
-            (each) => each.kind === "project" && each.projectId === projectId,
-          ) &&
-        entry.state(palette.ctx, target).kind === "ready"
-      )
-        entry.run(palette.ctx, target);
     };
     window.addEventListener("keydown", onKey, { capture: true });
     return () =>
