@@ -1405,6 +1405,7 @@ function checkLanePolicy(file, workflow, jobs) {
 // is held here and the steps before it are compared.
 const browserRun = "Run browser e2e";
 const browserUpload = "Upload browser screenshots and timings";
+const planProof = "Prove the gate path map and required job results";
 
 function browserSetup(job) {
   const steps = job?.steps ?? [];
@@ -1534,6 +1535,17 @@ function requireChangedBrowserFiles(jobs, gateJobs) {
       green,
       `quick must be ${green ? "green" : "red"} after ${JSON.stringify(change)}`,
     );
+
+  // A fixture that only the gate runs shows a mistake in quick.yml too late.
+  const proof = step(plan, planProof);
+  assert.ok(
+    proof?.run &&
+      proof.run === step(gateJobs.plan, planProof)?.run &&
+      proof.if ===
+        "steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'" &&
+      !proof["continue-on-error"],
+    "the plan must run the same fixtures as the plan of gate.yml",
+  );
 }
 
 function checkChangedBrowserFiles(file, jobs) {
@@ -1613,6 +1625,28 @@ function checkChangedBrowserFiles(file, jobs) {
           "true",
         )),
       /quick must be red after/,
+    ],
+    [
+      ({ plan }) =>
+        (plan.steps = plan.steps.filter(({ name }) => name !== planProof)),
+      /must run the same fixtures/,
+    ],
+    [
+      ({ plan }) =>
+        (own(plan, planProof).run = own(plan, planProof).run.replace(
+          ",quick-evidence",
+          "",
+        )),
+      /must run the same fixtures/,
+    ],
+    [
+      ({ plan }) =>
+        (own(plan, planProof).if = "steps.lane.outputs.lane == 'docs'"),
+      /must run the same fixtures/,
+    ],
+    [
+      ({ plan }) => (own(plan, planProof)["continue-on-error"] = true),
+      /must run the same fixtures/,
     ],
   ]) {
     const changed = structuredClone(jobs);
