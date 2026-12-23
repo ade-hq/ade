@@ -74,10 +74,7 @@ import {
   moveStepText,
   moveTargets as targetsOf,
   originBars,
-  ownMoveSpeaks,
   plainHome,
-  refusedForBilling,
-  returnedForBilling,
   signInBars,
 } from "./moves";
 import { handoverErrorText, runningLine, unfinished } from "./handover";
@@ -128,9 +125,6 @@ import type { ActionState } from "../actions/types";
 import { isRendered } from "../format";
 
 const text = strings.terminal.role;
-
-/** How long a new billing warning stands before a press under it counts. */
-const WARNING_STANDS_MS = 500;
 
 /** The role and generation an action is meant for (adapters.md 8). */
 type RoleTarget = { role_id: string; expect_generation: number };
@@ -462,33 +456,11 @@ export function RoleTabHeader(props: {
       .catch(() => null);
     return { to: account, verified: answer?.billing_route_verified === true };
   });
-  // ADE-591: a refusal over the billing is later than the answer it contradicts, and stands
-  // until the core answers again.
-  const [refusedBilling, setRefusedBilling] =
-    createSignal<ReturnType<typeof movePreview>>(null);
-  const moveBilling = () => {
-    const answer = movePreview();
-    return answer && answer === refusedBilling()
-      ? { ...answer, verified: false }
-      : answer;
-  };
   // The move form's notices, over its button.
   const press = createPress();
   const losesLine = press.hold(() => props.terminal.unsent_line);
-  const moveUnverified = () => !moveBilling()?.verified;
+  const moveUnverified = () => !movePreview()?.verified;
   const billingUnverified = press.hold(moveUnverified);
-  // The second of two quick presses can come together with the warning, by mouse, finger or a
-  // held key: one counts only when the warning has stood for a moment. A memo, so that another
-  // target's answer under the same warning does not start it again.
-  const warningDrawn = createMemo(() => moving() && billingUnverified());
-  const [warningStood, setWarningStood] = createSignal(false);
-  createEffect(warningDrawn, (drawn) => {
-    setWarningStood(false);
-    if (!drawn) return;
-    const timer = setTimeout(() => setWarningStood(true), WARNING_STANDS_MS);
-    return () => clearTimeout(timer);
-  });
-  const warningIsNew = () => billingUnverified() && !warningStood();
   const shownMoveTargets = press.hold(() => (moving() ? moveTargets() : []));
   // The account as the core last published it, with its ceiling's state.
   const liveAccount = () =>
@@ -823,10 +795,7 @@ export function RoleTabHeader(props: {
           ?.label ?? text.unknown,
       );
     if (current.state === "failed") {
-      if (current.outcome === "rolled_back")
-        return returnedForBilling(current)
-          ? text.moveBillingReturned
-          : text.moveRolledBack;
+      if (current.outcome === "rolled_back") return text.moveRolledBack;
       if (current.outcome === "old_lost") return text.moveOldLost;
       if (current.failure?.code === "interrupted") return text.moveInterrupted;
       // Refused before the agent was stopped.
@@ -837,9 +806,8 @@ export function RoleTabHeader(props: {
     return `${moveStepText(current) ?? text.moveFailed}. ${text.moving}`;
   };
   const switchLine = () => {
-    const current = ownMove();
-    return current &&
-      ownMoveSpeaks(current, accountPlan.preview.result()?.outcome)
+    const state = ownMove()?.state;
+    return state && state !== "done" && state !== "failed"
       ? moveLine()
       : (accountPlan.outcome() ?? moveLine());
   };
@@ -2246,23 +2214,18 @@ export function RoleTabHeader(props: {
                 }}
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (warningIsNew()) return;
                   const to = moveChoice(shownMoveTargets());
                   // Nothing is sent until the core has answered about the
                   // target picked: a read gives the earlier answer till then.
                   if (
                     !to ||
                     latest(moveTo) !== moveTo() ||
-                    moveBilling()?.to !== to
+                    movePreview()?.to !== to
                   )
                     return;
                   // A warning that came during the press is drawn after it,
                   // and the next press sends the move.
                   if (moveUnverified() && !billingUnverified()) return;
-                  // Under the warning the person relies on nothing.
-                  const relied = billingUnverified()
-                    ? {}
-                    : { expect_billing_route_verified: true };
                   setFailedReads(0);
                   guarded(text.moveApply, (at) =>
                     props.controls.moveAccount(
@@ -2270,15 +2233,11 @@ export function RoleTabHeader(props: {
                         terminal_id: props.terminal.id,
                         expect_generation: at.expect_generation,
                         to_account_id: to,
-                        ...relied,
                       },
                       () => {
                         if (moving()) closeOptions();
                       },
-                      (error) => {
-                        const answer = movePreview();
-                        if (answer && answer.to === refusedForBilling(error))
-                          setRefusedBilling(answer);
+                      () => {
                         if (moving()) focusOptions();
                       },
                     ),
@@ -2319,11 +2278,7 @@ export function RoleTabHeader(props: {
                         label: account.label,
                       }))}
                       disabled={props.controls.busy()}
-                      onChange={(account) => {
-                        // A question asked about another target is over.
-                        setPending(undefined);
-                        setMoveTo(account);
-                      }}
+                      onChange={setMoveTo}
                     />
                   </div>
                 </div>
@@ -2342,7 +2297,6 @@ export function RoleTabHeader(props: {
                     type="submit"
                     class="primary"
                     disabled={Boolean(pending() || moveReason())}
-                    aria-disabled={warningIsNew() ? "true" : undefined}
                   >
                     {text.moveApply}
                   </button>

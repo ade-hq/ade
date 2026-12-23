@@ -2,7 +2,6 @@
 // that replaces a newer one shows a finished move at a step it has passed; a
 // refusal without its reason leaves the owner guessing why the account failed.
 import { describe, expect, test } from "vitest";
-import { CoreError } from "../ipc/client";
 import type { Common_Account, Common_AccountMove } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
@@ -13,10 +12,7 @@ import {
   moveStepText,
   moveTargets,
   originBars,
-  ownMoveSpeaks,
   plainHome,
-  refusedForBilling,
-  returnedForBilling,
   settled,
   signInBars,
   withMove,
@@ -93,65 +89,6 @@ describe("following a move", () => {
       false,
     );
     expect(keepsFollowing(move({ state: "failed" }), 0)).toBe(false);
-  });
-});
-
-// ADE-591: the subscription was shown as paying, and that ended.
-describe("a move whose billing changed", () => {
-  const account = "01a254bc-f780-7006-8006-5eed00000005";
-  const details = {
-    reason: "billing_changed",
-    account_id: account,
-    billing_route_verified: false,
-  };
-  const refusal = (code: "conflict" | "no_move_target", details: object) =>
-    new CoreError({
-      code,
-      message: "refused",
-      retryable: true,
-      admitted: false,
-      details: { ...details },
-    });
-  const returned = move({
-    state: "failed",
-    outcome: "rolled_back",
-    failure: {
-      code: "conflict",
-      message: "refused",
-      retryable: true,
-      admitted: true,
-      details,
-    },
-  });
-
-  test("is refused in its own words, for its account", () => {
-    expect(moveErrorText("conflict", details)).toBe(
-      strings.terminal.role.moveBillingChanged,
-    );
-    expect(refusedForBilling(refusal("conflict", details))).toBe(account);
-    expect(
-      refusedForBilling(refusal("conflict", { state: "handing_over" })),
-    ).toBe(undefined);
-    expect(refusedForBilling(new Error("lost"))).toBe(undefined);
-    expect(refusedForBilling(undefined)).toBe(undefined);
-  });
-
-  test("says why it went back, also over the plan's word of the same move", () => {
-    expect(returnedForBilling(returned)).toBe(true);
-    expect(ownMoveSpeaks(returned, null)).toBe(true);
-    expect(ownMoveSpeaks(returned, { id: returned.move_id })).toBe(true);
-    // A later switch is the plan's to tell.
-    expect(ownMoveSpeaks(returned, { id: "later" })).toBe(false);
-  });
-
-  test("leaves every other ended move to the plan's word", () => {
-    const failed = move({ state: "failed", outcome: "rolled_back" });
-    expect(returnedForBilling(failed)).toBe(false);
-    expect(ownMoveSpeaks(failed, null)).toBe(false);
-    expect(ownMoveSpeaks(move({ state: "done", outcome: "moved" }), null)).toBe(
-      false,
-    );
-    expect(ownMoveSpeaks(move(), { id: "earlier" })).toBe(true);
   });
 });
 
