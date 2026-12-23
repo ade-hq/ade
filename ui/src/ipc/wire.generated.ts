@@ -1985,6 +1985,8 @@ export type Worktrees_CleanupFolder = {
   unknown &
   unknown &
   unknown &
+  unknown &
+  unknown &
   unknown;
 
 export type Worktrees_CleanupPass = {
@@ -4325,6 +4327,8 @@ export type Worktrees_FolderReason =
   | "not_by_ade"
   | "no_closed_task"
   | "pushed_only"
+  | "removal_failed"
+  | "waiting"
   | "not_checked";
 
 export type Worktrees_FolderDetails = {
@@ -4345,6 +4349,8 @@ export type Worktrees_FolderDetails = {
     files: number;
   }[];
   count?: number;
+  code?: string;
+  until?: Common_Timestamp;
   what?: Worktrees_FolderReason;
 };
 

@@ -14,6 +14,7 @@ use crate::store::{
 };
 use crate::wire::JsonObject;
 use crate::wire::common::{Principal, PrincipalKind};
+use crate::wire::control::ControlIgnored;
 use crate::wire::worktrees::{
     CleanupFolder, CleanupLogArgs, CleanupLogEntry, CleanupLogResult, CleanupMode, CleanupPlanArgs,
     CleanupPlanResult, CleanupProjectMode, Evidence, EvidenceKind, FolderHold, FolderReason,
@@ -467,7 +468,7 @@ pub(super) fn check_again(
             if (&status.branch, &status.head) != (&listed.branch, &listed.head) {
                 return Err(changed_since_plan());
             }
-            going_unasked(read.path, &index, &status, cut_off)
+            going_unasked(read, &index, &status, cut_off)
         })
         .map_err(|kept| refusal(kept.reason, kept.details))
 }
@@ -512,20 +513,53 @@ fn saved(read: &CheckoutRead<'_>, cut_off: Option<&CutOff>) -> Result<(Index, Gi
 
 /// Row 17: the build folders that go with the checkout, unless another ignored file keeps it.
 fn going_unasked(
-    root: &Path,
+    read: &CheckoutRead<'_>,
     index: &[(bool, Vec<u8>)],
     status: &GitStatus,
     cut_off: Option<&CutOff>,
 ) -> Result<Vec<String>, Kept> {
-    let (asked, going) = weigh_ignored(root, index, status, cut_off);
-    if asked.is_empty() {
+    let (files, going) = weigh_ignored(read, index, status, cut_off)
+        .map_err(|_| unread(FolderReason::IgnoredFiles))?;
+    if files.count == 0 {
         return Ok(going);
     }
-    let files = grouped(&asked);
     Err(keeps_all(
         FolderReason::IgnoredFiles,
         json!({"groups": files.groups, "count": files.count}),
     ))
+}
+
+/// The ignored files that keep the folder, and the build folders that go with it.
+fn weigh_ignored(
+    read: &CheckoutRead<'_>,
+    index: &[(bool, Vec<u8>)],
+    status: &GitStatus,
+    cut_off: Option<&CutOff>,
+) -> Result<(ControlIgnored, Vec<String>), Error> {
+    let mut tracked: Vec<_> = index.iter().map(|(_, path)| path.as_slice()).collect();
+    tracked.sort_unstable();
+    let ignored: Vec<_> = foreign_ignored(status).collect();
+    // The same entries again, with a folder in place of its files where a pattern names it.
+    let whole = if ignored.is_empty() {
+        Vec::new()
+    } else {
+        read.status(&["--untracked-files=all", "--ignored=matching"])?
+            .ignored
+    };
+    let (keeping, going) = Ignored {
+        root: read.path,
+        tracked: &tracked,
+        ignored: &ignored,
+        whole: &whole,
+        build_folders: cut_off.map(|cut_off| &cut_off.build_folders),
+    }
+    .weigh();
+    let going = going
+        .into_iter()
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .map(str::to_owned)
+        .collect();
+    Ok((grouped(&keeping), going))
 }
 
 /// The build folders in a checkout whose ignored files the person agreed to: a finish of this
@@ -538,7 +572,7 @@ pub(super) fn agreed_build_folders(
     if status.ignored.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(weigh_ignored(read.path, &read.index()?, status, cut_off).1)
+    Ok(weigh_ignored(read, &read.index()?, status, cut_off)?.1)
 }
 
 /// What a walk below a folder finds before the last check of its removal.
@@ -661,7 +695,7 @@ impl<'a> Walk<'a> {
             });
         }
 
-        going_unasked(read.path, &index, &status, self.cut_off)?;
+        going_unasked(&read, &index, &status, self.cut_off)?;
 
         if programs_unknown {
             return Err(keeps_from_pass(
@@ -1033,15 +1067,19 @@ struct Ignored<'a> {
     /// Sorted.
     tracked: &'a [&'a [u8]],
     ignored: &'a [&'a [u8]],
+    /// With a slash at the end: the folders that Git ignores themselves, not only files in them.
+    whole: &'a [Vec<u8>],
     /// What the last check of a cut-off removal let go: Git may have deleted the mark first.
     build_folders: Option<&'a BTreeSet<Vec<u8>>>,
 }
 
 impl<'a> Ignored<'a> {
-    /// The entries that may not go with the folder unasked.
-    fn that_keep(&self) -> Vec<&'a [u8]> {
+    /// The entries that may not go with the folder unasked, and the folders and links that may.
+    fn weigh(&self) -> (Vec<&'a [u8]>, BTreeSet<&'a [u8]>) {
+        let mut folders = BTreeSet::new();
         let mut known = std::collections::HashMap::<&[u8], Option<&Build>>::new();
-        self.ignored
+        let keeping = self
+            .ignored
             .iter()
             .copied()
             .filter(|path| {
@@ -1059,30 +1097,40 @@ impl<'a> Ignored<'a> {
                         known
                             .entry(dir)
                             .or_insert_with(|| self.goes(dir))
-                            .map(|build| (build, &path[end + 1..]))
+                            .map(|build| (build, dir))
                     });
                 match going {
-                    Some((build, inside)) => {
-                        build.keys_keep && inside.split(|byte| *byte == b'/').any(is_key_name)
+                    Some((build, dir)) => {
+                        folders.insert(dir);
+                        build.keys_keep
+                            && path[dir.len()..]
+                                .split(|byte| *byte == b'/')
+                                .any(is_key_name)
                     }
-                    None => !self.is_named_link(path),
+                    None if self.is_named_link(path) => {
+                        folders.insert(path);
+                        false
+                    }
+                    None => true,
                 }
             })
-            .collect()
+            .collect();
+        (keeping, folders)
     }
 
     /// The table's row by which this folder goes, if one does.
     fn goes(&self, dir: &[u8]) -> Option<&'static Build> {
         let (parent, name) = split(dir);
         let build = build(name)?;
-        // Nothing untracked is left at this point, so a folder without a tracked file is one that
-        // Git ignores as a whole.
-        if self.tracked_below(dir).next().is_some() {
-            return None;
-        }
+        // Git ignored it and it had its mark then. Both can be gone by now.
         let marked = self
             .build_folders
             .is_some_and(|folders| folders.contains(dir));
+        if self.tracked_below(dir).next().is_some()
+            || !(marked || self.is_ignored(dir) || self.ignores_itself(dir))
+        {
+            return None;
+        }
         let goes = match build.mark {
             Mark::Beside(files) => {
                 marked
@@ -1092,7 +1140,7 @@ impl<'a> Ignored<'a> {
                             .is_ok()
                     })
             }
-            Mark::Inside(file) => marked || self.is_file(dir, file),
+            Mark::Inside(file) => marked || self.file_in(dir, file).is_some(),
             Mark::CacheTag => marked || self.has_cache_tag(dir),
             Mark::Bytecode => {
                 self.ignored
@@ -1106,6 +1154,24 @@ impl<'a> Ignored<'a> {
             }
         };
         goes.then_some(build)
+    }
+
+    /// A `*.log` pattern ignores the files in `build`, and not `build`.
+    fn is_ignored(&self, dir: &[u8]) -> bool {
+        self.whole.iter().any(|folder| {
+            folder
+                .strip_suffix(b"/")
+                .is_some_and(|name| name == dir || dir.starts_with(folder))
+        })
+    }
+
+    /// `python -m venv` writes such a file into the folder it makes. A `.gitignore` that lists only
+    /// itself and `*.log` hides a person's log, and Git's output looks the same.
+    fn ignores_itself(&self, dir: &[u8]) -> bool {
+        let mut text = String::new();
+        self.file_in(dir, ".gitignore")
+            .is_some_and(|mut file| file.read_to_string(&mut text).is_ok())
+            && text.lines().any(|line| line == "*")
     }
 
     fn tracked_below(&self, dir: &[u8]) -> impl Iterator<Item = &'a [u8]> {
@@ -1135,20 +1201,18 @@ impl<'a> Ignored<'a> {
                 .is_some_and(|found| found.is_symlink())
     }
 
-    fn is_file(&self, dir: &[u8], name: &str) -> bool {
-        self.on_disk(dir)
-            .and_then(|dir| std::fs::symlink_metadata(dir.join(name)).ok())
-            .is_some_and(|found| found.is_file())
+    /// A file inside a folder, opened: one that cannot be read is no mark.
+    fn file_in(&self, dir: &[u8], name: &str) -> Option<std::fs::File> {
+        let path = self.on_disk(dir)?.join(name);
+        std::fs::symlink_metadata(&path)
+            .is_ok_and(|found| found.is_file())
+            .then(|| std::fs::File::open(path).ok())
+            .flatten()
     }
 
     fn has_cache_tag(&self, dir: &[u8]) -> bool {
-        const NAME: &str = "CACHEDIR.TAG";
-        if !self.is_file(dir, NAME) {
-            return false;
-        }
         let mut signature = [0; CACHE_TAG.len()];
-        self.on_disk(dir)
-            .and_then(|dir| std::fs::File::open(dir.join(NAME)).ok())
+        self.file_in(dir, "CACHEDIR.TAG")
             .is_some_and(|mut file| file.read_exact(&mut signature).is_ok())
             && signature == *CACHE_TAG
     }

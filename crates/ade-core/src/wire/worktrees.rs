@@ -320,6 +320,8 @@ wire_enum!(FolderReason {
     NotByAde,
     NoClosedTask,
     PushedOnly,
+    RemovalFailed,
+    Waiting,
     NotChecked,
     // The answer to a removal only: a plan has nothing to compare with.
     ChangedSincePlan
