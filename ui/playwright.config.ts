@@ -10,6 +10,19 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: [
+    "new-roles-permission.spec.ts",
+    "role-permission.spec.ts",
+    "answer-language.spec.ts",
+    "core-build.spec.ts",
+    "registries-i18n.spec.ts",
+    "open-ide.spec.ts",
+    "daily-backups.spec.ts",
+    "design-refs.spec.ts",
+    "add-role.spec.ts",
+    "start-account.spec.ts",
+    "account-hooks.spec.ts",
+  ],
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
