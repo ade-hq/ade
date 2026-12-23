@@ -5,6 +5,7 @@ import { parse } from "yaml";
 import { parseSync } from "vite";
 import {
   browserShards,
+  engineNames,
   shardNumbers,
   verifyBrowserShards,
 } from "./ci/browser-shards.mjs";
@@ -965,8 +966,10 @@ function requireBrowserShardGate(jobs) {
       `${id} must run the shard that a manual run chose`,
     );
     assert.ok(
-      jobs[id].name?.includes(`format(' shard {0}/${total}', matrix.shard)`),
-      `${id} must name its shards out of ${total}`,
+      jobs[id].name?.startsWith(
+        `Browser e2e (${engineNames[engine]})\${{ matrix.shard != 'all' && format(' shard {0}/${total}', matrix.shard)`,
+      ),
+      `${id} must name its shards out of ${total}, as the merge guard knows them`,
     );
     assert.equal(
       jobs[id].env?.ADE_BROWSER_SHARD_TOTAL,
@@ -1020,30 +1023,39 @@ function checkBrowserShardGate(file, jobs) {
     /must verify browser test selections/,
   );
 
-  for (const shards of ['["1"]', '["1","2","3"]']) {
-    const tooFew = structuredClone(jobs);
-    tooFew["browser-webkit"].strategy.matrix = {
-      shard: `\${{ fromJSON(needs.plan.outputs.lane == 'full' && '${shards}' || needs.plan.outputs.shards) }}`,
-    };
+  for (const id of ["browser-webkit", "browser-chromium"]) {
+    for (const shards of ['["1"]', '["1","2","3"]']) {
+      const tooFew = structuredClone(jobs);
+      tooFew[id].strategy.matrix = {
+        shard: `\${{ fromJSON(needs.plan.outputs.lane == 'full' && '${shards}' || needs.plan.outputs.shards) }}`,
+      };
+      assert.throws(
+        () => requireBrowserShardGate(tooFew),
+        new RegExp(`${id} must use 4 shards`),
+      );
+    }
+
+    const other =
+      id === "browser-webkit" ? "browser-chromium" : "browser-webkit";
+    for (const name of [
+      jobs[other].name,
+      jobs[id].name.replace("{0}/4", "{0}/3"),
+    ]) {
+      const wrongName = structuredClone(jobs);
+      wrongName[id].name = name;
+      assert.throws(
+        () => requireBrowserShardGate(wrongName),
+        new RegExp(`${id} must name its shards out of 4`),
+      );
+    }
+
+    const wrongTotal = structuredClone(jobs);
+    wrongTotal[id].env.ADE_BROWSER_SHARD_TOTAL = "3";
     assert.throws(
-      () => requireBrowserShardGate(tooFew),
-      /browser-webkit must use 4 shards/,
+      () => requireBrowserShardGate(wrongTotal),
+      new RegExp(`${id} must split the tests into 4 shards`),
     );
   }
-
-  const wrongName = structuredClone(jobs);
-  wrongName["browser-webkit"].name = jobs["browser-chromium"].name;
-  assert.throws(
-    () => requireBrowserShardGate(wrongName),
-    /browser-webkit must name its shards out of 4/,
-  );
-
-  const wrongTotal = structuredClone(jobs);
-  wrongTotal["browser-webkit"].env.ADE_BROWSER_SHARD_TOTAL = "3";
-  assert.throws(
-    () => requireBrowserShardGate(wrongTotal),
-    /browser-webkit must split the tests into 4 shards/,
-  );
 
   const missingDownload = structuredClone(jobs);
   missingDownload.gate.steps = missingDownload.gate.steps.filter(
