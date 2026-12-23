@@ -30,18 +30,23 @@ export function chooseFiles(changes) {
   return { specs: specs.sort(), helpers: helpers.sort() };
 }
 
-/** The cases of a job's busiest worker: each free worker takes the next file. */
-function longestWorker(files) {
-  const load = Array(workers).fill(0);
-  for (const { cases } of files.toSorted((a, b) => (a.path < b.path ? -1 : 1)))
-    load[load.indexOf(Math.min(...load))] += cases;
-  return Math.max(...load);
+/** The files of a job by worker: each free worker takes the next file. */
+function spread(files) {
+  const busy = Array.from({ length: workers }, () => ({ cases: 0, files: 0 }));
+  for (const { cases } of files.toSorted((a, b) =>
+    a.path < b.path ? -1 : 1,
+  )) {
+    const free = busy.reduce((a, b) => (b.cases < a.cases ? b : a));
+    free.cases += cases;
+    free.files += 1;
+  }
+  return busy;
 }
 
 /**
- * Splits files over as few jobs as fit the limit. A file larger than the limit
- * is still tried, in a job where nothing else makes it longer. `left` holds what
- * does not fit into the last allowed job.
+ * Splits files over as few jobs as fit the limit. Only a worker with a single
+ * file may pass it: such a file is still tried, and nothing waits behind it.
+ * `left` holds what does not fit into the last allowed job.
  */
 export function splitFiles(files, engine) {
   const limit = Math.floor(stepSeconds / secondsPerCase[engine]);
@@ -53,11 +58,14 @@ export function splitFiles(files, engine) {
     const left = [];
     for (const file of order) {
       const [best] = jobs
-        .map((job) => ({ job, length: longestWorker([...job, file]) }))
-        .filter(
-          ({ job, length }) =>
-            !job.length || length <= Math.max(limit, longestWorker(job)),
+        .map((job) => ({ job, busy: spread([...job, file]) }))
+        .filter(({ busy }) =>
+          busy.every(({ cases, files }) => files < 2 || cases <= limit),
         )
+        .map(({ job, busy }) => ({
+          job,
+          length: Math.max(...busy.map(({ cases }) => cases)),
+        }))
         .sort((a, b) => a.length - b.length || a.job.length - b.job.length);
       if (best) best.job.push(file);
       else left.push(file);
