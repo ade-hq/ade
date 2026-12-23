@@ -41,6 +41,8 @@ const text = strings.waiting;
 export interface WaitingOpeners {
   task(projectId: string, taskKey: string): void;
   terminal(projectId: string, terminalId: string): void;
+  /** The project's own «Обзор». */
+  project(projectId: string): void;
 }
 
 function RowText(props: {

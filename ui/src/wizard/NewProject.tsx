@@ -26,6 +26,7 @@ import { teamClientIcon } from "../clients/marks";
 import type { Project } from "../data/projects-source";
 import { PlusIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
+import { createPress } from "../shell/press";
 import { showPlaceholderControls } from "../shell/placeholder-controls";
 import { strings } from "../strings";
 import { RoleForm } from "../team/RoleForm";
@@ -125,6 +126,7 @@ export function NewProject(props: {
     form: createUniqueId(),
   };
   let card: HTMLElement | undefined;
+  const press = createPress();
 
   const change = (patch: Partial<Draft>) => changeDraft(patch);
 
@@ -246,6 +248,7 @@ export function NewProject(props: {
         data-step={props.step}
         aria-labelledby={ids.question}
         ref={(element) => (card = element)}
+        onPointerDown={press.begin}
       >
         <Switch>
           <Match when={props.step === "name"}>
@@ -472,6 +475,7 @@ export function NewProject(props: {
               <CoreAgentsStep
                 accounts={core?.accounts() ?? null}
                 control={creation()?.roleControl() ?? false}
+                hold={press.hold}
               />
             </Show>
             <Show when={!creation()}>
@@ -547,6 +551,7 @@ export function NewProject(props: {
                 <CorePlanStep
                   creation={actions()}
                   accounts={core?.accounts() ?? null}
+                  hold={press.hold}
                   register={(path) => core!.registerProject(path)}
                   questionId={ids.question}
                   onStep={(step) => props.nav.go(step)}

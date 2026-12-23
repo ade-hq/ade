@@ -1,4 +1,5 @@
-/* «Ждёт вас» over all projects: one card per kind, one row per thing. */
+/* «Ждёт вас» over all projects: one card per kind, one row per thing. The
+   card «Сейчас в проектах» below them (project-summary.css) looks the same. */
 
 .waiting-page {
   display: grid;
@@ -6,7 +7,8 @@
   gap: var(--space-4);
 }
 
-.waiting-kind {
+.waiting-kind,
+.project-summary {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
@@ -16,7 +18,8 @@
   background: var(--surface);
 }
 
-.waiting-kind > h3 {
+.waiting-kind > h3,
+.project-summary > h3 {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
@@ -29,6 +32,13 @@
   color: var(--text-muted);
   font-size: var(--text-xs);
   font-weight: 400;
+}
+
+/* One line in the place of the cards, so what is under it stays in sight. */
+.section-empty.waiting-none {
+  padding: 0;
+  border: 0;
+  text-align: start;
 }
 
 .waiting-rows {

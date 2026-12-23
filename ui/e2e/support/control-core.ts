@@ -624,6 +624,11 @@ export type ControlSetup = {
   newRolesPermission?: "default" | "full";
   /** The setting changes elsewhere before the core applies it to the roles. */
   settingChanges?: boolean;
+  /**
+   * The answer to `usage.limits` (usage.md 5.3), or its refusal; the core then
+   * offers `usage`. An account's `place` follows from its `projects`.
+   */
+  usageLimits?: Result<"usage.limits"> | "refused";
 };
 
 type PaletteSearchEntry = {
@@ -918,6 +923,7 @@ function controlBridge(setup: BridgeSetup) {
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
     ...(waiting ? ["tasks"] : []),
     ...(setup.createProject ? ["create_project"] : []),
+    ...(setup.usageLimits ? ["usage"] : []),
     // Without it the page does not ask for an account's model options.
     ...(setup.hooksQuestion ? ["account_model_catalog"] : []),
   ];
@@ -1179,6 +1185,27 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { worktrees: [] });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "usage.limits": {
+        const limits = setup.usageLimits;
+        if (!limits) break;
+        if (limits === "refused") return refuse(id, "unavailable");
+        const { project_id } = args;
+        return reply(id, {
+          ...limits,
+          accounts: limits.accounts.map((account) => ({
+            ...account,
+            ...(project_id
+              ? {
+                  place: account.projects.some(
+                    (project) => project.project_id === project_id,
+                  )
+                    ? "bound"
+                    : "other",
+                }
+              : {}),
+          })),
+        });
+      }
       case "account.project.get":
         return reply(id, {
           settings: {

@@ -73,13 +73,15 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
   const libraryJobs = [
     "Unit tests (core library)",
     "Unit tests (core library, loopback)",
+    "Unit tests (core library tasks, loopback)",
   ];
   const gateCheck = { id: 1, name: "gate" };
   const unitChecks = [
     { id: 2, name: "Unit tests" },
     { id: 3, name: libraryJobs[0] },
     { id: 4, name: libraryJobs[1] },
-    { id: 5, name: "Unit tests (loopback and desktop)" },
+    { id: 5, name: libraryJobs[2] },
+    { id: 6, name: "Unit tests (loopback and desktop)" },
   ];
   const hosted = {
     labels: ["ubuntu-24.04"],

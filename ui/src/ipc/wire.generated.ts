@@ -2483,6 +2483,12 @@ export type Accounts_import_preview_result = {
   }[];
   not_imported: string[];
   without_effect?: string[];
+  rereads?: Accounts_import_project_reread[];
+  rules?: {
+    damaged: boolean;
+    creates_file: boolean;
+    rows: Accounts_import_rule_row[];
+  };
   account_options: {
     selection: string;
     label: string;
@@ -2504,6 +2510,10 @@ export type Accounts_import_receipt = {
     title: string;
     answer_language: Common_AnswerLanguage;
   }[];
+  rules?: {
+    count: number;
+    state: "saved" | "not_saved" | "changed" | "expired";
+  };
   permissions?: {
     role_id: Common_Uuid7;
     title: string;
@@ -4489,7 +4499,7 @@ export type Common_AdapterRole = {
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
   removed_at: Common_Timestamp | null;
-  standing?: Common_ProjectCreateStanding;
+  standing?: Common_RoleStanding;
   first_prompt_set?: boolean;
   handover?: Common_AdapterHandover;
   recovery?: Common_RoleRecovery;
@@ -4784,6 +4794,14 @@ export type Accounts_import_choices = {
   pins?: Accounts_import_pin_choice[];
   roles?: Accounts_import_role_choice[];
   holds_reviewed?: boolean;
+  rules?: {
+    id: string;
+    take: boolean;
+  }[];
+  rereads?: {
+    id: Common_Uuid7;
+    take: boolean;
+  }[];
 };
 
 export type Accounts_import_account_row = {
@@ -4799,7 +4817,6 @@ export type Accounts_import_account_row = {
   kind: Common_AccountKind | null;
   overage: Common_AccountOverage | null;
   current_ceiling: number | null;
-  reserve_ceiling: number | null;
   switch_ceiling: number | null;
   ceiling: number | null;
   is_default: boolean;
@@ -4844,13 +4861,91 @@ export type Accounts_import_role_row = {
   issue: string | null;
   suggested_account: string | null;
   selected_account: string | null;
-  effort_deferred: boolean;
+  by_plan?: boolean;
+  standing?: boolean;
+  reread?: {
+    client: Common_AccountClient;
+    status:
+      | "enabled"
+      | "incomplete"
+      | "kept"
+      | "client_unavailable"
+      | "seat_unavailable"
+      | "too_long";
+    files: string[];
+    corrections: string | null;
+    restart: string | null;
+    limit?: number;
+    refused: Accounts_import_refused_file[];
+  };
+  model?: {
+    model: string | null;
+    effort: string | null;
+    status: "listed" | "not_listed" | "not_checked";
+    effort_unsupported: boolean;
+    current_model: string | null;
+    current_effort: string | null;
+    outcome: "unchanged" | "take" | "keep" | "choose";
+  };
   language?: {
     status: "copied" | "kept" | "unknown" | "client_unavailable";
     answer_language: Common_AnswerLanguage | null;
   };
   permission?: Common_RolePermission;
 };
+
+export type Accounts_import_project_reread = {
+  project_id: Common_Uuid7;
+  name: string;
+  current_rules: string[];
+  rules: string[];
+  current_decisions: string | null;
+  decisions: string | null;
+  differs: boolean;
+  limit?: number;
+  refused: Accounts_import_refused_file[];
+};
+
+export type Accounts_import_rule_row =
+  | {
+      id: string;
+      rule: "fable";
+      current: boolean;
+      router: boolean;
+    }
+  | {
+      id: string;
+      rule: "effort";
+      efforts: Accounts_import_effort[];
+    }
+  | {
+      id: string;
+      rule: "claude_reserve";
+      current: Accounts_import_claude_reserve;
+      router: Accounts_import_claude_reserve;
+    }
+  | {
+      id: string;
+      rule: "burst";
+      current: number[];
+      router: number | null;
+    }
+  | {
+      id: string;
+      rule: "account_reserve";
+      source_id: string;
+      label: string;
+      current: number;
+      router: number;
+    }
+  | {
+      id: string;
+      rule: "project_pause";
+      project_id: Common_Uuid7;
+      name: string;
+      current: boolean;
+      router: boolean;
+    };
 
 export type Common_OwnSkillsVersion = {
   skills: number;
@@ -6702,6 +6797,18 @@ export type Common_ControlRole = {
   compaction?: Common_CompactionEvidence;
 };
 
+export type Common_RoleStanding = {
+  area:
+    | "development"
+    | "design"
+    | "marketing"
+    | "content"
+    | "outreach"
+    | "devops"
+    | "other";
+  reason: "account" | "channel" | "schedule" | "queue" | "approval" | "router";
+};
+
 export type Common_RoleRecovery = {
   on_reboot: boolean;
   on_reset: boolean;
@@ -6924,6 +7031,13 @@ export type Accounts_import_role_choice = {
   project_id?: Common_Uuid7 | null;
   key?: string | null;
   account?: string | null;
+  by_plan?: boolean;
+  take_model?: boolean;
+  reread?: {
+    corrections: string | null;
+    restart: string | null;
+  };
+  standing?: boolean;
 };
 
 export type Accounts_import_quota = {
@@ -6942,6 +7056,23 @@ export type Pick_policy_kind =
   | "review"
   | "critical"
   | "design";
+
+export type Accounts_import_refused_file = {
+  file: string;
+  reason: "outside" | "native" | "missing" | "not_markdown";
+};
+
+export type Accounts_import_effort = {
+  client: Common_AccountClient | null;
+  current: Pick_policy_effort;
+  router: Pick_policy_effort;
+  router_level?: "persistent" | "ultra";
+};
+
+export type Accounts_import_claude_reserve = {
+  enabled: boolean;
+  stay_kinds: Pick_policy_kind[];
+};
 
 export type Common_OwnSkillsAgent = {
   name: string | null;

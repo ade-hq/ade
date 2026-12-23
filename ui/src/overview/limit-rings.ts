@@ -28,16 +28,30 @@ export function accountWindows(
   return headline ? [headline] : [];
 }
 
+/** A spent current window above all, then its percent; -1 for an unknown one. */
+function windowPressure(window: LimitWindow): number {
+  if (window.state !== "current") return -1;
+  return window.reached ? 1000 : (window.used_percent ?? -1);
+}
+
+/** The window an account would stop at first; null when nothing current is known. */
+export function worstWindow(account: LimitsAccount): LimitWindow | null {
+  return accountWindows(account.reading).reduce<LimitWindow | null>(
+    (worst, window) =>
+      windowPressure(window) > (worst ? windowPressure(worst) : -1)
+        ? window
+        : worst,
+    null,
+  );
+}
+
 /**
  * How close an account is to a stop: a spent current window above all, then
  * the highest percent of a current one; -1 when nothing current is known.
  */
 export function pressure(account: LimitsAccount): number {
-  return accountWindows(account.reading).reduce((worst, window) => {
-    if (window.state !== "current") return worst;
-    const value = window.reached ? 1000 : (window.used_percent ?? -1);
-    return Math.max(worst, value);
-  }, -1);
+  const worst = worstWindow(account);
+  return worst ? windowPressure(worst) : -1;
 }
 
 /** The accounts, the one nearest a stop first; equal ones keep their order. */

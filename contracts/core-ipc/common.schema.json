@@ -2472,8 +2472,8 @@
           ]
         },
         "standing": {
-          "description": "create_project feature (projects.md 5): the area and the reason a standing role waits for.",
-          "$ref": "#/$defs/ProjectCreateStanding"
+          "description": "The area of a standing role and why it stands (projects.md 5; import.md, Standing role records).",
+          "$ref": "#/$defs/RoleStanding"
         },
         "first_prompt_set": {
           "description": "create_project feature: a first prompt is stored for the role. It is kept after the first start as the role's brief. The text is never sent.",
@@ -4904,6 +4904,20 @@
           "additionalProperties": false
         }
       ]
+    },
+    "RoleStanding": {
+      "description": "What a creation asked for, or router: the router kept the role as standing and the import gave no other reason.",
+      "type": "object",
+      "required": ["area", "reason"],
+      "properties": {
+        "area": {
+          "enum": ["development", "design", "marketing", "content", "outreach", "devops", "other"]
+        },
+        "reason": {
+          "enum": ["account", "channel", "schedule", "queue", "approval", "router"]
+        }
+      },
+      "additionalProperties": false
     },
     "ProjectCreateStanding": {
       "type": "object",
