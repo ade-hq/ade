@@ -107,6 +107,20 @@ test("a file over the limit runs, and small files fill the other workers", () =>
   assert.deepEqual(splitFiles(files, "webkit"), { jobs: [files], left: [] });
 });
 
+test("no worker passes the limit with a second file", () => {
+  // One of the five files has to wait for a worker, and 60 more cases are too many.
+  const files = [
+    spec("large", 129),
+    ...Array.from({ length: 4 }, (_, i) => spec(`f${i}`, 60)),
+  ];
+  const { jobs, left } = splitFiles(files, "webkit");
+  assert.deepEqual(
+    jobs.map((job) => job.length),
+    [1, 4],
+  );
+  assert.deepEqual(left, []);
+});
+
 test("a file goes to a job with a free worker before it is left out", () => {
   // Eight files at the limit fill two jobs; the last file fits beside the large one.
   const large = spec("a", 150);
