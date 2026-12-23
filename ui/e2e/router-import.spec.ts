@@ -8,6 +8,9 @@ import type {
 } from "../src/ipc/wire.generated";
 
 const catalogs = { en, ru };
+/** The whole text of the fixture's account while the import suggests it. */
+const suggestedAccount = (locale: "en" | "ru") =>
+  `work · Codex · ${catalogs[locale].accounts.importRouter.suggested}`;
 
 type Setup = FixtureBuild & {
   locale: "en" | "ru";
@@ -403,7 +406,10 @@ for (const locale of ["en", "ru"] as const) {
           name: ru ? "Аккаунт роли" : "Role account",
           exact: true,
         })
-        .selectOption("source:0");
+        .click();
+      await dialog
+        .getByRole("option", { name: suggestedAccount(locale), exact: true })
+        .click();
       await dialog
         .getByRole("button", {
           name: ru ? "Проверить выбор" : "Review choices",
@@ -536,7 +542,10 @@ for (const locale of ["en", "ru"] as const) {
         name: ru ? "Аккаунт роли" : "Role account",
         exact: true,
       })
-      .selectOption("source:0");
+      .click();
+    await dialog
+      .getByRole("option", { name: suggestedAccount(locale), exact: true })
+      .click();
     await press(ru ? "Проверить выбор" : "Review choices");
     await press(ru ? "Подтвердить импорт" : "Confirm import");
     await expect(
@@ -607,7 +616,10 @@ for (const locale of ["en", "ru"] as const) {
           name: ru ? "Аккаунт роли" : "Role account",
           exact: true,
         })
-        .selectOption("source:0");
+        .click();
+      await dialog
+        .getByRole("option", { name: suggestedAccount(locale), exact: true })
+        .click();
       await press(ru ? "Проверить выбор" : "Review choices");
       await press(ru ? "Подтвердить импорт" : "Confirm import");
       await expect(
@@ -798,7 +810,10 @@ for (const expiry of ["review", "confirm"] as const) {
       name: "Role account",
       exact: true,
     });
-    await roleAccount.selectOption("source:0");
+    await roleAccount.click();
+    await pm
+      .getByRole("option", { name: suggestedAccount("en"), exact: true })
+      .click();
     await review.click();
     await expect(confirm).toBeEnabled();
     if (expiry === "confirm") {
@@ -815,7 +830,7 @@ for (const expiry of ["review", "confirm"] as const) {
     ).toHaveValue("pm");
     await expect(pm.getByText(/New or changed/)).toHaveCount(0);
     if (expiry === "confirm") {
-      await expect(roleAccount).toHaveValue("source:1");
+      await expect(roleAccount).toHaveText("work · Codex");
       await expect(changed.getByText(/New or changed/)).toBeVisible();
       const skip = changed.getByRole("checkbox", { name: "Skip this row" });
       await expect(skip).not.toBeChecked();
@@ -823,7 +838,7 @@ for (const expiry of ["review", "confirm"] as const) {
       await skip.check();
       await review.click();
     } else {
-      await expect(roleAccount).toHaveValue("source:0");
+      await expect(roleAccount).toHaveText(suggestedAccount("en"));
       await expect(dialog.getByText(/New or changed/)).toHaveCount(0);
     }
     await confirm.click();
@@ -909,7 +924,7 @@ for (const locale of ["en", "ru"] as const) {
     await roleAccount.focus();
     await page.keyboard.type("work");
     await page.keyboard.press("Enter");
-    await expect(roleAccount).toHaveText(`work · Codex · ${text.suggested}`);
+    await expect(roleAccount).toHaveText(suggestedAccount(locale));
 
     await dialog.getByLabel(text.holds).check();
     await dialog.getByLabel(text.applyReduced).check();
@@ -919,7 +934,7 @@ for (const locale of ["en", "ru"] as const) {
     await expect(
       dialog.getByRole("button", { name: text.confirm }),
     ).toBeEnabled();
-    await expect(roleAccount).toHaveText(`work · Codex · ${text.suggested}`);
+    await expect(roleAccount).toHaveText(suggestedAccount(locale));
   });
 
   test.describe(`touch in ${locale}`, () => {
