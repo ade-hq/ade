@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{
     claude::{Generation, Transcript},
-    codex_binding, managed,
+    codex_binding, managed, open_wait,
 };
 use crate::{
     notifications::Language,
@@ -19,6 +19,11 @@ use crate::{
 
 /// Both texts begin so, and neither client writes these words by itself.
 const MARK: &str = "adehq: ";
+const CAUSES: [RecoveryCause; 3] = [
+    RecoveryCause::Reboot,
+    RecoveryCause::Reset,
+    RecoveryCause::Crash,
+];
 /// The line is the first message of a resumed session, so the record's end holds it while the
 /// writer waits for it.
 const TAIL: u64 = 1024 * 1024;
@@ -88,6 +93,22 @@ pub(crate) fn line(cause: RecoveryCause, language: Language) -> String {
     }
 }
 
+/// The first message of a role that keeps a wait open: adehq's own line goes on in its language,
+/// any other message gets the lines at its end.
+pub(crate) fn with_open_wait(message: &str) -> String {
+    let language = [Language::English, Language::Russian]
+        .into_iter()
+        .find(|language| {
+            CAUSES
+                .iter()
+                .any(|cause| line(*cause, *language) == message)
+        });
+    language.map_or_else(
+        || open_wait::first_message(message),
+        |language| format!("{message} {}", open_wait::addition(language)),
+    )
+}
+
 /// The client's own record of the session. The binding of a failed attempt can still be pending,
 /// so this asks by the episode's session and not by the generation's.
 pub(crate) fn record(state: &Generation, session: &str) -> Option<PathBuf> {
@@ -98,8 +119,9 @@ pub(crate) fn record(state: &Generation, session: &str) -> Option<PathBuf> {
         .filter(|_| state.profile.current())
 }
 
-/// Whether the record holds the line, in either language: the person can change it between two
-/// launches. `None` when the record cannot tell.
+/// Whether the record holds the line, in either language and with or without the words about the
+/// open wait: the person can change the language or the role's set between two launches. `None`
+/// when the record cannot tell.
 fn holds(
     client: AccountClient,
     path: &Path,
@@ -108,6 +130,10 @@ fn holds(
     tail: Option<u64>,
 ) -> Option<bool> {
     let texts = [Language::English, Language::Russian].map(|language| line(cause, language));
+    let texts = texts
+        .iter()
+        .flat_map(|text| [text.clone(), with_open_wait(text)])
+        .collect::<Vec<_>>();
     crate::dialogue::holds_message(client, path, (MARK, &texts), since, tail).ok()
 }
 
@@ -193,6 +219,31 @@ impl Before {
             return Choice::AlreadySent;
         }
         self.launched_with(generation, at, cause, session)
+    }
+
+    /// A terminal's launch of a role that keeps a wait open. When the wait was open at its last
+    /// `Stop`, it ended with the process, and without a turn the session would hear nothing. So the
+    /// line goes out although the turn had ended: one turn for each restart after an ended turn.
+    fn waiting(&self, cause: RecoveryCause, session: &str) -> Choice {
+        let choice = self.terminal(cause, session);
+        let last = self
+            .generations
+            .iter()
+            .find(|past| past.state.last_stop.is_some())
+            .filter(|past| past.state.turn.kept_wait);
+        let (Choice::NothingOpen, Some(last)) = (choice, last) else {
+            return choice;
+        };
+        match self.carried {
+            // Nothing tells that the turn of this line has ended.
+            Some((generation, _, true)) if last.state.generation < generation => {
+                Choice::AlreadySent
+            }
+            Some((generation, at, false)) if last.state.generation < generation => {
+                self.launched_with(generation, at, cause, session)
+            }
+            _ => Choice::Sent,
+        }
     }
 
     /// The choice after a terminal's launch that carried the line at `at`.
@@ -287,6 +338,7 @@ impl Before {
         episode: &Episode,
         managed: bool,
         duty: bool,
+        keeps_wait: bool,
     ) -> Choice {
         let Some((client, session)) = &episode.session else {
             return Choice::NoTransport;
@@ -297,6 +349,8 @@ impl Before {
             Choice::NoTransport
         } else if managed {
             self.managed(service, episode, session)
+        } else if keeps_wait {
+            self.waiting(episode.cause, session)
         } else {
             self.terminal(episode.cause, session)
         }

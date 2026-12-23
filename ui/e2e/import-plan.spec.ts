@@ -179,7 +179,6 @@ function bridge(setup: Setup) {
             kind: row.kind,
             overage: row.overage,
             current_ceiling: 85,
-            reserve_ceiling: 90,
             switch_ceiling: null,
             ceiling: 85,
             is_default: row.is_default,

@@ -25,6 +25,7 @@ import {
   takesLanguage,
   type RoleLanguage,
 } from "./answer-language";
+import { clientPromptsLine, type ClientPrompts } from "./client-prompts";
 import { sandboxReason } from "./errors";
 import {
   fullAccessLines,
@@ -161,27 +162,40 @@ export function AnswerLanguageField(props: {
   );
 }
 
+/** Work without questions: by full access, or by the client's own settings. */
 const accessWarnings = (
   client: Common_AccountClient,
   value: Common_RolePermission,
   folderTrustOff: boolean,
-) =>
-  value === "full" && takesPermission(client)
-    ? fullAccessLines(client, folderTrustOff)
+  clientPrompts: ClientPrompts | undefined,
+) => {
+  if (value === "full")
+    return takesPermission(client)
+      ? fullAccessLines(client, folderTrustOff)
+      : [];
+  return clientPrompts === "does_not_ask"
+    ? [strings.rolePermission.clientDoesNotAsk]
     : [];
+};
 
 /**
- * What full access reaches. A form with several fields in a row draws it under
- * the row, as wide as the row, and gives the fields its id.
+ * What work without questions reaches. A form with several fields in a row draws
+ * it under the row, as wide as the row, and gives the fields its id.
  */
 export function PermissionWarning(props: {
   id: string;
   client: Common_AccountClient;
   value: Common_RolePermission;
   folderTrustOff: boolean;
+  clientPrompts?: ClientPrompts;
 }) {
   const lines = () =>
-    accessWarnings(props.client, props.value, props.folderTrustOff);
+    accessWarnings(
+      props.client,
+      props.value,
+      props.folderTrustOff,
+      props.clientPrompts,
+    );
   return (
     <Show when={lines().length}>
       <div id={props.id} class="role-permission-warning">
@@ -193,8 +207,9 @@ export function PermissionWarning(props: {
 
 /**
  * Whether the client asks before it acts. Under full access the field says what
- * that reaches. For OpenCode it opens as the language does: a saved full access
- * stays in view, and only «Как у клиента» can be chosen.
+ * that reaches, and under «Как у клиента» what the client's own settings make of
+ * it, unless the client asks (ADE-550). For OpenCode it opens as the language
+ * does: a saved full access stays in view, and only «Как у клиента» can be chosen.
  */
 export function PermissionField(props: {
   client: Common_AccountClient;
@@ -205,6 +220,8 @@ export function PermissionField(props: {
   /** What the saved value does on this role, where the caller knows it. */
   note?: string;
   folderTrustOff: boolean;
+  /** The core's answer about this start; nothing until it is in. */
+  clientPrompts?: ClientPrompts;
   /** The form draws the warning itself, with this id. */
   warningId?: string;
   change: (value: Common_RolePermission) => void;
@@ -213,11 +230,26 @@ export function PermissionField(props: {
   const id = createUniqueId();
   const warningId = () => props.warningId ?? `${id}-warning`;
   const warned = () =>
-    accessWarnings(props.client, props.value, props.folderTrustOff).length > 0;
-  const hints = () => {
-    const own = takesPermission(props.client) ? [] : [words.unavailable];
-    return props.note && !own.includes(props.note) ? [...own, props.note] : own;
-  };
+    accessWarnings(
+      props.client,
+      props.value,
+      props.folderTrustOff,
+      props.clientPrompts,
+    ).length > 0;
+  /** What the client makes of it, where that is no warning. */
+  const clientLine = () =>
+    props.value === "default" && !warned()
+      ? clientPromptsLine(props.clientPrompts)
+      : undefined;
+  const hints = () => [
+    ...new Set(
+      [
+        takesPermission(props.client) ? undefined : words.unavailable,
+        props.note,
+        clientLine(),
+      ].filter((line) => line !== undefined),
+    ),
+  ];
   return (
     <div
       class="single-agent-field role-permission-field"
@@ -249,6 +281,7 @@ export function PermissionField(props: {
           client={props.client}
           value={props.value}
           folderTrustOff={props.folderTrustOff}
+          clientPrompts={props.clientPrompts}
         />
       </Show>
       <For each={hints()}>
@@ -270,7 +303,8 @@ export function RoleProfileFields(props: {
   busy?: boolean;
   anchored?: boolean;
   folderTrustOff: boolean;
-  /** The form draws the warning of full access itself, with this id. */
+  clientPrompts?: ClientPrompts;
+  /** The form draws the warning of work without questions itself, with this id. */
   warningId?: string;
   changeLanguage: (value: RoleLanguage) => void;
   changePermission: (value: Common_RolePermission) => void;
@@ -298,6 +332,7 @@ export function RoleProfileFields(props: {
             : undefined
         }
         folderTrustOff={props.folderTrustOff}
+        clientPrompts={props.clientPrompts}
         warningId={props.warningId}
         change={props.changePermission}
       />

@@ -27,7 +27,7 @@ use crate::{
     wire::{
         agents::{AccountClient, AdapterReportSource, AdapterState, ReportArgs},
         control::ControlSet,
-        terminals::{State, WaitReason, Waits},
+        terminals::{RestartObstacle, State, WaitReason, Waits},
     },
 };
 
@@ -84,7 +84,7 @@ struct Activity {
     /// The waits already told: one can go and come back, as a limit does while its tab is read.
     told: BTreeSet<String>,
     /// The wait the tab was last published with.
-    shown: Option<(String, WaitReason)>,
+    shown: Option<(String, WaitReason, Option<RestartObstacle>)>,
     next_look: Instant,
     /// OpenCode sends no reports: its last turn's start and end, as the state shows them.
     seen_turn: (Option<i64>, Option<i64>),
@@ -226,6 +226,7 @@ impl Agent {
             id: waits::permission_id(self.generation, &asked, at),
             reason: asked.reason(),
             since: timestamp(at),
+            obstacle: None,
         };
         self.tell(service, &wait);
     }
@@ -264,7 +265,7 @@ impl Agent {
             return;
         };
         let asked = service.pty.asked(&self.terminal, self.generation);
-        let (adapter, wait) = {
+        let (adapter, wait, wait_looked) = {
             let store = shared.lock().expect("store poisoned");
             let Some(adapter) = self.adapter(&store) else {
                 return;
@@ -281,17 +282,23 @@ impl Agent {
             let Ok(wait) = waits::read(&store, &tab, now()) else {
                 return;
             };
-            (adapter, wait)
+            let looked =
+                service
+                    .pty
+                    .look_for_wait(service, &store, &self.terminal, &adapter, now());
+            (adapter, wait, looked)
         };
         let changed = {
-            let id = wait.as_ref().map(|wait| (wait.id.clone(), wait.reason));
+            let id = wait
+                .as_ref()
+                .map(|wait| (wait.id.clone(), wait.reason, wait.obstacle));
             let mut activity = self.activity.lock().expect("agent activity poisoned");
             activity.shown != id && {
                 activity.shown = id;
                 true
             }
         };
-        if changed {
+        if changed || wait_looked {
             service.pty.wait_changed(&self.terminal, self.generation);
         }
         if let Some(wait) = wait

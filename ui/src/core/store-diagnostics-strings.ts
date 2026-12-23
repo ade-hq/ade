@@ -11,6 +11,7 @@ const en = {
     store_too_new: "This database needs a newer version of ADE",
     migration_failed: "The database update could not finish",
     foreign: "This file is not an ADE database",
+    locked: "The database is in use",
     unavailable: "The core could not open the database",
     unknown: "The core cannot use the database",
   },
@@ -21,6 +22,8 @@ const en = {
       "The core could not prepare a migration backup or apply the update. Keep the existing database and backups for recovery.",
     foreign:
       "Keep the file intact and check the database on the computer running the core.",
+    locked:
+      "Another copy of adehq or another program is holding it. Close it. adehq keeps trying and will open the database when it is free.",
     unavailable:
       "Check storage and database access on the computer running the core before restarting it.",
     unknown: "Check the database on the computer running the core.",
@@ -60,6 +63,7 @@ const ru: typeof en = {
     store_too_new: "Для этой базы данных нужна более новая версия ADE",
     migration_failed: "Не удалось завершить обновление базы данных",
     foreign: "Этот файл не является базой данных ADE",
+    locked: "База данных занята",
     unavailable: "Ядро не смогло открыть базу данных",
     unknown: "Ядро не может использовать базу данных",
   },
@@ -70,6 +74,8 @@ const ru: typeof en = {
       "Ядро не смогло подготовить резервную копию или применить обновление. Сохраните базу данных и резервные копии для восстановления.",
     foreign:
       "Оставьте файл без изменений и проверьте базу данных на компьютере с ядром.",
+    locked:
+      "Её держит другая копия adehq или другая программа. Закройте её. adehq пробует снова сам и откроет базу, когда она освободится.",
     unavailable:
       "Перед перезапуском ядра проверьте диск и доступ к базе данных на компьютере с ядром.",
     unknown: "Проверьте базу данных на компьютере с ядром.",

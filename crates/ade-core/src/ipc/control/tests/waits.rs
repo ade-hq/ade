@@ -1,5 +1,7 @@
 //! What the owner is told about an agent in a raw terminal (docs/contracts/waiting.md).
-use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::{account_plan::SAFE_CLAUDE_MANAGED_SETTINGS, *};
 use crate::{
     agents::waits,
     ipc::object,
@@ -577,4 +579,168 @@ async fn an_answered_question_of_two_parts_leaves_no_draft_and_the_next_key_begi
     falls_silent(&core, &worker).await;
     let draft = Some(json!("draft_possible"));
     assert_eq!(kept(&core, &mut owner, &project, &worker).await, draft);
+}
+
+/// An agent whose client asks its terminal where the cursor is each time the flag is set, as real
+/// clients do at their start and after a resize. The core's screen answers.
+async fn asking_agent(
+    core: &Core,
+    owner: &mut Client,
+    project: &str,
+    account: &str,
+) -> (Agent, Arc<AtomicBool>) {
+    let asks = Arc::new(AtomicBool::new(false));
+    let asked = asks.clone();
+    let claude = core.root.path().canonicalize().unwrap().join("bin/claude");
+    core.machine.register_program(
+        claude,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.357 (Claude Code)\n").unwrap();
+                return;
+            }
+            if args == ["auth", "status"] {
+                let home = ctx
+                    .environment()
+                    .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+                    .map(PathBuf::from);
+                let status = json!({"authMethod": "claude.ai", "configDirectory": home});
+                ctx.write_out(status.to_string().as_bytes()).unwrap();
+                return;
+            }
+            loop {
+                if asked.swap(false, Ordering::AcqRel) && ctx.write_out(b"\x1b[6n").is_err() {
+                    break;
+                }
+                match ctx.next_event(true, Duration::from_millis(20)) {
+                    Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) => {}
+                    Ok(Event::Eof | Event::Signal(_)) | Err(_) => break,
+                }
+            }
+        }),
+    );
+    let response = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id": project, "role": {"key": "worker", "title": "worker"},
+                "client": "claude_code", "account_id": account, "cwd": {"kind": "project"},
+                "control": {"set": "worker"}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let terminal = &ok(&response)["terminal"];
+    let agent = Agent {
+        terminal: terminal["id"].as_str().unwrap().into(),
+        session: terminal["agent"]["session"]["id"].as_str().unwrap().into(),
+    };
+    agent.report(core, "SessionStart", json!({"source": "startup"}));
+    (agent, asks)
+}
+
+/// The client asks, and the core's answer has reached it.
+async fn answered(core: &Core, asks: &AtomicBool) {
+    asks.store(true, Ordering::Release);
+    wait_until_told(core, "reply_written", 1).await;
+}
+
+/// When the agent's turn was confirmed over, as its tab shows it.
+async fn confirmed_over(owner: &mut Client, agent: &Agent) -> Value {
+    let response = owner.req("terminal.list", json!({})).await;
+    let tabs = ok(&response)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == agent.terminal.as_str());
+    tab.unwrap()["agent"]["idle_confirmed_at"].clone()
+}
+
+/// A call on a connection that also carries the frames of a tab.
+async fn call_beside_frames(client: &mut Client, op: &str, args: Value) -> Value {
+    client.id += 1;
+    let request = json!({"t": "req", "id": client.id, "op": op, "args": args});
+    client.send(&request).await;
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let len = client.stream.read_u32().await.unwrap();
+            let kind = client.stream.read_u8().await.unwrap();
+            let mut body = vec![0; usize::try_from(len - 1).unwrap()];
+            client.stream.read_exact(&mut body).await.unwrap();
+            if kind != 0 {
+                continue;
+            }
+            let frame: Value = serde_json::from_slice(&body).unwrap();
+            if frame["id"] == client.id {
+                return ok(&frame).clone();
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_cores_answer_to_the_client_is_no_draft() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let (worker, asks) = asking_agent(&core, &mut owner, &project, &account).await;
+    // Not confirmed idle yet, but nothing unsent.
+    let working = Some(json!("working"));
+
+    worker.turn(&core, "Fix the build");
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, working);
+    answered(&core, &asks).await;
+    assert_eq!(
+        kept(&core, &mut owner, &project, &worker).await,
+        working,
+        "nobody typed anything"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_cores_answer_to_the_client_leaves_the_confirmed_end_of_a_turn() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let (worker, asks) = asking_agent(&core, &mut owner, &project, &account).await;
+
+    worker.turn(&core, "Fix the build");
+    let idle = json!({"notification_type": "idle_prompt"});
+    worker.report(&core, "Notification", idle);
+    let over = confirmed_over(&mut owner, &worker).await;
+    assert!(over.is_string(), "{over}");
+    answered(&core, &asks).await;
+    assert_eq!(
+        confirmed_over(&mut owner, &worker).await,
+        over,
+        "nobody typed anything"
+    );
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupt_that_goes_in_as_a_key_clears_the_confirmed_end_of_a_turn() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    core.machine
+        .set_faults(|faults| faults.interrupt = fake::InterruptModel::AsInput);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let (worker, _asks) = asking_agent(&core, &mut owner, &project, &account).await;
+
+    worker.turn(&core, "Fix the build");
+    let idle = json!({"notification_type": "idle_prompt"});
+    worker.report(&core, "Notification", idle);
+    assert!(confirmed_over(&mut owner, &worker).await.is_string());
+
+    let mut window = core.owner().await;
+    let tab = json!({"terminal_id": worker.terminal, "mode": "control"});
+    let attached = call_beside_frames(&mut window, "terminal.attach", tab).await;
+    let interrupt = json!({
+        "stream": attached["stream"], "expect_generation": 1, "signal": "INT"
+    });
+    call_beside_frames(&mut window, "terminal.signal", interrupt).await;
+    wait_until_told(&core, "reply_written", 1).await;
+    assert!(confirmed_over(&mut owner, &worker).await.is_null());
 }

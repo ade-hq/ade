@@ -21,7 +21,10 @@ use crate::{
     homes::codex_process::Procs,
     ipc::{self, Authentication, Local},
     store::{Change, ProjectRecord},
-    supervisor::{Options, Service, StartError, dispatch_tests::FixtureShells, now, run_service},
+    supervisor::{
+        HELD_STORE_BOUND, Options, Service, StartError, dispatch_tests::FixtureShells, now,
+        run_service,
+    },
     wire::{
         agents::AdapterAgentMode,
         projects::{ProjectOrigin, ProjectState},
@@ -31,15 +34,19 @@ use crate::{
 mod account_plan;
 mod introduction;
 mod matrix;
+mod open_wait;
 mod owner_pages;
 mod project_run;
 mod prompt_context;
 mod return_dispatch;
 mod turn_end;
 mod waits;
+mod worktree_changes;
 mod worktree_cleanup;
 
 const BOUND: Duration = Duration::from_secs(10);
+/// More than a start has; a core that repeats a step must not fill the log.
+const START_STEPS: usize = 30;
 const FEATURES: &[&str] = &[
     "agents",
     "accounts",
@@ -269,7 +276,7 @@ impl Core {
                 .unwrap()
                 .contains(&json!("create_project"))
         );
-        tokio::time::timeout(BOUND, async {
+        let ready = tokio::time::timeout(BOUND, async {
             loop {
                 let status = owner.req("core.status", json!({})).await;
                 if status["result"]["core"]["state"] == "ready" {
@@ -278,9 +285,44 @@ impl Core {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
-        .await
-        .unwrap();
+        .await;
+        if ready.is_err() {
+            panic!(
+                "the core was not ready in {BOUND:?}: {}",
+                self.start_steps()
+            );
+        }
         owner
+    }
+
+    /// The core's state and what its last start came through, each step with its time since the
+    /// platform was built. Only states and the core's own markers: no path and no value of the
+    /// environment, because the log of a run is public.
+    fn start_steps(&self) -> String {
+        let state = self.service.upgrade().map_or_else(
+            || String::from("the service is gone"),
+            |service| {
+                let status = service.status_data();
+                format!(
+                    "core {:?}, store {:?}",
+                    status.core.state, status.store.state
+                )
+            },
+        );
+        let trace = self.trace.0.lock().unwrap();
+        let start = trace
+            .iter()
+            .rposition(|event| event.stage == Stage::Core("endpoint.serving"))
+            .unwrap_or(0);
+        let steps: Vec<_> = trace[start..]
+            .iter()
+            .filter_map(|event| match event.stage {
+                Stage::Core(step) => Some(format!("{step} at {} ms", event.at.as_millis())),
+                _ => None,
+            })
+            .take(START_STEPS)
+            .collect();
+        format!("{state}; {}", steps.join(", "))
     }
 
     async fn hello(&self, pid: u32, auth: Option<Value>, features: &[&str]) -> (Client, Value) {
@@ -345,6 +387,20 @@ impl Core {
             ])
             .unwrap();
         id
+    }
+
+    /// The owner's policy with this project on pause (pick.md).
+    fn pause_project(&self, project: &str) {
+        let release = crate::pick::ActivePolicy::release();
+        let mut policy = serde_json::to_value(&*release).unwrap();
+        policy["projects"][project] = json!({"paused": true});
+        self.write_pick_policy(&policy.to_string());
+    }
+
+    fn write_pick_policy(&self, text: &str) {
+        let config = self.service().platform.paths.dirs().config.clone();
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join(crate::pick::POLICY_FILE), text).unwrap();
     }
 
     async fn account(&self, owner: &mut Client) -> String {
@@ -502,6 +558,160 @@ fn report(launch: &Value, session: &str, transcript: &std::path::Path) -> Value 
         "terminal_id":launch["terminal"]["id"], "generation":launch["terminal"]["generation"],
         "source":"claude_hook", "event":"SessionStart", "payload":payload, "truncated":false, "payload_bytes":payload.to_string().len()
     }})
+}
+
+/// How a closing connection holds the store. In WAL mode only the exclusive locking mode keeps
+/// readers out too.
+const CLOSING: &str = "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;";
+/// How a connection in the middle of a write holds it: others can still read.
+const WRITING: &str = "BEGIN IMMEDIATE;";
+
+fn hold_store(store: &Path, lock: &str) -> Connection {
+    let held = Connection::open(store).unwrap();
+    held.busy_timeout(BOUND).unwrap();
+    held.execute_batch(lock).unwrap();
+    held
+}
+
+/// A core that was ready once and has stopped, and its store.
+async fn stopped_core() -> (Core, PathBuf) {
+    let mut core = Core::start(FakeContainment::Cgroup);
+    drop(core.owner().await);
+    let store = core
+        .service()
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("ade.sqlite3");
+    stop_core(&mut core);
+    (core, store)
+}
+
+fn stop_core(core: &mut Core) {
+    assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+    core.thread.take().unwrap().join().unwrap().unwrap();
+}
+
+fn start_again(core: &mut Core) {
+    let bin = core.root.path().canonicalize().unwrap().join("bin");
+    let (service, thread) = Core::serve(core.machine.another_instance(), &bin, None, None);
+    core.service = service;
+    core.thread = Some(thread);
+}
+
+async fn start_reaches(core: &Core, step: &str, within: Duration) {
+    let reached = tokio::time::timeout(within, async {
+        while !core.start_steps().contains(&format!("{step} at ")) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        reached.is_ok(),
+        "no {step} in {within:?}: {}",
+        core.start_steps()
+    );
+}
+
+/// Event: the core starts again while the last connection of the one before it is still closing
+/// or writing, and the store is free a second later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_started_on_a_held_store_opens_it_once_it_is_free() {
+    let (mut core, store) = stopped_core().await;
+    for lock in [CLOSING, WRITING] {
+        let held = hold_store(&store, lock);
+        start_again(&mut core);
+        start_reaches(&core, "store.locked", BOUND).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let steps = core.start_steps();
+        assert!(
+            steps.starts_with("core Starting, store Opening; "),
+            "{steps}"
+        );
+        // A window that connects meanwhile sees a core that is starting.
+        let (mut window, welcome) = core.hello(core.owner_pid, None, FEATURES).await;
+        assert_eq!(welcome["core"]["state"], "starting");
+        let refused = window.req("project.list", json!({})).await;
+        assert_eq!(refused["error"]["code"], "not_ready", "{refused}");
+
+        drop(held);
+        drop(core.owner().await);
+        ok(&window.req("project.list", json!({})).await);
+        drop(window);
+        assert!(core.service().store_handle().is_some());
+        let steps = core.start_steps();
+        assert!(!steps.contains("core.degraded"), "{steps}");
+        stop_core(&mut core);
+    }
+}
+
+/// Event: another copy or program keeps the store open for longer than any core takes to close.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_store_held_beyond_the_bound_is_named_and_still_opens_without_a_restart() {
+    let (mut core, store) = stopped_core().await;
+    let held = hold_store(&store, CLOSING);
+    let started = std::time::Instant::now();
+    start_again(&mut core);
+    start_reaches(&core, "core.degraded", HELD_STORE_BOUND + BOUND).await;
+    assert!(started.elapsed() >= HELD_STORE_BOUND);
+    let steps = core.start_steps();
+    assert!(
+        steps.starts_with("core Degraded, store Locked; "),
+        "{steps}"
+    );
+    assert!(steps.contains(", store.locked at "), "{steps}");
+    let (mut window, _) = core.hello(core.owner_pid, None, FEATURES).await;
+    let refused = window.req("project.list", json!({})).await;
+    assert_eq!(refused["error"]["code"], "store_unavailable", "{refused}");
+    assert_eq!(refused["error"]["details"], json!({"state": "locked"}));
+
+    drop(held);
+    drop(core.owner().await);
+    ok(&window.req("project.list", json!({})).await);
+    assert!(core.service().store_handle().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_damaged_or_newer_store_is_answered_without_a_wait() {
+    let (mut core, store) = stopped_core().await;
+    let bytes = fs::read(&store).unwrap();
+    for state in ["Foreign", "StoreTooNew"] {
+        if state == "Foreign" {
+            fs::write(&store, vec![0x5a; bytes.len()]).unwrap();
+        } else {
+            fs::write(&store, &bytes).unwrap();
+            Connection::open(&store)
+                .unwrap()
+                .pragma_update(None, "user_version", 1_000_000)
+                .unwrap();
+        }
+        start_again(&mut core);
+        start_reaches(&core, "core.degraded", BOUND).await;
+        let steps = core.start_steps();
+        assert!(
+            steps.starts_with(&format!("core Degraded, store {state}; ")),
+            "{steps}"
+        );
+        assert!(steps.contains(", store.failed at "), "{steps}");
+        assert!(!steps.contains("store.locked"), "{steps}");
+        stop_core(&mut core);
+    }
+}
+
+/// Before the bound and after it, when the next try is seconds away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_the_wait_for_a_held_store_at_once() {
+    let (mut core, store) = stopped_core().await;
+    let _held = hold_store(&store, CLOSING);
+    for step in ["store.locked", "core.degraded"] {
+        start_again(&mut core);
+        start_reaches(&core, step, HELD_STORE_BOUND + BOUND).await;
+        stop_core(&mut core);
+        let steps = core.start_steps();
+        assert!(steps.contains(", store.closed at "), "{steps}");
+        assert!(!steps.contains("requests.drain_timeout"), "{steps}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -47,6 +47,39 @@ test("a result settles its call in place and adds no block", () => {
   });
 });
 
+test("the person's /compact stands above what it did and stays with it", () => {
+  const compaction = (offset: number): Item => ({
+    kind: "compaction",
+    offset,
+    n: 0,
+    text: "What was said so far",
+    truncated: false,
+  });
+  const feed = createFeed();
+  feed.reset([
+    message(0, "one"),
+    compaction(10),
+    message(20, "/compact keep the plan"),
+    message(30, "two"),
+    compaction(40),
+    message(50, "/compaction is what?"),
+  ]);
+  flush();
+  const shown = feed
+    .blocks()
+    .map((block) => ("text" in block ? block.text : block.kind));
+  expect(shown).toEqual([
+    "one",
+    "/compact keep the plan",
+    "What was said so far",
+    "two",
+    "What was said so far",
+    "/compaction is what?",
+  ]);
+  // A trim that meets the pair drops both and reads on from the first.
+  expect(feed.trimOldest(4)).toBe(30);
+});
+
 test("an append keeps every block it already had", () => {
   const feed = createFeed();
   feed.reset([message(0, "one"), message(10, "two")]);

@@ -11,6 +11,7 @@ import {
   createUniqueId,
   untrack,
 } from "solid-js";
+import { reasonText } from "../core/errors";
 import { strings } from "../strings";
 import { BoardTaskDetails } from "./BoardTaskDetails";
 import { TaskDispatch, TaskMergeApproval } from "./TaskActions";
@@ -425,7 +426,15 @@ function TaskParts(props: {
             {(dispatch) => (
               <p class="role-tab-notice" role="status">
                 {dispatch.state === "refused"
-                  ? [detail.dispatchRefused, dispatch.error?.message]
+                  ? [
+                      detail.dispatchRefused,
+                      dispatch.error &&
+                        (reasonText(
+                          dispatch.error.code,
+                          dispatch.error.details,
+                        ) ??
+                          dispatch.error.message),
+                    ]
                       .filter(Boolean)
                       .join(". ")
                   : dispatch.reason === "approval_pending"

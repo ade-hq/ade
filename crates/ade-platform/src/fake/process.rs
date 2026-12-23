@@ -120,6 +120,10 @@ impl ProcessTree for FakeTree {
         })
     }
 
+    fn parent(&self, pid: u32) -> Option<u32> {
+        self.inst.world.lock().procs.get(&pid)?.parent
+    }
+
     fn signal(&self, signal: Signal) -> Result<(), PlatformError> {
         if self.windows() {
             match signal {

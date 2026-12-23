@@ -10,7 +10,7 @@ use crate::{
             AdapterBinding, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
             RecoveryCause,
         },
-        terminals::{State, WaitReason, Waits},
+        terminals::{RestartObstacle, State, WaitReason, Waits},
     },
 };
 
@@ -45,6 +45,8 @@ pub(crate) struct Asked {
     pub addressed: bool,
     /// The reset of the limit it stands at, once the core knows one.
     pub reset: Option<Reset>,
+    /// Why the core did not restart it after that reset.
+    pub obstacle: Option<RestartObstacle>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +156,7 @@ fn stands_resumed(tab: &Tab, (at, reason): (i64, &str), began: bool) -> Option<W
         id: format!("resumed_idle:{}", tab.generation),
         reason: WaitReason::ResumedIdle,
         since: timestamp(at),
+        obstacle: None,
     })
 }
 
@@ -198,6 +201,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
         id: format!("{name}:{}:{since}", tab.generation),
         reason,
         since: timestamp(since),
+        obstacle: None,
     };
     let runs = tab.state == State::Running;
     let pending = binding.session.verification == AdapterVerification::Pending;
@@ -217,6 +221,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
                 id: permission_id(tab.generation, &tab.asked, since),
                 reason: tab.asked.reason(),
                 since: timestamp(since),
+                obstacle: None,
             });
         }
         AdapterState::Starting | AdapterState::Unknown
@@ -239,6 +244,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
             id: limit_reset_id(tab.generation, since),
             reason: WaitReason::LimitReset,
             since: timestamp(since),
+            obstacle: tab.asked.obstacle,
         });
     }
     if let Some((id, at)) = &moves.blocked {
@@ -246,6 +252,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
             id: id.clone(),
             reason: WaitReason::MoveBlocked,
             since: at.clone(),
+            obstacle: None,
         });
     }
     let own_move = if moves.automatic { OWN_MOVE_BOUND } else { 0 };

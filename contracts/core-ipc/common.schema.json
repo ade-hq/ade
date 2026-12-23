@@ -244,7 +244,7 @@
                 "required": ["state"],
                 "properties": {
                   "state": {
-                    "enum": ["store_too_new", "migration_failed", "foreign", "unavailable"]
+                    "enum": ["store_too_new", "migration_failed", "foreign", "locked", "unavailable"]
                   }
                 }
               }
@@ -967,8 +967,13 @@
           "then": {
             "properties": {
               "details": {
+                "allOf": [{ "$ref": "worktrees.schema.json#/$defs/FolderDetails" }],
                 "required": ["reason"],
-                "properties": { "reason": { "enum": ["pinned"] } }
+                "properties": {
+                  "reason": {
+                    "oneOf": [{ "$ref": "worktrees.schema.json#/$defs/FolderReason" }, { "const": "changed_since_plan" }]
+                  }
+                }
               }
             }
           }
@@ -1137,6 +1142,7 @@
                   "phase": { "type": "string", "maxLength": 64 },
                   "leftover_branch": { "type": "string", "minLength": 1, "maxLength": 255 },
                   "leftover_path": { "type": "string", "maxLength": 32767 },
+                  "path": { "description": "The link that stopped a removal on Windows.", "type": "string", "maxLength": 32767 },
                   "found": {
                     "enum": ["foreign", "gone"]
                   },
@@ -1821,7 +1827,7 @@
       "type": "object",
       "required": ["state", "schema_version", "path", "last_backup", "last_backup_missing"],
       "properties": {
-        "state": { "enum": ["opening", "migrating", "ok", "store_too_new", "migration_failed", "foreign", "unavailable"] },
+        "state": { "enum": ["opening", "migrating", "ok", "store_too_new", "migration_failed", "foreign", "locked", "unavailable"] },
         "schema_version": { "type": ["integer", "null"], "minimum": 0 },
         "path": { "$ref": "#/$defs/AbsPath" },
         "last_backup": { "oneOf": [{ "$ref": "#/$defs/AbsPath" }, { "type": "null" }] },
@@ -2134,6 +2140,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "deaf": {
+          "description": "A lead or PM in Claude Code's terminal stands in no turn and without an open wait, so it does not hear its messages (tasks.md 3.3). Present only while that holds.",
+          "const": true
+        },
         "accounts": {
           "description": "S10 accounts feature (accounts.md 3.3): the account per client this tab exports in its environment and shows. Absent without the feature.",
           "type": "array",
@@ -2311,6 +2321,26 @@
         "unsupported": { "type": "integer", "minimum": 0 }
       }
     },
+    "agent_client_prompts_args": {
+      "description": "One start as the person set it up, before it is pressed. Without account_id the core takes the account the start would.",
+      "type": "object",
+      "required": ["client", "project_id"],
+      "properties": {
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "cwd": { "$ref": "#/$defs/AdapterCwd" },
+        "managed": { "description": "As in agent.start. Without it a role keeps its own mode.", "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "agent_client_prompts_result": {
+      "description": "Whether the client asks the person when its own settings decide (adapters.md 2.1.3). reviews: its own model reviews the actions and it asks only sometimes.",
+      "type": "object",
+      "required": ["prompts"],
+      "properties": { "prompts": { "enum": ["asks", "does_not_ask", "reviews", "unknown"] } }
+    },
     "SandboxAuthority": {
       "oneOf": [
         { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "owner" } }, "additionalProperties": false },
@@ -2446,8 +2476,8 @@
           ]
         },
         "standing": {
-          "description": "create_project feature (projects.md 5): the area and the reason a standing role waits for.",
-          "$ref": "#/$defs/ProjectCreateStanding"
+          "description": "The area of a standing role and why it stands (projects.md 5; import.md, Standing role records).",
+          "$ref": "#/$defs/RoleStanding"
         },
         "first_prompt_set": {
           "description": "create_project feature: a first prompt is stored for the role. It is kept after the first start as the role's brief. The text is never sent.",
@@ -2513,6 +2543,10 @@
             },
             { "type": "null" }
           ]
+        },
+        "restarted_at": {
+          "description": "When adehq last restarted the role by itself because it stood after a limit reset (recovery.md). Absent if it never did.",
+          "$ref": "#/$defs/Timestamp"
         }
       },
       "additionalProperties": false
@@ -3293,6 +3327,20 @@
             "text": { "type": "string", "maxLength": 2000 }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "ADE-564: the client compacted the session's context here. text is the client's own summary.",
+          "type": "object",
+          "required": ["kind", "offset", "n", "text", "truncated"],
+          "properties": {
+            "kind": { "const": "compaction" },
+            "offset": { "$ref": "#/$defs/Seq" },
+            "n": { "$ref": "#/$defs/U32" },
+            "at": { "$ref": "#/$defs/Timestamp" },
+            "text": { "type": "string", "maxLength": 8000 },
+            "truncated": { "type": "boolean" }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -3472,7 +3520,7 @@
         "generation": { "type": "integer", "minimum": 1 },
         "device_id": { "$ref": "#/$defs/Uuid7" }
       },
-      "description": "The local endpoint sends kind owner via peer (loopback-token in test builds). The LAN listener (section 4.7) sends phone via phone-session for a paired device and pairing via phone-pairing for a browser that is pairing. The remote endpoint (section 4.8) sends phone via remote-session for a paired endpoint and pairing via remote-pairing for one that is pairing. Role and CLI principals are defined by control.md section 3. The duty kind remains reserved.",
+      "description": "The local endpoint sends kind owner via peer (loopback-token in test builds). The LAN listener (section 4.7) sends phone via phone-session for a paired device and pairing via phone-pairing for a browser that is pairing. The remote endpoint (section 4.8) sends phone via remote-session for a paired endpoint and pairing via remote-pairing for one that is pairing. Role and CLI principals are defined by control.md section 3. No connection has the kind duty: inside the core it marks the core's own restart of a role (recovery.md).",
       "allOf": [
         {
           "if": { "properties": { "kind": { "const": "owner" } } },
@@ -4046,9 +4094,14 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 200 },
         "reason": { "enum": ["permission", "question", "hooks_question", "limit", "move_blocked", "start_unconfirmed", "resumed_idle", "limit_reset"] },
-        "since": { "$ref": "#/$defs/Timestamp" }
+        "since": { "$ref": "#/$defs/Timestamp" },
+        "obstacle": { "$ref": "#/$defs/RestartObstacle" }
       },
       "additionalProperties": false
+    },
+    "RestartObstacle": {
+      "description": "agents feature: with the wait `limit_reset` in a terminal, why adehq did not restart the role by itself (recovery.md, a role that stands at its limit). Absent in a dialogue.",
+      "enum": ["off", "other_authority", "unsupported", "unverified", "metered", "account_held", "home", "already_restarted", "typed", "unsent", "background", "background_unknown", "limit_again", "no_reading", "gate", "paused", "refused"]
     },
     "AccountMoveBlocked": {
       "description": "An automatic move that found no target (accounts.md 5.3). No move starts and no target account exists; the session stays as the client left it.",
@@ -4865,6 +4918,20 @@
         }
       ]
     },
+    "RoleStanding": {
+      "description": "What a creation asked for, or router: the router kept the role as standing and the import gave no other reason.",
+      "type": "object",
+      "required": ["area", "reason"],
+      "properties": {
+        "area": {
+          "enum": ["development", "design", "marketing", "content", "outreach", "devops", "other"]
+        },
+        "reason": {
+          "enum": ["account", "channel", "schedule", "queue", "approval", "router"]
+        }
+      },
+      "additionalProperties": false
+    },
     "ProjectCreateStanding": {
       "type": "object",
       "required": ["area", "reason"],
@@ -5322,12 +5389,14 @@
     "UsageRateId": {"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,99}$"},
     "UsageRateIds": {"description":"Rate entries that priced at least one bucket of a row, in id order (usage.md 3.4).","type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/UsageRateId"}},
     "UsageForecast": {"oneOf":[{"type":"object","required":["verdict"],"properties":{"verdict":{"const":"not_enough_data"},"boundary":{"enum":["reset","gap","discontinuity"]}},"additionalProperties":false},{"type":"object","required":["verdict","rate_pp_per_hour","sample_span_ms","runs_out_at","uncertainty"],"properties":{"verdict":{"enum":["lasts_until_reset","runs_out_before_reset"]},"boundary":{"enum":["reset","gap","discontinuity"]},"rate_pp_per_hour":{"type":"number","minimum":0},"sample_span_ms":{"type":"integer","minimum":1800000},"runs_out_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"uncertainty":{"enum":["approximate","variable"]}},"additionalProperties":false}]},
-    "UsageLimitWindow": {"description":"A window of the stored reading as stored, with its class, its end and whether that end has passed (usage.md 2.3).","type":"object","required":["name","class","used_percent","reached","resets_at","window_minutes","ends_at","ends_by","state"],"properties":{"name":{"type":"string","minLength":1,"maxLength":64},"class":{"$ref":"#/$defs/UsageWindowClass"},"used_percent":{"type":["number","null"],"minimum":0,"maximum":100},"reached":{"type":"boolean"},"resets_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"window_minutes":{"type":["integer","null"],"minimum":1},"ends_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"ends_by":{"description":"reset: resets_at; length: read_at plus the window's length, inferred; none: no known end.","enum":["reset","length","none"]},"state":{"enum":["current","reset","ended"]},"model":{"type":"string","minLength":1,"maxLength":128},"forecast":{"$ref":"#/$defs/UsageForecast"}}},
+    "UsageLimitWindow": {"description":"A window of the stored reading as stored, with its class, its end and whether that end has passed (usage.md 2.3).","type":"object","required":["name","class","used_percent","reached","resets_at","window_minutes","ends_at","ends_by","state"],"properties":{"name":{"type":"string","minLength":1,"maxLength":64},"class":{"$ref":"#/$defs/UsageWindowClass"},"used_percent":{"type":["number","null"],"minimum":0,"maximum":100},"reached":{"type":"boolean"},"resets_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"window_minutes":{"type":["integer","null"],"minimum":1},"ends_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"ends_by":{"description":"reset: resets_at; length: read_at plus the window's length, inferred; none: no known end.","enum":["reset","length","none"]},"state":{"enum":["current","reset","ended"]},"model":{"type":"string","minLength":1,"maxLength":128},"forecast":{"$ref":"#/$defs/UsageForecast"},"room_percent":{"description":"Percentage points left for a new worker (usage.md 2.8). Absent without a percent or a current window.","type":"number","minimum":0,"maximum":100}}},
+    "UsagePace": {"description":"Whether an account slows down for new starts near its limits, and why it does now (usage.md 2.8). until: with full only, when the slowdown comes back by itself.","type":"object","required":["mode","reasons"],"properties":{"mode":{"enum":["slowed","full"]},"until":{"$ref":"#/$defs/Timestamp"},"reasons":{"description":"Empty when nothing holds yet, and with full.","type":"array","items":{"$ref":"#/$defs/UsagePaceReason"}}}},
+    "UsagePaceReason": {"type":"object","required":["reason","window","used_percent","until"],"properties":{"reason":{"enum":["no_room","reserve_reached","new_worker_room","high_risk_margin","claude_week_spare","weekly_pace"]},"window":{"type":"string","minLength":1,"maxLength":64},"some_models":{"description":"The window binds one group of the client's models; the others can still start. Absent when it binds all.","const":true},"used_percent":{"description":"100 for a window the vendor reports as reached.","type":"number","minimum":0,"maximum":100},"until":{"description":"The reset of the window; null when unknown.","oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"runs_out_at":{"description":"weekly_pace only: when new starts end at this rate.","$ref":"#/$defs/Timestamp"}}},
     "UsageNoneWhy": {"enum":["signed_out","quota_only","probe_blocked","probe_not_eligible","claude_platform_unsupported","claude_client_missing","claude_version_unsupported","claude_auth_unverified","claude_plan_unsupported","claude_output_unrecognised","claude_probe_failed","claude_model_call","claude_capture_incomplete","codex_no_windows","agy_no_windows","no_reading","qwen_console_closed","qwen_console_loading","qwen_console_sign_in","qwen_console_unavailable"]},
     "UsageLimitsReading": {"description":"usage.md 2.2. none: no stored reading, why says what the store shows; empty: a stored reading with no window.","oneOf":[{"type":"object","required":["state","why"],"properties":{"state":{"const":"none"},"why":{"$ref":"#/$defs/UsageNoneWhy"},"checked_at":{"description":"With agy_no_windows only.","$ref":"#/$defs/Timestamp"}}},{"type":"object","required":["state","source","read_at"],"properties":{"state":{"const":"empty"},"source":{"$ref":"#/$defs/AccountLimitSource"},"read_at":{"$ref":"#/$defs/Timestamp"},"why":{"$ref":"#/$defs/UsageNoneWhy"}}},{"type":"object","required":["state","source","read_at","completeness","headline","windows"],"properties":{"state":{"enum":["fresh","stale"]},"source":{"$ref":"#/$defs/AccountLimitSource"},"read_at":{"$ref":"#/$defs/Timestamp"},"completeness":{"enum":["complete","incomplete","unknown"]},"headline":{"type":["string","null"],"minLength":1,"maxLength":64},"windows":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/UsageLimitWindow"}}}}]},
     "UsageLimitShare": {"description":"An owner's limit with its gate (accounts.md 3.4, 4.4; usage.md 2.5). limit_percent is null only on a project's share without a configured limit; a ceiling always has one.","type":"object","required":["limit_percent","gate","basis","inferred_end"],"properties":{"limit_percent":{"type":["integer","null"],"minimum":0,"maximum":100},"gate":{"$ref":"#/$defs/AccountLimitGate"},"basis":{"enum":["zero_limit","reached","observed","no_current_window","unknown"]},"inferred_end":{"type":"boolean"}}},
     "UsageLimitsProject": {"type":"object","required":["project_id","name","relations"],"properties":{"project_id":{"$ref":"#/$defs/Uuid7"},"name":{"type":"string","minLength":1,"maxLength":255},"relations":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"enum":["allowed","bound","saved","used"]}},"share":{"description":"Legacy share on a subscription, or the weekly share of a managed primary entry.","$ref":"#/$defs/UsageLimitShare"},"plan_limits":{"$ref":"#/$defs/AccountPlanLimits"},"spend_cap":{"$ref":"#/$defs/AccountSpendCap"}}},
-    "UsageLimitsAccount": {"type":"object","required":["account_id","client","label","kind","is_default","sign_in","reading","projects"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"client":{"$ref":"#/$defs/AccountClient"},"label":{"type":"string","minLength":1,"maxLength":80},"kind":{"$ref":"#/$defs/AccountKind"},"is_default":{"type":"boolean"},"sign_in":{"enum":["signed_in","signed_out","expired","configured","unknown"]},"place":{"description":"Present exactly when the request named a project (usage.md 2.4).","enum":["allowed","bound","saved","used","other"]},"reading":{"$ref":"#/$defs/UsageLimitsReading"},"qwen_console_why":{"description":"Why the console has no monthly reading when the row shows the stored CLI quota error.","$ref":"#/$defs/UsageNoneWhy"},"ceiling":{"$ref":"#/$defs/UsageLimitShare"},"projects":{"description":"Every live related project; no cap (usage.md 5.9).","type":"array","items":{"$ref":"#/$defs/UsageLimitsProject"}},"metered":{"type":"boolean"},"codex_credits":{"$ref":"#/$defs/CodexCredits"},"codex_reset_grants":{"$ref":"#/$defs/CodexResetGrants"},"api_grant":{"$ref":"#/$defs/ApiGrantObservation"}}},
+    "UsageLimitsAccount": {"type":"object","required":["account_id","client","label","kind","is_default","sign_in","reading","projects"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"client":{"$ref":"#/$defs/AccountClient"},"label":{"type":"string","minLength":1,"maxLength":80},"kind":{"$ref":"#/$defs/AccountKind"},"is_default":{"type":"boolean"},"sign_in":{"enum":["signed_in","signed_out","expired","configured","unknown"]},"place":{"description":"Present exactly when the request named a project (usage.md 2.4).","enum":["allowed","bound","saved","used","other"]},"reading":{"$ref":"#/$defs/UsageLimitsReading"},"qwen_console_why":{"description":"Why the console has no monthly reading when the row shows the stored CLI quota error.","$ref":"#/$defs/UsageNoneWhy"},"ceiling":{"$ref":"#/$defs/UsageLimitShare"},"projects":{"description":"Every live related project; no cap (usage.md 5.9).","type":"array","items":{"$ref":"#/$defs/UsageLimitsProject"}},"metered":{"type":"boolean"},"codex_credits":{"$ref":"#/$defs/CodexCredits"},"codex_reset_grants":{"$ref":"#/$defs/CodexResetGrants"},"api_grant":{"$ref":"#/$defs/ApiGrantObservation"},"pace":{"description":"On subscriptions only.","$ref":"#/$defs/UsagePace"}}},
     "usage_limits_args": {"type":"object","properties":{"project_id":{"$ref":"#/$defs/Uuid7"}},"additionalProperties":false},
     "usage_limits_result": {"type":"object","required":["as_of","fresh_ms","next_change_at","accounts"],"properties":{"as_of":{"$ref":"#/$defs/Timestamp"},"fresh_ms":{"type":"integer","minimum":1},"next_change_at":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]},"accounts":{"description":"Every live account; no cap (usage.md 5.9).","type":"array","items":{"$ref":"#/$defs/UsageLimitsAccount"}}}},
     "UsageSpendKey": {"description":"What a row counts (usage.md 3.2, 3.3). no_account and no_model are unallocated rows; rest sums the rows past limit, rows of them.","oneOf":[{"type":"object","required":["kind","id","label","removed"],"properties":{"kind":{"const":"project"},"id":{"$ref":"#/$defs/Uuid7"},"label":{"type":"string","minLength":1,"maxLength":255},"removed":{"type":"boolean"}}},{"type":"object","required":["kind","id","label","client","removed"],"properties":{"kind":{"const":"account"},"id":{"$ref":"#/$defs/Uuid7"},"label":{"type":"string","minLength":1,"maxLength":80},"client":{"$ref":"#/$defs/AccountClient"},"removed":{"type":"boolean"}}},{"type":"object","required":["kind","client","model"],"properties":{"kind":{"const":"model"},"client":{"$ref":"#/$defs/AccountClient"},"model":{"type":"string","minLength":1,"maxLength":200}}},{"type":"object","required":["kind","id","key","label","project_id","project_label","removed"],"properties":{"kind":{"const":"role"},"id":{"$ref":"#/$defs/Uuid7"},"key":{"$ref":"#/$defs/Slug"},"label":{"type":"string","minLength":1,"maxLength":80},"project_id":{"$ref":"#/$defs/Uuid7"},"project_label":{"type":"string","minLength":1,"maxLength":255},"removed":{"type":"boolean"}}},{"type":"object","required":["kind","client"],"properties":{"kind":{"enum":["no_account","no_model"]},"client":{"$ref":"#/$defs/AccountClient"}}},{"type":"object","required":["kind","rows"],"properties":{"kind":{"const":"rest"},"rows":{"type":"integer","minimum":1}}}]},
@@ -5711,6 +5780,25 @@
       "task_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
       "base": { "$ref": "#/$defs/CommitId" }, "head": { "$ref": "#/$defs/CommitId" },
       "files": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/TaskDiffFile" } },
+      "truncated": { "type": "boolean" }
+    } },
+    "worktree_changes_args": { "type": "object", "required": ["worktree_id"], "properties": { "worktree_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+    "WorktreeChange": { "description": "The fields of TaskDiffFile, why there is no content, and the number of files behind the row of a new folder (section 4.4.10).", "type": "object", "required": ["status", "old_path", "new_path", "binary", "truncated", "lines", "omitted", "count"], "properties": {
+      "status": { "enum": ["added", "deleted", "modified", "renamed"] },
+      "old_path": { "type": ["string", "null"], "minLength": 1, "maxLength": 4096 },
+      "new_path": { "description": "The row of a new folder or repository ends with a slash.", "type": ["string", "null"], "minLength": 1, "maxLength": 4096 },
+      "binary": { "type": "boolean" }, "truncated": { "type": "boolean" },
+      "lines": { "type": "array", "maxItems": 2048, "items": { "$ref": "#/$defs/TaskDiffLine" } },
+      "omitted": { "enum": ["key_name", "outside", "repository", "folder", "unreadable", null] },
+      "count": { "type": ["integer", "null"], "minimum": 1 }
+    } },
+    "worktree_changes_result": { "type": "object", "required": ["worktree_id", "project_id", "branch", "head", "merging", "read_at", "files", "total", "truncated"], "properties": {
+      "worktree_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
+      "branch": { "type": ["string", "null"] },
+      "head": { "description": "The commit compared with, or null before the first one.", "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] },
+      "merging": { "type": "boolean" }, "read_at": { "$ref": "#/$defs/Timestamp" },
+      "files": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/WorktreeChange" } },
+      "total": { "description": "All changed files, or null when there were too many to count.", "type": ["integer", "null"], "minimum": 0 },
       "truncated": { "type": "boolean" }
     } },
     "task_events_args": { "type": "object", "required": ["task_id"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "before_n": { "type": "integer", "minimum": 1 }, "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }, "additionalProperties": false },

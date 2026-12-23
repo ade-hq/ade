@@ -186,6 +186,9 @@ fn response(example: &Example) -> Value {
         "agents.schema.json#/$defs/adapter_prompt_context_response" => {
             round_trip::<Success<agents::PromptContextResult>>(example)
         }
+        "agents.schema.json#/$defs/adapter_stop_context_response" => {
+            round_trip::<Success<agents::StopContextResult>>(example)
+        }
         "tasks.schema.json#/$defs/task_list_response" => {
             round_trip::<Success<tasks::TaskListResult>>(example)
         }
@@ -422,6 +425,9 @@ fn response(example: &Example) -> Value {
         "agents.schema.json#/$defs/role_apply_permission_default_response" => {
             round_trip::<Success<agents::ApplyPermissionDefaultResult>>(example)
         }
+        "agents.schema.json#/$defs/client_prompts_response" => {
+            round_trip::<Success<agents::ClientPromptsResult>>(example)
+        }
         "agents.schema.json#/$defs/role_list_response" => {
             round_trip::<agents::RoleListResponse>(example)
         }
@@ -551,6 +557,12 @@ fn response(example: &Example) -> Value {
         }
         "worktrees.schema.json#/$defs/cleanup_plan_response" => {
             round_trip::<worktrees::CleanupPlanResponse>(example)
+        }
+        "worktrees.schema.json#/$defs/cleanup_log_response" => {
+            round_trip::<worktrees::CleanupLogResponse>(example)
+        }
+        "worktrees.schema.json#/$defs/changes_response" => {
+            round_trip::<worktrees::ChangesResponse>(example)
         }
         "terminals.schema.json#/$defs/list_response" => {
             round_trip::<terminals::ListResponse>(example)

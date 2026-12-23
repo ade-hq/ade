@@ -334,6 +334,19 @@
       "$ref": "envelope.schema.json#/$defs/response_ok",
       "properties": { "result": { "$ref": "common.schema.json#/$defs/role_apply_permission_default_result" } }
     },
+    "client_prompts_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "agent.client_prompts" },
+        "args": { "$ref": "common.schema.json#/$defs/agent_client_prompts_args" },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "client_prompts_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "common.schema.json#/$defs/agent_client_prompts_result" } }
+    },
     "role_list_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {
@@ -496,6 +509,40 @@
           "type": "object",
           "required": ["phone"],
           "properties": { "phone": { "type": "boolean" } }
+        }
+      }
+    },
+    "adapter_stop_context_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "adapter.stop_context" },
+        "args": {
+          "type": "object",
+          "required": ["terminal_id", "generation", "session_id"],
+          "properties": {
+            "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "generation": { "type": "integer", "minimum": 1 },
+            "session_id": { "type": "string", "minLength": 1, "maxLength": 64 }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "adapter_stop_context_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "description": "What the agent goes on with in the same turn. Absent: the turn ends.",
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       }
     },

@@ -144,7 +144,7 @@ fn prepare_codex(fs: &dyn HomeFs, home: &Path, cwd: &Path, env: &mut Environment
 }
 
 /// Match the default vendor root search, including .git files in linked worktrees.
-fn project_ancestors(cwd: &Path) -> impl Iterator<Item = &Path> {
+pub(crate) fn project_ancestors(cwd: &Path) -> impl Iterator<Item = &Path> {
     let root = cwd
         .ancestors()
         .find(|dir| {

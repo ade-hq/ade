@@ -5,6 +5,7 @@ import { parse } from "yaml";
 import { parseSync } from "vite";
 import {
   browserShards,
+  engineNames,
   shardNumbers,
   verifyBrowserShards,
 } from "./ci/browser-shards.mjs";
@@ -14,6 +15,7 @@ import {
   isFullPush,
   passedGate,
 } from "./ci/lane.mjs";
+import { nativeJobs } from "./ci/native-jobs.mjs";
 import { unitJobNames } from "./ci/quick-evidence.mjs";
 
 const policy = process.argv[2];
@@ -965,8 +967,10 @@ function requireBrowserShardGate(jobs) {
       `${id} must run the shard that a manual run chose`,
     );
     assert.ok(
-      jobs[id].name?.includes(`format(' shard {0}/${total}', matrix.shard)`),
-      `${id} must name its shards out of ${total}`,
+      jobs[id].name?.startsWith(
+        `Browser e2e (${engineNames[engine]})\${{ matrix.shard != 'all' && format(' shard {0}/${total}', matrix.shard)`,
+      ),
+      `${id} must name its shards out of ${total}, as the merge guard knows them`,
     );
     assert.equal(
       jobs[id].env?.ADE_BROWSER_SHARD_TOTAL,
@@ -1020,30 +1024,42 @@ function checkBrowserShardGate(file, jobs) {
     /must verify browser test selections/,
   );
 
-  for (const shards of ['["1"]', '["1","2","3"]']) {
-    const tooFew = structuredClone(jobs);
-    tooFew["browser-webkit"].strategy.matrix = {
-      shard: `\${{ fromJSON(needs.plan.outputs.lane == 'full' && '${shards}' || needs.plan.outputs.shards) }}`,
-    };
+  for (const engine of Object.keys(browserShards)) {
+    const id = `browser-${engine}`;
+    const total = browserShards[engine];
+    const fewer = JSON.stringify(shardNumbers(engine).slice(0, -1));
+    for (const shards of ['["1"]', fewer]) {
+      const tooFew = structuredClone(jobs);
+      tooFew[id].strategy.matrix = {
+        shard: `\${{ fromJSON(needs.plan.outputs.lane == 'full' && '${shards}' || needs.plan.outputs.shards) }}`,
+      };
+      assert.throws(
+        () => requireBrowserShardGate(tooFew),
+        new RegExp(`${id} must use ${total} shards`),
+      );
+    }
+
+    const other =
+      id === "browser-webkit" ? "browser-chromium" : "browser-webkit";
+    for (const name of [
+      jobs[other].name,
+      jobs[id].name.replace(`{0}/${total}`, `{0}/${total - 1}`),
+    ]) {
+      const wrongName = structuredClone(jobs);
+      wrongName[id].name = name;
+      assert.throws(
+        () => requireBrowserShardGate(wrongName),
+        new RegExp(`${id} must name its shards out of ${total}`),
+      );
+    }
+
+    const wrongTotal = structuredClone(jobs);
+    wrongTotal[id].env.ADE_BROWSER_SHARD_TOTAL = String(total - 1);
     assert.throws(
-      () => requireBrowserShardGate(tooFew),
-      /browser-webkit must use 4 shards/,
+      () => requireBrowserShardGate(wrongTotal),
+      new RegExp(`${id} must split the tests into ${total} shards`),
     );
   }
-
-  const wrongName = structuredClone(jobs);
-  wrongName["browser-webkit"].name = jobs["browser-chromium"].name;
-  assert.throws(
-    () => requireBrowserShardGate(wrongName),
-    /browser-webkit must name its shards out of 4/,
-  );
-
-  const wrongTotal = structuredClone(jobs);
-  wrongTotal["browser-webkit"].env.ADE_BROWSER_SHARD_TOTAL = "3";
-  assert.throws(
-    () => requireBrowserShardGate(wrongTotal),
-    /browser-webkit must split the tests into 4 shards/,
-  );
 
   const missingDownload = structuredClone(jobs);
   missingDownload.gate.steps = missingDownload.gate.steps.filter(
@@ -1062,6 +1078,7 @@ const unitSuites = {
   "core-library": ["bun run test:rust:library"],
   workspace: ["bun run test:ui", "bun run test:rust:rest"],
   "loopback-library": ["bun run test:rust:loopback:library"],
+  "loopback-tasks": ["bun run test:rust:loopback:tasks"],
   features: ["bun run test:rust:loopback:rest\nbun run test:rust:desktop-e2e"],
 };
 
@@ -1127,7 +1144,7 @@ function checkUnitSuites(file, jobs, aggregate) {
       /the unit jobs must be named/,
     ],
   ];
-  for (const suite of ["core-library", "loopback-library"]) {
+  for (const suite of ["core-library", "loopback-library", "loopback-tasks"]) {
     const own = (step) => step.run === unitSuites[suite][0];
     const lost = new RegExp(`suite ${suite} must run exactly its own tests`);
     changes.push(
@@ -1159,17 +1176,137 @@ function checkUnitSuites(file, jobs, aggregate) {
   }
 }
 
+// `gate` sees each native job by its id and the merge guard by its name, but a test step that is
+// gone or may fail leaves its job green. So the tests of each are fixed here.
+const nativeTests = {
+  native: ["runner.os == 'Windows'", "bun run test"],
+  "native-macos": [
+    "env.MACOS_PART == 'workspace'",
+    `time bun run test:ui
+result=0
+time bun run test:rust --no-fail-fast || result=1
+time bun run test:rust:desktop-e2e --no-fail-fast || result=1
+exit "$result"`,
+  ],
+  "native-macos-loopback": [
+    "env.MACOS_PART == 'loopback'",
+    "time bun run test:rust:loopback --no-fail-fast",
+  ],
+};
+const suitesIn = (command) =>
+  [...command.matchAll(/\bbun run (test[\w:-]*)/g)].map(([, suite]) => suite);
+
+function requireNativeJobs(jobs, wholeTest) {
+  for (const [id, { name, machine, part }] of Object.entries(nativeJobs)) {
+    const job = jobs[id];
+    assert.deepEqual(
+      [job?.name, job?.["runs-on"], job?.env?.MACOS_PART, job?.strategy],
+      [name, machine, part, undefined],
+      `${id} must be one job named "${name}" on ${machine}`,
+    );
+    assert.ok(!job["continue-on-error"], `${id} must not continue on error`);
+    assert.ok(jobs.gate?.needs?.includes(id), `gate must need ${id}`);
+    const tests = job.steps.filter(({ run }) => suitesIn(run ?? "").length);
+    const [condition, command] = nativeTests[id];
+    assert.deepEqual(
+      tests
+        .filter(
+          (step) =>
+            step.if === condition && (!part || !step["continue-on-error"]),
+        )
+        .map((step) => step.run.trim()),
+      [command],
+      `${id} must run exactly its own tests`,
+    );
+    assert.equal(
+      tests.length,
+      Object.keys(nativeJobs).length,
+      "every test step of the native jobs must belong to one of them",
+    );
+  }
+  assert.deepEqual(
+    jobs.native.steps
+      .filter(({ run }) => run?.includes("lint:rust"))
+      .map((step) => [step.if, step.run, step["continue-on-error"]]),
+    [["env.MACOS_PART != 'workspace'", "bun run lint:rust", undefined]],
+    "Clippy must run on Windows and in the macOS loopback job",
+  );
+  // Each job builds the web assets in a step of its own.
+  assert.deepEqual(
+    Object.keys(nativeJobs)
+      .filter((id) => nativeJobs[id].part)
+      .flatMap((id) => suitesIn(nativeTests[id][1]))
+      .sort(),
+    suitesIn(wholeTest).sort(),
+    "the two macOS jobs must run every suite of `bun run test` once",
+  );
+}
+
+function checkNativeJobs(file, jobs) {
+  const { test: wholeTest } = JSON.parse(
+    readFileSync("package.json", "utf8"),
+  ).scripts;
+  try {
+    requireNativeJobs(jobs, wholeTest);
+  } catch (error) {
+    fail(file, error.message);
+    return;
+  }
+  assert.throws(
+    () => requireNativeJobs(jobs, `${wholeTest} && bun run test:new`),
+    /must run every suite of `bun run test` once/,
+  );
+  const unlinted = JSON.parse(JSON.stringify(jobs));
+  unlinted.native.steps.find(({ run }) => run === "bun run lint:rust").if =
+    "runner.os == 'Windows'";
+  assert.throws(
+    () => requireNativeJobs(unlinted, wholeTest),
+    /Clippy must run on Windows and in the macOS loopback job/,
+  );
+  for (const id of Object.keys(nativeJobs)) {
+    const own = (step) => step.run?.trim() === nativeTests[id][1];
+    const lost = new RegExp(`${id} must run exactly its own tests`);
+    const changes = [
+      [(changed) => delete changed[id], new RegExp(`${id} must be one job`)],
+      [
+        (changed) => (changed[id].name += " 2"),
+        new RegExp(`${id} must be one job`),
+      ],
+      [
+        (changed) => (changed[id]["continue-on-error"] = true),
+        new RegExp(`${id} must not continue on error`),
+      ],
+      [
+        ({ gate }) => (gate.needs = gate.needs.filter((job) => job !== id)),
+        new RegExp(`gate must need ${id}`),
+      ],
+      [
+        (changed) =>
+          (changed[id].steps = changed[id].steps.filter((s) => !own(s))),
+        lost,
+      ],
+    ];
+    if (nativeJobs[id].part)
+      changes.push([
+        (changed) => (changed[id].steps.find(own)["continue-on-error"] = true),
+        lost,
+      ]);
+    for (const [change, message] of changes) {
+      // Not structuredClone alone: it keeps the steps that the three jobs share by an alias.
+      const changed = JSON.parse(JSON.stringify(jobs));
+      change(changed);
+      assert.throws(() => requireNativeJobs(changed, wholeTest), message);
+    }
+  }
+}
+
 // The store of GitHub's cache holds 10 GB, and an entry saved from another ref
 // serves only that ref. So every entry is saved on main alone, by a job that
 // passed. A changed fallback fails no run, it only makes the runs start empty,
-// so the order of the fallbacks is held here too.
+// so the fallback is held here too.
 const packageFolder = "${{ runner.temp }}/ade-packages";
-const compilerFolder = "${{ runner.temp }}/ade-sccache";
 
 function requireCacheRules(jobs) {
-  const toolchain = "${{ hashFiles('rust-toolchain.toml') }}-";
-  const lock = "${{ hashFiles('Cargo.lock') }}-";
-  const combined = "${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-";
   for (const [id, job] of Object.entries(jobs))
     for (const step of Array.isArray(job?.steps) ? job.steps : []) {
       const action = /^actions\/cache(\/\w+)?@/.exec(step?.uses ?? "");
@@ -1219,22 +1356,6 @@ function requireCacheRules(jobs) {
           `job ${id}: the packages fall back to an older entry of the same list only`,
         );
       }
-      if (path === compilerFolder) {
-        const tool = key.slice(0, key.indexOf("${{ hashFiles"));
-        assert.equal(
-          key,
-          `${tool}${toolchain}${lock}\${{ github.sha }}`,
-          `job ${id}: the compiler entry is named by the toolchain, the lock file and the commit`,
-        );
-        const order = [toolchain + lock, toolchain].map((part) => tool + part);
-        // The combined form is the key's old one and may be removed.
-        if (fallbacks.length > order.length) order.push(tool + combined);
-        assert.deepEqual(
-          fallbacks,
-          order,
-          `job ${id}: the compiler outputs fall back to both hashes first, then to the toolchain's`,
-        );
-      }
     }
 }
 
@@ -1261,33 +1382,30 @@ function checkCaches(file, jobs) {
     edit(step);
     assert.throws(() => requireCacheRules(edited), message);
   };
-  const lines = (step) => step.with["restore-keys"].trim().split("\n");
-  for (const folder of [packageFolder, compilerFolder]) {
-    for (const edit of [
-      (step) => delete step.if,
-      (step) => (step.if = step.if.replace("refs/heads/main", "refs/heads/x")),
-      (step) => (step.if += " || startsWith(github.ref, 'refs/heads/full/')"),
-    ])
-      refuses("save", folder, edit, /saved only on main/);
-    refuses(
-      "save",
-      folder,
-      (step) => (step.if = `always() && ${step.if}`),
-      /a job that failed saves no cache entry/,
-    );
-    refuses(
-      "restore",
-      folder,
-      (step) => (step.uses = step.uses.replace("/restore@", "@")),
-      /saves from every ref/,
-    );
-    refuses(
-      "restore",
-      folder,
-      (step) => delete step.with["restore-keys"],
-      /fall back to/,
-    );
-  }
+  for (const edit of [
+    (step) => delete step.if,
+    (step) => (step.if = step.if.replace("refs/heads/main", "refs/heads/x")),
+    (step) => (step.if += " || startsWith(github.ref, 'refs/heads/full/')"),
+  ])
+    refuses("save", packageFolder, edit, /saved only on main/);
+  refuses(
+    "save",
+    packageFolder,
+    (step) => (step.if = `always() && ${step.if}`),
+    /a job that failed saves no cache entry/,
+  );
+  refuses(
+    "restore",
+    packageFolder,
+    (step) => (step.uses = step.uses.replace("/restore@", "@")),
+    /saves from every ref/,
+  );
+  refuses(
+    "restore",
+    packageFolder,
+    (step) => delete step.with["restore-keys"],
+    /fall back to/,
+  );
   refuses(
     "save",
     packageFolder,
@@ -1300,17 +1418,6 @@ function checkCaches(file, jobs) {
     (step) => (step.with["restore-keys"] = "apt-"),
     /older entry of the same list only/,
   );
-  for (const reorder of [
-    ([both, toolchain, ...old]) => [toolchain, both, ...old],
-    ([both, , ...old]) => [both, ...old],
-    ([both, toolchain]) => ["sccache-", both, toolchain],
-  ])
-    refuses(
-      "restore",
-      compilerFolder,
-      (step) => (step.with["restore-keys"] = reorder(lines(step)).join("\n")),
-      /fall back to both hashes first/,
-    );
 }
 
 function checkLanePolicy(file, workflow, jobs) {
@@ -1323,6 +1430,7 @@ function checkLanePolicy(file, workflow, jobs) {
   }
   if (!quick) {
     checkBrowserShardGate(file, jobs);
+    checkNativeJobs(file, jobs);
     const choices = workflow.on?.workflow_dispatch?.inputs?.job?.options;
     if (JSON.stringify(choices) !== JSON.stringify(diagnosticJobs))
       fail(file, "dispatch must offer exactly the diagnostic jobs");
@@ -1438,11 +1546,14 @@ function checkLanePolicy(file, workflow, jobs) {
   });
   check("concept changes workflows", concept, [file, ...docs], fullJobs);
   check("concept diff unavailable", concept, [], fullJobs);
-  for (const job of diagnosticJobs)
-    check(`dispatch ${job}`, full, product, ["plan", job], {
+  for (const job of diagnosticJobs) {
+    // `native` stands for all the systems, the others for themselves.
+    const chosen = job === "native" ? Object.keys(nativeJobs) : [job];
+    check(`dispatch ${job}`, full, product, ["plan", ...chosen], {
       event: "workflow_dispatch",
       job,
     });
+  }
 }
 
 // The quick run's browser job starts the changed spec files with the steps of

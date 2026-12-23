@@ -249,6 +249,8 @@ impl Repo {
     }
 
     fn ci(&self) {
+        let interval = std::time::Duration::from_millis(10);
+        self.core.service.ci.set_test_read_interval(interval);
         self.policy(
             "$.ci",
             json!({"mode":"required","required":[{"check":"gate",

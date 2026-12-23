@@ -528,6 +528,50 @@ fn recorded_excerpt_filters_messages_and_failed_tools_before_any_cut() {
     ));
 }
 
+/// The next client reads what was said, not Claude's summary of it or the hooks' output.
+#[test]
+fn recorded_compactions_leave_only_the_conversation_in_the_excerpt() {
+    let mut fixture = Fixture::new();
+    let recorded: Value =
+        serde_json::from_str(include_str!("fixtures/claude/recorded-compaction.json")).unwrap();
+    let rows = |name: &str| {
+        let rows = recorded[name].as_array().unwrap();
+        rows.iter().cloned().map(line).collect::<String>()
+    };
+    let says = |text: &str| assistant(json!([{"type": "text", "text": text}]));
+    let recording = [
+        user("Repair the date parser"),
+        says("Found the cause"),
+        rows("transcript_auto"),
+        says("Repaired it"),
+        rows("transcript_manual"),
+        user("Run the tests"),
+        says("All pass"),
+    ]
+    .concat();
+    let generation = fixture.generation(&recording);
+    let mut build = fixture.build();
+    build.generation = Some(&generation);
+    let pack = build.pack();
+    assert_eq!(
+        text(&pack, "transcript.md").lines().collect::<Vec<_>>(),
+        [
+            "User: Repair the date parser",
+            "Agent: Found the cause",
+            "Agent: Repaired it",
+            "User: /compact",
+            "User: Run the tests",
+            "Agent: All pass",
+        ]
+    );
+    assert!(pack.parts.iter().any(|part| matches!(
+        part,
+        AdapterHandoverPart::Transcript(part)
+            if part.state == AdapterHandoverPartState::Included
+                && part.detail.as_ref().is_some_and(|detail| detail.turns == 3 && detail.items == 6)
+    )));
+}
+
 #[test]
 fn transcript_byte_limit_drops_oldest_entries_and_marks_the_cut() {
     let mut fixture = Fixture::new();

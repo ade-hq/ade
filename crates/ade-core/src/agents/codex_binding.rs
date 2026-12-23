@@ -107,6 +107,8 @@ struct RolloutState {
     usage_limit_completion: bool,
     completed_turn: Option<String>,
     turn_started: Option<i64>,
+    /// When the last turn began.
+    began: Option<i64>,
     /// The turn ended by itself, without an error.
     done: bool,
     /// How the record ended its turn, with the code of an error.
@@ -220,6 +222,7 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             usage_limit_completion,
             completed_turn,
             turn_started,
+            began: turn.as_ref().map(|(_, start)| *start),
             done: next == AdapterState::WaitingInput
                 && payload["type"] != "turn_aborted"
                 && payload["error"].is_null(),
@@ -249,6 +252,11 @@ pub(crate) fn completed_turn_started(state: &Generation, id: &str) -> Option<i64
     (rollout.completed_turn.as_deref() == Some(id))
         .then_some(rollout.turn_started)
         .flatten()
+}
+
+/// When the last turn in the record began; `None` when the record does not show it.
+pub(crate) fn turn_began(state: &Generation) -> Option<i64> {
+    bound_rollout(state)?.began
 }
 
 /// When the generation's own process reported the session. The rollout is the session's, so an
@@ -589,6 +597,34 @@ mod tests {
         std::fs::write(&rollout, text).unwrap();
         follow_rollout(&mut state, 3);
         assert_eq!(state.binding.state, AdapterState::WaitingInput);
+    }
+
+    #[test]
+    fn the_turn_that_a_limit_cut_has_its_start_in_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let event = |at: &str, payload: Value| {
+            json!({"type": "event_msg", "timestamp": at, "payload": payload}).to_string()
+        };
+        let started = event(
+            "2026-12-11T00:00:01.000Z",
+            json!({"type": "task_started", "turn_id": "turn-1"}),
+        );
+        let limited = event(
+            "2026-12-11T00:00:02.000Z",
+            json!({"type": "task_complete", "turn_id": "turn-1",
+                   "error": {"codex_error_info": "usage_limit_exceeded"}}),
+        );
+        let began = |lines: &[&String]| {
+            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            std::fs::write(&path, text).unwrap();
+            let state = rollout_state(&path).unwrap();
+            assert_eq!(state.shown, AdapterState::AtLimit);
+            state.began
+        };
+        let start = parse_limit_timestamp("2026-12-11T00:00:01.000Z");
+        assert_eq!(began(&[&started, &limited]), start);
+        assert_eq!(began(&[&limited]), None);
     }
 
     #[test]

@@ -115,6 +115,7 @@ impl Manager {
             let caller = dispatch_queue::caller(&store, entry, &project_id)?;
             let task = chain::find(&store, &caller, "task.dispatch", &entry.view.task_id)?;
             record::require_open(&task)?;
+            super::managed_plan::check_pause(service, &store, &entry.principal, &project_id)?;
             super::handovers::refuse(&store, &role.id)?;
             let binding = roles::verified_binding(&role)?.clone();
             roles::check_lease(&store, &role, &row, &binding, false)?;

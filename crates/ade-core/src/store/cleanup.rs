@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::entities::{read_many, read_one};
-use super::{Millis, Store, StoreError};
+use super::operations::{RECEIPT_LIFETIME, operation};
+use super::{Millis, OperationRecord, Store, StoreError};
 
 /// A merge that happened, as its receipt names one task of the folder (tasks.md 5.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +73,30 @@ impl Store {
             .map(serde_json::from_str)
             .transpose()
             .map_err(Into::into)
+    }
+
+    /// The finished removals of a project's folders, newest first, after the one that `before`
+    /// names. What the last check refused deleted nothing and is no removal.
+    pub(crate) fn removals(
+        &self,
+        project: &str,
+        before: Option<&str>,
+        limit: u32,
+        now: Millis,
+    ) -> Result<Vec<OperationRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT * FROM operations
+             WHERE op = 'worktree.remove' AND finished_at > ?1
+               AND json_extract(scope, '$.project_id') = ?2
+               AND (state = 'succeeded' OR json_extract(error, '$.code')
+                    NOT IN ('worktree_dirty', 'worktree_has_ignored', 'worktree_kept'))
+               AND (?3 IS NULL OR (finished_at, op_id) <
+                    (SELECT finished_at, op_id FROM operations WHERE op_id = ?3))
+             ORDER BY finished_at DESC, op_id DESC LIMIT ?4",
+            params![now.saturating_sub(RECEIPT_LIFETIME), project, before, limit],
+            operation,
+        )
     }
 
     pub(crate) fn folder_tasks(&self, worktree: &str) -> Result<FolderTasks, StoreError> {

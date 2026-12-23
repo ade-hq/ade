@@ -1333,32 +1333,6 @@ article.project-page > .back {
   cursor: pointer;
 }
 
-.window-close-setting input {
-  appearance: none;
-  flex: none;
-  inline-size: 1.375rem;
-  block-size: 1.375rem;
-  margin: 0;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  background: var(--surface-raised);
-  cursor: inherit;
-}
-
-.window-close-setting input:checked {
-  border-color: var(--accent-primary);
-  background: radial-gradient(
-    circle,
-    var(--on-accent) 25%,
-    var(--accent-primary) 30%
-  );
-}
-
-.window-close-setting input:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
 .restore-summary {
   padding: var(--space-4);
 }
