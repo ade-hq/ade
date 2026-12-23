@@ -144,19 +144,20 @@ const otherWords: Record<Modifier, string> = {
   command: "Ctrl",
 };
 
-const modifierOrder: readonly Modifier[] = [
-  "control",
-  "option",
-  "shift",
-  "command",
-];
+/** Apple's order on a Mac; Ctrl, Alt, Shift elsewhere, where ⌘ is Ctrl. */
+const modifierOrder: Record<Platform, readonly Modifier[]> = {
+  mac: ["control", "option", "shift", "command"],
+  other: ["command", "control", "option", "shift"],
+};
 
 /**
  * Mac-4: every shortcut hint is written here, with the macOS symbols on a
  * Mac («⌃⇧F6», «⇧⌘T») and words elsewhere («Ctrl+Shift+F6»).
  */
 export function keysLabel(keys: Keys, platform: Platform): string {
-  const present = modifierOrder.filter((each) => keys.modifiers.includes(each));
+  const present = modifierOrder[platform].filter((each) =>
+    keys.modifiers.includes(each),
+  );
   if (platform === "mac")
     return `${present.map((each) => macSymbols[each]).join("")}${keys.key}`;
   const words = [...new Set(present.map((each) => otherWords[each]))];
