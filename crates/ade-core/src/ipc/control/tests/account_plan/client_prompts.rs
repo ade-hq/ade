@@ -120,6 +120,37 @@ async fn a_codex_role_with_a_session_has_no_answer() {
     assert_eq!(prompts(&mut owner, new).await, "does_not_ask");
 }
 
+/// Event: the person chose another Codex in ADE than the older one that PATH reaches first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_version_is_of_the_codex_that_a_start_takes() {
+    let core = start();
+    let _launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex").await;
+    let args = json!({"client":"codex","project_id":project,"account_id":account.id});
+    // PATH's 0.177.0 is older than the rule for a file that says nothing.
+    assert_eq!(prompts(&mut owner, args.clone()).await, "unknown");
+
+    let folder = core.root.path().canonicalize().unwrap().join("chosen");
+    fs::create_dir(&folder).unwrap();
+    let chosen = folder.join("codex");
+    fs::write(&chosen, "fixture Codex executable").unwrap();
+    ade_platform::fake::set_unix_mode(&chosen, 0o755);
+    core.machine.register_program(
+        chosen.clone(),
+        Arc::new(|ctx: ProcCtx, args| {
+            assert_eq!(args, ["--version"]);
+            ctx.write_out(b"codex-cli 0.180.0\n").unwrap();
+        }),
+    );
+    let choice = Some(json!(chosen));
+    core.service()
+        .ui_preference("codex_launcher", None, choice)
+        .unwrap();
+    assert_eq!(prompts(&mut owner, args).await, "reviews");
+}
+
 /// Event: a role that looks for an account to work on without prompts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_owner_learns_whether_a_client_asks() {

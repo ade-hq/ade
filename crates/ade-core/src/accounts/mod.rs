@@ -131,10 +131,16 @@ impl Service {
             .observed(self.platform.paths.as_ref(), client, &program)
     }
 
-    /// The installed version. A program ADE has not seen yet is asked for it, with no account.
+    /// The version of the program a start would take. One ADE has not seen yet is asked for it,
+    /// with no account.
     pub(crate) fn installed_client_version(&self, client: AccountClient) -> Option<String> {
-        let env = self.platform.shells.base_environment(false).ok()?;
-        versions::verified(self, client, &env.env, model_catalog::CODEX_VERSION_BUDGET)
+        let env = self.platform.shells.base_environment(false).ok()?.env;
+        let program = (client == AccountClient::Codex)
+            .then(|| self.preferred_codex_launcher())
+            .flatten()
+            .or_else(|| detection::program(&self.platform, client, &env))?;
+        let budget = model_catalog::CODEX_VERSION_BUDGET;
+        versions::verified_program(self, client, program, &env, budget)
     }
 
     pub(crate) fn detect_accounts(self: &Arc<Self>, args: &DetectArgs) -> Result<DetectResult> {
