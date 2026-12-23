@@ -248,6 +248,7 @@ for (const language of ["ru", "en"] as const) {
       test.use({
         locale: text.locale,
         viewport: { width, height: width === 390 ? 844 : 950 },
+        hasTouch: width === 390,
       });
 
       const openMenu = async (page: Page) => {
@@ -377,15 +378,47 @@ for (const language of ["ru", "en"] as const) {
           if (info.project.name === "chromium") {
             await panel.evaluate((node) => node.scrollTo(0, 0));
             await expect.poll(left).toBe(before);
+            await page.waitForTimeout(600);
+            await panel.evaluate((node) => node.scrollTo(0, 0));
             const cdp = await page.context().newCDPSession(page);
+            const drag = async (x: number, y: number, by: number) => {
+              await cdp.send("Input.dispatchTouchEvent", {
+                type: "touchStart",
+                touchPoints: [{ x, y }],
+              });
+              for (let step = 1; step <= 10; step += 1) {
+                await cdp.send("Input.dispatchTouchEvent", {
+                  type: "touchMove",
+                  touchPoints: [{ x, y: y - (by * step) / 10 }],
+                });
+                await page.waitForTimeout(16);
+              }
+              await cdp.send("Input.dispatchTouchEvent", {
+                type: "touchEnd",
+                touchPoints: [],
+              });
+              await page.waitForTimeout(400);
+            };
             const at = (await line.boundingBox())!;
-            await cdp.send("Input.synthesizeScrollGesture", {
-              x: at.x + 40,
-              y: at.y - 20,
-              yDistance: -250,
-              gestureSourceType: "touch",
-            });
-            await expect.poll(left).toBeLessThanOrEqual(0);
+            const sizes = () =>
+              panel.evaluate((node) => [
+                node.scrollTop,
+                node.scrollHeight,
+                node.clientHeight,
+                scrollY,
+              ]);
+            console.log(`sizes ${language}: ${String(await sizes())}`);
+            await drag(at.x + 40, at.y - 20, 150);
+            console.log(
+              `after panel drag ${language}: ${String(await sizes())}`,
+            );
+            const end = await left();
+            // The control: the same finger on the page behind the panel.
+            await drag(100, 500, 150);
+            console.log(
+              `after page drag ${language}: ${String(await sizes())}`,
+            );
+            expect(end).toBeLessThanOrEqual(0);
             console.log(`scroll ${language}: touch ${String(await left())}`);
           }
         }
