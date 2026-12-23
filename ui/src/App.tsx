@@ -15,6 +15,7 @@ import {
   useContext,
 } from "solid-js";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
+import { watchDesktopOpens } from "./core/desktop-opens";
 import { DesktopWindowClose } from "./core/DesktopWindowClose";
 import { CoreStatus } from "./core/CoreStatus";
 import { DailyBackupRecovery, DailyBackupsContext } from "./core/DailyBackups";
@@ -398,6 +399,17 @@ export function App(props: {
       );
     },
   };
+  watchDesktopOpens((address) => {
+    // A modal over the page would hide the row.
+    document
+      .querySelectorAll<HTMLDialogElement>(
+        ".command-palette[open], .found-mail[open], .drawer[open], .project-page dialog[open]",
+      )
+      .forEach((dialog) => dialog.close());
+    sections.open("overview");
+    // The section takes the focus as it opens; the row comes after it.
+    onSettled(() => waiting.openRow(address));
+  });
   // ADE-281: Ctrl+K (⌘K) opens the palette, Ctrl+, (⌘,) «Настройки»;
   // in the window Ctrl+Shift+T (⌘T) opens a terminal in the open project.
   onSettled(() => {

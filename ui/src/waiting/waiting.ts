@@ -57,17 +57,22 @@ export interface WaitingRows<T> {
   failed: readonly (string | null)[];
 }
 
+/** The row a notice names in its address, a query as here (core-ipc.md 4.9). */
+export function rowOf(query: string): string | undefined {
+  return new URLSearchParams(query).get("waiting") || undefined;
+}
+
 /**
- * The row a notice names in the address it opens (core-ipc.md 4.9). It is
- * taken out at once: a reload or a later link must not open the row again.
+ * The row in the page's own address. It is taken out at once: a reload or a
+ * later link must not open the row again.
  */
 function takeNamedRow(): string | undefined {
   const url = new URL(location.href);
-  const id = url.searchParams.get("waiting");
-  if (id === null) return undefined;
+  if (!url.searchParams.has("waiting")) return undefined;
+  const id = rowOf(url.search);
   url.searchParams.delete("waiting");
   history.replaceState(history.state, "", url);
-  return id || undefined;
+  return id;
 }
 
 /** Oldest first; ids settle the order of equal times. */
@@ -264,10 +269,18 @@ export function createWaiting(source: ProjectsSource) {
   // project before deciding, and a verdict whose reply was lost is retried.
   const drafts = new Map<string, Draft>();
   const answers = new Map<string, string>();
-  let named = takeNamedRow();
+  const first = takeNamedRow();
+  const [named, setNamed] = createSignal(first);
   const [opened, setOpened] = createSignal<ReadonlySet<string>>(
-    new Set(named ? [named] : []),
+    new Set(first ? [first] : []),
   );
+  const setOpen = (id: string, open: boolean) =>
+    setOpened((known) => {
+      const next = new Set(known);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
   const [verdicts, setVerdicts] = createSignal<
     ReadonlyMap<string, VerdictOperation>
   >(new Map());
@@ -341,20 +354,28 @@ export function createWaiting(source: ProjectsSource) {
     },
     /** Whether the row's own panel is open; it stays so over a reconnect. */
     isOpen: (id: string) => opened().has(id),
-    setOpen(id: string, open: boolean) {
-      setOpened((known) => {
-        const next = new Set(known);
-        if (open) next.add(id);
-        else next.delete(id);
-        return next;
-      });
-    },
-    /** The row a notice opened, once, when its list has it. */
+    setOpen,
+    /** The row a notice opened, while its list has it and until `arrived`. */
     arrival(ids: readonly string[]): string | undefined {
-      if (!named || !ids.includes(named)) return undefined;
-      const id = named;
-      named = undefined;
-      return id;
+      const id = named();
+      return id && ids.includes(id) ? id : undefined;
+    },
+    arrived: () => setNamed(undefined),
+    /** A notice pressed while the window is open (core-ipc.md 4.9). */
+    openRow(address: string) {
+      const id = rowOf(address);
+      if (!id) return;
+      setOpen(id, true);
+      setNamed(id);
+      // A row answered before the press never comes. A later request can
+      // carry the same id, and must not take the focus from the owner then.
+      const forget = () => {
+        window.removeEventListener("pointerdown", forget, true);
+        window.removeEventListener("keydown", forget, true);
+        setNamed((now) => (now === id ? undefined : now));
+      };
+      window.addEventListener("pointerdown", forget, true);
+      window.addEventListener("keydown", forget, true);
     },
     drafts,
     answers,

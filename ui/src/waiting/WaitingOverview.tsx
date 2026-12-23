@@ -47,13 +47,17 @@ export function WaitingOverview(props: {
     ids,
     () => document.getElementById("section-title"),
   );
-  createEffect(ids, (shownIds) => {
-    const id = waiting().arrival(shownIds);
-    const row = id && page?.querySelector(`[data-waiting="${CSS.escape(id)}"]`);
-    if (!row) return;
-    row.querySelector("button")?.focus({ preventScroll: true });
-    row.scrollIntoView({ block: "start" });
-  });
+  createEffect(
+    () => waiting().arrival(ids()),
+    (id) => {
+      if (!id) return;
+      waiting().arrived();
+      const row = page?.querySelector(`[data-waiting="${CSS.escape(id)}"]`);
+      if (!row) return;
+      row.querySelector("button")?.focus({ preventScroll: true });
+      row.scrollIntoView({ block: "start" });
+    },
+  );
   const shown = () =>
     waitingKinds.filter((kind) => {
       const { rows, failed } = waiting()[kind]();
@@ -123,7 +127,16 @@ export function WaitingOverview(props: {
                   <ApprovalRows
                     actions={actions()}
                     approvals={waiting().approvals().rows}
-                    initial={5}
+                    // A row that a notice opened is never behind «Показать все».
+                    initial={Math.max(
+                      5,
+                      ...waiting()
+                        .approvals()
+                        .rows.map(({ id }, index) =>
+                          waiting().isOpen(id) ? index + 1 : 0,
+                        ),
+                    )}
+                    panels={waiting()}
                     projectName={nameOf}
                   />
                 )}
