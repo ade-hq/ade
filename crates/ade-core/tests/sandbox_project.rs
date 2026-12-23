@@ -513,7 +513,8 @@ fn a_replay_launches_with_full_access_whatever_the_persons_settings_forbid() {
     let Some(mut core) = SandboxCore::start() else {
         return;
     };
-    let settings = core.platform.paths.home().join(".claude");
+    // The core's own HOME: `paths.home()` here is the home of the person who runs the tests.
+    let settings = core._scratch.path().join("home/.claude");
     fs::create_dir_all(&settings).unwrap();
     let forbid = r#"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#;
     fs::write(settings.join("settings.json"), forbid).unwrap();
@@ -575,6 +576,8 @@ fn replay_args(core: &SandboxCore, tab: &Value) -> Vec<String> {
                 && args.windows(2).any(|pair| pair == ["--settings", settings])
         })
         .collect();
+    // A helper that the replay starts shows the replay's own line until it runs its program.
+    found.dedup();
     assert_eq!(found.len(), 1, "one replay with {settings}: {found:?}");
     found.remove(0)
 }

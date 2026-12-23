@@ -491,8 +491,23 @@ for (const language of ["ru", "en"] as const) {
           .getByRole("button", { name: text.label, exact: true })
           .click();
         const field = header.locator(".role-permission-field");
+        const saves: unknown[] = [];
         for (const saved of [launched, other]) {
           await choose(field, saved === "full" ? text.full : text.client);
+          saves.push({ role_id: workerRole, permission: saved });
+          await expect
+            .poll(() => sent(page, "role.set_profile"))
+            .toEqual(saves);
+          // The field shows what the core saved, and says when that begins.
+          await expect(field.getByRole("combobox")).toHaveAccessibleDescription(
+            saved === launched
+              ? saved === "full"
+                ? `${text.note} ${text.codex}`
+                : ""
+              : saved === "full"
+                ? `${text.note} ${text.codex} ${text.next}`
+                : text.next,
+          );
           await marks(launched);
         }
 

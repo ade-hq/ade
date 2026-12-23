@@ -872,7 +872,8 @@ fn imports_the_documented_shape_and_names_what_it_leaves_out() {
     let confirmed = fixture.confirm(&plan);
     assert_eq!(
         confirmed["result"],
-        json!({"accounts": 1, "pins": 1, "roles": 1})
+        json!({"accounts": 1, "pins": 1, "roles": 1,
+               "permissions": [{"role_id": fixture.role("pm")["id"], "title": "Fixture PM seat", "permission": "default"}]})
     );
     assert!(!confirmed.to_string().contains(PRIVATE_MARKER));
     let roles = fixture.request("role.list", json!({"project_id": fixture.project_id}));
