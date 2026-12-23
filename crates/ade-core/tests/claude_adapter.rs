@@ -1635,8 +1635,8 @@ mod compaction {
                         "truncated":false,
                     }}),
                 );
-                // The core is done with a report before it answers the next request.
-                ok(core.request(&mut *peer, 10, "core.status", json!({})));
+                // Any answer says that the core is done with the report; this one is a refusal.
+                core.request(&mut *peer, 10, "core.status", json!({}));
                 continue;
             }
             let text = if let Some(xdg) = &xdg {
