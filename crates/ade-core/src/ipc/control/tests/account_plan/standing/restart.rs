@@ -1,7 +1,12 @@
 //! adehq restarts a role in a terminal by itself after its limit has reset, unless something
 //! stands in the way (docs/contracts/recovery.md, a terminal: a restart).
 use super::*;
-use crate::pty::tests_hook::Gate;
+use crate::{
+    agents::{continuation, open_wait},
+    notifications::Language,
+    pty::tests_hook::Gate,
+    wire::agents::RecoveryCause,
+};
 
 /// The commands that the turns of the fixture's Claude start.
 struct Commands {
@@ -107,10 +112,11 @@ impl Commands {
         core: &Core,
         owner: &mut Client,
         pair: &Pair,
+        set: &str,
         names: [&'static str; N],
     ) -> (Role, [u32; N]) {
         let (started, launch) = core
-            .launch(owner, &pair.project, &pair.first.id, "worker", "worker")
+            .launch(owner, &pair.project, &pair.first.id, set, set)
             .await;
         let terminal = started["terminal"].clone();
         let peer = verified_claude(core, &terminal, &launch, false).await;
@@ -504,7 +510,9 @@ async fn a_command_that_still_runs_holds_the_restart_back_until_it_is_done() {
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
     let commands = Commands::install(&mut core);
-    let (role, _) = commands.limited(&core, &mut owner, &pair, ["build"]).await;
+    let (role, _) = commands
+        .limited(&core, &mut owner, &pair, "worker", ["build"])
+        .await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     let reset = now() - 30 * MINUTE;
     has_room(&core, &pair, &role, reset).await;
@@ -561,7 +569,7 @@ async fn the_roles_own_open_wait_does_not_hold_the_restart_back() {
     let (mut core, _vendor, mut owner, pair) = fixture().await;
     let commands = Commands::install(&mut core);
     let (role, [waiting, _]) = commands
-        .limited(&core, &mut owner, &pair, ["shell", "build"])
+        .limited(&core, &mut owner, &pair, "worker", ["shell", "build"])
         .await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     let reset = now() - 30 * MINUTE;
@@ -573,6 +581,39 @@ async fn the_roles_own_open_wait_does_not_hold_the_restart_back() {
     restarted(&core, role, reset).await;
 }
 
+/// A lead's wait went with its process. The line of the restart goes on with the words that tell it
+/// to open one again, and the core knows that whole message in the client's record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restarted_lead_is_told_to_open_its_wait_again() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let commands = Commands::install(&mut core);
+    let (role, [waiting]) = commands
+        .limited(&core, &mut owner, &pair, "lead", ["shell"])
+        .await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let _wait = waits_for_mail(&core, &role, waiting).await;
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    let mut role = restarted(&core, role, reset).await;
+    let language = Language::chosen(&core.service());
+    let line = continuation::line(RecoveryCause::Reset, language);
+    let told = format!("{line} {}", open_wait::addition(language));
+    assert_eq!(first_message(&role.launch), Some(told.as_str()));
+
+    let row = json!({"type": "user", "timestamp": timestamp(now()), "uuid": Uuid::now_v7(),
+        "sessionId": role.launch.session, "message": {"role": "user", "content": told}});
+    let mut record = fs::OpenOptions::new()
+        .append(true)
+        .open(transcript(&role.launch))
+        .unwrap();
+    std::io::Write::write_all(&mut record, format!("{row}\n").as_bytes()).unwrap();
+    role.peer = verified_claude(&core, &role.terminal, &role.launch, true).await;
+    decided(&core, &role, &["sent", "delivered"]).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wait_that_belongs_to_no_process_left_holds_the_restart_back() {
     if !has_a_probe() {
@@ -580,7 +621,9 @@ async fn a_wait_that_belongs_to_no_process_left_holds_the_restart_back() {
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
     let commands = Commands::install(&mut core);
-    let (role, [waiting]) = commands.limited(&core, &mut owner, &pair, ["shell"]).await;
+    let (role, [waiting]) = commands
+        .limited(&core, &mut owner, &pair, "worker", ["shell"])
+        .await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     let reset = now() - 30 * MINUTE;
     has_room(&core, &pair, &role, reset).await;
