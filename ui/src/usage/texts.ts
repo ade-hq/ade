@@ -92,6 +92,8 @@ export function windowName(
   if (window.class !== "other") {
     const name = limits.classes[window.class];
     if (window.model) return `${name} (${window.model})`;
+    const group = limits.groups[window.name.split(".")[0] ?? ""];
+    if (group) return `${name} (${group})`;
     // Two weeks of one account, as a model's own: the client's name tells them.
     return among.filter((other) => other.class === window.class).length > 1
       ? `${name} (${window.name})`
@@ -167,13 +169,31 @@ export function readingText(
   };
 }
 
-/** «Новым агентам осталось 38 %» beside a window; null where nobody knows. */
-export function roomText(window: LimitWindow): string | null {
+/** The reasons that stop every start in their window. */
+const stops: readonly Common_UsagePaceReason["reason"][] = [
+  "no_room",
+  "reserve_reached",
+  "new_worker_room",
+];
+
+/** «Новым агентам осталось 38 %» beside a window; null where nobody knows. At
+ * the bound itself a start is still possible, so no room left alone does not
+ * say that there is none. */
+export function roomText(
+  window: LimitWindow,
+  { pace, ceiling }: Pick<LimitsAccount, "pace" | "ceiling">,
+): string | null {
   const room = window.room_percent;
   if (room === undefined) return null;
-  return room > 0
-    ? limits.pace.room(strings.portion(room, 100))
-    : limits.pace.noRoom;
+  const stopped =
+    (pace?.reasons ?? []).some(
+      (reason) =>
+        reason.window === window.name && stops.includes(reason.reason),
+    ) || (window.used_percent ?? 0) >= (ceiling?.limit_percent ?? Infinity);
+  if (stopped) return limits.pace.noRoom;
+  return limits.pace.room(
+    room < 1 ? `< ${strings.percentOf(1)}` : strings.percentOf(room),
+  );
 }
 
 /** Why new agents leave the account alone, what that changes and until when;
@@ -195,7 +215,12 @@ export function paceText(
         ? pace.weekly_pace(reason.runs_out_at, reason.until)
         : null;
     default:
-      return pace[reason.reason](name, used, until);
+      return pace[reason.reason](
+        name,
+        used,
+        until,
+        reason.some_models ? pace.onTheseModels : pace.here,
+      );
   }
 }
 

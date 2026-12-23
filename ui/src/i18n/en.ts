@@ -4465,7 +4465,7 @@ export const en = {
       forecast: {
         lasts_until_reset: "Lasts until reset",
         runs_out_before_reset: "Runs out before reset",
-        not_enough_data: "Not enough data",
+        not_enough_data: "Forecast: not enough data",
         riskShort: (time: string | null) =>
           time ? `runs out ${at(time)}` : "runs out before reset",
         pace: (rate: number, minutes: number) =>
@@ -4596,6 +4596,11 @@ export const en = {
         "the client is missing or outdated, the account folder is not suitable, the run failed, or the report is incomplete; adehq does not tell these apart",
       incomplete: "Not all windows were read",
       classes: { five_hour: "5h", week: "Week" },
+      /** The model groups Antigravity limits together, by its own names. */
+      groups: {
+        "Gemini Models": "Gemini",
+        "Claude and GPT models": "Claude and GPT",
+      } as Partial<Record<string, string>>,
       names: { quota: "Quota", spend_limit: "Spend limit", month: "Month" },
       resets: (time: string) => `resets ${moment(time)}`,
       notLater: (time: string) => `by ${moment(time)}`,
@@ -4638,20 +4643,37 @@ export const en = {
         slowed: "Slowed down",
         room: (percent: string) => `${percent} left for new agents`,
         noRoom: "No room for new agents",
+        here: "here",
+        onTheseModels: "on these models",
         until: (time: string | null) =>
           time ? `until ${moment(time)}` : "until the limit resets",
-        no_room: (window: string, used: string, until: string) =>
-          `${window}: ${used} used. New agents do not start here ${until}.`,
-        reserve_reached: (window: string, used: string, until: string) =>
-          `${window}: ${used} used, and you keep the rest in reserve. New agents do not start here ${until}.`,
-        new_worker_room: (window: string, used: string, until: string) =>
-          `${window}: ${used} used, and the rest is kept for work already started. New agents do not start here ${until}.`,
-        high_risk_margin: (window: string, used: string, until: string) =>
-          `${window}: ${used} used. Important tasks do not start here ${until}: the limit may not be enough to finish them.`,
+        no_room: (window: string, used: string, until: string, place: string) =>
+          `${window}: ${used} used. New agents do not start ${place} ${until}.`,
+        reserve_reached: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: ${used} used, and you keep the rest in reserve. New agents do not start ${place} ${until}.`,
+        new_worker_room: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: ${used} used, and the rest is kept for work already started. New agents do not start ${place} ${until}.`,
+        high_risk_margin: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: ${used} used. Important tasks do not start ${place} ${until}: the limit may not be enough to finish them.`,
         claude_week_spare: (used: string, until: string) =>
           `Week: ${used} used. If another Claude account has used less than ${percentOf(50)}, new agents take that one first ${until}.`,
         weekly_pace: (end: string, reset: string) =>
-          `At this rate the weekly limit runs out ${at(end)}, before its reset ${at(reset)}. New agents take another suitable model first if there is one.`,
+          `At this rate the weekly limit runs out at about ${moment(end)}, before its reset ${at(reset)}. New agents take another suitable model first if there is one.`,
       },
       until: (time: string) => `until ${moment(time)}`,
     },

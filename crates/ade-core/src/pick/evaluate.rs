@@ -281,23 +281,41 @@ impl PlanAccount {
         available("gemini-") || self.client == AccountClient::Antigravity && available("claude-")
     }
 
-    /// The windows that bind a model. Antigravity reports its limits per model group, named as in
-    /// `agy usage --json`; a group this core does not know binds every model.
+    /// The model group a window binds. Antigravity reports its limits per group, named as in
+    /// `agy usage --json`. `None` binds every model, as a group this core does not know does.
+    fn model_group(&self, window: &AccountLimitWindow) -> Option<ModelGroup> {
+        if self.client != AccountClient::Antigravity {
+            return None;
+        }
+        match window.name.split_once('.')? {
+            ("Gemini Models", _) => Some(ModelGroup::Gemini),
+            ("Claude and GPT models", _) => Some(ModelGroup::Hosted),
+            _ => None,
+        }
+    }
+
+    /// The windows that bind a model.
     fn windows(&self, model: &str) -> Vec<&AccountLimitWindow> {
         let name = base_name(model);
         let gemini = name.starts_with("gemini-");
         let hosted = name.starts_with("claude-") || name.starts_with("gpt-");
-        let binds = |window: &&AccountLimitWindow| match window.name.split_once('.') {
-            _ if self.client != AccountClient::Antigravity => true,
-            Some(("Gemini Models", _)) => !hosted,
-            Some(("Claude and GPT models", _)) => !gemini,
-            _ => true,
+        let binds = |window: &&AccountLimitWindow| match self.model_group(window) {
+            Some(ModelGroup::Gemini) => !hosted,
+            Some(ModelGroup::Hosted) => !gemini,
+            None => true,
         };
         (self.reading.iter())
             .flat_map(|reading| &reading.windows)
             .filter(binds)
             .collect()
     }
+}
+
+/// Models that Antigravity limits together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelGroup {
+    Gemini,
+    Hosted,
 }
 
 /// A 30-minute block of a model at the effort that met no capacity, and above.
@@ -1011,15 +1029,15 @@ impl Slowing<'_> {
             return None;
         }
         let stop = self.stop(account, gates, &window.name);
-        let stops_at = at + ((stop - used).max(0.0) / per_ms).ceil() as i64;
-        reset(window)
-            .is_some_and(|reset| stops_at < reset)
-            .then(|| Pace {
-                account_id: account.id.clone(),
-                window: window.name.clone(),
-                percent_per_hour: per_ms * HOUR_MS as f64,
-                stops_at,
-            })
+        // Compared before the sum: a use that barely moves needs longer than a timestamp holds.
+        let delay = ((stop - used).max(0.0) / per_ms).ceil();
+        let left = reset(window)?.saturating_sub(at) as f64;
+        (delay < left).then(|| Pace {
+            account_id: account.id.clone(),
+            window: window.name.clone(),
+            percent_per_hour: per_ms * HOUR_MS as f64,
+            stops_at: at + delay as i64,
+        })
     }
 
     /// The week of the account that runs out first at the rate of the last six hours, if one does.
@@ -1054,6 +1072,8 @@ impl Slowing<'_> {
 pub(crate) struct Slowed {
     pub(crate) reason: SlowReason,
     pub(crate) window: String,
+    /// The window binds one group of the client's models; the others can still start.
+    pub(crate) some_models: bool,
     pub(crate) used_percent: f64,
     /// The reset of the window, if it is known.
     pub(crate) until: Option<i64>,
@@ -1076,6 +1096,11 @@ impl ForNewWorkers<'_> {
             purpose: Purpose::Start,
             risk,
         }
+    }
+
+    /// Whether the weekly pace is asked of a client, which takes the history of its accounts.
+    pub(crate) fn follows_pace(&self, client: AccountClient) -> bool {
+        self.policy.while_lasts_models(client).next().is_some()
     }
 
     /// The percentage points of a window that new workers can still use.
@@ -1106,6 +1131,7 @@ impl ForNewWorkers<'_> {
                 slowed.push(Slowed {
                     reason,
                     window: window.name.clone(),
+                    some_models: account.model_group(window).is_some(),
                     used_percent: used,
                     until: reset(window),
                     runs_out_at,

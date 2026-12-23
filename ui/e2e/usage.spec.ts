@@ -2904,6 +2904,7 @@ const paceKey = "01a254bc-f780-7000-8000-517000000004";
 const paceWeek = "01a254bc-f780-7000-8000-517000000005";
 const paceUnknown = "01a254bc-f780-7000-8000-517000000006";
 const paceOlder = "01a254bc-f780-7000-8000-517000000007";
+const paceGroup = "01a254bc-f780-7000-8000-517000000008";
 
 const paceSoon = "2026-12-18T16:10:00.000Z";
 const paceRunsOut = "2026-12-20T09:00:00.000Z";
@@ -2952,7 +2953,12 @@ function paceAccounts(): LimitsRow[] {
     sign_in: "signed_in",
     reading: {
       state: "fresh",
-      source: client === "codex" ? "codex_app_server" : "claude_usage_control",
+      source:
+        client === "codex"
+          ? "codex_app_server"
+          : client === "antigravity"
+            ? "agy_usage"
+            : "claude_usage_control",
       read_at: parityShotTime,
       completeness: "complete",
       // The core puts the window with the most use in the row.
@@ -2984,12 +2990,19 @@ function paceAccounts(): LimitsRow[] {
       uncertainty: "approximate",
     },
   };
+  // An outdated reading carries no forecast.
+  const { forecast: _, ...outdated } = window("week", 98.4, 0, null);
   const unknown: Common_UsageLimitWindow = {
-    ...window("week", 98.4, 0, null),
+    ...outdated,
     // A week from the reading: the latest the window can end.
     ends_at: "2026-12-25T11:02:00.000Z",
     ends_by: "length",
   };
+  const group = (name: string, item: Common_UsageLimitWindow) => ({
+    ...item,
+    name,
+  });
+  const gemini = group("Gemini Models.weekly", window("week", 99, 0));
   return [
     row(
       paceLong,
@@ -3052,6 +3065,13 @@ function paceAccounts(): LimitsRow[] {
       [window("week", 99, undefined)],
       null,
     ),
+    row(
+      paceGroup,
+      "antigravity",
+      "Antigravity",
+      [gemini, group("Claude and GPT models.weekly", window("week", 20, 78))],
+      [{ ...reason("no_room", gemini), some_models: true }],
+    ),
   ];
 }
 
@@ -3059,6 +3079,7 @@ function paceAccounts(): LimitsRow[] {
 const paceWords = {
   ru: (day: (value: string) => string) => ({
     chip: "Замедлен",
+    forecast: "Прогноз: мало данных",
     accounts: {
       [paceLong]: {
         rooms: ["Новым агентам места нет", "Новым агентам осталось < 1 %"],
@@ -3082,7 +3103,7 @@ const paceWords = {
       [paceWeek]: {
         rooms: ["Новым агентам осталось 34 %"],
         reasons: [
-          `При таком расходе недельный лимит кончится ${day(paceRunsOut)}, раньше сброса ${day(parityWeekEnd)}. Новые агенты сначала берут другую подходящую модель, если она есть.`,
+          `При таком расходе недельный лимит кончится примерно ${day(paceRunsOut)}, раньше сброса ${day(parityWeekEnd)}. Новые агенты сначала берут другую подходящую модель, если она есть.`,
         ],
       },
       [paceUnknown]: {
@@ -3092,10 +3113,17 @@ const paceWords = {
         ],
       },
       [paceOlder]: { rooms: [], reasons: [] },
+      [paceGroup]: {
+        rooms: ["Новым агентам места нет", "Новым агентам осталось 78 %"],
+        reasons: [
+          `Неделя (Gemini): занято 99 %. Новые агенты на этих моделях не запускаются до ${day(parityWeekEnd)}.`,
+        ],
+      },
     },
   }),
   en: (day: (value: string) => string) => ({
     chip: "Slowed down",
+    forecast: "Forecast: not enough data",
     accounts: {
       [paceLong]: {
         rooms: ["No room for new agents", "< 1% left for new agents"],
@@ -3119,7 +3147,7 @@ const paceWords = {
       [paceWeek]: {
         rooms: ["34% left for new agents"],
         reasons: [
-          `At this rate the weekly limit runs out ${day(paceRunsOut)}, before its reset ${day(parityWeekEnd)}. New agents take another suitable model first if there is one.`,
+          `At this rate the weekly limit runs out at about ${day(paceRunsOut)}, before its reset ${day(parityWeekEnd)}. New agents take another suitable model first if there is one.`,
         ],
       },
       [paceUnknown]: {
@@ -3129,6 +3157,12 @@ const paceWords = {
         ],
       },
       [paceOlder]: { rooms: [], reasons: [] },
+      [paceGroup]: {
+        rooms: ["No room for new agents", "78% left for new agents"],
+        reasons: [
+          `Week (Gemini): 99% used. New agents do not start on these models until ${day(parityWeekEnd)}.`,
+        ],
+      },
     },
   }),
 };
@@ -3178,11 +3212,11 @@ for (const viewport of forecastSizes) {
         const words = paceWords[locale]((value) => day.format(new Date(value)));
         await openParity(page, locale, paceAccounts());
         if (narrow) await fold(page, "accounts").click();
-        await expect(page.locator("[data-account]")).toHaveCount(7);
+        await expect(page.locator("[data-account]")).toHaveCount(8);
 
         const row = (id: string) => page.locator(`[data-account="${id}"]`);
         const chips = page.locator("[data-slowed]");
-        await expect(chips).toHaveText(Array(4).fill(words.chip) as string[]);
+        await expect(chips).toHaveText(Array(5).fill(words.chip) as string[]);
         for (const id of [paceFree, paceKey, paceOlder])
           await expect(row(id).locator("[data-slowed]")).toHaveCount(0);
         await expect.poll(() => cutPace(page)).toEqual([]);
@@ -3218,8 +3252,12 @@ for (const viewport of forecastSizes) {
             said.reasons,
           );
           // One line says when the week runs out. The switch is not here yet.
-          if (id === paceWeek)
+          if (id === paceWeek || id === paceUnknown)
             await expect(detail.locator("[data-forecast]")).toHaveCount(0);
+          else
+            await expect(detail.locator("[data-forecast]").first()).toHaveText(
+              words.forecast,
+            );
           await expect(detail).not.toContainText(
             /замедление|без замедления|slowdown/iu,
           );

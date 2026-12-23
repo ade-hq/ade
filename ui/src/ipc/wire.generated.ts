@@ -7928,6 +7928,7 @@ export type Common_UsagePaceReason = {
     | "claude_week_spare"
     | "weekly_pace";
   window: string;
+  some_models?: true;
   used_percent: number;
   until: Common_Timestamp | null;
   runs_out_at?: Common_Timestamp;

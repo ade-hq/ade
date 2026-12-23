@@ -185,7 +185,7 @@ fn each_reason_is_given_from_its_own_bound() {
             (80.1, 40.0),
             &[(NewWorkerRoom, FIVE)],
         ),
-        ("below that room", (5, 15), (79.9, 40.0), &[]),
+        ("at that room", (5, 15), (80.0, 40.0), &[]),
         (
             "important work",
             (0, 0),
@@ -197,6 +197,19 @@ fn each_reason_is_given_from_its_own_bound() {
             (0, 0),
             (10.0, 90.0),
             &[(HighRiskMargin, WEEK), (ClaudeWeekSpare, WEEK)],
+        ),
+        ("below that week", (0, 0), (20.0, 89.9), &[]),
+        (
+            "that week up to the start bound",
+            (0, 0),
+            (20.0, 97.9),
+            &[(HighRiskMargin, WEEK), (ClaudeWeekSpare, WEEK)],
+        ),
+        (
+            "a week at the start bound",
+            (0, 0),
+            (20.0, 98.0),
+            &[(NoRoom, WEEK)],
         ),
         (
             "two windows with different reasons",
@@ -224,6 +237,36 @@ fn each_reason_is_given_from_its_own_bound() {
     for &(name, (reserve, new), (five, week), expected) in cases {
         let account = one(claude(used(five, week)), &rule(reserve, new));
         assert_eq!(reasons(&account), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_full_group_of_models_leaves_the_other_group_its_starts() {
+    let windows = |client, name: &str| {
+        let mut windows = used(10.0, 99.0);
+        windows[1].name = name.into();
+        windows[1].window_minutes = Some(10_080);
+        windows.push(window("Claude and GPT models.weekly", Some(20.0), None));
+        let mut spec = spec(FIRST, client, AS_OF, windows);
+        spec.reading.as_mut().unwrap().source = LimitSource::AgyUsage;
+        one(spec, &rule(0, 0))
+    };
+    let said = |account: &UsageLimitsAccount| {
+        let reasons = &account.pace.as_ref().unwrap().reasons;
+        let said = reasons.iter();
+        said.map(|reason| (reason.reason, reason.window.clone(), reason.some_models))
+            .collect::<Vec<_>>()
+    };
+    let gemini = "Gemini Models.weekly";
+    let account = windows(AccountClient::Antigravity, gemini);
+    assert_eq!(said(&account), [(NoRoom, gemini.into(), true)]);
+    assert_eq!(room(&account), [Some(88.0), Some(0.0), Some(78.0)]);
+    // A group the core does not know binds every model, as every window of another client does.
+    for (client, name) in [
+        (AccountClient::Antigravity, "New models.weekly"),
+        (AccountClient::ClaudeCode, gemini),
+    ] {
+        assert_eq!(said(&windows(client, name)), [(NoRoom, name.into(), false)]);
     }
 }
 
@@ -436,7 +479,8 @@ fn the_account_called_slowed_is_the_one_the_choice_avoids() {
         ((0, 0), (81.0, 40.0), Some(80), &[NoRoom]),
         ((0, 0), (80.0, 40.0), Some(80), &[]),
         ((15, 0), (86.0, 40.0), None, &[ReserveReached]),
-        ((0, 15), (86.0, 40.0), None, &[NewWorkerRoom]),
+        ((0, 15), (85.0, 40.0), None, &[]),
+        ((0, 15), (85.1, 40.0), None, &[NewWorkerRoom]),
         (
             (0, 0),
             (10.0, 91.0),

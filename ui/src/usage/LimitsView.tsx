@@ -35,6 +35,7 @@ import {
   clientName,
   paceText,
   readingText,
+  roomText,
   rowWindow,
   shareText,
   windowName,
@@ -354,6 +355,7 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
                           ({ reason, window: name }) =>
                             reason === "weekly_pace" && name === window.name,
                         )}
+                        room={roomText(window, props.account)}
                       />
                     </div>
                   </li>

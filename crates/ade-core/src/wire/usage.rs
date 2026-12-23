@@ -207,6 +207,8 @@ pub struct UsagePace {
 pub struct UsagePaceReason {
     pub reason: UsagePaceReasonCode,
     pub window: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub some_models: bool,
     pub used_percent: Number,
     pub until: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

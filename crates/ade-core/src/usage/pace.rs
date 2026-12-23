@@ -57,7 +57,9 @@ pub(super) fn add(
                     window.room_percent = Number::from_f64(rules.room_left(&account, stored));
                 }
             }
-            if matches!(shown.reading, UsageLimitsReading::Fresh(_)) {
+            if matches!(shown.reading, UsageLimitsReading::Fresh(_))
+                && rules.follows_pace(account.client)
+            {
                 // An outdated reading says nothing about the rate now.
                 account.history = store.account_limit_history(&account.id)?;
             }
@@ -66,6 +68,7 @@ pub(super) fn add(
                     Some(UsagePaceReason {
                         reason: code(slowed.reason)?,
                         window: slowed.window,
+                        some_models: slowed.some_models,
                         used_percent: Number::from_f64(slowed.used_percent)?,
                         until: slowed.until.map(timestamp),
                         runs_out_at: slowed.runs_out_at.map(timestamp),
