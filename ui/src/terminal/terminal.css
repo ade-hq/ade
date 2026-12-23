@@ -175,7 +175,14 @@
   margin: 0;
 }
 
-.terminal-copy > button {
+/* The two buttons go to a second row together. */
+.terminal-copy-buttons {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+}
+
+.terminal-copy-buttons > button {
   white-space: nowrap;
 }
 
@@ -212,7 +219,10 @@
   color: var(--danger);
 }
 
+/* xterm's layers reach z-index 11; kept in here, its scrollbar stays under
+   what lies over the screen: the copy notice and the output drawer. */
 .terminal-mount {
+  isolation: isolate;
   inline-size: 100%;
   block-size: 100%;
 }

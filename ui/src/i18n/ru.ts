@@ -1393,7 +1393,8 @@ export const ru: typeof en = {
     /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
     programCopy: {
       offer: "Программа в терминале хочет скопировать текст.",
-      failed: "Браузер не дал скопировать текст.",
+      copied: "Скопировано",
+      failed: "Не удалось скопировать: браузер не разрешил.",
       tooLarge:
         "Программа хотела скопировать больше 1 МБ. Текст не скопирован.",
     },

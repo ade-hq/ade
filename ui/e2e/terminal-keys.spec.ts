@@ -54,13 +54,15 @@ type Fixture = {
   commands: string[];
   /** The program writes; a detached view gets it later, as a replay. */
   output(text: string): void;
+  /** Every size the view asked for. */
+  sizes: string[];
   /** Whether this device owns the terminal, or another one does. */
   owner(owns: boolean): void;
   update(next: Common_Terminal): void;
 };
 
-/** Copies freely, only during a press, or without the async clipboard API. */
-type CopyMode = "free" | "press" | "none";
+/** Copies freely, only during a press, without the async API, or not at all. */
+type CopyMode = "free" | "press" | "none" | "never";
 
 function bridge(
   setup: FixtureBuild & {
@@ -80,6 +82,7 @@ function bridge(
   let ev = 1;
   let stream = 0;
   let terminal = setup.terminal;
+  let size = setup.terminal.size;
   let input = "";
   let attached = false;
   let pressed = false;
@@ -155,6 +158,7 @@ function bridge(
     input: () => input,
     copies: [],
     commands: [],
+    sizes: [],
     output(text) {
       const bytes = encoder.encode(text);
       const next = new Uint8Array(history.length + bytes.length);
@@ -186,7 +190,8 @@ function bridge(
     },
     true,
   );
-  const allowed = () => pressed || setup.clipboard === "free";
+  const allowed = () =>
+    setup.clipboard === "free" || (pressed && setup.clipboard !== "never");
   Object.defineProperty(navigator, "clipboard", {
     value:
       setup.clipboard === "none"
@@ -251,6 +256,8 @@ function bridge(
                 resume?: { epoch: string; seq: number };
                 stream?: number;
                 seq?: number;
+                cols?: number;
+                rows?: number;
               };
             };
             if (frame.t === "hello") {
@@ -308,7 +315,7 @@ function bridge(
                   mode_used: from === undefined ? "snapshot" : "replay",
                   generation: terminal.generation,
                   state: terminal.state,
-                  size: terminal.size,
+                  size,
                   output_epoch: setup.epoch,
                   seq_head: head(),
                 });
@@ -325,7 +332,7 @@ function bridge(
                     snap: 1,
                     seq: head(),
                     generation: terminal.generation,
-                    ...terminal.size,
+                    ...size,
                     encoding: "vt-replay-1",
                     bytes: screen.length,
                   },
@@ -341,8 +348,22 @@ function bridge(
               case "terminal.detach":
                 attached = false;
                 return reply(id, {});
-              case "terminal.resize":
-                return reply(id, {});
+              case "terminal.resize": {
+                // As the core does: the program's grid takes the owner's size.
+                const { cols, rows } = frame.args;
+                fixture.sizes.push(`${cols}x${rows}`);
+                const changed = cols !== size.cols || rows !== size.rows;
+                size = { cols: cols!, rows: rows! };
+                reply(id, { size });
+                if (changed)
+                  send({
+                    t: "evt",
+                    stream,
+                    name: "stream.resized",
+                    data: { seq: sent, ...size },
+                  });
+                return null;
+              }
               case "dialogue.read":
                 return reply(id, {
                   state: "unavailable",
@@ -387,12 +408,18 @@ async function open(
     locale = "ru",
     clipboard = "free" as CopyMode,
     snapshot = "",
+    mac = false,
   } = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
   await page.addInitScript((language) => {
     localStorage.setItem("ade.ui.language.v1", language);
   }, locale);
+  if (mac)
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+      Object.defineProperty(navigator, "userAgentData", { value: undefined });
+    });
   await addCoreBridge(page, bridge, {
     project: teamProject,
     terminal,
@@ -510,17 +537,19 @@ async function press(
     letter: string;
     code: boolean;
     alt?: boolean;
+    meta?: boolean;
     shift?: boolean;
     clip?: Clip;
   },
 ) {
   return page.getByRole("textbox", { name: "Ввод в терминал" }).evaluate(
-    (field, { key, letter, code, alt, shift, clip, clipText }) => {
+    (field, { key, letter, code, alt, meta, shift, clip, clipText }) => {
       const event = new KeyboardEvent("keydown", {
         key: shift ? key.toUpperCase() : key,
         code: `Key${letter}`,
-        ctrlKey: !alt,
+        ctrlKey: !alt && !meta,
         altKey: Boolean(alt),
+        metaKey: Boolean(meta),
         shiftKey: Boolean(shift),
         bubbles: true,
         cancelable: true,
@@ -555,7 +584,7 @@ const handStarted: Common_Terminal = {
   ...shell,
   hand_session: { client: "claude_code" },
 };
-const recorded = (page: Page, what: "copies" | "commands") =>
+const recorded = (page: Page, what: "copies" | "commands" | "sizes") =>
   page.evaluate(
     (name) =>
       (window as unknown as { ADE_KEYS_FIXTURE: Fixture }).ADE_KEYS_FIXTURE[
@@ -658,6 +687,23 @@ test("an empty paste sends nothing to an agent", async ({ page }) => {
   await expect.poll(() => input(page)).toBe(onePaste);
 });
 
+test("on macOS an agent gets the same paste and key as before", async ({
+  page,
+}) => {
+  await open(page, role, { mac: true });
+  const key = { key: "v", letter: "V", code: true };
+  // Cmd+V with a picture has always been an empty paste.
+  await press(page, { ...key, meta: true, clip: "picture" });
+  let sent = "\x1b[200~\x1b[201~";
+  await expect.poll(() => input(page)).toBe(sent);
+  await press(page, { ...key, meta: true, clip: "text" });
+  sent += onePaste;
+  await expect.poll(() => input(page)).toBe(sent);
+  await press(page, { ...key, clip: "text" });
+  sent += pasteKey;
+  await expect.poll(() => input(page)).toBe(sent);
+});
+
 /** OSC 52 as a program writes it, for the clipboard. */
 const osc52 = (text: string) =>
   `\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`;
@@ -713,13 +759,27 @@ test("an old copy in a snapshot or a replay stays old", async ({ page }) => {
 });
 
 test("only the device in use takes the copy", async ({ page }) => {
-  await open(page, role, { clipboard: "press" });
+  // The clipboard is free, so any attempt to write it would be recorded.
+  await open(page, role);
   await owner(page, false);
   await outputRead(page, osc52("другому"), "mark-1");
   await outputRead(page, osc52("a".repeat(1_100_000)), "mark-2");
+  expect(await recorded(page, "copies")).toEqual([]);
   await expect(notice(page)).toHaveCount(0);
   await owner(page, true);
   await outputRead(page, osc52("этому"), "mark-3");
+  await expect.poll(() => recorded(page, "copies")).toEqual(["этому"]);
+});
+
+test("the device in use gets the offer once it owns the terminal", async ({
+  page,
+}) => {
+  await open(page, role, { clipboard: "press" });
+  await owner(page, false);
+  await outputRead(page, osc52("другому"), "mark-1");
+  await expect(notice(page)).toHaveCount(0);
+  await owner(page, true);
+  await outputRead(page, osc52("этому"), "mark-2");
   await notice(page).getByRole("button", { name: "Копировать" }).click();
   await expect.poll(() => recorded(page, "copies")).toEqual(["этому"]);
 });
@@ -734,10 +794,48 @@ for (const clipboard of ["press", "none"] as const)
     await outputRead(page, osc52("второй\nс новой строки"), "mark-1");
     expect(await recorded(page, "copies")).toEqual([]);
     await notice(page).getByRole("button", { name: "Копировать" }).click();
-    await expect(notice(page)).toHaveCount(0);
+    // The notice says so for a moment; the keys already go to the terminal.
+    await expect(notice(page).getByRole("status")).toHaveText("Скопировано");
+    await expect(notice(page).getByRole("button")).toHaveCount(0);
+    await expect(
+      page.getByRole("textbox", { name: "Ввод в терминал" }),
+    ).toBeFocused();
     expect(await recorded(page, "copies")).toEqual(["второй\nс новой строки"]);
+    await expect(notice(page)).toHaveCount(0);
     expect(await input(page)).toBe("");
   });
+
+test("a newer copy replaces the word that the last one is copied", async ({
+  page,
+}) => {
+  await open(page, role, { clipboard: "press" });
+  const copy = notice(page).getByRole("button", { name: "Копировать" });
+  await output(page, osc52("первый"));
+  await copy.click();
+  await expect(notice(page)).toHaveText("Скопировано");
+  await output(page, osc52("второй"));
+  await expect(copy).toBeVisible();
+  // The first copy's word would have closed by now; the offer stays.
+  await page.waitForTimeout(2_500);
+  await copy.click();
+  await expect
+    .poll(() => recorded(page, "copies"))
+    .toEqual(["первый", "второй"]);
+});
+
+test("a copy that the browser refuses says so and can be tried again", async ({
+  page,
+}) => {
+  await open(page, role, { clipboard: "never" });
+  await output(page, osc52("текст"));
+  const copy = notice(page).getByRole("button", { name: "Копировать" });
+  await copy.click();
+  await expect(notice(page).getByRole("status")).toHaveText(
+    /^Не удалось скопировать/,
+  );
+  await expect(copy).toBeVisible();
+  expect(await recorded(page, "copies")).toEqual([]);
+});
 
 test("too large a copy is refused in words", async ({ page }) => {
   await open(page, role);
@@ -768,11 +866,37 @@ for (const width of [390, 1024, 1200, 1440])
           `,
         });
       const box = notice(page);
-      const grid = () =>
-        page
-          .locator(".project-terminals .terminal-screen")
-          .evaluate((screen) => screen.getBoundingClientRect().height);
-      const before = await grid();
+      const screen = page.locator(".project-terminals .terminal-screen");
+      const grid = async () => ({
+        ...(await screen.evaluate((element: HTMLElement) => ({
+          height: element.getBoundingClientRect().height,
+          cols: element.dataset.cols,
+          rows: element.dataset.rows,
+        }))),
+        // A change the view only asks for counts as well.
+        asked: await recorded(page, "sizes"),
+      });
+      /** The grid once two readings, some frames apart, agree. */
+      const settled = async () => {
+        let last = "";
+        await expect
+          .poll(
+            async () => {
+              const previous = last;
+              last = JSON.stringify(await grid());
+              return last === previous;
+            },
+            { intervals: [300] },
+          )
+          .toBe(true);
+        return JSON.parse(last) as unknown;
+      };
+      await expect
+        .poll(async () => (await recorded(page, "sizes")).length)
+        .toBeGreaterThan(0);
+      // Enough lines for a scrollbar, which shows while the pointer is over.
+      await outputRead(page, "line\r\n".repeat(200), "mark-1");
+      const before = await settled();
       await output(page, osc52("text"));
       for (const kind of ["offer", "too-large"]) {
         if (kind === "too-large")
@@ -780,14 +904,45 @@ for (const width of [390, 1024, 1200, 1440])
         await expect(box.getByRole("button")).toHaveCount(
           kind === "offer" ? 2 : 1,
         );
+        const tops = await box
+          .getByRole("button")
+          .evaluateAll((buttons) =>
+            buttons.map((button) => button.getBoundingClientRect().top),
+          );
+        expect(new Set(tops).size, "one row of buttons").toBe(1);
         await box.scrollIntoViewIfNeeded();
         await expect(box).toBeInViewport({ ratio: 0.95 });
         // It lies over the screen, so the program's grid does not change.
-        expect(await grid()).toBe(before);
+        expect(await settled()).toEqual(before);
+        const { height } = (await screen.boundingBox())!;
+        await screen.hover({ position: { x: 24, y: height - 24 } });
+        await expect(screen.locator(".scrollbar.vertical")).toHaveClass(
+          /\bvisible\b/,
+        );
+        // The scrollbar runs under the notice's right end, not over it.
+        expect(
+          await box.evaluate((element) => {
+            const { right, top, height } = element.getBoundingClientRect();
+            return Array.from({ length: 24 }, (_, step) => right - 2 - step)
+              .map((x) => document.elementFromPoint(x, top + height / 2))
+              .filter((hit) => !element.contains(hit))
+              .map((hit) => hit?.className);
+          }),
+        ).toEqual([]);
         expect(
           await box.evaluate((element) =>
             [element, ...element.querySelectorAll("p, button")]
-              .filter((part) => part.scrollWidth > part.clientWidth)
+              .filter((part) => {
+                const outer = element.getBoundingClientRect();
+                const inner = part.getBoundingClientRect();
+                return (
+                  part.scrollWidth > part.clientWidth ||
+                  // Line heights are fractions; both sides are rounded.
+                  part.scrollHeight > part.clientHeight + 1 ||
+                  inner.top < outer.top - 1 ||
+                  inner.bottom > outer.bottom + 1
+                );
+              })
               .map((part) => part.textContent),
           ),
         ).toEqual([]);

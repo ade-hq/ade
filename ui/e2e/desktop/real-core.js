@@ -1038,11 +1038,20 @@
           '[role="tab"][aria-selected="true"] .terminal-tab-name',
         ),
       );
-    command(
-      await shellInput(),
-      `'${claude}' '${program}' '${notes}/keys-hand'`,
-    );
-    await call("e2e_wait", { name: "keys-hand", timeoutMs: 15_000 });
+    /** Runs the recorder; the shell then prints a mark the typed line lacks. */
+    async function startRecorder(executable, tab) {
+      command(
+        await shellInput(),
+        `'${executable}' '${program}' '${notes}/keys-${tab}'; printf 'ADE459-%s\\n' ${tab}-ended`,
+      );
+      await call("e2e_wait", { name: `keys-${tab}`, timeoutMs: 15_000 });
+    }
+    // Typed sooner, the next command could reach the recorder with the exit.
+    async function endRecorder(tab) {
+      paste(await shellInput(), "ADE459-exit");
+      await shellOutput(`ADE459-${tab}-ended`);
+    }
+    await startRecorder(claude, "hand");
     await until("the hand-started agent in the tab's name", () =>
       tabName().startsWith("Claude Code"),
     );
@@ -1064,7 +1073,7 @@
       );
     }
 
-    paste(await shellInput(), "ADE459-exit");
+    await endRecorder("hand");
     await until(
       "the shell's own name after the agent ended",
       () => !tabName().startsWith("Claude Code"),
@@ -1077,22 +1086,34 @@
     await check("shell: mode 2026 is answered", () =>
       shellOutput("ADE459-mode2026;2$"),
     ).catch(() => {});
-    // A program's own copy, OSC 52; the paste below shows that it arrived.
+    // A program's own copy, OSC 52. Nothing tells when the window has written
+    // the clipboard, so the paste is repeated until the text comes.
     const copied = "ADE459 from the program";
     command(
       await shellInput(),
-      `printf '\\033]52;c;${btoa(copied)}\\a'; '${node}' '${program}' '${notes}/keys-osc52'`,
+      `printf '\\033]52;c;${btoa(copied)}\\a'; printf 'ADE459-%s\\n' copy-sent`,
     );
-    await call("e2e_wait", { name: "keys-osc52", timeoutMs: 15_000 });
-    await expectKeys(
-      "osc52",
-      "Ctrl+Shift+V pastes what the program copied",
-      "ctrl+shift+v",
-      pasted(copied),
-    );
-    paste(await shellInput(), "ADE459-exit");
-    command(await shellInput(), `'${node}' '${program}' '${notes}/keys-shell'`);
-    await call("e2e_wait", { name: "keys-shell", timeoutMs: 15_000 });
+    await shellOutput("ADE459-copy-sent");
+    await startRecorder(node, "osc52");
+    await check(
+      "osc52: Ctrl+Shift+V pastes what the program copied",
+      async () => {
+        const end = Date.now() + 10_000;
+        for (;;) {
+          await pressKey("ctrl+shift+v");
+          await sleep(250);
+          const received = await call("e2e_wait", {
+            name: "keys-osc52",
+            timeoutMs: 2_000,
+          });
+          if (received.endsWith(pasted(copied))) return;
+          if (Date.now() > end)
+            throw new Error(`the program received ${received || "nothing"}`);
+        }
+      },
+    ).catch(() => {});
+    await endRecorder("osc52");
+    await startRecorder(node, "shell");
     await expectKeys("shell", "Shift+Enter", "shift+Return", "0d");
     await hold("text");
     for (const { name, c, v } of layouts) {
@@ -1102,7 +1123,7 @@
       await press("Ctrl+Shift+V, text", `ctrl+shift+${v}`, pasted(clip));
       await press("Ctrl+C", `ctrl+${c}`, "03");
     }
-    paste(await shellInput(), "ADE459-exit");
+    await endRecorder("shell");
   }
 
   /**

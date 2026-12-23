@@ -41,6 +41,9 @@ declare global {
 type Status = "detached" | "attaching" | "attached" | "ended" | "error";
 type PanelAction = TerminalOutputAction & { marker?: IMarker };
 
+/** How long the notice says that a program's text is copied. */
+const COPIED_MS = 2_000;
+
 function actionKey(action: PanelAction) {
   const { kind, value, label } = action.item;
   return JSON.stringify([
@@ -116,7 +119,7 @@ export function TerminalView(props: {
   const [inputError, setInputError] = createSignal(false);
   // A program's copy that waits for a press, or its refusal (ADE-459).
   const [copyNotice, setCopyNotice] = createSignal<
-    { kind: "offer" | "failed"; text: string } | { kind: "tooLarge" }
+    { kind: "offer" | "failed"; text: string } | { kind: "tooLarge" | "copied" }
   >();
   const offeredText = () => {
     const notice = copyNotice();
@@ -263,12 +266,18 @@ export function TerminalView(props: {
     terminal.open(host);
     terminal.textarea?.setAttribute("aria-label", props.label);
     terminal.textarea?.setAttribute("aria-describedby", keyboardHelp);
-    // Ctrl+V in an agent's tab is a paste, but only of text (ADE-459).
+    const platform = detectPlatform(navigator);
+    // Ctrl+V in an agent's tab is a paste, but only of text (ADE-459). On a
+    // Mac the paste is Cmd+V, which has no key to send instead: it stays.
     let keyPastes = false;
     function onPaste(event: ClipboardEvent) {
       const fromKey = keyPastes;
       keyPastes = false;
-      if (!props.agentRuns || event.clipboardData?.getData("text/plain"))
+      if (
+        platform === "mac" ||
+        !props.agentRuns ||
+        event.clipboardData?.getData("text/plain")
+      )
         return;
       // An empty paste says nothing. The agent takes a picture on its own key.
       event.preventDefault();
@@ -276,7 +285,6 @@ export function TerminalView(props: {
       if (fromKey) terminal.input(agentPaste, true);
     }
     host.addEventListener("paste", onPaste, true);
-    const platform = detectPlatform(navigator);
     terminal.attachCustomKeyEventHandler((event) => {
       if (
         event.type !== "keydown" ||
@@ -562,6 +570,7 @@ export function TerminalView(props: {
       terminal.textarea?.removeEventListener("focus", onFocus);
       host.removeEventListener("pointerdown", onFocus, true);
       host.removeEventListener("paste", onPaste, true);
+      programCopies++;
       cancelAnimationFrame(resizeFrame);
       cancelAnimationFrame(actionsFrame);
       resizeObserver.disconnect();
@@ -598,15 +607,22 @@ export function TerminalView(props: {
   function dismissCopy() {
     programCopies++;
     setCopyNotice(undefined);
-    toolbarFocus().focus();
+    mounted()?.terminal.focus();
   }
 
   async function copyOffered(text: string) {
     const latest = programCopies;
     const copied = await copyText(text);
     if (latest !== programCopies) return;
-    if (copied) dismissCopy();
-    else setCopyNotice({ kind: "failed", text });
+    if (!copied) {
+      setCopyNotice({ kind: "failed", text });
+      return;
+    }
+    setCopyNotice({ kind: "copied" });
+    mounted()?.terminal.focus();
+    setTimeout(() => {
+      if (latest === programCopies) setCopyNotice(undefined);
+    }, COPIED_MS);
   }
 
   createEffect(
@@ -858,19 +874,23 @@ export function TerminalView(props: {
           {(notice) => (
             <div class="terminal-copy">
               <p role="status">{strings.terminal.programCopy[notice().kind]}</p>
-              <Show when={offeredText()}>
-                {(text) => (
-                  <button
-                    type="button"
-                    onClick={() => void copyOffered(text())}
-                  >
-                    {strings.terminal.output.copyCommand}
+              <Show when={notice().kind !== "copied"}>
+                <div class="terminal-copy-buttons">
+                  <Show when={offeredText()}>
+                    {(text) => (
+                      <button
+                        type="button"
+                        onClick={() => void copyOffered(text())}
+                      >
+                        {strings.terminal.output.copyCommand}
+                      </button>
+                    )}
+                  </Show>
+                  <button class="quiet" type="button" onClick={dismissCopy}>
+                    {strings.terminal.output.close}
                   </button>
-                )}
+                </div>
               </Show>
-              <button class="quiet" type="button" onClick={dismissCopy}>
-                {strings.terminal.output.close}
-              </button>
             </div>
           )}
         </Show>
