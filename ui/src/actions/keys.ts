@@ -146,7 +146,7 @@ const otherWords: Record<Modifier, string> = {
 
 /** Apple's order on a Mac; Ctrl, Alt, Shift elsewhere, where ⌘ is Ctrl. */
 const modifierOrder: Record<Platform, readonly Modifier[]> = {
-  mac: ["control", "option", "shift", "command"],
+  mac: ["control", "shift", "option", "command"],
   other: ["command", "control", "option", "shift"],
 };
 
@@ -182,7 +182,7 @@ export function shortcutLabel(id: ShortcutId, platform: Platform): string {
  */
 export const terminalKeys = {
   /** Moves the focus from the terminal to its toolbar. */
-  leave: { modifiers: ["control", "shift"], key: "F6" },
+  leave: { modifiers: ["command", "shift"], key: "F6" },
   /** Sends Ctrl+K where Ctrl+K opens the palette (`terminalNeedsCtrlKHelp`). */
   shellCtrlK: { modifiers: ["control", "shift"], key: "K" },
   /** What `shellCtrlK` sends. */
