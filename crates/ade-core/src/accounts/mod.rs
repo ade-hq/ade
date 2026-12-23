@@ -13,7 +13,7 @@ pub(crate) mod icons;
 pub(crate) mod import;
 pub(crate) mod install;
 mod launch;
-mod model_catalog;
+pub(crate) mod model_catalog;
 mod models;
 mod own_skills;
 mod plan_editor;
@@ -129,6 +129,12 @@ impl Service {
         self.accounts
             .versions
             .observed(self.platform.paths.as_ref(), client, &program)
+    }
+
+    /// The installed version. A program ADE has not seen yet is asked for it, with no account.
+    pub(crate) fn installed_client_version(&self, client: AccountClient) -> Option<String> {
+        let env = self.platform.shells.base_environment(false).ok()?;
+        versions::verified(self, client, &env.env, model_catalog::CODEX_VERSION_BUDGET)
     }
 
     pub(crate) fn detect_accounts(self: &Arc<Self>, args: &DetectArgs) -> Result<DetectResult> {

@@ -1,11 +1,13 @@
 //! Reserve terminal holders durably before spawning. End a generation only
 //! after fencing its output and recording the platform's survivor evidence.
 
+mod client_prompts;
 mod gates;
 mod handovers;
 pub(crate) mod managed_plan;
 mod moves;
 mod past;
+pub(crate) use client_prompts::client_prompts;
 pub(crate) use past::list as past_sessions;
 mod queued_dispatch;
 mod reap;

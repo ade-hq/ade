@@ -422,6 +422,9 @@ fn response(example: &Example) -> Value {
         "agents.schema.json#/$defs/role_apply_permission_default_response" => {
             round_trip::<Success<agents::ApplyPermissionDefaultResult>>(example)
         }
+        "agents.schema.json#/$defs/client_prompts_response" => {
+            round_trip::<Success<agents::ClientPromptsResult>>(example)
+        }
         "agents.schema.json#/$defs/role_list_response" => {
             round_trip::<agents::RoleListResponse>(example)
         }

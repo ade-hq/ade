@@ -13,7 +13,9 @@ use std::{
 };
 
 pub(crate) mod antigravity;
+mod checkout;
 pub mod claude;
+pub(crate) mod client_prompts;
 pub(crate) mod codex;
 pub(crate) mod codex_binding;
 pub(crate) mod continuation;

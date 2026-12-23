@@ -19,6 +19,7 @@ pub(crate) const OPS: &[&str] = &[
     "agent.relaunch",
     "agent.stop",
     "agent.usage",
+    "agent.client_prompts",
     "role.list",
     "role.set_sandbox",
     "role.set_profile",
@@ -313,6 +314,36 @@ pub struct ApplyPermissionDefaultResult {
     pub changed: usize,
     pub unchanged: usize,
     pub unsupported: usize,
+}
+
+wire_enum!(ClientPrompts {
+    Asks,
+    DoesNotAsk,
+    // The client's own model reviews its actions, and the person is asked only sometimes.
+    Reviews,
+    Unknown,
+});
+
+/// One start as the person set it up, with nothing pressed yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientPromptsArgs {
+    pub client: AccountClient,
+    pub project_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<AdapterCwd>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<bool>,
+}
+
+/// Nothing else that the client's settings say is told (adapters.md 2.1.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientPromptsResult {
+    pub prompts: ClientPrompts,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

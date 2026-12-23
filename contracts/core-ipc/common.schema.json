@@ -2317,6 +2317,26 @@
         "unsupported": { "type": "integer", "minimum": 0 }
       }
     },
+    "agent_client_prompts_args": {
+      "description": "One start as the person set it up, before it is pressed. Without account_id the core takes the account the start would.",
+      "type": "object",
+      "required": ["client", "project_id"],
+      "properties": {
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "cwd": { "$ref": "#/$defs/AdapterCwd" },
+        "managed": { "description": "As in agent.start. Without it a role keeps its own mode.", "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "agent_client_prompts_result": {
+      "description": "Whether the client asks the person when its own settings decide (adapters.md 2.1.3). reviews: its own model reviews the actions and it asks only sometimes.",
+      "type": "object",
+      "required": ["prompts"],
+      "properties": { "prompts": { "enum": ["asks", "does_not_ask", "reviews", "unknown"] } }
+    },
     "SandboxAuthority": {
       "oneOf": [
         { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "owner" } }, "additionalProperties": false },

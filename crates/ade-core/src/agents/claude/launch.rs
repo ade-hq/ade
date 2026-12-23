@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::{Generation, status_line::first_choice};
 use crate::{
+    agents::checkout::main_checkout,
     ipc::{error, internal},
     supervisor::{Service, timestamp},
     wire::{
@@ -369,7 +370,7 @@ impl LaunchPlan {
         let user_settings = if scenario.is_some() {
             Vec::new()
         } else {
-            owner_settings(&home, cwd)
+            owner_settings(&home, cwd, &env)
         };
         let managed = scenario.is_none().then(|| managed_settings(&env)).flatten();
         let disabled = managed.as_ref().is_some_and(|settings| {
@@ -706,66 +707,156 @@ fn settings(os: HostOs, forwarder: &str, owner_line: Option<&Value>) -> Value {
     json!({ "hooks": hooks, "statusLine": line })
 }
 
-/// The settings files the person can write, the strongest first.
-fn owner_settings(home: &Path, cwd: &Path) -> Vec<Value> {
-    [
-        cwd.join(".claude/settings.local.json"),
-        cwd.join(".claude/settings.json"),
-        home.join("settings.json"),
-    ]
-    .iter()
-    .filter_map(|path| load(path))
-    .collect()
+/// The settings files the person can write, the strongest first, and whether each lies in the
+/// project. A repository's own `settings.local.json` is the one at its main checkout's root, for a
+/// linked worktree too; one in the starting folder counts below it (Claude Code 2.1.211).
+fn owner_files(home: &Path, cwd: &Path, env: &Environment) -> Vec<(PathBuf, bool)> {
+    const LOCAL: &str = ".claude/settings.local.json";
+    // Not on Windows, and not for a repository that is the home directory itself.
+    let root = main_checkout(cwd).filter(|root| {
+        root != cwd
+            && host_os() != HostOs::Windows
+            && env.get(OsStr::new("HOME")).map(Path::new) != Some(root)
+    });
+    root.map(|root| (root.join(LOCAL), true))
+        .into_iter()
+        .chain([
+            (cwd.join(LOCAL), true),
+            (cwd.join(".claude/settings.json"), true),
+            (home.join("settings.json"), false),
+        ])
+        .collect()
+}
+
+fn owner_settings(home: &Path, cwd: &Path, env: &Environment) -> Vec<Value> {
+    owner_files(home, cwd, env)
+        .iter()
+        .filter_map(|(path, _)| load(path))
+        .collect()
 }
 
 const NO_BYPASS: &str = "disableBypassPermissionsMode";
+const MANAGED_FILE: &str = "managed-settings.json";
 
-fn forbids_bypass(settings: &Value) -> bool {
+pub(crate) fn forbids_bypass(settings: &Value) -> bool {
     settings["permissions"][NO_BYPASS] == "disable"
 }
 
 /// Whether Claude Code's own settings forbid the mode that full access asks for. The key locks the
 /// mode from any of the files, so no file outweighs another here.
 pub(crate) fn forbids_full_access(home: &Path, cwd: &Path, env: &Environment) -> bool {
-    owner_settings(home, cwd)
+    owner_settings(home, cwd, env)
         .iter()
         .chain(&managed_settings(env))
         .any(forbids_bypass)
 }
 
+/// One settings file of a launch as its layer.
+pub(crate) struct Layer {
+    pub settings: Value,
+    /// It lies in the project, so Claude Code takes less from it.
+    pub project: bool,
+}
+
+/// Every settings file of a launch that is there, the strongest first. `None`: one of them cannot
+/// be read, or a policy that ADE does not read stands above them.
+pub(crate) fn settings_layers(home: &Path, cwd: &Path, env: &Environment) -> Option<Vec<Layer>> {
+    // What the company's server sent last, and the policies the system keeps outside files.
+    let mut elsewhere = vec![home.join("remote-settings.json")];
+    if host_os() == HostOs::Macos {
+        let profiles = Path::new("/Library/Managed Preferences");
+        let user = env.get(OsStr::new("USER")).map(|user| profiles.join(user));
+        elsewhere.extend(
+            [Some(profiles.into()), user]
+                .into_iter()
+                .flatten()
+                .map(|dir: PathBuf| dir.join("com.anthropic.claudecode.plist")),
+        );
+    }
+    if ade_platform::policy_value_exists(r"SOFTWARE\Policies\ClaudeCode", "Settings")
+        || !elsewhere
+            .iter()
+            .all(|path| matches!(path.try_exists(), Ok(false)))
+    {
+        return None;
+    }
+    layers_in(&managed_dir(env)?, home, cwd, env)
+}
+
+pub(in crate::agents) fn layers_in(
+    managed: &Path,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+) -> Option<Vec<Layer>> {
+    let mut machine = managed_files(managed).ok()?;
+    machine.reverse();
+    let files = machine.into_iter().map(|path| (path, false));
+    let mut layers = Vec::new();
+    for (path, project) in files.chain(owner_files(home, cwd, env)) {
+        if let Some(settings) = read(&path).ok()? {
+            layers.push(Layer { settings, project });
+        }
+    }
+    Some(layers)
+}
+
+/// The settings a file holds; `None` for no file. `Err`: it is there and cannot be read.
+fn read(path: &Path) -> io::Result<Option<Value>> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .filter(Value::is_object)
+            .map(Some)
+            .ok_or_else(|| io::ErrorKind::InvalidData.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn load(path: &Path) -> Option<Value> {
-    serde_json::from_slice::<Value>(&fs::read(path).ok()?)
-        .ok()
-        .filter(Value::is_object)
+    read(path).ok().flatten()
 }
 
 fn managed_settings(env: &Environment) -> Option<Value> {
-    let dir: PathBuf = match std::env::consts::OS {
-        "linux" => "/etc/claude-code".into(),
-        "macos" => "/Library/Application Support/ClaudeCode".into(),
-        "windows" => Path::new(env.get(OsStr::new("ProgramFiles"))?).join("ClaudeCode"),
-        _ => return None,
+    managed_dir(env).map(|dir| managed_settings_in(&dir))
+}
+
+fn managed_dir(env: &Environment) -> Option<PathBuf> {
+    match std::env::consts::OS {
+        "linux" => Some("/etc/claude-code".into()),
+        "macos" => Some("/Library/Application Support/ClaudeCode".into()),
+        "windows" => Some(Path::new(env.get(OsStr::new("ProgramFiles"))?).join("ClaudeCode")),
+        _ => None,
+    }
+}
+
+/// The machine's settings files in the order they apply, a later one over an earlier one.
+fn managed_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut files = match fs::read_dir(dir.join("managed-settings.d")) {
+        Ok(entries) => entries
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<io::Result<Vec<_>>>()?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
     };
-    Some(managed_settings_in(&dir))
+    files.retain(|path| {
+        path.file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| !name.starts_with('.') && name.ends_with(".json"))
+    });
+    files.sort_unstable();
+    files.insert(0, dir.join(MANAGED_FILE));
+    Ok(files)
 }
 
 fn managed_settings_in(dir: &Path) -> Value {
-    let mut settings = load(&dir.join("managed-settings.json")).unwrap_or_else(|| json!({}));
-    let mut drop_ins: Vec<_> = fs::read_dir(dir.join("managed-settings.d"))
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(OsStr::to_str)
-                .is_some_and(|name| !name.starts_with('.') && name.ends_with(".json"))
-        })
-        .collect();
-    drop_ins.sort_unstable();
-    for file in drop_ins {
-        if let Some(overlay) = load(&file) {
+    let base = dir.join(MANAGED_FILE);
+    let mut settings = load(&base).unwrap_or_else(|| json!({}));
+    for file in managed_files(dir).unwrap_or_default() {
+        if file != base
+            && let Some(overlay) = load(&file)
+        {
             for key in ["allowManagedHooksOnly", "disableAllHooks"] {
                 if let Some(value) = overlay.get(key) {
                     settings[key] = value.clone();

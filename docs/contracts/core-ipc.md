@@ -1667,6 +1667,7 @@ The feature name is `agents` (2.7). A core sends nothing of this section, and di
 | `agent.relaunch` | agents | write | role | `op_id` | `adapter_relaunch_args` / `adapter_relaunch_result` |
 | `agent.stop` | agents | write | role | `op_id` | `adapter_stop_args` / `adapter_stop_result` |
 | `agent.usage` | agents | read | project, role or none | none needed | `adapter_usage_args` / `adapter_usage_result` |
+| `agent.client_prompts` | agents | read | project | none needed | `agent_client_prompts_args` / `agent_client_prompts_result` (adapters.md 2.1.3) |
 | `dialogue.read` | agents | read | role (through its tab) | none needed | `dialogue_read_args` / `dialogue_read_result` (adapters.md 13) |
 | `dialogue.turn` | agents | read or write by action | role (through its tab), owner only | submission UUID | `dialogue_turn_request` / `dialogue_turn_response` in the agents schema (adapters.md 13.6) |
 | `role.list` | agents | read | project or none | none needed | `adapter_role_list_args` / `adapter_role_list_result` |
