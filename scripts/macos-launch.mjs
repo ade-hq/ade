@@ -70,7 +70,7 @@ if (!archive || !output) {
   process.exit(2);
 }
 
-const broken = process.env.ADE_LAUNCH_BREAK || "none";
+const broken = process.env.ADE_LAUNCH_BREAK || "window";
 const breaks = [
   "none",
   "window",
