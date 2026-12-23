@@ -1416,10 +1416,13 @@ export const ru: typeof en = {
         billing_route_unknown: "Не удалось подтвердить оплату по подписке.",
         codex_trust_pending: `В этом аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента и подтвердите хуки, когда Codex спросит.`,
         account_held: "Этот аккаунт на паузе.",
+        slowed: "Лимит этого аккаунта на исходе, остаток сохранён.",
         unavailable: "Этот аккаунт недоступен для переноса.",
       } as Partial<Record<string, string>>,
       moveSkippedHeld: (until: string) =>
         `Этот аккаунт на паузе до ${moment(until)}.`,
+      moveSkippedSlowed: (until: string) =>
+        `Лимит этого аккаунта на исходе, остаток сохранён до ${moment(until)}.`,
       moving: "Пока идёт перенос, ввод в терминал закрыт.",
       moveStep: {
         waiting_turn_end: "Перенос: ждём конец хода",

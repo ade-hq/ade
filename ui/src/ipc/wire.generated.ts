@@ -4858,6 +4858,7 @@ export type Common_AccountLimitReading = {
   windows: Common_AccountLimitWindow[];
   codex_credits?: Common_CodexCredits;
   codex_reset_grants?: Common_CodexResetGrants;
+  incomplete?: boolean;
 };
 
 export type Common_AccountProjectSettings = {
@@ -5766,6 +5767,7 @@ export type Pick_policy_model = string;
 export type Pick_policy_effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export type Pick_decision = {
+  slowed_from?: Pick_slowed_from;
   decision_id: Common_Uuid7;
   at: string;
   op_id: Common_Uuid7;
@@ -6403,6 +6405,7 @@ export type Common_AccountMoveSkip = {
     | "billing_route_unknown"
     | "codex_trust_pending"
     | "account_held"
+    | "slowed"
     | "unavailable";
   until?: Common_Timestamp;
 };
@@ -7540,6 +7543,21 @@ export type Pick_policy_paused_models = {
 
 export type Pick_policy_percent = number;
 
+export type Pick_slowed_from = {
+  account_id: Common_Uuid7;
+  reason:
+    | "no_room"
+    | "reserve_reached"
+    | "new_worker_room"
+    | "high_risk_margin"
+    | "claude_week_spare"
+    | "weekly_pace"
+    | "claude_reserve";
+  window: string;
+  used_percent: number | null;
+  until: number | null;
+};
+
 export type Pick_policy_risk = "low" | "medium" | "high";
 
 export type Pick_selection = {
@@ -7591,6 +7609,11 @@ export type Pick_candidate = {
     next_account_id: Common_Uuid7;
     next_reset_at: number;
   } | null;
+  week_spare?: {
+    used_percent: number;
+    other_account_id: Common_Uuid7;
+    other_used_percent: number;
+  };
 };
 
 export type Common_TaskVendor =

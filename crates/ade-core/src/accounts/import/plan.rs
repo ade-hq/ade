@@ -814,6 +814,7 @@ impl<'a> Pins<'a, '_> {
                     intent: pick::Intent::New {
                         unbound_worker: kind != pick::Kind::Standing,
                     },
+                    purpose: pick::Purpose::Start,
                     limit_stops: Vec::new(),
                 };
                 let decision = pick::evaluate(policy, &request, &snapshot);

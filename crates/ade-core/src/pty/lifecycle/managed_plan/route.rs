@@ -13,12 +13,15 @@ use crate::{
     accounts::{self, gate, moves::TargetRequest},
     store::Change,
     wire::{
-        accounts::{AccountBinding, ResolvedBy},
+        accounts::{AccountBinding, ResolvedBy, parse_limit_timestamp},
         agents::{AdapterSessionMode, RelaunchArgs},
         common::{Principal, PrincipalKind},
         projects::ProjectOrigin,
     },
 };
+
+/// The evaluator's reason for an account without room.
+const NO_ROOM: &str = "no_room";
 
 /// What a launch does to the person's choice (accounts.md 3.4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -462,7 +465,39 @@ impl Press {
         {
             return Err(unusable(id, "metered"));
         }
-        self.own_account(service, db, source, preview)
+        self.own_account(service, db, source, preview)?;
+        self.own_room(service, db, source, preview)
+    }
+
+    /// Room on the session's own account by the start bound. A reading that stays unknown sends
+    /// the session nowhere: the start gates have already looked at it.
+    fn own_room(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        source: &Source,
+        preview: bool,
+    ) -> Result<()> {
+        let id = source.account_id.as_str();
+        let read = || {
+            let account =
+                (db.lock().expect("store poisoned").account(id)).map_err(store_failure)?;
+            account.ok_or_else(changed)
+        };
+        let mut row = read()?;
+        if !preview && service.start_verdict(&row) == LimitVerdict::Unknown {
+            let _ = service.read_account_limits(id);
+            row = read()?;
+        }
+        if service.start_verdict(&row) != LimitVerdict::Full {
+            return Ok(());
+        }
+        let reading = row.account.limits.as_ref();
+        let until = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
+        let mut refusal = unusable(id, NO_ROOM);
+        let until = until.map(crate::supervisor::timestamp);
+        refusal.details.insert("until".into(), json!(until));
+        Err(refusal)
     }
 
     /// Whether ADE can take the session to that account: the same client, and homes whose history
@@ -498,6 +533,7 @@ impl Press {
     /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
     fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
         let mut excluded = BTreeSet::new();
+        let mut own = None;
         if let Some(source) = &self.source {
             match self.own_account_by_plan(service, db, source, preview) {
                 Ok(()) => {
@@ -517,6 +553,7 @@ impl Press {
                     if !carried {
                         return Err(cause);
                     }
+                    own = no_room_there(&source.account_id, &cause);
                 }
                 Err(cause) => return Err(cause),
             }
@@ -550,6 +587,7 @@ impl Press {
                 Scan {
                     excluded: excluded.clone(),
                     refresh: !preview,
+                    own: own.clone(),
                 },
             ) {
                 Ok(pick) => pick,
@@ -565,6 +603,9 @@ impl Press {
                             Err(cause) => {
                                 if cause.code == ErrorCode::Unsupported {
                                     forbidden = Some(cause);
+                                }
+                                if let Some(own) = &mut own {
+                                    own.other_unknown = true;
                                 }
                                 false
                             }
@@ -612,6 +653,17 @@ impl Press {
     }
 }
 
+/// The session's own account, when it is the lack of room that keeps the session from it.
+fn no_room_there(account: &str, cause: &super::super::Failure) -> Option<OwnAccount> {
+    let reason = cause.details.get("reason")?.as_str()?;
+    matches!(reason, NO_ROOM | "vendor_limit_reached").then(|| OwnAccount {
+        id: account.into(),
+        reason: reason.into(),
+        until: until_of(&cause.details).and_then(|until| parse_limit_timestamp(&until)),
+        other_unknown: false,
+    })
+}
+
 /// A request for one model, whether or not the project's table lists it: the plan picks only the
 /// account. The owner's limits on models and effort still count.
 fn exact(project: &str, kind: Kind, mut tuple: pick::Tuple, source: Option<&str>) -> pick::Request {
@@ -634,6 +686,11 @@ fn exact(project: &str, kind: Kind, mut tuple: pick::Tuple, source: Option<&str>
             account_id: source.unwrap_or_default().into(),
             session_verified: source.is_some(),
         }),
+        // The session's own account is not a candidate here, so with a session it is a move.
+        purpose: match source {
+            Some(_) => pick::Purpose::Move,
+            None => pick::Purpose::Start,
+        },
         ..request
     }
 }
@@ -665,6 +722,7 @@ pub(in crate::pty::lifecycle) fn again(
     let scan = Scan {
         excluded,
         refresh: true,
+        own: None,
     };
     choose_with(service, db, plan, request, review, cwd, scan).map(Some)
 }

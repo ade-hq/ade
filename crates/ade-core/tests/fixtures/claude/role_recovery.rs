@@ -1014,6 +1014,72 @@ fn a_power_loss_at_the_limit_follows_the_reset_switch() {
     assert_eq!(fixture.listed()[0]["generation"], 1);
 }
 
+/// A role whose core restarts with this much of the account's window used. The reading holds the
+/// verdict that the account's reader stores, by the move bound.
+fn restarted_at(used: u32) -> (Fixture, Value, chrono::DateTime<chrono::Utc>) {
+    let (mut fixture, _) = recovering(FakeContainment::Cgroup);
+    let account = fixture.plan_account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let role = first["role"]["id"].clone();
+    ok(fixture.recovery_policy(
+        &role,
+        json!({"on_reboot":true,"on_reset":true,"on_crash":false,"authority":"ade","expect_revision":0}),
+    ));
+    let read_at = chrono::Utc::now();
+    let resets_at = read_at + chrono::TimeDelta::hours(2);
+    let reading = json!({
+        "source":"claude_statusline","read_at":read_at.to_rfc3339(),"verdict":"full",
+        "windows":[{"name":"five_hour","used_percent":used,"resets_at":resets_at.to_rfc3339(),
+                    "window_minutes":null,"reached":false}],
+    });
+    fixture
+        .db()
+        .execute(
+            "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",
+            params![account.as_str().unwrap(), reading.to_string(), read_at.timestamp_millis()],
+        )
+        .unwrap();
+    fixture.restart();
+    (fixture, first, resets_at)
+}
+
+/// Event: the core restarts at night while the account is between the two bounds.
+#[test]
+fn a_session_returns_to_its_own_account_at_93_percent() {
+    let (mut fixture, first, _) = restarted_at(93);
+    let tab = fixture.tab_at(2);
+    fixture.assert_identity(&first, &json!({"terminal":tab}));
+    fixture.verify(&json!({"terminal":tab}), "resume");
+    let role = first["role"]["id"].clone();
+    poll("recovered", || {
+        (fixture.role_view(&role)["recovery"]["last"]["outcome"] == "recovered").then_some(())
+    });
+}
+
+#[test]
+fn a_session_waits_for_the_reset_at_98_percent() {
+    let (mut fixture, first, resets_at) = restarted_at(98);
+    let role = first["role"]["id"].clone();
+    let waiting = poll("a wait for the reset", || {
+        let view = fixture.role_view(&role);
+        (view["recovery"]["waiting"] == "limit").then_some(view)
+    });
+    let time = |value: &Value| {
+        let time = chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap()).unwrap();
+        time.timestamp_millis()
+    };
+    // The wait is for the reset, and the account is looked at again before it.
+    assert!(time(&waiting["recovery"]["next_check_at"]) <= resets_at.timestamp_millis());
+    let history = fixture.recovery_history(&role);
+    let wait = history.iter().find(|entry| entry["kind"] == "waiting");
+    let wait = wait.unwrap();
+    assert_eq!(wait["reason"], "limit", "{wait}");
+    assert_eq!(time(&wait["due_at"]), resets_at.timestamp_millis());
+    assert_eq!(fixture.listed()[0]["generation"], 1);
+}
+
 /// recovery.md, account eligibility: a full reading that names no reset
 /// leaves the vendor's reset, which the ended generation recorded with its
 /// limit, to schedule the check.

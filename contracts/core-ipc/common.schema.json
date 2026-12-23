@@ -3552,7 +3552,8 @@
         "verdict": { "enum": ["room", "full", "unknown"] },
         "windows": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/AccountLimitWindow" } },
         "codex_credits": { "$ref": "#/$defs/CodexCredits" },
-        "codex_reset_grants": { "$ref": "#/$defs/CodexResetGrants" }
+        "codex_reset_grants": { "$ref": "#/$defs/CodexResetGrants" },
+        "incomplete": { "description": "true when the source reported a window that is not in windows or could not be read whole; absent otherwise. The verdict does not show it when another window is already full.", "type": "boolean" }
       }
     },
     "CodexCredits": {
@@ -3996,8 +3997,8 @@
       "required": ["account_id", "reason"],
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
-        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "unavailable"] },
-        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out.", "$ref": "#/$defs/Timestamp" }
+        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "unavailable"] },
+        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again (accounts.md 5.3). Absent when no reset is known.", "$ref": "#/$defs/Timestamp" }
       }
     },
     "Waits": {
