@@ -1,0 +1,668 @@
+// ADE-24: the Engines block of Local models on fixture snapshots
+// (local-engines.md 2.1 to 2.4 and 7). Core sends no engine rows yet, so the
+// fake core below answers with one of four snapshots, chosen by the `engines`
+// query parameter of the page address: Linux today, Windows with a second
+// backend installing, Linux with recorded GPU evidence, and an older core
+// without `engines`.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import type { Args, Result } from "../src/ipc/wire";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+
+type View = Result<"local_models.get">;
+type Row = NonNullable<View["engines"]>[number];
+type Device = NonNullable<View["devices"]>[number];
+type Scenario = "linux" | "windows" | "verified" | "older";
+
+const reviewedCatalogue = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../crates/ade-core/src/local_models/reviewed-catalogue.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+) as NonNullable<View["reviewed_catalogue"]>;
+
+const sizes = [
+  { width: 390, height: 844 },
+  { width: 1024, height: 900 },
+  { width: 1200, height: 900 },
+  { width: 1440, height: 900 },
+] as const;
+
+const gib = 1024 ** 3;
+const radeon = "pci:0000:03:00.0";
+const secondRadeon = "pci:0000:04:00.0";
+
+function radeonCard(id: string): Device {
+  return {
+    id,
+    backends: ["rocm", "hip", "vulkan"],
+    name: "AMD Radeon RX 7900 XTX",
+    total_bytes: 24 * gib,
+    available_bytes: 22 * gib,
+    unified: false,
+  };
+}
+
+function row(overrides: Partial<Row> & Pick<Row, "engine">): Row {
+  return {
+    platform: "linux-x86_64",
+    backend: null,
+    install: "not_installed",
+    version: null,
+    process: "stopped",
+    cpu_fallback: false,
+    gpu: "none",
+    refusal: null,
+    ...overrides,
+  };
+}
+
+/** The rows of local-engines.md 3 for Linux x86-64, in its order. */
+function linuxRows(): Row[] {
+  return [
+    row({
+      engine: "vllm",
+      backend: "rocm",
+      cpu_fallback: true,
+      gpu: "verification_pending",
+    }),
+    row({ engine: "strata", backend: "hip", gpu: "verification_pending" }),
+    row({
+      engine: "llama_server",
+      backend: "vulkan",
+      cpu_fallback: true,
+      gpu: "verification_pending",
+      install: "installed",
+      version: "b13361",
+    }),
+    row({
+      engine: "ollama",
+      backend: "cpu",
+      cpu_fallback: true,
+      install: "installed",
+      version: "0.40.22",
+    }),
+  ];
+}
+
+const scenarios: Record<
+  Exclude<Scenario, "older">,
+  Pick<View, "engines" | "devices">
+> = {
+  linux: { engines: linuxRows(), devices: [radeonCard(radeon)] },
+  windows: {
+    engines: [
+      row({
+        engine: "vllm",
+        platform: "windows-x86_64",
+        refusal: { code: "unsupported_system" },
+      }),
+      row({
+        engine: "strata",
+        platform: "windows-x86_64",
+        backend: "hip",
+        gpu: "verification_pending",
+        install: "installed",
+        version: "0.3.1",
+      }),
+      // A second backend of the same engine installs while the first build
+      // stays active: the row shows its own install and progress, and the
+      // version stays on the active row.
+      row({
+        engine: "strata",
+        platform: "windows-x86_64",
+        backend: "cuda13",
+        gpu: "verification_pending",
+        install: "installing",
+        progress: {
+          phase: "downloading",
+          downloaded_bytes: 610_000_000,
+          total_bytes: 2_440_000_000,
+          failure: null,
+        },
+      }),
+      row({
+        engine: "llama_server",
+        platform: "windows-x86_64",
+        backend: "cpu",
+        cpu_fallback: true,
+      }),
+      row({
+        engine: "ollama",
+        platform: "windows-x86_64",
+        backend: "cpu",
+        cpu_fallback: true,
+        refusal: { code: "no_package" },
+      }),
+    ],
+    devices: [
+      {
+        id: "pci:0000:01:00.0",
+        backends: ["cuda13"],
+        name: "NVIDIA GeForce RTX 5090",
+        total_bytes: 32 * gib,
+        available_bytes: null,
+        unified: false,
+      },
+    ],
+  },
+  verified: {
+    engines: [
+      row({
+        engine: "vllm",
+        backend: "rocm",
+        cpu_fallback: true,
+        gpu: "verified",
+        install: "installed",
+        version: "0.14.1",
+        process: "running",
+        model: "gpt-oss-20b",
+        placement: {
+          requested: { devices: [radeon, secondRadeon], tensor_parallel: 2 },
+          effective: { devices: [radeon], tensor_parallel: 1 },
+          refusal: null,
+        },
+      }),
+      row({ engine: "strata", backend: "hip", gpu: "verified" }),
+      ...linuxRows().slice(2),
+    ],
+    devices: [radeonCard(radeon), radeonCard(secondRadeon)],
+  },
+};
+
+function bridge(
+  setup: FixtureBuild & {
+    reviewedCatalogue: typeof reviewedCatalogue;
+    scenarios: typeof scenarios;
+  },
+) {
+  const epoch = "01a254bc-f780-7000-8000-5eed00000000";
+  const started = "2026-12-24T02:00:00.000Z";
+  const limits = {
+    max_frame_bytes: 4_194_304,
+    max_inflight: 64,
+    max_input_bytes: 65_536,
+    input_queue_bytes: 1_048_576,
+    max_snapshot_bytes: 2_097_152,
+    journal_events: 10_000,
+    journal_ms: 600_000,
+    max_sub_pending: 2_000,
+    max_outbound_bytes: 16_777_216,
+    hello_timeout_ms: 5_000,
+  };
+  const core = {
+    instance_id: epoch,
+    version: "0.1.0",
+    build: setup.build,
+    state: "ready",
+    boot: "e2e",
+    started_at: started,
+  };
+  const coreData = {
+    core,
+    store: {
+      state: "ok",
+      schema_version: 15,
+      path: "/home/owner/.local/state/ade/ade.sqlite3",
+      last_backup: null,
+      last_backup_missing: false,
+    },
+    git: { available: true, version: "2.53.0" },
+    environment: { source: "login_shell", warning: null, read_at: started },
+  };
+  const scenario = new URLSearchParams(location.search).get("engines");
+  const engines =
+    scenario === "linux" || scenario === "windows" || scenario === "verified"
+      ? setup.scenarios[scenario]
+      : {};
+  const local: View = {
+    runtime: "ollama",
+    state: "unavailable",
+    version: null,
+    models: [],
+    ram_available_bytes: 32 * 1024 ** 3,
+    vram_available_bytes: null,
+    catalogue: [],
+    reviewed_catalogue: setup.reviewedCatalogue,
+    job: null,
+    problem: null,
+    ...engines,
+  };
+  const actions: Args<"local_models.action">[] = [];
+  Object.assign(window, { adeEngineActions: actions });
+
+  function engineRow(
+    args: Extract<Args<"local_models.action">, { action: "engine" }>,
+  ) {
+    return local.engines?.find(
+      (row) => row.engine === args.engine && row.backend === args.backend,
+    );
+  }
+
+  function modelAction(args: Args<"local_models.action">): View {
+    actions.push(args);
+    if (args.action !== "engine") return local;
+    const target = engineRow(args);
+    if (!target) return local;
+    switch (args.command.kind) {
+      case "install":
+        target.install = "installing";
+        target.progress = {
+          phase: "downloading",
+          downloaded_bytes: 1_200_000_000,
+          total_bytes: 4_800_000_000,
+          failure: null,
+        };
+        delete target.failure;
+        break;
+      case "cancel_install":
+        if (target.progress) target.progress.phase = "cancelling";
+        break;
+      case "stop":
+        target.process = "stopped";
+        delete target.model;
+        if (target.placement) target.placement.effective = null;
+        break;
+    }
+    return local;
+  }
+
+  window.addEventListener("ade-fixture-engine-failure", () => {
+    for (const target of local.engines ?? []) {
+      if (target.install !== "installing" || !target.progress) continue;
+      target.install = "not_installed";
+      target.progress.phase = "failed";
+      target.progress.failure = { code: "download" };
+      target.failure = { code: "download" };
+    }
+  });
+
+  const callbacks = new Map<number, (message: unknown) => void>();
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  let channel: ((message: unknown) => void) | undefined;
+  let next = 1;
+  let index = 0;
+  const send = (frame: object) => {
+    const payload = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(payload.length + 1);
+    message.set(payload, 1);
+    channel?.({ index: index++, message });
+  };
+
+  const handlers: Record<
+    string,
+    (args: Args<"local_models.action">) => object
+  > = {
+    "core.status": () => ({
+      ...coreData,
+      projects_root: "/home/owner/project",
+      limits,
+    }),
+    "events.subscribe": () => ({
+      sub: 1,
+      cursor: { epoch, ev: 1 },
+      snapshot: {
+        core: coreData,
+        projects: [],
+        worktrees: [],
+        terminals: [],
+        operations: [],
+      },
+    }),
+    "events.unsubscribe": () => ({ sub: 1 }),
+    "terminal.list": () => ({ terminals: [] }),
+    "local_models.get": () => local,
+    "local_models.action": modelAction,
+  };
+
+  Object.assign(window, {
+    isTauri: true,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = next++;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "desktop_build":
+            return setup.desktop;
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "core_send": {
+            const frame = JSON.parse(
+              decoder.decode((args as Uint8Array).subarray(1)),
+            ) as {
+              t: string;
+              id: number;
+              op: string;
+              args: Args<"local_models.action">;
+            };
+            if (frame.t === "hello") {
+              send({
+                t: "welcome",
+                protocol: 1,
+                core,
+                features: [],
+                limits,
+                principal: { kind: "owner", via: "peer" },
+                grants: [{ ops: ["*"], scope: { kind: "all" } }],
+              });
+            } else if (frame.t === "req") {
+              const handler = handlers[frame.op];
+              send(
+                handler
+                  ? {
+                      t: "res",
+                      id: frame.id,
+                      ok: true,
+                      ev: 1,
+                      result: handler(frame.args),
+                    }
+                  : {
+                      t: "res",
+                      id: frame.id,
+                      ok: false,
+                      ev: 1,
+                      error: {
+                        code: "unsupported",
+                        message: "Unsupported in this fixture",
+                        retryable: false,
+                        admitted: false,
+                        details: {},
+                      },
+                    },
+              );
+            }
+            return null;
+          }
+          default:
+            return null;
+        }
+      },
+    },
+  });
+}
+
+const words = {
+  ru: {
+    page: "Локальные модели",
+    title: "Движки",
+    simple: "Простые движки",
+    pending: "Ожидает проверки на видеокарте",
+    verified: "Проверен на видеокарте",
+    cpu: "Работает на процессоре",
+    noCpu: "Без режима процессора",
+    installCpu: "Установить для процессора",
+    install: "Установить",
+    runGpu: "Запустить на видеокарте",
+    stop: "Остановить",
+    cancel: "Отменить установку",
+    downloading: "Скачивание…",
+    downloadFailed:
+      "Не удалось скачать пакет. Проверьте подключение и повторите установку.",
+    card: "AMD Radeon RX 7900 XTX · 24 ГБ",
+    unsupported: "Для этой платформы сборки нет",
+    noPackage: "Проверенного пакета этой сборки пока нет",
+    noBuild: "Без сборки",
+    requested:
+      "Запрошено: AMD Radeon RX 7900 XTX, AMD Radeon RX 7900 XTX · тензорный параллелизм 2",
+    effective: "Фактически: AMD Radeon RX 7900 XTX · тензорный параллелизм 1",
+  },
+  en: {
+    page: "Local models",
+    title: "Engines",
+    simple: "Simple engines",
+    pending: "GPU verification pending",
+    verified: "Verified on the GPU",
+    cpu: "Runs on the CPU",
+    noCpu: "No CPU mode",
+    installCpu: "Install for the CPU",
+    install: "Install",
+    runGpu: "Run on the GPU",
+    stop: "Stop",
+    cancel: "Cancel install",
+    downloading: "Downloading…",
+    downloadFailed:
+      "Could not download the package. Check the connection and install again.",
+    card: "AMD Radeon RX 7900 XTX · 24 GB",
+    unsupported: "No build for this platform",
+    noPackage: "No reviewed package for this build yet",
+    noBuild: "No build",
+    requested:
+      "Requested: AMD Radeon RX 7900 XTX, AMD Radeon RX 7900 XTX · tensor parallel 2",
+    effective: "Effective: AMD Radeon RX 7900 XTX · tensor parallel 1",
+  },
+} as const;
+
+type Words = (typeof words)[keyof typeof words];
+
+/** Installs the fake core once per page; `visit` then picks the snapshot. */
+async function prepare(page: Page, english = false) {
+  if (english)
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "en");
+    });
+  await addCoreBridge(page, bridge, { reviewedCatalogue, scenarios });
+}
+
+async function visit(page: Page, scenario: Scenario, english = false) {
+  await page.goto(`/?section=local-models&engines=${scenario}`);
+  const body = page.locator('[data-usage="local-models"]');
+  await expect(
+    body.getByRole("heading", {
+      level: 2,
+      name: english ? words.en.page : words.ru.page,
+    }),
+  ).toBeVisible();
+  return body;
+}
+
+function engineRow(block: Locator, name: string) {
+  return block.locator(".engines-row").filter({
+    has: block.page().locator("strong", { hasText: name }),
+  });
+}
+
+/** No text of the block is cut or pushed sideways at this width. */
+async function wordsIntact(block: Locator) {
+  const clipped = await block.evaluate((root) =>
+    [root, ...root.querySelectorAll("strong, p, span, li, button")]
+      .filter((element) => element.scrollWidth > element.clientWidth + 1)
+      .map((element) => element.textContent),
+  );
+  expect(clipped, "every word of the Engines block stays visible").toEqual([]);
+}
+
+async function capture(page: Page, name: string) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    document.querySelector(".shell")?.scrollTo(0, 0);
+    window.scrollTo(0, 0);
+  });
+  const width = page.viewportSize()?.width ?? 0;
+  const path = (suffix = "") =>
+    test
+      .info()
+      .outputPath(
+        `${test.info().project.name}-${width}-engines-${name}${suffix}.png`,
+      );
+  await shot(page, { path: path(), fullPage: true, animations: "disabled" });
+  if (width >= 1200) {
+    await expect(page.locator(".sections")).toBeVisible();
+  } else {
+    await page.locator(".topbar-menu").click();
+    await expect(page.locator("dialog.drawer[open]")).toBeVisible();
+    await shot(page, { path: path("-rail"), animations: "disabled" });
+    await page.keyboard.press("Escape");
+  }
+}
+
+async function checkLinux(page: Page, body: Locator, word: Words) {
+  const block = body.getByRole("region", { name: word.title, exact: true });
+  await expect(block).toBeVisible();
+  const rows = block.locator(":scope > .engines-rows > li");
+  await expect(rows.locator("strong")).toHaveText(["Strata HIP", "vLLM ROCm"]);
+  const strata = engineRow(block, "Strata");
+  await expect(strata.getByText("Linux x86-64")).toBeVisible();
+  await expect(strata.getByText(word.pending, { exact: true })).toBeVisible();
+  await expect(strata.getByText(word.noCpu, { exact: true })).toBeVisible();
+  await expect(strata.getByRole("button")).toHaveCount(0);
+  const vllm = engineRow(block, "vLLM");
+  await expect(vllm.getByText(word.pending, { exact: true })).toBeVisible();
+  await expect(vllm.getByText(word.cpu, { exact: true })).toBeVisible();
+  await expect(vllm.getByRole("button")).toHaveText([word.installCpu]);
+  await expect(block.getByText(word.card, { exact: true })).toBeVisible();
+  await wordsIntact(block);
+
+  const simple = body.locator(".local-models-engines");
+  await expect(simple.locator(":scope > summary")).toHaveText(word.simple);
+  await simple.locator(":scope > summary").click();
+  const simpleRows = simple.locator(".engines-simple > li");
+  await expect(simpleRows.locator("strong")).toHaveText([
+    "llama-server Vulkan",
+    "Ollama CPU",
+  ]);
+  await expect(simpleRows.first().getByText(word.pending)).toBeVisible();
+  await expect(simpleRows.getByRole("button")).toHaveCount(0);
+  await expect(simple.locator('[aria-labelledby="engines-title"]')).toHaveCount(
+    0,
+  );
+  await capture(page, "linux");
+  return block;
+}
+
+for (const viewport of sizes) {
+  for (const english of [false, true]) {
+    const word = english ? words.en : words.ru;
+    const language = english ? "en" : "ru";
+    test(`Engines block in ${language} at ${viewport.width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await prepare(page, english);
+      const body = await visit(page, "linux", english);
+      await checkLinux(page, body, word);
+
+      const windows = await visit(page, "windows", english);
+      const block = windows.getByRole("region", {
+        name: word.title,
+        exact: true,
+      });
+      await expect(
+        block.locator(":scope > .engines-rows > li strong"),
+      ).toHaveText(["Strata HIP", "Strata CUDA 13", `vLLM ${word.noBuild}`]);
+      const hip = engineRow(block, "Strata HIP");
+      await expect(hip.getByText("0.3.1")).toBeVisible();
+      await expect(hip.getByRole("button")).toHaveCount(0);
+      const cuda = engineRow(block, "Strata CUDA 13");
+      await expect(cuda.getByRole("progressbar")).toHaveAttribute(
+        "value",
+        "610000000",
+      );
+      await expect(cuda.getByText(word.downloading)).toBeVisible();
+      await expect(cuda.getByText("0.3.1")).toHaveCount(0);
+      await expect(cuda.getByRole("button")).toHaveText([word.cancel]);
+      await expect(hip.getByRole("progressbar")).toHaveCount(0);
+      const vllm = engineRow(block, "vLLM");
+      await expect(vllm.locator("[data-refusal]")).toHaveText(word.unsupported);
+      await expect(vllm.getByRole("button")).toHaveCount(0);
+      await wordsIntact(block);
+      await capture(page, "windows");
+      await page.evaluate(() =>
+        dispatchEvent(new Event("ade-fixture-engine-failure")),
+      );
+      await expect(cuda.getByRole("alert")).toHaveText(word.downloadFailed);
+      await expect(cuda.getByRole("progressbar")).toHaveCount(0);
+      await expect(hip.getByText("0.3.1")).toBeVisible();
+      await expect(hip.getByRole("alert")).toHaveCount(0);
+      await windows.locator(".local-models-engines > summary").click();
+      await expect(
+        windows.locator('.engines-simple [data-refusal="no_package"]'),
+      ).toHaveText(word.noPackage);
+
+      const verified = await visit(page, "verified", english);
+      const accelerated = verified.getByRole("region", {
+        name: word.title,
+        exact: true,
+      });
+      const running = engineRow(accelerated, "vLLM");
+      await expect(
+        running.getByText(word.verified, { exact: true }),
+      ).toBeVisible();
+      await expect(running.locator('[data-placement="requested"]')).toHaveText(
+        word.requested,
+      );
+      await expect(running.locator('[data-placement="effective"]')).toHaveText(
+        word.effective,
+      );
+      await expect(running.getByRole("button")).toHaveText([word.stop]);
+      await expect(
+        engineRow(accelerated, "Strata").getByRole("button"),
+      ).toHaveText([word.install]);
+      await wordsIntact(accelerated);
+      await capture(page, "verified");
+    });
+  }
+}
+
+test("an install for the CPU sends the engine action of its row and shows its progress and failure", async ({
+  page,
+}) => {
+  await page.setViewportSize(sizes[0]);
+  await prepare(page);
+  const body = await visit(page, "linux");
+  const block = body.getByRole("region", { name: "Движки", exact: true });
+  const vllm = engineRow(block, "vLLM");
+  await vllm.getByRole("button", { name: words.ru.installCpu }).click();
+  await expect(vllm.getByRole("progressbar")).toHaveAttribute(
+    "value",
+    "1200000000",
+  );
+  await expect(vllm.getByRole("button")).toHaveText([words.ru.cancel]);
+  const sent = await page.evaluate(
+    () =>
+      (window as unknown as { adeEngineActions: unknown[] }).adeEngineActions,
+  );
+  expect(sent).toContainEqual({
+    action: "engine",
+    engine: "vllm",
+    backend: "rocm",
+    command: { kind: "install" },
+  });
+  await page.evaluate(() =>
+    dispatchEvent(new Event("ade-fixture-engine-failure")),
+  );
+  await expect(vllm.getByRole("alert")).toHaveText(words.ru.downloadFailed);
+  await expect(vllm.getByRole("button")).toHaveText([words.ru.installCpu]);
+  await expect(vllm.getByRole("progressbar")).toHaveCount(0);
+});
+
+test("an older core without engine rows shows the page as before", async ({
+  page,
+}) => {
+  await page.setViewportSize(sizes[0]);
+  await prepare(page);
+  const body = await visit(page, "older");
+  await expect(body.locator(".local-models-engines > summary")).toHaveText(
+    words.ru.simple,
+  );
+  await expect(body.locator(".engines")).toHaveCount(0);
+  await body.locator(".local-models-engines > summary").click();
+  await expect(body.getByText("Ollama не запущена")).toBeVisible();
+  await expect(body.locator(".engines-simple")).toHaveCount(0);
+  await expect(body.getByText(words.ru.pending, { exact: true })).toHaveCount(
+    0,
+  );
+});
