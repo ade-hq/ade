@@ -731,6 +731,15 @@ export const en = {
       noneFree: (until: string) =>
         `No account is free: a suitable one is on hold until ${moment(until)}.`,
     },
+    /** ADE-565: a project on pause, where only the person starts an agent. */
+    paused: {
+      refused:
+        "The project is paused. The pause can be lifted on the owner's computer: Settings → Model selection.",
+      starts: (line: string) => `The project is paused. ${line}`,
+      noPlan:
+        "The project is paused, so the plan starts no agent. To start one anyway, choose an account.",
+      planItem: "By the project plan: the project is paused",
+    },
     unusableFix: {
       install: "How to install the client",
       missing: (path: string) => `There is no folder at ${path}`,
@@ -4990,6 +4999,7 @@ export const en = {
       clientUnavailable: "Client or platform path unavailable",
       billing: "Subscription route unverified",
       held: "Account on hold",
+      paused: "The project is paused",
       noCandidate: "No eligible account",
       noRoles: "Add a role to preview account selection.",
       resume: "Can continue the session if the client verifies the move",
@@ -6376,6 +6386,7 @@ export const en = {
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
         account_held: "for the account's hold to end",
+        project_paused: "for the project's pause to be lifted",
       } as Record<string, string>,
       nextCheck: (at: string) => `next check ${moment(at)}`,
       causes: {
@@ -6392,6 +6403,7 @@ export const en = {
         attempts: "three attempts failed",
         deadline: "eight days passed",
         no_evidence: "no limit reading for a day",
+        project_paused: "the project is paused",
         crash_budget: "three crash recoveries today",
         possible_survivors: "the old process may still run",
         unverified: "the session is not confirmed",

@@ -735,6 +735,15 @@ export const ru: typeof en = {
       noneFree: (until: string) =>
         `Свободного аккаунта нет: подходящий аккаунт на паузе до ${moment(until)}.`,
     },
+    /** ADE-565: a project on pause, where only the person starts an agent. */
+    paused: {
+      refused:
+        "Проект на паузе. Снять её можно на компьютере владельца: «Настройки» → «Выбор моделей».",
+      starts: (line: string) => `Проект на паузе. ${line}`,
+      noPlan:
+        "Проект на паузе, по плану агент не запустится. Чтобы запустить его всё равно, выберите аккаунт.",
+      planItem: "По плану проекта: проект на паузе",
+    },
     unusableFix: {
       install: "Как установить клиент",
       missing: (path: string) => `Папки нет по пути ${path}`,
@@ -5011,6 +5020,7 @@ export const ru: typeof en = {
       clientUnavailable: "Клиент или действие на этой платформе недоступны",
       billing: "Не подтверждена работа по подписке",
       held: "Аккаунт на паузе",
+      paused: "Проект на паузе",
       noCandidate: "Нет доступного аккаунта",
       noRoles: "Добавьте роль, чтобы посмотреть выбор аккаунта.",
       resume: "Продолжит сессию, если клиент подтвердит перенос",
@@ -6396,6 +6406,7 @@ export const ru: typeof en = {
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
         account_held: "конца паузы аккаунта",
+        project_paused: "снятия паузы проекта",
       } as Record<string, string>,
       nextCheck: (at: string) => `следующая проверка ${moment(at)}`,
       causes: {
@@ -6412,6 +6423,7 @@ export const ru: typeof en = {
         attempts: "три попытки не удались",
         deadline: "прошло восемь дней",
         no_evidence: "сутки нет данных о лимите",
+        project_paused: "проект на паузе",
         crash_budget: "три восстановления после сбоя за сутки",
         possible_survivors: "старый процесс может ещё работать",
         unverified: "сессия не подтверждена",
