@@ -35,6 +35,12 @@ pub(crate) fn pinned(version: &str) -> bool {
     matches!(version.trim(), "2.4.1" | "2.5.1")
 }
 
+/// The version in the client's answer to `--version`: the official builds say `opencode v2.4.1`.
+pub(crate) fn version_in(answer: &str) -> &str {
+    let answer = answer.trim();
+    answer.strip_prefix("opencode v").unwrap_or(answer)
+}
+
 fn tool_environment(env: &Environment) -> Vec<(&'static str, OsString)> {
     OPENCODE_ROOTS
         .iter()
@@ -357,7 +363,7 @@ mod tests {
         }
         assert_eq!(
             LaunchAccount::qualified_opencode(&platform, root.path(), &scoped).unwrap(),
-            (fallback, "2.4.1".into())
+            (fallback.clone(), "2.4.1".into())
         );
         machine.register_program(
             &explicit,
@@ -367,8 +373,24 @@ mod tests {
         );
         assert_eq!(
             LaunchAccount::qualified_opencode(&platform, root.path(), &scoped).unwrap(),
-            (explicit, "2.5.1".into())
+            (explicit.clone(), "2.5.1".into())
         );
+        // The words of the official builds, of a pinned release and of a newer one.
+        for (answer, program, version) in [
+            ("opencode v2.5.1\n", &explicit, "2.5.1"),
+            ("opencode v2.6.7\n", &fallback, "2.4.1"),
+        ] {
+            machine.register_program(
+                &explicit,
+                Arc::new(move |ctx, _| {
+                    ctx.write_out(answer.as_bytes()).unwrap();
+                }),
+            );
+            assert_eq!(
+                LaunchAccount::qualified_opencode(&platform, root.path(), &scoped).unwrap(),
+                (program.clone(), version.into())
+            );
+        }
     }
 
     #[test]

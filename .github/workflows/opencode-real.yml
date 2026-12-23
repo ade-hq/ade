@@ -143,7 +143,7 @@ jobs:
           fi
           have=$(HOME="$RUNNER_TEMP/first-home" "$ADE_OPENCODE" --version)
           echo "the build says: $have"
-          [[ $have == "$ADE_OPENCODE_VERSION" ]]
+          [[ $have == "opencode v$ADE_OPENCODE_VERSION" ]] || { echo '::error title=Wrong answer::--version does not say what ADE reads'; exit 1; }
           cd crates/ade-core
           "$CASES" --ignored --nocapture --test-threads=3
           EOF

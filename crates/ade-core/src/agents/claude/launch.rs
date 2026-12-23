@@ -172,7 +172,7 @@ impl LaunchAccount {
                     .resolve_program(OsStr::new(name), scoped)
                     .ok()?;
                 let version = detect_version(platform, &program, cwd, scoped)?;
-                let version = version.trim();
+                let version = crate::agents::opencode::version_in(&version);
                 crate::agents::opencode::pinned(version).then(|| (program, version.to_owned()))
             })
             .ok_or_else(|| client_not_installed(AccountClient::OpenCode2))

@@ -608,8 +608,49 @@ impl Bench {
     }
 }
 
+/// What a failed case leaves to be read by. All of it is made up, and nothing here may panic.
+fn left_behind(account_home: &Path, provider_url: &str) {
+    let journal = Command::new("curl")
+        .args(["--silent", "--max-time", "10"])
+        .arg(format!("{provider_url}/v1/_requests"))
+        .output()
+        .map(|output| output.stdout)
+        .unwrap_or_default();
+    let journal: Value = serde_json::from_slice(&journal).unwrap_or_default();
+    for entry in journal.as_array().into_iter().flatten() {
+        let body = match &entry["requestBody"] {
+            Value::Null => &entry["body"],
+            body => body,
+        };
+        let newest = body["messages"].as_array().and_then(|all| all.last());
+        let newest: String = newest
+            .map(Value::to_string)
+            .unwrap_or_default()
+            .chars()
+            .take(300)
+            .collect();
+        eprintln!(
+            "provider: {} {} {} {newest}",
+            entry["method"], entry["path"], body["model"]
+        );
+    }
+    let logs = fs::read_dir(account_home.join("data/opencode/log"));
+    for file in logs.into_iter().flatten().flatten() {
+        let bytes = fs::read(file.path()).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        let lines: Vec<_> = text.lines().collect();
+        eprintln!("client log {}:", file.path().display());
+        for line in &lines[lines.len().saturating_sub(60)..] {
+            eprintln!("  {}", line.chars().take(400).collect::<String>());
+        }
+    }
+}
+
 impl Drop for Bench {
     fn drop(&mut self) {
+        if thread::panicking() {
+            left_behind(&self.account_home, &self.provider_url);
+        }
         let _ = self.platform.lifetime.stop(Duration::from_secs(8));
         if self.core.try_wait().ok().flatten().is_none() {
             let _ = self.core.kill();
