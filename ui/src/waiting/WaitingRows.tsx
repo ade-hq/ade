@@ -1,7 +1,7 @@
 // The rows of «Ждёт вас» over all projects. A proposal, a question and a
 // role's permission request open in place and are answered there, with the
-// card and the form their own screens use. A blocked move and a change ready to merge open where the
-// owner can act on them: the terminal, and the task with its diff.
+// card and the form their own screens use. A blocked move, a change ready to merge and stuck CI open where
+// the owner can act on them: the terminal, and the task with its diff and checks.
 import { For, Show, createEffect, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { minutesSince } from "../core/approvals";
@@ -277,6 +277,25 @@ export function MergeRow(props: {
       title={`${props.task.key} · ${props.task.title}`}
       where={[props.project]}
       at={waitsSince.merges(props.task)}
+      action={text.openTask}
+      onOpen={() => props.open.task(props.task.project_id, props.task.key)}
+    />
+  );
+}
+
+export function CiRow(props: {
+  task: Common_TaskSummary;
+  project?: string;
+  open: WaitingOpeners;
+}) {
+  const needs = () => text.ciNeeds[props.task.ci_standing?.state ?? "failed"];
+  return (
+    <LinkRow
+      id={props.task.id}
+      icon={<BranchIcon />}
+      title={`${props.task.key} · ${props.task.title}`}
+      where={[props.project, needs()]}
+      at={waitsSince.ci(props.task)}
       action={text.openTask}
       onOpen={() => props.open.task(props.task.project_id, props.task.key)}
     />

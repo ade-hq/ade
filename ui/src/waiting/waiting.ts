@@ -1,7 +1,8 @@
 // Everything that waits for the owner, over all projects (docs/contracts/
 // tasks.md 9.2, control.md section 10): open proposals, questions,
 // permission requests of roles that run in «Писать в диалоге», pending
-// approvals, account moves that are blocked, and changes ready to merge.
+// approvals, account moves that are blocked, changes ready to merge, and CI
+// that no agent is there to look at.
 // «Обзор» lists it, the left panel counts it, and a single-agent project
 // shows its own proposals from it.
 //
@@ -34,6 +35,7 @@ import type { Draft, VerdictOperation } from "../team/ProposalCard";
 import { offersTasks } from "../team/core-team-source";
 import {
   awaitsMerge,
+  ciAwaitsOwner,
   openProjectReads,
   type ProjectReads,
 } from "./project-reads";
@@ -46,6 +48,7 @@ export const waitingKinds = [
   "approvals",
   "moves",
   "merges",
+  "ci",
 ] as const;
 export type WaitingKind = (typeof waitingKinds)[number];
 
@@ -102,6 +105,7 @@ export const waitsSince = {
     row.account_move_blocked?.created_at ?? row.created_at,
   // The core keeps no time of its own for the passing check.
   merges: (row: Common_TaskSummary) => row.updated_at,
+  ci: (row: Common_TaskSummary) => row.ci_standing?.since ?? row.updated_at,
 };
 
 export function createWaiting(source: ProjectsSource) {
@@ -192,6 +196,12 @@ export function createWaiting(source: ProjectsSource) {
     failed: [],
   });
 
+  const runs = (projectId: string, roleId: string) =>
+    (core?.terminals(projectId) ?? []).some(
+      ({ agent, state }) =>
+        agent?.role_id === roleId &&
+        (state === "running" || state === "starting"),
+    );
   /** One kind over all projects, each project's list as it was last read. */
   function gather<T extends { id: string }>(
     pick: (reads: ProjectReads) => Read<T> | undefined,
@@ -257,6 +267,21 @@ export function createWaiting(source: ProjectsSource) {
                 : "ready",
         };
       }, waitsSince.merges),
+    ),
+    // An agent that runs was told of it and is asked first.
+    ci: createMemo(() =>
+      gather((feed) => {
+        const read = feed.tasks?.read();
+        return (
+          read && {
+            // The list itself says under «Готово к слиянию» that it failed.
+            state: read.state === "failed" ? "ready" : read.state,
+            rows: read.rows.filter((task) =>
+              ciAwaitsOwner(task, (roleId) => runs(feed.projectId, roleId)),
+            ),
+          }
+        );
+      }, waitsSince.ci),
     ),
   } satisfies Record<WaitingKind, () => WaitingRows<{ id: string }>>;
 

@@ -1597,6 +1597,7 @@ export const ru: typeof en = {
       approvals: "Разрешения: действия в adehq",
       moves: "Остановленные переносы",
       merges: "Готово к слиянию",
+      ci: "Проверки ждут вас",
     },
     /** Said where the kind's rows would stand. */
     failed: {
@@ -1617,6 +1618,13 @@ export const ru: typeof en = {
     openDialogue: "Открыть диалог",
     requestUnread: "Не удалось прочитать запрос агента.",
     openTask: "Открыть задачу",
+    /** Why a task's checks need the owner. */
+    ciNeeds: {
+      failed: "проверки не прошли, ни автор, ни ПМ не запущены",
+      not_started: "проверка не началась, ни автор, ни ПМ не запущены",
+      no_change: "проверка стоит без изменений, ни автор, ни ПМ не запущены",
+      approval: "прогон ждёт вашего одобрения",
+    },
     /** The count in the left panel, as it is read out. */
     count: (count: number) => `Ждёт вас: ${count}`,
     countFailed: (count: number) =>
@@ -2371,6 +2379,23 @@ export const ru: typeof en = {
         failed: "не прошли",
         unavailable: "GitHub не отвечает",
       } satisfies Record<NonNullable<Task["ci"]>, string>,
+      /** Beside the CI state while a check stands still (tasks.md 5.3). */
+      standing: {
+        short: {
+          not_started: "не началась",
+          no_change: "без изменений",
+          approval: "ждёт одобрения",
+        } satisfies Record<NonNullable<Task["ciStanding"]>["state"], string>,
+        not_started: (check: string, at: string) =>
+          `Проверка ${check} не началась. Последнее изменение: ${at}.`,
+        no_change: (check: string, at: string) =>
+          `Проверка ${check} началась, но стоит без изменений. Последнее изменение: ${at}.`,
+        approval: (check: string, at: string, yours: boolean) =>
+          yours
+            ? `GitHub ждёт вашего одобрения, чтобы запустить ${check}. Последнее изменение: ${at}.`
+            : `GitHub ждёт одобрения человека, чтобы запустить ${check}. Последнее изменение: ${at}.`,
+        open: "Открыть на GitHub",
+      },
       mergeItems: "Условия слияния",
       mergeWhole: "Условия для всего слияния",
       memberItems: (key: string) => `Условия задачи ${key}`,

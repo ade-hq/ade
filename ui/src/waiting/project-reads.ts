@@ -51,6 +51,26 @@ function checkedPart(task: Common_TaskSummary): string {
   return JSON.stringify([task.head, task.ci, task.stacked_on, task.updated_at]);
 }
 
+/**
+ * Whether only the owner can move the task's CI (tasks.md 5.3): a run waits
+ * for an approval the owner can give, or CI failed or stands still and none of
+ * the roles that were told runs. A core that does not name them leaves the
+ * second open, and then nothing is claimed.
+ */
+export function ciAwaitsOwner(
+  task: Common_TaskSummary,
+  runs: (roleId: string) => boolean,
+): boolean {
+  if (task.state !== "open" || task.board?.archived_at) return false;
+  if (task.ci_standing?.state === "approval")
+    return task.ci_standing.can_approve === true;
+  return task.ci_told !== undefined && !task.ci_told.some(runs);
+}
+
+/** What of a task's CI the waiting list shows. */
+const ciPart = (task: Common_TaskSummary) =>
+  JSON.stringify([task.ci_told, task.ci_standing]);
+
 async function readPages<Row, Cursor>(
   read: (
     cursor: Cursor | undefined,
@@ -251,7 +271,13 @@ export function openProjectReads(
       const known = rows.find((row) => row.id === task.id);
       // A task that closed may have moved the branch the others merge into.
       if (task.state === "closed") checkMerges(rows, true);
-      if (!known || awaitsMerge(known) || awaitsMerge(task)) tasks.refresh();
+      if (
+        !known ||
+        awaitsMerge(known) ||
+        awaitsMerge(task) ||
+        ciPart(known) !== ciPart(task)
+      )
+        tasks.refresh();
     }
   });
   subscribe();

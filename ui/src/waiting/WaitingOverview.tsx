@@ -14,6 +14,7 @@ import type { JSX } from "@solidjs/web";
 import { ApprovalRows, KeptConsents } from "../core/ApprovalRows";
 import { strings } from "../strings";
 import {
+  CiRow,
   MergeRow,
   MoveRow,
   PermissionRow,
@@ -151,6 +152,17 @@ export function WaitingOverview(props: {
                   )}
                 </Rows>
               </Match>
+              <Match when={kind === "ci"}>
+                <Rows rows={waiting().ci().rows} label={text.kinds.ci}>
+                  {(row) => (
+                    <CiRow
+                      task={row()}
+                      project={nameOf(row().project_id)}
+                      open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
             </Switch>
           </Kind>
         )}
@@ -197,12 +209,14 @@ function Kind(props: {
         </Show>
       </h3>
       <For each={list().failed}>
-        {(projectId) => (
-          <ReadFailed
-            said={text.failed[props.kind](props.nameOf(projectId))}
-            onRetry={() => props.waiting.retry(projectId)}
-          />
-        )}
+        {(projectId) =>
+          props.kind === "ci" ? null : (
+            <ReadFailed
+              said={text.failed[props.kind](props.nameOf(projectId))}
+              onRetry={() => props.waiting.retry(projectId)}
+            />
+          )
+        }
       </For>
       <Show when={list().rows.length > 0}>{props.children}</Show>
     </section>

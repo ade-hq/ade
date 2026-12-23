@@ -10,6 +10,7 @@ import type {
   Common_SprintDetails,
   Common_sprint_preview_result,
   Common_TaskBoard,
+  Common_TaskCiStanding,
   Common_TaskEvent,
   Common_TaskDetail,
   Common_task_create_args,
@@ -417,6 +418,8 @@ export interface Task {
   offers?: "commit" | "report" | null;
   /** The required checks of its head, in a word (tasks.md 5.3). */
   ci?: "none" | "missing" | "running" | "passed" | "failed" | "unavailable";
+  /** A check that stands still, or a run that waits for a person (5.3). */
+  ciStanding?: Common_TaskCiStanding | null;
 }
 
 /** A question an agent put to the owner that has no answer yet. */

@@ -234,14 +234,52 @@ function CheckList(props: { label: string; items: CheckItem[] }) {
   );
 }
 
+/** What stands still beside the CI state, or waits for a person. */
+function StandingCheck(props: { standing: NonNullable<Task["ciStanding"]> }) {
+  const said = () => {
+    const { state, check, since, can_approve } = props.standing;
+    const at = text.at(since);
+    return state === "approval"
+      ? detail.standing.approval(check, at, can_approve === true)
+      : detail.standing[state](check, at);
+  };
+  return (
+    <p class="task-ended" data-standing={props.standing.state}>
+      <Badge tone="warn">{detail.standing.short[props.standing.state]}</Badge>
+      <span>{said()}</span>
+      <a href={props.standing.url} target="_blank" rel="noopener noreferrer">
+        {detail.standing.open}
+      </a>
+    </p>
+  );
+}
+
 function ChecksBody(props: { task: Task; checks: Checks | null }) {
+  return (
+    <>
+      <Show when={props.task.ciStanding}>
+        {(standing) => <StandingCheck standing={standing()} />}
+      </Show>
+      <CheckResults task={props.task} checks={props.checks} />
+    </>
+  );
+}
+
+function CheckResults(props: { task: Task; checks: Checks | null }) {
+  /** Then the line above says how the checks are, and "running" would deny it. */
+  const stalled = () => {
+    const state = props.task.ciStanding?.state;
+    return state === "not_started" || state === "no_change";
+  };
   return (
     <Show
       when={props.checks}
       fallback={
-        <p class="muted">
-          {props.task.ci ? detail.ciState[props.task.ci] : detail.checksNone}
-        </p>
+        <Show when={!stalled()}>
+          <p class="muted">
+            {props.task.ci ? detail.ciState[props.task.ci] : detail.checksNone}
+          </p>
+        </Show>
       }
     >
       {(checks) => (
@@ -312,11 +350,13 @@ function partLines(session: TeamSession, task: Task) {
                 : "",
             openBlocking(log ?? undefined),
           ),
-    checks: task.checks
-      ? detail.checkStatus[task.checks.status]
-      : task.ci
-        ? detail.ciShort[task.ci]
-        : detail.checksNone,
+    checks: task.ciStanding
+      ? detail.standing.short[task.ciStanding.state]
+      : task.checks
+        ? detail.checkStatus[task.checks.status]
+        : task.ci
+          ? detail.ciShort[task.ci]
+          : detail.checksNone,
     merge:
       failing > 0
         ? detail.failing(failing)
@@ -335,7 +375,12 @@ function firstAttention(session: TeamSession, task: Task): PartName {
   const log = task.reviewLog ?? legacyLog(task) ?? undefined;
   if (lastVerdict(task.reviewLog) === "changes" || openBlocking(log) > 0)
     return "review";
-  if (task.checks?.status === "failed" || task.ci === "failed") return "checks";
+  if (
+    task.checks?.status === "failed" ||
+    task.ci === "failed" ||
+    task.ciStanding
+  )
+    return "checks";
   if (task.step === "merge" && failingItems(task.merge) > 0) return "merge";
   return "path";
 }

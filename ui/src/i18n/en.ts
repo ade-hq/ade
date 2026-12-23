@@ -1608,6 +1608,7 @@ export const en = {
       approvals: "Permissions: actions in adehq",
       moves: "Blocked account moves",
       merges: "Ready to merge",
+      ci: "Checks that need you",
     },
     /** Said where the kind's rows would stand. */
     failed: {
@@ -1628,6 +1629,15 @@ export const en = {
     openDialogue: "Open dialogue",
     requestUnread: "Could not read the agent’s request.",
     openTask: "Open task",
+    /** Why a task's checks need the owner. */
+    ciNeeds: {
+      failed: "checks failed, neither the author nor the PM is running",
+      not_started:
+        "a check has not started, neither the author nor the PM is running",
+      no_change:
+        "a check stands still, neither the author nor the PM is running",
+      approval: "a run waits for your approval",
+    },
     /** The count in the left panel, as it is read out. */
     count: (count: number) => `Waiting for you: ${count}`,
     countFailed: (count: number) =>
@@ -2360,6 +2370,23 @@ export const en = {
         failed: "failed",
         unavailable: "GitHub not answering",
       } satisfies Record<NonNullable<Task["ci"]>, string>,
+      /** Beside the CI state while a check stands still (tasks.md 5.3). */
+      standing: {
+        short: {
+          not_started: "not started",
+          no_change: "no change",
+          approval: "waiting for approval",
+        } satisfies Record<NonNullable<Task["ciStanding"]>["state"], string>,
+        not_started: (check: string, at: string) =>
+          `The check ${check} has not started. Nothing has changed since ${at}.`,
+        no_change: (check: string, at: string) =>
+          `The check ${check} started, but nothing has changed since ${at}.`,
+        approval: (check: string, at: string, yours: boolean) =>
+          yours
+            ? `GitHub holds ${check} until you approve it, since ${at}.`
+            : `GitHub holds ${check} until a person approves it, since ${at}.`,
+        open: "Open on GitHub",
+      },
       mergeItems: "Merge conditions",
       mergeWhole: "Conditions for the whole merge",
       memberItems: (key: string) => `Conditions of task ${key}`,
