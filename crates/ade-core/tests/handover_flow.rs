@@ -1955,14 +1955,12 @@ mod account_relaunch {
         ok(&input);
     }
 
-    #[test]
-    fn a_rolled_back_move_names_the_draft_that_a_turn_of_the_clients_own_followed() {
-        if std::env::consts::OS != "linux" {
-            return;
-        }
-        let mut setup = MoveFixture::new();
+    /// Types one letter, reports what follows it, and returns what a move lost when it was rolled
+    /// back.
+    fn lost_after_typing(setup: &mut MoveFixture, reports: &[(&str, Value)]) -> Value {
         let tab = setup.started["terminal"].clone();
         let (mut controller, stream_id) = setup.fixture.attach(&tab);
+        thread::sleep(Duration::from_millis(5));
         let input = setup.fixture.core.request(
             &mut *controller,
             15,
@@ -1970,10 +1968,9 @@ mod account_relaunch {
             json!({"stream":stream_id,"expect_generation":1,"data":"eA=="}),
         );
         ok(&input);
-        let notice = json!({"session_id":setup.session,"prompt":NOTICE});
-        setup.fixture.report(&tab, "UserPromptSubmit", notice);
-        let end = json!({"session_id":setup.session});
-        setup.fixture.report(&tab, "Stop", end);
+        for (event, payload) in reports {
+            setup.fixture.report(&tab, event, payload.clone());
+        }
 
         let mut stream = setup.send(Uuid::now_v7(), 0);
         let target = setup.fixture.launch.recv_timeout(BOUND).unwrap();
@@ -1983,7 +1980,34 @@ mod account_relaunch {
         let reply = setup.fixture.core.read(&mut *stream);
         let details = &reply["error"]["details"];
         assert_eq!(details["outcome"], "rolled_back", "{reply}");
-        assert_eq!(details["lost"], json!(["prompt_input"]));
+        details["lost"].clone()
+    }
+
+    #[test]
+    fn a_rolled_back_move_names_the_draft_that_a_turn_of_the_clients_own_followed() {
+        if std::env::consts::OS != "linux" {
+            return;
+        }
+        let mut setup = MoveFixture::new();
+        let notice = json!({"session_id":setup.session,"prompt":NOTICE});
+        let end = json!({"session_id":setup.session});
+        let reports = [("UserPromptSubmit", notice), ("Stop", end)];
+        let lost = lost_after_typing(&mut setup, &reports);
+        assert_eq!(lost, json!(["prompt_input"]));
+    }
+
+    #[test]
+    fn a_rolled_back_move_names_a_line_typed_while_the_last_turn_ran() {
+        if std::env::consts::OS != "linux" {
+            return;
+        }
+        let mut setup = MoveFixture::new();
+        let tab = setup.started["terminal"].clone();
+        let prompt = json!({"session_id":setup.session,"prompt":"Fix the build"});
+        setup.fixture.report(&tab, "UserPromptSubmit", prompt);
+        let end = json!({"session_id":setup.session});
+        let lost = lost_after_typing(&mut setup, &[("Stop", end)]);
+        assert_eq!(lost, json!(["prompt_input"]));
     }
 
     #[test]

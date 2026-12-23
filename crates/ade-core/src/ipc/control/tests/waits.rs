@@ -269,6 +269,35 @@ async fn a_prompt_with_the_persons_words_after_a_notice_is_theirs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_during_the_persons_turn_leaves_it_theirs_and_after_a_cut_one_does_not() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let pm = Agent::start(&core, &mut owner, &project, &account, "pm").await;
+    let begins = |line: &str| {
+        pm.types(&core, line);
+        pm.report(&core, "UserPromptSubmit", json!({"prompt": line}));
+    };
+
+    begins("How is it going?");
+    pm.turn(&core, NOTICE);
+    assert_eq!(told(&core, TURN_ENDED), 1);
+    // Escape ends the person's turn without a `Stop`, so the next one is the client's.
+    begins("And the tests?");
+    pm.interrupted(&core, "stop");
+    pm.turn(&core, NOTICE);
+    assert_eq!(told(&core, TURN_ENDED), 1);
+    // So does an error. No turn is told after one, so the adapter has to say it.
+    begins("And the build?");
+    pm.report(&core, "StopFailure", json!({"error": "server_error"}));
+    pm.report(&core, "UserPromptSubmit", json!({"prompt": NOTICE}));
+    let shared = core.service().store_handle().unwrap();
+    let adapter = shared.lock().unwrap().claude_generation(&pm.terminal, 1);
+    assert!(adapter.unwrap().unwrap().client_turn());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limit_is_told_once_when_a_turn_the_client_began_fails_at_it_again() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;

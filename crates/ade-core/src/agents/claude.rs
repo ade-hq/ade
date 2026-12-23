@@ -597,11 +597,13 @@ impl Generation {
         use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
         let state = match event {
             Some("UserPromptSubmit") => {
-                if !super::client_began(report) {
+                let notice = super::client_began(report);
+                // A notice that comes while a turn runs leaves that turn as it was.
+                let joins = notice && matches!(self.binding.state, Running | WaitingApproval);
+                if !notice {
                     self.before_notice = None;
                     self.notice_limit = None;
-                } else if !matches!(self.binding.state, Running | WaitingApproval) {
-                    // A notice that comes while a turn runs does not make that turn the client's.
+                } else if !joins {
                     self.before_notice = Some(self.own_turn());
                     self.notice_limit = (self.binding.state == AtLimit).then(|| {
                         let limit = self.binding.limit.as_ref();
@@ -611,7 +613,9 @@ impl Generation {
                 }
                 self.first_prompt_submit
                     .get_or_insert(self.last_prompt_submit.unwrap_or(at));
-                self.last_prompt_submit = Some(at);
+                if !joins {
+                    self.last_prompt_submit = Some(at);
+                }
                 Running
             }
             Some("PermissionRequest") => WaitingApproval,

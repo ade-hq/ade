@@ -335,9 +335,11 @@ impl Agent {
             let mut activity = self.activity.lock().expect("agent activity poisoned");
             if begins {
                 let message = prompt_text(report);
-                let notice = message.filter(|_| client_began(report));
-                if !notice.is_some_and(|notice| activity.turns.woke(notice, typed)) {
-                    activity.turns.began(message, briefed, typed, now());
+                match message.filter(|_| client_began(report)) {
+                    // It came while another turn ran, and that one keeps who began it.
+                    Some(_) if !adapter.client_turn() => {}
+                    Some(notice) if activity.turns.woke(notice, typed) => {}
+                    _ => activity.turns.began(message, briefed, typed, now()),
                 }
                 return;
             }
