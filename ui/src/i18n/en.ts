@@ -477,7 +477,7 @@ export const en = {
         stale_hold: "This hold was replaced. Refresh the list and try again.",
       },
       repairHint:
-        "The policy on disk is invalid. Edit the release defaults below or paste a corrected policy, then save the repair.",
+        "The rules file is damaged. Below are adehq's default rules, not yours. Saving them removes project pauses, model bans and effort limits. Make a copy of the file first.",
       repair: "Save repair",
       conflict:
         "The saved policy changed while you were editing. Your draft is still here.",
