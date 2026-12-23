@@ -217,6 +217,25 @@ async function choose(field: Locator, name: string) {
   await expect(field.getByRole("combobox")).toHaveText(name);
 }
 
+/** From 1024 px the warning is under the row of fields and as wide as it. */
+async function expectAcross(
+  form: Locator,
+  warning: Locator,
+  field: Locator,
+  width: number,
+) {
+  if (width < 1024) return;
+  const [row, own, above] = await Promise.all(
+    [form.locator(".worktree-sandbox-row"), warning, field].map((one) =>
+      one.boundingBox(),
+    ),
+  );
+  expect(Math.abs(own!.x - row!.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(own!.width - row!.width)).toBeLessThanOrEqual(1);
+  expect(own!.width).toBeGreaterThan(above!.width);
+  expect(own!.y).toBeGreaterThanOrEqual(above!.y + above!.height);
+}
+
 const workerTab = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
 
 for (const language of ["ru", "en"] as const) {
@@ -285,7 +304,7 @@ for (const language of ["ru", "en"] as const) {
         await expect(choice).toHaveText(text.client);
         await expect(choice).toHaveAccessibleDescription("");
         // A warning, in the strip of a held role, not a muted hint.
-        const warning = field.locator(".role-permission-warning");
+        const warning = form.locator(".role-permission-warning");
         await expect(warning).toHaveCount(0);
         await choose(field, text.full);
         await expect(choice).toHaveAccessibleDescription(text.note);
@@ -293,6 +312,8 @@ for (const language of ["ru", "en"] as const) {
         await expect(warning).toHaveCSS("border-inline-start-width", "3px");
         await field.scrollIntoViewIfNeeded();
         await expect(field).toBeInViewport({ ratio: 1 });
+        await expect(warning).toBeInViewport({ ratio: 1 });
+        await expectAcross(form, warning, field, width);
         await frame(page, info, "start");
         await form
           .getByRole("button", { name: text.start, exact: true })
@@ -316,6 +337,12 @@ for (const language of ["ru", "en"] as const) {
         await expect(field.getByRole("combobox")).toHaveText(text.client);
         await choose(field, text.full);
         await field.scrollIntoViewIfNeeded();
+        await expectAcross(
+          form,
+          form.locator(".role-permission-warning"),
+          field,
+          width,
+        );
         await frame(page, info, "start-single");
         await form
           .getByRole("button", { name: text.startClaude, exact: true })
