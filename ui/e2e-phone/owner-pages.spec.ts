@@ -20,7 +20,7 @@ const text = {
     proposals: "Proposals",
     decisions: "Decisions",
     status: "Status",
-    waiting: "Waiting for you",
+    waiting: "Idle",
     round: "Round",
   },
   ru: {
@@ -30,7 +30,7 @@ const text = {
     proposals: "Предложения",
     decisions: "Решения",
     status: "Статус",
-    waiting: "Ждёт вас",
+    waiting: "Свободен",
     round: "Раунд",
   },
 } as const;
