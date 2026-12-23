@@ -703,7 +703,11 @@ pub(crate) fn dispatcher(
     {
         return Some(parent.holder.clone());
     }
-    match &assignment.by {
+    actor_holder(&assignment.by)
+}
+
+pub(crate) fn actor_holder(actor: &TaskActor) -> Option<TaskHolder> {
+    match actor {
         TaskActor::Role { role_id, .. } => Some(TaskHolder::Role {
             role_id: role_id.clone(),
         }),
