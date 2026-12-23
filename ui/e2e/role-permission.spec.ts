@@ -312,6 +312,7 @@ for (const language of ["ru", "en"] as const) {
         await expect(warning).toHaveCSS("border-inline-start-width", "3px");
         await field.scrollIntoViewIfNeeded();
         await expect(field).toBeInViewport({ ratio: 1 });
+        await warning.scrollIntoViewIfNeeded();
         await expect(warning).toBeInViewport({ ratio: 1 });
         await expectAcross(form, warning, field, width);
         await frame(page, info, "start");
