@@ -27,6 +27,8 @@ for (const locale of ["en-US", "ru-RU"]) {
       }, info) => {
         await page.addInitScript(
           ({ locale, editors }) => {
+            const callbacks = new Map<number, (message: unknown) => void>();
+            let nextCallback = 1;
             Object.assign(window, {
               isTauri: true,
               ADE_OPENED_FOLDERS: [],
@@ -36,6 +38,14 @@ for (const locale of ["en-US", "ru-RU"]) {
                 editorSupported: true,
               },
               __TAURI_INTERNALS__: {
+                transformCallback(callback: (message: unknown) => void) {
+                  const id = nextCallback++;
+                  callbacks.set(id, callback);
+                  return id;
+                },
+                unregisterCallback(id: number) {
+                  callbacks.delete(id);
+                },
                 async invoke(command: string, args: { folder: string }) {
                   if (command === "editor_options") return editors;
                   if (command === "window_maximized") return false;

@@ -1564,11 +1564,21 @@ for (const language of ["ru", "en"] as const) {
         ({ language, locale }) => {
           localStorage.setItem("ade.ui.language.v1", language);
           const opened: Record<string, unknown>[] = [];
+          const callbacks = new Map<number, (message: unknown) => void>();
+          let nextCallback = 1;
           Object.assign(window, {
             adePaletteEditor: { opened },
             isTauri: true,
             __ADE_DESKTOP__: { locale, ownFrame: true, editorSupported: true },
             __TAURI_INTERNALS__: {
+              transformCallback(callback: (message: unknown) => void) {
+                const id = nextCallback++;
+                callbacks.set(id, callback);
+                return id;
+              },
+              unregisterCallback(id: number) {
+                callbacks.delete(id);
+              },
               async invoke(command: string, args: Record<string, unknown>) {
                 if (command === "editor_options")
                   return [{ id: "code", label: "Visual Studio Code" }];
@@ -1683,11 +1693,21 @@ for (const language of ["ru", "en"] as const) {
         ({ language, locale }) => {
           localStorage.setItem("ade.ui.language.v1", language);
           const opened: Record<string, unknown>[] = [];
+          const callbacks = new Map<number, (message: unknown) => void>();
+          let nextCallback = 1;
           Object.assign(window, {
             adePaletteEditor: { opened },
             isTauri: true,
             __ADE_DESKTOP__: { locale, ownFrame: true, editorSupported: true },
             __TAURI_INTERNALS__: {
+              transformCallback(callback: (message: unknown) => void) {
+                const id = nextCallback++;
+                callbacks.set(id, callback);
+                return id;
+              },
+              unregisterCallback(id: number) {
+                callbacks.delete(id);
+              },
               async invoke(command: string, args: Record<string, unknown>) {
                 if (command === "editor_options")
                   return [{ id: "code", label: "Visual Studio Code" }];
