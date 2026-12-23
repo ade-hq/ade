@@ -824,6 +824,37 @@ async fn a_hold_keeps_the_line_back_until_it_is_over() {
     assert_no_launch(&core);
 }
 
+/// A session that already ran on the account goes on during the hold and uses up the new window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_used_up_during_a_hold_is_awaited_when_the_hold_is_over() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    hold(&core, &pair.project, &pair.first).await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    decided(&core, &role, &["account"]).await;
+    let next = now() - 5 * MINUTE;
+    five_hour(&core, &pair.first, (100, next), now() - 6 * MINUTE);
+    two_looks(&core).await;
+
+    write_hold(&store(&core), &pair.first.id, now() - 1);
+    two_looks(&core).await;
+    assert_eq!(awaited(&core, &role), Some((next, false)));
+    assert!(waits(&mut owner, &pair, &role).await.is_null());
+    assert_eq!(reasons(&core, &role), ["account"]);
+    assert_eq!(dialogue.told(), 0);
+
+    let after = (2, now() + 300 * MINUTE);
+    five_hour(&core, &pair.first, after, now() - MINUTE - 1000);
+    decided(&core, &role, &["account", "sent", "delivered"]).await;
+    assert_eq!(lines(&core, &role)[1].1, Some(next));
+    two_looks(&core).await;
+    assert_eq!(dialogue.told(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_refuses_the_restart_until_it_is_lifted() {
     if !has_a_probe() {
