@@ -24,7 +24,10 @@ fn serve_fixture() {
     );
     assert!(Path::new("lib/ollama/libfixture.so").is_file());
     if host_os() == HostOs::Windows {
-        assert_eq!(PathBuf::from(std::env::var_os("USERPROFILE").unwrap()), home);
+        assert_eq!(
+            PathBuf::from(std::env::var_os("USERPROFILE").unwrap()),
+            home
+        );
     } else {
         assert_eq!(std::env::var("PATH").as_deref(), Ok("/usr/bin:/bin"));
     }
