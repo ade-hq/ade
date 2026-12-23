@@ -25,7 +25,8 @@ jobs:
     name: Every Windows unit test
     if: github.repository == 'ade-hq/ade'
     runs-on: windows-2025
-    timeout-minutes: 150
+    # The four parts may take 140; the rest is for the setup and the comparison.
+    timeout-minutes: 170
     defaults:
       run:
         shell: bash

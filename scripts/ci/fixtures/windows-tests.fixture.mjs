@@ -364,7 +364,7 @@ test("the list is sorted and has no name twice", () => {
   assert.throws(() => readList("a_name_without_its_program\n"), /wrong/);
 });
 
-test("the workflow runs every part of `bun run test`", () => {
+test("the workflow runs every part of `bun run test` and always judges them", () => {
   const { scripts } = JSON.parse(
     readFileSync(new URL("package.json", root), "utf8"),
   );
@@ -375,7 +375,8 @@ test("the workflow runs every part of `bun run test`", () => {
   const { jobs } = parse(
     readFileSync(new URL(".github/workflows/windows-tests.yml", root), "utf8"),
   );
-  const { steps } = jobs["windows-tests"];
+  const job = jobs["windows-tests"];
+  const { steps } = job;
   for (const { id, script: name } of parts) {
     const step = steps.find(({ run }) => run?.includes(`bun run ${name} `));
     assert.ok(step, name);
@@ -384,4 +385,12 @@ test("the workflow runs every part of `bun run test`", () => {
     assert.ok(step.run.includes(`> out/${id}.exit`), name);
     if (name !== "test:ui") assert.ok(step.run.includes(" --no-fail-fast "));
   }
+  // The comparison always runs after them, and its failure fails the job.
+  const at = steps.findIndex(
+    ({ run }) => run === "node scripts/ci/windows-tests.mjs out",
+  );
+  assert.ok(at > steps.findLastIndex(({ run }) => run?.includes("| tee out/")));
+  assert.equal(steps[at].if, "always()");
+  assert.equal(steps[at]["continue-on-error"], undefined);
+  assert.equal(job["continue-on-error"], undefined);
 });
