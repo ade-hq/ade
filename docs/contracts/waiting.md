@@ -2,7 +2,7 @@
 
 One rule in the core says whether an agent's tab waits for the person. The notices follow it. The list and the number of Overview, the project's card, the project's overview and the single agent's page read it from the tab's optional field `waits` (`common.schema.json#/$defs/Waits`), and none of them reads the adapter's state for it (tasks.md 9.2). A core without the field gives them no waits. A new `reason` extends a closed list, so a reader that checks the older list can refuse the tab. `terminal.updated` comes when a wait begins, ends or gives way to the next, also when time alone did it.
 
-Questions by mail, proposals, approvals of role control, merges and CI are not states of a tab. They keep their own sources (tasks.md 9.2, control.md 10, owner-pages.md). So does a question that the agents did not answer among themselves, and a role that does not read what happened to its tasks: both reach the person by the steps of tasks.md 3.6, with a row and one notice, or with the row alone while the tab of the one who gave the task already waits for the person.
+Questions by mail, proposals, approvals of role control, merges and CI are not states of a tab. They keep their own sources (tasks.md 9.2, control.md 10, owner-pages.md). So does a question that the agents did not answer among themselves, and a role that does not read what happened to its tasks: both reach the person by the steps of tasks.md 3.6, with a row and one notice, or, for a role that does not read, with the row alone while its tab already waits for the person.
 
 ## 1. The wait
 
@@ -39,6 +39,8 @@ A limit after which work goes on without the person is not a wait:
 - In a terminal Claude Code often resumes at the reset. Its limit waits once it has confirmed idle, or 60 s after a reset that passed without it. In a managed dialogue (adapters.md 13.6) it does not resume by itself, so its limit waits at once, or by the rule of moves below.
 - While ADE moves the session there is no wait. Where the project has automatic moves on, the limit waits 60 s later, so that ADE's own move is tried first.
 
+A turn that Claude Code began by itself because a background command ended (tasks.md 2.4) can fail at the same limit. The limit then keeps its `id` and `since`, so the person is not told twice: its reset is the same, or neither is known. Event: a lead stands at its limit with its wait open, and a worker hands in. ADE-527.
+
 With `limit_reset` two rules join these. A limit in a managed dialogue does not wait when the core knows the reset and will send its line. And from the reset until the core has decided, at most 10 minutes, no new `limit` wait begins, so one reset gives one notice. Its words:
 
 | Place | Russian | English |
@@ -74,7 +76,7 @@ ADE types no message into a terminal (control.md 7.2). So the core compares what
 | Client | What it says | The person's |
 | --- | --- | --- |
 | Claude Code in a managed dialogue | nothing is needed: the core sends every message | a message from the composer |
-| Claude Code, Qwen Code | the message, as the turn begins (`UserPromptSubmit`) | the message is the last line typed, or Enter came in the 5 s before |
+| Claude Code, Qwen Code | the message, as the turn begins (`UserPromptSubmit`) | the message is the last line typed, or Enter came in the 5 s before. Never one that is nothing but `<task-notification>` blocks (tasks.md 2.4), and such a turn uses up no Enter (ADE-527) |
 | Antigravity | the same, with each model request (`PreInvocation`) | the same |
 | Codex | the messages, at the end (`agent-turn-complete`); the start, from the session's record | a message is the last line typed, or Enter came in the 5 s before the start |
 | OpenCode | no message; when the turn began | Enter came in the 5 s before |
@@ -101,9 +103,9 @@ Two rows of the person come from tasks.md 3.6 and have no `waits`. Their words a
 
 | Row | Begins | Goes when |
 | --- | --- | --- |
-| a question that nobody answered | 15 minutes after the PM was told, or 15 minutes after it was asked where no PM stands between | it is answered, or the asker's task ends or is taken back |
-| a role that does not read what happened to its tasks | the same two times, each counted from the end of the role's last turn; 60 minutes after the event also during a turn | the role has read it |
+| a question that nobody answered | at step 3 of tasks.md 3.6 | the question is no longer open |
+| a role that does not read what happened to its tasks | at step 3 of tasks.md 3.6, which also says how a turn of the role holds it back | the role has read it |
 
-When the tab of the one who gave the task has a wait of its own as the row begins, the person already has its row and notice. The new row then comes without a notice, and none follows later.
+When the tab of the role that does not read has a wait of its own as its row begins, the person already has that row and its notice. The new row then comes without a notice, and none follows later. A question always has its notice.
 
 A press on the notice opens the row, as in section 4.

@@ -85,7 +85,7 @@ Clients that sandbox their commands can block the socket. Codex's Linux sandbox 
 | 6 | The owner's approval is pending, denied or expired (section 5). | Run the same command again after the decision. |
 | 7 | No usable core: not running, too old, without role control (3.3), or the socket is blocked. | Tell the owner. |
 
-`ade event wait` (tasks 4.2) is the one exception: at its deadline it prints `deadline` and exits 0, because it runs for an hour in the background, where a client reports any other code as a failed command. `ade terminal wait` runs in front of a command that depends on it (`ade terminal wait x && …`), so it must not succeed without an event.
+`ade event wait` (tasks 4.2) is the one exception: at its deadline it prints `deadline` and exits 0, because it runs for an hour or, for a lead or PM, until an event in the background, where a client reports any other code as a failed command. `ade terminal wait` runs in front of a command that depends on it (`ade terminal wait x && …`), so it must not succeed without an event.
 
 When the connection breaks after a request with an `op_id`, `ade` reconnects and sends the same request with the same `op_id` (core-ipc 2.8) for up to 30 s, then exits 5. Every writing command prints its `op_id` on standard error before it sends the request. Event: the agent's client ends the command at its time limit while the core is still starting the worker, and the answer never reaches anybody.
 
@@ -543,11 +543,13 @@ A running generation of a role tab is at rest when nothing is queued, reserved o
 
 | Client | Evidence |
 | --- | --- |
-| Claude Code | `idle_confirmed_at` is set (adapters 6.1), and no input came after the later of the generation's last `UserPromptSubmit` report and its last `Stop` report. Claude Code sends the report behind it about 60 seconds after it finishes ([hooks, Notification](https://code.claude.com/docs/en/hooks#notification)). |
+| Claude Code | `idle_confirmed_at` is set (adapters 6.1), and no input came after the later of the generation's last `UserPromptSubmit` report and its last `Stop` report. Claude Code sends the report behind it about 60 seconds after it finishes ([hooks, Notification](https://code.claude.com/docs/en/hooks#notification)). A turn that Claude Code began by itself (below) does not move these two reports. |
 | Codex | None: never at rest. |
 | Qwen Code, Antigravity | None (adapters 6.4, 6.5): never at rest. |
 
 Input counts as a possible unsent draft only when it came after both reports. Keys typed during a turn, such as the answer to a permission dialog or Esc, are not a draft once that turn ended; a line typed after the turn ended still blocks. The stop and reap checks use this evidence. For example, a worker can finish a turn after the owner answers a permission dialog.
+
+A prompt that is nothing but `<task-notification>` blocks (tasks 2.4), and the end of the turn it began, do not move the point that input is compared with. The text a person had typed before is still in the line then, recorded with 2.1.357. Until ADE-527 the core takes it for sent, so a handover, a move or the closing of a finished tab can end the agent together with the draft, and a restart does not name the loss. Event: the owner types half a sentence into the lead's tab, and a worker hands in.
 
 The adapter classifies focus, mouse and keyboard input for the idle check in adapters 6.1. An idle or draft check governs lifecycle operations only. It grants no permission to deliver a message.
 
