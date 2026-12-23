@@ -1185,8 +1185,8 @@ for (const [language, width] of [
       {
         name: "cannot-start",
         installed: false,
-        result: "missing",
-        state: ru ? "Не найдено" : "Missing",
+        result: "cannotStart",
+        state: ru ? "Не запускается" : "Does not start",
         lines: [`Codex: ${program}`, cannotStart],
       },
     ]) {

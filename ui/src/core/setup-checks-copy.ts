@@ -1,5 +1,9 @@
 import type { Language } from "../strings";
-import type { SetupGitResult, SetupPlatform } from "./setup-checks";
+import type {
+  SetupClientResult,
+  SetupGitResult,
+  SetupPlatform,
+} from "./setup-checks";
 
 interface Copy {
   title: string;
@@ -13,7 +17,7 @@ interface Copy {
   git: string;
   clients: string;
   accounts: string;
-  state: Record<SetupGitResult | "checking", string>;
+  state: Record<SetupGitResult | SetupClientResult | "checking", string>;
   gitHelp: Record<SetupPlatform, string>;
   clientHelp: Record<SetupPlatform, string>;
   clientCannotStart: string;
@@ -42,6 +46,7 @@ export const setupCopy: Record<Language, Copy> = {
       checking: "Checking…",
       ready: "Found",
       missing: "Missing",
+      cannotStart: "Does not start",
       unavailable: "Unavailable",
       unknown: "Unknown",
       reportedReady: "Last reported available",
@@ -91,6 +96,7 @@ export const setupCopy: Record<Language, Copy> = {
       checking: "Проверяем…",
       ready: "Найдено",
       missing: "Не найдено",
+      cannotStart: "Не запускается",
       unavailable: "Недоступно",
       unknown: "Не удалось узнать",
       reportedReady: "Ранее был доступен",

@@ -12,16 +12,17 @@ import {
   setupPlatform,
   setupReads,
   type FoundProgram,
+  type SetupClientResult,
   type SetupGitResult,
   type SetupResult,
 } from "./setup-checks";
 import "./setup-checks.css";
 
 const copy = () => setupCopy[language()];
-type Result = SetupGitResult | "checking";
+type Result = SetupGitResult | SetupClientResult | "checking";
 type Results = {
   git: Result;
-  clients: SetupResult | "checking";
+  clients: SetupClientResult | "checking";
   accounts: SetupResult | "checking";
 };
 const checking: Results = {
@@ -211,12 +212,7 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
                   </>
                 )}
               </For>
-              <Show
-                when={
-                  state().clients === "missing" &&
-                  programs().every(({ starts }) => starts)
-                }
-              >
+              <Show when={state().clients === "missing"}>
                 <p class="muted">{copy().clientHelp[platform()]}</p>
               </Show>
               <Show when={needsWindowsHelp(state().clients)}>

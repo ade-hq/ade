@@ -9,6 +9,8 @@ import type {
 
 export type SetupPlatform = "linux" | "macos" | "windows" | "other";
 export type SetupResult = "ready" | "missing" | "unavailable" | "unknown";
+/** `cannotStart`: a client's program is there, and no client starts. */
+export type SetupClientResult = SetupResult | "cannotStart";
 export type SetupGitResult =
   SetupResult | "reportedReady" | "reportedUnavailable";
 type SetupRead = "core.status" | "account.detect" | "account.list";
@@ -52,15 +54,17 @@ export function reportedGit(
 }
 
 export function clientResult(
-  clients: readonly Pick<
+  clients: readonly (Pick<
     Common_AccountClientInfo,
     "installed" | "launch_available"
-  >[],
-): SetupResult {
+  > &
+    Partial<Pick<Common_AccountClientInfo, "program">>)[],
+): SetupClientResult {
   const launchable = clients.filter(
     (client) => client.launch_available !== false,
   );
   if (launchable.some((client) => client.installed)) return "ready";
+  if (launchable.some((client) => client.program)) return "cannotStart";
   if (launchable.length > 0) return "missing";
   return clients.length > 0 ? "unavailable" : "unknown";
 }
@@ -131,10 +135,10 @@ export function setupReads(
 ) {
   type AccountRead = Exclude<SetupRead, "core.status">;
   const { grants } = client.welcome;
-  function accountRead(
+  function accountRead<T extends SetupClientResult>(
     op: AccountRead,
-    read: () => Promise<SetupResult>,
-  ): Promise<SetupResult> {
+    read: () => Promise<T>,
+  ): Promise<T | SetupResult> {
     if (!offersAccounts(client) || !hasSetupGrant(grants, op))
       return Promise.resolve("unavailable");
     return read().catch(readFailure);
