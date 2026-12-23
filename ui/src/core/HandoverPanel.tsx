@@ -524,15 +524,26 @@ export function HandoverPanel(props: {
   const clientPrompts = press.hold(
     createClientPrompts({
       client: props.controls.client,
-      args: () =>
-        props.sandbox || planMode() === "loading" || launch.loading()
-          ? undefined
-          : {
-              client: client(),
-              project_id: props.controls.projectId(),
-              role_id: agent().role_id,
-              ...(account() ? { account_id: account() } : {}),
-            },
+      args: () => {
+        if (props.sandbox || planMode() === "loading" || launch.loading())
+          return undefined;
+        const start = {
+          client: client(),
+          project_id: props.controls.projectId(),
+          ...(account() ? { account_id: account() } : {}),
+        };
+        // The core answers a Codex role for its old session, and a new one takes nothing from it.
+        if (fresh() && client() === "codex" && account()) {
+          const worktree = props.terminal.worktree_id;
+          return {
+            ...start,
+            cwd: worktree
+              ? { kind: "worktree", worktree_id: worktree }
+              : { kind: "project" },
+          };
+        }
+        return { ...start, role_id: agent().role_id };
+      },
     }),
   );
   /**

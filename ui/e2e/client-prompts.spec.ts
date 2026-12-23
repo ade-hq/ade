@@ -22,6 +22,7 @@ import {
   agentRole,
   agentTerminal,
   ago,
+  keyAccount,
   mainAccount,
   roles,
   singleId,
@@ -133,6 +134,33 @@ const stoppedWorker = {
           control: { ...item.control!, launch: null },
         }
       : item,
+  ),
+};
+
+/** The same worker on Codex, with a session that can go on. */
+const stoppedCodex = {
+  terminals: stoppedWorker.terminals.map((tab): Common_Terminal =>
+    tab.id === workerTerminal
+      ? {
+          ...tab,
+          accounts: [
+            { client: "codex", account_id: keyAccount, resolved_by: "role" },
+          ],
+          agent: {
+            ...tab.agent!,
+            client: "codex",
+            session: {
+              ...tab.agent!.session,
+              client: "codex",
+              verification: "verified",
+              resumable: true,
+            },
+          },
+        }
+      : tab,
+  ),
+  roles: stoppedWorker.roles.map((item): Common_AdapterRole =>
+    item.id === workerRole ? { ...item, client: "codex" } : item,
   ),
 };
 
@@ -323,6 +351,43 @@ test.describe("what the client will ask, the rules of the line", () => {
         account_id: mainAccount,
         cwd: { kind: "project" },
       });
+  });
+
+  // Event: a Codex role goes on with the permission of its session, so the core cannot tell for the
+  // role. A replacement that starts a new session is a start like any other.
+  test("a replacement with a new Codex session is not asked about as the old one", async ({
+    page,
+  }) => {
+    await open(
+      page,
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+      stoppedCodex,
+    );
+    const header = page.locator(".project-terminals .role-tab-header");
+    await header
+      .getByRole("button", { name: ru.terminal.role.more, exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: ru.handover.menu, exact: true })
+      .click();
+    const form = header.getByRole("form", { name: ru.handover.title });
+    const asked = {
+      client: "codex",
+      project_id: teamId,
+      account_id: keyAccount,
+    };
+    await form
+      .getByRole("radio", { name: ru.handover.resume, exact: true })
+      .check();
+    await expect
+      .poll(() => lastQuestion(page))
+      .toEqual({ ...asked, role_id: workerRole });
+    await form
+      .getByRole("radio", { name: ru.handover.fresh, exact: true })
+      .check();
+    await expect
+      .poll(() => lastQuestion(page))
+      .toEqual({ ...asked, cwd: { kind: "project" } });
   });
 
   // Event: the core reads the client's version for the first time while the person presses.
