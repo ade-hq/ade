@@ -658,7 +658,7 @@ fn an_older_store_migrates_with_every_role_off() {
         .unwrap();
     let platform = fixture.machine.another_instance();
     (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
-    assert_eq!(fixture.count("PRAGMA user_version"), 33);
+    assert_eq!(fixture.count("PRAGMA user_version"), 34);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
     assert!(fixture.role_view(&role).get("recovery").is_none());
 
