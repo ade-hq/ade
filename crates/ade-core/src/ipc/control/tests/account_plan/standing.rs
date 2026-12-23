@@ -25,6 +25,8 @@ impl Vendor {
 
 /// The fixture's Claude, which also answers readings. Without figures its answer is unreadable.
 fn with_readings(core: &mut Core) -> Arc<Vendor> {
+    // A reading asks the client for its version in the person's home, which this machine lacks.
+    fs::create_dir_all(core.service().platform.paths.home()).unwrap();
     let vendor = Arc::new(Vendor::default());
     let (send, launches) = mpsc::channel();
     core.launches = launches;
