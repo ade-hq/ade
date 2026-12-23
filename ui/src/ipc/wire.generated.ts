@@ -3929,6 +3929,7 @@ export type Common_StoreInfo = {
     | "store_too_new"
     | "migration_failed"
     | "foreign"
+    | "locked"
     | "unavailable";
   schema_version: number | null;
   path: Common_AbsPath;

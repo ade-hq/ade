@@ -21,10 +21,12 @@ use crate::{
     homes::codex_process::Procs,
     ipc::{self, Authentication, Local},
     store::{Change, ProjectRecord},
-    supervisor::{Options, Service, StartError, dispatch_tests::FixtureShells, now, run_service},
+    supervisor::{
+        HELD_STORE_BOUND, Options, Service, StartError, dispatch_tests::FixtureShells, now,
+        run_service,
+    },
     wire::{
         agents::AdapterAgentMode,
-        common::CoreState,
         projects::{ProjectOrigin, ProjectState},
     },
 };
@@ -542,12 +544,21 @@ fn report(launch: &Value, session: &str, transcript: &std::path::Path) -> Value 
     }})
 }
 
-/// Event: the core starts again while the last connection of the one before it is still closing,
-/// and the store is free a second later. This records what the core does today, not what it
-/// should do: it never opens the store by itself, and only its next start does. A core that waits
-/// for the store turns the second half of this case round.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn today_a_core_started_on_a_held_store_stays_degraded_once_the_store_is_free() {
+/// How a closing connection holds the store. In WAL mode only the exclusive locking mode keeps
+/// readers out too.
+const CLOSING: &str = "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;";
+/// How a connection in the middle of a write holds it: others can still read.
+const WRITING: &str = "BEGIN IMMEDIATE;";
+
+fn hold_store(store: &Path, lock: &str) -> Connection {
+    let held = Connection::open(store).unwrap();
+    held.busy_timeout(BOUND).unwrap();
+    held.execute_batch(lock).unwrap();
+    held
+}
+
+/// A core that was ready once and has stopped, and its store.
+async fn stopped_core() -> (Core, PathBuf) {
     let mut core = Core::start(FakeContainment::Cgroup);
     drop(core.owner().await);
     let store = core
@@ -557,51 +568,134 @@ async fn today_a_core_started_on_a_held_store_stays_degraded_once_the_store_is_f
         .dirs()
         .state
         .join("ade.sqlite3");
+    stop_core(&mut core);
+    (core, store)
+}
+
+fn stop_core(core: &mut Core) {
     assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
     core.thread.take().unwrap().join().unwrap().unwrap();
-    let held = Connection::open(&store).unwrap();
-    held.busy_timeout(BOUND).unwrap();
-    // In WAL mode only the exclusive locking mode keeps readers out too, as a closing
-    // connection does.
-    held.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
-        .unwrap();
+}
 
+fn start_again(core: &mut Core) {
     let bin = core.root.path().canonicalize().unwrap().join("bin");
     let (service, thread) = Core::serve(core.machine.another_instance(), &bin, None, None);
     core.service = service;
     core.thread = Some(thread);
-    tokio::time::timeout(BOUND, async {
-        while core.service().status_data().core.state == CoreState::Starting {
+}
+
+async fn start_reaches(core: &Core, step: &str, within: Duration) {
+    let reached = tokio::time::timeout(within, async {
+        while !core.start_steps().contains(&format!("{step} at ")) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await
-    .unwrap();
+    .await;
+    assert!(
+        reached.is_ok(),
+        "no {step} in {within:?}: {}",
+        core.start_steps()
+    );
+}
+
+/// Event: the core starts again while the last connection of the one before it is still closing
+/// or writing, and the store is free a second later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_started_on_a_held_store_opens_it_once_it_is_free() {
+    let (mut core, store) = stopped_core().await;
+    for lock in [CLOSING, WRITING] {
+        let held = hold_store(&store, lock);
+        start_again(&mut core);
+        start_reaches(&core, "store.locked", BOUND).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let steps = core.start_steps();
+        assert!(
+            steps.starts_with("core Starting, store Opening; "),
+            "{steps}"
+        );
+        // A window that connects meanwhile sees a core that is starting.
+        let (mut window, welcome) = core.hello(core.owner_pid, None, FEATURES).await;
+        assert_eq!(welcome["core"]["state"], "starting");
+        let refused = window.req("project.list", json!({})).await;
+        assert_eq!(refused["error"]["code"], "not_ready", "{refused}");
+
+        drop(held);
+        drop(core.owner().await);
+        ok(&window.req("project.list", json!({})).await);
+        drop(window);
+        assert!(core.service().store_handle().is_some());
+        let steps = core.start_steps();
+        assert!(!steps.contains("core.degraded"), "{steps}");
+        stop_core(&mut core);
+    }
+}
+
+/// Event: another copy or program keeps the store open for longer than any core takes to close.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_store_held_beyond_the_bound_is_named_and_still_opens_without_a_restart() {
+    let (mut core, store) = stopped_core().await;
+    let held = hold_store(&store, CLOSING);
+    let started = std::time::Instant::now();
+    start_again(&mut core);
+    start_reaches(&core, "core.degraded", HELD_STORE_BOUND + BOUND).await;
+    assert!(started.elapsed() >= HELD_STORE_BOUND);
     let steps = core.start_steps();
     assert!(
-        steps.starts_with("core Degraded, store Unavailable; endpoint.serving at "),
+        steps.starts_with("core Degraded, store Locked; "),
         "{steps}"
     );
     assert!(steps.contains(", store.locked at "), "{steps}");
+    let (mut window, _) = core.hello(core.owner_pid, None, FEATURES).await;
+    let refused = window.req("project.list", json!({})).await;
+    assert_eq!(refused["error"]["code"], "store_unavailable", "{refused}");
+    assert_eq!(refused["error"]["details"], json!({"state": "locked"}));
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
     drop(held);
-    // The store is free: another connection can write.
-    Connection::open(&store)
-        .unwrap()
-        .execute_batch("BEGIN IMMEDIATE; COMMIT;")
-        .unwrap();
-    let until = tokio::time::Instant::now() + Duration::from_secs(3);
-    while tokio::time::Instant::now() < until {
-        let service = core.service();
-        assert_eq!(service.status_data().core.state, CoreState::Degraded);
-        assert!(service.store_handle().is_none());
-        drop(service);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    drop(core.owner().await);
+    ok(&window.req("project.list", json!({})).await);
+    assert!(core.service().store_handle().is_some());
+}
 
-    core.restart();
-    core.owner().await;
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_damaged_or_newer_store_is_answered_without_a_wait() {
+    let (mut core, store) = stopped_core().await;
+    let bytes = fs::read(&store).unwrap();
+    for state in ["Foreign", "StoreTooNew"] {
+        if state == "Foreign" {
+            fs::write(&store, vec![0x5a; bytes.len()]).unwrap();
+        } else {
+            fs::write(&store, &bytes).unwrap();
+            Connection::open(&store)
+                .unwrap()
+                .pragma_update(None, "user_version", 1_000_000)
+                .unwrap();
+        }
+        start_again(&mut core);
+        start_reaches(&core, "core.degraded", BOUND).await;
+        let steps = core.start_steps();
+        assert!(
+            steps.starts_with(&format!("core Degraded, store {state}; ")),
+            "{steps}"
+        );
+        assert!(steps.contains(", store.failed at "), "{steps}");
+        assert!(!steps.contains("store.locked"), "{steps}");
+        stop_core(&mut core);
+    }
+}
+
+/// Before the bound and after it, when the next try is seconds away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_the_wait_for_a_held_store_at_once() {
+    let (mut core, store) = stopped_core().await;
+    let _held = hold_store(&store, CLOSING);
+    for step in ["store.locked", "core.degraded"] {
+        start_again(&mut core);
+        start_reaches(&core, step, HELD_STORE_BOUND + BOUND).await;
+        stop_core(&mut core);
+        let steps = core.start_steps();
+        assert!(steps.contains(", store.closed at "), "{steps}");
+        assert!(!steps.contains("requests.drain_timeout"), "{steps}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

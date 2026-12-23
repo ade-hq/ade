@@ -244,7 +244,7 @@
                 "required": ["state"],
                 "properties": {
                   "state": {
-                    "enum": ["store_too_new", "migration_failed", "foreign", "unavailable"]
+                    "enum": ["store_too_new", "migration_failed", "foreign", "locked", "unavailable"]
                   }
                 }
               }
@@ -1821,7 +1821,7 @@
       "type": "object",
       "required": ["state", "schema_version", "path", "last_backup", "last_backup_missing"],
       "properties": {
-        "state": { "enum": ["opening", "migrating", "ok", "store_too_new", "migration_failed", "foreign", "unavailable"] },
+        "state": { "enum": ["opening", "migrating", "ok", "store_too_new", "migration_failed", "foreign", "locked", "unavailable"] },
         "schema_version": { "type": ["integer", "null"], "minimum": 0 },
         "path": { "$ref": "#/$defs/AbsPath" },
         "last_backup": { "oneOf": [{ "$ref": "#/$defs/AbsPath" }, { "type": "null" }] },

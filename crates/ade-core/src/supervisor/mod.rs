@@ -16,7 +16,7 @@ use std::{
     net::Ipv4Addr,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Condvar, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -52,6 +52,13 @@ const REQUEST_DRAIN: Duration = Duration::from_secs(1);
 /// How long shutdown waits for a stopped installer to finish its cleanup.
 const INSTALL_STOP_BOUND: Duration = Duration::from_secs(5);
 const DAILY_BACKUP_BUDGET: Duration = Duration::from_secs(20);
+/// How long a start waits for a store that another connection holds (core-ipc 6.2): the bound of a
+/// whole ordered stop with the default grace (1.5), so that it waits out any core still closing.
+/// The longest of 60 stops of a core in daily use took 3.2 s.
+pub(crate) const HELD_STORE_BOUND: Duration = Duration::from_secs(12);
+const HELD_STORE_PAUSE: Duration = Duration::from_millis(100);
+/// The pause between tries once the core has said that its store is held.
+const HELD_STORE_LATER_PAUSE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Options {
@@ -186,9 +193,12 @@ pub(crate) struct Service {
     pub(crate) recovery: duty::Duty,
     environment_reload: Mutex<()>,
     state: Mutex<CoreData>,
+    /// Wakes the opener that waits for a held store when the core stops.
+    state_changed: Condvar,
     // A blocking task can outlive the stop deadline. Keep the instance locked
-    // until every task using its store has dropped the service.
-    guard: InstanceGuard,
+    // until every such task has dropped the service and, as the store shares
+    // this guard, until the store's connection has closed.
+    guard: Arc<InstanceGuard>,
 }
 
 impl Service {
@@ -345,7 +355,8 @@ impl Service {
             recovery: duty::Duty::default(),
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
-            guard,
+            state_changed: Condvar::new(),
+            guard: Arc::new(guard),
         })
     }
 
@@ -412,6 +423,7 @@ impl Service {
         }
         self.hub
             .publish(SubscriptionData::CoreUpdated(state.clone()), None);
+        self.state_changed.notify_all();
         true
     }
 
@@ -521,6 +533,51 @@ impl Service {
         }
     }
 
+    /// Try a store that another connection holds until it opens or fails in another way, or give
+    /// None once the core stops. No try takes the holder's lock away or goes round it. After the
+    /// bound the core is degraded and says why, and the tries go on at a slower pace.
+    fn wait_for_store(&self) -> Option<Result<Store, StoreError>> {
+        self.trace("store.locked");
+        let since = Instant::now();
+        let mut pause = HELD_STORE_PAUSE;
+        loop {
+            let (state, _) = self
+                .state_changed
+                .wait_timeout_while(
+                    self.state.lock().expect("core state poisoned"),
+                    pause,
+                    |state| state.core.state != CoreState::Stopping,
+                )
+                .expect("core state poisoned");
+            if state.core.state == CoreState::Stopping {
+                return None;
+            }
+            let told = state.core.state == CoreState::Degraded;
+            drop(state);
+            match Store::open(self.platform.paths.as_ref(), &self.guard) {
+                Err(StoreError::Open { status, .. }) if status.state == StoreState::Locked => {
+                    if !told && since.elapsed() >= HELD_STORE_BOUND {
+                        pause = HELD_STORE_LATER_PAUSE;
+                        if self.set_state(CoreState::Degraded, Some(*status), None) {
+                            self.trace("core.degraded");
+                        }
+                    }
+                }
+                opened => {
+                    // Recovery follows, and until it ends the core is starting as in any start.
+                    if told && opened.is_ok() {
+                        let store = StoreInfo {
+                            state: StoreState::Opening,
+                            ..self.status_data().store
+                        };
+                        self.set_state(CoreState::Starting, Some(store), None);
+                    }
+                    return Some(opened);
+                }
+            }
+        }
+    }
+
     fn open(self: &Arc<Self>) -> Option<daily::DailyBackup> {
         if self.meetings.recover().is_err() {
             self.trace("meeting.recovery_failed");
@@ -530,9 +587,14 @@ impl Service {
         if self.usage.rates_invalid {
             self.trace("usage.rates_invalid");
         }
-        let opened = Store::open(self.platform.paths.as_ref(), &self.guard);
+        let mut opened = Store::open(self.platform.paths.as_ref(), &self.guard);
         let _ = self.reload_environment(false);
+        if matches!(&opened, Err(StoreError::Open { status, .. }) if status.state == StoreState::Locked)
+        {
+            opened = self.wait_for_store()?;
+        }
         let opened = opened.and_then(|mut store| {
+            store.hold_instance(self.guard.clone());
             store.set_profile_paths(self.platform.paths.clone());
             store.fence_admissions(self.lan.fence.clone());
             store.set_usage_sink(self.usage_sink());
@@ -571,7 +633,13 @@ impl Service {
                 }
             }
             Err(cause) => {
-                self.trace(store_failure(&cause));
+                // The error itself can name a path, so the trace says only whether another
+                // connection's lock caused it.
+                self.trace(if cause.busy() {
+                    "store.locked"
+                } else {
+                    "store.failed"
+                });
                 let status = match cause {
                     StoreError::Open { status, .. } => *status,
                     _ => StoreInfo {
@@ -585,24 +653,6 @@ impl Service {
                 None
             }
         }
-    }
-}
-
-/// The marker of a start that ends without its store. The error itself can name a path, so the
-/// trace says only whether another connection held the store.
-fn store_failure(cause: &StoreError) -> &'static str {
-    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
-    match cause {
-        StoreError::Open { cause, .. } => store_failure(cause),
-        StoreError::Sqlite(error)
-            if matches!(
-                error.sqlite_error_code(),
-                Some(DatabaseBusy | DatabaseLocked)
-            ) =>
-        {
-            "store.locked"
-        }
-        _ => "store.failed",
     }
 }
 
