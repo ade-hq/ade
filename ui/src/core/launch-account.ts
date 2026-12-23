@@ -85,6 +85,17 @@ export function shownAccount(
   return choice?.applies ? choice.account_id : preview?.next?.account_id;
 }
 
+/** The model and the effort of a role that waits: asked in the preview, then sent by the press. */
+export function namedArgs(role: {
+  model?: string | null;
+  effort?: string | null;
+}) {
+  return {
+    ...(role.model ? { model: role.model } : {}),
+    ...(role.effort ? { effort: role.effort } : {}),
+  };
+}
+
 /** What the press sends of the account it showed. */
 export function shownArgs(preview: LaunchPreview | undefined) {
   const account = shownAccount(preview);

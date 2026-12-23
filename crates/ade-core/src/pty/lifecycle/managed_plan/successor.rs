@@ -85,7 +85,7 @@ impl Pairs {
 }
 
 /// The level of a saved effort. The ones above the order count as its last.
-fn level(name: &str) -> Option<Effort> {
+pub(super) fn level(name: &str) -> Option<Effort> {
     match name {
         "ultracode" | "ultra" => Some(Effort::Max),
         name => effort(name),

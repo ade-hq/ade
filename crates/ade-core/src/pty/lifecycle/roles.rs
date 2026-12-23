@@ -860,6 +860,10 @@ impl Manager {
                     }
                     _ => None,
                 };
+                // A named model belongs to its client, as on a relaunch: a choice on another
+                // client waits for a start that can use it (accounts.md 3.4).
+                let chosen =
+                    chosen.filter(|(client, _)| args.model.is_none() || *client == args.client);
                 (plan.filter(|_| chosen.is_none()), chosen)
             } else {
                 (None, None)
@@ -871,12 +875,14 @@ impl Manager {
         // The account the person chose for the role goes before the plan, as if they named it now.
         let own_account;
         let args = if let Some((client, account)) = &chosen {
-            let same = *client == args.client;
+            let levels = client.definition().capabilities.effort_options;
+            let known = |effort: &String| levels.contains(&effort.as_str());
+            if *client != args.client && !args.effort.as_ref().is_none_or(known) {
+                return Err(invalid("/args/effort"));
+            }
             own_account = StartArgs {
                 client: *client,
                 account_id: Some(account.clone()),
-                model: args.model.clone().filter(|_| same),
-                effort: args.effort.clone().filter(|_| same),
                 ..args.clone()
             };
             &own_account
@@ -1220,7 +1226,15 @@ impl Manager {
                 })
                 .transpose()?
                 .flatten();
-            let request = super::managed_plan::new_start(&project.id, kind, role.session.is_none());
+            let model = args.model.as_deref();
+            let named = args.effort.as_deref();
+            let effort = super::managed_plan::asked_effort(&role, args.client, model, named)?;
+            let request = super::managed_plan::named_start(
+                &project.id,
+                kind,
+                role.session.is_none(),
+                (args.client, model, effort),
+            );
             let asked = {
                 let task = args.task.as_ref().map(|task| task.task_id.as_str());
                 let db = store.lock().expect("store poisoned");

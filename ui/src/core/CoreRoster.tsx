@@ -31,6 +31,7 @@ import {
   createLaunchPreview,
   isPaused,
   launchLine,
+  namedArgs,
   shownArgs,
 } from "./launch-account";
 import { ErrorMessage } from "./parts";
@@ -272,8 +273,7 @@ export function startWaitingRole(
       role: { key: role.key, title: role.title },
       client: role.client,
       cwd: { kind: "project" },
-      ...(role.model ? { model: role.model } : {}),
-      ...(role.effort ? { effort: role.effort } : {}),
+      ...namedArgs(role),
       ...shown,
     },
     undefined,
@@ -303,6 +303,7 @@ function WaitingRow(props: {
             project_id: props.controls.projectId(),
             role_id: props.role.id,
             session: "new",
+            ...namedArgs(props.role),
           }
         : undefined,
     version: () => [

@@ -175,6 +175,22 @@ impl Successor {
     }
 }
 
+/// What a start names (pick.md, "A start that names a model"). The kind's table gives the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    /// The client of the model. Without a model the table chooses the client too.
+    pub client: AccountClient,
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+    pub unbound_worker: bool,
+}
+
+impl Named {
+    fn asks_for(&self, client: AccountClient, model: &str) -> bool {
+        (self.model.as_deref()).is_none_or(|named| client == self.client && model == named)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
     New {
@@ -189,6 +205,7 @@ pub enum Intent {
     Continue(Prior),
     Retry(Prior, Failure),
     Successor(Successor),
+    Named(Named),
 }
 
 /// An account this task stopped on at its limit.
@@ -218,7 +235,28 @@ impl Request {
         match &self.intent {
             Intent::Continue(prior) | Intent::Retry(prior, _) => Some(prior),
             Intent::Successor(successor) => Some(&successor.prior),
-            Intent::New { .. } | Intent::Override { .. } => None,
+            Intent::New { .. } | Intent::Override { .. } | Intent::Named(_) => None,
+        }
+    }
+
+    /// The models that an agent already runs on or that a start names. ADE's own list of models
+    /// does not limit them.
+    pub(crate) fn models(&self) -> impl Iterator<Item = (AccountClient, &str)> {
+        let named = match &self.intent {
+            Intent::Named(named) => named.model.as_deref().map(|model| (named.client, model)),
+            _ => None,
+        };
+        let own = self.pairs().iter();
+        own.map(|pair| (pair.client, pair.model.as_str()))
+            .chain(named)
+    }
+
+    /// A worker without a task or a session, which the plan can place anywhere.
+    fn unbound_worker(&self) -> bool {
+        match &self.intent {
+            Intent::New { unbound_worker } => *unbound_worker,
+            Intent::Named(named) => named.unbound_worker,
+            _ => false,
         }
     }
 
@@ -1296,9 +1334,13 @@ impl Pick<'_> {
             return Err(refusal);
         }
         let table = |kind| -> Vec<Row> {
-            (self.policy.options(&self.request.project_id, kind).iter())
-                .map(|option| self.row(kind, option, false))
-                .collect()
+            let options = self.policy.options(&self.request.project_id, kind).iter();
+            match intent {
+                Intent::Named(named) => self.named_rows(named, kind, options),
+                _ => options
+                    .map(|option| self.row(kind, option, false))
+                    .collect(),
+            }
         };
         let usable = |rows: &[Row]| rows.iter().any(|row| row.usable);
         // The fallback is consulted once, and only when risk or retry strength leaves nothing.
@@ -1312,6 +1354,16 @@ impl Pick<'_> {
             }
             Intent::Retry(_, Failure::Model) if !usable(&rows) => return Err("no_stronger_option"),
             Intent::New { .. } | Intent::Retry(..) => return Ok(rows),
+            Intent::Named(named) => {
+                if let Some(model) = named.model.as_ref().filter(|_| rows.is_empty()) {
+                    rows.push(self.unlisted(&Tuple {
+                        client: named.client,
+                        model: model.clone(),
+                        effort: named.effort,
+                    }));
+                }
+                return Ok(rows);
+            }
             Intent::Override { tuple, .. } => (tuple, None),
             Intent::Continue(prior) if prior.tuple.effective().is_none() => {
                 return Err("effort_unknown");
@@ -1331,18 +1383,48 @@ impl Pick<'_> {
                 "unlisted_tuple"
             });
         }
+        let mut row = self.unlisted(wanted);
+        row.item.tier = tier;
+        rows.push(row);
+        Ok(rows)
+    }
+
+    /// A tuple that the kind's table does not have.
+    fn unlisted(&self, tuple: &Tuple) -> Row {
         let option = PickOption {
-            client: wanted.client,
-            model: wanted.model.clone(),
+            client: tuple.client,
+            model: tuple.model.clone(),
             tier: 0,
-            effort: wanted.effort,
+            effort: tuple.effort,
             risk: vec![self.risk],
             while_lasts: false,
         };
         let mut row = self.row(self.kind, &option, false);
-        row.item.tier = tier;
-        rows.push(row);
-        Ok(rows)
+        row.item.tier = None;
+        row
+    }
+
+    /// The table's options for what a start names. The named model stands for any risk, and the
+    /// named effort takes the place of the option's own.
+    fn named_rows<'p>(
+        &self,
+        named: &Named,
+        kind: Kind,
+        options: impl Iterator<Item = &'p PickOption>,
+    ) -> Vec<Row> {
+        let mut rows: Vec<Row> = Vec::new();
+        for option in options.filter(|option| named.asks_for(option.client, &option.model)) {
+            let mut option = option.clone();
+            option.effort = named.effort.or(option.effort);
+            if named.model.is_some() {
+                option.risk = vec![self.risk];
+            }
+            let row = self.row(kind, &option, false);
+            if rows.iter().all(|kept| kept.item.tuple != row.item.tuple) {
+                rows.push(row);
+            }
+        }
+        rows
     }
 
     /// The agent's own pairs before the table, which does not offer them a second time.
@@ -1732,12 +1814,7 @@ impl Pick<'_> {
     /// A Claude subscription of this pool that can take the tuple and has used less than half of
     /// its week. New workers alone look for one, and only a nearly used week gives way to it.
     fn week_spare(&self, group: &[Placed<'_>]) -> Option<(String, f64)> {
-        if !matches!(
-            self.request.intent,
-            Intent::New {
-                unbound_worker: true
-            }
-        ) {
+        if !self.request.unbound_worker() {
             return None;
         }
         group.iter().find_map(|(_, account, item)| {
@@ -1753,7 +1830,9 @@ impl Pick<'_> {
                 tuple, account_id, ..
             } => (tuple, account_id.as_ref()),
             Intent::Continue(prior) => (&prior.tuple, None),
-            Intent::New { .. } | Intent::Retry(..) | Intent::Successor(_) => return None,
+            Intent::New { .. } | Intent::Retry(..) | Intent::Successor(_) | Intent::Named(_) => {
+                return None;
+            }
         };
         if !item.is(tuple) {
             return Some("tuple_not_requested");
@@ -1988,12 +2067,9 @@ impl Pick<'_> {
     /// it to the kinds that stay.
     fn claude_reserve(&self) -> Option<Reserve> {
         let rule = &self.policy.claude_reserve;
-        let Intent::New {
-            unbound_worker: true,
-        } = self.request.intent
-        else {
+        if !self.request.unbound_worker() {
             return None;
-        };
+        }
         if !rule.enabled || rule.stay_kinds.contains(&self.kind) {
             return None;
         }

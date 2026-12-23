@@ -644,18 +644,19 @@ impl Press {
             .source
             .as_ref()
             .map(|source| source.account_id.as_str());
-        let Some(model) = &self.model else {
-            return match source {
-                Some(source) => successor(store, &self.role, kind, source),
-                None => {
-                    let unbound = self.role.session.is_none();
-                    Ok(new_start(&self.role.project_id, kind, unbound))
-                }
-            };
-        };
         let client = self.client.unwrap_or(self.role.client);
-        let same = client == self.role.client;
         let named = self.effort.as_deref();
+        let Some(source) = source else {
+            let model = self.model.as_deref();
+            let effort = asked_effort(&self.role, client, model, named)?;
+            let unbound = self.role.session.is_none();
+            let asked = (client, model, effort);
+            return Ok(named_start(&self.role.project_id, kind, unbound, asked));
+        };
+        let Some(model) = &self.model else {
+            return successor(store, &self.role, kind, source);
+        };
+        let same = client == self.role.client;
         Ok(exact(
             &self.role.project_id,
             kind,
@@ -682,9 +683,9 @@ fn no_room_there(account: &str, cause: &super::super::Failure) -> Option<OwnAcco
     })
 }
 
-/// A request for one model, whether or not the project's table lists it: the plan picks only the
+/// The session on one model, whether or not the project's table lists it: the plan picks only the
 /// account. The owner's limits on models and effort still count.
-fn exact(project: &str, kind: Kind, mut tuple: pick::Tuple, source: Option<&str>) -> pick::Request {
+fn exact(project: &str, kind: Kind, mut tuple: pick::Tuple, source: &str) -> pick::Request {
     if tuple.effective().is_none() {
         // The effort the picker pins for a model without one.
         tuple.effort = Some(Effort::Medium);
@@ -701,14 +702,11 @@ fn exact(project: &str, kind: Kind, mut tuple: pick::Tuple, source: Option<&str>
             needs: BTreeSet::new(),
             tuple,
             tier: None,
-            account_id: source.unwrap_or_default().into(),
-            session_verified: source.is_some(),
+            account_id: source.into(),
+            session_verified: true,
         }),
-        // The session's own account is not a candidate here, so with a session it is a move.
-        purpose: match source {
-            Some(_) => pick::Purpose::Move,
-            None => pick::Purpose::Start,
-        },
+        // The session's own account is not a candidate here, so it is a move.
+        purpose: pick::Purpose::Move,
         ..request
     }
 }
@@ -731,12 +729,9 @@ pub(in crate::pty::lifecycle) fn again(
     };
     let excluded = others(&plan, account);
     let (kind, review) = active_route(db, role)?;
-    let tuple = pick::Tuple {
-        client: to.client,
-        model: model.clone(),
-        effort: to.effort.as_deref().and_then(effort),
-    };
-    let request = exact(&role.project_id, kind, tuple, None);
+    let level = to.effort.as_deref().and_then(effort);
+    let asked = (to.client, Some(model.as_str()), level);
+    let request = named_start(&role.project_id, kind, false, asked);
     let scan = Scan {
         excluded,
         refresh: true,
