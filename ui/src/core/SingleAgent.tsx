@@ -431,7 +431,7 @@ export function AgentIdle(props: {
           onClick={() => {
             const opening = !shown();
             setShown(opening);
-            // Keep the submit button focused while history loads.
+            // Keep the submit button focused while history or the account loads.
             if (opening)
               onSettled(() =>
                 (
@@ -1258,11 +1258,9 @@ export function StartForm(props: {
           <button
             type="submit"
             class="primary"
-            disabled={
-              busy() || Boolean(blocked()) || sandboxBlocked() || naming()
-            }
-            aria-disabled={past.loading() ? "true" : undefined}
-            aria-busy={past.loading() ? "true" : undefined}
+            disabled={busy() || Boolean(blocked()) || sandboxBlocked()}
+            aria-disabled={past.loading() || naming() ? "true" : undefined}
+            aria-busy={past.loading() || naming() ? "true" : undefined}
             aria-describedby={blocked() ? ids.reason : undefined}
           >
             <ClientMark client={client()} />
