@@ -67,12 +67,23 @@ fn service(
     config: PlatformConfig,
     run: impl FnOnce(Platform) -> Result<(), StartError>,
 ) -> ExitCode {
+    // Only the service logs; the command and the launchers keep their own output (logging.md 2.4).
+    ade_core::log::init();
+    tracing::info!(version = %ade_platform::build_id(), "core starting");
     match ade_platform::native(config)
         .map_err(StartError::platform)
         .and_then(run)
     {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            tracing::info!(version = %ade_platform::build_id(), "core stopped");
+            ExitCode::SUCCESS
+        }
         Err(error) => {
+            tracing::error!(
+                version = %ade_platform::build_id(),
+                exit_status = error.exit_status(),
+                "core stopped"
+            );
             eprintln!("{error}");
             ExitCode::from(error.exit_status())
         }

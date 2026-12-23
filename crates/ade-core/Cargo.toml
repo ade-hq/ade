@@ -73,6 +73,10 @@ toml = "=1.2.3"
 # Codex config.toml keys written in place (docs/contracts/homes.md 1.8): the client's other tables,
 # comments and layout stay.
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+# Core and platform logs on stderr, which reaches the journal under the systemd user unit
+# (logging.md 2). Text lines only, no ANSI colours.
+tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std"] }
 # The LAN listener (core IPC 4.7) and the test loopback carrier need the synchronous handshake and
 # plain WebSockets.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

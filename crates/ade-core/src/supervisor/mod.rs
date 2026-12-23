@@ -1096,6 +1096,7 @@ pub(crate) fn run_service(
         .notify_ready()
         .map_err(StartError::platform)?;
     service.trace("endpoint.serving");
+    tracing::info!("IPC listener ready");
     serving(&service);
 
     let io = Acceptors {
