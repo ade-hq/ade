@@ -91,6 +91,16 @@ describe("the room for new agents", () => {
     expect(roomText(full, account([], 93))).toBe(trace);
   });
 
+  test("is none at the vendor's own end, where full mode has no reasons", () => {
+    const said = (fields: Partial<Common_UsageLimitWindow>) =>
+      roomText(week(fields), {
+        pace: { mode: "full", until: at, reasons: [] },
+      });
+    expect(said({ used_percent: 100, room_percent: 0 })).toBe(words.noRoom);
+    expect(said({ reached: true, room_percent: 0 })).toBe(words.noRoom);
+    expect(said({ used_percent: 99.9, room_percent: 0.1 })).toBe(trace);
+  });
+
   test("is not said by a core that does not know it", () => {
     expect(roomText(week(), {})).toBeNull();
   });

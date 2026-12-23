@@ -185,11 +185,15 @@ export function roomText(
 ): string | null {
   const room = window.room_percent;
   if (room === undefined) return null;
+  const used = window.used_percent ?? 0;
+  // The vendor's own end and the ceiling stop starts without a reason.
   const stopped =
+    window.reached ||
+    used >= Math.min(100, ceiling?.limit_percent ?? 100) ||
     (pace?.reasons ?? []).some(
       (reason) =>
         reason.window === window.name && stops.includes(reason.reason),
-    ) || (window.used_percent ?? 0) >= (ceiling?.limit_percent ?? Infinity);
+    );
   if (stopped) return limits.pace.noRoom;
   return limits.pace.room(
     room < 1 ? `< ${strings.percentOf(1)}` : strings.percentOf(room),
