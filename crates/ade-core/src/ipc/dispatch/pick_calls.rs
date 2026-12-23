@@ -1,6 +1,6 @@
 //! Pick management calls. Launch admission uses the store's pick records directly.
 
-use std::{collections::BTreeSet, fs};
+use std::{collections::BTreeSet, fs, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -29,11 +29,15 @@ const MAX_HOLD_MS: i64 = 30 * 86_400_000;
 
 pub(super) fn dispatch(
     service: &Service,
-    store: &mut Store,
+    handle: &Mutex<Store>,
     caller: &Caller,
     request: &Request,
     receipt: Option<&Receipt>,
 ) -> Result<JsonObject> {
+    if let Request::PickExceptionRecord(call) = request {
+        return record(service, handle, caller, required(receipt)?, &call.args);
+    }
+    let store = &mut *handle.lock().expect("store poisoned");
     if let Some(reply) = receipt.map(|r| r.check(store)).transpose()?.flatten() {
         return Ok(reply);
     }
@@ -75,9 +79,6 @@ pub(super) fn dispatch(
         }
         Request::PickHoldSet(call) => set(service, store, caller, required(receipt)?, &call.args),
         Request::PickHoldLift(call) => lift(store, caller, required(receipt)?, &call.args),
-        Request::PickExceptionRecord(call) => {
-            record(service, store, caller, required(receipt)?, &call.args)
-        }
         Request::PickHistory(call) => {
             live_project(store, &call.args.project_id)?;
             store
@@ -398,20 +399,33 @@ fn lift(
 
 fn record(
     service: &Service,
-    store: &mut Store,
+    handle: &Mutex<Store>,
     caller: &Caller,
     receipt: &Receipt,
     args: &ExceptionArgs,
 ) -> Result<JsonObject> {
-    live_project(store, &args.project_id)?;
-    let said_at = parse_limit_timestamp(&args.said_at)
-        .filter(|at| *at <= now())
-        .ok_or_else(|| invalid("said_at", "invalid_or_future_time"))?;
-    if args.owner_words.trim().is_empty() {
-        return Err(invalid("owner_words", "required"));
+    let (said_at, input) = {
+        let store = handle.lock().expect("store poisoned");
+        if let Some(reply) = receipt.check(&*store)? {
+            return Ok(reply);
+        }
+        live_project(&store, &args.project_id)?;
+        let said_at = parse_limit_timestamp(&args.said_at)
+            .filter(|at| *at <= now())
+            .ok_or_else(|| invalid("said_at", "invalid_or_future_time"))?;
+        if args.owner_words.trim().is_empty() {
+            return Err(invalid("owner_words", "required"));
+        }
+        (said_at, service.pick_tuple_input(&store, args))
+    };
+    let evidence = input.and_then(|input| service.read_pick_tuple(input, &args.tuple));
+    let store = &mut *handle.lock().expect("store poisoned");
+    if let Some(reply) = receipt.check(store)? {
+        return Ok(reply);
     }
+    live_project(store, &args.project_id)?;
     if !service
-        .supports_pick_tuple(store, &args.tuple)
+        .pick_tuple_is_current(store, args, evidence.map_err(|_| internal())?)
         .map_err(|_| internal())?
     {
         return Err(invalid("tuple", "unsupported_tuple"));
@@ -659,6 +673,136 @@ mod tests {
         common::AuthScheme,
         pick::ReplaceArgs,
     };
+
+    #[test]
+    fn qwen_exception_replays_after_its_scoped_catalogue_becomes_unavailable() {
+        use crate::{
+            usage::fixture::{AccountSpec, Fixture},
+            wire::accounts::{
+                AccountClient, AccountKind, AccountProjectEntry, AccountProjectSettings,
+            },
+        };
+
+        let fixture = Fixture::new();
+        let service = &fixture.service;
+        fs::create_dir_all(service.platform.paths.home()).unwrap();
+        let mut account = AccountSpec::new("qwen-pick", AccountClient::QwenCode, 0);
+        account.kind = AccountKind::ApiKey;
+        fixture.account(account);
+        fixture.project("qwen-pick-project", 0, false);
+        let handle = service.store_handle().unwrap();
+        handle
+            .lock()
+            .unwrap()
+            .replace_project_accounts(&AccountProjectSettings {
+                project_id: "qwen-pick-project".into(),
+                auto_move: false,
+                limit_share_percent: None,
+                allowed: vec![AccountProjectEntry {
+                    account_id: "qwen-pick".into(),
+                    client: Some(AccountClient::QwenCode),
+                    spend_cap: None,
+                }],
+            })
+            .unwrap();
+        let (home, cwd) = fixture.with(|store| {
+            (
+                store.account("qwen-pick").unwrap().unwrap().canonical,
+                store
+                    .project("qwen-pick-project")
+                    .unwrap()
+                    .unwrap()
+                    .canonical_path,
+            )
+        });
+        fs::write(
+            home.as_path().join("settings.json"),
+            json!({
+                "security": {"auth": {"selectedType": "openai"}},
+                "model": {"name": "fixture-offline/qwen"},
+                "modelProviders": {"openai": [{"id": "fixture-offline/qwen"}]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let args = ExceptionArgs {
+            project_id: "qwen-pick-project".into(),
+            start_op_id: Uuid::now_v7().to_string(),
+            tuple: pick::Tuple {
+                client: AccountClient::QwenCode,
+                model: "fixture-offline/qwen".into(),
+                effort: None,
+            },
+            owner_words: "Use the fixture model".into(),
+            said_at: timestamp(now()),
+        };
+        let principal = crate::ipc::owner_principal(AuthScheme::Peer);
+        let make_receipt = |op: Uuid, args: &ExceptionArgs| {
+            crate::ipc::receipts::request(
+                &principal,
+                Uuid::now_v7().to_string(),
+                "pick.exception.record",
+                &op.to_string(),
+                &object(args),
+            )
+            .unwrap()
+        };
+        let op = Uuid::now_v7();
+        let receipt = make_receipt(op, &args);
+        let submit = |receipt: &Receipt, args: &ExceptionArgs| {
+            record(service, &handle, &Caller::Owner, receipt, args)
+        };
+        let mut with_effort = args.clone();
+        with_effort.tuple.effort = Some(pick::Effort::High);
+        let unsupported =
+            submit(&make_receipt(Uuid::now_v7(), &with_effort), &with_effort).unwrap_err();
+        assert_eq!(unsupported.code, ErrorCode::InvalidArgument);
+        assert_eq!(unsupported.details["pointer"], "/args/tuple");
+        let recorded = submit(&receipt, &args).unwrap();
+        assert!(recorded["exception_id"].is_string());
+
+        let input = fixture
+            .with(|store| service.pick_tuple_input(store, &args))
+            .unwrap();
+        let proof = service.read_pick_tuple(input, &args.tuple).unwrap();
+        let workspace = cwd.as_path().join(".qwen");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(workspace.join("settings.json"), "{}").unwrap();
+        assert!(
+            !fixture
+                .with(|store| service.pick_tuple_is_current(store, &args, proof))
+                .unwrap()
+        );
+        assert_eq!(submit(&receipt, &args).unwrap(), recorded);
+
+        let mut new_start = args.clone();
+        new_start.start_op_id = Uuid::now_v7().to_string();
+        let unsupported =
+            submit(&make_receipt(Uuid::now_v7(), &new_start), &new_start).unwrap_err();
+        assert_eq!(unsupported.code, ErrorCode::InvalidArgument);
+        assert_eq!(unsupported.details["pointer"], "/args/tuple");
+        assert_eq!(
+            submit(&make_receipt(op, &new_start), &new_start)
+                .unwrap_err()
+                .code,
+            ErrorCode::OpIdConflict
+        );
+
+        let release = ActivePolicy::release();
+        let row = release
+            .kinds
+            .values()
+            .flatten()
+            .find(|row| row.client == AccountClient::Codex)
+            .unwrap();
+        new_start.tuple = pick::Tuple {
+            client: row.client,
+            model: row.model.clone(),
+            effort: row.effort,
+        };
+        let released = submit(&make_receipt(Uuid::now_v7(), &new_start), &new_start).unwrap();
+        assert!(released["exception_id"].is_string());
+    }
 
     #[test]
     fn pick_policy_rejects_stale_replacement_and_replays_after_reopen() {

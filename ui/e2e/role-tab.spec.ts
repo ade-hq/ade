@@ -141,7 +141,8 @@ function coreBridge({
   /** The details of the `account_unusable` refusal `agent.relaunch` answers with. */
   relaunchRefusal?: object;
   modelWithoutEffort?: boolean;
-  catalogState?: "current" | "refreshing" | "offline" | "built-in";
+  catalogState?:
+    "current" | "refreshing" | "offline" | "built-in" | "configured";
   terminalSnapshot?: string;
   worktreeSandbox?: boolean;
 }) {
@@ -423,8 +424,10 @@ function coreBridge({
                 const refreshing = frame.op === "account.model_options_refresh";
                 if (refreshing && catalogState === "refreshing") break;
                 if (!refreshing) modelOptionsReads++;
-                const builtIn =
-                  catalogState === undefined || catalogState === "built-in";
+                const builtIn = catalogState === "built-in";
+                const configured =
+                  catalogState === undefined || catalogState === "configured";
+                const remote = !builtIn && !configured;
                 const accountId =
                   (frame.args as { account_id?: string }).account_id ??
                   accounts?.[0]?.id ??
@@ -433,18 +436,38 @@ function coreBridge({
                 reply(frame.id, {
                   default_model: "claude-opus-5-5",
                   models: [
+                    ...(!builtIn
+                      ? [
+                          {
+                            id: "opus",
+                            output_micros_per_mtok: null,
+                            efforts:
+                              catalogState === "current" ? ["high"] : null,
+                          },
+                        ]
+                      : []),
                     {
                       id: "claude-opus-5-5",
                       output_micros_per_mtok: 25_000_000,
-                      efforts: null,
+                      efforts: catalogState === "current" ? ["low"] : null,
                     },
                     {
                       id: "claude-sonnet-5-5",
                       output_micros_per_mtok: 15_000_000,
                       efforts: modelWithoutEffort ? [] : null,
                     },
-                    ...(catalogState
+                    ...(remote
                       ? [
+                          {
+                            id: "opus[1m]",
+                            output_micros_per_mtok: null,
+                            efforts: [],
+                          },
+                          {
+                            id: "opusplan",
+                            output_micros_per_mtok: null,
+                            efforts: [],
+                          },
                           {
                             id: "unpriced-fixture",
                             display_name: "Unpriced model",
@@ -457,12 +480,16 @@ function coreBridge({
                   efforts: ["low", "medium", "high", "xhigh", "max"],
                   catalog: {
                     account_id: accountId,
-                    account_kind: builtIn ? "subscription" : "api_key",
-                    source: builtIn ? "ade_builtin" : "vendor_api",
-                    fetched_at: builtIn ? null : "2026-12-17T15:37:00.000Z",
-                    stale_at: builtIn ? null : "2026-12-17T15:42:00.000Z",
+                    account_kind: remote ? "api_key" : "subscription",
+                    source: remote
+                      ? "vendor_api"
+                      : builtIn
+                        ? "ade_builtin"
+                        : "configured",
+                    fetched_at: remote ? "2026-12-17T15:37:00.000Z" : null,
+                    stale_at: remote ? "2026-12-17T15:42:00.000Z" : null,
                     published_on: builtIn ? "2026-12-17" : null,
-                    refreshable: !builtIn,
+                    refreshable: remote,
                     status:
                       catalogState === "offline"
                         ? "offline"
@@ -2613,7 +2640,10 @@ test.describe("account move", () => {
       await restart.getByRole("combobox", { name: "Модель" }).click();
       await restart
         .getByRole("listbox", { name: "Модель" })
-        .getByRole("option", { name: "По умолчанию", exact: true })
+        .getByRole("option", {
+          name: "По умолчанию · Claude Opus 5.5",
+          exact: true,
+        })
         .click();
       await restart.getByRole("combobox", { name: "Усилие" }).click();
       await restart.getByRole("option", { name: "По умолчанию" }).click();
@@ -3579,8 +3609,8 @@ for (const language of ["ru", "en"] as const) {
         const visibleLabel =
           catalogState === "built-in"
             ? ru
-              ? "Список adehq от 17.12.2026"
-              : "adehq list from 12/17/26"
+              ? "Список моделей недоступен"
+              : "Model list unavailable"
             : ru
               ? "Список на 15:37"
               : "List as of 3:37 PM";
@@ -3632,24 +3662,31 @@ for (const language of ["ru", "en"] as const) {
           await expect(
             form.getByText(visibleLabel, { exact: true }),
           ).toBeVisible();
+          await expect(picker).toHaveAttribute("title", "opus");
           await picker.click();
           const list = form.getByRole("listbox", { name });
           await expect(list).toBeVisible();
-          const opus = list.getByRole("option", { name: /^Claude Opus 5\.5/ });
+          const opus = list.getByRole("option", {
+            name: "Claude Opus",
+            exact: true,
+          });
+          const concrete = list.getByRole("option", {
+            name: /^Claude Opus 5\.5/,
+          });
           await expect(opus).toHaveAttribute("aria-selected", "true");
+          await expect(opus).toHaveAttribute("title", "opus");
           await expect(
             list.getByText(
               ru ? /всегда последняя Opus/ : /always the latest Opus/,
             ),
-          ).toHaveCount(1);
-          await expect(
-            list.getByText(/Claude Opus/, { exact: false }),
-          ).toHaveCount(1);
+          ).toHaveCount(0);
           await expect(
             list.getByRole("option").filter({
-              has: page.getByText(ru ? "По умолчанию" : "Default", {
-                exact: true,
-              }),
+              has: page.getByText(
+                (ru ? "По умолчанию" : "Default") +
+                  (catalogState === "built-in" ? "" : " · Claude Opus 5.5"),
+                { exact: true },
+              ),
             }),
           ).toBeVisible();
           await expect
@@ -3667,6 +3704,19 @@ for (const language of ["ru", "en"] as const) {
           await expect(picker).toBeFocused();
 
           if (catalogState === "built-in") {
+            await expect(opus).toHaveAttribute("aria-disabled", "true");
+            await expect(concrete).toHaveCount(0);
+            await expect(list.getByRole("option")).toHaveCount(3);
+            await expect(
+              form.getByText(
+                ru
+                  ? /Используйте модель по умолчанию или введите её идентификатор/
+                  : /Use Default or enter a model ID/,
+              ),
+            ).toBeVisible();
+            await expect(
+              form.getByText(ru ? /Список adehq от/ : /adehq list from/),
+            ).toHaveCount(0);
             await expect(
               form.getByRole("button", {
                 name: ru ? "Обновить" : "Refresh",
@@ -3674,6 +3724,21 @@ for (const language of ["ru", "en"] as const) {
               }),
             ).toHaveCount(0);
           } else {
+            await expect(opus).not.toHaveAttribute("aria-disabled", "true");
+            await expect(concrete).toHaveAttribute("aria-selected", "false");
+            await expect(concrete).toHaveAttribute("title", "claude-opus-5-5");
+            await expect(
+              list.getByRole("option", {
+                name: "Claude Opus (1M)",
+                exact: true,
+              }),
+            ).toHaveAttribute("title", "opus[1m]");
+            await expect(
+              list.getByRole("option", {
+                name: "Claude Opus Plan",
+                exact: true,
+              }),
+            ).toHaveAttribute("title", "opusplan");
             await expect(
               list.getByText(
                 ru
@@ -3709,6 +3774,57 @@ for (const language of ["ru", "en"] as const) {
             ),
             animations: "disabled",
           });
+          if (
+            width === 1440 &&
+            (catalogState === "built-in" || catalogState === "current")
+          ) {
+            let selected = "claude-opus-5-5";
+            if (catalogState === "built-in") {
+              await page.keyboard.press("End");
+              await page.keyboard.press("Enter");
+              const manual = form.getByRole("textbox", {
+                name: ru ? "Идентификатор модели" : "Model ID",
+              });
+              await expect(manual).toBeFocused();
+              selected = "fixture-provider/custom[1m]";
+              await manual.fill(selected);
+            } else {
+              await concrete.click();
+              await expect(picker).toHaveAttribute("title", selected);
+              const effort = form.getByRole("combobox", {
+                name: ru ? "Усилие" : "Effort",
+              });
+              await effort.click();
+              await expect(
+                form.getByRole("option", {
+                  name: ru ? "Низкое" : "Low",
+                  exact: true,
+                }),
+              ).toBeVisible();
+              await expect(
+                form.getByRole("option", {
+                  name: ru ? "Высокое" : "High",
+                  exact: true,
+                }),
+              ).toHaveCount(0);
+              await page.keyboard.press("Escape");
+            }
+            await form
+              .getByRole("button", {
+                name: ru ? "Заменить" : "Replace",
+                exact: true,
+              })
+              .click();
+            await expect
+              .poll(() =>
+                page.evaluate(
+                  () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+                ),
+              )
+              .toEqual([
+                expect.objectContaining({ model: selected, effort: null }),
+              ]);
+          }
         }
       });
     });
@@ -3734,7 +3850,7 @@ test("keeps the model menu aligned after a held press", async ({
     epoch,
     at,
     accounts: [subscription],
-    catalogState: "built-in",
+    catalogState: "configured",
   });
   await page.goto(
     `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
@@ -3753,6 +3869,17 @@ test("keeps the model menu aligned after a held press", async ({
   // Hold through the 160 ms button press transition before opening on release.
   await picker.click({ delay: 200 });
   await expect(list).toBeVisible();
+  await expect(
+    form.getByText("From client settings", { exact: true }),
+  ).toBeVisible();
+  await expect(form.getByText(/List as of|adehq list from/)).toHaveCount(0);
+  await expect(
+    list.getByRole("option", {
+      name: "Claude Opus",
+      exact: true,
+      selected: true,
+    }),
+  ).toHaveAttribute("title", "opus");
   await expect
     .poll(
       async () => {

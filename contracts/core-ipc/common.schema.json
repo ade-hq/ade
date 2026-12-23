@@ -4479,7 +4479,7 @@
         "published_on": { "type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "refreshable": { "type": "boolean" },
         "status": { "enum": ["ready", "stale", "offline", "unavailable"] },
-        "error": { "enum": ["offline", "timeout", "rate_limited", "auth_required", "access_denied", "unsupported", "invalid_catalog", "source_failed", null] }
+        "error": { "enum": ["offline", "timeout", "rate_limited", "auth_required", "access_denied", "unsupported", "invalid_catalog", "source_failed", "profile_changed", "profile_missing", "profile_not_directory", "profile_unreadable", null] }
       },
       "additionalProperties": false
     },

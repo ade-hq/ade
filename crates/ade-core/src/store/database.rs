@@ -66,6 +66,7 @@ impl Store {
             unconfirmed_backups,
             fence: None,
             pending_cursors: Default::default(),
+            profile_paths: None,
             usage_sink: None,
         })
     }

@@ -20,7 +20,13 @@ pub(crate) fn snapshot(
     service: &Service,
     args: &SubscribeArgs,
     store: Option<&Store>,
-    (agents, accounts, create_project, window_close): (bool, bool, bool, bool),
+    (agents, accounts, create_project, window_close, profile_recovery): (
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+    ),
 ) -> Result<SubscriptionSnapshot, StoreError> {
     let includes = |topic| args.topics.contains(&topic);
     let mut result = SubscriptionSnapshot {
@@ -92,6 +98,9 @@ pub(crate) fn snapshot(
                     row.finished.is_none()
                         && (accounts
                             || !crate::wire::accounts::OPS.contains(&row.request.op.as_str()))
+                        && (profile_recovery
+                            || !crate::wire::accounts::PROFILE_RECOVERY_OPS
+                                .contains(&row.request.op.as_str()))
                         && (agents || !crate::wire::agents::OPS.contains(&row.request.op.as_str()))
                 })
                 .filter_map(ipc::operation_view)

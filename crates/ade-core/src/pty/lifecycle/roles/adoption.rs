@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    pty::hand_session::adoption::{PlainAgent, RecentTranscript},
+    pty::hand_session::adoption::{ObservedAgent, PlainAgent, RecentTranscript},
     wire::{
         common::PrincipalKind,
         terminals::{AdoptionPreview, AdoptionQuery},
@@ -54,14 +54,14 @@ pub(super) struct Source {
     pub cwd: Cwd,
     pub binding: Option<AdapterSession>,
     pub account_id: String,
-    agent: PlainAgent,
+    agent: ObservedAgent,
     transcript: Option<RecentTranscript>,
 }
 
 pub(super) struct Scan<'a> {
     terminal_id: &'a str,
     generation: u64,
-    observed: Result<(PlainAgent, std::io::Result<Vec<RecentTranscript>>)>,
+    observed: Result<(ObservedAgent, std::io::Result<Vec<RecentTranscript>>)>,
 }
 
 impl<'a> Scan<'a> {
@@ -78,7 +78,14 @@ impl<'a> Scan<'a> {
             let session = manager
                 .get(terminal_id)
                 .ok_or_else(|| not_resumable("adoption_foreground_unavailable"))?;
-            let agent = foreground(service, &session, generation)?;
+            let process = session.running().ok_or_else(stale)?;
+            expect_generation(process.generation, Some(generation))?;
+            let agent = PlainAgent::read(&process)
+                .or_else(|| {
+                    crate::pty::hand_session::refresh_for_adoption(service, &session, &process);
+                    PlainAgent::read(&process)
+                })
+                .ok_or_else(|| not_resumable("adoption_foreground_unavailable"))?;
             let transcripts = agent.transcripts();
             Ok((agent, transcripts))
         })();
@@ -94,11 +101,10 @@ fn stale() -> Failure {
     not_resumable("adoption_source_changed")
 }
 
-fn foreground(service: &Service, session: &Session, generation: u64) -> Result<PlainAgent> {
+fn foreground(session: &Session, generation: u64) -> Result<ObservedAgent> {
     let process = session.running().ok_or_else(stale)?;
     expect_generation(process.generation, Some(generation))?;
-    PlainAgent::read(&process, service.platform.paths.home())
-        .ok_or_else(|| not_resumable("adoption_foreground_unavailable"))
+    PlainAgent::read(&process).ok_or_else(|| not_resumable("adoption_foreground_unavailable"))
 }
 
 fn checkout(service: &Service, store: &Store, project: &str, cwd: &Cwd) -> Result<Location> {
@@ -171,7 +177,7 @@ impl Source {
             .get(&row.id)
             .ok_or_else(|| not_resumable("adoption_foreground_unavailable"))?;
         let (agent, transcripts) = scan.observed?;
-        if foreground(service, &session, row.generation)? != agent {
+        if foreground(&session, row.generation)? != agent {
             return Err(stale());
         }
         let account_id = agent
@@ -220,7 +226,9 @@ impl Source {
                 })
             })
             .transpose()?;
-        if foreground(service, &session, row.generation)? != agent {
+        if foreground(&session, row.generation)? != agent
+            || agent.account(store).map_err(store_failure)?.as_deref() != Some(account_id.as_str())
+        {
             return Err(stale());
         }
         Ok(Self {
@@ -236,7 +244,7 @@ impl Source {
     pub(super) fn preferences(&self) -> (Option<String>, Option<String>) {
         self.transcript
             .as_ref()
-            .map_or((None, None), |file| file.preferences(self.agent.client))
+            .map_or((None, None), |file| self.agent.preferences(file))
     }
 
     fn session_id(&self) -> Option<&str> {
@@ -377,6 +385,19 @@ impl Manager {
         }
 
         let result = (|| {
+            {
+                let store = store.lock().expect("store poisoned");
+                if foreground(session, source.row.generation)? != source.agent
+                    || source
+                        .agent
+                        .account(&store)
+                        .map_err(store_failure)?
+                        .as_deref()
+                        != Some(source.account_id.as_str())
+                {
+                    return Err(stale());
+                }
+            }
             self.stop_role_process(service, store, session, None, None)?;
             let old = store
                 .lock()

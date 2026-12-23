@@ -355,6 +355,7 @@ impl Service {
         });
         if let Some(record) = record
             && record.account.projection == Projection::Ade
+            && self.check_account_home(&record).is_ok()
         {
             let _ = self.projection(&record_home(&record), Action::Drift);
         }
@@ -373,18 +374,20 @@ impl Service {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
-        for home in queued {
-            let _ = self.projection(&home, Action::Drift);
-        }
         let records = self
             .store_handle()
             .and_then(|store| store.lock().expect("store poisoned").accounts().ok())
             .unwrap_or_default();
-        for record in records
-            .into_iter()
-            .filter(|record| record.account.projection == Projection::Ade)
-        {
+        for record in records.into_iter().filter(|record| {
+            record.account.projection == Projection::Ade && self.check_account_home(record).is_ok()
+        }) {
             let home = record_home(&record);
+            if queued
+                .iter()
+                .any(|pending| pending.account_id == home.account_id)
+            {
+                let _ = self.projection(&home, Action::Drift);
+            }
             let due = matches!(
                 self.projection(&home, Action::Get),
                 Ok(Outcome::State(ref state)) if state.state == StateName::Waiting
@@ -411,6 +414,7 @@ impl Service {
         };
         if record.account.projection != Projection::Ade
             || record.account.client != AccountClient::Codex
+            || self.check_account_home(&record).is_err()
         {
             return false;
         }
@@ -419,6 +423,9 @@ impl Service {
 
     /// Whether Codex has saved approval for ADE's SessionStart hook in this home.
     pub(crate) fn codex_hook_approved(&self, record: &AccountRecord) -> bool {
+        if self.check_account_home(record).is_err() {
+            return false;
+        }
         let paths = &self.platform.paths;
         record
             .account
@@ -447,6 +454,7 @@ impl Service {
         account_id: &str,
     ) -> Result<ProjectionResult> {
         let record = projected(store, account_id)?;
+        self.require_account_home(&record)?;
         let home = record_home(&record);
         let outcome = self
             .projection(&home, Action::Get)
@@ -458,7 +466,9 @@ impl Service {
     }
 
     fn record(&self, store: &Mutex<Store>, account_id: &str) -> Result<AccountRecord> {
-        projected(&store.lock().expect("store poisoned"), account_id)
+        let record = projected(&store.lock().expect("store poisoned"), account_id)?;
+        self.require_account_home(&record)?;
+        Ok(record)
     }
 
     pub(crate) fn projection_apply(
@@ -633,6 +643,7 @@ pub(super) mod fixture {
                         updated_at: timestamp(AT),
                     },
                     limit_failure: None,
+                    profile_retired: false,
                     file_id: paths.file_id(&home).unwrap(),
                     canonical,
                     sole_writer_confirmed_at: None,

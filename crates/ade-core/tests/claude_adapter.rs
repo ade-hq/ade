@@ -27,6 +27,35 @@ fn account(root: &Path, version: Option<&str>) -> LaunchAccount {
     }
 }
 
+fn seed_external_registration(
+    db: &rusqlite::Connection,
+    paths: &dyn ade_platform::Paths,
+    id: &str,
+    client: ade_core::wire::agents::AccountClient,
+    home: &Path,
+) {
+    let canonical = paths.canonicalize(home).unwrap();
+    let file_id = paths.file_id(canonical.as_path()).unwrap();
+    let sign_in =
+        serde_json::to_string(&ade_core::wire::accounts::AccountSignIn::default()).unwrap();
+    db.execute(
+        "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical, home_file_id,
+          home_location, home_origin, is_default, projection, sign_in, created_at, updated_at, adapter_version)
+         VALUES (?1, ?2, 'Fixture', 'subscription', ?3, ?4, ?5,
+                 'elsewhere', 'adopted', 1, 'none', ?6, 0, 0, ?7)",
+        rusqlite::params![
+            id,
+            client.slug(),
+            home.to_str().unwrap(),
+            canonical.as_str(),
+            file_id.as_str(),
+            sign_in,
+            client.definition().adapter.version(),
+        ],
+    )
+    .unwrap();
+}
+
 fn plan(
     root: &Path,
     account: &LaunchAccount,
@@ -546,6 +575,15 @@ mod local_forwarder {
                 params![ROLE, project],
             )
             .unwrap();
+            let profile = root.join(".claude");
+            fs::create_dir_all(&profile).unwrap();
+            seed_external_registration(
+                &db,
+                platform.paths.as_ref(),
+                &account(&root, Some("2.1.341")).account_id,
+                ade_core::wire::agents::AccountClient::ClaudeCode,
+                &profile,
+            );
             db
         };
         let mut core = Core::start(platform, client);

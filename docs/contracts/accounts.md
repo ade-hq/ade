@@ -198,6 +198,12 @@ What the screen does with candidates:
 
 ADE moves, copies, renames and rewrites nothing in a registered home. Registration only records the path. Removing the account later leaves the folder as it was (2.6).
 
+#### Changed Codex folders
+
+The local owner may register the directory now at the saved path as a **new account** for future use. A later sign-in or a matching folder name cannot establish continuity. A review reads directory metadata and shows the affected default, projects and roles. The desktop explains that an account action can change client state. Only a separate confirmation creates the new registration. Review and confirmation never sign in, run a client or write to the home.
+
+The old ID stays in its sessions, history and saved assignments. The registration is retired and cannot be revived by adding its path again. The new subscription registration has its own ID. The owner still has to select it. No settings, default, assignments, usage, sign-in evidence, access or billing choices transfer. The paired phone can explain the problem and direct the owner to the desktop. See core-ipc 14.3.
+
 ### 2.4 Homes ADE creates
 
 `account.create` makes a new home at `<data>/accounts/<client>/<account id>/` with `Paths::ensure_private_dir` (platform 4.2, 4.6; `~/.local/share/ade/accounts/...` on Linux), then registers it with `origin: created`, `location: ade`. Codex requires the directory to exist before `CODEX_HOME` names it (1.2), which this satisfies. A created home starts empty (a Codex home holds only the two links below); the client writes its own files on first start and sign-in. Projecting skills and rules into it is S11's (2.5); a created home starts with `projection: ade`.
@@ -690,6 +696,9 @@ Conventions are core-ipc 4.1's (class, target, idempotency). Op names follow cor
 | `account.resolve` | read | project or none | none needed | 3.1 |
 | `account.model_options` | read | project or none | none needed | core-ipc 14.3 |
 | `account.model_options_refresh` | write (stores the catalogue) | account | by value | core-ipc 14.3, proposed with `account_model_catalog` |
+| `account.profile.review` | read | account | replaces prior review | 2.3 |
+| `account.profile.cancel` | release review | review | by value | 2.3 |
+| `account.profile.confirm` | write | review | `op_id` | 2.3 |
 | `account.project.get` | read | project | none needed | 3.4 |
 | `account.project.set` | write | project | by value | 3.4 |
 | `account.move` | write | terminal | `op_id` | 5.1, 5.4 |

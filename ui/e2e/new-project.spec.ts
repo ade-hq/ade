@@ -1162,10 +1162,10 @@ function coreBridge(setup: Setup) {
                   catalog: {
                     account_id: frame.args.account_id ?? null,
                     account_kind: "subscription",
-                    source: "ade_builtin",
+                    source: "configured",
                     fetched_at: null,
                     stale_at: null,
-                    published_on: "2026-12-17",
+                    published_on: null,
                     refreshable: false,
                     status: "ready",
                     error: null,
@@ -2236,6 +2236,10 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
     .first();
   await tabTo(page, model);
   await expect(model).toHaveText("По умолчанию · Claude Opus 5.5");
+  await expect(
+    box.getByText("Из настроек клиента", { exact: true }),
+  ).toBeVisible();
+  await expect(box.getByText(/Список adehq от|Список на/)).toHaveCount(0);
   await page.keyboard.press("Enter");
   const opus = box.getByRole("option", {
     name: /^Claude Opus.*В 2 раза дороже/,
@@ -2254,10 +2258,14 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   ).toBeVisible();
   await expect(
     box.getByRole("option", { name: "Claude Opus 5.5", exact: true }),
+  ).toHaveAttribute("title", "claude-opus-5-5");
+  await expect(
+    box.getByRole("option", { name: "Claude Opus 5.5", exact: true }),
   ).toBeVisible();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
-  await expect(model).toHaveText("Claude Opus 5.5");
+  await expect(model).toHaveText("Claude Opus");
+  await expect(model).toHaveAttribute("title", "opus");
   await tabTo(page, box.getByRole("button", { name: "Далее", exact: true }));
   await page.keyboard.press("Enter");
   await expect(
@@ -2269,6 +2277,14 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   await capture(page, info, "keyboard-plan");
   await page.keyboard.press("Enter");
   await teamCreated(page);
+  const [create] = await sent(page, "project.create");
+  expect(create?.args).toMatchObject({
+    args: {
+      roles: expect.arrayContaining([
+        expect.objectContaining({ key: "pm", model: "opus" }),
+      ]),
+    },
+  });
 });
 
 // ADE-442: what each role is told at its first start (projects.md 1.1).

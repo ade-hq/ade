@@ -333,23 +333,60 @@
   font-size: var(--text-sm);
 }
 
-/* A phone: «Заменить» and «Отмена» in a bar at the panel's bottom, and the
-   pack as its own screen with «Назад» and its buttons in a bar at its foot. */
+/* Keep the replacement fields in their own scroll region on phones. */
 @media (max-width: 43.99rem) {
-  .handover-actions {
-    /* Over the padding of the panel that scrolls: a sticky box stops at that
-       padding, and the fields would show under the bar and beside it. */
-    position: sticky;
-    z-index: 5;
-    inset-block-end: calc(-1 * var(--space-3));
-    margin-block-end: calc(-1 * var(--space-3));
-    margin-inline: calc(-1 * var(--space-3));
-    padding: var(--space-2) var(--space-3)
-      calc(var(--space-2) + env(safe-area-inset-bottom, 0px));
+  .role-options-popover[data-wide]:has(> .handover-panel) {
+    display: flex;
+    flex-direction: column;
+    overflow: clip;
+    padding: 0 0 env(safe-area-inset-bottom, 0px);
+    background: var(--surface);
+  }
+
+  .role-options-popover > .handover-panel {
+    flex: 1 1 auto;
+    grid-template-rows: auto minmax(0, 1fr) fit-content(45%);
+    min-block-size: 0;
+    gap: 0;
+    background: var(--surface-raised);
+  }
+
+  .handover-panel > .single-agent-start-head {
+    padding: var(--space-3) var(--space-3) var(--space-2);
+  }
+
+  .handover-panel > .handover-columns {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--space-3);
+    scroll-padding-block: var(--space-3);
+  }
+
+  .handover-profile button {
+    scroll-margin-block: var(--space-2);
+  }
+
+  .handover-panel > .handover-actions {
+    align-items: center;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin-block-start: 0;
+    padding: var(--space-2) var(--space-3);
     border-block-start: 1px solid var(--border);
     background: var(--surface);
   }
 
+  /* Replacing a running agent can add a confirmation below the form. */
+  .role-options-popover > .handover-panel + .core-confirm {
+    flex: none;
+    max-block-size: 33%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--space-2) var(--space-3);
+    border-block-start: 1px solid var(--border);
+  }
+
+  /* The pack has its own screen and action bar. */
   .handover-pack {
     position: fixed;
     z-index: 30;
@@ -379,4 +416,59 @@
     border-block-start: 1px solid var(--border);
     background: var(--surface);
   }
+}
+
+@media (max-width: 43.99rem) and (max-height: 38rem) {
+  .role-options-popover[data-wide]:has(> .handover-panel) {
+    --handover-sheet-top: max(var(--space-2), env(safe-area-inset-top, 0px));
+    /* The short sheet uses the viewport even when placeUnder writes a new cap. */
+    inset: var(--handover-sheet-top) env(safe-area-inset-right, 0px) auto
+      env(safe-area-inset-left, 0px) !important;
+    max-block-size: none !important;
+    inline-size: auto;
+    block-size: calc(100dvh - var(--handover-sheet-top));
+  }
+}
+
+.handover-profile {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  overflow-wrap: break-word;
+}
+
+.handover-profile h6,
+.handover-profile p,
+.handover-profile-impact,
+.handover-profile-impact dd {
+  margin: 0;
+}
+
+.handover-profile-impact {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.handover-profile-impact dt {
+  font-weight: 600;
+}
+
+.handover-profile-impact ul {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+}
+
+.handover-profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.handover-profile button {
+  max-inline-size: 100%;
+  min-block-size: var(--touch-target);
+  white-space: normal;
+  touch-action: manipulation;
 }

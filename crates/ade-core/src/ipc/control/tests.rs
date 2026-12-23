@@ -2,7 +2,7 @@ use std::{
     ffi::OsStr,
     fs,
     net::Ipv4Addr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak, mpsc},
     thread,
     time::Duration,
@@ -18,6 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use uuid::Uuid;
 
 use crate::{
+    homes::codex_process::Procs,
     ipc::{self, Authentication, Local},
     store::{Change, ProjectRecord},
     supervisor::{Options, Service, StartError, dispatch_tests::FixtureShells, now, run_service},
@@ -69,7 +70,8 @@ struct Core {
     launches: mpsc::Receiver<Launch>,
     trace: Arc<Trace>,
     root: tempfile::TempDir,
-    machine: FakeHandle,
+    program_files: Option<PathBuf>,
+    machine: Arc<FakeHandle>,
     owner_pid: u32,
 }
 
@@ -79,8 +81,27 @@ impl Core {
     }
 
     fn start_with_config(containment: FakeContainment, contents: &str) -> Self {
+        Self::start_fixture(containment, contents, None)
+    }
+
+    fn start_with_claude_managed_settings(settings: &str) -> Self {
+        Self::start_fixture(FakeContainment::Cgroup, "", Some(settings))
+    }
+
+    fn start_fixture(
+        containment: FakeContainment,
+        contents: &str,
+        claude_managed_settings: Option<&str>,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
+        let program_files = claude_managed_settings.map(|settings| {
+            let program_files = path.join("ProgramFiles");
+            let settings_dir = program_files.join("ClaudeCode");
+            fs::create_dir_all(&settings_dir).unwrap();
+            fs::write(settings_dir.join("managed-settings.json"), settings).unwrap();
+            program_files
+        });
         let trace = Arc::new(Trace::default());
         let mut config = FakeConfig::new(&path);
         config.containment = containment;
@@ -160,7 +181,7 @@ impl Core {
         let client = machine.another_instance();
         let owner_pid = client.processes.current().unwrap().pid;
         let lifetime = client.lifetime;
-        let (service, thread) = Self::serve(platform, &bin);
+        let (service, thread) = Self::serve(platform, &bin, program_files.as_deref(), None);
         Self {
             service,
             lifetime,
@@ -168,17 +189,23 @@ impl Core {
             launches,
             trace,
             root,
-            machine,
+            program_files,
+            machine: Arc::new(machine),
             owner_pid,
         }
     }
 
     fn serve(
         mut platform: Platform,
-        bin: &std::path::Path,
+        bin: &Path,
+        program_files: Option<&Path>,
+        codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
     ) -> (Weak<Service>, thread::JoinHandle<Result<(), StartError>>) {
         let mut env = platform.shells.base_environment(false).unwrap().env;
         env.set("PATH", bin);
+        if let Some(program_files) = program_files {
+            env.set("ProgramFiles", program_files);
+        }
         platform.shells = Arc::new(FixtureShells {
             delegate: platform.shells,
             git: Some((bin.join("git"), env)),
@@ -191,7 +218,10 @@ impl Core {
                 Options::default(),
                 ipc::default_limits(),
                 Some(vec![Ipv4Addr::LOCALHOST]),
-                |service| {
+                move |service| {
+                    if let Some(processes) = codex_processes {
+                        service.set_test_codex_processes(processes);
+                    }
                     // The fixture must not retain the service's instance guard during stop.
                     send.send(Arc::downgrade(service)).unwrap();
                 },
@@ -206,10 +236,22 @@ impl Core {
     }
 
     fn restart(&mut self) {
+        self.restart_with_codex_processes(None);
+    }
+
+    fn restart_with_codex_processes(
+        &mut self,
+        codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
+    ) {
         assert_eq!(self.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
         self.thread.take().unwrap().join().unwrap().unwrap();
         let bin = self.root.path().canonicalize().unwrap().join("bin");
-        let (service, thread) = Self::serve(self.machine.another_instance(), &bin);
+        let (service, thread) = Self::serve(
+            self.machine.another_instance(),
+            &bin,
+            self.program_files.as_deref(),
+            codex_processes,
+        );
         self.service = service;
         self.thread = Some(thread);
     }
