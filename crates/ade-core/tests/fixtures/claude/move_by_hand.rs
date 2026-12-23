@@ -1034,6 +1034,9 @@ fn a_target_over_its_ceiling_or_the_projects_share_is_refused() {
     // The project's weighted use of the target is all of it: 25% against 10%.
     let project = setup.fixture.project.clone();
     setup.fixture.mv_usage(&target, &project, 10);
+    // Another project used the source, or the share would stop the session there too.
+    let source = setup.source.clone();
+    setup.fixture.mv_usage(&source, "fixture-other", 10);
     ok(setup.fixture.read(
         "account.project.set",
         json!({"project_id":project,"auto_move":false,"allowed":[],"limit_share_percent":10}),
