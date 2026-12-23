@@ -263,6 +263,20 @@ export const ru: typeof en = {
     launcher:
       "Полный доступ не работает с такой установкой Codex: рядом с файлом codex.cmd нет пакета npm. Установите Codex через npm или выберите «Как у клиента».",
     willBe: (permission: string) => `Права: ${permission}`,
+    chipAsClient: "Права как у клиента",
+    newRoles: {
+      apply: "Применить к существующим ролям",
+      count: (roles: number, permission: string) =>
+        `Права изменятся на «${permission}» у ${counted(roles, { one: "роли", few: "ролей", many: "ролей", other: "роли" })}.`,
+      nextStart: "Вступит в силу при следующем запуске каждой роли.",
+      confirm: "Применить",
+      notNow: "Не сейчас",
+      changed: (roles: number) =>
+        `Права изменены у ${counted(roles, { one: "роли", few: "ролей", many: "ролей", other: "роли" })}.`,
+      none: "Ролей, которым нужно изменить права, нет.",
+      skipped: (roles: number) =>
+        `Роли на OpenCode остались как были: ${numbers.format(roles)}.`,
+    },
   },
   worktreeSandbox: {
     label: "Песочница рабочей копии",

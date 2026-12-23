@@ -111,8 +111,8 @@ export function CoreRoleForm(props: {
   const [permission, setPermission] = createSignal<Common_RolePermission>();
   const saved = (): RoleProfileValues =>
     props.single
-      ? props.controls.savedProfile("agent")
-      : { language: null, permission: "default" };
+      ? props.controls.savedProfile("agent", client())
+      : props.controls.newRoleProfile(client());
   const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
   const folderId = createUniqueId();

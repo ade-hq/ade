@@ -71,6 +71,7 @@ import { sectionTitle, shownSettingsSections } from "../Settings";
 /** Settings whose page needs the computer's core to show them. */
 const coreSettings = new Set([
   "skip_folder_trust",
+  "new_roles_permission",
   "start_at_login",
   "close_behavior",
 ]);

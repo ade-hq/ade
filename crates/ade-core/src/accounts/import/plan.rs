@@ -961,7 +961,10 @@ impl Roles<'_, '_> {
                 let old = existing
                     .iter()
                     .find(|role| role.project_id == project.id && role.key == view.key);
-                view.permission = Some(old.map(AdapterRole::permission).unwrap_or_default());
+                view.permission = Some(old.map_or_else(
+                    || self.service.new_roles_permission(),
+                    AdapterRole::permission,
+                ));
                 // A word the import does not know leaves the role the language it has.
                 if let Some(language) = &mut view.language {
                     language.answer_language = old.and_then(saved_language);
@@ -1073,7 +1076,7 @@ impl Roles<'_, '_> {
         let mut row = existing.cloned().unwrap_or_else(|| AdapterRole {
             sandbox: None,
             sandbox_by: None,
-            profile: None,
+            profile: self.service.new_role_profile(account.client, None),
             id: self.ids[index].clone(),
             project_id,
             key: view.key.clone(),
@@ -1098,6 +1101,7 @@ impl Roles<'_, '_> {
             unread_mail: false,
             unread_mail_count: None,
         });
+        view.permission = Some(row.permission());
         if self
             .store
             .import_session_holder(&pending.session_id)?

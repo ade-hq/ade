@@ -226,6 +226,17 @@ pub(in crate::ipc) fn coarse(
         {
             return Ok(());
         }
+        // The one setting a paired phone changes; it has no other `settings.*` (core-ipc 20).
+        let setting = match request {
+            Request::SettingsSet(set) => Some(set.args.id.as_str()),
+            Request::SettingsReset(reset) => Some(reset.args.id.as_str()),
+            _ => None,
+        };
+        if principal.kind == crate::wire::common::PrincipalKind::Phone
+            && setting == Some(crate::supervisor::settings::NEW_ROLES_PERMISSION)
+        {
+            return Ok(());
+        }
         return Err(denied(caller.seat(), op, "owner_only"));
     }
     // A PM and a lead may ask for Write in Dialogue where they may start a role. Changing the

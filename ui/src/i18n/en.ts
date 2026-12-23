@@ -257,6 +257,21 @@ export const en = {
     launcher:
       "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm, or choose As the client.",
     willBe: (permission: string) => `Permissions: ${permission}`,
+    /** The header chip of a role that asks while new roles have full access. */
+    chipAsClient: "Permissions as the client",
+    newRoles: {
+      apply: "Apply to existing roles",
+      count: (roles: number, permission: string) =>
+        `Permissions will change to “${permission}” for ${counted(roles, { one: "role", few: "roles", many: "roles", other: "roles" })}.`,
+      nextStart: "Takes effect from each role's next start.",
+      confirm: "Apply",
+      notNow: "Not now",
+      changed: (roles: number) =>
+        `Permissions changed for ${counted(roles, { one: "role", few: "roles", many: "roles", other: "roles" })}.`,
+      none: "There are no roles to change.",
+      skipped: (roles: number) =>
+        `Roles on OpenCode left as they were: ${numbers.format(roles)}.`,
+    },
   },
   worktreeSandbox: {
     label: "Worktree sandbox",

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::{autostart_result, error, internal, module_error, not_found, object};
 use crate::{
     settings::{Definition, Scope, definition},
-    supervisor::Service,
+    supervisor::{Service, settings::NEW_ROLES_PERMISSION},
     wire::{
         JsonObject,
         common::{Error, ErrorCode, Principal, PrincipalKind},
@@ -187,6 +187,14 @@ impl Service {
                     None => self.skip_folder_trust(),
                 };
                 Ok((json!(skip), true))
+            }
+            NEW_ROLES_PERMISSION => {
+                if let Some(value) = change {
+                    let permission = serde_json::from_value(value).map_err(|_| internal())?;
+                    self.set_new_roles_permission(principal, permission)?;
+                    return Ok((json!(permission), true));
+                }
+                Ok((json!(self.new_roles_permission()), true))
             }
             "desktop_notifications" | "telegram_notifications" => {
                 let desktop = setting.id == "desktop_notifications";

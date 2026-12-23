@@ -51,7 +51,10 @@ import { DialoguePane, type DialogueBlock } from "../dialogue/DialoguePane";
 import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
-import type { RoleProfileValues } from "./role-permission";
+import {
+  newRoleProfile as newRoleValues,
+  type RoleProfileValues,
+} from "./role-permission";
 import { Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
@@ -549,6 +552,8 @@ export function createProjectTerminals(
       heldHandovers().get(roleId),
       liveRoles()?.find((role) => role.id === roleId)?.handover,
     );
+  const newRoleProfile = (client: Common_AccountClient) =>
+    newRoleValues(client, core.newRolesPermission());
   // Without the roles topic, `role.list` is read when a role tab changes and
   // each second while a handover is unfinished.
   const [handoverTick, setHandoverTick] = createSignal(0);
@@ -782,14 +787,24 @@ export function createProjectTerminals(
     },
     /** The owner turned off that adehq answers the clients' trust questions. */
     folderTrustOff: () => core.skipFolderTrust() === false,
-    /** Both saved values of the role, as a form that starts it opens. */
-    savedProfile(key: string): RoleProfileValues {
-      const profile = (liveRoles() ?? listedRoles()).find(
+    /** The app-wide permission of new roles; undefined on an older core. */
+    newRolesPermission: () => core.newRolesPermission(),
+    newRoleProfile,
+    /**
+     * Both saved values of the role, as a form that starts it opens. A start on
+     * `client` that creates the role opens on what the core will give it.
+     */
+    savedProfile(
+      key: string,
+      client?: Common_AccountClient,
+    ): RoleProfileValues {
+      const role = (liveRoles() ?? listedRoles()).find(
         (role) => role.key === key || role.id === key,
-      )?.profile;
+      );
+      if (!role && client) return newRoleProfile(client);
       return {
-        language: profile?.answer_language ?? null,
-        permission: profile?.permission ?? "default",
+        language: role?.profile?.answer_language ?? null,
+        permission: role?.profile?.permission ?? "default",
       };
     },
     setProfile(roleId: string, patch: Common_RoleProfileInput) {

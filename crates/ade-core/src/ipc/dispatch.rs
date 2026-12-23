@@ -207,6 +207,7 @@ impl Call {
                 | Request::ProjectSetAgentMode(_)
                 | Request::RoleSetSandbox(_)
                 | Request::RoleSetProfile(_)
+                | Request::RoleApplyPermissionDefault(_)
                 | Request::RoleSetControl(_)
                 | Request::RoleRecoverySet(_)
                 | Request::RoleKeep(_)
@@ -1984,6 +1985,10 @@ fn dispatch_module(
         Request::RoleSetProfile(call) => service
             .pty
             .set_role_profile(service, store, principal, &call.args)
+            .map(object),
+        Request::RoleApplyPermissionDefault(call) => service
+            .pty
+            .apply_permission_default(service, store, principal, &call.args)
             .map(object),
         Request::RoleSetControl(call) => service
             .pty

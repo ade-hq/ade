@@ -174,6 +174,49 @@ test("the header marks what the running agent was launched with", async () => {
     );
 });
 
+test.each([
+  ["ru", "Полный доступ", "Права как у клиента"],
+  ["en", "Full access", "Permissions as the client"],
+] as const)(
+  "the chip in %s names a role that differs from the setting",
+  async (lang, fullAccess, asClient) => {
+    const { permissionMark } = await load(lang);
+    const asked = { answer_language: null, permission: "full" } as const;
+    const stopped = { state: "exited" } as const;
+    const running = { state: "running" } as const;
+    const codex = agent("codex");
+    expect(permissionMark(stopped, codex, "full", "default")).toBe(fullAccess);
+    expect(permissionMark(stopped, codex, "default", "full")).toBe(asClient);
+    expect(permissionMark(stopped, codex, "full", "full")).toBeUndefined();
+    expect(
+      permissionMark(stopped, codex, "default", "default"),
+    ).toBeUndefined();
+    // A running agent is judged by its launch, not by what was saved since.
+    expect(permissionMark(running, codex, "full", "full")).toBe(asClient);
+    expect(
+      permissionMark(running, agent("codex", asked), "default", "full"),
+    ).toBeUndefined();
+    // An older core has no setting, which is the client's own mode.
+    expect(permissionMark(stopped, codex, "full")).toBe(fullAccess);
+    for (const setting of ["default", "full"] as const)
+      expect(
+        permissionMark(running, agent("open_code2", asked), "full", setting),
+      ).toBeUndefined();
+  },
+);
+
+test("a form opens on what the core gives a new role", async () => {
+  const { newRoleProfile, profilePatch } = await load("en");
+  expect(newRoleProfile("codex", "full")).toEqual(full);
+  expect(newRoleProfile("open_code2", "full")).toEqual(none);
+  expect(newRoleProfile("codex")).toEqual(none);
+  const saved = newRoleProfile("codex", "full");
+  expect(profilePatch("codex", saved, {})).toEqual({});
+  expect(profilePatch("codex", saved, { permission: "default" })).toEqual({
+    profile: { permission: "default" },
+  });
+});
+
 describe.each(["ru", "en"] as const)("the lines in %s", (lang) => {
   const words = texts[lang];
 

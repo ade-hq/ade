@@ -321,6 +321,19 @@
       "$ref": "envelope.schema.json#/$defs/response_ok",
       "properties": { "result": { "$ref": "common.schema.json#/$defs/control_role_set_control_result" } }
     },
+    "role_apply_permission_default_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "role.apply_permission_default" },
+        "args": { "$ref": "common.schema.json#/$defs/role_apply_permission_default_args" },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "role_apply_permission_default_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "common.schema.json#/$defs/role_apply_permission_default_result" } }
+    },
     "role_list_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {
