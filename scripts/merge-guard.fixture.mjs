@@ -88,7 +88,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
       id: id + index,
       name: `Browser e2e (${engine}) shard ${index + 1}/${total}`,
     }));
-  const webkitChecks = shardChecks("WebKit", 4, 30);
+  const webkitChecks = shardChecks("WebKit", 5, 30);
   const chromiumChecks = shardChecks("Chromium", 4, 40);
   const browserChecks = [...webkitChecks, ...chromiumChecks];
   const nativeChecks = [
@@ -220,7 +220,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
       [
         gateCheck,
         ...unitChecks,
-        { id: 30, name: unexpanded("WebKit", 4), conclusion: "skipped" },
+        { id: 30, name: unexpanded("WebKit", 5), conclusion: "skipped" },
         { id: 40, name: unexpanded("Chromium", 4), conclusion: "skipped" },
       ],
       null,
@@ -248,6 +248,16 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
       "a gate run from before macOS had two jobs",
       [gateCheck, ...unitChecks, ...browserChecks, ...nativeChecks.slice(0, 2)],
       lacks("macOS Clippy and loopback tests"),
+    ],
+    [
+      "a gate run from before WebKit had five shards",
+      [
+        gateCheck,
+        ...unitChecks,
+        ...shardChecks("WebKit", 4, 30),
+        ...chromiumChecks,
+      ],
+      lacks("Browser e2e (WebKit) shard 1/5"),
     ],
   );
   for (const native of nativeChecks) {
