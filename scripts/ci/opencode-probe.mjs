@@ -1,14 +1,20 @@
-// Walks the first turn of an official OpenCode 2 build step by step and prints how far each walk
-// came (ADE-537). Only .github/workflows/opencode-probe.yml runs it, without a network.
+// Walks the first turns of an official OpenCode 2 build step by step and prints which model took
+// each request and which host it went to (ADE-537). Only .github/workflows/opencode-probe.yml runs
+// it, without a network.
 //
-// Three forms, ten walks each, three walks at a time:
-//   A  as ADE starts OpenCode: its private server, its tool plugin, the prompt through the client
-//   D  the client starts without a prompt and the prompt goes to the server at once; then a second
-//      prompt is typed into the client
-//   E  the client starts without a prompt and the first one is typed into it right away
+// The model is named on the session and in the settings file ADE writes, as ADE would do it: the
+// picked `standin/chosen`, while the person's own settings name `standin/preset`. The stand-in also
+// has a small model, which nobody chose. Ten walks of each form, three at a time:
+//   F  a prompt is typed into the client right after its start
+//   G  the same with a model that does not exist, then a prompt through the server: nothing may leave
+//   H  a new session is made inside the client and the prompt typed into that; then both once more
+//   I  the agent is switched and the prompt typed; then both once more
+//   J  the requests a session makes itself: a title, a subagent, a compaction; ADE's settings file
+//      also names the model of the title
+//   K  H, and L  I, with OpenCode's free models switched off
+//   C  one walk that names a free model of OpenCode, to prove that the listener below sees it
 //
-// For each prompt it prints which model took it, which host the request went to and the name and
-// status of an error, and checks that it reached the stand-in once and stands on the screen once.
+// Whatever is to leave the machine meets a listener of the walk, which notes the host and hangs up.
 // The log is public: no error text, no line of OpenCode's log, no raw event, no path.
 //
 // It keeps ADE's order: server, info, session, event stream, then the client, and it looks at the
@@ -17,23 +23,30 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
-import { connect } from "node:net";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const WALKS = 10;
 const AT_ONCE = 3;
-const WALK_MS = 45_000;
+const WALK_MS = 60_000;
+// No walk starts after this, so that the job stays short; the summary says how many were walked.
+const RUN_MS = 330_000;
 const CLEANUP_MS = 4_000;
-const FIRST_REQUEST_MS = 20_000;
-const SECOND_REQUEST_MS = 12_000;
+const REQUEST_MS = 12_000;
 const LOOK_EVERY_MS = 4_000;
 const ROWS = 40;
 const COLUMNS = 100;
 const KEY_MS = 10;
-const FORMS = ["A", "D", "E"];
 const PROMPT = "ALPHA read the settings";
 const SECOND = "BRAVO read them again";
+const HELPED = "DELTA ask a helper";
+const HELPER = "CHARLIE look around";
+const SENTENCES = [PROMPT, SECOND, HELPED, HELPER];
+const PICKED = { providerID: "standin", id: "chosen" };
+const FREE = { providerID: "opencode", id: "big-pickle" };
+const MISSING = { providerID: "standin", id: "absent" };
+const modelOf = (form) => ({ C: FREE, G: MISSING })[form] ?? PICKED;
 
 function given(name) {
   const value = process.env[name];
@@ -44,6 +57,7 @@ function given(name) {
 const vendor = given("PROBE_OPENCODE");
 const aimock = given("PROBE_AIMOCK");
 const version = given("PROBE_VERSION");
+const forms = given("PROBE_FORMS").split(" ");
 const scratch = fs.realpathSync(given("PROBE_SCRATCH"));
 const toolPlugin = fs.readFileSync(
   new URL(
@@ -70,10 +84,27 @@ const fixtures = [
     response: { content: "A made-up title" },
   },
   {
-    match: { userMessage: "BRAVO" },
-    response: { content: "read again", usage },
+    match: { userMessage: "You MUST use this format" },
+    response: { content: "## Objective\n- Look at a made-up project", usage },
   },
-  { match: { userMessage: "ALPHA" }, response: { content: "read", usage } },
+  {
+    match: { userMessage: "DELTA", hasToolResult: false },
+    response: {
+      toolCalls: [
+        {
+          name: "subagent",
+          arguments: JSON.stringify({
+            agent: "general",
+            description: "Made-up help",
+            prompt: HELPER,
+          }),
+        },
+      ],
+      usage,
+    },
+  },
+  // Anything else, also a prompt behind which OpenCode put a reminder of its own.
+  { match: {}, response: { content: "read", usage } },
 ];
 
 const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
@@ -149,7 +180,7 @@ async function api(
 
 const here = (walk) => ({ query: { "location[directory]": walk.project } });
 
-/** The chat requests at the stand-in, without the ones that only name the conversation. */
+/** The requests for an answer at the stand-in, each with its kind, its model and its sentence. */
 async function requests(walk, marker) {
   let journal;
   try {
@@ -163,32 +194,67 @@ async function requests(walk, marker) {
   return list(journal)
     .filter((entry) => entry.method === "POST")
     .map((entry) => {
-      const messages = list((entry.requestBody ?? entry.body)?.messages);
-      const newest = messages.findLast((message) => message.role === "user");
+      const body = entry.requestBody ?? entry.body;
+      const messages = list(body?.messages);
+      const said = messages
+        .filter((message) => message.role === "user")
+        .map((message) => JSON.stringify(message.content ?? ""));
+      // The newest one; OpenCode can put a reminder of its own behind a prompt.
+      const sentence = said
+        .map((text) => SENTENCES.find((known) => text.includes(known)))
+        .findLast(Boolean);
+      const kind = JSON.stringify(messages[0] ?? "").includes(
+        "You name conversations",
+      )
+        ? "title"
+        : said.some((text) => text.includes("You MUST use this format"))
+          ? "compaction"
+          : sentence === HELPER
+            ? "subagent"
+            : "turn";
       return {
         at: entry.timestamp,
         status: entry.response?.status,
+        model: plain(body?.model),
+        kind,
+        sentence,
         key: Object.keys(entry.headers ?? {}).some((name) =>
           ["authorization", "x-api-key"].includes(name.toLowerCase()),
         ),
-        title: JSON.stringify(messages[0] ?? "").includes(
-          "You name conversations",
-        ),
-        text: JSON.stringify(newest?.content ?? ""),
-        copies: (sentence) =>
-          messages.filter(
-            (message) =>
-              message.role === "user" &&
-              JSON.stringify(message.content ?? "").includes(sentence),
-          ).length,
+        copies: (wanted) => said.filter((text) => text.includes(wanted)).length,
       };
     })
-    .filter((entry) => !marker || (!entry.title && entry.text.includes(marker)))
+    .filter(
+      (entry) =>
+        !marker ||
+        (entry.sentence === marker &&
+          ["turn", "subagent"].includes(entry.kind)),
+    )
     .sort((left, right) => left.at - right.at);
 }
 
-const eventsOf = (walk, session) =>
-  walk.frames.filter(({ event }) => event.data?.sessionID === session);
+/** Everything that is to leave the machine comes here, is noted by its host and gets no further. */
+async function listenOutside(walk) {
+  const listener = createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", (data) => {
+      const host = /^(?:CONNECT |[A-Z]+ https?:\/\/)([\w.-]+)/.exec(
+        data.toString("latin1"),
+      )?.[1];
+      walk.outside.push({ at: Date.now(), host: plain(host) });
+      socket.destroy();
+    });
+  });
+  walk.listener = listener;
+  await new Promise((resolve, reject) => {
+    listener.once("error", reject);
+    listener.listen(0, "127.0.0.1", resolve);
+  });
+  return `http://127.0.0.1:${listener.address().port}`;
+}
+
+const triedAt = (walk, host) =>
+  walk.outside.filter((entry) => entry.host === host).length;
 
 /** The scratch home, the project, the stand-in and the environment, as ADE makes them. */
 async function prepare(walk) {
@@ -235,17 +301,30 @@ async function prepare(walk) {
           name: "Stand-in",
           package: "@opencode/ai/providers/openai-compatible",
           settings: { baseURL: `${walk.provider}/v1` },
-          models: { preset: model, chosen: model },
+          models: {
+            preset: model,
+            chosen: model,
+            // OpenCode takes a model of this family for its small one.
+            little: { ...model, family: "claude-haiku" },
+          },
         },
       },
+      permissions: [{ action: "subagent", resource: "*", effect: "allow" }],
     }),
   );
   const plugin = join(generation, "opencode-tool-environment");
   const settings = join(generation, "opencode-settings.json");
   fs.writeFileSync(join(plugin, "index.ts"), toolPlugin, { mode: 0o600 });
-  fs.writeFileSync(settings, JSON.stringify({ plugins: [plugin] }), {
-    mode: 0o600,
-  });
+  const picked = named(modelOf(walk.form));
+  fs.writeFileSync(
+    settings,
+    JSON.stringify({
+      plugins: [plugin],
+      model: picked,
+      ...(walk.form === "J" ? { agents: { title: { model: picked } } } : {}),
+    }),
+    { mode: 0o600 },
+  );
 
   const base = {
     HOME: owner,
@@ -265,8 +344,13 @@ async function prepare(walk) {
   const password = randomBytes(32).toString("base64url");
   walk.password = password;
   walk.authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
+  const outside = await listenOutside(walk);
   walk.env = {
     ...base,
+    HTTPS_PROXY: outside,
+    HTTP_PROXY: outside,
+    NO_PROXY: "127.0.0.1,localhost",
+    ...("KL".includes(walk.form) ? { OPENCODE_DISABLE_FREE_MODELS: "1" } : {}),
     TERM: "xterm-256color",
     COLORTERM: "truecolor",
     TERM_PROGRAM: "ADE",
@@ -353,7 +437,12 @@ async function startServer(walk) {
 
 async function openSession(walk) {
   const created = await api(walk, "POST", "/api/session", {
-    body: { location: { directory: walk.project } },
+    body: {
+      location: { directory: walk.project },
+      model: modelOf(walk.form),
+      // A session that had a turn has its agent, and only then is a switch a change to the client.
+      ...("IL".includes(walk.form) ? { agent: "build" } : {}),
+    },
   });
   return { id: created.json?.data?.id, status: created.status };
 }
@@ -519,18 +608,11 @@ function newScreen() {
   };
 }
 
-/** The terminal client in a pseudo-terminal; `text` is the prompt it is given, if any. */
-function openTerminal(walk, session, text) {
+/** The terminal client in a pseudo-terminal, without a prompt. */
+function openTerminal(walk, session) {
   walk.screen = newScreen();
   walk.since = Date.now();
-  const command = [
-    walk.client,
-    ...(text === undefined ? [] : ["--prompt", text]),
-    "--server",
-    walk.url,
-    "--session",
-    session,
-  ];
+  const command = [walk.client, "--server", walk.url, "--session", session];
   const terminal = start(
     walk,
     "script",
@@ -589,24 +671,20 @@ const prompt = (walk, session, text) =>
     wait: 12_000,
   });
 
-/** Until the prompt is at the stand-in, or the time is up. */
-const atStandIn = (walk, sentence, ms) =>
-  until(walk, ms, async () => (await requests(walk, sentence))[0]);
-
 /**
  * Types a prompt into the client and sends it, as a person does who starts at once: the keys go in
  * as soon as the client has the terminal, Enter once the whole sentence can be read. What the
  * client lost is typed again. An Enter that sends nothing is repeated, after Escape, since the
  * client may have opened a dialog.
  */
-async function typeIn(walk, session, sentence) {
+async function typeIn(walk, label, sentence) {
   await until(walk, 8_000, () => walk.screen.ready());
-  const before = eventsOf(walk, session).length;
+  const before = walk.frames.length;
   const taken = () =>
-    eventsOf(walk, session)
+    walk.frames
       .slice(before)
       .some(({ event }) =>
-        /^session\.(inbox\.enqueued|model\.selected|agent\.selected)$/.test(
+        /^session\.(created|inbox\.enqueued|model\.selected|agent\.selected)$/.test(
           event.type,
         ),
       );
@@ -634,29 +712,71 @@ async function typeIn(walk, session, sentence) {
     sent = await until(walk, 2_000, taken);
   }
   walk.say(
-    `typed ${typed} times, first Enter ${seconds(entered)} after the client's start, Enter pressed ${pressed} times`,
+    `${label}: typed ${typed} times, first Enter ${seconds(entered)} after the client's start, Enter pressed ${pressed} times`,
   );
-  return walk.step(
-    "typed prompt sent",
-    Boolean(sent),
-    whole ? "" : "not whole",
-  );
+  if (!whole) walk.step(`${label} readable`, false);
+  return Boolean(sent);
 }
 
-/** The session's events in order, each with its time after the prompt was sent. */
-function timeline(walk, session, since) {
+/** Presses keys until the screen shows what they lead to, more often than `before`. */
+async function press(walk, name, keys, sentence, before) {
+  let pressed = 0;
+  let there = false;
+  while (!there && pressed < 8) {
+    for (const key of keys) {
+      walk.keys.write(key);
+      await sleep(60);
+    }
+    pressed++;
+    there = await until(
+      walk,
+      1_000,
+      () => walk.screen.count(sentence) > before,
+    );
+  }
+  walk.say(
+    `${name}: pressed ${pressed} times, there ${seconds(Date.now() - walk.since)} after the client's start`,
+  );
+  return walk.step(name, Boolean(there));
+}
+
+// The leader key and n. Only an empty composer outside a session has this text.
+async function newSession(walk, label) {
+  await until(walk, 8_000, () => walk.screen.ready());
+  await press(walk, `${label} new session`, ["\x18", "n"], "Ask anything", 0);
+}
+
+async function switchAgent(walk, label, name) {
+  await until(walk, 8_000, () => walk.screen.ready());
+  // An agent's name can also stand beside an answer it gave.
+  const before = walk.screen.count(name);
+  await press(walk, `${label} agent switch`, ["\x1b[Z"], name, before);
+}
+
+/** Every session the event stream has named, the one of the walk first. */
+const sessionsOf = (walk) => [
+  ...new Set([
+    walk.session,
+    ...walk.frames.map(({ event }) => event.data?.sessionID).filter(Boolean),
+  ]),
+];
+
+/** The events of all sessions in order, each with its time after the client's start. */
+function timeline(walk) {
   const parts = [];
+  const sessions = sessionsOf(walk);
   // The server's list of models changes while it loads; that belongs beside the client's choice.
   const shown = walk.frames.filter(
     ({ event }) =>
-      event.data?.sessionID === session ||
+      event.data?.sessionID ||
       ["provider.updated", "model.updated"].includes(event.type),
   );
   for (const { at, event } of shown) {
-    const name = event.type.replace(/^session\./, "");
+    const place = sessions.indexOf(event.data?.sessionID);
+    const name = `${place > 0 ? `session ${place + 1}: ` : ""}${event.type.replace(/^session\./, "")}`;
     const last = parts.at(-1);
     if (last?.name === name) last.count++;
-    else parts.push({ name, count: 1, at: at - since });
+    else parts.push({ name, count: 1, at: at - walk.since });
   }
   return parts
     .map(
@@ -681,44 +801,52 @@ async function configuredHost(walk, model) {
   );
 }
 
-/** Where one prompt went: its model, host and errors, and how often it is in the session. */
-async function whereItWent(walk, session, label, sentence) {
-  const answer = await api(walk, "GET", `/api/session/${session}/message`, {
-    query: { limit: "50" },
-  });
-  const messages = list(answer.json?.data).toSorted(
-    (left, right) => (left.time?.created ?? 0) - (right.time?.created ?? 0),
-  );
+/** Where one prompt went: its session, model, host and errors, and how often it was kept. */
+async function whereItWent(walk, label, sentence) {
   const asks = (message) => message.type === "user";
-  const mine = messages.findIndex(
-    (message) => asks(message) && String(message.text).includes(sentence),
-  );
-  const after = mine < 0 ? [] : messages.slice(mine + 1);
-  const next = after.findIndex(asks);
-  const answers = (next < 0 ? after : after.slice(0, next)).filter(
-    (message) => message.type === "assistant",
-  );
-  const errors = eventsOf(walk, session)
+  const mine = (message) =>
+    asks(message) && String(message.text).includes(sentence);
+  let kept = 0;
+  let place = "none";
+  let answers = [];
+  for (const [index, session] of sessionsOf(walk).entries()) {
+    const answer = await api(walk, "GET", `/api/session/${session}/message`, {
+      query: { limit: "50" },
+    });
+    const messages = list(answer.json?.data).toSorted(
+      (left, right) => (left.time?.created ?? 0) - (right.time?.created ?? 0),
+    );
+    const at = messages.findIndex(mine);
+    if (at < 0) continue;
+    kept += messages.filter(mine).length;
+    place = index === 0 ? "first" : "new";
+    const after = messages.slice(at + 1);
+    const next = after.findIndex(asks);
+    answers = (next < 0 ? after : after.slice(0, next)).filter(
+      (message) => message.type === "assistant",
+    );
+  }
+  const errors = walk.frames
     .map(({ event }) => event.data)
     .filter(
       (data) =>
-        data.error && answers.some(({ id }) => id === data.assistantMessageID),
+        data?.error && answers.some(({ id }) => id === data.assistantMessageID),
     )
     .map((data) => data.error);
-  const model = answers[0]?.model;
   const reached = await requests(walk, sentence);
+  const model = answers[0]?.model;
   let host = reached.length ? "the stand-in" : hostIn(errors[0]?.message);
   if (!host)
-    host = `${(await configuredHost(walk, model)) ?? "unknown"} by its settings`;
+    host = model
+      ? `${(await configuredHost(walk, model)) ?? "unknown"} by its settings`
+      : "none";
   const names = new Set(
     errors.map((error) => `${plain(error.type)} status ${plain(error.status)}`),
   );
-  const found = `${label}: model ${named(model)}, host ${host}, errors ${[...names].join(", ") || "none"}`;
+  const found = `${label}: ${place} session, model ${model ? named(model) : "none"}, host ${host}, errors ${[...names].join(", ") || "none"}`;
   walk.found.push(found);
   walk.say(`${found}${errors.length ? ` (${errors.length} times)` : ""}`);
-  return messages.filter(
-    (message) => asks(message) && String(message.text).includes(sentence),
-  ).length;
+  return { kept, place };
 }
 
 /** A prompt must be neither doubled nor hidden. */
@@ -727,7 +855,9 @@ async function onceAndShown(walk, label, sentence, kept) {
   const turns = (await requests(walk, sentence)).length;
   const copies = Math.max(
     0,
-    ...all.filter(({ title }) => !title).map((entry) => entry.copies(sentence)),
+    ...all
+      .filter(({ kind }) => kind === "turn")
+      .map((entry) => entry.copies(sentence)),
   );
   walk.step(
     `${label} once`,
@@ -742,61 +872,170 @@ async function onceAndShown(walk, label, sentence, kept) {
   );
 }
 
+const turnsEnded = (walk) =>
+  walk.frames.filter(({ event }) =>
+    /^session\.execution\.(succeeded|failed|interrupted)$/.test(event.type),
+  ).length;
+
+/** Types a prompt, waits until it has reached somebody and its turn has ended, and says where it went. */
+async function typeAndFollow(walk, label, sentence, wanted) {
+  const ended = turnsEnded(walk);
+  const outside = triedAt(walk, "opencode.ai");
+  const sent = await typeIn(walk, label, sentence);
+  walk.step(`${label} sent`, sent);
+  // What was refused must not stand in front of the next prompt.
+  if (!sent) walk.keys.write("\x15");
+  const first = await until(walk, REQUEST_MS, async () => {
+    const [request] = await requests(walk, sentence);
+    return request ?? triedAt(walk, "opencode.ai") > outside;
+  });
+  walk.step(`${label} at the stand-in`, Boolean(first?.at));
+  if (first?.at && walk.went === null) walk.went = first.at - walk.since;
+  // A turn that cannot reach its host tries again for a while.
+  await until(walk, 15_000, () => turnsEnded(walk) > ended);
+  await sleep(500);
+  const { kept, place } = await whereItWent(walk, label, sentence);
+  if (wanted) walk.step(`${label} in a ${wanted} session`, place === wanted);
+  await onceAndShown(walk, label, sentence, kept);
+}
+
+const seen = (walk, kind, ms) =>
+  until(walk, ms, async () =>
+    (await requests(walk)).some((entry) => entry.kind === kind),
+  );
+
+async function refuse(walk) {
+  const sent = await typeIn(walk, "typed", PROMPT);
+  walk.step("typed prompt refused", !sent);
+  walk.step("still in the composer", walk.screen.count(PROMPT) > 0);
+  walk.step("refusal shown", walk.screen.drew("Model unavailable"));
+  const answer = await prompt(walk, walk.session, SECOND);
+  walk.say(`the server answered the second prompt with ${answer.status}`);
+  await until(walk, 5_000, () => turnsEnded(walk) > 0);
+  await sleep(2_000);
+  await whereItWent(walk, "typed", PROMPT);
+  await whereItWent(walk, "by the server", SECOND);
+  walk.step("nothing at the stand-in", (await requests(walk)).length === 0);
+  walk.step("nothing to opencode.ai", triedAt(walk, "opencode.ai") === 0);
+}
+
+async function ownRequests(walk) {
+  const sent = await prompt(walk, walk.session, HELPED);
+  walk.step("server took it", sent.ok, String(sent.status));
+  walk.step("subagent asked", Boolean(await seen(walk, "subagent", 15_000)));
+  walk.step(
+    "turn went on after it",
+    Boolean(
+      await until(
+        walk,
+        8_000,
+        async () => (await requests(walk, HELPED)).length > 1,
+      ),
+    ),
+  );
+  await until(walk, 5_000, () => turnsEnded(walk) > 1);
+  await sleep(500);
+  const compact = await api(
+    walk,
+    "POST",
+    `/api/session/${walk.session}/compact`,
+    { body: {} },
+  );
+  walk.step("compaction taken", compact.ok, String(compact.status));
+  walk.step(
+    "compaction asked",
+    Boolean(await seen(walk, "compaction", REQUEST_MS)),
+  );
+  walk.step("title asked", Boolean(await seen(walk, "title", 3_000)));
+  await sleep(1_000);
+}
+
+/** The control: a request that surely goes to a model of OpenCode must be seen at the listener. */
+async function control(walk) {
+  await prompt(walk, walk.session, PROMPT);
+  const tried = await until(
+    walk,
+    20_000,
+    () => triedAt(walk, "opencode.ai") > 0,
+  );
+  walk.step("the listener saw it", Boolean(tried));
+  await sleep(1_000);
+  await whereItWent(walk, "by the server", PROMPT);
+}
+
+async function twoNewSessions(walk) {
+  await newSession(walk, "first");
+  await typeAndFollow(walk, "first", PROMPT, "new");
+  await newSession(walk, "second");
+  await typeAndFollow(walk, "second", SECOND, "new");
+}
+
+async function twoSwitches(walk) {
+  await switchAgent(walk, "first", "Plan");
+  await typeAndFollow(walk, "first", PROMPT);
+  await switchAgent(walk, "second", "Build");
+  await typeAndFollow(walk, "second", SECOND);
+}
+
+const course = {
+  C: control,
+  F: (walk) => typeAndFollow(walk, "typed", PROMPT),
+  G: refuse,
+  H: twoNewSessions,
+  I: twoSwitches,
+  J: ownRequests,
+  K: twoNewSessions,
+  L: twoSwitches,
+};
+
+/** The model and the host of every request, and what the sessions were set to. */
+async function everyRequest(walk) {
+  const all = [
+    ...(await requests(walk)).map(
+      ({ kind, model, status }) =>
+        `${kind} standin/${model} at the stand-in${status === 200 ? "" : ` status ${plain(status)}`}`,
+    ),
+    ...walk.outside.map(({ host }) => `tried outside: ${host}`),
+  ];
+  for (const request of all)
+    walk.every.set(request, (walk.every.get(request) ?? 0) + 1);
+  walk.say(
+    `every request: ${[...walk.every].map(([request, count]) => `${request} x${count}`).join(", ") || "none"}`,
+  );
+  const sessions = sessionsOf(walk);
+  const set = walk.frames
+    .filter(({ event }) =>
+      /^session\.(created|model\.selected|agent\.selected)$/.test(event.type),
+    )
+    .map(({ at, event }) => {
+      const { sessionID, model, agent, parentID } = event.data;
+      const place = `session ${sessions.indexOf(sessionID) + 1}`;
+      return `${place}${parentID ? " (subagent)" : ""} ${event.type.replace("session.", "")}${model ? ` ${named(model)}` : ""}${agent ? ` agent ${plain(agent)}` : ""} +${seconds(at - walk.since)}`;
+    });
+  walk.say(`set: ${set.join(", ") || "nothing"}`);
+  const errors = new Set(
+    walk.frames
+      .map(({ event }) => event.data?.error)
+      .filter(Boolean)
+      .map((error) => `${plain(error.type)} status ${plain(error.status)}`),
+  );
+  walk.say(`errors: ${[...errors].join(", ") || "none"}`);
+  walk.say(`refusals drawn: ${walk.screen.drew("Model unavailable")}`);
+}
+
 async function steps(walk) {
   await prepare(walk);
   if (!(await startServer(walk))) return;
   const { id: session, status } = await openSession(walk);
   if (!walk.step("session", Boolean(session), String(status))) return;
+  walk.session = session;
   walk.step("events", Boolean(await listen(walk)));
   void lookAsAde(walk, session);
-
-  openTerminal(walk, session, walk.form === "A" ? PROMPT : undefined);
-  if (walk.form === "D") {
-    const sent = await prompt(walk, session, PROMPT);
-    walk.step("server took it", sent.ok, String(sent.status));
-    walk.say(
-      `the server answered the prompt after ${seconds(Date.now() - walk.since)}`,
-    );
-    // Its own event must be in, or the typed prompt below would be taken for sent.
-    await until(walk, 3_000, () =>
-      eventsOf(walk, session).some(
-        ({ event }) => event.type === "session.inbox.enqueued",
-      ),
-    );
-    await typeIn(walk, session, SECOND);
-  }
-  if (walk.form === "E") await typeIn(walk, session, PROMPT);
-
-  const first = await atStandIn(walk, PROMPT, FIRST_REQUEST_MS);
-  walk.step("first request", Boolean(first));
-  walk.went = first ? first.at - walk.since : null;
-  if (walk.form === "D")
-    walk.step(
-      "second request",
-      Boolean(await atStandIn(walk, SECOND, SECOND_REQUEST_MS)),
-    );
+  openTerminal(walk, session);
+  await course[walk.form](walk);
   modelStep(walk, await models(walk));
-
-  // Leaves time for the end of the turn, and for a second turn or a second copy on the screen.
-  await sleep(2_000);
-  const chosen = eventsOf(walk, session)
-    .filter(({ event }) => event.type === "session.model.selected")
-    .map(({ event }) => named(event.data.model));
-  walk.say(`the client chose: ${chosen.join(", ") || "nothing"}`);
-  await onceAndShown(
-    walk,
-    "first",
-    PROMPT,
-    await whereItWent(walk, session, "first", PROMPT),
-  );
-  if (walk.form === "D")
-    await onceAndShown(
-      walk,
-      "second",
-      SECOND,
-      await whereItWent(walk, session, "second", SECOND),
-    );
-  walk.say(`events: ${timeline(walk, session, walk.since)}`);
+  await everyRequest(walk);
+  walk.say(`events: ${timeline(walk)}`);
 }
 
 async function cleanUp(walk) {
@@ -804,6 +1043,7 @@ async function cleanUp(walk) {
   walk.withKey = (await requests(walk)).filter((entry) => entry.key).length;
   // The end of its input ends the server, as when ADE lets it go.
   walk.server?.stdin.end();
+  walk.listener?.close();
   for (const child of walk.children)
     if (child !== walk.server) child.kill("SIGTERM");
   await sleep(700);
@@ -834,6 +1074,8 @@ async function walkOnce(form, number, port) {
     went: null,
     withKey: 0,
     found: [],
+    outside: [],
+    every: new Map(),
     fault: false,
     say(text) {
       let line = text.replaceAll(walk.root, "T");
@@ -873,7 +1115,7 @@ async function walkOnce(form, number, port) {
 
 function summary(walks) {
   console.log(`\n=== ${version}: summary`);
-  for (const form of FORMS) {
+  for (const form of forms) {
     const mine = walks.filter((walk) => walk.form === form);
     const good = (name) =>
       mine.filter((walk) =>
@@ -903,6 +1145,16 @@ function summary(walks) {
     }
   for (const [kind, count] of [...kinds].sort())
     console.log(`  ${kind}: ${count}`);
+
+  console.log("every request, how many in how many walks:");
+  const totals = new Map();
+  for (const walk of walks)
+    for (const [request, count] of walk.every) {
+      const total = totals.get(`${walk.form} ${request}`) ?? [0, 0];
+      totals.set(`${walk.form} ${request}`, [total[0] + count, total[1] + 1]);
+    }
+  for (const [request, [count, inWalks]] of [...totals].sort())
+    console.log(`  ${request}: ${count} in ${inWalks}`);
 }
 
 const said = spawnSync(vendor, ["--version"], {
@@ -914,22 +1166,34 @@ console.log(`${version} says: ${String(said.stdout).trim()}`);
 
 const queue = [];
 for (let number = 1; number <= WALKS; number++)
-  for (const form of FORMS) queue.push([form, number]);
+  for (const form of forms)
+    if (form !== "C" || number === 1) queue.push([form, number]);
+const planned = queue.length;
+const lastStart = Date.now() + RUN_MS;
 const walks = [];
 await Promise.all(
   Array.from({ length: AT_ONCE }, async () => {
-    for (let next = queue.shift(); next; next = queue.shift())
+    for (
+      let next = queue.shift();
+      next && Date.now() < lastStart;
+      next = queue.shift()
+    )
       // Below the range the system hands out, so nobody else can hold the port.
       walks.push(await walkOnce(...next, 21_000 + queue.length));
   }),
 );
 summary(walks);
+console.log(`walked ${walks.length} of ${planned}`);
 const faults = walks.filter((walk) => walk.fault).length;
-const opened = walks.some((walk) =>
-  walk.steps.some((step) => step.name === "session" && step.good),
-);
-if (faults || !opened)
-  console.log(
-    `::error title=The probe failed::${faults} walks broke in the probe itself; a session was ${opened ? "" : "never "}opened`,
+const passed = (name) =>
+  walks.some((walk) =>
+    walk.steps.some((step) => step.name === name && step.good),
   );
-process.exit(faults || !opened ? 1 : 0);
+const failed = [
+  faults && `${faults} walks broke in the probe itself`,
+  !passed("session") && "no session was opened",
+  !passed("the listener saw it") && "the listener missed the control request",
+].filter(Boolean);
+if (failed.length)
+  console.log(`::error title=The probe failed::${failed.join("; ")}`);
+process.exit(failed.length ? 1 : 0);

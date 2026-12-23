@@ -1,7 +1,7 @@
 name: opencode probe
 
-# ADE-537, a diagnosis and no check: it walks a first turn of the official OpenCode 2 builds step by
-# step, started the way ADE starts them, and prints how far each walk came. The job is green when it
+# ADE-537, a diagnosis and no check: it walks the first turns of the official OpenCode 2 builds step
+# by step, started the way ADE starts them, and prints which model and host each request went to. The job is green when it
 # has walked everything, whatever it found; the finding is what it prints. The model provider is a
 # local stand-in (aimock, MIT): no account, no key, nothing to pay, and every value is made up.
 # This file and scripts/ci/opencode-probe.mjs live on this one branch and do not go to main.
@@ -18,13 +18,16 @@ concurrency:
 
 jobs:
   walk:
-    name: Walk ${{ matrix.version }}
+    name: Walk ${{ matrix.version }} ${{ matrix.forms }}
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
+        version: ["2.4.1", "2.5.1"]
+        # The forms are explained in the script. C is the control and belongs to every job.
+        forms: [C F G J, C H I, C K L]
         # The builds and digests of opencode-real.yml.
         include:
           - version: "2.4.1"
@@ -78,6 +81,7 @@ jobs:
       - name: Walk without a network
         env:
           VERSION: ${{ matrix.version }}
+          FORMS: ${{ matrix.forms }}
         run: |
           mkdir -p "$RUNNER_TEMP/scratch"
           cat > "$RUNNER_TEMP/walk.sh" <<'EOS'
@@ -91,6 +95,7 @@ jobs:
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
             CI=true HOME="$HOME" PATH="$PATH" \
             PROBE_SCRATCH="$RUNNER_TEMP/scratch" PROBE_VERSION="$VERSION" \
+            PROBE_FORMS="$FORMS" \
             PROBE_OPENCODE="$RUNNER_TEMP/opencode/opencode" \
             PROBE_AIMOCK="$RUNNER_TEMP/aimock/dist/cli.js" \
             bash "$RUNNER_TEMP/walk.sh"
