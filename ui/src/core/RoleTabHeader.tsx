@@ -6,6 +6,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  latest,
   onSettled,
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
@@ -42,6 +43,7 @@ import {
 import { aboveKeyboard } from "../shell/keyboard";
 import { growAbove, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
+import { createPress } from "../shell/press";
 import {
   LaunchNotice,
   RoleCompactionForm,
@@ -60,6 +62,7 @@ import {
   hookReportDue,
 } from "./HookStatusLine";
 import { strings } from "../strings";
+import { restartObstacle } from "../waiting/agent-wait";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import {
   blockedByHold,
@@ -83,6 +86,11 @@ import {
   shownArgs,
   type LaunchSession,
 } from "./launch-account";
+import {
+  clientPromptsLine,
+  createClientPrompts,
+  longestClientPromptsLine,
+} from "./client-prompts";
 import { StartError } from "./StartError";
 import {
   AnswerLanguageField,
@@ -429,26 +437,31 @@ export function RoleTabHeader(props: {
   // ADE-96: the choice stays among the targets offered now; until one is
   // chosen, and when the chosen one leaves the list, the first is named, as
   // the native select it replaced named its first option.
-  const moveChoice = () => {
-    const targets = moveTargets();
-    return targets.some((account) => account.id === moveTo())
+  const moveChoice = (targets = moveTargets()) =>
+    targets.some((account) => account.id === moveTo())
       ? moveTo()
       : (targets[0]?.id ?? "");
-  };
   const moveGeneration = createMemo(() => props.terminal.generation);
   const movePreview = createMemo(async () => {
     if (!moving()) return null;
     const client = props.controls.client();
     const account = moveChoice();
     if (!client || !account) return null;
-    return client
+    const answer = await client
       .request("account.move.preview", {
         terminal_id: props.terminal.id,
         expect_generation: moveGeneration(),
         to_account_id: account,
       })
       .catch(() => null);
+    return { to: account, verified: answer?.billing_route_verified === true };
   });
+  // The move form's notices, over its button.
+  const press = createPress();
+  const losesLine = press.hold(() => props.terminal.unsent_line);
+  const moveUnverified = () => !movePreview()?.verified;
+  const billingUnverified = press.hold(moveUnverified);
+  const shownMoveTargets = press.hold(() => (moving() ? moveTargets() : []));
   // The account as the core last published it, with its ceiling's state.
   const liveAccount = () =>
     props.controls
@@ -784,8 +797,10 @@ export function RoleTabHeader(props: {
     if (current.state === "failed") {
       if (current.outcome === "rolled_back") return text.moveRolledBack;
       if (current.outcome === "old_lost") return text.moveOldLost;
-      return current.failure?.code === "interrupted"
-        ? text.moveInterrupted
+      if (current.failure?.code === "interrupted") return text.moveInterrupted;
+      // Refused before the agent was stopped.
+      return current.failure?.details.reason === "project_paused"
+        ? strings.core.paused.refused
         : text.moveFailed;
     }
     return `${moveStepText(current) ?? text.moveFailed}. ${text.moving}`;
@@ -841,12 +856,16 @@ export function RoleTabHeader(props: {
         restore: true,
         describes: false,
       };
-    if (resetWait())
+    const reset = resetWait();
+    if (reset) {
+      const line = text.limitReset(currentAccountLabel(), canGoOn());
+      const why = restartObstacle(reset);
       return {
-        line: text.limitReset(currentAccountLabel(), canGoOn()),
+        line: why ? `${line} ${text.notRestarted(why)}` : line,
         restore: false,
         describes: false,
       };
+    }
     const reached = reachedLimit();
     if (!reached) return undefined;
     const line = text.limitLine(currentAccountLabel(), reached.resetsAt);
@@ -1089,6 +1108,36 @@ export function RoleTabHeader(props: {
   const saved = () => props.controls.savedProfile(agent().role_id);
   const languageNote = () => savedLanguageNote(agent(), saved().language);
   const permissionNote = () => savedPermissionNote(agent(), saved());
+  const clientDecides = () =>
+    !props.sandbox && saved().permission === "default";
+  // ADE-550: what «Как у клиента» means for the role's next start.
+  const clientPrompts = press.hold(
+    createClientPrompts({
+      client: props.controls.client,
+      args: () =>
+        clientDecides() && (menuOpen() || panel() === "permission")
+          ? {
+              client: agent().client,
+              project_id: props.controls.projectId(),
+              role_id: agent().role_id,
+            }
+          : undefined,
+    }),
+  );
+  const permissionHint = (line: string | undefined) =>
+    [
+      permissionName(saved().permission),
+      permissionNote(),
+      runningTrustNote(
+        props.terminal,
+        agent(),
+        saved().permission,
+        props.controls.folderTrustOff(),
+      ),
+      line,
+    ]
+      .filter(Boolean)
+      .join(". ");
   /** OpenCode leaves both out: the permission's row names them in one note. */
   const languageHint = () =>
     saved().language &&
@@ -1383,9 +1432,15 @@ export function RoleTabHeader(props: {
       {(entry) => <RestoreTabNote entry={entry()} />}
     </Show>
   );
+  /** A wait of the tab itself comes first (docs/contracts/tasks.md 9.2). */
+  const deaf = () => props.terminal.deaf && !props.terminal.waits;
   /** Why the role waits, and a launch the client did not confirm. */
   const roleNotes = () => (
     <>
+      {/* At a limit a message only meets the limit again. */}
+      <Show when={deaf() && agent().state !== "at_limit"}>
+        <p class="role-tab-notice">{text.deafAdvice}</p>
+      </Show>
       {/* ADE-75: why a ceiling or a project share holds the role. */}
       <Show when={gateReason()}>
         {(reason) => (
@@ -1669,6 +1724,7 @@ export function RoleTabHeader(props: {
               shown={props.terminal.unread_mail}
               count={props.terminal.unread_mail_count}
             />
+            <DeafMark shown={deaf()} />
             {/* The sandbox's stand-in shows the mark of the client it plays. */}
             <ClientName client={agent().client}>
               {props.sandbox
@@ -1806,6 +1862,7 @@ export function RoleTabHeader(props: {
             role="group"
             aria-label={text.more}
             hidden={!menuOpen()}
+            onPointerDown={press.begin}
             onScroll={(event) => {
               menuScroll.at = event.currentTarget.scrollTop;
             }}
@@ -1896,18 +1953,12 @@ export function RoleTabHeader(props: {
                   <RoleAction
                     label={strings.rolePermission.label}
                     icon={<ShieldIcon />}
-                    hint={[
-                      permissionName(saved().permission),
-                      permissionNote(),
-                      runningTrustNote(
-                        props.terminal,
-                        agent(),
-                        saved().permission,
-                        props.controls.folderTrustOff(),
-                      ),
-                    ]
-                      .filter(Boolean)
-                      .join(". ")}
+                    hint={permissionHint(clientPromptsLine(clientPrompts()))}
+                    room={
+                      clientDecides()
+                        ? permissionHint(longestClientPromptsLine())
+                        : undefined
+                    }
                     run={closeThen(() => toggleOptions("permission"))}
                   />
                 </Show>
@@ -2082,6 +2133,7 @@ export function RoleTabHeader(props: {
                 busy={props.controls.busy()}
                 note={permissionNote()}
                 folderTrustOff={props.controls.folderTrustOff()}
+                clientPrompts={clientPrompts()}
                 change={(permission) =>
                   props.controls.setProfile(agent().role_id, { permission })
                 }
@@ -2114,7 +2166,7 @@ export function RoleTabHeader(props: {
                     change={setReplacementSandbox}
                   />
                 }
-                answerLanguage={(client) => (
+                answerLanguage={(client, clientPrompts) => (
                   <RoleProfileFields
                     anchored
                     client={client()}
@@ -2130,6 +2182,7 @@ export function RoleTabHeader(props: {
                     )}
                     busy={props.controls.busy()}
                     folderTrustOff={props.controls.folderTrustOff()}
+                    clientPrompts={clientPrompts()}
                     changeLanguage={setReplacementLanguage}
                     changePermission={setReplacementPermission}
                   />
@@ -2153,6 +2206,7 @@ export function RoleTabHeader(props: {
                 class="core-form role-tab-settings"
                 aria-label={text.moveAction}
                 ref={(element) => (optionsForm = element)}
+                onPointerDown={press.begin}
                 onKeyDown={(event) => {
                   if (event.key !== "Escape" || event.defaultPrevented) return;
                   event.preventDefault();
@@ -2160,8 +2214,18 @@ export function RoleTabHeader(props: {
                 }}
                 onSubmit={(event) => {
                   event.preventDefault();
-                  const to = moveChoice();
-                  if (!to) return;
+                  const to = moveChoice(shownMoveTargets());
+                  // Nothing is sent until the core has answered about the
+                  // target picked: a read gives the earlier answer till then.
+                  if (
+                    !to ||
+                    latest(moveTo) !== moveTo() ||
+                    movePreview()?.to !== to
+                  )
+                    return;
+                  // A warning that came during the press is drawn after it,
+                  // and the next press sends the move.
+                  if (moveUnverified() && !billingUnverified()) return;
                   setFailedReads(0);
                   guarded(text.moveApply, (at) =>
                     props.controls.moveAccount(
@@ -2218,12 +2282,12 @@ export function RoleTabHeader(props: {
                     />
                   </div>
                 </div>
-                <Show when={props.terminal.unsent_line}>
+                <Show when={losesLine()}>
                   <p class="role-tab-notice" role="status">
                     {text.moveUnsentLoss}
                   </p>
                 </Show>
-                <Show when={movePreview()?.billing_route_verified !== true}>
+                <Show when={billingUnverified()}>
                   <p class="role-tab-notice" role="status">
                     {text.moveBillingWarning}
                   </p>
@@ -2371,6 +2435,15 @@ export function RoleTabHeader(props: {
   );
 }
 
+/** «не слышит сообщения»: a lead or PM that stands without its open wait. */
+export function DeafMark(props: { shown?: boolean }) {
+  return (
+    <Show when={props.shown}>
+      <span class="deaf-mark">{text.deaf}</span>
+    </Show>
+  );
+}
+
 /** «2 непрочитанных» by a role's name; an older core sends no number. */
 export function UnreadMail(props: { shown?: boolean; count?: number }) {
   const label = () =>
@@ -2408,6 +2481,8 @@ export function RoleAction(props: {
   describedBy?: string;
   /** What running it will do, said under the label while no reason is. */
   hint?: string;
+  /** The longest hint that may still come while the menu is open. */
+  room?: string;
   /** Draws a compact action's reason under it, not in its tooltip. */
   showReason?: boolean;
 }) {
@@ -2415,9 +2490,10 @@ export function RoleAction(props: {
   const line = () => props.reason ?? props.hint;
   const drawn = () => !props.compact || props.showReason;
   // The longest line of this opening keeps its room, so the rows below stay
-  // put while a reason comes and goes (ADE-281 B9).
+  // put while a reason comes and goes (ADE-281 B9). A line the core still owes
+  // has its room from the start (ADE-550).
   const kept = createMemo((last: string = "") =>
-    [props.reason ?? "", props.hint ?? ""].reduce(
+    [props.reason ?? "", props.hint ?? "", props.room ?? ""].reduce(
       (longest, each) => (each.length > longest.length ? each : longest),
       last,
     ),

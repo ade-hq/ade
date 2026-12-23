@@ -15,7 +15,7 @@ use crate::{
     wire::{
         accounts::{AccountBinding, ResolvedBy, parse_limit_timestamp},
         agents::{AdapterSessionMode, RelaunchArgs},
-        common::{Principal, PrincipalKind},
+        common::Principal,
         projects::ProjectOrigin,
     },
 };
@@ -37,7 +37,7 @@ pub(in crate::pty::lifecycle) enum Choice {
 impl Choice {
     /// Only the owner and their phone choose. An agent's request never changes the choice.
     pub fn of(principal: &Principal, named: bool, by_plan: bool) -> Self {
-        if !matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
+        if !is_person(principal) {
             Self::Keep
         } else if by_plan {
             Self::Plan
@@ -585,6 +585,7 @@ impl Press {
             }
         }
         let (kind, review) = active_route(db, &self.role)?;
+        let request = self.request(&db.lock().expect("store poisoned"), kind)?;
         // Settings that forbid full access are the reason, and not a lack of room.
         let mut forbidden = None;
         loop {
@@ -592,7 +593,7 @@ impl Press {
                 service,
                 db,
                 self.plan.clone(),
-                self.request(kind),
+                request.clone(),
                 review.clone(),
                 &self.cwd,
                 (
@@ -638,21 +639,24 @@ impl Press {
         }
     }
 
-    fn request(&self, kind: Kind) -> pick::Request {
+    fn request(&self, store: &Store, kind: Kind) -> Result<pick::Request> {
         let source = self
             .source
             .as_ref()
             .map(|source| source.account_id.as_str());
         let Some(model) = &self.model else {
             return match source {
-                Some(source) => successor(&self.role, kind, source, true),
-                None => new_start(&self.role.project_id, kind, self.role.session.is_none()),
+                Some(source) => successor(store, &self.role, kind, source),
+                None => {
+                    let unbound = self.role.session.is_none();
+                    Ok(new_start(&self.role.project_id, kind, unbound))
+                }
             };
         };
         let client = self.client.unwrap_or(self.role.client);
         let same = client == self.role.client;
         let named = self.effort.as_deref();
-        exact(
+        Ok(exact(
             &self.role.project_id,
             kind,
             pick::Tuple {
@@ -663,7 +667,7 @@ impl Press {
                     .and_then(effort),
             },
             source,
-        )
+        ))
     }
 }
 
@@ -803,6 +807,12 @@ pub(super) fn preview_launch(
         }
         Err(cause) => return Err(cause),
     };
+    // Said beside an account too: the person may start there and has to know of the pause. An
+    // invalid policy is for the press to name.
+    let store = db.lock().expect("store poisoned");
+    let paused = super::paused(service, &store, &press.role.project_id).unwrap_or(false);
+    drop(store);
+    let reason = if paused { Some(PAUSED.into()) } else { reason };
     Ok(crate::ipc::object(json!({
         "outcome": null, "active": null, "limits": [], "skipped": [],
         "next": next, "reason": reason, "retry_at": retry_at,

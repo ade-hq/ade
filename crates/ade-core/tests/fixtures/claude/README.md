@@ -54,3 +54,14 @@ The values are as written, except for the temporary folder (`/work`), the stand-
 | `refused` | 10 retries in the dialogue; the closed port saw none | about 3 minutes |
 
 Not recorded: the "Opus is experiencing high load" text, which no case brought about, an overload that arrives inside a stream that has begun, one that only a subagent meets, and a real provider.
+
+## Compaction of a real Claude Code (ADE-564)
+
+`recorded-compaction.json` comes from an installed Claude Code with a subscription sign-in on Linux, recorded on 2026-12-23: 2.1.357 in a terminal and 2.1.345 in the managed dialogue. The overlay had the hooks ADE writes, and the forwarder was ADE's own. A stand-in for the core answered it with `prepared` or `partial` text of made-up files that changed between the compactions.
+
+- `terminal_manual`: `/compact` twice in a terminal. The second one had a question queued behind it, and the forwarder's answer was held back for 1.2 seconds.
+- `terminal_auto` and `dialogue`: the context filled up twice within one turn, with `autoCompactWindow` at 100,000 in the overlay. In the dialogue a `/compact` without `client_composed` and one more question follow.
+- `command_frames`: the frames of that `/compact`, from the message to idle.
+- `transcript_auto` and `transcript_manual`: the transcript rows of one compaction of each kind, from the same dialogue.
+
+Each hook call keeps its time from the start of the session, how long the hook ran, the fields of its stdin and, for the compaction commands, the status and the size of the answer. Session, prompt and message ids are replaced, prompts and the summary are made up, and paths, tool inputs and outputs, and the hook output are left out. Idle compaction was not recorded.

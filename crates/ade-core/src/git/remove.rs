@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::store::{Change, OperationRequest, ProjectRecord, WorktreeRecord};
+use crate::wire::JsonObject;
 use crate::wire::common::PrincipalKind;
 use crate::wire::terminals::Survivors;
 use crate::wire::worktrees::{
@@ -14,8 +15,9 @@ use crate::wire::worktrees::{
     Location, Lock, PathIssue, RemoveArgs, RemoveResult, State,
 };
 
+use super::cleanup;
 use super::create::{admitted, owns_creation_lock, path_exists, resolve_ref};
-use super::operation::{CheckoutIdentity, Effect, Pending, RemovePlan, lookup};
+use super::operation::{CheckoutIdentity, Effect, Pending, RemovalRecord, RemovePlan, lookup};
 use super::porcelain::{CheckoutRead, GitStatus, status};
 use super::registry::{
     find_listed, inspect_checkout, is_recorded, project, read_for_project, worktree,
@@ -25,6 +27,31 @@ use super::{
     Error, GitContext, GitRunner, PorcelainWorktree, error, git, internal, now, read_git_worktrees,
     store_error,
 };
+
+/// Process trees that may still use the folder (§4.4.8, §4.5.10).
+pub(super) fn survivors(holders: &[Holder]) -> Option<Error> {
+    let terminal_ids: BTreeSet<_> = holders
+        .iter()
+        .filter_map(|holder| match holder {
+            Holder::PossibleSurvivors { terminal_id, .. } => Some(terminal_id),
+            _ => None,
+        })
+        .collect();
+    let op_ids: BTreeSet<_> = holders
+        .iter()
+        .filter_map(|holder| match holder {
+            Holder::PossibleGitSurvivors { op_id } => Some(op_id),
+            _ => None,
+        })
+        .collect();
+    (!terminal_ids.is_empty() || !op_ids.is_empty()).then(|| {
+        error(
+            "worktree_has_survivors",
+            "A process tree may still use this worktree",
+            json!({"terminal_ids": terminal_ids, "op_ids": op_ids}),
+        )
+    })
+}
 
 /// Handle worktree.remove with the dispatcher's authorized operation identity (§4.4.5, §2.8).
 pub fn remove_worktree(
@@ -48,6 +75,7 @@ pub(crate) fn remove_worktree_with_approval(
     }
     let initial = worktree(context, &args.worktree_id)?;
     let initial_project = project(context, &initial.project_id)?;
+    let by_list = args.cleanup.as_ref();
     let turn = context.queue.enter(&initial_project.common_dir)?;
     if let Some(replay) = lookup(context, request)? {
         return Ok(replay);
@@ -55,7 +83,8 @@ pub(crate) fn remove_worktree_with_approval(
     let mut row = worktree(context, &args.worktree_id)?;
     let mut project = project(context, &row.project_id)?;
     check_row(&row, &args)?;
-    check_pin(context, request, &row)?;
+    check_pin(context, request, &row, by_list.is_some())?;
+    cleanup::mend(context, &turn, request, &project, &row, by_list.is_some())?;
     let listed = read_for_project(context, &turn, &mut project, false)?;
     let found =
         find_listed(context, &row, &listed)?.ok_or_else(|| worktree_mismatch(&row, None))?;
@@ -71,7 +100,7 @@ pub(crate) fn remove_worktree_with_approval(
         .iter()
         .filter(|holder| matches!(holder, Holder::Terminal { .. }))
         .collect::<Vec<_>>();
-    if !live.is_empty() {
+    if by_list.is_none() && !live.is_empty() {
         return Err(error(
             "worktree_has_holders",
             "A live terminal uses this worktree",
@@ -88,32 +117,16 @@ pub(crate) fn remove_worktree_with_approval(
     holders = super::project_holders(context, &project.id)?
         .remove(&row.id)
         .unwrap_or_default();
-    let terminal_ids: BTreeSet<_> = holders
-        .iter()
-        .filter_map(|holder| match holder {
-            Holder::PossibleSurvivors { terminal_id, .. } => Some(terminal_id),
-            _ => None,
-        })
-        .collect();
-    let op_ids: BTreeSet<_> = holders
-        .iter()
-        .filter_map(|holder| match holder {
-            Holder::PossibleGitSurvivors { op_id } => Some(op_id),
-            _ => None,
-        })
-        .collect();
-    if !terminal_ids.is_empty() || !op_ids.is_empty() {
-        return Err(error(
-            "worktree_has_survivors",
-            "A process tree may still use this worktree",
-            json!({
-                "terminal_ids": terminal_ids, "op_ids": op_ids,
-            }),
-        ));
+    if by_list.is_none()
+        && let Some(failure) = survivors(&holders)
+    {
+        return Err(failure);
     }
     let foreign_lock = foreign_lock(&row, found.locked.as_ref());
     let own_lock = found.locked.is_some() && foreign_lock.is_none();
-    if let Some(lock) = foreign_lock {
+    if by_list.is_none()
+        && let Some(lock) = foreign_lock
+    {
         return Err(error(
             "worktree_locked",
             "Worktree is locked",
@@ -122,13 +135,17 @@ pub(crate) fn remove_worktree_with_approval(
     }
 
     let path = checkout.path.as_path();
-    check_clean(&status(context.runner, path, &["--untracked-files=all"])?)?;
     let inside = CheckoutRead {
         runner: context.runner,
         path,
         record: None,
     };
-    let evidence = publication_evidence(context, &project, &checkout, &inside)?;
+    let evidence = if let Some(by_list) = by_list {
+        cleanup::judge_removal(context, &project, &row, by_list)?
+    } else {
+        check_clean(&inside.status(&["--untracked-files=all"])?)?;
+        publication_evidence(context, &project, &checkout, &inside)?
+    };
     let delete_branch = args.delete_branch.unwrap_or(false);
     if delete_branch
         && checkout.branch.is_some()
@@ -163,17 +180,18 @@ pub(crate) fn remove_worktree_with_approval(
             if args.ignored_digest.is_some() {
                 reasons.push(ControlApprovalReason::IgnoredFiles);
             }
-            let ignored = if !reasons.is_empty() && request.scope.requester.is_some() {
-                let audited = status(
-                    context.runner,
-                    path,
-                    &["--untracked-files=all", "--ignored=traditional"],
-                )?;
-                check_clean(&audited)?;
-                check_ignored(&audited, args.ignored_digest.as_deref())?
-            } else {
-                None
-            };
+            let ignored =
+                if by_list.is_none() && !reasons.is_empty() && request.scope.requester.is_some() {
+                    let audited = status(
+                        context.runner,
+                        path,
+                        &["--untracked-files=all", "--ignored=traditional"],
+                    )?;
+                    check_clean(&audited)?;
+                    check_ignored(&audited, args.ignored_digest.as_deref())?
+                } else {
+                    None
+                };
             let terms = crate::control::approvals::Terms {
                 project: project.id.clone(),
                 subject: ControlApprovalSubject {
@@ -192,6 +210,16 @@ pub(crate) fn remove_worktree_with_approval(
             Ok::<_, Error>((approval, terms))
         })
         .transpose()?;
+    let record = {
+        let store = context.store()?;
+        let tasks = store.folder_tasks(&row.id).map_err(store_error)?;
+        RemovalRecord {
+            by: Some(cleanup::remover(&store, &request.principal)?),
+            task_ids: tasks.named,
+            ..Default::default()
+        }
+    };
+    let cut_off = cleanup::mended(&row);
     let effect = Effect::Remove(Box::new(RemovePlan {
         evidence,
         repository: (&project).into(),
@@ -201,6 +229,7 @@ pub(crate) fn remove_worktree_with_approval(
         default_branch: project.default_branch.clone(),
         prior_failure: row.failure.clone(),
         branch_deleted: false,
+        record,
     }));
     row.prior_state = Some(row.state);
     row.state = State::Removing;
@@ -215,17 +244,32 @@ pub(crate) fn remove_worktree_with_approval(
         return Ok(replay);
     }
 
+    // Before the last check, so that nothing slow stands between it and Git.
+    removal_record(&mut operation)?.freed_bytes = cleanup::disk_space(path);
     operation.launch(context, "removing_tree", &project.canonical_path)?;
-    let last = status(
-        context.runner,
-        path,
-        &["--untracked-files=all", "--ignored=traditional"],
-    )
-    .and_then(|status| {
-        check_clean(&status)?;
-        check_ignored(&status, args.ignored_digest.as_deref())?;
+    let last = if let Some(by_list) = by_list {
+        cleanup::check_again(&inside, by_list, cut_off.as_ref())
+    } else {
+        inside
+            .status(&["--untracked-files=all", "--ignored=traditional"])
+            .and_then(|status| {
+                check_clean(&status)?;
+                check_ignored(&status, args.ignored_digest.as_deref())?;
+                // They only help to finish this removal, so they are no reason to refuse it.
+                Ok(
+                    cleanup::agreed_build_folders(&inside, &status, cut_off.as_ref())
+                        .unwrap_or_default(),
+                )
+            })
+    }
+    .and_then(|build_folders| {
+        if !build_folders.is_empty() {
+            removal_record(&mut operation)?.build_folders = build_folders;
+            operation.set_phase(context, "removing_tree")?;
+        }
         // The person can pin the folder while the checks above run.
-        check_pin(context, request, &operation.row)
+        check_pin(context, request, &operation.row, by_list.is_some())?;
+        cleanup::unlink_junctions(path)
     });
     if let Err(failure) = last {
         operation.clear_launch();
@@ -273,6 +317,10 @@ pub(crate) fn remove_worktree_with_approval(
 }
 
 fn check_row(row: &WorktreeRecord, args: &RemoveArgs) -> Result<(), Error> {
+    // The judgement of a removal by the list has a reason for each of these.
+    if args.cleanup.is_some() {
+        return Ok(());
+    }
     if row.location == Location::Main {
         return Err(error(
             "worktree_is_main",
@@ -287,26 +335,7 @@ fn check_row(row: &WorktreeRecord, args: &RemoveArgs) -> Result<(), Error> {
             json!({"state": row.state}),
         ));
     }
-    if let Some(issue) = row.path_issue {
-        let reason = match issue {
-            PathIssue::NonUtf8 => "non_utf8",
-            PathIssue::Unc => "unc",
-            PathIssue::TooLong => {
-                return Err(error(
-                    "path_too_long",
-                    "Worktree path is too long",
-                    json!({
-                        "len": row.path.len(), "max": 32767,
-                    }),
-                ));
-            }
-        };
-        return Err(error(
-            "path_unsupported",
-            "Worktree path is unsupported",
-            json!({"reason": reason}),
-        ));
-    }
+    check_path_issue(row)?;
     if row.location == Location::External && args.confirm_external != Some(true) {
         return Err(error(
             "external_needs_confirm",
@@ -317,17 +346,41 @@ fn check_row(row: &WorktreeRecord, args: &RemoveArgs) -> Result<(), Error> {
     Ok(())
 }
 
-/// The person's pin holds for whoever acts for them; the person can still remove the folder from
-/// its own row (§4.4.9). A connection without the feature gets another code (`ipc::dispatch`).
+pub(super) fn check_path_issue(row: &WorktreeRecord) -> Result<(), Error> {
+    let reason = match row.path_issue {
+        None => return Ok(()),
+        Some(PathIssue::NonUtf8) => "non_utf8",
+        Some(PathIssue::Unc) => "unc",
+        Some(PathIssue::TooLong) => {
+            return Err(error(
+                "path_too_long",
+                "Worktree path is too long",
+                json!({
+                    "len": row.path.len(), "max": 32767,
+                }),
+            ));
+        }
+    };
+    Err(error(
+        "path_unsupported",
+        "Worktree path is unsupported",
+        json!({"reason": reason}),
+    ))
+}
+
+/// The person's pin holds for whoever acts for them and for every removal by the list; the person
+/// can still remove the folder from its own row (§4.4.9). A connection without the feature gets another code (`ipc::dispatch`).
 fn check_pin(
     context: &GitContext<'_>,
     request: &OperationRequest,
     row: &WorktreeRecord,
+    by_list: bool,
 ) -> Result<(), Error> {
-    let person = matches!(
-        request.principal.kind,
-        PrincipalKind::Owner | PrincipalKind::Phone
-    );
+    let person = !by_list
+        && matches!(
+            request.principal.kind,
+            PrincipalKind::Owner | PrincipalKind::Phone
+        );
     let pinned = context
         .store()?
         .worktree_pin(&row.id)
@@ -336,11 +389,7 @@ fn check_pin(
     if person || !pinned {
         return Ok(());
     }
-    Err(error(
-        "worktree_kept",
-        "The person pinned this folder",
-        json!({"reason": FolderReason::Pinned}),
-    ))
+    Err(cleanup::refusal(FolderReason::Pinned, JsonObject::new()))
 }
 
 /// Added again outside ADE since the last reconciliation, a worktree can have the row's path and,
@@ -365,12 +414,12 @@ fn worktree_mismatch(row: &WorktreeRecord, actual: Option<&CheckoutIdentity>) ->
 }
 
 fn check_clean(status: &GitStatus) -> Result<(), Error> {
-    if status.modified != 0 || status.untracked != 0 {
+    if status.modified != 0 || !status.untracked.is_empty() {
         return Err(error(
             "worktree_dirty",
             "Worktree has modified or untracked files",
             json!({
-                "modified": status.modified, "untracked": status.untracked,
+                "modified": status.modified, "untracked": status.untracked.len(),
             }),
         ));
     }
@@ -782,11 +831,15 @@ pub(super) fn settle_remove(
             );
         }
         cause.details.insert("found".into(), json!("gone"));
-    } else if let Some(item) = item {
-        if inspect_checkout(context, item)
-            .is_ok_and(|identity| identity.file_id == plan.recorded.file_id)
-        {
-            let row = restored_row(operation)?;
+    } else if item.is_some() {
+        if cleanup::is_left(context, &operation.row) {
+            let mut row = restored_row(operation)?;
+            if cleanup::is_partly_removed(context, plan.recorded.path.as_path()) {
+                cause.admitted = true;
+                cleanup::mark_cut_off(&mut cause, &plan.recorded, &plan.record.build_folders);
+                row.state = State::Failed;
+                row.failure = Some(cause.clone());
+            }
             return super::recovery::finish(
                 context,
                 operation,
@@ -884,6 +937,13 @@ fn complete_remove(
         Ok(result),
         row_only,
     )
+}
+
+fn removal_record(operation: &mut Pending) -> Result<&mut RemovalRecord, Error> {
+    match &mut operation.plan.effect {
+        Effect::Remove(plan) => Ok(&mut plan.record),
+        _ => Err(internal()),
+    }
 }
 
 fn remove_plan(operation: &Pending) -> Result<&RemovePlan, Error> {

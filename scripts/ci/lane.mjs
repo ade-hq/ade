@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { browserShards, shardNumbers } from "./browser-shards.mjs";
 import { workBranchFromFull } from "./full-gate-ref.mjs";
+import { nativeJobs } from "./native-jobs.mjs";
 import { findReusableQuickRun } from "./quick-evidence.mjs";
 
 // LICENSE is read by Cargo and the licence checks.
@@ -30,13 +31,18 @@ export const diagnosticJobs = [
   "desktop-core",
   "desktop-macos",
   "history-and-dependencies",
-  "native",
+  ...Object.keys(nativeJobs),
 ];
 
 const browserJobs = ["browser-webkit", "browser-chromium"];
 const engineOf = (job) => job.replace(/^browser-/, "");
 const desktopJobs = ["desktop-smoke", "desktop-core", "desktop-macos"];
-const commonJobs = ["unit", "check", "native", "history-and-dependencies"];
+const commonJobs = [
+  "unit",
+  "check",
+  ...Object.keys(nativeJobs),
+  "history-and-dependencies",
+];
 
 // The standalone browser server serves the Vite build without a Rust core.
 // The phone suite and desktop real-core suite start native code. Rust builds

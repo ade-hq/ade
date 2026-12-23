@@ -16,6 +16,11 @@ use super::launch::detect_version;
 
 const QUALIFIED_VERSION: &str = include_str!("../../../runtime/claude-managed-version.txt");
 
+/// The Claude Code that managed dialogue runs, whatever else is installed.
+pub(crate) fn version() -> &'static str {
+    QUALIFIED_VERSION.trim()
+}
+
 /// The qualified platform dependency of this machine (adapters.md 13.6). Windows has none.
 fn pin() -> Option<NpmPackage<'static>> {
     let native = match (host_os(), std::env::consts::ARCH) {

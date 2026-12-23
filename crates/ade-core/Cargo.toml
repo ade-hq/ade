@@ -26,6 +26,10 @@ name = "project_create"
 required-features = ["test-loopback"]
 
 [[test]]
+name = "worktree_changes"
+required-features = ["test-loopback"]
+
+[[test]]
 name = "sandbox_project"
 required-features = ["sandbox", "test-loopback"]
 

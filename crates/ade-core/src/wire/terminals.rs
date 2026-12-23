@@ -35,6 +35,26 @@ wire_enum!(WaitReason {
     LimitReset
 });
 
+wire_enum!(RestartObstacle {
+    Off,
+    OtherAuthority,
+    Unsupported,
+    Unverified,
+    Metered,
+    AccountHeld,
+    Home,
+    AlreadyRestarted,
+    Typed,
+    Unsent,
+    Background,
+    BackgroundUnknown,
+    LimitAgain,
+    NoReading,
+    Gate,
+    Paused,
+    Refused
+});
+
 /// What a role's tab waits for the person with (docs/contracts/waiting.md).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waits {
@@ -42,6 +62,9 @@ pub struct Waits {
     pub id: String,
     pub reason: WaitReason,
     pub since: Timestamp,
+    /// Why adehq did not restart the role by itself: with `limit_reset` in a terminal only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obstacle: Option<RestartObstacle>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +132,9 @@ pub struct Terminal {
     /// How many messages `unread_mail` stands for. Absent without unread mail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_mail_count: Option<u64>,
+    /// A lead or PM in Claude Code's terminal stands without an open wait (tasks.md 3.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deaf: bool,
 }
 
 /// Adapter state paired with the mode of this particular generation.
@@ -159,6 +185,7 @@ impl Terminal {
             self.unsent_line = false;
             self.unread_mail = false;
             self.unread_mail_count = None;
+            self.deaf = false;
         }
         if !agents || !window_close {
             self.restore_limit = None;

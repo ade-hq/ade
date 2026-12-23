@@ -413,6 +413,8 @@ export function createWaiting(source: ProjectsSource) {
         .get(projectId)
         ?.tasks?.read()
         .rows.find((task) => task.id === taskId)?.key,
+    /** The project's open tasks as last read; undefined where it has no list. */
+    tasks: (projectId: string) => feeds().get(projectId)?.tasks?.read(),
     asker(mail: Common_TaskMail): string {
       const { from } = mail;
       if (from.kind === "cli") return from.session;

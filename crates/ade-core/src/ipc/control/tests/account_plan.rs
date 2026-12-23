@@ -1,11 +1,15 @@
 //! Managed account plans through the role dispatcher and fake vendor processes.
 
 mod choice;
+mod client_prompts;
 mod history;
 mod holds;
 mod introduction;
+mod keep_model;
 mod new_roles;
+mod open_wait;
 mod past_sessions;
+mod paused;
 mod permission;
 mod role_profile;
 mod standing;
@@ -926,7 +930,7 @@ struct Pair {
     second: Account,
 }
 
-const SAFE_CLAUDE_MANAGED_SETTINGS: &str = r#"{"disableAllHooks":false}"#;
+pub(super) const SAFE_CLAUDE_MANAGED_SETTINGS: &str = r#"{"disableAllHooks":false}"#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {

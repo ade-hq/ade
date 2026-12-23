@@ -31,6 +31,10 @@ pub trait ProcessTree: Send + Sync {
     /// Blocking, bounded by 1 s. Live members, the root included while it lives. Past the bound:
     /// what was found so far, with `complete: false`.
     fn members(&self) -> Result<Members, PlatformError>;
+    /// The parent of a member, by the rules of `process_facts`.
+    fn parent(&self, pid: u32) -> Option<u32> {
+        process_facts(pid).map(|facts| facts.parent)
+    }
     /// To every member, mapped per 1.6.
     fn signal(&self, signal: Signal) -> Result<(), PlatformError>;
     /// The root's exit status, without blocking.

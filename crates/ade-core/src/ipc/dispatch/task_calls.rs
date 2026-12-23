@@ -17,6 +17,8 @@ use crate::{
 mod merge_calls;
 mod sprint_calls;
 mod task_diff;
+pub(super) use task_diff::reading_permit;
+
 impl Service {
     #[cfg(test)]
     pub(crate) fn dispatch_task_as(

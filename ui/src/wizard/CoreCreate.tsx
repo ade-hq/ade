@@ -15,7 +15,11 @@ import {
   onSettled,
 } from "solid-js";
 import { ceilingText } from "../accounts/gates";
-import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
+import {
+  ModelPicker,
+  createModelOptions,
+  heldModelOptions,
+} from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { modelIdAttributes, modelName } from "../clients/model-name";
@@ -34,6 +38,7 @@ import type {
   Common_ProjectCreation,
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
+import type { Hold } from "../shell/press";
 import { strings } from "../strings";
 import { maxRoleName } from "../team/roles";
 import {
@@ -221,6 +226,8 @@ function AgentRow(props: {
   onRemove?: () => void;
   accounts: readonly Common_Account[];
   actions: AccountActions | null;
+  /** The wizard's press: the rows stand over its buttons. */
+  hold: Hold;
 }) {
   const [open, setOpen] = createSignal(false);
   const ids = {
@@ -228,16 +235,19 @@ function AgentRow(props: {
     client: createUniqueId(),
     account: createUniqueId(),
   };
-  const options = createModelOptions(
-    () => props.actions,
-    () =>
-      // A closed row that starts Codex now still says what Codex will ask.
-      open() || (props.now && props.pick.client === "codex")
-        ? {
-            client: props.pick.client,
-            account_id: props.pick.account || undefined,
-          }
-        : undefined,
+  const options = heldModelOptions(
+    createModelOptions(
+      () => props.actions,
+      () =>
+        // A closed row that starts Codex now still says what Codex will ask.
+        open() || (props.now && props.pick.client === "codex")
+          ? {
+              client: props.pick.client,
+              account_id: props.pick.account || undefined,
+            }
+          : undefined,
+    ),
+    props.hold,
   );
   const own = () =>
     props.accounts.filter((account) => account.client === props.pick.client);
@@ -528,6 +538,7 @@ export function CoreAgentsStep(props: {
   accounts: AccountActions | null;
   /** The core offers role control (control.md 3.3). */
   control: boolean;
+  hold: Hold;
 }) {
   const ids = {
     mode: createUniqueId(),
@@ -535,7 +546,7 @@ export function CoreAgentsStep(props: {
     add: createUniqueId(),
     form: createUniqueId(),
   };
-  const accounts = () => props.accounts?.list() ?? [];
+  const accounts = props.hold(() => props.accounts?.list() ?? []);
   const [adding, setAdding] = createSignal(false);
   // The rows follow the mode alone: rebuilt on every change of the draft,
   // they would lose the field being typed in and their open settings.
@@ -593,6 +604,7 @@ export function CoreAgentsStep(props: {
               onPick={(patch) => changeAgent(member.key, patch)}
               accounts={accounts()}
               actions={props.accounts}
+              hold={props.hold}
             />
           )}
         </For>
@@ -617,6 +629,7 @@ export function CoreAgentsStep(props: {
                 }}
                 accounts={accounts()}
                 actions={props.accounts}
+                hold={props.hold}
               />
             )}
           </For>
@@ -905,6 +918,8 @@ function Progress(props: {
 export function CorePlanStep(props: {
   creation: CreationActions;
   accounts: AccountActions | null;
+  /** The wizard's press: what the core answers stands over its buttons. */
+  hold: Hold;
   register: (path: string) => Promise<Project>;
   questionId: string;
   onStep: (step: WizardStep) => void;
@@ -921,20 +936,26 @@ export function CorePlanStep(props: {
     account: createUniqueId(),
   };
   const [review, setReview] = createSignal<Review>({ kind: "new" });
-  const [planned, setPlanned] = createSignal<Planned | null>(null);
-  const [planning, setPlanning] = createSignal(false);
-  const [planError, setPlanError] = createSignal<unknown>(null);
+  const [latestPlan, setPlanned] = createSignal<Planned | null>(null);
+  const [asking, setPlanning] = createSignal(false);
+  const [planFailure, setPlanError] = createSignal<unknown>(null);
   /** Set when the core refused a «Да» for a changed plan: what changed. */
-  const [changes, setChanges] = createSignal<string[] | null>(null);
+  const [difference, setChanges] = createSignal<string[] | null>(null);
   const [sending, setSending] = createSignal(false);
   const [cancelling, setCancelling] = createSignal(false);
   /** The answer to the kept «Да» was lost with the connection. */
   const [lost, setLost] = createSignal(false);
-  const [sendError, setSendError] = createSignal<unknown>(null);
+  const [sendFailure, setSendError] = createSignal<unknown>(null);
   const [record, setRecord] = createSignal<Common_ProjectCreation | null>(null);
+  // A press approves the plan it was made on, so the plan is held with the lines.
+  const planned = props.hold(latestPlan);
+  const planning = props.hold(asking);
+  const planError = props.hold(planFailure);
+  const changes = props.hold(difference);
+  const sendError = props.hold(sendFailure);
   const accounts = () => props.accounts?.list() ?? [];
   const bound = () => draft().creation;
-  const current = createMemo(() => {
+  const current = props.hold(() => {
     const id = bound();
     if (!id) return null;
     const own = record();
@@ -961,8 +982,6 @@ export function CorePlanStep(props: {
       const result = await props.creation.plan(request);
       if (turn !== asked) return;
       setPlanned(result);
-      if (focusAfterPlan) focus(focusAfterPlan);
-      focusAfterPlan = null;
     } catch (error) {
       if (turn === asked) {
         setPlanned(null);
@@ -972,6 +991,12 @@ export function CorePlanStep(props: {
       if (turn === asked) setPlanning(false);
     }
   }
+
+  createEffect(planned, (shown) => {
+    if (!shown || !focusAfterPlan) return;
+    focus(focusAfterPlan);
+    focusAfterPlan = null;
+  });
 
   const answers = () => draftArgs(draft(), props.creation.roleControl());
   // The plan follows the answers, or the continue under review.
@@ -1069,7 +1094,7 @@ export function CorePlanStep(props: {
     if (isPlan(details.plan) && typeof details.plan_hash === "string") {
       setPlanned({ plan: details.plan, plan_hash: details.plan_hash });
       setReview(shown);
-      focus(ids.plan);
+      focusAfterPlan = ids.plan;
       if (error.code === "plan_changed") {
         setChanges(planChanges(approval.plan, details.plan, accounts()));
         return;

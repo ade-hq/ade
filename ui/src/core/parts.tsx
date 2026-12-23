@@ -1,6 +1,14 @@
 // Pieces the real source's controls share: an action's state while the core
 // works on it, and its error in Russian.
-import { For, Show, createSignal, useContext, type Accessor } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  useContext,
+  type Accessor,
+} from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { arrivalTicket } from "../actions/arrival";
 import {
   ProjectsSourceContext,
@@ -151,5 +159,31 @@ export function Progress(props: { action: Action; what: string }) {
         )}
       </p>
     </Show>
+  );
+}
+
+/**
+ * Below the button: why its press started nothing. It comes into view at each such press
+ * (`presses` counts them), or the app would seem to hang.
+ */
+export function PressNote(props: {
+  id?: string;
+  presses: number;
+  children: JSX.Element;
+}) {
+  let note: HTMLParagraphElement | undefined;
+  createEffect(
+    () => props.presses,
+    () => note?.scrollIntoView({ block: "nearest" }),
+  );
+  return (
+    <p
+      id={props.id}
+      ref={(element) => (note = element)}
+      class="muted press-note"
+      role="status"
+    >
+      {props.children}
+    </p>
   );
 }

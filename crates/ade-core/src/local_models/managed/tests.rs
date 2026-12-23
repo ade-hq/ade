@@ -1,4 +1,7 @@
+use std::ffi::OsStr;
+
 use ade_platform::PlatformConfig;
+use flate2::{Compression, Crc, write::GzEncoder};
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -6,6 +9,7 @@ use tokio::{
 };
 
 use super::{super::Registry, *};
+use crate::wire::local_models::RuntimeState;
 
 // The archive's launcher runs this Rust HTTP stand-in in the supervised child.
 #[test]
@@ -19,6 +23,14 @@ fn serve_fixture() {
         home.join("models"),
     );
     assert!(Path::new("lib/ollama/libfixture.so").is_file());
+    if host_os() == HostOs::Windows {
+        assert_eq!(
+            PathBuf::from(std::env::var_os("USERPROFILE").unwrap()),
+            home
+        );
+    } else {
+        assert_eq!(std::env::var("PATH").as_deref(), Ok("/usr/bin:/bin"));
+    }
 
     let address: std::net::SocketAddrV4 = std::env::var("OLLAMA_HOST").unwrap().parse().unwrap();
     assert_eq!(*address.ip(), Ipv4Addr::LOCALHOST);
@@ -74,24 +86,45 @@ fn fixture_response(socket: std::net::TcpStream, version: &str) {
     .unwrap();
 }
 
+/// The launcher that runs `serve_fixture`, a POSIX shell script or a Windows batch file.
 fn child_script(version: &str) -> String {
+    let windows = host_os() == HostOs::Windows;
     if version == "exit-immediately" {
-        return "#!/bin/sh\nexit 37\n".into();
+        return if windows {
+            "@echo off\r\nexit /b 37\r\n".into()
+        } else {
+            "#!/bin/sh\nexit 37\n".into()
+        };
     }
     let exe = std::env::current_exe().unwrap();
-    let exe = exe
-        .to_str()
-        .expect("UTF-8 test executable path")
-        .replace('\'', "'\\''");
+    let exe = exe.to_str().expect("UTF-8 test executable path");
     let test = concat!(module_path!(), "::serve_fixture").trim_start_matches("ade_core::");
+    if windows {
+        let exe = exe.replace('%', "%%");
+        return format!(
+            "@echo off\r\nif not \"%~1\"==\"serve\" exit /b 2\r\nif not \"%~2\"==\"\" exit /b 2\r\nset \"ADE_OLLAMA_FIXTURE_VERSION={version}\"\r\n\"{exe}\" --exact \"{test}\" --ignored --nocapture\r\nexit /b %errorlevel%\r\n"
+        );
+    }
+    let exe = exe.replace('\'', "'\\''");
     format!(
         "#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = serve ] || exit 2\nexport ADE_OLLAMA_FIXTURE_VERSION='{version}'\nexec '{exe}' --exact '{test}' --ignored --nocapture\n"
     )
 }
 
-fn fixture_bundle(version: &str) -> Vec<u8> {
-    let mut tar = tar::Builder::new(Vec::new());
+/// The fixture in the format of the reviewed archive for this OS: Zstandard tar on Linux, gzip
+/// tar with an internal library link on macOS, zip on Windows. Returns the archive, its file
+/// name and the launcher's path inside it.
+fn fixture_bundle(version: &str) -> (Vec<u8>, &'static str, &'static str) {
     let script = child_script(version);
+    if host_os() == HostOs::Windows {
+        let launcher = "bin/ollama.cmd";
+        let archive = zip_fixture(&[
+            (launcher, script.as_bytes()),
+            ("lib/ollama/libfixture.so", b"library".as_slice()),
+        ]);
+        return (archive, "fixture.zip", launcher);
+    }
+    let mut tar = tar::Builder::new(Vec::new());
     for (name, bytes, mode) in [
         ("bin/ollama", script.as_bytes(), 0o755),
         ("lib/ollama/libfixture.so.1", b"library".as_slice(), 0o644),
@@ -106,16 +139,67 @@ fn fixture_bundle(version: &str) -> Vec<u8> {
     link.set_entry_type(tar::EntryType::Symlink);
     tar.append_link(&mut link, "lib/ollama/libfixture.so", "libfixture.so.1")
         .unwrap();
-    ruzstd::encoding::compress_to_vec(
-        tar.into_inner().unwrap().as_slice(),
+    let tar = tar.into_inner().unwrap();
+    if host_os() == HostOs::Macos {
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        std::io::Write::write_all(&mut gzip, &tar).unwrap();
+        return (gzip.finish().unwrap(), "fixture.tar.gz", "bin/ollama");
+    }
+    let archive = ruzstd::encoding::compress_to_vec(
+        tar.as_slice(),
         ruzstd::encoding::CompressionLevel::Fastest,
-    )
+    );
+    (archive, "fixture.tar.zst", "bin/ollama")
+}
+
+/// A stored zip, written field by field: a local header and data per file, then the central
+/// directory and its end record.
+fn zip_fixture(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = Vec::new();
+    let mut central = Vec::new();
+    for (name, bytes) in files {
+        let mut crc = Crc::new();
+        crc.update(bytes);
+        let offset = u32::try_from(zip.len()).unwrap();
+        let size = u32::try_from(bytes.len()).unwrap();
+        let mut metadata = Vec::new();
+        for value in [crc.sum(), size, size] {
+            metadata.extend(value.to_le_bytes());
+        }
+        metadata.extend(u16::try_from(name.len()).unwrap().to_le_bytes());
+
+        zip.extend(0x0403_4b50u32.to_le_bytes());
+        zip.extend([20, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // version, flags, stored, time and date
+        zip.extend(&metadata);
+        zip.extend(0u16.to_le_bytes()); // extra data length
+        zip.extend(name.as_bytes());
+        zip.extend(*bytes);
+
+        central.extend(0x0201_4b50u32.to_le_bytes());
+        central.extend([20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        central.extend(&metadata);
+        central.extend([0u8; 12]); // extra and comment lengths, disk and attributes
+        central.extend(offset.to_le_bytes());
+        central.extend(name.as_bytes());
+    }
+    let central_offset = u32::try_from(zip.len()).unwrap();
+    let central_size = u32::try_from(central.len()).unwrap();
+    let entries = u16::try_from(files.len()).unwrap();
+    zip.extend(central);
+    zip.extend(0x0605_4b50u32.to_le_bytes());
+    zip.extend([0, 0, 0, 0]); // this disk and the central directory's disk
+    zip.extend(entries.to_le_bytes());
+    zip.extend(entries.to_le_bytes());
+    zip.extend(central_size.to_le_bytes());
+    zip.extend(central_offset.to_le_bytes());
+    zip.extend(0u16.to_le_bytes()); // comment length
+    zip
 }
 
 async fn package(version: &str, advertised: &str, pause: bool) -> PackagePin {
-    let archive = fixture_bundle(advertised);
+    let (archive, archive_name, executable) = fixture_bundle(advertised);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let url = format!("http://{}/fixture.tar.zst", listener.local_addr().unwrap());
+    let url = format!("http://{}/{archive_name}", listener.local_addr().unwrap());
     let sha256 = Sha256::digest(&archive).into();
     let download_bytes = archive.len() as u64;
     tokio::spawn(async move {
@@ -146,14 +230,25 @@ async fn package(version: &str, advertised: &str, pause: bool) -> PackagePin {
     PackagePin {
         runtime: SLOT.into(),
         version: version.into(),
-        os: HostOs::Linux,
+        os: host_os(),
         arch: std::env::consts::ARCH.into(),
         url: url.parse().unwrap(),
         sha256,
         download_bytes,
         unpacked_limit: 64 * 1024,
-        executable: "bin/ollama".into(),
+        executable: executable.into(),
     }
+}
+
+/// Core reports Ollama as unsupported on macOS and Windows until ADE-23 part B, so the
+/// fixtures turn the managed runtime on themselves on every OS.
+fn supported(platform: &Platform, pin: PackagePin) -> Registry {
+    let registry = Registry {
+        managed: Some(Managed::with_pin(platform, pin)),
+        ..Registry::default()
+    };
+    registry.lock().runtime = RuntimeState::Unchecked;
+    registry
 }
 
 async fn wait_for(registry: &Registry, observe: impl Fn(&ManagedView) -> bool) -> ManagedView {
@@ -198,13 +293,11 @@ async fn install(registry: &mut Registry, platform: &Platform, pin: PackagePin) 
 
 #[tokio::test]
 async fn install_start_stop_crash_recovery_and_version_checked_rollback() {
-    if host_os() != HostOs::Linux {
-        return;
-    }
     let root = tempfile::tempdir().unwrap();
     let platform = platform(root.path());
-    let mut registry = Registry::new(&platform);
-    install(&mut registry, &platform, package("1.0", "1.0", false).await).await;
+    let pin = package("1.0", "1.0", false).await;
+    let mut registry = supported(&platform, pin.clone());
+    install(&mut registry, &platform, pin).await;
     assert!(registry.view().managed.unwrap().installed_version.is_none());
     command(&registry, &platform, Action::StartManaged);
     wait_for(&registry, |view| {
@@ -283,18 +376,11 @@ async fn install_start_stop_crash_recovery_and_version_checked_rollback() {
 
 #[tokio::test]
 async fn reports_a_child_exit_before_the_readiness_deadline() {
-    if host_os() != HostOs::Linux {
-        return;
-    }
     let root = tempfile::tempdir().unwrap();
     let platform = platform(root.path());
-    let mut registry = Registry::new(&platform);
-    install(
-        &mut registry,
-        &platform,
-        package("1.0", "exit-immediately", false).await,
-    )
-    .await;
+    let pin = package("1.0", "exit-immediately", false).await;
+    let mut registry = supported(&platform, pin.clone());
+    install(&mut registry, &platform, pin).await;
     command(&registry, &platform, Action::StartManaged);
     // wait_for has a shorter deadline than the normal readiness probe.
     let failed = wait_for(&registry, |view| view.failure == Some(Failure::Readiness)).await;
@@ -315,8 +401,23 @@ async fn real_pinned_install_and_serve() {
     let root = tempfile::tempdir().unwrap();
     let platform = platform(root.path());
     let registry = Registry::new(&platform);
+    real_install_and_serve(&registry, &platform).await;
+}
+
+#[tokio::test]
+#[ignore = "downloads the pinned upstream package on a hosted macOS or Windows runner"]
+async fn real_pinned_install_and_serve_on_macos_and_windows() {
+    assert_ne!(host_os(), HostOs::Linux);
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let registry = supported(&platform, reviewed_pin().expect("reviewed host pin"));
+    real_install_and_serve(&registry, &platform).await;
+}
+
+/// Installs the reviewed package, starts it, reads its version and empty inventory, stops it.
+async fn real_install_and_serve(registry: &Registry, platform: &Platform) {
     let managed = registry.managed.as_ref().expect("reviewed host pin");
-    command(&registry, &platform, Action::InstallManaged);
+    command(registry, platform, Action::InstallManaged);
     tokio::time::timeout(Duration::from_secs(40 * 60), async {
         loop {
             let snapshot = managed.snapshot();
@@ -340,11 +441,11 @@ async fn real_pinned_install_and_serve() {
         .and_then(InstallJob::extraction_elapsed)
         .expect("extraction timing");
     println!(
-        "ruzstd decode and tar extraction: {:.3} s",
+        "archive decode and extraction: {:.3} s",
         elapsed.as_secs_f64()
     );
 
-    command(&registry, &platform, Action::StartManaged);
+    command(registry, platform, Action::StartManaged);
     tokio::time::timeout(Duration::from_secs(40), async {
         loop {
             let snapshot = managed.snapshot();
@@ -363,8 +464,8 @@ async fn real_pinned_install_and_serve() {
     assert!(models.is_empty());
     println!("/api/version returned {version}; /api/tags returned an empty inventory");
 
-    command(&registry, &platform, Action::StopManaged);
-    wait_for(&registry, |view| {
+    command(registry, platform, Action::StopManaged);
+    wait_for(registry, |view| {
         view.transition.is_none() && view.process == ProcessState::Stopped
     })
     .await;
@@ -373,16 +474,10 @@ async fn real_pinned_install_and_serve() {
 
 #[tokio::test]
 async fn cancels_download_and_refuses_bad_digest_without_publishing() {
-    if host_os() != HostOs::Linux {
-        return;
-    }
     let root = tempfile::tempdir().unwrap();
     let platform = platform(root.path());
     let pin = package("1.0", "1.0", true).await;
-    let mut registry = Registry {
-        managed: Some(Managed::with_pin(&platform, pin)),
-        ..Registry::default()
-    };
+    let mut registry = supported(&platform, pin);
     command(&registry, &platform, Action::InstallManaged);
     wait_for(&registry, |view| {
         view.install
@@ -411,4 +506,45 @@ async fn cancels_download_and_refuses_bad_digest_without_publishing() {
     .await;
     assert!(failed.staged_version.is_none());
     assert!(failed.installed_version.is_none());
+}
+
+#[test]
+fn every_hosted_system_has_a_reviewed_pin_for_its_own_archive() {
+    let pin = reviewed_pin().expect("reviewed pin for the hosted runner");
+    assert_eq!(pin.os, host_os());
+    assert_eq!(pin.arch, std::env::consts::ARCH);
+    assert_eq!(pin.version, VERSION);
+    assert_eq!(pin.url.scheme(), "https");
+    let (suffix, executable) = match host_os() {
+        HostOs::Linux => (".tar.zst", "bin/ollama"),
+        HostOs::Macos => ("-darwin.tgz", "ollama"),
+        HostOs::Windows => (".zip", "ollama.exe"),
+    };
+    assert!(pin.url.path().ends_with(suffix), "{}", pin.url);
+    assert_eq!(pin.executable, Path::new(executable));
+    assert!(pin.unpacked_limit > pin.download_bytes);
+}
+
+#[test]
+fn the_launch_environment_keeps_a_private_home_on_each_system() {
+    let home = Path::new("runtime").join("home");
+    let models = home.join("models");
+    let address = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, 40_000));
+    let env = launch_environment(&home, &models, address);
+    let value = |name: &str| env.get(OsStr::new(name));
+    assert_eq!(value("HOME"), Some(home.as_os_str()));
+    assert_eq!(value("OLLAMA_MODELS"), Some(models.as_os_str()));
+    assert_eq!(value("OLLAMA_HOST"), Some(OsStr::new("127.0.0.1:40000")));
+    assert_eq!(value("OLLAMA_NO_CLOUD"), Some(OsStr::new("1")));
+    if host_os() == HostOs::Windows {
+        assert_eq!(value("USERPROFILE"), Some(home.as_os_str()));
+        assert!(value("PATH").is_none());
+        assert_eq!(
+            value("SystemRoot").map(OsStr::to_owned),
+            std::env::var_os("SystemRoot")
+        );
+    } else {
+        assert!(value("USERPROFILE").is_none());
+        assert_eq!(value("PATH"), Some(OsStr::new("/usr/bin:/bin")));
+    }
 }

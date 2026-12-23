@@ -16,13 +16,42 @@ use crate::{
     },
 };
 
-const FILES: usize = 128;
+pub(super) const FILES: usize = 128;
 const LINES: usize = 8192;
 const LINE_BYTES: usize = 8192;
 const PATH_BYTES: usize = 4096;
 // Even six JSON bytes per input byte plus 96 per line and 256 per file
 // leaves room for the response envelope in the 4 MiB protocol frame.
 const TEXT_BYTES: usize = 384 * 1024;
+const PATCH_SETTINGS: [&str; 4] = [
+    "-c",
+    "core.bigFileThreshold=4m",
+    "-c",
+    "diff.suppressBlankEmpty=false",
+];
+const PATCH_FORM: [&str; 12] = [
+    "--raw",
+    "-z",
+    "--patch",
+    "--unified=3",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--no-relative",
+    "--ignore-submodules=none",
+    "--submodule=short",
+    "--find-renames=50%",
+    "-l64",
+];
+
+/// A Git command that prints what `read_patch` reads.
+pub(super) fn patch_command(command: &[&str], subject: &[&str]) -> Vec<OsString> {
+    [&PATCH_SETTINGS, command, &PATCH_FORM, subject]
+        .concat()
+        .into_iter()
+        .map(OsString::from)
+        .collect()
+}
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct Comparison {
@@ -35,6 +64,28 @@ fn invalid() -> Error {
     git_failure("Git returned an invalid task comparison")
 }
 
+/// Whether the folder still is the checkout that the registry knows, by its recorded paths and Git's
+/// record of it.
+pub(super) fn is_recorded_folder(
+    runner: &GitRunner,
+    project: &ProjectRecord,
+    tree: &WorktreeRecord,
+) -> Result<bool, Error> {
+    let paths = runner.platform.paths.as_ref();
+    let main = Path::new(&project.path);
+    let path = Path::new(&tree.path);
+    let file_id = |path| paths.file_id(path).map_err(|_| invalid());
+    Ok(
+        paths.canonicalize(main).map_err(|_| invalid())? == project.canonical_path
+            && file_id(main)? == project.file_id
+            && file_id(project.common_dir.as_path())? == project.common_dir_file_id
+            && rev_path(runner, main, "--git-common-dir")? == project.common_dir
+            && rev_path(runner, path, "--git-common-dir")? == project.common_dir
+            && Some(&rev_path(runner, path, "--git-dir")?) == tree.admin_dir.as_ref()
+            && Some(&rev_path(runner, path, "--show-toplevel")?) == tree.canonical_path.as_ref(),
+    )
+}
+
 impl Comparison {
     pub(crate) fn observe(
         runner: &GitRunner,
@@ -44,20 +95,10 @@ impl Comparison {
         target: &TaskTarget,
         stacked: Option<&str>,
     ) -> Result<Self, Error> {
-        let paths = runner.platform.paths.as_ref();
-        let main = Path::new(&project.path);
-        let path = Path::new(&tree.path);
-        let file_id = |path| paths.file_id(path).map_err(|_| invalid());
-        if paths.canonicalize(main).map_err(|_| invalid())? != project.canonical_path
-            || file_id(main)? != project.file_id
-            || file_id(project.common_dir.as_path())? != project.common_dir_file_id
-            || rev_path(runner, main, "--git-common-dir")? != project.common_dir
-            || rev_path(runner, path, "--git-common-dir")? != project.common_dir
-            || Some(&rev_path(runner, path, "--git-dir")?) != tree.admin_dir.as_ref()
-            || Some(&rev_path(runner, path, "--show-toplevel")?) != tree.canonical_path.as_ref()
-        {
+        if !is_recorded_folder(runner, project, tree)? {
             return Err(invalid());
         }
+        let path = Path::new(&tree.path);
         let symbolic = git(runner, path, &["symbolic-ref", "--quiet", "HEAD"])?.checked()?;
         let reference = format!("refs/heads/{branch}");
         let name = symbolic.strip_suffix(b"\n").ok_or_else(invalid)?;
@@ -107,47 +148,47 @@ impl Comparison {
         runner: &GitRunner,
         project: &ProjectRecord,
     ) -> Result<(Vec<TaskDiffFile>, bool), Error> {
-        let args = [
-            "-c",
-            "core.bigFileThreshold=4m",
-            "-c",
-            "diff.suppressBlankEmpty=false",
-            "diff-tree",
-            "--no-commit-id",
-            "-r",
-            "--raw",
-            "-z",
-            "--patch",
-            "--unified=3",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--no-relative",
-            "--ignore-submodules=none",
-            "--submodule=short",
-            "--find-renames=50%",
-            "-l64",
-            &self.base,
-            &self.head,
-            "--",
-        ];
-        let bytes = reads.patch(
-            runner,
-            project.common_dir.as_path(),
-            &args.map(OsString::from),
-        )?;
+        let args = patch_command(
+            &["diff-tree", "--no-commit-id", "-r"],
+            &[&self.base, &self.head, "--"],
+        );
+        let bytes = reads.patch(runner, project.common_dir.as_path(), &args)?;
         parse(&bytes)
     }
 }
 
-#[derive(Default)]
-struct Budget {
+/// What one answer can still carry.
+pub(super) struct Budget {
     bytes: usize,
     lines: usize,
+    file_bytes: usize,
+    file_lines: usize,
+    /// The bytes of the file that is read now.
+    taken: usize,
 }
 
 impl Budget {
-    fn push(
+    /// With a limit for each file too, where one long file must not use up the answer.
+    pub(super) fn for_each_file(file_lines: usize, file_bytes: usize) -> Self {
+        Self {
+            bytes: 0,
+            lines: 0,
+            file_bytes,
+            file_lines,
+            taken: 0,
+        }
+    }
+
+    fn for_answer() -> Self {
+        Self::for_each_file(LINES, TEXT_BYTES)
+    }
+
+    /// The lines that follow belong to this file.
+    pub(super) fn begin(&mut self, file: &TaskDiffFile) {
+        self.taken = file.lines.iter().map(|line| line.text.len()).sum();
+    }
+
+    pub(super) fn push(
         &mut self,
         file: &mut TaskDiffFile,
         kind: TaskDiffKind,
@@ -157,7 +198,12 @@ impl Budget {
         if file.truncated || file.binary {
             return;
         }
-        if text.len() > LINE_BYTES || self.lines >= LINES || self.bytes + text.len() > TEXT_BYTES {
+        if text.len() > LINE_BYTES
+            || self.lines >= LINES
+            || self.bytes + text.len() > TEXT_BYTES
+            || file.lines.len() >= self.file_lines
+            || self.taken + text.len() > self.file_bytes
+        {
             file.truncated = true;
             return;
         }
@@ -167,6 +213,7 @@ impl Budget {
         };
         self.lines += 1;
         self.bytes += text.len();
+        self.taken += text.len();
         file.lines.push(TaskDiffLine {
             kind,
             old_line: at[0],
@@ -175,7 +222,7 @@ impl Budget {
         });
     }
 
-    fn path(&mut self, raw: &[u8]) -> Option<String> {
+    pub(super) fn path(&mut self, raw: &[u8]) -> Option<String> {
         if raw.is_empty() || raw.len() > PATH_BYTES || self.bytes + raw.len() > TEXT_BYTES {
             return None;
         }
@@ -195,7 +242,19 @@ fn field<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], Error> {
     Ok(value)
 }
 
-fn raw_file(bytes: &mut &[u8], budget: &mut Budget) -> Result<(TaskDiffFile, bool), Error> {
+struct RawFile {
+    file: TaskDiffFile,
+    /// Git renders a change of object type as deletion plus creation.
+    type_change: bool,
+    /// The content is not for this answer, whatever Git printed.
+    hidden: bool,
+}
+
+fn raw_file(
+    bytes: &mut &[u8],
+    budget: &mut Budget,
+    hides: fn(&[u8]) -> bool,
+) -> Result<RawFile, Error> {
     let raw = field(bytes)?.strip_prefix(b":").ok_or_else(invalid)?;
     let mut fields = raw.split(|&byte| byte == b' ');
     let mut next = || {
@@ -247,7 +306,8 @@ fn raw_file(bytes: &mut &[u8], budget: &mut Budget) -> Result<(TaskDiffFile, boo
         truncated,
         lines: Vec::new(),
     };
-    if old != new && !(added && new == b"100644" || deleted && old == b"100644") {
+    let hidden = hides(first) || hides(last);
+    if !hidden && old != new && !(added && new == b"100644" || deleted && old == b"100644") {
         let old = std::str::from_utf8(old).map_err(|_| invalid())?;
         let new = std::str::from_utf8(new).map_err(|_| invalid())?;
         budget.push(
@@ -257,7 +317,23 @@ fn raw_file(bytes: &mut &[u8], budget: &mut Budget) -> Result<(TaskDiffFile, boo
             [None; 2],
         );
     }
-    Ok((file, code == b"T"))
+    Ok(RawFile {
+        file,
+        type_change: code == b"T",
+        hidden,
+    })
+}
+
+/// The files that Git listed before it failed on one of them. It prints the list first.
+pub(super) fn listed_files(bytes: &[u8], hides: fn(&[u8]) -> bool) -> Vec<(TaskDiffFile, bool)> {
+    let mut rest = bytes;
+    let mut files = Vec::new();
+    while rest.starts_with(b":")
+        && let Ok(raw) = raw_file(&mut rest, &mut Budget::for_answer(), hides)
+    {
+        files.push((raw.file, raw.hidden));
+    }
+    files
 }
 
 #[derive(Default)]
@@ -345,38 +421,73 @@ impl Hunk {
 }
 
 fn parse(bytes: &[u8]) -> Result<(Vec<TaskDiffFile>, bool), Error> {
+    let patch = read_patch(bytes, &mut Budget::for_answer(), |_| false)?;
+    let files = patch.files.into_iter().map(|(file, _)| file).collect();
+    Ok((files, patch.truncated))
+}
+
+pub(super) struct Patch {
+    /// With whether the content was left out for its path.
+    pub(super) files: Vec<(TaskDiffFile, bool)>,
+    /// All files that Git listed, or none when the list itself was cut.
+    pub(super) total: Option<u64>,
+    pub(super) truncated: bool,
+}
+
+impl Patch {
+    fn cut<'a>(files: impl IntoIterator<Item = &'a mut (TaskDiffFile, bool)>) {
+        for (file, hidden) in files {
+            file.truncated |= !*hidden;
+        }
+    }
+}
+
+/// Read what `patch_command` printed. Lines of a file whose path is hidden are dropped here.
+pub(super) fn read_patch(
+    bytes: &[u8],
+    budget: &mut Budget,
+    hides: fn(&[u8]) -> bool,
+) -> Result<Patch, Error> {
+    let mut read = Patch {
+        files: Vec::new(),
+        total: Some(0),
+        truncated: false,
+    };
     if bytes.is_empty() {
-        return Ok((Vec::new(), false));
+        return Ok(read);
     }
     let cut = bytes.len() > PATCH_BYTES;
     let mut rest = &bytes[..bytes.len().min(PATCH_BYTES)];
-    let mut budget = Budget::default();
-    let mut files = Vec::new();
+    let files = &mut read.files;
     let mut patches = Vec::new();
+    let mut unlisted = Budget::for_answer();
+    let mut count = 0;
     // Git emits all raw entries before the first patch. A cut in that
     // section means no hunk text can safely be paired with a path.
-    while rest.starts_with(b":") && files.len() < FILES {
-        let (file, type_change) = match raw_file(&mut rest, &mut budget) {
-            Ok(record) => record,
+    while rest.starts_with(b":") {
+        let listed = files.len() < FILES;
+        let budget = if listed { &mut *budget } else { &mut unlisted };
+        let raw = match raw_file(&mut rest, budget, hides) {
+            Ok(raw) => raw,
             Err(_) if cut => break,
             Err(error) => return Err(error),
         };
+        count += 1;
+        if !listed {
+            continue;
+        }
         patches.push(files.len());
-        if type_change {
-            // Git renders a change of object type as deletion plus creation.
+        if raw.type_change {
             patches.push(files.len());
         }
-        files.push(file);
+        files.push((raw.file, raw.hidden));
     }
-    let extra = rest.starts_with(b":");
-    if extra && let Some(end) = rest.windows(2).position(|pair| pair == b"\0\0") {
-        rest = &rest[end + 1..];
-    }
+    let extra = count > files.len() as u64;
+    read.total = (!cut || rest.starts_with(b"\0")).then_some(count);
     if (extra || cut) && !rest.starts_with(b"\0") {
-        for file in &mut files {
-            file.truncated = true;
-        }
-        return Ok((files, true));
+        Patch::cut(files);
+        read.truncated = true;
+        return Ok(read);
     }
     let patch = rest.strip_prefix(b"\0").ok_or_else(invalid)?;
     let mut patches = patches.into_iter();
@@ -394,23 +505,28 @@ fn parse(bytes: &[u8]) -> Result<(Vec<TaskDiffFile>, bool), Error> {
                 return Err(invalid());
             }
             if extra && patches.len() == 0 {
-                return Ok((files, true));
+                read.truncated = true;
+                return Ok(read);
             }
-            current = Some(patches.next().ok_or_else(invalid)?);
+            let next = patches.next().ok_or_else(invalid)?;
+            budget.begin(&files[next].0);
+            current = Some(next);
             continue;
         }
-        let file = &mut files[current.ok_or_else(invalid)?];
-        hunk.line(line, file, &mut budget)?;
+        let (file, hidden) = &mut files[current.ok_or_else(invalid)?];
+        if !*hidden {
+            hunk.line(line, file, budget)?;
+        }
     }
     if cut {
         for index in current.into_iter().chain(patches) {
-            files[index].truncated = true;
+            Patch::cut(&mut files[index..=index]);
         }
     } else if current.is_none() || hunk.pending() || patches.next().is_some() {
         return Err(invalid());
     }
-    let truncated = extra || cut || files.iter().any(|file| file.truncated);
-    Ok((files, truncated))
+    read.truncated = extra || cut || files.iter().any(|(file, _)| file.truncated);
+    Ok(read)
 }
 
 #[cfg(test)]

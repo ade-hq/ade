@@ -67,9 +67,18 @@ export function ciAwaitsOwner(
   return task.ci_told !== undefined && !task.ci_told.some(runs);
 }
 
-/** What of a task's CI the waiting list shows. */
-const ciPart = (task: Common_TaskSummary) =>
-  JSON.stringify([task.ci_told, task.ci_standing]);
+/**
+ * What of a task «Обзор» shows from the list as it was read: its CI, who
+ * holds it, its title, and whether it is open.
+ */
+const shownPart = (task: Common_TaskSummary) =>
+  JSON.stringify([
+    task.ci_told,
+    task.ci_standing,
+    task.holder?.holder,
+    task.title,
+    task.state,
+  ]);
 
 async function readPages<Row, Cursor>(
   read: (
@@ -275,7 +284,7 @@ export function openProjectReads(
         !known ||
         awaitsMerge(known) ||
         awaitsMerge(task) ||
-        ciPart(known) !== ciPart(task)
+        shownPart(known) !== shownPart(task)
       )
         tasks.refresh();
     }

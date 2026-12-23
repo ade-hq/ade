@@ -106,7 +106,7 @@ impl Command {
                     let reply = events::wait(
                         client,
                         vec![json!({"kind":"delivered","message_id":id})],
-                        *timeout,
+                        Some(*timeout),
                     )
                     .await?;
                     if let Some(message) = items(&reply, "met").find_map(|item| item.get("message"))
