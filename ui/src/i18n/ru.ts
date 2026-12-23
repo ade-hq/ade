@@ -4513,7 +4513,7 @@ export const ru: typeof en = {
       forecast: {
         lasts_until_reset: "Хватит до сброса",
         runs_out_before_reset: "Исчерпается до сброса",
-        not_enough_data: "Мало данных",
+        not_enough_data: "Прогноз: мало данных",
         riskShort: (time: string | null) =>
           time ? `кончится ${at(time)}` : "кончится до сброса",
         pace: (rate: number, minutes: number) =>
@@ -4644,6 +4644,11 @@ export const ru: typeof en = {
         "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
       incomplete: "Прочитаны не все окна",
       classes: { five_hour: "5 ч", week: "Неделя" },
+      /** The model groups Antigravity limits together, by its own names. */
+      groups: {
+        "Gemini Models": "Gemini",
+        "Claude and GPT models": "Claude и GPT",
+      } as Partial<Record<string, string>>,
       names: { quota: "Квота", spend_limit: "Лимит расходов", month: "Месяц" },
       resets: (time: string) => `сброс ${moment(time)}`,
       notLater: (time: string) => `не позже ${moment(time)}`,
@@ -4683,6 +4688,42 @@ export const ru: typeof en = {
       noCurrentWindow: "окна сброшены, новых данных нет",
       unknown: "нет данных",
       qwenShare: "доля не считается: у квоты Qwen Code нет начала окна",
+      pace: {
+        slowed: "Замедлен",
+        room: (percent: string) => `Новым агентам осталось ${percent}`,
+        noRoom: "Новым агентам места нет",
+        here: "здесь",
+        onTheseModels: "на этих моделях",
+        until: (time: string | null) =>
+          time ? `до ${moment(time)}` : "до сброса лимита",
+        no_room: (window: string, used: string, until: string, place: string) =>
+          `${window}: занято ${used}. Новые агенты ${place} не запускаются ${until}.`,
+        reserve_reached: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: занято ${used}, остальное вы оставили в запас. Новые агенты ${place} не запускаются ${until}.`,
+        new_worker_room: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: занято ${used}, остаток оставлен начатой работе. Новые агенты ${place} не запускаются ${until}.`,
+        high_risk_margin: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: занято ${used}. Важные задачи ${place} не начинаются ${until}: лимита может не хватить, чтобы их закончить.`,
+        claude_week_spare: (used: string, until: string) =>
+          `Неделя: занято ${used}. Если на другом аккаунте Claude занято меньше ${percentOf(50)}, новые агенты ${until} сначала берут его.`,
+        weekly_pace: (end: string, reset: string) =>
+          `При таком расходе недельный лимит кончится примерно ${at(end)}, раньше сброса ${moment(reset)}. Новые агенты сначала берут другую подходящую модель, если она есть.`,
+      },
       until: (time: string) => `до ${moment(time)}`,
     },
     spend: {
