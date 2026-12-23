@@ -612,17 +612,19 @@ fn windows_second_stop_waits_for_the_drain() {
             .expect("start the core");
         let lifetime = &env.platform.lifetime;
         let live = wait_until(WAIT, || matches!(lifetime.running(), Ok(Some(_))));
-        let (draining, first, second) = std::thread::scope(|scope| {
+        let (draining, returned_early, first, second) = std::thread::scope(|scope| {
             let first = scope.spawn(|| lifetime.stop(WAIT));
             let draining = wait_until(WAIT, || root.join("draining").exists());
             let second = scope.spawn(|| lifetime.stop(WAIT));
             // Long enough for a second stop that does not wait to have ended the core.
             std::thread::sleep(Duration::from_secs(1));
+            let returned_early = second.is_finished();
             std::fs::write(root.join("drained"), b"").expect("end the drain");
-            (draining, first.join(), second.join())
+            (draining, returned_early, first.join(), second.join())
         });
         let status = core.wait().expect("the core's end");
         assert!(live && draining, "live: {live}, draining: {draining}");
+        assert!(!returned_early, "the second stop waits for the drain");
         let stopped = [first, second].map(|stop| stop.expect("no panic").expect("stop"));
         assert_eq!(stopped, [Stopped::Graceful, Stopped::Graceful]);
         assert!(status.success(), "the core ended by itself: {status}");
