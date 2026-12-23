@@ -102,6 +102,7 @@ impl Fixture {
             traced,
         };
         fixture.git(&fixture.repo, &["init", "--initial-branch=main"]);
+        fixture.git(&fixture.repo, &["config", "maintenance.auto", "false"]);
         fixture.git(&fixture.repo, &["config", "user.name", "ADE Git tests"]);
         fixture.git(
             &fixture.repo,
