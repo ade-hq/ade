@@ -47,6 +47,10 @@ pub async fn place_qwen_window(_directory: &std::path::Path, _title: &str, _park
 /// Windows (snap layouts) and macOS (traffic lights) keep the system frame until their own work.
 pub const OWN_WINDOW_FRAME: bool = cfg!(target_os = "linux");
 
+/// Whether a window cannot open when the system names no version of its web view. Tauri tries
+/// anyway on macOS, where the web view is part of the system.
+pub const WEBVIEW_MUST_BE_FOUND: bool = cfg!(not(target_os = "macos"));
+
 /// How the desktop WebView can persist each account in its own browser profile.
 pub enum WebviewProfile {
     Directory,

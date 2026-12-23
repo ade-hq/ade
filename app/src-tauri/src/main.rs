@@ -172,6 +172,15 @@ fn main() {
             if opens::serve(app.handle(), started_on) {
                 std::process::exit(0);
             }
+            // Without WebView2, Tauri on Windows opens a message box of its own and waits for a
+            // press before it returns the error, on a machine nobody sits at too.
+            if ade_platform::WEBVIEW_MUST_BE_FOUND
+                && let Err(error) = tauri::webview_version()
+            {
+                failed_start::end(&std::io::Error::other(format!(
+                    "no web view runtime was found: {error}"
+                )));
+            }
             // Returned from here, an error would become a panic that names only its last cause.
             if let Err(error) = window_frame::open(app.handle()) {
                 failed_start::end(error.as_ref());
