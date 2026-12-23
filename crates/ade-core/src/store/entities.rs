@@ -409,9 +409,31 @@ pub(super) fn apply_changes(
             Change::PutRoleAccount { role, binding } => {
                 connection.execute(
                     "INSERT INTO role_accounts (role_id, client, account_id) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(role_id, client) DO UPDATE SET account_id = excluded.account_id",
+                     ON CONFLICT(role_id, client) DO UPDATE SET account_id = excluded.account_id,
+                       chosen_by = CASE WHEN role_accounts.account_id = excluded.account_id
+                         THEN role_accounts.chosen_by END
+                     WHERE role_accounts.chosen_by IS NULL OR NOT EXISTS (
+                       SELECT 1 FROM roles r JOIN project_account_settings s
+                         ON s.project_id = r.project_id
+                       WHERE r.id = ?1 AND s.plan_mode = 'managed')",
                     params![role, enum_text(binding.client)?, binding.account_id],
                 )?;
+            }
+            Change::ChooseRoleAccount { role, binding } => {
+                connection.execute(
+                    "UPDATE role_accounts SET chosen_by = NULL WHERE role_id = ?1",
+                    [role],
+                )?;
+                connection.execute(
+                    "INSERT INTO role_accounts (role_id, client, account_id, chosen_by)
+                     VALUES (?1, ?2, ?3, 'person')
+                     ON CONFLICT(role_id, client) DO UPDATE SET account_id = excluded.account_id,
+                       chosen_by = excluded.chosen_by",
+                    params![role, enum_text(binding.client)?, binding.account_id],
+                )?;
+            }
+            Change::ClearRoleAccounts(role) => {
+                connection.execute("DELETE FROM role_accounts WHERE role_id = ?1", [role])?;
             }
             Change::RemoveRole { role, by, at } => {
                 super::tasks::remove_holders(connection, None, Some(role), *by, *at)?;
