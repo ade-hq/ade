@@ -91,6 +91,11 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
   const webkitChecks = shardChecks("WebKit", 4, 30);
   const chromiumChecks = shardChecks("Chromium", 4, 40);
   const browserChecks = [...webkitChecks, ...chromiumChecks];
+  const nativeChecks = [
+    { id: 50, name: "Windows check and unit tests" },
+    { id: 51, name: "macOS check and unit tests" },
+    { id: 52, name: "macOS Clippy and loopback tests" },
+  ];
   const hosted = {
     labels: ["ubuntu-24.04"],
     runner: "GitHub Actions 7",
@@ -100,7 +105,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     path: ".github/workflows/gate.yml",
     repository: "ade-hq/ade",
     // The check runs of the head, as the API lists them.
-    checks: [gateCheck, ...unitChecks, ...browserChecks],
+    checks: [gateCheck, ...unitChecks, ...browserChecks, ...nativeChecks],
   };
   const cases = [
     { name: "a push run on a hosted runner", fixture: hosted, error: null },
@@ -230,7 +235,42 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
       ],
       lacks("Browser e2e (Chromium) shard 1/4"),
     ],
+    [
+      // Jobs without a matrix keep their names when the plan skips them.
+      "a gate that skipped the native jobs",
+      [
+        gateCheck,
+        ...nativeChecks.map((check) => ({ ...check, conclusion: "skipped" })),
+      ],
+      null,
+    ],
+    [
+      "a gate run from before macOS had two jobs",
+      [gateCheck, ...unitChecks, ...browserChecks, ...nativeChecks.slice(0, 2)],
+      lacks("macOS Clippy and loopback tests"),
+    ],
   );
+  for (const native of nativeChecks) {
+    const others = [
+      gateCheck,
+      ...unitChecks,
+      ...browserChecks,
+      ...nativeChecks.filter((check) => check !== native),
+    ];
+    jobCases.push(
+      [`${native.name} is missing`, others, lacks(native.name)],
+      [
+        `${native.name} is missing and passed in another run only`,
+        [...others, { ...native, id: native.id + 10, suite: 2 }],
+        lacks(native.name),
+      ],
+      ...["failure", "cancelled", "skipped", "timed_out"].map((conclusion) => [
+        `${native.name} ended as ${conclusion}`,
+        [...others, { ...native, conclusion }],
+        lacks(native.name),
+      ]),
+    );
+  }
   for (const shard of browserChecks) {
     const others = [
       gateCheck,

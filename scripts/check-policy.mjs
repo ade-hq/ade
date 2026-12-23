@@ -15,6 +15,7 @@ import {
   isFullPush,
   passedGate,
 } from "./ci/lane.mjs";
+import { nativeJobs } from "./ci/native-jobs.mjs";
 import { unitJobNames } from "./ci/quick-evidence.mjs";
 
 const policy = process.argv[2];
@@ -1172,6 +1173,130 @@ function checkUnitSuites(file, jobs, aggregate) {
   }
 }
 
+// `gate` sees each native job by its id and the merge guard by its name, but a test step that is
+// gone or may fail leaves its job green. So the tests of each are fixed here.
+const nativeTests = {
+  native: ["runner.os == 'Windows'", "bun run test"],
+  "native-macos": [
+    "env.MACOS_PART == 'workspace'",
+    `time bun run test:ui
+result=0
+time bun run test:rust --no-fail-fast || result=1
+time bun run test:rust:desktop-e2e --no-fail-fast || result=1
+exit "$result"`,
+  ],
+  "native-macos-loopback": [
+    "env.MACOS_PART == 'loopback'",
+    "time bun run test:rust:loopback --no-fail-fast",
+  ],
+};
+const suitesIn = (command) =>
+  [...command.matchAll(/\bbun run (test[\w:-]*)/g)].map(([, suite]) => suite);
+
+function requireNativeJobs(jobs, wholeTest) {
+  for (const [id, { name, machine, part }] of Object.entries(nativeJobs)) {
+    const job = jobs[id];
+    assert.deepEqual(
+      [job?.name, job?.["runs-on"], job?.env?.MACOS_PART, job?.strategy],
+      [name, machine, part, undefined],
+      `${id} must be one job named "${name}" on ${machine}`,
+    );
+    assert.ok(!job["continue-on-error"], `${id} must not continue on error`);
+    assert.ok(jobs.gate?.needs?.includes(id), `gate must need ${id}`);
+    const tests = job.steps.filter(({ run }) => suitesIn(run ?? "").length);
+    const [condition, command] = nativeTests[id];
+    assert.deepEqual(
+      tests
+        .filter(
+          (step) =>
+            step.if === condition && (!part || !step["continue-on-error"]),
+        )
+        .map((step) => step.run.trim()),
+      [command],
+      `${id} must run exactly its own tests`,
+    );
+    assert.equal(
+      tests.length,
+      Object.keys(nativeJobs).length,
+      "every test step of the native jobs must belong to one of them",
+    );
+  }
+  assert.deepEqual(
+    jobs.native.steps
+      .filter(({ run }) => run?.includes("lint:rust"))
+      .map((step) => [step.if, step.run, step["continue-on-error"]]),
+    [["env.MACOS_PART != 'workspace'", "bun run lint:rust", undefined]],
+    "Clippy must run on Windows and in the macOS loopback job",
+  );
+  // Each job builds the web assets in a step of its own.
+  assert.deepEqual(
+    Object.keys(nativeJobs)
+      .filter((id) => nativeJobs[id].part)
+      .flatMap((id) => suitesIn(nativeTests[id][1]))
+      .sort(),
+    suitesIn(wholeTest).sort(),
+    "the two macOS jobs must run every suite of `bun run test` once",
+  );
+}
+
+function checkNativeJobs(file, jobs) {
+  const { test: wholeTest } = JSON.parse(
+    readFileSync("package.json", "utf8"),
+  ).scripts;
+  try {
+    requireNativeJobs(jobs, wholeTest);
+  } catch (error) {
+    fail(file, error.message);
+    return;
+  }
+  assert.throws(
+    () => requireNativeJobs(jobs, `${wholeTest} && bun run test:new`),
+    /must run every suite of `bun run test` once/,
+  );
+  const unlinted = JSON.parse(JSON.stringify(jobs));
+  unlinted.native.steps.find(({ run }) => run === "bun run lint:rust").if =
+    "runner.os == 'Windows'";
+  assert.throws(
+    () => requireNativeJobs(unlinted, wholeTest),
+    /Clippy must run on Windows and in the macOS loopback job/,
+  );
+  for (const id of Object.keys(nativeJobs)) {
+    const own = (step) => step.run?.trim() === nativeTests[id][1];
+    const lost = new RegExp(`${id} must run exactly its own tests`);
+    const changes = [
+      [(changed) => delete changed[id], new RegExp(`${id} must be one job`)],
+      [
+        (changed) => (changed[id].name += " 2"),
+        new RegExp(`${id} must be one job`),
+      ],
+      [
+        (changed) => (changed[id]["continue-on-error"] = true),
+        new RegExp(`${id} must not continue on error`),
+      ],
+      [
+        ({ gate }) => (gate.needs = gate.needs.filter((job) => job !== id)),
+        new RegExp(`gate must need ${id}`),
+      ],
+      [
+        (changed) =>
+          (changed[id].steps = changed[id].steps.filter((s) => !own(s))),
+        lost,
+      ],
+    ];
+    if (nativeJobs[id].part)
+      changes.push([
+        (changed) => (changed[id].steps.find(own)["continue-on-error"] = true),
+        lost,
+      ]);
+    for (const [change, message] of changes) {
+      // Not structuredClone alone: it keeps the steps that the three jobs share by an alias.
+      const changed = JSON.parse(JSON.stringify(jobs));
+      change(changed);
+      assert.throws(() => requireNativeJobs(changed, wholeTest), message);
+    }
+  }
+}
+
 // The store of GitHub's cache holds 10 GB, and an entry saved from another ref
 // serves only that ref. So every entry is saved on main alone, by a job that
 // passed. A changed fallback fails no run, it only makes the runs start empty,
@@ -1336,6 +1461,7 @@ function checkLanePolicy(file, workflow, jobs) {
   }
   if (!quick) {
     checkBrowserShardGate(file, jobs);
+    checkNativeJobs(file, jobs);
     const choices = workflow.on?.workflow_dispatch?.inputs?.job?.options;
     if (JSON.stringify(choices) !== JSON.stringify(diagnosticJobs))
       fail(file, "dispatch must offer exactly the diagnostic jobs");
@@ -1451,11 +1577,14 @@ function checkLanePolicy(file, workflow, jobs) {
   });
   check("concept changes workflows", concept, [file, ...docs], fullJobs);
   check("concept diff unavailable", concept, [], fullJobs);
-  for (const job of diagnosticJobs)
-    check(`dispatch ${job}`, full, product, ["plan", job], {
+  for (const job of diagnosticJobs) {
+    // `native` stands for all the systems, the others for themselves.
+    const chosen = job === "native" ? Object.keys(nativeJobs) : [job];
+    check(`dispatch ${job}`, full, product, ["plan", ...chosen], {
       event: "workflow_dispatch",
       job,
     });
+  }
 }
 
 // The quick run's browser job starts the changed spec files with the steps of

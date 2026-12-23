@@ -141,6 +141,32 @@ test("a desktop-macos skipped with the desktop jobs leaves the gate green", () =
   });
 });
 
+// Set by name, like desktop-macos above.
+for (const job of ["native", "native-macos", "native-macos-loopback"]) {
+  for (const got of ["failure", "skipped", "cancelled", "missing"]) {
+    test(`a full gate with ${job} ${got} is red`, () => {
+      const results = resultsFor(macosPlan);
+      if (got === "missing") delete results[job];
+      else results[job] = got;
+      assert.throws(() => requireGateResults(macosPlan, results), {
+        message: `${job}: expected success, got ${got}`,
+      });
+    });
+  }
+
+  test(`no full plan skips ${job}, with a reused quick run either`, () => {
+    for (const paths of [ui, core, ["ui/src/main.tsx"], []])
+      for (const quickRun of ["", "123"]) {
+        const { skipped } = gateJobPlan(
+          { event: "push", ref: fullRef },
+          { lane: "full", paths, quickRun },
+        );
+        assert.equal(Boolean(skipped.unit), quickRun !== "");
+        assert.equal(skipped[job], undefined);
+      }
+  });
+}
+
 test("no prerequisites can be omitted from the aggregate", () => {
   assert.deepEqual(workflow.jobs.gate.needs, ["plan", ...diagnosticJobs]);
 });

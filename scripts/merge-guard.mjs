@@ -14,6 +14,7 @@ import {
   browserShards,
   engineNames,
 } from "./ci/browser-shards.mjs";
+import { nativeJobNames } from "./ci/native-jobs.mjs";
 import { unitJobNames } from "./ci/quick-evidence.mjs";
 
 const repository = "ade-hq/ade";
@@ -135,15 +136,25 @@ if (run.head_branch !== "main" && !run.head_branch?.startsWith("full/"))
 const gateRunChecks = response
   .flatMap((page) => page.check_runs)
   .filter((check) => check.check_suite?.id === gate.check_suite?.id);
-function requireMatrix(names, isOfMatrix) {
-  if (!gateRunChecks.some(({ name }) => isOfMatrix(name))) return;
+function requireJobs(names) {
   for (const name of names) {
     const matches = gateRunChecks.filter((check) => check.name === name);
     if (matches.length !== 1 || matches[0].conclusion !== "success")
       fail(`gate run has no successful job "${name}"`);
   }
 }
+function requireMatrix(names, isOfMatrix) {
+  if (gateRunChecks.some(({ name }) => isOfMatrix(name))) requireJobs(names);
+}
 requireMatrix(unitJobNames, (name) => unitJobNames.includes(name));
+// These have no matrix, so a lane that skips them lists every one of them as skipped.
+if (
+  gateRunChecks.some(
+    ({ name, conclusion }) =>
+      nativeJobNames.includes(name) && conclusion !== "skipped",
+  )
+)
+  requireJobs(nativeJobNames);
 // By the start of the name: a run that split the tests into fewer shards is refused too.
 for (const engine of Object.keys(browserShards))
   requireMatrix(browserJobNames(engine), (name) =>

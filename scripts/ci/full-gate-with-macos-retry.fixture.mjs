@@ -93,6 +93,48 @@ for (const [runId, macOSId] of [
     }
   });
 
+  test(`run ${runId}: retry either macOS job, only when the other passed`, () => {
+    // The recorded runs predate the second job.
+    const passed = jobs.find(
+      (job) => job.name === "Windows check and unit tests",
+    );
+    const second = {
+      ...passed,
+      id: 1,
+      name: "macOS Clippy and loopback tests",
+    };
+    assert.equal(selectUnassignedMacOS([...jobs, second], attempt), macOS);
+    for (const conclusion of [
+      "failure",
+      "cancelled",
+      "timed_out",
+      "skipped",
+      null,
+    ])
+      assert.equal(
+        selectUnassignedMacOS([...jobs, { ...second, conclusion }], attempt),
+        undefined,
+        String(conclusion),
+      );
+
+    const unassigned = { ...macOS, id: 1, name: second.name };
+    assert.equal(
+      isMacOSAcquisitionCancellation(unassigned, annotations, attempt),
+      true,
+    );
+    const others = jobs.filter((job) => job !== macOS);
+    const first = { ...passed, id: macOS.id, name: macOS.name };
+    assert.equal(
+      selectUnassignedMacOS([...others, first, unassigned], attempt),
+      unassigned,
+    );
+    // Both without a machine: no retry, and the gate stays red.
+    assert.equal(
+      selectUnassignedMacOS([...jobs, unassigned], attempt),
+      undefined,
+    );
+  });
+
   test(`run ${runId}: recheck the aggregate when a skippable job was omitted`, () => {
     const cross = jobs.find(
       (job) => job.name === "Check Windows and macOS targets",
