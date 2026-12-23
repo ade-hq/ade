@@ -17,16 +17,18 @@ pub(super) mod roles_approval;
 use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
+    agents::{continuation, standing::Line},
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
     projects::sandbox,
-    store::ProjectRecord,
+    store::{HistoryRow, ProjectRecord},
     supervisor::timestamp,
     wire::{
         accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy},
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
-            AdapterSession, AdapterSessionMode, AdapterVerification, RelaunchArgs, RoleProfile,
-            RoleProfileInput, SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
+            AdapterSession, AdapterSessionMode, AdapterVerification, RecoveryCause,
+            RecoveryHistoryKind, RecoverySource, RelaunchArgs, RoleProfile, RoleProfileInput,
+            SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
         },
         common::{CoreState, Principal},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
@@ -73,6 +75,8 @@ pub(super) struct RoleLaunch {
     /// This role takes the source plain tab after its process tree exits.
     adopting: bool,
     past: Option<past::Selection>,
+    /// The row of adehq's line that a restart after a limit carries, written with the spawn.
+    sent: Option<HistoryRow>,
 }
 
 impl RoleLaunch {
@@ -166,6 +170,31 @@ fn refuse_handover_arguments(args: &RelaunchArgs) -> Result<()> {
         return Err(refuse("prompt_with_handover"));
     }
     Ok(())
+}
+
+/// "Restart and go on" brings the same session back as it was, with adehq's own line as its
+/// message (recovery.md, a role that stands at its limit).
+fn refuse_go_on_arguments(args: &RelaunchArgs) -> Result<()> {
+    if args.go_on.is_none() {
+        return Ok(());
+    }
+    let others = [
+        ("/args/session", args.session != AdapterSessionMode::Resume),
+        ("/args/client", args.client.is_some()),
+        ("/args/account_id", args.account_id.is_some()),
+        ("/args/model", args.model.is_some()),
+        ("/args/effort", args.effort.is_some()),
+        ("/args/prompt", args.prompt.is_some()),
+        ("/args/managed", args.managed.is_some()),
+        ("/args/sandbox", args.sandbox.is_some()),
+        ("/args/profile", args.profile.is_some()),
+        ("/args/handover", args.handover.is_some()),
+        ("/args/recovery_revision", args.recovery_revision.is_some()),
+    ];
+    match others.iter().find(|(_, given)| *given) {
+        Some((pointer, _)) => Err(invalid(pointer)),
+        None => Ok(()),
+    }
 }
 
 /// OpenCode has no way to pass a profile that ADE has seen work, so a request that sets one for it
@@ -1190,6 +1219,7 @@ impl Manager {
             }
             return crate::supervisor::duty::duty_relaunch(service, store, receipt, args, revision);
         }
+        refuse_go_on_arguments(args)?;
         refuse_handover_arguments(args)?;
         if let Some(request) = &args.handover {
             return self.relaunch_handover(service, store, receipt, args, request);
@@ -1232,6 +1262,7 @@ impl Manager {
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
         let store_handle = store;
+        let mut reset = None;
         let (mut role, row, location, resume, project_record) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -1317,6 +1348,10 @@ impl Manager {
                         }
                     }
                 }
+                if let Some(wait) = &args.go_on {
+                    let target = (row.id.as_str(), row.generation);
+                    reset = Some(self.check_go_on(service, &store, target, wait, None)?);
+                }
                 window_close::check_resume_limit(service, &store, &row)?;
                 Some(binding.clone())
             } else {
@@ -1344,6 +1379,13 @@ impl Manager {
         let save_profile = role.patch_profile(args.profile);
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
+        let line = reset.map(|_| {
+            continuation::line(
+                RecoveryCause::Reset,
+                crate::notifications::Language::chosen(service),
+            )
+        });
+        let prompt = args.prompt.clone().or(line);
         let mut launch = plan_role(
             service,
             role,
@@ -1354,7 +1396,7 @@ impl Manager {
                 managed: args.managed,
                 account_id: args.account_id.as_deref(),
                 registered_role: true,
-                prompt: args.prompt.as_deref(),
+                prompt: prompt.as_deref(),
                 resume: resume.as_ref(),
                 gated: true,
             },
@@ -1364,14 +1406,45 @@ impl Manager {
         }
         launch.save_profile = save_profile;
         launch.sandbox_override = args.sandbox;
-        let mut approval = launch.approval_check(
-            receipt,
-            approval_id,
-            args.account_id.clone(),
-            true,
-            args.prompt.clone(),
-        );
+        let mut approval =
+            launch.approval_check(receipt, approval_id, args.account_id.clone(), true, prompt);
         let receipt = role_receipt(receipt, &launch.row, &launch.role, launch.task.clone());
+        let sent = reset.map(|reset| HistoryRow {
+            role_id: launch.role.id.clone(),
+            project_id: launch.role.project_id.clone(),
+            episode_id: None,
+            at: now(),
+            kind: RecoveryHistoryKind::Continuation,
+            source: RecoverySource::Owner,
+            cause: Some(RecoveryCause::Reset),
+            from_generation: Some(args.expect_generation),
+            to_generation: Some(launch.row.generation),
+            account_id: launch
+                .account
+                .as_ref()
+                .map(|account| account.account_id.clone()),
+            reason: Some("sent".into()),
+            due_at: Some(reset),
+            op_id: Some(receipt.request.op_id.to_string()),
+        });
+        launch.sent.clone_from(&sent);
+        let check_go_on = |store: &Store, launch: &RoleLaunch| -> Result<()> {
+            let Some(wait) = &args.go_on else {
+                return Ok(());
+            };
+            let account = launch
+                .account
+                .as_ref()
+                .ok_or_else(|| not_resumable("missing_account"))?;
+            self.check_go_on(
+                service,
+                store,
+                (launch.row.id.as_str(), args.expect_generation),
+                wait,
+                Some(&account.account_id),
+            )
+            .map(|_| ())
+        };
         let progress = progress("relaunching");
         {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
@@ -1381,6 +1454,7 @@ impl Manager {
                 &store,
                 resume.as_ref().map(|expected| (&launch, expected)),
             )?;
+            check_go_on(&store, &launch)?;
             // The authority and its revision again under the launch fence.
             crate::supervisor::duty::check_relaunch(
                 &store,
@@ -1420,6 +1494,7 @@ impl Manager {
                         store,
                         resume.as_ref().map(|expected| (&launch, expected)),
                     )?;
+                    check_go_on(store, &launch)?;
                     if let Some(approval) = &launch.approval {
                         approval.recheck(service, store, &launch.role, &launch.row)?;
                         launch.preflight_replacement(
@@ -1455,6 +1530,17 @@ impl Manager {
                 true,
             )
         })();
+        if result.is_ok()
+            && let Some(sent) = sent
+        {
+            self.standing.follow(Line {
+                terminal: session.id.clone(),
+                turn: None,
+                record: None,
+                until: sent.at.saturating_add(service.recovery.confirm_ms),
+                sent,
+            });
+        }
         finish_role_failure(service, store, &receipt, &progress, result)
     }
 
@@ -1842,6 +1928,7 @@ impl Manager {
             account_pick,
             adopting,
             past,
+            sent,
         } = launch;
         pty_size(row.size)?;
         let task = task_start
@@ -2019,6 +2106,14 @@ impl Manager {
                     policy: None,
                     episode: Some(episode),
                     history,
+                    mail: None,
+                }));
+            }
+            if let Some(sent) = &sent {
+                changes.push(Change::PutRecovery(crate::store::RecoveryWrite {
+                    policy: None,
+                    episode: None,
+                    history: std::slice::from_ref(sent),
                     mail: None,
                 }));
             }
@@ -2791,6 +2886,7 @@ fn plan_start(
         account_pick: None,
         adopting: false,
         past: None,
+        sent: None,
     })
 }
 

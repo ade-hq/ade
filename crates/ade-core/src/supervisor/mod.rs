@@ -1172,6 +1172,9 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 clients.spawn_blocking(move || service.mail_tick());
             }
             _ = recovery_tick.tick(), if initialized => {
+                // On a thread of its own: a vendor's reader can take seconds.
+                let standing = service.clone();
+                clients.spawn_blocking(move || standing.pty.look_at_limits(&standing));
                 let service = service.clone();
                 clients.spawn_blocking(move || {
                     crate::pty::lifecycle::managed_plan::follow_holds(&service);

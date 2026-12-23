@@ -62,7 +62,7 @@ impl Policy {
         lock
     }
 
-    pub(super) fn reading(
+    pub(crate) fn reading(
         &self,
         source: LimitSource,
         windows: Vec<AccountLimitWindow>,
@@ -142,7 +142,30 @@ impl Service {
     }
 
     pub(crate) fn read_account_limits(&self, id: &str) -> Result<ReadLimitsResult> {
+        self.read_limits(id, false)
+    }
+
+    /// For a role that stands at its limit (4.3): the idle probe also beside a live session, whose
+    /// status line reports nothing while it stands. The session's last reading stays when the
+    /// probe cannot run or fails, as without a network.
+    pub(crate) fn read_limits_beside_session(&self, id: &str) -> Result<ReadLimitsResult> {
+        self.read_limits(id, true)
+    }
+
+    fn read_limits(&self, id: &str, beside: bool) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
+        if !beside {
+            // A move reads its source at the limit. It gets the session's own reading, and does
+            // not wait behind a slow probe of a role that stands there.
+            let store = handle.lock().expect("store poisoned");
+            let row = get(&store, id)?;
+            if row.account.client == AccountClient::ClaudeCode
+                && self.check_account_home(&row).is_ok()
+                && store.has_live_claude_account(id).map_err(store_error)?
+            {
+                return Ok(self.limit_result(id, row.account.limits, now()));
+            }
+        }
         let lock = self.accounts.limits.probe_lock(id);
         let _probe = lock.lock().expect("account probe poisoned");
         let (row, source) = {
@@ -154,6 +177,7 @@ impl Service {
             };
             self.require_account_home(&row)?;
             if source == LimitSource::ClaudeUsageCommand
+                && !beside
                 && store.has_live_claude_account(id).map_err(store_error)?
             {
                 return Ok(self.limit_result(id, row.account.limits, at));
@@ -187,6 +211,9 @@ impl Service {
                 .or(reading_age)
                 .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
             {
+                return Ok(self.limit_result(id, row.account.limits, at));
+            }
+            if claude_unavailable && beside {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             if claude_unavailable {
@@ -289,7 +316,8 @@ impl Service {
             && (current.account.kind != row.account.kind
                 || current.account.sign_in != row.account.sign_in
                 || current.account.limits != row.account.limits
-                || store.has_live_claude_account(id).map_err(store_error)?);
+                || beside && failure.is_some()
+                || !beside && store.has_live_claude_account(id).map_err(store_error)?);
         if same_home && !superseded {
             let changed = if let Some(why) = failure {
                 store.save_claude_limit_failure(&mut current, why, at)

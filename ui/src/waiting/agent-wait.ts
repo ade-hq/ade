@@ -20,6 +20,7 @@ const titles: Record<
   limit: strings.waiting.atLimit,
   start_unconfirmed: strings.waiting.startUnconfirmed,
   resumed_idle: strings.waiting.resumedIdle,
+  limit_reset: strings.waiting.limitReset,
 };
 
 export const waitTitle = (terminal: Common_Terminal, wait: Common_Waits) =>

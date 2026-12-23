@@ -185,6 +185,17 @@ impl Before {
         if delivered {
             return Choice::AlreadySent;
         }
+        self.launched_with(generation, at, cause, session)
+    }
+
+    /// The choice after a terminal's launch that carried the line at `at`.
+    fn launched_with(
+        &self,
+        generation: u64,
+        at: i64,
+        cause: RecoveryCause,
+        session: &str,
+    ) -> Choice {
         let Some(past) = self
             .generations
             .iter()
@@ -225,11 +236,42 @@ impl Before {
             .generations
             .first()
             .and_then(|past| record(&past.state, session));
-        match queue.received(id, transcript.as_deref()) {
-            Some(true) => Choice::AlreadySent,
-            Some(false) => Choice::Unconfirmed,
-            None => Choice::AfterProof,
+        carried(
+            queue.received(id, transcript.as_deref()),
+            Choice::AfterProof,
+        )
+    }
+
+    /// The core stopped with a standing role's line on its way, so nobody wrote down whether it
+    /// arrived. A dialogue's queue and the client's record know: a line that is in neither was
+    /// never sent.
+    pub(crate) fn after_line(
+        &self,
+        service: &Service,
+        episode: &Episode,
+        (generation, at, turn): (u64, i64, Option<&str>),
+        choice: Choice,
+    ) -> Choice {
+        let Some((_, session)) = &episode.session else {
+            return choice;
+        };
+        if choice == Choice::Sent {
+            return self.launched_with(generation, at, RecoveryCause::Reset, session);
         }
+        let (Choice::AfterProof, Some(Ok(turn)), Ok(id)) =
+            (choice, turn.map(Uuid::parse_str), Uuid::parse_str(session))
+        else {
+            return choice;
+        };
+        let path = managed::queue_path(service.platform.paths.as_ref(), &episode.terminal_id, id);
+        let Ok(queue) = managed::Queue::load(&path) else {
+            return choice;
+        };
+        let transcript = self
+            .generations
+            .first()
+            .and_then(|past| record(&past.state, session));
+        carried(queue.received(turn, transcript.as_deref()), choice)
     }
 
     pub(crate) fn choose(
@@ -251,6 +293,15 @@ impl Before {
         } else {
             self.terminal(episode.cause, session)
         }
+    }
+}
+
+/// The choice after a line that an earlier launch carried: `received` as the queue has it.
+fn carried(received: Option<bool>, choice: Choice) -> Choice {
+    match received {
+        Some(true) => Choice::AlreadySent,
+        Some(false) => Choice::Unconfirmed,
+        None => choice,
     }
 }
 
