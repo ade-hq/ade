@@ -665,7 +665,7 @@ impl Press {
                 model: model.clone(),
                 effort: named
                     .or(self.role.effort.as_deref().filter(|_| same))
-                    .and_then(successor::level),
+                    .and_then(effort),
             },
             source,
         ))
