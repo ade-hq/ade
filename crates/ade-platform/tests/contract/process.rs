@@ -114,15 +114,9 @@ pub fn tree_normal_end_session(env: &Env) {
     assert!(child.tree.wait(WAIT).expect("wait").is_some());
     let root_exited = Instant::now();
     let unit = child.tree.unit().expect("unit");
-    // macOS proves an empty session and groups (1.5.1, Mac-3); Linux session mode cannot.
-    let proves = !session_mode(child.tree.as_ref()) || cfg!(target_os = "macos");
-    if !proves {
-        assert_eq!(
-            unit,
-            UnitState::NoneFound,
-            "Linux session mode never proves Empty"
-        );
-    } else {
+    // macOS proves the session empty, never the unit (1.5.1, Mac-3); Linux session mode cannot.
+    let proves = !session_mode(child.tree.as_ref());
+    if proves {
         assert_eq!(
             unit,
             UnitState::Empty,
@@ -131,6 +125,21 @@ pub fn tree_normal_end_session(env: &Env) {
             child.tree.try_wait(),
             root_exited.elapsed(),
             describe_normal_end(child.tree.as_ref())
+        );
+    } else if cfg!(target_os = "macos") {
+        assert_eq!(
+            unit,
+            UnitState::SessionEmpty,
+            "root {:?}, exit {:?}, unit read {:?}",
+            child.tree.identity(),
+            child.tree.try_wait(),
+            root_exited.elapsed()
+        );
+    } else {
+        assert_eq!(
+            unit,
+            UnitState::NoneFound,
+            "Linux session mode never proves Empty"
         );
     }
     assert_eq!(unit.proves_empty(), proves);
