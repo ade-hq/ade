@@ -523,8 +523,10 @@ fn a_window_close_leaves_a_begun_line_and_stops_the_role_once_it_is_sent() {
     assert_eq!(result["failures"][0]["title"], "Agent");
     assert_eq!(result["failures"][0]["reason"], "draft_possible");
     assert_eq!(result["failures"][0]["interrupted"], false);
-    assert_eq!(fixture.listed()[0]["state"], "running");
     ok(fixture.read("core.cancel_window_close", json!({})));
+    let kept = fixture.listed()[0].clone();
+    assert_eq!(kept["state"], "running");
+    assert_eq!(kept["generation"], 1);
 
     ok(person.type_text(&fixture, 1, "tests\r"));
     hook(&mut fixture, &role, "UserPromptSubmit");

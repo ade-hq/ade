@@ -620,8 +620,11 @@ impl Manager {
         let effects = state.take_effects();
         // A long prompt cuts its report down to the name, and the line went out all the same.
         if accepted || report.truncated {
+            let stood = process.writer.line_stands();
             process.writer.line_report(report);
-            process.adapter_dirty.store(true, Ordering::Release);
+            if process.writer.line_stands() != stood {
+                process.adapter_dirty.store(true, Ordering::Release);
+            }
         }
         if before.binding.session.verification == AdapterVerification::Verified
             && (!verified || state.binding.session.id != before.binding.session.id)
