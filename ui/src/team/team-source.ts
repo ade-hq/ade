@@ -390,6 +390,8 @@ export interface Task {
   /** The agent that holds the task now; null once merged. */
   holder: Party | null;
   branch: string | null;
+  /** The core's id of the folder the work happens in; the demo has none. */
+  worktreeId?: string | null;
   /** Minutes since the task last changed. */
   updatedMinutes: number;
   handoffs: Handoff[];

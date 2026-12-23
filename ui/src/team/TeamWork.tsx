@@ -30,6 +30,7 @@ import { Roster } from "./Roster";
 import type { TeamSession } from "./session";
 import { NewBoardTask } from "./BoardTaskForm";
 import { TaskBoard, type BoardFilters, type BoardLimits } from "./TaskBoard";
+import { RoleTerminalContext, type RoleTerminal } from "./PartyLink";
 import { TaskDetail } from "./TaskDetail";
 import type { TaskInspectionSlot } from "./task-actions";
 import type { MessageAsk } from "./TaskParts";
@@ -175,6 +176,7 @@ function TabArea(props: {
   projectId: string;
   /** The tab is on screen. */
   open: boolean;
+  roleTerminal?: RoleTerminal;
 }) {
   const view = createMemo(() => props.nav.top(props.tab).view);
   const [filters, setFilters] = createSignal<BoardFilters>({
@@ -272,18 +274,20 @@ function TabArea(props: {
     <Switch>
       <Match when={taskId()} keyed>
         {(id) => (
-          <TaskDetail
-            session={props.session}
-            taskId={id}
-            message={message()}
-            active={props.open}
-            single={props.single}
-            TaskInspection={taskInspection}
-            backLabel={backLabel()}
-            onBack={() => props.nav.back(props.tab)}
-            onOpenAgent={openAgent}
-            onOpenTask={openTask}
-          />
+          <RoleTerminalContext value={(roleId) => props.roleTerminal?.(roleId)}>
+            <TaskDetail
+              session={props.session}
+              taskId={id}
+              message={message()}
+              active={props.open}
+              single={props.single}
+              TaskInspection={taskInspection}
+              backLabel={backLabel()}
+              onBack={() => props.nav.back(props.tab)}
+              onOpenAgent={openAgent}
+              onOpenTask={openTask}
+            />
+          </RoleTerminalContext>
         )}
       </Match>
       <Match when={agentId()}>
@@ -379,6 +383,8 @@ export function TeamPanels(props: {
   /** Wrap the Roles view in the project's Agents sections. */
   agentsLayout?: (roles: () => JSX.Element) => JSX.Element;
   rolesOpen?: boolean;
+  /** With a core: the way from a role's name in a task to its terminal. */
+  roleTerminal?: RoleTerminal;
 }) {
   const [stacks, setStacks] = createSignal<Stacks>({
     tasks: [{ view: roots.tasks, opener: null, from: null }],
@@ -526,6 +532,7 @@ export function TeamPanels(props: {
                       session={session}
                       nav={nav}
                       projectId={props.projectId}
+                      roleTerminal={props.roleTerminal}
                       open={
                         props.active &&
                         props.selected === tab &&

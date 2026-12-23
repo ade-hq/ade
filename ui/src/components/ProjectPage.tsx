@@ -193,6 +193,22 @@ export function ProjectPage(props: {
     if (view) terminals.setRoleView(view);
     tabs.select("terminals");
   };
+  /** ADE-486: from a role's name in a task to its terminal, if it has one. */
+  const roleTerminal = (roleId: string) => {
+    const id = roster
+      ?.terminals()
+      .find((terminal) => terminal.agent?.role_id === roleId)?.id;
+    if (!id) return undefined;
+    return () => {
+      openTerminal(id, "terminal");
+      // The pressed name is on a tab that is hidden now.
+      focusWhen(() =>
+        article?.querySelector<HTMLElement>(
+          `[role="tab"][data-terminal="${CSS.escape(id)}"]`,
+        ),
+      );
+    };
+  };
   function renderAgentSections(roles: () => JSX.Element) {
     if (!core) return roles();
     return (
@@ -465,6 +481,7 @@ export function ProjectPage(props: {
           onLink={(open) => (openTeam = open)}
           agentsLayout={hasOwnerPages() ? renderAgentSections : undefined}
           rolesOpen={rolesOpen()}
+          roleTerminal={roleTerminal}
           agentsLive={
             terminals && roster && roleAdoption ? (
               <CoreRoster
