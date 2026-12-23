@@ -79,10 +79,11 @@ for (const [description, paths, expected, ref, event] of [
 test("a planned job must pass and the combined cross checks must run", () => {
   const plan = { ...planFor(core), combinedCross: "success" };
   const results = resultsFor(plan);
-  for (const result of [undefined, "skipped", "failure", "cancelled"])
-    assert.throws(() =>
-      requireGateResults(plan, { ...results, phone: result }),
-    );
+  for (const job of ["phone", "unit"])
+    for (const result of [undefined, "skipped", "failure", "cancelled"])
+      assert.throws(() =>
+        requireGateResults(plan, { ...results, [job]: result }),
+      );
   assert.throws(() =>
     requireGateResults({ ...plan, plan: undefined }, results),
   );
