@@ -8,6 +8,7 @@ use super::{
     common::{Error, OperationOutcome, Timestamp, Uuid7},
     envelope::Success,
     present_nullable,
+    tasks::TaskDiffFile,
 };
 
 /// Cleaning up the folders of finished tasks (core-ipc 4.4.9).
@@ -17,6 +18,10 @@ pub(crate) const CLEANUP_OPS: [&str; 3] = [
     "worktree.cleanup.plan",
     "worktree.cleanup.log",
 ];
+
+/// What an agent changed in a folder and Git does not have yet (core-ipc 4.4.10).
+pub(crate) const CHANGES_FEATURE: &str = "worktree_changes";
+pub(crate) const CHANGES_OP: &str = "worktree.changes";
 
 /// A connection without the feature sees no pin on a worktree of a result.
 pub(crate) fn strip_pins(result: &mut JsonObject) {
@@ -441,12 +446,55 @@ pub struct CleanupLogResult {
     pub next: Option<Uuid7>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangesArgs {
+    pub worktree_id: Uuid7,
+}
+
+// Why a changed file has no content in the answer.
+wire_enum!(Omitted {
+    KeyName,
+    Outside,
+    Repository,
+    Folder,
+    Unreadable
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeChange {
+    #[serde(flatten)]
+    pub file: TaskDiffFile,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub omitted: Option<Omitted>,
+    /// The files of a new folder shown as one row, when they could be counted.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub count: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangesResult {
+    pub worktree_id: Uuid7,
+    pub project_id: Uuid7,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub branch: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub head: Option<String>,
+    pub merging: bool,
+    pub read_at: Timestamp,
+    pub files: Vec<WorktreeChange>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub total: Option<u64>,
+    pub truncated: bool,
+}
+
 pub type ListResponse = Success<ListResult>;
 pub type CreateResponse = Success<CreateResult>;
 pub type RemoveResponse = Success<RemoveResult>;
 pub type PinResponse = Success<PinResult>;
 pub type CleanupPlanResponse = Success<CleanupPlanResult>;
 pub type CleanupLogResponse = Success<CleanupLogResult>;
+pub type ChangesResponse = Success<ChangesResult>;
 
 #[cfg(test)]
 mod tests {

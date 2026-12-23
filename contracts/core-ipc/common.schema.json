@@ -5782,6 +5782,25 @@
       "files": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/TaskDiffFile" } },
       "truncated": { "type": "boolean" }
     } },
+    "worktree_changes_args": { "type": "object", "required": ["worktree_id"], "properties": { "worktree_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+    "WorktreeChange": { "description": "The fields of TaskDiffFile, why there is no content, and the number of files behind the row of a new folder (section 4.4.10).", "type": "object", "required": ["status", "old_path", "new_path", "binary", "truncated", "lines", "omitted", "count"], "properties": {
+      "status": { "enum": ["added", "deleted", "modified", "renamed"] },
+      "old_path": { "type": ["string", "null"], "minLength": 1, "maxLength": 4096 },
+      "new_path": { "description": "The row of a new folder or repository ends with a slash.", "type": ["string", "null"], "minLength": 1, "maxLength": 4096 },
+      "binary": { "type": "boolean" }, "truncated": { "type": "boolean" },
+      "lines": { "type": "array", "maxItems": 2048, "items": { "$ref": "#/$defs/TaskDiffLine" } },
+      "omitted": { "enum": ["key_name", "outside", "repository", "folder", "unreadable", null] },
+      "count": { "type": ["integer", "null"], "minimum": 1 }
+    } },
+    "worktree_changes_result": { "type": "object", "required": ["worktree_id", "project_id", "branch", "head", "merging", "read_at", "files", "total", "truncated"], "properties": {
+      "worktree_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
+      "branch": { "type": ["string", "null"] },
+      "head": { "description": "The commit compared with, or null before the first one.", "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] },
+      "merging": { "type": "boolean" }, "read_at": { "$ref": "#/$defs/Timestamp" },
+      "files": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/WorktreeChange" } },
+      "total": { "description": "All changed files, or null when there were too many to count.", "type": ["integer", "null"], "minimum": 0 },
+      "truncated": { "type": "boolean" }
+    } },
     "task_events_args": { "type": "object", "required": ["task_id"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "before_n": { "type": "integer", "minimum": 1 }, "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }, "additionalProperties": false },
     "task_events_result": { "type": "object", "required": ["events", "next"], "properties": { "events": { "description": "Newest first.", "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/TaskEvent" } }, "next": { "type": ["integer", "null"], "minimum": 1 } } },
     "task_report_args": { "type": "object", "required": ["report_id"], "properties": { "report_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },

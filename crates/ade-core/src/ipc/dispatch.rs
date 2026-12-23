@@ -190,6 +190,7 @@ impl Call {
                 | Request::WorktreePin(_)
                 | Request::WorktreeCleanupPlan(_)
                 | Request::WorktreeCleanupLog(_)
+                | Request::WorktreeChanges(_)
                 | Request::EventWait(_)
                 | Request::TaskList(_)
                 | Request::TaskGet(_)
@@ -298,6 +299,7 @@ impl Service {
             || (op == crate::wire::tasks::DIFF_OP && !features.task_diff)
             || (crate::wire::worktrees::CLEANUP_OPS.contains(&op.as_str())
                 && !features.worktree_cleanup)
+            || (op == crate::wire::worktrees::CHANGES_OP && !features.worktree_changes)
         {
             Err(DecodeError::UnknownOp { id, op: op.clone() })
         } else {
@@ -1898,6 +1900,12 @@ fn dispatch_module(
         Request::WorktreeCleanupLog(call) => service.with_git_context(store, |context| {
             git_response(git::cleanup_log(context, &call.args))
         }),
+        Request::WorktreeChanges(call) => {
+            let _permit = task_calls::reading_permit()?;
+            service.with_git_context(store, |context| {
+                git_response(git::worktree_changes(context, &call.args))
+            })
+        }
         Request::WorktreeCreate(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
             let approval = approvals::Request::for_receipt(

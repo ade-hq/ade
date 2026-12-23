@@ -477,6 +477,7 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | `worktree.pin` | worktrees | write | worktree (owner and paired devices) | by value | `pin_request` / `pin_response` |
 | `worktree.cleanup.plan` | worktrees | read | project | none needed | `cleanup_plan_request` / `cleanup_plan_response` |
 | `worktree.cleanup.log` | worktrees | read | project | none needed | `cleanup_log_request` / `cleanup_log_response` |
+| `worktree.changes` | worktrees | read | worktree | none needed | `changes_request` / `changes_response` |
 | `terminal.list` | terminals | read | project or none | none needed | `list_request` / `list_response` |
 | `terminal.create` | terminals | write | project, worktree or none | `op_id` | `create_request` / `create_response` |
 | `terminal.attach` | terminals | read | terminal | connection | `attach_request` / `attach_response` |
@@ -888,7 +889,7 @@ Each file has the six fields of `TaskDiffFile` and two more: `omitted`, why ther
 | `folder` | a new folder with more than 64 new files; `count` is their number, or null when unknown. Event: `npm install` in a project without a `.gitignore`. The agent's other new files stay visible. |
 | `unreadable` | the file cannot be opened: no permission, or another program holds it on Windows. |
 
-The rule knows names only. A key in a file with another name is shown, as it is in the folder itself.
+The path of a `repository` or `folder` row ends with a slash. The rule for `key_name` knows names only. A key in a file with another name is shown, as it is in the folder itself.
 
 **Limits.** What is left out sets `truncated` on the file and on the answer.
 
@@ -906,7 +907,7 @@ The rule knows names only. A key in a file with another name is shown, as it is 
 
 It copies the folder's index to a private file in ADE's runtime folder, and every command reads that copy through `GIT_INDEX_FILE`: `git diff` against the pinned commit, `git status --untracked-files=normal` for new files and whole new folders, and `git ls-files --others --exclude-standard` for the files in them. Two reasons, both seen with Git 2.56.1: `git diff` rewrites the index in place even with `GIT_OPTIONAL_LOCKS=0`, while its plumbing form, which does not, lists files that were only touched and gives them no text, so names and texts no longer pair. The copy also keeps a file from being both tracked and new when the agent runs `git add` between two commands. It is deleted after the answer, and leftovers at the core's start.
 
-The owner's Git configuration applies, unlike in `task.diff`: without it Git LFS files and Windows line ends would show as changed. So clean filters can run, as they do in every `git status` (4.4.3); external diff programs and text converters are switched off. File contents and paths are never logged or stored.
+The owner's Git configuration applies, unlike in `task.diff`: without it Git LFS files and Windows line ends would show as changed. So clean filters can run, as they do in every `git status` (4.4.3); external diff programs and text converters are switched off. Two traces in `.git` stay, the same as after a `git status` there: a clean filter such as Git LFS can store the object of a changed file under `.git/lfs`, and with a split index Git renews the time of its shared file, not its content. File contents and paths are never logged or stored.
 
 **While the agent works.** The core takes no lock and does not ask the agent to pause. The answer is a look at `read_at`, not a snapshot: files are read one after another, and a file written at that moment may show a half-written state. A new file that is gone when its turn comes is left out. After reading, the core compares commit and branch with those at the start. If they moved, it answers `conflict` with `reason: "changed"`, and the client asks once more by itself. A commit between two looks needs no rule: the next answer has another `head` and no longer lists what was saved. Nothing announces a changed file, so the client reads on opening, on choosing a folder and on request, and shows `read_at`; it does not poll.
 

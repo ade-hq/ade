@@ -41,6 +41,7 @@ mod prompt_context;
 mod return_dispatch;
 mod turn_end;
 mod waits;
+mod worktree_changes;
 mod worktree_cleanup;
 
 const BOUND: Duration = Duration::from_secs(10);

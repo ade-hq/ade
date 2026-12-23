@@ -159,7 +159,7 @@ impl CheckoutRead<'_> {
     }
 }
 
-fn parse_status(bytes: &[u8]) -> Result<GitStatus, Error> {
+pub(super) fn parse_status(bytes: &[u8]) -> Result<GitStatus, Error> {
     let mut status = GitStatus::default();
     if bytes.is_empty() {
         return Ok(status);

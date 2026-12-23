@@ -1382,7 +1382,7 @@ fn below<'a>(path: &'a [u8], dir: &[u8]) -> Option<&'a [u8]> {
 }
 
 /// Names that usually hold a secret: a build copies `.env` into `dist`.
-fn is_key_name(name: &[u8]) -> bool {
+pub(super) fn is_key_name(name: &[u8]) -> bool {
     const SAMPLES: [&[u8]; 3] = [b".env.example", b".env.sample", b".env.template"];
     const ENDINGS: [&[u8]; 6] = [b".pem", b".key", b".p12", b".pfx", b".jks", b".keystore"];
     const BEGINNINGS: [&[u8]; 6] = [
