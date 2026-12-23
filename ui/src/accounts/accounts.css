@@ -984,6 +984,11 @@
   max-inline-size: 100%;
 }
 
+/* Saving the rules again stands on a line of its own, as wide as the button under it. */
+.account-import button.primary {
+  justify-content: center;
+}
+
 .account-import .core-form-actions {
   flex-wrap: wrap;
 }

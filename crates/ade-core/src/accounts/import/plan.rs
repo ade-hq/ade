@@ -1337,7 +1337,6 @@ impl Roles<'_, '_> {
     }
 }
 
-/// The file's pair before the row has an account to check it against.
 /// The record of a role that the router kept as standing. Its area is known only where the key
 /// names one.
 fn standing(key: &str) -> CreateStanding {
@@ -1347,6 +1346,7 @@ fn standing(key: &str) -> CreateStanding {
     }
 }
 
+/// The file's pair before the row has an account to check it against.
 fn source_model(source: &Value) -> Option<ImportRoleModel> {
     let text = |name: &str| source[name].as_str().map(str::to_owned);
     let (model, effort) = (text("model"), text("effort"));

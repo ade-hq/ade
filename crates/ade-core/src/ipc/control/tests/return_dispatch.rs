@@ -426,6 +426,7 @@ async fn a_window_close_sends_no_escape_to_a_returned_worker_still_in_its_turn()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_standing_worker_keeps_running_after_it_returns_a_task() {
     let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
     // The record as the import writes it (import.md, Standing role records).
     core.db()
         .execute_batch(
@@ -435,7 +436,6 @@ async fn a_standing_worker_keeps_running_after_it_returns_a_task() {
                END"#,
         )
         .unwrap();
-    let mut owner = core.owner().await;
     let mut planner = Planner::start(&core, &mut owner).await;
     let mut design = planner.returned_worker(&core, &mut owner, "design").await;
     let mut worker = planner.returned_worker(&core, &mut owner, "worker").await;
