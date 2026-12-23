@@ -580,6 +580,20 @@ export const ru: typeof en = {
       create: "Создать",
       creating: "Создаём worktree",
       created: (folder: string) => `Worktree ${folder} создан.`,
+      /** ADE-486: who is in a folder, who was there last, and its tasks. */
+      people: {
+        now: "Сейчас здесь",
+        elsewhere: (title: string) => `${title}, терминал не из этого проекта`,
+        nobody: "Сейчас здесь никого нет",
+        offline: `Нет связи с ${appName}. Кто сейчас в папке, неизвестно.`,
+        unconfirmed: `Здесь могли остаться запущенные программы: ${appName} не смог проверить, что они завершились.`,
+        last: "Работал последним",
+        lastFailed: "Не удалось узнать, кто работал здесь раньше",
+        task: "Задача",
+        more: (count: number) => `Ещё ${numbers.format(count)}`,
+        noTask: "Без задачи",
+        tasksFailed: "Не удалось загрузить задачи",
+      },
     },
     sandbox: {
       create: "Создать песочницу",
@@ -1238,6 +1252,12 @@ export const ru: typeof en = {
       changeAccount: "Сменить аккаунт",
       limitLine: (account: string | null, reset: string | null) =>
         `Лимит аккаунта${account ? ` ${account}` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+      /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
+      limitReset: (account: string | null, restart: boolean) =>
+        `Лимит аккаунта${account ? ` ${account}` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+      goOn: "Перезапустить и продолжить",
+      goOnWarning:
+        "Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.",
       limitStartRefused:
         "Запустить на этом аккаунте сейчас не получится: смените аккаунт.",
       closeOptions: "Закрыть параметры",
@@ -1480,6 +1500,7 @@ export const ru: typeof en = {
         limit: "Лимит агента исчерпан",
         start_unconfirmed: "Запуск агента не подтверждён",
         resumed_idle: "Сессия возобновлена, напишите агенту",
+        limit_reset: "Лимит сброшен, напишите агенту",
       },
       limits: "Лимиты агента",
       limitsLoading: "Определяем аккаунт…",
@@ -1913,6 +1934,7 @@ export const ru: typeof en = {
     startUnconfirmed: (role: string) => `${role}: запуск не подтверждён`,
     resumedIdle: (role: string) =>
       `${role}: сессия возобновлена, напишите агенту`,
+    limitReset: (role: string) => `${role}: лимит сброшен, напишите агенту`,
     asksAboutHooks: (role: string) =>
       `${role}: Codex спрашивает о хуках ${appName}`,
     answerInTerminal: "Ответьте в терминале",
@@ -2514,6 +2536,9 @@ export const ru: typeof en = {
     task: {
       branch: "Ветка",
       holder: "Сейчас у",
+      folder: "Папка",
+      noFolder: "Отдельной папки нет",
+      folderDeleted: "Папка удалена",
       updated: "Изменена",
       path: "Путь задачи",
       history: "Кто кому передал",
@@ -3744,6 +3769,7 @@ export const ru: typeof en = {
         hold_ended: "запустите снова",
         start_unconfirmed: "запуск не подтверждён",
         resumed_idle: "сессия возобновлена, нужно сообщение",
+        limit_reset: "лимит сброшен, нужно сообщение",
       },
     },
     badge: {

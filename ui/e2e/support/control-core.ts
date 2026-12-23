@@ -590,7 +590,10 @@ export type ControlSetup = {
    * `held` refuses an account on hold until that moment (pick.md, holds).
    */
   launches?: (
-    "started" | "package_unavailable" | { held: string; account: string }
+    | "started"
+    | "package_unavailable"
+    | "wait_over"
+    | { held: string; account: string }
   )[];
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
   handoverFiles?: Common_AdapterHandoverFile[];
@@ -1238,6 +1241,9 @@ function controlBridge(setup: BridgeSetup) {
             reason: "account_held",
             until: launch.held,
           });
+        // recovery.md: the wait the restart answers has gone meanwhile.
+        if (launch === "wait_over")
+          return refuse(id, "conflict", { reason: "wait_over" });
         if (launch !== "started")
           return refuse(id, "unavailable", {
             what: "managed_dialogue",

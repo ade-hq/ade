@@ -42,6 +42,8 @@ export interface ProjectTeam {
    * loading boundary, such as the core's roster.
    */
   settled: Accessor<TeamSession | null>;
+  /** The last load was refused, for the same views. */
+  failed: Accessor<boolean>;
 }
 
 interface Kept {
@@ -110,6 +112,7 @@ export function createProjectTeam(
       session: () => null,
       retry: () => undefined,
       settled: () => null,
+      failed: () => false,
     };
   const loaded = createMemo(() => source.getTeam(projectId()));
   const started: { projectId: string; entry: Kept }[] = [];
@@ -137,8 +140,15 @@ export function createProjectTeam(
     );
   });
   const [settled, setSettled] = createSignal<TeamSession | null>(null);
-  createEffect(session, (value) => {
-    setSettled(() => value);
+  const [failed, setFailed] = createSignal(false);
+  createEffect(session, {
+    effect: (value) => {
+      setSettled(() => value);
+      setFailed(false);
+    },
+    error: () => {
+      setFailed(true);
+    },
   });
   return {
     session,
@@ -146,6 +156,7 @@ export function createProjectTeam(
       refresh(loaded).catch(() => undefined);
     },
     settled,
+    failed,
   };
 }
 

@@ -5,6 +5,7 @@ mod introduction;
 mod past_sessions;
 mod permission;
 mod role_profile;
+mod standing;
 mod team_dialogue;
 
 use std::{
@@ -75,7 +76,10 @@ impl Account {
     }
 
     fn reading(&self, core: &Core, percent: u8, reset: i64) {
-        let at = now();
+        self.reading_at(core, percent, reset, now());
+    }
+
+    fn reading_at(&self, core: &Core, percent: u8, reset: i64, at: i64) {
         let source = if self.client == AccountClient::Codex {
             "codex_app_server"
         } else {

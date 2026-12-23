@@ -577,6 +577,20 @@ export const en = {
       create: "Create",
       creating: "Creating worktree",
       created: (folder: string) => `Created worktree ${folder}.`,
+      people: {
+        now: "Here now",
+        elsewhere: (title: string) =>
+          `${title}, a terminal from outside this project`,
+        nobody: "Nobody is here now",
+        offline: `No connection to ${appName}. Who is in the folder now is unknown.`,
+        unconfirmed: `Some programs may still be running here: ${appName} could not confirm that they ended.`,
+        last: "Worked here last",
+        lastFailed: "Could not find out who worked here before",
+        task: "Task",
+        more: (count: number) => `${numbers.format(count)} more`,
+        noTask: "No task",
+        tasksFailed: "Could not load the tasks",
+      },
     },
     sandbox: {
       create: "Create sandbox",
@@ -1242,6 +1256,12 @@ export const en = {
       changeAccount: "Switch account",
       limitLine: (account: string | null, reset: string | null) =>
         `${account ? `Account ${account}` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
+      /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
+      limitReset: (account: string | null, restart: boolean) =>
+        `The limit of ${account ? `account ${account}` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
+      goOn: "Restart and go on",
+      goOnWarning:
+        "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost.",
       limitStartRefused:
         "Starting on this account is refused for now: switch accounts.",
       closeOptions: "Close options",
@@ -1482,6 +1502,7 @@ export const en = {
         limit: "Agent limit reached",
         start_unconfirmed: "The agent's start is not confirmed",
         resumed_idle: "Session resumed, write to the agent",
+        limit_reset: "Limit reset, write to the agent",
       },
       limits: "Agent limits",
       limitsLoading: "Finding the account…",
@@ -1924,6 +1945,7 @@ export const en = {
     startUnconfirmed: (role: string) => `${role}: start not confirmed`,
     resumedIdle: (role: string) =>
       `${role}: session resumed, write to the agent`,
+    limitReset: (role: string) => `${role}: limit reset, write to the agent`,
     asksAboutHooks: (role: string) =>
       `${role}: Codex asks about ${appName}'s hooks`,
     answerInTerminal: "Answer in the terminal",
@@ -2505,6 +2527,9 @@ export const en = {
     task: {
       branch: "Branch",
       holder: "Currently with",
+      folder: "Folder",
+      noFolder: "No separate folder",
+      folderDeleted: "Folder deleted",
       updated: "Updated",
       path: "Task path",
       history: "Handoffs",
@@ -3732,6 +3757,7 @@ export const en = {
         hold_ended: "start again",
         start_unconfirmed: "start not confirmed",
         resumed_idle: "session resumed, needs a message",
+        limit_reset: "limit reset, needs a message",
       },
     },
     badge: {

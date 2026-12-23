@@ -19,6 +19,7 @@ mod read;
 mod rest;
 mod return_stop;
 mod screen;
+mod standing;
 pub(crate) use screen::{DEFAULT_HISTORY, MAX_HISTORY};
 mod wait;
 pub(crate) use wait::TerminalWait;
@@ -94,6 +95,7 @@ pub(crate) struct Manager {
     /// Lines of terminal history by project id, read from the store when it
     /// opens and on `settings.set` (core-ipc 24.2, ADE-193).
     histories: Mutex<HashMap<String, usize>>,
+    standing: crate::agents::standing::Standings,
 }
 
 struct Session {
@@ -717,6 +719,7 @@ impl Manager {
             wait_changed: Arc::default(),
             wait_count: Arc::default(),
             histories: Mutex::default(),
+            standing: Default::default(),
         }
     }
 

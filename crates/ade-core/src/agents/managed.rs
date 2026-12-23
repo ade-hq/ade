@@ -777,8 +777,20 @@ impl Runtime {
         &mut self,
         id: Uuid,
         text: &str,
+        state: (bool, bool),
+        kept: Option<&'static str>,
+    ) -> Result<GoOn, Failure> {
+        self.go_on_with(id, text, state, kept, || Ok(()))
+    }
+
+    /// The same, with `record` run once the line is certain to go out and before it is saved.
+    pub(crate) fn go_on_with(
+        &mut self,
+        id: Uuid,
+        text: &str,
         (held, began): (bool, bool),
         kept: Option<&'static str>,
+        record: impl FnOnce() -> Result<(), Failure>,
     ) -> Result<GoOn, Failure> {
         match self.queue.received(id, None) {
             Some(true) => return Ok(GoOn::Received),
@@ -807,6 +819,7 @@ impl Runtime {
         if let Some(reason) = reason {
             return Ok(GoOn::Kept(reason));
         }
+        record()?;
         let mut next = self.queue.clone();
         next.0.push(Turn {
             from: Some(TaskActor::Core),
@@ -815,6 +828,11 @@ impl Runtime {
         let last = next.0.len() - 1;
         self.submit(next, last)?;
         Ok(GoOn::Submitted)
+    }
+
+    /// Whether Claude has repeated the id of the turn `id`.
+    pub(crate) fn received(&self, id: Uuid) -> bool {
+        self.queue.received(id, None) == Some(true)
     }
 
     pub(crate) fn tick(&mut self, mail: Option<Uuid>, held: bool) -> Result<(), Failure> {

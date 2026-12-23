@@ -3072,6 +3072,12 @@
           "description": "An integrated duty's recovery request: the authority revision role.list showed. Only the project's duty session sends it, in resume mode (recovery.md).",
           "type": "integer",
           "minimum": 0
+        },
+        "go_on": {
+          "description": "The id of the limit_reset wait this restart answers: the resumed session gets adehq's line to go on. Only in resume mode, with no other choice for the restart (recovery.md, a role that stands at its limit).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
         }
       },
       "additionalProperties": false
@@ -3966,7 +3972,7 @@
       "required": ["id", "reason", "since"],
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "reason": { "enum": ["permission", "question", "hooks_question", "limit", "move_blocked", "start_unconfirmed", "resumed_idle"] },
+        "reason": { "enum": ["permission", "question", "hooks_question", "limit", "move_blocked", "start_unconfirmed", "resumed_idle", "limit_reset"] },
         "since": { "$ref": "#/$defs/Timestamp" }
       },
       "additionalProperties": false

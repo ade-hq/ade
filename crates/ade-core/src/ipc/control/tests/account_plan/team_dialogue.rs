@@ -40,13 +40,14 @@ async fn restart(owner: &mut Client, result: &Value, extra: Value) -> Value {
     ok(&response).clone()
 }
 
-/// A core with the managed Claude package installed through the loopback registry. The package
-/// is qualified on Linux x64 and arm64 only.
+/// A core whose dialogue starts and says nothing.
 async fn dialogue_core() -> Option<Core> {
     with_dialogue(Core::start(FakeContainment::Cgroup)).await
 }
 
-async fn with_dialogue(core: Core) -> Option<Core> {
+/// The program of the managed Claude package, installed through the loopback registry, and its
+/// version. The package is qualified on Linux x64 and arm64 only.
+pub(super) async fn dialogue_package(core: &Core) -> Option<(PathBuf, &'static str)> {
     use crate::runtime_packages::{
         NpmPackage,
         tests::{install_npm_fixture, linux_platform},
@@ -68,7 +69,11 @@ async fn with_dialogue(core: Core) -> Option<Core> {
     };
     let mut installer = core.machine.another_instance();
     installer.machine_load = platform.machine_load;
-    let program = install_npm_fixture(&installer, &package).await;
+    Some((install_npm_fixture(&installer, &package).await, version))
+}
+
+async fn with_dialogue(core: Core) -> Option<Core> {
+    let (program, version) = dialogue_package(&core).await?;
     core.machine.register_program(
         program,
         Arc::new(move |ctx: ProcCtx, args| {
