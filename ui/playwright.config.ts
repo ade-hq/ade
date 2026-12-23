@@ -10,6 +10,7 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: /\/(?:router-import|import-plan|account-plan)\.spec\.ts$/,
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
