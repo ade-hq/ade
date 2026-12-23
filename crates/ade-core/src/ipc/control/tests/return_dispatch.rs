@@ -732,3 +732,49 @@ async fn worker_attempt_two_and_review_round_two_resume_after_their_return_stops
         );
     }
 }
+
+/// Event: the owner paused the project while its workers were still in the turn that their next
+/// attempt waits for. One account was named by the lead that started the worker, the other by the
+/// person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_dispatch_starts_nobody_in_a_paused_project() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    // No approval of the account stands between the queue and the launch.
+    let free = json!({"account_id":planner.account, "overage":"none"});
+    ok(&owner.req("account.update", free).await);
+    let (project, account) = (planner.project.clone(), planner.account.clone());
+    let (_, launch) = core
+        .launch(&mut owner, &project, &account, "starter", "lead")
+        .await;
+    let (mut starter, _) = core.capability(&launch).await;
+    let named = planner.returned_worker(&core, &mut starter, "named").await;
+    let chosen = planner.returned_worker(&core, &mut owner, "chosen").await;
+    let mut queued = Vec::new();
+    for work in [named, chosen] {
+        let op_id = Uuid::now_v7();
+        work.queue(&mut planner.lead_client, op_id, "Run the second attempt")
+            .await;
+        queued.push((work, op_id));
+    }
+    core.pause_project(&project);
+
+    for (work, op_id) in &mut queued {
+        work.end_turn().await;
+        let task = settled(&mut owner, &work.task, *op_id, "refused").await;
+        let error = &queue_entry(&task, *op_id)["error"];
+        assert_eq!(error["details"]["reason"], "project_paused", "{error}");
+        assert_eq!(work_assignments(&task).len(), 1);
+        let notice = settlement_notice(&mut owner, &planner, *op_id).await;
+        assert_eq!(&notice["error"], error);
+    }
+    let asked = owner
+        .req("control.approval.list", json!({"project_id":project}))
+        .await;
+    assert_eq!(ok(&asked)["approvals"], json!([]));
+    assert!(
+        core.launches.try_recv().is_err(),
+        "a paused project started"
+    );
+}

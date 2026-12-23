@@ -346,6 +346,16 @@ impl Core {
         id
     }
 
+    /// The owner's policy with this project on pause (pick.md).
+    fn pause_project(&self, project: &str) {
+        let release = crate::pick::ActivePolicy::release();
+        let mut policy = serde_json::to_value(&*release).unwrap();
+        policy["projects"][project] = json!({"paused": true});
+        let config = self.service().platform.paths.dirs().config.clone();
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join(crate::pick::POLICY_FILE), policy.to_string()).unwrap();
+    }
+
     async fn account(&self, owner: &mut Client) -> String {
         let path = self.root.path().join("account");
         fs::create_dir_all(&path).unwrap();

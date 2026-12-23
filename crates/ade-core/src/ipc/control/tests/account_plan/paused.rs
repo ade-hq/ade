@@ -1,0 +1,191 @@
+//! A project on pause (pick.md, calling from role and worker starts): nobody but the person starts
+//! an agent there, whatever account the start is on, and an agent that works is not stopped first.
+use super::choice::Working;
+use super::*;
+
+const RECOVERY: &str =
+    "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n";
+
+fn assert_paused(response: &Value) {
+    assert_eq!(
+        response["error"]["details"]["reason"], "project_paused",
+        "{response}"
+    );
+}
+
+/// The project's PM, connected as the agent that asks.
+async fn pm(core: &Core, owner: &mut Client, pair: &Pair) -> Client {
+    let (_, launch) = core
+        .launch(owner, &pair.project, &pair.first.id, "pm", "pm")
+        .await;
+    core.capability(&launch).await.0
+}
+
+/// What an agent sends to start a role on an account that it names, or on the role's own.
+fn start_args(project: &str, key: &str, account: Option<&Account>) -> Value {
+    let mut args = json!({"project_id":project, "role":{"key":key,"title":key},
+        "client":"claude_code", "cwd":{"kind":"project"}, "control":{"set":"worker"}});
+    if let Some(account) = account {
+        args["account_id"] = json!(account.id);
+    }
+    args
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_starts_nobody_on_the_account_it_names() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut pm = pm(&core, &mut owner, &pair).await;
+    core.pause_project(&pair.project);
+
+    let args = start_args(&pair.project, "worker", Some(&pair.second));
+    let refused = pm.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_paused(&refused);
+    assert_eq!(refused["error"]["admitted"], false, "{refused}");
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_starts_nobody_on_the_account_the_person_chose() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut pm = pm(&core, &mut owner, &pair).await;
+    let second = &pair.second;
+    let role = Working::start(&core, &mut owner, &pair.project, Some(second), second).await;
+    let stopped = owner
+        .mutation("agent.stop", stop(&role.started), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    core.pause_project(&pair.project);
+
+    let args = start_args(&pair.project, "worker", None);
+    let refused = pm.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_paused(&refused);
+    assert_no_launch(&core);
+}
+
+/// A new session and the same one, which takes the way of a move to another account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_relaunch_on_a_named_account_leaves_the_agent_running() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut pm = pm(&core, &mut owner, &pair).await;
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    core.pause_project(&pair.project);
+
+    for session in ["new", "resume"] {
+        let named = json!({"session":session, "account_id":pair.second.id});
+        let refused = role.relaunch(&mut pm, 1, named).await;
+        assert_paused(&refused);
+        assert_eq!(refused["error"]["admitted"], false, "{refused}");
+        role.assert_untouched(&core, 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_relaunch_on_the_chosen_account_leaves_the_agent_running() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut pm = pm(&core, &mut owner, &pair).await;
+    let second = &pair.second;
+    let role = Working::start(&core, &mut owner, &pair.project, Some(second), second).await;
+    core.pause_project(&pair.project);
+
+    for session in ["new", "resume"] {
+        let refused = role.relaunch(&mut pm, 1, json!({"session":session})).await;
+        assert_paused(&refused);
+        role.assert_untouched(&core, 1);
+    }
+}
+
+/// Event: the owner pauses the project while an admitted relaunch waits for the agent's turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_between_the_check_and_the_stop_leaves_the_agent_running() {
+    for session in ["new", "resume"] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let mut pm = pm(&core, &mut owner, &pair).await;
+        let mut role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+        let terminal = role.terminal().clone();
+        let prompt = json!({"hook_event_name":"UserPromptSubmit",
+            "session_id":role.launch.session, "prompt":"Fix the build"});
+        hook(&mut role.peer, &terminal, "UserPromptSubmit", prompt).await;
+        wait("the turn", || {
+            (adapter(&core, &terminal)?["binding"]["state"] == "running").then_some(())
+        })
+        .await;
+
+        let extra = json!({"session":session, "account_id":pair.second.id, "wait_ms":60_000});
+        let args = role.args(1, extra);
+        let op = Uuid::now_v7();
+        let press = tokio::spawn(async move { pm.mutation("agent.relaunch", args, op).await });
+        wait("the relaunch to be admitted", || {
+            core.db()
+                .query_row(
+                    "SELECT state FROM operations WHERE op_id = ?1",
+                    [op.to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .is_ok_and(|state| state == "running")
+                .then_some(())
+        })
+        .await;
+        core.pause_project(&pair.project);
+        let ended = json!({"hook_event_name":"Stop", "session_id":role.launch.session});
+        hook(&mut role.peer, &terminal, "Stop", ended).await;
+        idle(&core, &mut role.peer, &terminal, &role.launch).await;
+        assert_paused(&press.await.unwrap());
+        role.assert_untouched(&core, 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_starts_and_restarts_an_agent_in_a_paused_project() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    core.pause_project(&pair.project);
+
+    let second = &pair.second;
+    let role = Working::start(&core, &mut owner, &pair.project, Some(second), second).await;
+    let restarted = role.relaunch(&mut owner, 1, json!({})).await;
+    assert_account(ok(&restarted), second);
+    assert_home(&last_launch(&core), second);
+}
+
+/// Event: the computer restarted while the project stood on pause.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_waits_for_the_end_of_the_pause() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        RECOVERY,
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let first = &pair.first;
+    let role = Working::start(&core, &mut owner, &pair.project, Some(first), first).await;
+    reboot_policy(&mut owner, &role.started).await;
+    core.pause_project(&pair.project);
+    drop((role, owner));
+    core.restart();
+
+    let mut owner = core.owner().await;
+    let until = Instant::now() + BOUND;
+    loop {
+        let args = json!({"project_id":pair.project});
+        let response = owner.req("role.list", args).await;
+        let role = &ok(&response)["roles"][0];
+        if role["recovery"]["waiting"] == "project_paused" {
+            break;
+        }
+        assert!(Instant::now() < until, "waiting for the pause: {role}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_no_launch(&core);
+}
