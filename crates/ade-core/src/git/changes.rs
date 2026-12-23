@@ -276,7 +276,7 @@ impl Folder<'_> {
     /// The files that Git knows: the commit against the disk.
     fn tracked(&self, commit: &str, budget: &mut Budget) -> Result<Found, Error> {
         // It leaves out what was only touched.
-        let command = ["-c", "diff.autoRefreshIndex=true", "diff"];
+        let command = ["-c", "diff.autoRefreshIndex=false", "diff"];
         let compare = |without: &[&[u8]]| self.git(patch_command(&command, &[commit]), without);
         let mut output = compare(&[])?;
         let mut closed = Vec::new();
@@ -285,7 +285,7 @@ impl Folder<'_> {
             // others on Windows, and the rest of the folder should still be shown.
             closed = listed_files(&output.stdout, has_key_name);
             closed.retain(|(file, _)| self.is_closed(file));
-            if (1..=FILES).contains(&closed.len()) {
+            if (1..=FILES).contains(&closed.len()) && commit.is_empty() {
                 let names: Vec<_> = closed
                     .iter()
                     .flat_map(|(file, _)| [&file.old_path, &file.new_path])
