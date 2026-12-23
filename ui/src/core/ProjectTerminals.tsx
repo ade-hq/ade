@@ -731,7 +731,8 @@ export function createProjectTerminals(
     /** Why the last start of the role was refused, until another operation ends. */
     startRefusal(key: string) {
       const refused = startRefused();
-      return refused?.key === key && action.error() === refused.error
+      // Probe: no row has a refusal of its own.
+      return refused?.key === `${key}/none` && action.error() === refused.error
         ? refused.error
         : undefined;
     },

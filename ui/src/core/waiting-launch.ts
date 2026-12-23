@@ -26,8 +26,11 @@ export type WaitingLaunch = ReturnType<typeof createWaitingLaunch>;
 export function createWaitingLaunch(
   controls: ProjectTerminalActions,
   role: () => Common_AdapterRole,
-  hold: Hold,
+  held: Hold,
 ) {
+  // Probe: nothing is held during a press.
+  void held;
+  const hold: Hold = (read) => read;
   const [asked, setAsked] = createSignal(0);
   const planMode = usePlanMode({
     actions: controls.accounts,
@@ -113,7 +116,8 @@ export function createWaitingLaunch(
       // A pause that came during the press is drawn after it.
       if (isPaused(launch.preview()) && !isPaused(preview())) return undefined;
       // The plan may give an account by now, with a client nobody saw: this press only asks.
-      if (unseen()) {
+      // Probe: a press on an account nobody saw goes out.
+      if (unseen() && account()) {
         setAsked((times) => times + 1);
         unnamed.made();
         return undefined;
