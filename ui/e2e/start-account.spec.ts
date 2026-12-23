@@ -1538,6 +1538,7 @@ async function pressAsPaused(
 ) {
   const op = "account.plan.preview";
   await holdAnswers(page, op);
+  await page.waitForTimeout(700);
   await answerWith(page, op, late);
   await publishEvent(page, "account.updated", 2, { account: planned });
   await answerIsLate(page);
