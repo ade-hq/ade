@@ -5030,8 +5030,6 @@ export const ru: typeof en = {
       notImported: "Не переносится",
       withoutEffect: `Эти правила в ${appName} не действуют`,
       withoutEffectHelp: `В файлах заданы бюджеты, ограничения или запреты, которые ${appName} не применяет. Настройте нужные до перехода.`,
-      burstPlace: (section: string, json: string) =>
-        `${appName} ограничивает новые сессии для каждого аккаунта: Настройки → ${section} → «${json}», burst_max в account_rules.`,
       refreshed:
         "Предпросмотр обновлён. Выбор для неизменившихся строк сохранён.",
       removed: (rows: string) => `Больше нет в предпросмотре: ${rows}`,
@@ -5076,12 +5074,8 @@ export const ru: typeof en = {
       makeDefault: "Назначить первым аккаунтом клиента по умолчанию",
       default: "Аккаунт клиента по умолчанию",
       ceiling: "Потолок подписки (%)",
-      ceilingHint: (
-        cap: number,
-        reserve: number | null,
-        threshold: number | null,
-      ) =>
-        `Предложено ${cap}%. Потолок из резерва ${reserve ?? "не задан"}, из порога Claude ${threshold ?? "не задан"}.`,
+      ceilingHint: (cap: number) =>
+        `Предложено ${cap}%: при таком расходе роутер переключает аккаунт Claude.`,
       paused:
         "Нулевой потолок приостанавливает аккаунт до изменения в настройках.",
       change: (before: string, after: string) =>
@@ -5142,6 +5136,51 @@ export const ru: typeof en = {
       take: "Взять из роутера",
       keepOwn: "Оставить",
       left: (count: number) => `Осталось выбрать: ${count}`,
+      rules: {
+        title: "Правила выбора моделей",
+        intro:
+          "В роутере заданы другие правила. Выберите для каждого: взять из роутера или оставить.",
+        now: (value: string) => `Сейчас в ${appName}: ${value}`,
+        router: (value: string) => `В роутере: ${value}`,
+        fable: "Модели Fable",
+        allowed: "разрешены",
+        notAllowed: "запрещены",
+        effort: "Самое высокое усилие",
+        noLevel: (level: string) =>
+          `В правилах ${appName} нет уровня ${level}, вместо него будет max.`,
+        claudeReserve: "Беречь недельный лимит Claude",
+        reserveOn: (kinds: string) =>
+          kinds ? `да, на Claude остаются: ${kinds}` : "да",
+        reserveOff: "нет",
+        burst: "Новые сессии на аккаунт за 20 минут",
+        burstHelp: "Если число меняли на время, оставьте своё.",
+        burstNone: `В роутере 0, новые сессии запрещены. В ${appName} наименьшее значение 1, правило не переносится.`,
+        accountReserve: (account: string) => `Запас аккаунта «${account}»`,
+        accountReserveHelp: (percent: number) =>
+          `Когда свободно ${percent}% или меньше, новая работа не начинается, начатая продолжается.`,
+        project: (project: string) => `Проект «${project}»`,
+        paused: "на паузе",
+        active: "работает",
+        pauseHelp: `На паузе ${appName} не запускает агентов по плану.`,
+        createsFile: `Вместе с правилами сохранится нынешний список моделей по видам работы. Новые версии ${appName} его не изменят.`,
+        damaged:
+          "Файл правил выбора повреждён, перенести правила нельзя. Исправьте его в настройках.",
+        saved: (count: number) => `Сохранено правил выбора: ${count}.`,
+        notSaved: `Аккаунты, проекты и роли сохранены, правила выбора нет. ${appName} работает по прежним правилам.`,
+        saveAgain: "Сохранить правила ещё раз",
+        changed:
+          "Правила выбора изменились во время импорта. Откройте импорт ещё раз и сравните их.",
+        expired: "Откройте импорт ещё раз и сравните правила выбора.",
+      },
+      /** What a rule without effect is about, beside its place in the files. */
+      fields: {
+        noClaudeReviews: "Claude не делает ревью",
+        standingAstra: "Отдельное усилие для постоянных ролей на Astra",
+        grantOnly: "Ключ API тратит только грант",
+        ceiling: "Потолок расходов",
+        exclude: "Кого не брать на работу по гранту",
+        dutyNotes: "Указания дежурному",
+      },
       model: {
         question: "Модель и усилие роли",
         row: (model: string | null, effort: string | null) =>
@@ -5231,6 +5270,8 @@ export const ru: typeof en = {
         source_changed:
           "Выбранные файлы изменились. Откройте новый предпросмотр.",
         destination_changed: `Настройки ${appName} или идентификаторы папок изменились. Откройте новый предпросмотр.`,
+        rules_not_written:
+          "Не удалось записать файл правил. Ничего не сохранено.",
         preview_expired: "Срок предпросмотра истёк. Проверьте выбор заново.",
         choices_required:
           "Заполните обязательные поля и проверьте выбор заново.",
@@ -5249,8 +5290,6 @@ export const ru: typeof en = {
         hold_requires_zero_or_skip:
           "Установите нулевой потолок подписки или пропустите аккаунт.",
         invalid_ceiling: "Укажите целый процент потолка от 0 до 100.",
-        project_paused:
-          "Проект на паузе в роутере. Пропустите строку или снимите паузу в источнике.",
         duplicate_project: "Несколько списков совпали с этим проектом.",
         project_unavailable: `Зарегистрируйте или восстановите проект в ${appName} и повторите предпросмотр.`,
         pin_empty:

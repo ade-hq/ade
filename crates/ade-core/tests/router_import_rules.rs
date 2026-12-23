@@ -1,18 +1,20 @@
-//! What the import carries besides the accounts (import.md): the role's model and effort, over the
-//! owner's own connection, with fake clients and made-up names.
+//! What the import carries besides the accounts (import.md): the role's model and effort and the
+//! router's selection rules, over the owner's own connection, with fake clients and made-up names.
 #[allow(dead_code)]
 mod service_helpers;
 
 use std::{
     ffi::OsStr,
-    fs,
+    fs::{self, File},
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, UNIX_EPOCH},
 };
 
+use ade_core::pick::{ActivePolicy, Effort, Policy};
 use ade_platform::{
-    BaseEnvironment, Environment, IpcStream, PlatformError, ShellInfo, Shells,
+    AdeDirs, BaseEnvironment, CanonicalPath, CaseSensitivity, Environment, FileId, IpcStream,
+    LongPathSupport, NameProblem, Paths, PlatformError, Rendezvous, ShellInfo, Shells,
     fake::{self, Event, FakeConfig, ProcCtx},
 };
 use rusqlite::{Connection, params};
@@ -23,6 +25,7 @@ use uuid::Uuid;
 const BOUND: Duration = Duration::from_secs(4);
 const MODEL: &str = "fixture-model";
 const ABSENT: &str = "fixture-absent-model";
+const PRIVATE_MARKER: &str = "FIXTURE_PRIVATE_VALUE";
 
 /// The fake clients are the only programs on the search path.
 struct ShellPath {
@@ -50,6 +53,87 @@ impl Shells for ShellPath {
     }
 }
 
+type Step = Box<dyn FnOnce() -> Result<(), PlatformError> + Send>;
+
+/// Runs a step when the next file is synced, which in a confirmation is the new policy file,
+/// written before the store commits.
+struct OnSync {
+    paths: Arc<dyn Paths>,
+    step: Arc<Mutex<Option<Step>>>,
+}
+
+impl Paths for OnSync {
+    fn home(&self) -> &Path {
+        self.paths.home()
+    }
+
+    fn dirs(&self) -> &AdeDirs {
+        self.paths.dirs()
+    }
+
+    fn rendezvous(&self) -> Result<Rendezvous, PlatformError> {
+        self.paths.rendezvous()
+    }
+
+    fn projects_root_default(&self) -> PathBuf {
+        self.paths.projects_root_default()
+    }
+
+    fn ensure_private_dir(&self, dir: &Path) -> Result<(), PlatformError> {
+        self.paths.ensure_private_dir(dir)
+    }
+
+    fn ensure_private_file(&self, file: &File) -> Result<(), PlatformError> {
+        self.paths.ensure_private_file(file)
+    }
+
+    fn empty_dir(&self) -> Result<PathBuf, PlatformError> {
+        self.paths.empty_dir()
+    }
+
+    fn canonicalize(&self, path: &Path) -> Result<CanonicalPath, PlatformError> {
+        self.paths.canonicalize(path)
+    }
+
+    fn is_within(&self, root: &CanonicalPath, path: &CanonicalPath) -> bool {
+        self.paths.is_within(root, path)
+    }
+
+    fn file_id(&self, path: &Path) -> Result<FileId, PlatformError> {
+        self.paths.file_id(path)
+    }
+
+    fn case_sensitivity(&self, dir: &Path) -> Result<CaseSensitivity, PlatformError> {
+        self.paths.case_sensitivity(dir)
+    }
+
+    fn check_slug(&self, name: &str) -> Result<(), NameProblem> {
+        self.paths.check_slug(name)
+    }
+
+    fn sync_file(&self, file: &File) -> Result<(), PlatformError> {
+        self.paths.sync_file(file)?;
+        let step = self.step.lock().unwrap().take();
+        step.map_or(Ok(()), |step| step())
+    }
+
+    fn durable_rename(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
+        self.paths.durable_rename(from, to)
+    }
+
+    fn sync_dir(&self, dir: &Path) -> Result<(), PlatformError> {
+        self.paths.sync_dir(dir)
+    }
+
+    fn long_paths(&self) -> LongPathSupport {
+        self.paths.long_paths()
+    }
+
+    fn bundled_exe(&self, name: &str) -> Result<PathBuf, PlatformError> {
+        self.paths.bundled_exe(name)
+    }
+}
+
 struct Fixture {
     core: Core,
     stream: Box<dyn IpcStream>,
@@ -61,6 +145,9 @@ struct Fixture {
     /// The Codex account that is in ADE before the import.
     work: Value,
     launches: mpsc::Receiver<Vec<String>>,
+    /// The pick policy file.
+    policy: PathBuf,
+    on_sync: Arc<Mutex<Option<Step>>>,
 }
 
 impl Fixture {
@@ -93,6 +180,12 @@ impl Fixture {
             .unwrap()
             .into();
         let paths = platform.paths.clone();
+        let on_sync = Arc::new(Mutex::new(None));
+        platform.paths = Arc::new(OnSync {
+            paths: paths.clone(),
+            step: on_sync.clone(),
+        });
+        let policy = paths.dirs().config.join("pick-policy.json");
         let db = paths.dirs().state.join("ade.sqlite3");
         let project = paths.projects_root_default().join("fixture");
         fs::create_dir_all(project.join(".git")).unwrap();
@@ -136,6 +229,8 @@ impl Fixture {
             project_id,
             work: Value::Null,
             launches,
+            policy,
+            on_sync,
         };
         let home = fixture.root.path().join("work");
         fs::create_dir(&home).unwrap();
@@ -209,6 +304,77 @@ impl Fixture {
         );
         assert_eq!(reply["ok"], true, "{reply}");
         reply["result"].clone()
+    }
+
+    /// The router's rules beside one account, one paused project and one role, with the answers
+    /// about them.
+    fn rules(&mut self, rules: &Value, account: &Value, answers: &Value) -> Value {
+        let accounts = self.root.path().join("accounts.json");
+        let compact = self.root.path().join("compact.json");
+        let mut row = json!({"id":"work", "client":"codex",
+            "codexHome":self.root.path().join("work")});
+        merge(&mut row, account);
+        let mut source = json!({"accounts":[row], "projects":[{"root":self.project,
+            "name":"Fixture", "accounts":["work"], "paused":PRIVATE_MARKER}]});
+        merge(&mut source, rules);
+        let pinned = !source["projects"].as_array().unwrap().is_empty();
+        let pins = if pinned {
+            json!([{"apply":true}])
+        } else {
+            json!([])
+        };
+        fs::write(&accounts, source.to_string()).unwrap();
+        fs::write(
+            &compact,
+            json!({"projects":[{"root":self.project}], "sessions":[{"role":"Fixture PM",
+                "project":self.project, "sessionId":"fixture-vendor-session"}]})
+            .to_string(),
+        )
+        .unwrap();
+        let reply = self.request(
+            "account.import.preview",
+            json!({"accounts_path":accounts, "compact_path":compact, "choices":{
+                "holds_reviewed":true, "pins":pins,
+                "accounts":[{"kind":"subscription", "overage":"none"}],
+                "roles":[{"key":"pm", "account":"source:0"}], "rules":answers,
+            }}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(!reply.to_string().contains(PRIVATE_MARKER));
+        reply["result"].clone()
+    }
+
+    fn save_policy(&self, bytes: &[u8]) {
+        fs::create_dir_all(self.policy.parent().unwrap()).unwrap();
+        fs::write(&self.policy, bytes).unwrap();
+    }
+
+    fn saved_policy(&self) -> Policy {
+        let policy = ActivePolicy::parse(&fs::read(&self.policy).unwrap()).unwrap();
+        (*policy).clone()
+    }
+
+    fn on_sync(&self, step: impl FnOnce() -> Result<(), PlatformError> + Send + 'static) {
+        *self.on_sync.lock().unwrap() = Some(Box::new(step));
+    }
+
+    /// Everything the import must leave empty after a refusal.
+    fn written(&self) -> (u32, u32, Vec<std::ffi::OsString>) {
+        let (roles, receipts) = Connection::open(&self.db)
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT count(*) FROM roles), (SELECT count(*) FROM account_import_receipts)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let files = fs::read_dir(self.policy.parent().unwrap()).unwrap();
+        let mut files: Vec<_> = files
+            .map(|file| file.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().contains("pick-policy"))
+            .collect();
+        files.sort();
+        (roles, receipts, files)
     }
 
     fn confirm(&mut self, preview: &Value) -> Value {
@@ -480,4 +646,285 @@ fn a_damaged_model_name_is_refused_without_naming_it() {
         "{reply}"
     );
     assert!(!reply.to_string().contains(name));
+}
+
+/// A policy as the owner's own hand would write it: valid, and not the bytes ADE writes.
+fn own_policy(ceiling: Effort) -> Vec<u8> {
+    let mut policy = (*ActivePolicy::release()).clone();
+    policy.owner.effort_ceiling = ceiling;
+    let mut bytes = serde_json::to_vec_pretty(&policy).unwrap();
+    bytes.extend(b"\n\n");
+    bytes
+}
+
+fn take(ids: &[&str]) -> Value {
+    ids.iter().map(|id| json!({"id":id, "take":true})).collect()
+}
+
+/// One rule of every kind, none as in the release's policy.
+fn router_rules() -> Value {
+    json!({
+        "ownerPolicy": {"fable":true, "noClaudeReviews":true, "maxEffort":{
+            "claude":"high", "codex":"ultra", "standingAstra":"max", "fixture-model":"low"}},
+        "burstMax": 11.5,
+        "claudeReserve": true,
+        "claudeReserveStays": ["design", "critical"],
+    })
+}
+
+/// The event of ADE-552: the owner moves to ADE, and the budgets and bans of the router stay
+/// behind without a word. Each one is shown beside the rule in force, and only the taken ones are
+/// written.
+#[test]
+fn shows_both_rules_and_writes_only_the_taken_ones() {
+    let mut fixture = Fixture::new();
+    let project = fixture.project_id.clone();
+    let reserve = json!({"reservePct":5.5});
+    let shown = fixture.rules(&router_rules(), &reserve, &json!([]));
+    let pause = format!("project_pause:{project}");
+    assert_eq!(
+        shown["rules"],
+        json!({"damaged":false, "creates_file":true, "rows":[
+            {"id":"fable", "rule":"fable", "current":false, "router":true},
+            {"id":"effort", "rule":"effort", "efforts":[
+                {"client":"claude_code", "current":"xhigh", "router":"high"},
+                {"client":"codex", "current":"xhigh", "router":"max", "router_level":"ultra"},
+            ]},
+            {"id":"claude_reserve", "rule":"claude_reserve",
+                "current":{"enabled":true, "stay_kinds":["design"]},
+                "router":{"enabled":true, "stay_kinds":["critical", "design"]}},
+            {"id":"burst", "rule":"burst", "current":[8], "router":12},
+            {"id":"account_reserve:work", "rule":"account_reserve", "source_id":"work",
+                "label":"work", "current":0, "router":6},
+            {"id":pause, "rule":"project_pause", "project_id":project, "name":"Fixture",
+                "current":false, "router":true},
+        ]}),
+        "{shown}"
+    );
+    for name in [
+        "noClaudeReviews",
+        "maxEffort/standingAstra",
+        "maxEffort/fixture-model",
+    ] {
+        let field = json!(format!("accounts.json/ownerPolicy/{name}"));
+        assert!(
+            shown["without_effect"].as_array().unwrap().contains(&field),
+            "{shown}"
+        );
+    }
+    // The router's pause is a question of its own and holds back neither the list nor the role.
+    assert_eq!(shown["ready"], true, "{shown}");
+    assert_eq!(shown["pins"][0]["disposition"], "update");
+
+    // No answer is "keep".
+    let done = fixture.confirm(&shown);
+    assert_eq!(done["roles"], 1, "{done}");
+    assert!(done.get("rules").is_none(), "{done}");
+    assert!(!fixture.policy.exists());
+
+    let answers = take(&["fable", "effort", "burst"]);
+    let taken = fixture.rules(&router_rules(), &reserve, &answers);
+    assert_eq!(
+        fixture.confirm(&taken)["rules"],
+        json!({"count":3, "state":"saved"})
+    );
+    let work = fixture.work.as_str().unwrap().to_owned();
+    let saved = fixture.saved_policy();
+    let mut expected = (*ActivePolicy::release()).clone();
+    expected.owner.allow_fable = true;
+    expected.owner.effort_ceiling = Effort::Max;
+    expected.owner.effort_by_client = serde_json::from_value(json!({"claude_code":"high",
+        "qwen_code":"xhigh", "antigravity":"xhigh", "open_code2":"xhigh"}))
+    .unwrap();
+    expected
+        .account_rules
+        .entry(work.clone())
+        .or_default()
+        .burst_max = 12;
+    assert_eq!(saved, expected);
+
+    // What was taken is no longer a difference, and the rest still is.
+    let again = fixture.rules(&router_rules(), &reserve, &json!([]));
+    assert_eq!(again["rules"]["creates_file"], false);
+    let rows = again["rules"]["rows"].as_array().unwrap().iter();
+    let ids: Vec<_> = rows.map(|row| row["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        ids,
+        ["claude_reserve", "account_reserve:work", pause.as_str()]
+    );
+
+    let answers = take(&["claude_reserve", "account_reserve:work", &pause]);
+    let rest = fixture.rules(&router_rules(), &reserve, &answers);
+    assert_eq!(fixture.confirm(&rest)["rules"]["count"], 3);
+    let saved = fixture.saved_policy();
+    assert_eq!(saved.account_rules[&work].reserve_pct, 6);
+    assert_eq!(saved.account_rules[&work].burst_max, 12);
+    assert!(saved.projects[&project].paused);
+    let last = fixture.rules(&router_rules(), &reserve, &json!([]));
+    assert!(last.get("rules").is_none(), "{last}");
+
+    // A reason, a ceiling's own name or any other text of the files reaches nothing that stays.
+    for kept in [
+        &fixture.trace,
+        &fixture.db,
+        &fixture.db.with_extension("sqlite3-wal"),
+    ] {
+        let bytes = fs::read(kept).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains(PRIVATE_MARKER), "{}", kept.display());
+    }
+    let policy = fs::read_to_string(&fixture.policy).unwrap();
+    assert!(!policy.contains(PRIVATE_MARKER));
+}
+
+#[test]
+fn a_rule_that_is_kept_leaves_the_policy_file_byte_for_byte() {
+    let mut fixture = Fixture::new();
+    let own = own_policy(Effort::High);
+    fixture.save_policy(&own);
+    let keep = json!([{"id":"fable", "take":false}, {"id":"effort", "take":false},
+        {"id":"no-such-rule", "take":true}]);
+    let shown = fixture.rules(&router_rules(), &json!({"reservePct":20}), &keep);
+    assert_eq!(shown["rules"]["creates_file"], false, "{shown}");
+    let done = fixture.confirm(&shown);
+    assert_eq!(done["roles"], 1, "{done}");
+    assert!(done.get("rules").is_none(), "{done}");
+    assert_eq!(fs::read(&fixture.policy).unwrap(), own);
+}
+
+/// The policy may name only accounts the store has, and a wrong name stops every routed start.
+#[test]
+fn a_rule_of_an_account_the_import_adds_is_written_after_the_account() {
+    let mut fixture = Fixture::new();
+    let home = fixture.root.path().join("second");
+    fs::create_dir(&home).unwrap();
+    let account = json!({"id":"second", "codexHome":home, "reservePct":10});
+    let rules = json!({"projects":[]});
+    let answers = take(&["account_reserve:second"]);
+    let shown = fixture.rules(&rules, &account, &answers);
+    assert_eq!(shown["accounts"][0]["disposition"], "new", "{shown}");
+    assert_eq!(fixture.confirm(&shown)["rules"]["state"], "saved");
+    let saved = fixture.saved_policy();
+    let (id, rule) = saved.account_rules.iter().next().unwrap();
+    assert_ne!(Some(id.as_str()), fixture.work.as_str());
+    assert_eq!(rule.reserve_pct, 10);
+    let read = fixture.rules(&rules, &account, &json!([]));
+    assert!(read.get("rules").is_none(), "{read}");
+}
+
+#[test]
+fn a_rule_the_policy_cannot_hold_is_named_and_not_written() {
+    let mut fixture = Fixture::new();
+    let rules = json!({"burstMax":0, "projects":[]});
+    let shown = fixture.rules(&rules, &json!({}), &take(&["burst"]));
+    assert_eq!(
+        shown["rules"]["rows"],
+        json!([{"id":"burst", "rule":"burst", "current":[8], "router":null}]),
+        "{shown}"
+    );
+    assert!(fixture.confirm(&shown).get("rules").is_none());
+    assert!(!fixture.policy.exists());
+
+    // The router refuses a word that is no effort level, so its rule is not guessed here.
+    let rules = json!({"ownerPolicy":{"maxEffort":PRIVATE_MARKER}, "projects":[]});
+    let shown = fixture.rules(&rules, &json!({}), &json!([]));
+    assert!(shown.get("rules").is_none(), "{shown}");
+    assert_eq!(
+        shown["without_effect"],
+        json!(["accounts.json/ownerPolicy/maxEffort"])
+    );
+}
+
+#[test]
+fn a_damaged_policy_file_takes_no_rule() {
+    let mut fixture = Fixture::new();
+    fixture.save_policy(b"{");
+    let shown = fixture.rules(&router_rules(), &json!({}), &take(&["fable"]));
+    assert_eq!(
+        shown["rules"],
+        json!({"damaged":true, "creates_file":false, "rows":[]}),
+        "{shown}"
+    );
+    assert_eq!(fs::read(&fixture.policy).unwrap(), b"{");
+}
+
+/// The disk is full or the folder is closed: the new file is written first, so nothing is saved.
+#[test]
+fn a_policy_file_that_cannot_be_written_stops_the_whole_import() {
+    let mut fixture = Fixture::new();
+    let shown = fixture.rules(&router_rules(), &json!({}), &take(&["fable"]));
+    fixture.on_sync(|| {
+        Err(PlatformError::Io {
+            op: "sync a file",
+            source: std::io::Error::other("full"),
+        })
+    });
+    let id = json!({"preview_id":shown["preview_id"]});
+    let refused = fixture.request("account.import.confirm", id);
+    assert_eq!(
+        refused["error"]["details"],
+        json!({"reason":"rules_not_written"}),
+        "{refused}"
+    );
+    assert_eq!(fixture.written(), (0, 0, vec![]));
+
+    let done = fixture.confirm(&shown);
+    assert_eq!(done["rules"]["state"], "saved", "{done}");
+    assert_eq!(fixture.written(), (1, 1, vec!["pick-policy.json".into()]));
+}
+
+/// The one gap between the two writes: the store has committed and the file is not in place.
+#[test]
+fn the_same_confirmation_writes_the_rules_that_were_left_out() {
+    let mut fixture = Fixture::new();
+    let shown = fixture.rules(&router_rules(), &json!({}), &take(&["fable"]));
+    let target = fixture.policy.clone();
+    fixture.on_sync(move || {
+        fs::create_dir(target).unwrap();
+        Ok(())
+    });
+    for _ in 0..2 {
+        let done = fixture.confirm(&shown);
+        assert_eq!(done["roles"], 1, "{done}");
+        assert_eq!(done["rules"], json!({"count":1, "state":"not_saved"}));
+    }
+    assert_eq!(fixture.written().0, 1);
+    fs::remove_dir(&fixture.policy).unwrap();
+    for _ in 0..2 {
+        assert_eq!(fixture.confirm(&shown)["rules"]["state"], "saved");
+        assert!(fixture.saved_policy().owner.allow_fable);
+    }
+    assert_eq!(fixture.written(), (1, 1, vec!["pick-policy.json".into()]));
+}
+
+#[test]
+fn a_policy_file_edited_meanwhile_keeps_its_bytes() {
+    let mut fixture = Fixture::new();
+    let shown = fixture.rules(&router_rules(), &json!({}), &take(&["fable"]));
+    let own = own_policy(Effort::Low);
+    fixture.save_policy(&own);
+    let id = json!({"preview_id":shown["preview_id"]});
+    let refused = fixture.request("account.import.confirm", id);
+    assert_eq!(
+        refused["error"]["details"]["reason"], "destination_changed",
+        "{refused}"
+    );
+    assert_eq!(fs::read(&fixture.policy).unwrap(), own);
+
+    let shown = fixture.rules(&router_rules(), &json!({}), &take(&["fable"]));
+    let edited = own_policy(Effort::Medium);
+    let (target, bytes) = (fixture.policy.clone(), edited.clone());
+    fixture.on_sync(move || {
+        fs::write(target, bytes).unwrap();
+        Ok(())
+    });
+    let done = fixture.confirm(&shown);
+    assert_eq!(done["roles"], 1, "{done}");
+    assert_eq!(done["rules"]["state"], "changed", "{done}");
+    assert_eq!(fs::read(&fixture.policy).unwrap(), edited);
+
+    // Without the preview there is nothing to write again; a new one compares the rules.
+    let id = json!({"preview_id":shown["preview_id"]});
+    fixture.request("account.import.cancel", id);
+    assert_eq!(fixture.confirm(&shown)["rules"]["state"], "expired");
 }

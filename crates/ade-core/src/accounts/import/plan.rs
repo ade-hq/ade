@@ -34,6 +34,7 @@ use super::super::{Home, Service, new_account, now, timestamp};
 use super::{
     ImportError, ImportResult,
     input::{Inputs, rows},
+    rules,
 };
 
 pub(super) struct Ids {
@@ -71,6 +72,7 @@ pub(super) struct Plan {
     pub roles: Vec<RoleWrite>,
     /// Roles that have no language and get the file's, the otherwise unchanged ones included.
     pub languages: Vec<ImportedLanguage>,
+    pub rules: Option<rules::Taken>,
 }
 
 pub(super) fn build(
@@ -80,6 +82,7 @@ pub(super) fn build(
     ids: &Ids,
     choices: &ImportChoices,
     models: &ModelLists,
+    policy: &rules::Current,
 ) -> ImportResult<Plan> {
     let source_accounts = rows(&inputs.accounts, "accounts");
     let source_pins = rows(&inputs.accounts, "projects");
@@ -115,6 +118,7 @@ pub(super) fn build(
             account_options: vec![],
             not_imported: inputs.not_imported.clone(),
             without_effect: inputs.without_effect.clone(),
+            rules: None,
         },
         paths: projects
             .iter()
@@ -124,6 +128,7 @@ pub(super) fn build(
         pins: vec![],
         roles: vec![],
         languages: vec![],
+        rules: None,
     };
     let mut accounts = Accounts {
         service,
@@ -141,15 +146,32 @@ pub(super) fn build(
         .filter(|row| paused(row))
         .filter_map(|row| row["id"].as_str())
         .collect();
+    let pin_matches: Vec<_> = source_pins
+        .iter()
+        .map(|row| match_project(service, &projects, row["root"].as_str()?))
+        .collect();
+    let rules = rules::build(
+        policy,
+        &inputs.accounts,
+        &plan.view.accounts,
+        &accounts
+            .iter()
+            .map(|(source, account)| (*source, account.id.clone()))
+            .collect(),
+        &live,
+        &pin_matches,
+        &choices.rules,
+    )?;
+    plan.view.rules = rules.view;
+    plan.rules = rules.taken;
     let pins = Pins {
         live: &live,
-        policy: pick::load(&service.platform.paths.dirs().config, store).ok(),
+        policy: rules.shown,
         service,
         store,
-        projects: &projects,
         accounts: &accounts,
     };
-    let pin_matches = pins.build(source_pins, &choices.pins, &mut plan)?;
+    pins.build(source_pins, &pin_matches, &choices.pins, &mut plan)?;
 
     // Unavailable, held or explicitly skipped source accounts cannot become role preferences.
     let unavailable: HashSet<_> = accounts
@@ -178,12 +200,6 @@ pub(super) fn build(
         store,
         projects: &projects,
         compact_projects: rows(&inputs.compact, "projects"),
-        paused_projects: source_pins
-            .iter()
-            .zip(&pin_matches)
-            .filter(|(row, _)| paused(row))
-            .filter_map(|(_, project)| *project)
-            .collect(),
         options: &options,
         ids: &ids.roles,
         pin_matches: &pin_matches,
@@ -303,9 +319,6 @@ impl<'a> Accounts<'a> {
                 kind: choice.kind,
                 overage: choice.overage,
                 current_ceiling: None,
-                reserve_ceiling: percent(&source["reservePct"])
-                    .filter(|value| *value > 0.0)
-                    .map(|value| (100.0 - value).floor() as u8),
                 switch_ceiling: (client == AccountClient::ClaudeCode)
                     .then_some(self.switch_at)
                     .flatten(),
@@ -505,11 +518,11 @@ fn absolute_path(value: &str, home: &Path) -> Option<std::path::PathBuf> {
     Path::new(value).is_absolute().then(|| value.into())
 }
 
-fn percent(value: &Value) -> Option<f64> {
+pub(super) fn percent(value: &Value) -> Option<f64> {
     value.as_f64().filter(|value| (0.0..=100.0).contains(value))
 }
 
-fn paused(value: &Value) -> bool {
+pub(super) fn paused(value: &Value) -> bool {
     value["paused"]
         .as_str()
         .is_some_and(|reason| !reason.is_empty())
@@ -543,35 +556,27 @@ struct Pins<'a, 'b> {
     policy: Option<pick::ActivePolicy>,
     service: &'a Service,
     store: &'a Store,
-    projects: &'a [ProjectRecord],
     accounts: &'b SourceAccounts<'a>,
 }
 
-impl<'a> Pins<'a, '_> {
+impl Pins<'_, '_> {
     fn build(
         &self,
         source: &[Value],
+        matches: &[Option<&ProjectRecord>],
         choices: &[ImportPinChoice],
         plan: &mut Plan,
-    ) -> ImportResult<Vec<Option<&'a ProjectRecord>>> {
+    ) -> ImportResult<()> {
         let mut counts = HashMap::new();
-        let matches: Vec<_> = source
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let project = row["root"]
-                    .as_str()
-                    .and_then(|root| match_project(self.service, self.projects, root));
-                if let Some(project) = project
-                    && !choices.get(index).is_some_and(|choice| choice.skip)
-                {
-                    *counts.entry(project.id.as_str()).or_insert(0) += 1;
-                }
-                project
-            })
-            .collect();
+        for (index, project) in matches.iter().enumerate() {
+            if let Some(project) = project
+                && !choices.get(index).is_some_and(|choice| choice.skip)
+            {
+                *counts.entry(project.id.as_str()).or_insert(0) += 1;
+            }
+        }
         let default = ImportPinChoice::default();
-        for (index, (row, project)) in source.iter().zip(&matches).enumerate() {
+        for (index, (row, project)) in source.iter().zip(matches).enumerate() {
             let choice = choices.get(index).unwrap_or(&default);
             let mut pin = ImportPinRow {
                 name: row["name"].as_str().expect("validated name").into(),
@@ -592,8 +597,6 @@ impl<'a> Pins<'a, '_> {
             };
             if choice.skip || row.get("root").is_none() {
                 pin.disposition = "skipped".into();
-            } else if paused(row) {
-                pin.issue = Some("project_paused".into());
             } else if let Some(project) = project {
                 if counts[project.id.as_str()] > 1 {
                     pin.issue = Some("duplicate_project".into());
@@ -605,7 +608,7 @@ impl<'a> Pins<'a, '_> {
             }
             plan.view.pins.push(pin);
         }
-        Ok(matches)
+        Ok(())
     }
 
     fn settings(
@@ -902,7 +905,6 @@ struct Roles<'a, 'b> {
     store: &'a Store,
     projects: &'a [ProjectRecord],
     compact_projects: &'a [Value],
-    paused_projects: Vec<&'a ProjectRecord>,
     options: &'a HashMap<String, Candidate>,
     ids: &'a [String],
     pin_matches: &'a [Option<&'a ProjectRecord>],
@@ -986,13 +988,7 @@ impl Roles<'_, '_> {
                 if let Some(language) = &mut view.language {
                     language.answer_language = old.and_then(saved_language);
                 }
-                if self
-                    .paused_projects
-                    .iter()
-                    .any(|item| item.id == project.id)
-                {
-                    view.issue = Some("project_paused".into());
-                } else if view.issue.is_none() {
+                if view.issue.is_none() {
                     view.issue = (if counts[&(project.id.as_str(), view.key.clone())] > 1 {
                         Some("duplicate_role_key")
                     } else if view.key == "agent"
@@ -1078,9 +1074,7 @@ impl Roles<'_, '_> {
         self.source_pins
             .iter()
             .zip(self.pin_matches)
-            .filter(|(pin, matches)| {
-                !paused(pin) && matches.is_some_and(|candidate| candidate.id == project.id)
-            })
+            .filter(|(_, matches)| matches.is_some_and(|candidate| candidate.id == project.id))
             .flat_map(|(pin, _)| rows(pin, "accounts"))
             .filter_map(Value::as_str)
             .filter_map(|source| self.accounts.get(source))

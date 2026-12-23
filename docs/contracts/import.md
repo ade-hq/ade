@@ -25,11 +25,16 @@ types describe the input profile, without sample account or role data.
 - Never skip a rule about money, a limit or a prohibition silently. The preview lists these fields
   separately (`without_effect`, a part of `not_imported`) and says that they have no effect in ADE. A
   short list of names in `crates/ade-core/src/accounts/import/input.rs` decides, for known and unknown
-  fields alike: `api`, `billing`, `burstMax`, `claudeReserve`, `claudeReserveFloorPct`,
-  `claudeReserveMinHours`, `claudeReserveStays`, `codexNewTaskMaxPct`, `credits`, `effortPair`,
-  `fableStopPct`, `fanoutGuard`, `grantRouting`, `groups`, `hours`, `limits`, `newWorkerRoomPct`,
-  `oneShot`, `overflow`, `ownerPolicy`, `priceUsd`, `workersPerDay` and `wtClean`. An unknown
-  name outside the list is an ordinary skipped field.
+  fields alike: `api`, `billing`, `budgetUsd`, `claudeReserveFloorPct`, `claudeReserveMinHours`,
+  `codexNewTaskMaxPct`, `credits`, `effortPair`, `exclude`, `fableStopPct`, `fanoutGuard`,
+  `grantOnly`, `grantRouting`, `groups`, `hours`, `newWorkerRoomPct`, `oneShot`, `overflow`,
+  `perTaskMax`, `priceUsd`, `projectCaps`, `taskCapUsd`, `weeklyMax`, `workersPerDay` and
+  `wtClean`. Any name inside `ownerPolicy` that is not imported is a rule too. An unknown name
+  outside the list is an ordinary skipped field. A rule inside a section that is not imported is
+  named by itself, beside its section, for example `accounts.json/accounts[]/api/grantOnly`, and
+  the screen gives these rules plain words. `duty.notes` is named the same way as an ordinary field:
+  it is an instruction and not a limit. Realistic event: the owner reads "`ownerPolicy` has no
+  effect" and does not learn that their ban on reviews by Claude is part of it.
 - Read the two selected regular files with the expected leaf names. Realistic event: a router backup
   sits beside the live config and the owner picks the dated backup in the file picker.
 - Treat referenced paths as metadata. The importer opens no key files, auth stores, transcripts or
@@ -60,7 +65,7 @@ that path. See `crates/ade-core/src/wire/accounts.rs:216`, `crates/ade-core/src/
 | <code>accounts[].client</code> | String | Required discriminator. `claude` → `claude_code`, `codex` → `codex`, `qwen` → `qwen_code`, `agy` → `antigravity`. ADE's client enum has these four clients. `openai-api` is a router-only launch path and goes to a later metered-client card. A row with `api`, even for a supported client, is also deferred. C1 cannot turn it into a subscription. `crates/ade-core/src/wire/agents.rs:29` |
 | <code>accounts[].configDir</code>, <code>codexHome</code>, <code>qwenHome</code> | String each | Client-specific path to the existing home. Require the corresponding path for a supported non-API Claude, Codex or Qwen row. Expand a leading home shorthand on this host and require an existing canonical directory. Antigravity has no source home field and uses ADE's fixed client home. |
 | <code>accounts[].plan</code>, <code>priceUsd</code> | String, number | Owner question for the ADE account kind and overage category. The plan label and price have no direct registry field and do not establish kind, grant, or budget. Drop those values from C1. `crates/ade-core/src/wire/accounts.rs:54`, `crates/ade-core/src/wire/accounts.rs:216` |
-| <code>accounts[].reservePct</code> | Number | Owner question for a subscription ceiling, as described below. |
+| <code>accounts[].reservePct</code> | Number | The account's `reserve_pct` in the pick policy, when the owner takes it. A fraction is rounded up, so the reserve is never smaller. It proposes no ceiling: a ceiling can stop running work, while the router's reserve only refuses new work. See **Selection rules**. |
 | <code>accounts[].share</code>, <code>shareNote</code> | Number, string | Routing weight and note. Defer weight to R4–R5 and drop the note. The owner may set an ADE project share separately. |
 | <code>accounts[].paused</code> | String or null | Configured account hold. An absent or null value sets nothing. A non-empty reason requires the owner's explicit choice to skip the account or apply a zero ceiling for a subscription. A zero ceiling persists until the owner changes it. Drop the reason text. |
 | <code>accounts[].owner</code>, <code>note</code> | String each | Drop. These values confer no ADE ownership or access. |
@@ -72,9 +77,9 @@ that path. See `crates/ade-core/src/wire/accounts.rs:216`, `crates/ade-core/src/
 | <code>accounts[].api</code> with <code>budgetNote</code>, <code>consoleNote</code>, <code>haltsResetNote</code>, <code>note</code>, <code>keyFile</code> | Members of the API object. String each. | Drop notes and key reference. |
 | <code>accounts[].api</code> with <code>haltsResetAt</code>, <code>refusalsResetAt</code>, optional <code>paused</code> | Members of the API object. String for both dates. String, null or false for the pause. | Defer dated reset and configured pause rules with the API account. The pause accepts a reason, null or the disabled flag. |
 | <code>claudeSwitchAtPct</code> | Number | Router switch threshold. Owner question for a Claude subscription ceiling. See below. |
-| <code>ownerPolicy</code> | Not read | Rule without effect in ADE. The policy file of [Pick](pick.md) has its own `owner` section. |
-| <code>burstMax</code> | Not read | Rule without effect in ADE. `burst_max` in `account_rules` of the policy file means the same, new sessions of an account in a rolling 20 minutes, but is set per account. The import does not write that file. The preview names the place: Settings → Model selection → Rules as JSON. |
-| <code>claudeReserve</code>, <code>claudeReserveStays[]</code> | Boolean for <code>claudeReserve</code>. Array of strings for <code>claudeReserveStays</code>. | Defer reserve and stay policy to R4–R5. |
+| <code>ownerPolicy</code> with <code>fable</code>, <code>maxEffort</code>, <code>noClaudeReviews</code> | Object. Boolean: <code>fable</code>, <code>noClaudeReviews</code>. String, or an object of strings by <code>default</code>, <code>fable</code>, <code>claude</code>, <code>codex</code>, <code>agy</code>, <code>qwen</code> and <code>standingAstra</code>: <code>maxEffort</code>. | <code>fable</code> and <code>maxEffort</code> go to `owner` of the pick policy, when the owner takes them. See **Selection rules**. <code>noClaudeReviews</code>, <code>maxEffort.standingAstra</code>, a ceiling for one model and any other name here are rules without effect in ADE. |
+| <code>burstMax</code> | Number | `burst_max` of each imported account in `account_rules` of the pick policy, when the owner takes it: one value in the router, one for each account in ADE. See **Selection rules**. |
+| <code>claudeReserve</code>, <code>claudeReserveStays[]</code> | Boolean for <code>claudeReserve</code>. Array of strings for <code>claudeReserveStays</code>. | `enabled` and `stay_kinds` of `claude_reserve` in the pick policy, when the owner takes them. See **Selection rules**. |
 | <code>alertCommand[]</code>, <code>alertRoutes.info</code> | Array of strings for <code>alertCommand</code>. Object with <code>info</code>, a string or an array of strings, for <code>alertRoutes</code>. | Drop the executable and delivery override. Use ADE notification settings separately. |
 | <code>modelArm</code> with <code>control</code>, <code>enabled</code>, <code>start</code>, <code>variant</code> | Object. String: <code>control</code>, <code>start</code>, <code>variant</code>. Boolean: <code>enabled</code>. | Drop the experiment. |
 | <code>effortPair</code> with <code>arms[]</code>, <code>budgetUsd</code>, <code>client</code>, <code>enabled</code>, <code>kind</code>, <code>model</code>, <code>ownerWord</code>, <code>pairs</code>, <code>start</code> | Object. String: <code>client</code>, <code>kind</code>, <code>model</code>, <code>ownerWord</code>, <code>start</code>. Number: <code>budgetUsd</code>, <code>pairs</code>. Boolean: <code>enabled</code>. Array of strings: <code>arms</code>. | Drop the experiment. |
@@ -107,7 +112,7 @@ data folder after switching and an adopted account then loses its home.
 | <code>projects[].accounts[]</code> | Array of strings | Required nonempty ordered source-ID list. Resolve to the candidate project's ordered `allowed` entries. A skipped or unresolved account requires the owner to confirm a reduced nonempty list or skip the pin. Preview all affected pins together so the owner can select and confirm reduced lists in one batch, with each selected pin's original and reduced order visible. Preserve existing spend caps for retained entries and the saved automatic-move and share settings unless the preview explicitly changes them. `crates/ade-core/src/wire/accounts.rs:447`, `crates/ade-core/src/accounts/mod.rs:230`, `crates/ade-core/src/store/accounts.rs:401` |
 | <code>projects[].grantRouting</code> with <code>research</code>, <code>helper</code>, <code>review</code>, each with <code>prefer[]</code> and <code>exclude[]</code> | Object. Each named rule is an object containing arrays of strings. | Defer grant routing to R4–R5. |
 | <code>projects[].overflow</code> (optional), including list entries <code>account</code>, <code>window</code>, <code>maxPercent</code> | String mode or array of objects. String: <code>account</code>, <code>window</code>. Number: <code>maxPercent</code>. | Defer overflow to R4–R5. It does not authorize automatic moves or another account in C1. |
-| <code>projects[].paused</code> | String or null | Null or absent means no source pause. A reason blocks the pin and its dependent role rows until the owner skips them or lifts the source pause and previews the files again. Drop the reason text. An ADE project share of zero cannot represent a whole-project pause. `crates/ade-core/src/accounts/gate.rs:355`, `crates/ade-core/src/accounts/gate.rs:373` |
+| <code>projects[].paused</code> | String or null | `paused` of the project in the pick policy, when the owner takes it. See **Selection rules**. The pause holds back neither the pin nor the roles. Drop the reason text. An ADE project share of zero cannot represent a whole-project pause. `crates/ade-core/src/accounts/gate.rs:355`, `crates/ade-core/src/accounts/gate.rs:373` |
 
 [Accounts §3.4](accounts.md#34-role-and-project-settings) and
 [§4.4](accounts.md#44-ceilings-and-project-shares-ade-75) define the ADE target policies. Applying a pin adopts the [managed account plan](account-plan.md#c1-import).
@@ -122,11 +127,9 @@ in automatic selection. The legacy resolver still applies to projects that keep 
 Realistic event: a pin still lists an API account that C1 defers. Dropping that entry without the
 owner's decision can change the project's first choice or leave it without an eligible account.
 
-- **Ceiling.** For a subscription with a finite <code>reservePct</code> in 0–100, suggest
-  <code>floor(100 - reservePct)</code> when reserve is positive. A Claude switch threshold in 0–100 can be
-  offered separately as a candidate for each Claude subscription. If both suggestions exist, initially
-  display the lower one. The owner chooses a whole-number ceiling, retains the native value, or skips
-  the row. Missing or zero reserve by itself proposes no change. The preview explains the behavioral
+- **Ceiling.** A Claude switch threshold in 0–100 is suggested for each Claude subscription. The
+  reserve is a rule of its own and suggests no ceiling. The owner chooses a whole-number ceiling,
+  retains the native value, or skips the row. The preview explains the behavioral
   change from router picking or switching to ADE's subscription gate, which checks vendor windows and
   can stop a running generation. The importer never narrows or lifts an existing ceiling without
   showing the old and new values. `crates/ade-core/src/accounts/mod.rs:593`,
@@ -144,6 +147,54 @@ owner's decision can change the project's first choice or leave it without an el
   configured account pause, a zero subscription ceiling is the only available replacement in C1 and is
   shown as a persistent prohibition. A metered or otherwise non-subscription account on hold stays out
   of the import. `crates/ade-core/src/accounts/mod.rs:593`, `crates/ade-core/src/accounts/gate.rs:259`
+
+## Selection rules
+
+The router's rules that the [pick policy](pick.md) has a place for are compared with the policy in
+force and written to `pick-policy.json` one by one, each only when the owner takes it. Realistic
+event: the owner moves to ADE, and the bans and reserves they set in the router stay behind without a
+word (ADE-552).
+
+- The preview has `rules` when at least one rule differs: `rows` with the value in force, the
+  router's value and an `id`, and `creates_file` when there is no policy file yet. A rule that the
+  file leaves out and one that is equal have no row. `choices.rules` answers by `id`: `take: true`
+  writes the router's value, and `false` or no answer keeps ADE's. The Settings screen chooses nothing
+  beforehand, `burstMax` included, and its confirmation waits for every answer.
+- **Fable.** `fable` becomes `owner.allow_fable`.
+- **Highest effort.** In the router a client's own value replaces the default, in the policy the lower
+  of the two holds. The highest value becomes `effort_ceiling`, and each client below it gets its own
+  value in `effort_by_client`, so every client ends with the router's ceiling. A client the router does
+  not know follows its default. `fable` becomes `fable_effort_ceiling`; Claude's own ceiling holds
+  for Fable as well, so Fable never ends above it. The policy ends at `max`: the router's
+  `persistent` and `ultra` are named in `router_level` and written as `max`. A word that is no level
+  leaves the rule in `without_effect`.
+- **Claude reserve.** `claudeReserve` and `claudeReserveStays` become `enabled` and `stay_kinds`.
+  Without the second the router's own two kinds count, `critical` and `design`.
+- **New sessions.** `burstMax` becomes `burst_max` of every account this import adds or uses. A
+  fraction becomes the next whole number, which refuses the same start. Zero stops every new session
+  in the router and has no value in the policy: `router` is null and the rule cannot be taken.
+- **Account reserve.** `reservePct` becomes `reserve_pct` of the account, for subscriptions only.
+- **Paused project.** `paused` becomes `projects.<id>.paused`.
+- The first rule taken creates the policy file, and that file holds the whole policy, the release's
+  table of models included. The preview says so.
+- A damaged policy file takes no rule: the preview has `damaged` and no rows, and the file stays as
+  it is.
+
+**Two writes.** The rules go to a file and everything else to the store, and the policy may name only
+accounts the store has. The confirmation checks the sources, the store and the revision of the
+policy file against the preview, applies the store's part in an open transaction, checks the new policy
+against it, and writes and syncs a temporary file beside `pick-policy.json`. Then the store commits,
+and the temporary file is renamed over the policy file.
+
+- When the temporary file cannot be written (a full disk, a closed folder), the transaction is rolled
+  back, nothing is saved and the reason is `rules_not_written`.
+- Only a crash, a refused rename or an edit of the file in that moment can fall between the commit and
+  the rename. The accounts, projects and roles then stay, and ADE goes on with the policy it had. The
+  receipt's `rules` says which it was: `count` and the `state` `not_saved` or `changed`, never a
+  value.
+- The same confirmation again writes only the file, while its preview lives. When the preview is gone
+  the state is `expired`, and a new preview shows an unsaved rule as a difference.
+- When no rule is taken, the file is not opened for writing.
 
 ## Standing role records
 
@@ -251,7 +302,8 @@ is running or bound to a different session.
    Realistic event: the owner edits the same account or project settings from a second window or
    the phone while the preview is open.
 5. **Atomic apply.** Apply the approved rows and dependencies as one store transaction, including
-   import metadata and the successful receipt. Publish native updates after commit. Any failure
+   import metadata and the successful receipt. The rules the owner took follow in the policy file
+   (**Two writes**). Publish native updates after commit. Any failure
    leaves the affected rows and receipt as they were. Realistic event: the app closes after inserting
    account rows and before writing the pins and roles that use them.
 6. **Retry and repeat.** Replaying the same confirmation returns the committed receipt. A separate
@@ -267,6 +319,11 @@ is running or bound to a different session.
 - Import one synthetic fixture pair using the source profiles above. Show the matched and
   proposed accounts, ordered pins, explicit quota choices, and stopped role records. Verify
   that session candidates, language and ordered read paths survive a core restart.
+- Cover the selection rules: each kind of rule beside the one in force; only taken rules written, and
+  no rule taken leaves the policy file byte for byte as it was; a rule of an account the same import
+  adds; zero, a fraction and a word that is no level; a damaged file; a failure before the commit, a
+  failure after it and the second try; a file edited meanwhile; no pause reason in the store, the
+  trace or the policy (ADE-552).
 - Cover the model and effort: the first start of an imported role runs with the shown pair, in a
   project with a plan and in one without; a model that the client does not list waits for the owner;
   an existing role keeps its pair until the owner takes the file's; `by_plan` saves no choice; the

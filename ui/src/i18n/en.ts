@@ -5015,8 +5015,6 @@ export const en = {
       notImported: "Not imported",
       withoutEffect: `These rules have no effect in ${appName}`,
       withoutEffectHelp: `The files set budgets, limits or prohibitions that ${appName} does not apply. Set the ones you need before you switch.`,
-      burstPlace: (section: string, json: string) =>
-        `${appName} limits new sessions per account: Settings → ${section} → “${json}”, burst_max in account_rules.`,
       refreshed: "Preview refreshed. Choices for unchanged rows were kept.",
       removed: (rows: string) => `Removed from the preview: ${rows}`,
       rowChanged: "New or changed since the previous preview. Review this row.",
@@ -5053,12 +5051,8 @@ export const en = {
       makeDefault: "Use as this client's first default",
       default: "Client default",
       ceiling: "Subscription ceiling (%)",
-      ceilingHint: (
-        cap: number,
-        reserve: number | null,
-        threshold: number | null,
-      ) =>
-        `Suggested ${cap}%. Reserve ceiling ${reserve ?? "unset"}, Claude switch ceiling ${threshold ?? "unset"}.`,
+      ceilingHint: (cap: number) =>
+        `Suggested ${cap}%: at this usage the router switches Claude accounts.`,
       paused:
         "A zero ceiling is a persistent hold. Change it in Accounts to resume use.",
       change: (before: string, after: string) => `Preview ${before} → ${after}`,
@@ -5118,6 +5112,51 @@ export const en = {
       take: "Take from the router",
       keepOwn: "Keep",
       left: (count: number) => `Left to choose: ${count}`,
+      rules: {
+        title: "Model selection rules",
+        intro:
+          "The router has different rules. For each one, take the router's or keep yours.",
+        now: (value: string) => `In ${appName} now: ${value}`,
+        router: (value: string) => `In the router: ${value}`,
+        fable: "Fable models",
+        allowed: "allowed",
+        notAllowed: "not allowed",
+        effort: "Highest effort",
+        noLevel: (level: string) =>
+          `${appName} rules have no ${level} level; max is used instead.`,
+        claudeReserve: "Save the weekly Claude limit",
+        reserveOn: (kinds: string) =>
+          kinds ? `yes, staying on Claude: ${kinds}` : "yes",
+        reserveOff: "no",
+        burst: "New sessions per account in 20 minutes",
+        burstHelp: "If the number was changed for a while, keep yours.",
+        burstNone: `The router has 0, no new sessions. The lowest value in ${appName} is 1, so the rule is not imported.`,
+        accountReserve: (account: string) => `Reserve of “${account}”`,
+        accountReserveHelp: (percent: number) =>
+          `With ${percent}% or less left, no new work starts and started work goes on.`,
+        project: (project: string) => `Project “${project}”`,
+        paused: "paused",
+        active: "active",
+        pauseHelp: `While paused, ${appName} starts no agents by the plan.`,
+        createsFile: `The current list of models per kind of work is saved with the rules. New versions of ${appName} will not change it.`,
+        damaged:
+          "The selection rules file is damaged, so rules cannot be imported. Fix it in Settings.",
+        saved: (count: number) => `Selection rules saved: ${count}.`,
+        notSaved: `Accounts, projects and roles are saved, the selection rules are not. ${appName} still uses the old rules.`,
+        saveAgain: "Save the rules again",
+        changed:
+          "The selection rules changed during the import. Open the import again and compare them.",
+        expired: "Open the import again and compare the selection rules.",
+      },
+      /** What a rule without effect is about, beside its place in the files. */
+      fields: {
+        noClaudeReviews: "Claude does no reviews",
+        standingAstra: "Separate effort for standing roles on Astra",
+        grantOnly: "The API key spends its grant only",
+        ceiling: "Spending ceiling",
+        exclude: "Who gets no grant work",
+        dutyNotes: "Notes for the duty agent",
+      },
       model: {
         question: "The role's model and effort",
         row: (model: string | null, effort: string | null) =>
@@ -5207,6 +5246,8 @@ export const en = {
         expected_path_string_or_object: "Expected a path string or object.",
         source_changed: "The selected files changed. Preview them again.",
         destination_changed: `${appName} settings or folder identities changed. Review a new preview.`,
+        rules_not_written:
+          "The rules file could not be written. Nothing was saved.",
         preview_expired: "This preview expired. Review it again.",
         choices_required:
           "Complete the required choices and review them again.",
@@ -5226,8 +5267,6 @@ export const en = {
           "Choose a zero subscription ceiling or skip this held account.",
         invalid_ceiling:
           "Use a whole-number subscription ceiling from 0 to 100.",
-        project_paused:
-          "The source project is paused. Skip this row or lift the source pause.",
         duplicate_project: "Multiple pins match this project.",
         project_unavailable: `Register or repair the project in ${appName}, then preview again.`,
         pin_empty:

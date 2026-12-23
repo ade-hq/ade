@@ -202,7 +202,6 @@ const base: Preview = {
       kind: "subscription",
       overage: "none",
       current_ceiling: null,
-      reserve_ceiling: null,
       switch_ceiling: null,
       ceiling: null,
       is_default: true,
@@ -480,3 +479,295 @@ for (const locale of locales)
         ru ? "ролей: 4" : "4 roles",
       );
     });
+
+// ADE-552 (import.md, Selection rules): each rule of the router stands beside the one in force,
+// nothing is chosen beforehand, and only what is taken is written.
+const rows: NonNullable<Preview["rules"]>["rows"] = [
+  { id: "fable", rule: "fable", current: false, router: true },
+  {
+    id: "effort",
+    rule: "effort",
+    efforts: [
+      { client: "claude_code", current: "xhigh", router: "high" },
+      {
+        client: "codex",
+        current: "xhigh",
+        router: "max",
+        router_level: "ultra",
+      },
+    ],
+  },
+  {
+    id: "claude_reserve",
+    rule: "claude_reserve",
+    current: { enabled: true, stay_kinds: ["design"] },
+    router: { enabled: true, stay_kinds: ["critical", "design"] },
+  },
+  { id: "burst", rule: "burst", current: [8], router: 12 },
+  {
+    id: "account_reserve:work",
+    rule: "account_reserve",
+    source_id: "work",
+    label: "work",
+    current: 0,
+    router: 6,
+  },
+  {
+    id: `project_pause:${project}`,
+    rule: "project_pause",
+    project_id: project,
+    name: "Fixture project",
+    current: false,
+    router: true,
+  },
+];
+const ruled: Preview = {
+  ...base,
+  ready: true,
+  rules: { damaged: false, creates_file: true, rows },
+};
+
+function ruleTitles(locale: Locale): string[] {
+  return locale === "ru"
+    ? [
+        "Модели Fable",
+        "Самое высокое усилие",
+        "Беречь недельный лимит Claude",
+        "Новые сессии на аккаунт за 20 минут",
+        "Запас аккаунта «work»",
+        "Проект «Fixture project»",
+      ]
+    : [
+        "Fable models",
+        "Highest effort",
+        "Save the weekly Claude limit",
+        "New sessions per account in 20 minutes",
+        "Reserve of “work”",
+        "Project “Fixture project”",
+      ];
+}
+
+for (const locale of locales)
+  for (const width of widths)
+    test(`import compares the selection rules at ${width} in ${locale}`, async ({
+      page,
+    }, info) => {
+      const ru = locale === "ru";
+      const say = words(locale);
+      const titles = ruleTitles(locale);
+      const saved = { accounts: 0, pins: 0, roles: 0 };
+      const dialog = await openImport(page, width, {
+        locale,
+        previews: [ruled],
+        receipts: [
+          { ...saved, rules: { count: 5, state: "not_saved" } },
+          { ...saved, rules: { count: 5, state: "saved" } },
+        ],
+      });
+      const row = (title: string) =>
+        dialog.locator("article").filter({
+          has: page.getByRole("heading", { name: title, exact: true }),
+        });
+      for (const [index, lines] of (ru
+        ? [
+            ["Сейчас в adehq: запрещены", "В роутере: разрешены"],
+            [
+              "Сейчас в adehq: Claude xhigh, Codex xhigh",
+              "В роутере: Claude high, Codex ultra",
+              "В правилах adehq нет уровня ultra, вместо него будет max.",
+            ],
+            [
+              "Сейчас в adehq: да, на Claude остаются: дизайн",
+              "В роутере: да, на Claude остаются: критические задачи, дизайн",
+            ],
+            [
+              "Сейчас в adehq: 8",
+              "В роутере: 12",
+              "Если число меняли на время, оставьте своё.",
+            ],
+            [
+              "Сейчас в adehq: 0%",
+              "В роутере: 6%",
+              "Когда свободно 6% или меньше, новая работа не начинается, начатая продолжается.",
+            ],
+            [
+              "Сейчас в adehq: работает",
+              "В роутере: на паузе",
+              "На паузе adehq не запускает агентов по плану.",
+            ],
+          ]
+        : [
+            ["In adehq now: not allowed", "In the router: allowed"],
+            [
+              "In adehq now: Claude xhigh, Codex xhigh",
+              "In the router: Claude high, Codex ultra",
+              "adehq rules have no ultra level; max is used instead.",
+            ],
+            [
+              "In adehq now: yes, staying on Claude: design",
+              "In the router: yes, staying on Claude: critical work, design",
+            ],
+            [
+              "In adehq now: 8",
+              "In the router: 12",
+              "If the number was changed for a while, keep yours.",
+            ],
+            [
+              "In adehq now: 0%",
+              "In the router: 6%",
+              "With 6% or less left, no new work starts and started work goes on.",
+            ],
+            [
+              "In adehq now: active",
+              "In the router: paused",
+              "While paused, adehq starts no agents by the plan.",
+            ],
+          ]
+      ).entries())
+        for (const line of lines)
+          await expect(
+            row(titles[index]!).getByText(line, { exact: true }),
+          ).toBeVisible();
+      await expect(
+        dialog.getByText(
+          ru
+            ? "Вместе с правилами сохранится нынешний список моделей по видам работы. Новые версии adehq его не изменят."
+            : "The current list of models per kind of work is saved with the rules. New versions of adehq will not change it.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+
+      const confirm = dialog.getByRole("button", { name: say.confirm });
+      await expect(dialog.getByRole("radio")).toHaveCount(12);
+      await expect(dialog.getByRole("radio", { checked: true })).toHaveCount(0);
+      await expect(dialog.getByRole("status")).toHaveText(`${say.left}: 6`);
+      await expect(confirm).toBeDisabled();
+      await frame(
+        page,
+        dialog,
+        dialog.getByRole("heading", {
+          name: ru ? "Правила выбора моделей" : "Model selection rules",
+          exact: true,
+        }),
+        info.outputPath(`ade-552-rules-${locale}-${width}.png`),
+      );
+
+      for (const [index, title] of titles.entries())
+        await row(title)
+          .getByRole("radio", { name: index === 3 ? say.keep : say.take })
+          .check();
+      await expect(dialog.getByRole("status")).toHaveCount(0);
+      await frame(
+        page,
+        dialog,
+        row(titles[3]!),
+        info.outputPath(`ade-552-answers-${locale}-${width}.png`),
+      );
+      await dialog.getByRole("button", { name: say.review }).click();
+      await expect(confirm).toBeEnabled();
+      expect((await lastChoices(page))?.rules).toEqual(
+        rows.map(({ id }) => ({ id, take: id !== "burst" })),
+      );
+      await confirm.click();
+
+      // The store has its part and the policy file does not: say so, and try that part again.
+      await expect(dialog.getByRole("alert")).toHaveText(
+        ru
+          ? "Аккаунты, проекты и роли сохранены, правила выбора нет. adehq работает по прежним правилам."
+          : "Accounts, projects and roles are saved, the selection rules are not. adehq still uses the old rules.",
+      );
+      const again = dialog.getByRole("button", {
+        name: ru ? "Сохранить правила ещё раз" : "Save the rules again",
+      });
+      await frame(
+        page,
+        dialog,
+        dialog.getByRole("alert"),
+        info.outputPath(`ade-552-retry-${locale}-${width}.png`),
+      );
+      await again.click();
+      await expect(
+        dialog.getByText(
+          ru ? "Сохранено правил выбора: 5." : "Selection rules saved: 5.",
+        ),
+      ).toBeVisible();
+      await expect(again).toHaveCount(0);
+      await expect(dialog.getByRole("alert")).toHaveCount(0);
+    });
+
+for (const locale of locales)
+  test(`import says why rules cannot be taken in ${locale}`, async ({
+    page,
+  }) => {
+    const ru = locale === "ru";
+    const say = words(locale);
+    const dialog = await openImport(page, 390, {
+      locale,
+      previews: [
+        {
+          ...base,
+          ready: true,
+          rules: {
+            damaged: false,
+            creates_file: false,
+            rows: [
+              { id: "burst", rule: "burst", current: [6, 8], router: null },
+            ],
+          },
+        },
+        {
+          ...base,
+          ready: true,
+          rules: { damaged: true, creates_file: false, rows: [] },
+        },
+      ],
+      receipts: [
+        "rules_not_written",
+        {
+          accounts: 0,
+          pins: 0,
+          roles: 0,
+          rules: { count: 1, state: "changed" },
+        },
+      ],
+    });
+    await expect(
+      dialog.getByText(
+        ru
+          ? "В роутере 0, новые сессии запрещены. В adehq наименьшее значение 1, правило не переносится."
+          : "The router has 0, no new sessions. The lowest value in adehq is 1, so the rule is not imported.",
+      ),
+    ).toBeVisible();
+    // There is nothing to choose, so nothing waits.
+    await expect(dialog.getByRole("radio")).toHaveCount(0);
+    await expect(dialog.getByRole("status")).toHaveCount(0);
+
+    await dialog.getByRole("button", { name: say.review }).click();
+    await expect(
+      dialog.getByText(
+        ru
+          ? "Файл правил выбора повреждён, перенести правила нельзя. Исправьте его в настройках."
+          : "The selection rules file is damaged, so rules cannot be imported. Fix it in Settings.",
+      ),
+    ).toBeVisible();
+    const confirm = dialog.getByRole("button", { name: say.confirm });
+    await confirm.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      ru
+        ? "Не удалось записать файл правил. Ничего не сохранено."
+        : "The rules file could not be written. Nothing was saved.",
+    );
+    await confirm.click();
+    await expect(
+      dialog.getByText(
+        ru
+          ? "Правила выбора изменились во время импорта. Откройте импорт ещё раз и сравните их."
+          : "The selection rules changed during the import. Open the import again and compare them.",
+      ),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole("button", {
+        name: ru ? "Сохранить правила ещё раз" : "Save the rules again",
+      }),
+    ).toHaveCount(0);
+  });

@@ -2054,12 +2054,15 @@ connections cannot invoke them. The desktop Settings dialog uses the native file
   Role account selections use a live account UUID or `source:<zero-based account row>`.
   The selected account determines the role client. `by_plan` takes the place of the account in a
   project with a plan. `take_model` answers whether the role gets the file's model and effort
-  ([import](import.md), Model and effort). A role key of `pm` or `lead` confirms the
+  ([import](import.md), Model and effort). `rules` takes the router's selection rules into the
+  pick policy, by the `id` of each row in the preview's `rules`; a rule without an answer stays as
+  it is ([import](import.md#selection-rules)). A role key of `pm` or `lead` confirms the
   corresponding control set. A reduced pin requires both `apply` and `reduced`.
 - `account.import.confirm` takes only the `preview_id` of a ready preview. It re-reads the files,
   checks their byte digests and revalidates the destination under the immediate store transaction.
-  Its receipt counts changed accounts, project settings and roles. Retrying a committed token
-  returns that receipt. An identical repeat in a new preview produces zero changes and no
+  Its receipt counts changed accounts, project settings and roles. The rules taken are written to
+  the pick policy file after the commit, and `rules` in the receipt says whether they were. Retrying
+  a committed token returns that receipt, and first writes the rules it says are not saved. An identical repeat in a new preview produces zero changes and no
   additional persisted receipt.
 - `account.import.cancel` discards a pending `preview_id` and returns an empty result.
   Preview and cancellation perform no persistent writes. The core keeps up to eight previews

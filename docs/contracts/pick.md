@@ -336,8 +336,10 @@ The kind table keeps model preference, and the imported account order keeps the 
 predictable among accounts offering that model and effort. The old cross-client routing-weight
 lottery, current-Claude state and optional research/review/experiment reordering stay private.
 There is no silent fallback to all accounts when an explicit plan, pin or exhausted overflow
-produces an empty set. C1 translates source pins to plan IDs. Applying imported reserves,
-holds or overflow extensions takes a separate owner confirmation under the target rules.
+produces an empty set. C1 translates source pins to plan IDs. Imported ceilings, reserves, burst
+caps and project pauses reach this file one by one, each after the owner's own answer
+([Import](import.md#selection-rules)). Applying imported holds or overflow extensions takes a separate
+owner confirmation under the target rules.
 
 ## Calling from role and worker starts
 

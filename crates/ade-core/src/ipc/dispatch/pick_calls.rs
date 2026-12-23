@@ -1,6 +1,8 @@
 //! Pick management calls. Launch admission uses the store's pick records directly.
 
-use std::{collections::BTreeSet, fs, sync::Mutex};
+#[cfg(test)]
+use std::fs;
+use std::{collections::BTreeSet, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -610,27 +612,12 @@ fn apply_replacement(
         if current != replacement.expected {
             return Err(stale(&current));
         }
-        paths.ensure_private_dir(dir).map_err(|_| policy_io())?;
-        let staging = dir.join(format!(".pick-policy-{}.tmp", Uuid::now_v7()));
-        let publish = || -> Result<()> {
-            let mut file = paths
-                .create_private_file(&staging)
-                .map_err(|_| policy_io())?;
-            serde_json::to_writer(&mut file, &replacement.policy).map_err(|_| policy_io())?;
-            paths.sync_file(&file).map_err(|_| policy_io())?;
-            drop(file);
-            // A file edited since the initial read must keep its bytes.
-            let current = revision(paths, store)?;
-            if current != replacement.expected {
-                return Err(stale(&current));
-            }
-            fs::rename(&staging, dir.join(pick::POLICY_FILE)).map_err(|_| policy_io())?;
-            Ok(())
-        };
-        if let Err(error) = publish() {
-            let _ = fs::remove_file(&staging);
-            return Err(error);
-        }
+        pick::stage(paths, &replacement.policy)
+            .and_then(|staged| staged.publish(dir, store, &replacement.expected))
+            .map_err(|problem| match problem {
+                pick::PublishError::Io => policy_io(),
+                pick::PublishError::Changed(current) => stale(&current),
+            })?;
     }
     Ok(object(json!({"revision":replacement.revision})))
 }

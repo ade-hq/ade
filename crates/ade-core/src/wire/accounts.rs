@@ -1173,6 +1173,16 @@ pub struct ImportChoices {
     pub roles: Vec<ImportRoleChoice>,
     #[serde(default)]
     pub holds_reviewed: bool,
+    /// Answers about the preview's rules, by their IDs. A rule without one stays as it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<ImportRuleChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportRuleChoice {
+    pub id: String,
+    pub take: bool,
 }
 
 impl ImportChoices {
@@ -1314,6 +1324,86 @@ pub struct ImportPreview {
     /// Entries of `not_imported` about money, limits and prohibitions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub without_effect: Vec<String>,
+    /// Omitted when no rule of the router differs from the pick policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<ImportRules>,
+}
+
+/// The router's rules that differ from the pick policy (import.md, Selection rules).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRules {
+    /// The policy file is damaged or unreadable, so no rule can be taken and none is listed.
+    pub damaged: bool,
+    /// There is no policy file yet. The first rule taken creates it, with the release's table of
+    /// models in it.
+    pub creates_file: bool,
+    pub rows: Vec<ImportRuleRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRuleRow {
+    /// Names the rule in `ImportRuleChoice`.
+    pub id: String,
+    #[serde(flatten)]
+    pub rule: ImportRule,
+}
+
+/// What the policy has now beside what the router has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "rule", rename_all = "snake_case")]
+pub enum ImportRule {
+    Fable {
+        current: bool,
+        router: bool,
+    },
+    /// The ceilings that differ.
+    Effort {
+        efforts: Vec<ImportEffort>,
+    },
+    ClaudeReserve {
+        current: ImportClaudeReserve,
+        router: ImportClaudeReserve,
+    },
+    /// New sessions of each imported account in 20 minutes.
+    Burst {
+        /// The numbers the accounts have now, each once.
+        current: Vec<u32>,
+        /// `None` when the router allows none: the policy cannot say that, and the rule cannot be
+        /// taken.
+        router: Option<u32>,
+    },
+    AccountReserve {
+        source_id: String,
+        label: String,
+        current: u8,
+        router: u8,
+    },
+    ProjectPause {
+        project_id: Uuid7,
+        name: String,
+        current: bool,
+        router: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportEffort {
+    /// `None` for the Fable models.
+    pub client: Option<AccountClient>,
+    pub current: crate::pick::Effort,
+    pub router: crate::pick::Effort,
+    /// The router's word when the policy has no such level and takes `router` in its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_level: Option<ImportEffortLevel>,
+}
+
+wire_enum!(ImportEffortLevel { Persistent, Ultra });
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportClaudeReserve {
+    pub enabled: bool,
+    /// The kinds of work that stay on Claude.
+    pub stay_kinds: Vec<crate::pick::Kind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1345,7 +1435,6 @@ pub struct ImportAccountRow {
     pub kind: Option<AccountKind>,
     pub overage: Option<AccountOverage>,
     pub current_ceiling: Option<u8>,
-    pub reserve_ceiling: Option<u8>,
     pub switch_ceiling: Option<u8>,
     pub ceiling: Option<u8>,
     pub is_default: bool,
@@ -1493,7 +1582,26 @@ pub struct ImportReceipt {
     /// Omitted when the import wrote no role.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<ImportedPermission>,
+    /// Omitted when the owner took no rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<ImportedRules>,
 }
+
+/// The rules the owner took. They go to the policy file after the store has committed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedRules {
+    pub count: usize,
+    pub state: ImportedRulesState,
+}
+
+// `not_saved`: the same confirmation writes them again. `changed`: the policy file is no longer
+// the one the owner saw. `expired`: the preview is gone, and a new one compares again.
+wire_enum!(ImportedRulesState {
+    Saved,
+    NotSaved,
+    Changed,
+    Expired
+});
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

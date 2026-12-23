@@ -2,7 +2,10 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
 use crate::wire::{
-    accounts::{AccountBinding, ImportReceipt, ImportedLanguage, ImportedPermission},
+    accounts::{
+        AccountBinding, ImportReceipt, ImportedLanguage, ImportedPermission, ImportedRules,
+        ImportedRulesState,
+    },
     agents::{AccountClient, AdapterRole},
 };
 
@@ -56,6 +59,19 @@ impl Store {
             [id],
             |row| entities::from_json(row, "result"),
         )
+    }
+
+    /// Settle what became of the rules, which are written after the commit.
+    pub(crate) fn update_import_receipt(
+        &self,
+        id: &str,
+        receipt: &ImportReceipt,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE account_import_receipts SET result = ?2 WHERE preview_id = ?1",
+            params![id, to_json(receipt)?],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn import_transaction(&self) -> Result<Transaction<'_>, StoreError> {
@@ -143,6 +159,7 @@ impl Store {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply(
     connection: &Transaction<'_>,
     id: &str,
@@ -150,6 +167,7 @@ pub(crate) fn apply(
     pins: &[PinWrite],
     roles: &[RoleWrite],
     languages: &[ImportedLanguage],
+    rules: usize,
     at: i64,
 ) -> Result<ImportReceipt, StoreError> {
     let mut result = ImportReceipt {
@@ -158,6 +176,10 @@ pub(crate) fn apply(
         roles: roles.len(),
         languages: languages.to_vec(),
         permissions: Vec::with_capacity(roles.len()),
+        rules: (rules > 0).then_some(ImportedRules {
+            count: rules,
+            state: ImportedRulesState::NotSaved,
+        }),
     };
     for (row, _) in account_rows {
         accounts::put(connection, row)?;
@@ -224,7 +246,7 @@ pub(crate) fn apply(
         });
     }
     // A language that a role lacked is its profile alone: no receipt goes with it.
-    if account_rows.is_empty() && pins.is_empty() && roles.is_empty() {
+    if account_rows.is_empty() && pins.is_empty() && roles.is_empty() && rules == 0 {
         return Ok(result);
     }
     connection.execute(

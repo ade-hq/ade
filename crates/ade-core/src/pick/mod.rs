@@ -16,12 +16,12 @@ pub use evaluate::{
     Reserve, Review, ReviewInput, Selection, SessionUse, SlowReason, SlowedFrom, Snapshot, Tuple,
     WeekSpare, WindowUse, evaluate,
 };
-pub(crate) use policy::for_edit;
 pub use policy::{
     AccountRule, ActivePolicy, ClaudeReserve, ENGINE_VERSION, Effort, Kind, MAX_POLICY_BYTES,
     OverflowRule, OwnerPolicy, POLICY_FILE, PausedModel, PickOption, Policy, PolicyError,
     ProjectRule, Revision, Risk, load,
 };
+pub(crate) use policy::{PublishError, StagedPolicy, for_edit, stage};
 pub use room::{Purpose, Room};
 
 /// What a test does right after the next choice for a project, given the chosen account, where a

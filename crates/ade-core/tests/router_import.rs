@@ -286,7 +286,6 @@ fn previews_and_commits_confirmed_choices_once() {
             "accounts.json/accounts[]/owner",
             "accounts.json/accounts[]/weeklyUnits",
             "accounts.json/alertCommand",
-            "accounts.json/claudeReserve",
             "accounts.json/codexBin",
             "accounts.json/limits",
             "accounts.json/newWorkerRoomPct",
@@ -320,7 +319,6 @@ fn previews_and_commits_confirmed_choices_once() {
     );
     let plan = fixture.preview(fixture.choices());
     assert_eq!(plan["ready"], true, "{plan}");
-    assert_eq!(plan["accounts"][0]["reserve_ceiling"], 94);
     assert_eq!(plan["accounts"][0]["is_default"], true);
     assert_eq!(plan["pins"][0]["reduced"], json!(["work"]));
     assert_eq!(plan["pins"][0]["share"], 60);
@@ -832,14 +830,14 @@ fn imports_the_documented_shape_and_names_what_it_leaves_out() {
         json!([
             "accounts.json/accounts[]/api",
             "accounts.json/accounts[]/api/billing",
+            "accounts.json/accounts[]/api/budgetUsd",
+            "accounts.json/accounts[]/api/projectCaps",
             "accounts.json/accounts[]/credits",
+            "accounts.json/accounts[]/credits/weeklyMax",
             "accounts.json/accounts[]/oneShot",
             "accounts.json/accounts[]/priceUsd",
-            "accounts.json/burstMax",
-            "accounts.json/claudeReserveStays",
-            "accounts.json/limits",
             "accounts.json/newWorkerRoomPct",
-            "accounts.json/ownerPolicy",
+            "accounts.json/ownerPolicy/note",
             "accounts.json/projects[]/overflow",
             "accounts.json/wtClean",
         ])
@@ -857,7 +855,9 @@ fn imports_the_documented_shape_and_names_what_it_leaves_out() {
             "accounts.json/alertRoutes",
             "accounts.json/alertRoutes/needs-pm",
             "accounts.json/claudePointer",
+            "accounts.json/limits",
             "compact.json/duty",
+            "compact.json/duty/notes",
             "compact.json/duty/restoreWaitMin",
             "compact.json/focus",
             "compact.json/projects[]/decisions",

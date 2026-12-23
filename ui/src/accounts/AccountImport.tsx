@@ -3,7 +3,6 @@ import { modelIdAttributes, modelName } from "../clients/model-name";
 import type { AccountActions } from "../data/projects-source";
 import { languageName } from "../core/answer-language";
 import { permissionName } from "../core/role-permission";
-import { pickPolicySetting, settingText } from "../core/settings-registry";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
@@ -103,8 +102,16 @@ function restoreChoices(before: Preview, after: Preview, pending: Choices) {
   const changedPins = pins.matches.map((old) => old < 0);
   const changedRoles = roles.matches.map((old) => old < 0);
 
+  // An answer was about the two values it stood beside.
+  const ruleRow = (preview: Preview, id: string) =>
+    preview.rules?.rows.find((row) => row.id === id);
   const choices: Choices = {
     holds_reviewed: pending.holds_reviewed,
+    rules: pending.rules?.filter(({ id }) => {
+      const old = ruleRow(before, id);
+      const current = ruleRow(after, id);
+      return old && current && same(old, current);
+    }),
     accounts: accounts.matches.map((old) => pending.accounts?.[old] ?? {}),
     pins: after.pins.map((row, index) => {
       const choice = pending.pins?.[pins.matches[index] ?? -1];
@@ -237,6 +244,44 @@ function FieldPath(props: { path: string }) {
   );
 }
 
+/** Plain words for a rule that is named inside a block of the source files. */
+function fieldWords(path: string): string | undefined {
+  const words = text.fields;
+  switch (path.split("/").at(-1)) {
+    case "noClaudeReviews":
+      return words.noClaudeReviews;
+    case "standingAstra":
+      return words.standingAstra;
+    case "grantOnly":
+      return words.grantOnly;
+    case "budgetUsd":
+    case "taskCapUsd":
+    case "projectCaps":
+    case "weeklyMax":
+    case "perTaskMax":
+      return words.ceiling;
+    case "exclude":
+      return words.exclude;
+    case "notes":
+      return path === "compact.json/duty/notes" ? words.dutyNotes : undefined;
+  }
+}
+
+function FieldList(props: { fields: string[] }) {
+  return (
+    <ul>
+      <For each={props.fields}>
+        {(field) => (
+          <li>
+            <FieldPath path={field} />
+            <Show when={fieldWords(field)}>{(words) => <p>{words()}</p>}</Show>
+          </li>
+        )}
+      </For>
+    </ul>
+  );
+}
+
 /** A choice of a row under its label; the first option leaves it open. */
 function ImportChoice<T extends string>(props: {
   label: string;
@@ -285,6 +330,156 @@ function ImportAnswer(props: {
         )}
       </For>
     </fieldset>
+  );
+}
+
+type Rule = NonNullable<Preview["rules"]>["rows"][number];
+type Effort = Extract<Rule, { rule: "effort" }>["efforts"][number];
+type Reserve = Extract<Rule, { rule: "claude_reserve" }>["router"];
+
+/** Zero new sessions is the one value of the router that the policy cannot hold. */
+function ruleAsked(row: Rule): boolean {
+  return row.rule !== "burst" || row.router !== null;
+}
+
+function effortName(client: Effort["client"]): string {
+  if (client === null) return "Fable";
+  return client === "claude_code"
+    ? strings.team.clients.claude
+    : strings.accounts.clients[client];
+}
+
+function reserveValue(reserve: Reserve): string {
+  if (!reserve.enabled) return text.rules.reserveOff;
+  return text.rules.reserveOn(
+    reserve.stay_kinds
+      .map((kind) =>
+        strings.core.pickPolicy.kinds[kind].toLocaleLowerCase(language()),
+      )
+      .join(", "),
+  );
+}
+
+/** A rule in words: its name, both values, and what the person should know before choosing. */
+function ruleWords(row: Rule): {
+  title: string;
+  now: string;
+  router?: string;
+  help: string[];
+} {
+  const words = text.rules;
+  switch (row.rule) {
+    case "fable": {
+      const value = (allowed: boolean) =>
+        allowed ? words.allowed : words.notAllowed;
+      return {
+        title: words.fable,
+        now: value(row.current),
+        router: value(row.router),
+        help: [],
+      };
+    }
+    case "effort": {
+      const line = (level: (entry: Effort) => string) =>
+        row.efforts
+          .map((entry) => `${effortName(entry.client)} ${level(entry)}`)
+          .join(", ");
+      const missing = row.efforts.flatMap((entry) => entry.router_level ?? []);
+      return {
+        title: words.effort,
+        now: line((entry) => entry.current),
+        router: line((entry) => entry.router_level ?? entry.router),
+        help: [...new Set(missing)].map(words.noLevel),
+      };
+    }
+    case "claude_reserve":
+      return {
+        title: words.claudeReserve,
+        now: reserveValue(row.current),
+        router: reserveValue(row.router),
+        help: [],
+      };
+    case "burst": {
+      const now = row.current.join(", ");
+      return row.router === null
+        ? { title: words.burst, now, help: [words.burstNone] }
+        : {
+            title: words.burst,
+            now,
+            router: String(row.router),
+            help: [words.burstHelp],
+          };
+    }
+    case "account_reserve":
+      return {
+        title: words.accountReserve(row.label),
+        now: `${row.current}%`,
+        router: `${row.router}%`,
+        help: row.router > 0 ? [words.accountReserveHelp(row.router)] : [],
+      };
+    case "project_pause": {
+      const value = (paused: boolean) => (paused ? words.paused : words.active);
+      return {
+        title: words.project(row.name),
+        now: value(row.current),
+        router: value(row.router),
+        help: [words.pauseHelp],
+      };
+    }
+  }
+}
+
+/** The router's rules beside the pick policy's. A rule is written only when it is taken. */
+function ImportRules(props: {
+  rules: NonNullable<Preview["rules"]>;
+  choices: Choices["rules"];
+  change: (id: string, take: boolean) => void;
+}) {
+  const words = text.rules;
+  return (
+    <>
+      <h3>{words.title}</h3>
+      <Show
+        when={!props.rules.damaged}
+        fallback={<p class="accounts-warning">{words.damaged}</p>}
+      >
+        <p>{words.intro}</p>
+        <For each={props.rules.rows}>
+          {(row) => {
+            const rule = ruleWords(row);
+            return (
+              <article class="import-row">
+                <h4>{rule.title}</h4>
+                <Show when={rule.now}>
+                  <p>{words.now(rule.now)}</p>
+                </Show>
+                <Show when={rule.router}>
+                  {(value) => <p>{words.router(value())}</p>}
+                </Show>
+                <For each={rule.help}>
+                  {(line) => <p class="muted">{line}</p>}
+                </For>
+                <Show when={ruleAsked(row)}>
+                  <ImportAnswer
+                    legend={rule.title}
+                    take={text.take}
+                    keep={text.keepOwn}
+                    value={
+                      props.choices?.find((choice) => choice.id === row.id)
+                        ?.take
+                    }
+                    change={(take) => props.change(row.id, take)}
+                  />
+                </Show>
+              </article>
+            );
+          }}
+        </For>
+        <Show when={props.rules.creates_file}>
+          <p>{words.createsFile}</p>
+        </Show>
+      </Show>
+    </>
   );
 }
 
@@ -561,6 +756,42 @@ function ImportPlan(props: {
   );
 }
 
+/** What became of the rules, which are written after everything else. */
+function SavedRules(props: {
+  rules: NonNullable<Receipt["rules"]>;
+  busy: boolean;
+  retry: () => void;
+}) {
+  const words = text.rules;
+  return (
+    <Show
+      when={props.rules.state !== "saved"}
+      fallback={<p role="status">{words.saved(props.rules.count)}</p>}
+    >
+      <p class="accounts-warning" role="alert">
+        {words.notSaved}
+      </p>
+      <Show
+        when={props.rules.state === "not_saved"}
+        fallback={
+          <p>
+            {props.rules.state === "changed" ? words.changed : words.expired}
+          </p>
+        }
+      >
+        <button
+          type="button"
+          class="primary"
+          disabled={props.busy}
+          onClick={() => props.retry()}
+        >
+          {words.saveAgain}
+        </button>
+      </Show>
+    </Show>
+  );
+}
+
 export function AccountImport(props: { actions: AccountActions }) {
   const title = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
@@ -571,19 +802,24 @@ export function AccountImport(props: { actions: AccountActions }) {
     () =>
       new Map(preview()?.accounts.map((row) => [row.source_id, row] as const)),
   );
-  const rules = () => preview()?.without_effect ?? [];
+  const inert = () => preview()?.without_effect ?? [];
   const skipped = () =>
-    preview()?.not_imported.filter((field) => !rules().includes(field)) ?? [];
+    preview()?.not_imported.filter((field) => !inert().includes(field)) ?? [];
   const accountLabel = (source: string) =>
     accountsBySource().get(source)?.label || source;
   /** The differences that still wait for an answer; the import cannot be confirmed before. */
-  const unanswered = createMemo(
-    () =>
-      preview()?.roles.filter((row, index) => {
-        const choice = choices().roles?.[index];
-        return modelAsked(row, choice) && choice?.take_model === undefined;
-      }).length ?? 0,
-  );
+  const unanswered = createMemo(() => {
+    const roles = preview()?.roles.filter((row, index) => {
+      const choice = choices().roles?.[index];
+      return modelAsked(row, choice) && choice?.take_model === undefined;
+    });
+    const rules = preview()?.rules?.rows.filter(
+      (row) =>
+        ruleAsked(row) &&
+        !choices().rules?.some((choice) => choice.id === row.id),
+    );
+    return (roles?.length ?? 0) + (rules?.length ?? 0);
+  });
   const [receipt, setReceipt] = createSignal<Receipt>();
   const [failure, setFailure] = createSignal<Problem>();
   const [busy, setBusy] = createSignal(false);
@@ -645,6 +881,10 @@ export function AccountImport(props: { actions: AccountActions }) {
   }
   function role(index: number, choice: Partial<RoleChoice>) {
     edit({ ...choices(), roles: update(choices().roles, index, choice) });
+  }
+  function rule(id: string, take: boolean) {
+    const others = choices().rules?.filter((choice) => choice.id !== id) ?? [];
+    edit({ ...choices(), rules: [...others, { id, take }] });
   }
   function cancelPreview() {
     const previous = preview();
@@ -762,16 +1002,35 @@ export function AccountImport(props: { actions: AccountActions }) {
       setBusy(false);
     }
   }
+  /** The core needs the preview for another try at the rules file, so it stays until then. */
+  function settle(result: Receipt) {
+    setReceipt(result);
+    if (result.rules?.state !== "not_saved") cancelPreview();
+  }
+  async function saveRules() {
+    const current = preview();
+    if (!current) return;
+    setBusy(true);
+    setFailure(undefined);
+    try {
+      settle(
+        await props.actions.importConfirm({ preview_id: current.preview_id }),
+      );
+    } catch (cause) {
+      setFailure(problem(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
   async function confirm() {
     const current = preview();
     if (!current?.ready || dirty() || unanswered()) return;
     setBusy(true);
     setFailure(undefined);
     try {
-      setReceipt(
+      settle(
         await props.actions.importConfirm({ preview_id: current.preview_id }),
       );
-      cancelPreview();
     } catch (cause) {
       const error = problem(cause);
       if (
@@ -847,7 +1106,7 @@ export function AccountImport(props: { actions: AccountActions }) {
                     >
                       <p>{text.homePolicy}</p>
                       <p>{text.deferred}</p>
-                      <Show when={rules().length > 0}>
+                      <Show when={inert().length > 0}>
                         <section
                           class="accounts-warning import-fields"
                           aria-labelledby={`${title}-rules`}
@@ -856,25 +1115,7 @@ export function AccountImport(props: { actions: AccountActions }) {
                             {text.withoutEffect}
                           </strong>
                           <p>{text.withoutEffectHelp}</p>
-                          <ul>
-                            <For each={rules()}>
-                              {(field) => (
-                                <li>
-                                  <FieldPath path={field} />
-                                  <Show
-                                    when={field === "accounts.json/burstMax"}
-                                  >
-                                    <p>
-                                      {text.burstPlace(
-                                        settingText(pickPolicySetting, "label"),
-                                        strings.core.pickPolicy.advanced,
-                                      )}
-                                    </p>
-                                  </Show>
-                                </li>
-                              )}
-                            </For>
-                          </ul>
+                          <FieldList fields={inert()} />
                         </section>
                       </Show>
                       <Show when={skipped().length > 0}>
@@ -883,15 +1124,7 @@ export function AccountImport(props: { actions: AccountActions }) {
                             <span>{text.notImported}</span>{" "}
                             <span class="muted">{skipped().length}</span>
                           </summary>
-                          <ul>
-                            <For each={skipped()}>
-                              {(field) => (
-                                <li>
-                                  <FieldPath path={field} />
-                                </li>
-                              )}
-                            </For>
-                          </ul>
+                          <FieldList fields={skipped()} />
                         </details>
                       </Show>
                       <Show when={changes()}>
@@ -919,14 +1152,19 @@ export function AccountImport(props: { actions: AccountActions }) {
                         />
                         {text.holds}
                       </label>
+                      <Show when={result().rules}>
+                        {(rules) => (
+                          <ImportRules
+                            rules={rules()}
+                            choices={choices().rules}
+                            change={rule}
+                          />
+                        )}
+                      </Show>
                       <h3>{text.accounts}</h3>
                       <For each={result().accounts}>
                         {(row, index) => {
                           const picked = () => choices().accounts?.[index()];
-                          const cap = Math.min(
-                            row.reserve_ceiling ?? 101,
-                            row.switch_ceiling ?? 101,
-                          );
                           return (
                             <article class="import-row">
                               <h4>
@@ -1116,12 +1354,10 @@ export function AccountImport(props: { actions: AccountActions }) {
                                         percentage(row.ceiling),
                                       )}
                                     </p>
-                                    <Show when={cap <= 100}>
+                                    <Show when={row.switch_ceiling != null}>
                                       <p>
                                         {text.ceilingHint(
-                                          cap,
-                                          row.reserve_ceiling,
-                                          row.switch_ceiling,
+                                          row.switch_ceiling ?? 0,
                                         )}
                                       </p>
                                     </Show>
@@ -1576,6 +1812,22 @@ export function AccountImport(props: { actions: AccountActions }) {
                 <p role="status">
                   {text.receipt(done().accounts, done().pins, done().roles)}
                 </p>
+                <Show when={done().rules}>
+                  {(rules) => (
+                    <SavedRules
+                      rules={rules()}
+                      busy={busy()}
+                      retry={() => void saveRules()}
+                    />
+                  )}
+                </Show>
+                <Show when={failure()}>
+                  {(error) => (
+                    <p class="accounts-warning" role="alert">
+                      {reason(error().reason)}
+                    </p>
+                  )}
+                </Show>
                 <Show when={done().languages?.length}>
                   <p>{text.language.saved}</p>
                   <ul>

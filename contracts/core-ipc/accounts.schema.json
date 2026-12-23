@@ -272,6 +272,19 @@
         },
         "holds_reviewed": {
           "type": "boolean"
+        },
+        "rules": {
+          "description": "Answers about the preview's rules. A rule without one stays as it is in ADE.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "take"],
+            "properties": {
+              "id": { "type": "string" },
+              "take": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false
@@ -323,7 +336,6 @@
         "kind",
         "overage",
         "current_ceiling",
-        "reserve_ceiling",
         "switch_ceiling",
         "ceiling",
         "is_default"
@@ -392,18 +404,6 @@
           ]
         },
         "current_ceiling": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 100
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "reserve_ceiling": {
           "anyOf": [
             {
               "type": "integer",
@@ -749,6 +749,115 @@
       },
       "additionalProperties": false
     },
+    "import_effort": {
+      "type": "object",
+      "required": ["client", "current", "router"],
+      "properties": {
+        "client": {
+          "description": "Null for the Fable models.",
+          "anyOf": [
+            { "$ref": "common.schema.json#/$defs/AccountClient" },
+            { "type": "null" }
+          ]
+        },
+        "current": { "$ref": "pick-policy.schema.json#/$defs/effort" },
+        "router": { "$ref": "pick-policy.schema.json#/$defs/effort" },
+        "router_level": {
+          "description": "The router's word when the policy has no such level and takes router in its place.",
+          "enum": ["persistent", "ultra"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_claude_reserve": {
+      "type": "object",
+      "required": ["enabled", "stay_kinds"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "stay_kinds": {
+          "description": "The kinds of work that stay on Claude.",
+          "type": "array",
+          "items": { "$ref": "pick-policy.schema.json#/$defs/kind" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "import_rule_row": {
+      "description": "A rule of the router beside the pick policy's. id names it in an answer.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["id", "rule", "current", "router"],
+          "properties": {
+            "id": { "type": "string" },
+            "rule": { "const": "fable" },
+            "current": { "type": "boolean" },
+            "router": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The ceilings that differ.",
+          "type": "object",
+          "required": ["id", "rule", "efforts"],
+          "properties": {
+            "id": { "type": "string" },
+            "rule": { "const": "effort" },
+            "efforts": { "type": "array", "items": { "$ref": "#/$defs/import_effort" } }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "rule", "current", "router"],
+          "properties": {
+            "id": { "type": "string" },
+            "rule": { "const": "claude_reserve" },
+            "current": { "$ref": "#/$defs/import_claude_reserve" },
+            "router": { "$ref": "#/$defs/import_claude_reserve" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "New sessions of each imported account in 20 minutes. current has each number once. router is null when the router allows none: the policy cannot say that, and the rule cannot be taken.",
+          "type": "object",
+          "required": ["id", "rule", "current", "router"],
+          "properties": {
+            "id": { "type": "string" },
+            "rule": { "const": "burst" },
+            "current": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+            "router": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "rule", "source_id", "label", "current", "router"],
+          "properties": {
+            "id": { "type": "string" },
+            "rule": { "const": "account_reserve" },
+            "source_id": { "type": "string" },
+            "label": { "type": "string" },
+            "current": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "router": { "type": "integer", "minimum": 0, "maximum": 100 }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "rule", "project_id", "name", "current", "router"],
+          "properties": {
+            "id": { "type": "string" },
+            "rule": { "const": "project_pause" },
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "name": { "type": "string" },
+            "current": { "type": "boolean" },
+            "router": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "import_preview_result": {
       "type": "object",
       "required": [
@@ -815,6 +924,26 @@
           "type": "array",
           "items": { "type": "string" }
         },
+        "rules": {
+          "description": "The router's rules that differ from the pick policy. Absent when none does.",
+          "type": "object",
+          "required": ["damaged", "creates_file", "rows"],
+          "properties": {
+            "damaged": {
+              "description": "The policy file is damaged or unreadable: no rule can be taken and none is listed.",
+              "type": "boolean"
+            },
+            "creates_file": {
+              "description": "There is no policy file yet. The first rule taken creates it, with the release's table of models in it.",
+              "type": "boolean"
+            },
+            "rows": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/import_rule_row" }
+            }
+          },
+          "additionalProperties": false
+        },
         "account_options": {
           "type": "array",
           "items": {
@@ -880,6 +1009,16 @@
             },
             "additionalProperties": false
           }
+        },
+        "rules": {
+          "description": "The rules the owner took, which go to the policy file after the store has committed. Absent when they took none. not_saved: the same confirmation writes them again. changed: the policy file is no longer the one the owner saw. expired: the preview is gone.",
+          "type": "object",
+          "required": ["count", "state"],
+          "properties": {
+            "count": { "type": "integer", "minimum": 1 },
+            "state": { "enum": ["saved", "not_saved", "changed", "expired"] }
+          },
+          "additionalProperties": false
         },
         "permissions": {
           "description": "The permission of each role the import wrote. Absent when it wrote none.",

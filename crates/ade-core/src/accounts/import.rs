@@ -1,6 +1,7 @@
 //! Owner-confirmed, metadata-only import of two explicitly selected files.
 mod input;
 mod plan;
+mod rules;
 
 pub(crate) use input::parse_any;
 
@@ -14,11 +15,12 @@ use std::{
 use serde_json::json;
 
 use crate::{
-    store::{StoreError, account_import},
+    pick::{self, PublishError, Revision, StagedPolicy},
+    store::{Store, StoreError, account_import},
     wire::{
         accounts::{
-            AccountClient, ImportPreview, ImportPreviewArgs, ImportReceipt, ModelCatalogStatus,
-            ResolveArgs,
+            AccountClient, ImportPreview, ImportPreviewArgs, ImportReceipt, ImportedRulesState,
+            ModelCatalogStatus, ResolveArgs,
         },
         common::{Error, ErrorCode},
         events::SubscriptionData,
@@ -37,6 +39,8 @@ enum ImportError {
     },
     Decision(&'static str),
     Store,
+    /// The policy file with the rules taken could not be made; nothing was saved.
+    Rules,
 }
 
 impl ImportError {
@@ -51,6 +55,12 @@ impl ImportError {
     fn wire(self) -> Error<ErrorCode> {
         match self {
             Self::Store => internal(),
+            Self::Rules => super::error(
+                ErrorCode::OsError,
+                "Could not write the pick policy file",
+                true,
+                json!({"reason": "rules_not_written"}),
+            ),
             Self::Source {
                 file,
                 field,
@@ -88,8 +98,12 @@ struct Prepared {
     ids: plan::Ids,
     /// The confirmation goes by the lists the owner saw the roles checked against.
     models: plan::ModelLists,
+    /// The pick policy the rules were compared with.
+    policy: Option<Revision>,
     view: ImportPreview,
     paths: Vec<ade_platform::FileId>,
+    /// The rules of a committed confirmation, kept for another try at the policy file.
+    rules: Option<rules::Taken>,
     /// What a confirmation did when it left no receipt in the store.
     unrecorded: Option<ImportReceipt>,
 }
@@ -125,7 +139,7 @@ impl Service {
                 {
                     return Err(ImportError::Decision("source_changed"));
                 }
-                Some(old.destination)
+                Some((old.destination, old.policy.clone()))
             } else {
                 None
             };
@@ -135,10 +149,12 @@ impl Service {
             let handle = self.store_handle().ok_or(ImportError::Store)?;
             let store = handle.lock().expect("store poisoned");
             let destination = store.import_destination()?;
-            if previous.is_some_and(|old| old != destination) {
+            let policy = rules::Current::read(self, &store);
+            if previous.is_some_and(|old| old != (destination, policy.revision.clone())) {
                 return Err(ImportError::Decision("destination_changed"));
             }
-            let plan = plan::build(self, &store, &inputs, &ids, &args.choices, &models)?;
+            let choices = &args.choices;
+            let plan = plan::build(self, &store, &inputs, &ids, choices, &models, &policy)?;
             let mut view = plan.view;
             let displayed = view.clone();
             clear_live_candidates(&mut view);
@@ -154,8 +170,10 @@ impl Service {
                 destination,
                 ids,
                 models,
+                policy: policy.revision,
                 view,
                 paths: plan.paths,
+                rules: None,
                 unrecorded: None,
             });
             Ok(displayed)
@@ -220,7 +238,7 @@ impl Service {
         let handle = self.store_handle().ok_or_else(internal)?;
         let store = handle.lock().expect("store poisoned");
         if let Some(receipt) = store.import_receipt(id).map_err(store_error)? {
-            return Ok(receipt);
+            return Ok(self.import_rules(&store, id, receipt, None));
         }
         let plan = (|| -> ImportResult<_> {
             let mut previews = self.accounts.imports.0.lock().expect("previews poisoned");
@@ -245,6 +263,7 @@ impl Service {
             if store.import_destination()? != preview.destination {
                 return Err(ImportError::Decision("destination_changed"));
             }
+            let policy = rules::Current::read(self, &store);
             let mut plan = plan::build(
                 self,
                 &store,
@@ -252,9 +271,13 @@ impl Service {
                 &preview.ids,
                 &preview.args.choices,
                 &preview.models,
+                &policy,
             )?;
             clear_live_candidates(&mut plan.view);
-            if plan.view != preview.view || plan.paths != preview.paths {
+            if plan.view != preview.view
+                || plan.paths != preview.paths
+                || plan.rules.is_some() && policy.revision != preview.policy
+            {
                 return Err(ImportError::Decision("destination_changed"));
             }
             for role in &plan.roles {
@@ -272,6 +295,7 @@ impl Service {
                 &plan.pins,
                 &plan.roles,
                 &plan.languages,
+                plan.rules.as_ref().map_or(0, |rules| rules.count),
                 plan.at,
             )?;
             let settings = plan
@@ -279,17 +303,36 @@ impl Service {
                 .iter()
                 .map(|pin| store.project_accounts(&pin.project_id))
                 .collect::<Result<Vec<_>, _>>()?;
+            // The policy names the accounts written above, so the store commits first. The new
+            // file is written before that: a full disk then stops the whole import.
+            let staged = plan
+                .rules
+                .as_ref()
+                .map(|rules| {
+                    // An account or project the policy names went away meanwhile.
+                    rules
+                        .policy
+                        .resolve(&store)
+                        .map_err(|_| ImportError::Decision("destination_changed"))?;
+                    pick::stage(self.platform.paths.as_ref(), &rules.policy)
+                        .map_err(|_| ImportError::Rules)
+                })
+                .transpose()?;
             tx.commit().map_err(StoreError::from)?;
-            let recorded =
-                !(plan.accounts.is_empty() && plan.pins.is_empty() && plan.roles.is_empty());
+            let recorded = !(plan.accounts.is_empty()
+                && plan.pins.is_empty()
+                && plan.roles.is_empty()
+                && plan.rules.is_none());
             preview.unrecorded = (!recorded).then(|| receipt.clone());
-            Ok(Ok((receipt, plan, settings)))
+            preview.rules = plan.rules.take();
+            Ok(Ok((receipt, plan, settings, staged)))
         })()
         .map_err(ImportError::wire)?;
-        let (receipt, plan, settings) = match plan {
+        let (receipt, plan, settings, staged) = match plan {
             Ok(written) => written,
             Err(receipt) => return Ok(receipt),
         };
+        let receipt = self.import_rules(&store, id, receipt, staged);
         let mut gates = Vec::new();
         for (row, added) in plan.accounts {
             if !added {
@@ -335,5 +378,51 @@ impl Service {
             self.pty.check_gates(self, scope);
         }
         Ok(receipt)
+    }
+
+    /// The second write of a confirmation, after the store has its part: put the rules the owner
+    /// took in force. When it fails, the receipt says so and the same confirmation tries again.
+    fn import_rules(
+        &self,
+        store: &Store,
+        id: &str,
+        mut receipt: ImportReceipt,
+        staged: Option<StagedPolicy>,
+    ) -> ImportReceipt {
+        let Some(result) = &mut receipt.rules else {
+            return receipt;
+        };
+        if result.state == ImportedRulesState::Saved {
+            return receipt;
+        }
+        let previews = self.accounts.imports.0.lock().expect("previews poisoned");
+        let Some(rules) = previews
+            .iter()
+            .find(|item| item.view.preview_id == id && item.at.elapsed() < LIFETIME)
+            .and_then(|item| item.rules.as_ref())
+        else {
+            result.state = ImportedRulesState::Expired;
+            return receipt;
+        };
+        let paths = self.platform.paths.as_ref();
+        let config = &paths.dirs().config;
+        // The file may be in place already when only the note about it was lost.
+        let in_force = rules::Current::read(self, store).in_force(rules.policy.revision());
+        let published = if in_force {
+            Ok(())
+        } else {
+            staged
+                .map_or_else(|| pick::stage(paths, &rules.policy), Ok)
+                .and_then(|staged| staged.publish(config, store, &rules.expected))
+        };
+        result.state = match published {
+            Ok(()) => ImportedRulesState::Saved,
+            Err(PublishError::Io) => ImportedRulesState::NotSaved,
+            Err(PublishError::Changed(_)) => ImportedRulesState::Changed,
+        };
+        if result.state == ImportedRulesState::Saved {
+            let _ = store.update_import_receipt(id, &receipt);
+        }
+        receipt
     }
 }

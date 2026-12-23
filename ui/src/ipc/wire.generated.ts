@@ -2358,6 +2358,11 @@ export type Accounts_import_preview_result = {
   }[];
   not_imported: string[];
   without_effect?: string[];
+  rules?: {
+    damaged: boolean;
+    creates_file: boolean;
+    rows: Accounts_import_rule_row[];
+  };
   account_options: {
     selection: string;
     label: string;
@@ -2379,6 +2384,10 @@ export type Accounts_import_receipt = {
     title: string;
     answer_language: Common_AnswerLanguage;
   }[];
+  rules?: {
+    count: number;
+    state: "saved" | "not_saved" | "changed" | "expired";
+  };
   permissions?: {
     role_id: Common_Uuid7;
     title: string;
@@ -4589,6 +4598,10 @@ export type Accounts_import_choices = {
   pins?: Accounts_import_pin_choice[];
   roles?: Accounts_import_role_choice[];
   holds_reviewed?: boolean;
+  rules?: {
+    id: string;
+    take: boolean;
+  }[];
 };
 
 export type Accounts_import_account_row = {
@@ -4604,7 +4617,6 @@ export type Accounts_import_account_row = {
   kind: Common_AccountKind | null;
   overage: Common_AccountOverage | null;
   current_ceiling: number | null;
-  reserve_ceiling: number | null;
   switch_ceiling: number | null;
   ceiling: number | null;
   is_default: boolean;
@@ -4665,6 +4677,47 @@ export type Accounts_import_role_row = {
   };
   permission?: Common_RolePermission;
 };
+
+export type Accounts_import_rule_row =
+  | {
+      id: string;
+      rule: "fable";
+      current: boolean;
+      router: boolean;
+    }
+  | {
+      id: string;
+      rule: "effort";
+      efforts: Accounts_import_effort[];
+    }
+  | {
+      id: string;
+      rule: "claude_reserve";
+      current: Accounts_import_claude_reserve;
+      router: Accounts_import_claude_reserve;
+    }
+  | {
+      id: string;
+      rule: "burst";
+      current: number[];
+      router: number | null;
+    }
+  | {
+      id: string;
+      rule: "account_reserve";
+      source_id: string;
+      label: string;
+      current: number;
+      router: number;
+    }
+  | {
+      id: string;
+      rule: "project_pause";
+      project_id: Common_Uuid7;
+      name: string;
+      current: boolean;
+      router: boolean;
+    };
 
 export type Common_OwnSkillsVersion = {
   skills: number;
@@ -6756,6 +6809,18 @@ export type Pick_policy_kind =
   | "review"
   | "critical"
   | "design";
+
+export type Accounts_import_effort = {
+  client: Common_AccountClient | null;
+  current: Pick_policy_effort;
+  router: Pick_policy_effort;
+  router_level?: "persistent" | "ultra";
+};
+
+export type Accounts_import_claude_reserve = {
+  enabled: boolean;
+  stay_kinds: Pick_policy_kind[];
+};
 
 export type Common_OwnSkillsAgent = {
   name: string | null;
