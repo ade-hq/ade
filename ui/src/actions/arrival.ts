@@ -106,16 +106,11 @@ const showMs = 10000;
 const controls =
   'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
-/**
- * The element can take the focus and does something with it, or will once
- * the answer it waits for is in (`aria-busy`).
- */
+/** The element can take the focus and does something with it. */
 function usable(element: HTMLElement): boolean {
   return (
     isRendered(element) &&
-    !element.matches(
-      ':disabled, [aria-disabled="true"]:not([aria-busy="true"])',
-    ) &&
+    !element.matches(':disabled, [aria-disabled="true"]') &&
     (element.tabIndex >= 0 || element.hasAttribute("tabindex"))
   );
 }
