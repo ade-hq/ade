@@ -146,7 +146,7 @@ export function RecoveryForm(props: {
       <p id={statusId} class="role-recovery-status" role="status">
         {recoveryStatus(current()) ?? text().states.idle}
       </p>
-      <Show when={current()?.restarted_at}>
+      <Show when={props.roleId === "" && current()?.restarted_at}>
         {(at) => (
           <p class="role-recovery-status" data-restarted="">
             {text().restarted(at())}

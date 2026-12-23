@@ -25,7 +25,9 @@ const titles: Record<
 
 /** Why adehq did not restart the agent by itself after its limit had reset. */
 export const restartObstacle = (wait: Common_Waits) =>
-  wait.obstacle && strings.waiting.restartObstacle[wait.obstacle];
+  wait.id === "" && wait.obstacle
+    ? strings.waiting.restartObstacle[wait.obstacle]
+    : undefined;
 
 export const waitTitle = (terminal: Common_Terminal, wait: Common_Waits) =>
   wait.reason === "move_blocked"
