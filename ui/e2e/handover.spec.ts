@@ -2,6 +2,7 @@
 // header (handover.md 5.1 to 5.4). The fake core answers the preview from the
 // target the page asks about, records the relaunch and confirmation requests,
 // and keeps the handover in `sessionStorage`, so a reload reads the same step.
+import { mkdirSync, writeFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
@@ -3334,3 +3335,97 @@ for (const width of [390, 1024, 1200, 1440]) {
     expect(await requests(page)).toEqual([]);
   });
 }
+
+/** Probe: presses, and where the radio stood, in the page's own order. */
+async function recordPresses(page: Page) {
+  await page.addInitScript(() => {
+    const log: string[] = [];
+    Object.assign(window, { ADE_PRESSES: log });
+    const now = () =>
+      document.querySelector<HTMLInputElement>(
+        '.handover-panel input[value="now"]',
+      );
+    const wait = () =>
+      document.querySelector<HTMLInputElement>(
+        '.handover-panel input[value="wait"]',
+      );
+    const at = () => {
+      const radio = now();
+      return radio
+        ? `now.top=${radio.getBoundingClientRect().top.toFixed(1)} now=${String(radio.checked)} wait=${String(wait()?.checked)} why=${document.querySelector(".handover-actions small")?.checkVisibility({ visibilityProperty: true }) ? "shown" : "none"}`
+        : "no form";
+    };
+    const name = (target: EventTarget | null) =>
+      target instanceof HTMLInputElement
+        ? `input[${target.value}]`
+        : target instanceof Element
+          ? `${target.tagName}.${target.className}`
+          : "?";
+    for (const type of ["mousedown", "mouseup", "click", "change"])
+      window.addEventListener(
+        type,
+        (event) => {
+          const y = event instanceof MouseEvent ? event.clientY : -1;
+          log.push(
+            `${performance.now().toFixed(1)} ${type} ${name(event.target)} y=${String(y)} ${at()}`,
+          );
+        },
+        true,
+      );
+    let last = "";
+    new MutationObserver(() => {
+      const next = at();
+      if (next !== last)
+        log.push(`${performance.now().toFixed(1)} drawn ${next}`);
+      last = next;
+    }).observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+  });
+}
+
+async function savePresses(page: Page, path: string) {
+  const log = await page.evaluate(
+    () => Reflect.get(window, "ADE_PRESSES") as string[],
+  );
+  writeFileSync(path, log.join("\n"));
+}
+
+test.beforeEach(({ page: _page }, info) => {
+  test.skip(info.repeatEachIndex >= 25, "enough repeats");
+});
+
+for (const width of [390, 1024, 1200, 1440])
+  test(`press record on the old path at ${width}px`, async ({ page }, info) => {
+    test.skip(info.repeatEachIndex >= 3, "enough repeats");
+    await recordPresses(page);
+    await start(page, width);
+    const header = await singleAgent(page);
+    const form = await openPanel(header);
+    const submit = form.getByRole("button", { name: "Заменить", exact: true });
+    const stopNow = form.getByRole("radio", {
+      name: "Остановить и применить сейчас",
+    });
+    await expect(submit).toBeEnabled();
+    const asked = (await packAsks(page)).length;
+    await estimates(page, "hold");
+    await choose(form, "Модель", /^Claude Sonnet 5\.5/);
+    await expect
+      .poll(async () => (await packAsks(page)).length)
+      .toBeGreaterThan(asked);
+    mkdirSync(info.outputDir, { recursive: true });
+    await stopNow.scrollIntoViewIfNeeded();
+    await shot(page, { path: info.outputPath(`loading-${width}.png`) });
+    const release = await pressDown(page, stopNow);
+    await estimates(page, "answer");
+    await drawn(page);
+    await release();
+    await expect(submit).toBeEnabled();
+    const kept = await stopNow.isChecked();
+    await shot(page, { path: info.outputPath(`ready-${width}.png`) });
+    await savePresses(page, info.outputPath("presses.txt"));
+    writeFileSync(info.outputPath("kept.txt"), String(kept));
+  });
