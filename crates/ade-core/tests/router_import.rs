@@ -195,6 +195,26 @@ impl Fixture {
         )
     }
 
+    fn role(&mut self, key: &str) -> Value {
+        let roles = self.request("role.list", json!({"project_id":self.project_id}));
+        let rows = roles["result"]["roles"].as_array().unwrap();
+        rows.iter().find(|row| row["key"] == key).unwrap().clone()
+    }
+
+    /// Give the source's first sessions these languages, `null` for a value of null.
+    fn languages(&self, languages: &[&Value]) {
+        let mut source: Value = serde_json::from_slice(&fs::read(&self.compact).unwrap()).unwrap();
+        for (session, language) in source["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(languages)
+        {
+            session["language"] = (*language).clone();
+        }
+        fs::write(&self.compact, source.to_string()).unwrap();
+    }
+
     fn database(&self) -> Connection {
         Connection::open(&self.db).unwrap()
     }
@@ -312,9 +332,11 @@ fn previews_and_commits_confirmed_choices_once() {
     fixture.core.write(second.as_mut(), &request);
     let first = fixture.confirm(&plan);
     let parallel = fixture.core.read(second.as_mut());
+    let pm = fixture.role("pm");
     assert_eq!(
         first["result"],
-        json!({"accounts":1,"pins":1,"roles":3}),
+        json!({"accounts":1,"pins":1,"roles":3,
+               "languages":[{"role_id":pm["id"],"title":pm["title"],"answer_language":"en"}]}),
         "{first}"
     );
     assert_eq!(parallel["result"], first["result"]);
@@ -370,6 +392,102 @@ fn previews_and_commits_confirmed_choices_once() {
             .unwrap()
             .contains(PRIVATE_MARKER)
     );
+}
+
+#[test]
+fn the_import_copies_a_language_it_knows_and_warns_about_another() {
+    let mut fixture = Fixture::new();
+    fixture.languages(&[&json!(" Russian "), &json!("English"), &json!("Klingon")]);
+    let plan = fixture.preview(fixture.choices());
+    assert_eq!(plan["ready"], true, "{plan}");
+    let language = |plan: &Value, role: usize| plan["roles"][role]["language"].clone();
+    let copied = |code: &str| json!({"status":"copied","answer_language":code});
+    assert_eq!(language(&plan, 0), copied("ru"));
+    assert_eq!(language(&plan, 1), copied("en"));
+    // The word itself stays in the file.
+    assert_eq!(
+        language(&plan, 2),
+        json!({"status":"unknown","answer_language":null})
+    );
+    assert!(!plan.to_string().contains("Klingon"));
+
+    let reply = fixture.confirm(&plan);
+    let written: Vec<_> = reply["result"]["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["answer_language"].as_str().unwrap())
+        .collect();
+    assert_eq!(written, ["ru", "en"], "{reply}");
+    assert_eq!(
+        fixture.role("pm")["profile"],
+        json!({"answer_language":"ru"})
+    );
+    assert_eq!(
+        fixture.role("lead")["profile"],
+        json!({"answer_language":"en"})
+    );
+    assert!(fixture.role("fixture-design").get("profile").is_none());
+}
+
+#[test]
+fn every_spelling_of_the_two_languages_is_known() {
+    let mut fixture = Fixture::new();
+    for (word, code) in [
+        ("ru", Some("ru")),
+        ("RUSSIAN", Some("ru")),
+        ("Русский", Some("ru")),
+        ("en", Some("en")),
+        ("english", Some("en")),
+        ("de", None),
+    ] {
+        fixture.languages(&[&json!(word)]);
+        let plan = fixture.preview(fixture.choices());
+        assert_eq!(plan["ready"], true, "{word}");
+        assert_eq!(
+            plan["roles"][0]["language"]["answer_language"].as_str(),
+            code,
+            "{word}"
+        );
+    }
+    // A role without the key, and one whose key is empty, have nothing to say.
+    for nothing in [json!(null), json!("")] {
+        fixture.languages(&[&nothing]);
+        let plan = fixture.preview(fixture.choices());
+        assert_eq!(plan["ready"], true, "{plan}");
+        assert!(plan["roles"][0].get("language").is_none(), "{plan}");
+    }
+}
+
+#[test]
+fn another_import_fills_a_missing_language_and_keeps_a_set_one() {
+    let mut fixture = Fixture::new();
+    let plan = fixture.preview(fixture.choices());
+    assert_eq!(fixture.confirm(&plan)["ok"], true);
+    let lead = fixture.role("lead")["id"].clone();
+    let set = json!({"role_id":lead,"answer_language":"ru"});
+    assert_eq!(fixture.request("role.set_profile", set)["ok"], true);
+    let design = fixture.role("fixture-design")["id"].clone();
+    let clear = json!({"role_id":fixture.role("pm")["id"],"answer_language":null});
+    assert_eq!(fixture.request("role.set_profile", clear)["ok"], true);
+
+    fixture.languages(&[&json!("en"), &json!("en"), &json!("ru")]);
+    let again = fixture.preview(fixture.choices());
+    assert_eq!(again["ready"], true, "{again}");
+    assert_eq!(
+        again["roles"][1]["language"],
+        json!({"status":"kept","answer_language":"ru"})
+    );
+    let reply = fixture.confirm(&again);
+    let written = reply["result"]["languages"].as_array().unwrap();
+    let ids: Vec<_> = written.iter().map(|row| row["role_id"].clone()).collect();
+    assert_eq!(ids, [fixture.role("pm")["id"].clone(), design], "{reply}");
+    assert_eq!(
+        fixture.role("lead")["profile"],
+        json!({"answer_language":"ru"})
+    );
+    // The same confirmation answers the same again.
+    assert_eq!(fixture.confirm(&again)["result"], reply["result"]);
 }
 
 #[test]

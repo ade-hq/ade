@@ -1386,6 +1386,33 @@ pub struct ImportRoleRow {
     pub suggested_account: Option<String>,
     pub selected_account: Option<String>,
     pub effort_deferred: bool,
+    /// Omitted when the file names no language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<ImportRoleLanguage>,
+}
+
+wire_enum!(ImportLanguageStatus {
+    Copied,
+    Kept,
+    Unknown,
+    ClientUnavailable
+});
+
+/// What becomes of the file's language for one role (import.md, Answer language). Never the
+/// file's own word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRoleLanguage {
+    pub status: ImportLanguageStatus,
+    /// The language the role gets or keeps.
+    pub answer_language: Option<super::agents::AnswerLanguage>,
+}
+
+/// A role that got its language from the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedLanguage {
+    pub role_id: Uuid7,
+    pub title: String,
+    pub answer_language: super::agents::AnswerLanguage,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1393,6 +1420,9 @@ pub struct ImportReceipt {
     pub accounts: usize,
     pub pins: usize,
     pub roles: usize,
+    /// Omitted when no role got one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<ImportedLanguage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

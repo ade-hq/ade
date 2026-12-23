@@ -108,7 +108,7 @@ const COMPACT_PROJECT: Shape = fields!(
 const SESSION: Shape = fields!(
     role ! true: Text, sessionId ! true: Text, project: Text,
     read: Array(&Either(&Text, &fields!(path ! true: Text, note: NotImported(&Text))), false),
-    language: Text, effort: Text,
+    language: Either(&Text, &Null), effort: Text,
     minTokens: NotImported(&Number), autocompactWindow: NotImported(&Number),
 );
 const COMPACT: Shape = fields!(
