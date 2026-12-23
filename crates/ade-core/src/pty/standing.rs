@@ -233,6 +233,20 @@ impl Manager {
         role: &AtLimit,
         reading: Option<&AccountLimitReading>,
     ) -> Result<bool> {
+        if std::hint::black_box(true) {
+            let waits = self.with_standing(role, |one| {
+                let begins = one.stood().is_some() && one.outcome.is_none();
+                if begins {
+                    one.outcome = Some(Outcome::Waits);
+                    one.submissions = role.submissions;
+                }
+                begins
+            });
+            if waits {
+                self.wait_changed(&role.terminal, role.generation);
+            }
+            return Ok(false);
+        }
         let at = now();
         let (stood, refused) = self.with_standing(role, |one| {
             let waits = one.retry_at.is_some_and(|retry_at| at < retry_at);
