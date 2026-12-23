@@ -1217,8 +1217,7 @@ impl Manager {
         if role.client == AccountClient::Codex && manual.is_some() && !restored {
             service.read_account_limits(&source.account_id)?;
         }
-        let billing_shown =
-            manual.is_some_and(|(_, args)| args.expect_billing_route_verified == Some(true));
+        let billing_shown = false;
         if manual.is_some()
             && let Some(target) = &target
         {
