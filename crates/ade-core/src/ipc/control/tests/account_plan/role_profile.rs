@@ -97,12 +97,16 @@ async fn every_launch_asks_for_the_saved_language() {
     let mut owner = core.owner().await;
     let role = &started["role"]["id"];
     assert_eq!(saved(&mut owner, &pair.project, role).await, "ru");
-    let again = json!({"role_id":role,"expect_generation":3,"session":"new"});
+    // The plan's move saved no account for the role, and the project's first one is full.
+    let again = json!({"role_id":role,"expect_generation":3,"session":"new",
+        "account_id":pair.second.id});
     let response = owner
-        .mutation("agent.relaunch", again.clone(), Uuid::now_v7())
+        .mutation("agent.relaunch", again, Uuid::now_v7())
         .await;
     let fresh = ok(&response).clone();
-    assert_eq!(language(&last_launch(&core)), "Russian");
+    let launch = last_launch(&core);
+    assert_home(&launch, &pair.second);
+    assert_eq!(language(&launch), "Russian");
     let cleared = relaunch(
         &mut owner,
         &fresh,
@@ -308,7 +312,9 @@ async fn a_language_for_opencode_is_refused_before_the_stop() {
     let handover = owner
         .mutation("agent.relaunch", again, Uuid::now_v7())
         .await;
-    let new = owner.mutation("agent.start", start, Uuid::now_v7()).await;
+    let new = owner
+        .mutation("agent.start", start.clone(), Uuid::now_v7())
+        .await;
     for response in [&plain, &handover, &new] {
         assert_eq!(response["error"]["code"], "unsupported", "{response}");
         assert_eq!(
@@ -317,6 +323,13 @@ async fn a_language_for_opencode_is_refused_before_the_stop() {
             "{response}"
         );
     }
+    // A clear is not refused for the language: it meets the client's own refusal.
+    start["profile"] = json!({"answer_language":null});
+    let clear = owner.mutation("agent.start", start, Uuid::now_v7()).await;
+    assert_eq!(
+        clear["error"]["details"]["reason"], "qualification_pending",
+        "{clear}"
+    );
     assert_no_launch(&core);
     assert!(terminal_generation(&core, &started["terminal"], 1).is_some());
     assert_eq!(saved(&mut owner, &pair.project, role).await, "ru");

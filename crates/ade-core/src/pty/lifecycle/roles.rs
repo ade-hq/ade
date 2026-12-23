@@ -607,6 +607,9 @@ impl Manager {
             }
         };
         if managed_plan.is_none() {
+            // The launch runs the requested client, so its language refusal comes first here as it
+            // does on a relaunch (control.md 4.1).
+            refuse_profile_client(args.profile, args.client)?;
             crate::accounts::require_launch_available(args.client, "agent.start")?;
         }
         if let Some(task) = &args.task {
