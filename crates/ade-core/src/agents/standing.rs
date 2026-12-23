@@ -35,6 +35,9 @@ pub(crate) struct Standings {
     /// The finished passes, so that a test knows when what it wrote has been looked at.
     #[cfg(test)]
     pub looks: std::sync::atomic::AtomicU64,
+    /// Where a test holds the restart of a terminal, right before its stop.
+    #[cfg(test)]
+    pub parked: Mutex<HashMap<String, std::sync::Arc<crate::pty::tests_hook::Gate>>>,
 }
 
 impl Standings {

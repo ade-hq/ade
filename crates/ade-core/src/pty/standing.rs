@@ -42,6 +42,9 @@ use crate::{
     },
 };
 
+#[cfg(test)]
+use super::tests_hook::Gate;
+
 /// How long a restarted session may take to prove itself before its line is judged.
 const PROOF_BOUND: i64 = 600_000;
 /// How long after a refused restart the core tries again.
@@ -485,7 +488,7 @@ impl Manager {
         position: u64,
     ) -> Result<()> {
         #[cfg(test)]
-        super::tests_hook::before_restart_stop(&session.id);
+        self.before_restart_stop(&session.id);
         let process = session.running().ok_or_else(look_again)?;
         if !process.writer.stop_after_return(position) {
             return Err(look_again());
@@ -903,6 +906,23 @@ impl Manager {
         self.standing
             .looks
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Holds this core's own restart of the terminal between its last check and its stop.
+    pub(crate) fn park_restart_of(&self, terminal: &str) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        let mut parked = self.standing.parked.lock().expect("gates poisoned");
+        parked.insert(terminal.to_owned(), gate.clone());
+        gate
+    }
+
+    fn before_restart_stop(&self, terminal: &str) {
+        let mut parked = self.standing.parked.lock().expect("gates poisoned");
+        let gate = parked.remove(terminal);
+        drop(parked);
+        if let Some(gate) = gate {
+            gate.park();
+        }
     }
 
     pub(crate) fn age_reset_proofs(&self, by: i64) {
