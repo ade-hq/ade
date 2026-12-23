@@ -1241,8 +1241,8 @@ export function StartForm(props: {
                     ? {
                         ...(byPlan() && shownPlanned()
                           ? {
-                              client: startClient(),
-                              account_id: shownPlanned(),
+                              client: client(),
+                              account_id: undefined,
                             }
                           : {
                               client: selected,

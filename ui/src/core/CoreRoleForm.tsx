@@ -235,7 +235,7 @@ export function CoreRoleForm(props: {
           : undefined
         : {
             ...(byPlan() && shownPlanAccount()
-              ? { client: startClient(), account_id: shownPlanAccount() }
+              ? { client: client(), account_id: undefined }
               : {
                   client: client(),
                   account_id: selectedAccount() || undefined,
