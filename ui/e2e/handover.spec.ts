@@ -1600,9 +1600,16 @@ for (const width of [390, 1440]) {
     await expectStep("Агент пишет записку…", "0:42 из 5:00");
     await expect(stop).toBeEnabled();
     await more.click();
+    // ADE-483: in its place, grey, with the reason above the items.
     await expect(
       header.getByRole("button", { name: "Заменить агента…", exact: true }),
-    ).toHaveCount(0);
+    ).toBeDisabled();
+    await expect(
+      header.getByText(
+        "Идёт передача агента. Эти действия станут доступны, когда она закончится или вы остановите агента.",
+        { exact: true },
+      ),
+    ).toBeVisible();
     await more.click();
 
     for (const [phase, label, name, started] of [

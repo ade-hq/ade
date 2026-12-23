@@ -22,6 +22,7 @@ import { CoreNotReady } from "../data/core-source";
 import { isRendered } from "../format";
 import { Markdown } from "../output/Markdown";
 import { useNotice } from "../shell/notice";
+import { PHONE_QUERY } from "../shell/phone";
 import { strings } from "../strings";
 import { Badge, RichText, type Tone } from "./parts";
 import type { TeamSession } from "./session";
@@ -59,8 +60,6 @@ export interface MessageAsk {
 }
 
 /** A phone's width: the task's parts fold to a line each. */
-export const PHONE_QUERY = "(max-width: 43.99rem)";
-
 export function createPhone(): () => boolean {
   const media = window.matchMedia(PHONE_QUERY);
   const [phone, setPhone] = createSignal(media.matches);

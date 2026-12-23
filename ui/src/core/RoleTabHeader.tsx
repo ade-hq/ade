@@ -36,7 +36,8 @@ import {
   StopIcon,
 } from "../shell/icons";
 import { aboveKeyboard } from "../shell/keyboard";
-import { placeUnder } from "../shell/MoreMenu";
+import { growAbove, placeUnder } from "../shell/MoreMenu";
+import { PHONE_QUERY } from "../shell/phone";
 import {
   LaunchNotice,
   RoleCompactionForm,
@@ -567,27 +568,32 @@ export function RoleTabHeader(props: {
     if (props.terminal.state === "running") return runningLine("outgoing");
     if (props.terminal.state === "exited") return runningLine("none");
   };
-  const busyReason = () =>
+  const busyWith = () =>
     !props.controls.client()
-      ? text.disconnected
+      ? "disconnected"
       : props.controls.busy()
-        ? text.busy
+        ? "busy"
         : handingOver()
-          ? strings.handover.busy
+          ? "handover"
           : props.terminal.state === "starting"
-            ? text.starting
+            ? "starting"
             : undefined;
+  const busyReason = () => {
+    const kind = busyWith();
+    return kind === "handover" ? strings.handover.busy : kind && text[kind];
+  };
   // ADE-58 N4: Claude Code writes the session file with the first message.
   const sessionFileReason = () =>
     agent().session.resumable
       ? undefined
-      : usageTotal(props.terminal) > 0
+      : usageTotal(props.terminal) > 0 || agent().client !== "claude_code"
         ? text.missing
         : text.notWritten;
-  const resumeReason = () => {
-    if ((restoreResumeAt() ?? 0) > clock()) return restoreLimitReason();
-    const busy = busyReason();
-    if (busy) return busy;
+  const limitHolds = () => (restoreResumeAt() ?? 0) > clock();
+  const resumeReason = () =>
+    limitHolds() ? restoreLimitReason() : (busyReason() ?? sessionReason());
+  /** Why the session itself cannot go on, apart from what the role waits for. */
+  const sessionReason = () => {
     const { session, notes } = agent();
     if (notes.includes("lease_held")) return text.leaseHeld;
     if (agent().client === "codex" && !session.resumable)
@@ -729,8 +735,16 @@ export function RoleTabHeader(props: {
   const limitNoteId = createUniqueId();
   const limitNote = () => {
     if (props.sandbox) return undefined;
+    // ADE-483: once the limit has reset, the line names what still bars the
+    // start, which the button only describes.
     if (restoreLimit())
-      return { line: restoreLimitReason(), restore: true, describes: false };
+      return {
+        line:
+          (limitHolds() || managedFallback() ? undefined : sessionReason()) ??
+          restoreLimitReason(),
+        restore: true,
+        describes: false,
+      };
     const reached = reachedLimit();
     if (!reached) return undefined;
     const line = text.limitLine(currentAccountLabel(), reached.resetsAt);
@@ -758,21 +772,34 @@ export function RoleTabHeader(props: {
     const why = moveBlock();
     return why ? text.moveFallback(why) : undefined;
   };
+  /** The actions this opening shows; they change state in it, not place. */
   const [menu, setMenu] = createSignal<{
     resume: boolean;
+    /** Why the session could not go on as the menu opened: its line's room. */
+    resumeRoom: string;
     newSession: boolean;
-    replace: boolean;
-    account: boolean;
   }>();
   const menuOpen = () => menu() !== undefined;
-  const canRestart = () =>
-    lead() === "stop" && !props.sandbox && !resumeReason();
-  const [pressingMenu, setPressingMenu] = createSignal(false);
   const closeMenu = () => {
     setSetForm(false);
     setMenu(undefined);
-    setPressingMenu(false);
   };
+  // ADE-483: a reason of the item's own stands under it where the opening
+  // left room for it, else above the items, which must not move.
+  const resumeOwn = () => {
+    const why = sessionReason();
+    return why && why.length <= (menu()?.resumeRoom.length ?? 0)
+      ? why
+      : undefined;
+  };
+  /** Said once above the items: what the role waits for, for all of them. */
+  const menuLine = () => {
+    const kind = busyWith();
+    if (kind) return text.menuBusy[kind];
+    return menu()?.resume && !resumeOwn() ? sessionReason() : undefined;
+  };
+  const menuLineId = createUniqueId();
+  const busyLineId = () => (busyWith() ? menuLineId : undefined);
   const menuId = createUniqueId();
   let actionsBox: HTMLDivElement | undefined;
   let menuButton: HTMLButtonElement | undefined;
@@ -866,16 +893,21 @@ export function RoleTabHeader(props: {
     else send(target());
   };
   const openMenu = () => {
-    const available = !busyReason();
-    const running = lead() === "stop";
+    // A role that starts gets the actions of a running one. For a stopped
+    // role «Запустить» itself resumes, or starts a new session.
+    const stopped = lead() === "start" && props.terminal.state !== "starting";
+    const { client, session } = agent();
+    const resume =
+      !stopped &&
+      !props.sandbox &&
+      // ADE cannot resume a Codex role's session at all.
+      (client !== "codex" || session.resumable);
+    const continues =
+      Boolean(restoreLimit()) || (!props.sandbox && !sessionReason());
     setMenu({
-      resume: canRestart(),
-      newSession:
-        available && (running || startsResume()) && !managedFallback(),
-      replace: available,
-      // Review B14: kept for a role the menu opened on while it was busy,
-      // as a start, so the row is there once it can run.
-      account: !props.sandbox,
+      resume,
+      resumeRoom: (resume && sessionReason()) || "",
+      newSession: (!stopped || continues) && !managedFallback(),
     });
   };
   const toggleMenu = () => {
@@ -889,16 +921,24 @@ export function RoleTabHeader(props: {
     }
     openMenu();
   };
-  // Session verification can finish while the menu is open. Add Restart
-  // when ready, and keep its slot for this opening if it becomes unavailable.
-  // While a pointer is down, keep the other actions under it in place.
+  // The line above the actions comes and goes in an open menu; the actions
+  // stay where they are, under the pointer too.
+  let rowsAt: number | undefined;
   createEffect(
-    () => menuOpen() && !pressingMenu() && canRestart(),
-    (showRestart) => {
-      if (showRestart)
-        setMenu((current) =>
-          current && !current.resume ? { ...current, resume: true } : current,
-        );
+    () => (menuOpen() ? (menuLine() ?? "") : undefined),
+    (line) => {
+      const first = menuPanel?.querySelector(".role-menu-group");
+      if (line === undefined || !menuPanel || !first) {
+        rowsAt = undefined;
+        return;
+      }
+      const at =
+        first.getBoundingClientRect().top -
+        menuPanel.getBoundingClientRect().top +
+        menuPanel.scrollTop;
+      if (rowsAt !== undefined && at !== rowsAt)
+        growAbove(menuPanel, at - rowsAt);
+      rowsAt = at;
     },
   );
   placeUnder(
@@ -913,7 +953,8 @@ export function RoleTabHeader(props: {
     () => optionsPanel,
   );
   // The keyboard shortens the replacement's fields: the one being typed in
-  // comes back into view.
+  // comes back into view. Only in the phone's sheet: a desktop window dragged
+  // by its edge leaves the form where it is.
   createEffect(replacing, (open) =>
     open
       ? aboveKeyboard(
@@ -921,6 +962,7 @@ export function RoleTabHeader(props: {
           () => {
             const field = document.activeElement;
             if (
+              window.matchMedia(PHONE_QUERY).matches &&
               optionsPanel?.contains(field) &&
               field?.matches(
                 'textarea, input:not([type="radio"], [type="checkbox"])',
@@ -949,7 +991,6 @@ export function RoleTabHeader(props: {
 
   createEffect(menuOpen, (open) => {
     if (!open) return;
-    let releaseFrame: number | undefined;
     const away = (event: PointerEvent) => {
       if (
         event.target instanceof Node &&
@@ -958,20 +999,8 @@ export function RoleTabHeader(props: {
       )
         closeMenu();
     };
-    const release = (event: PointerEvent) => {
-      if (!event.isPrimary || !pressingMenu()) return;
-      // Let the click from this press finish before a live row can move it.
-      releaseFrame = requestAnimationFrame(() => setPressingMenu(false));
-    };
     document.addEventListener("pointerdown", away);
-    window.addEventListener("pointerup", release);
-    window.addEventListener("pointercancel", release);
-    return () => {
-      if (releaseFrame !== undefined) cancelAnimationFrame(releaseFrame);
-      document.removeEventListener("pointerdown", away);
-      window.removeEventListener("pointerup", release);
-      window.removeEventListener("pointercancel", release);
-    };
+    return () => document.removeEventListener("pointerdown", away);
   });
   const closeThen = (run: () => void) => () => {
     closeMenu();
@@ -1461,17 +1490,21 @@ export function RoleTabHeader(props: {
             role="group"
             aria-label={text.more}
             hidden={!menuOpen()}
-            onPointerDown={(event) => {
-              if (event.isPrimary) setPressingMenu(true);
-            }}
           >
+            <Show when={menuOpen() && menuLine()}>
+              <p id={menuLineId} class="role-menu-line">
+                {menuLine()}
+              </p>
+            </Show>
             <Show when={menu()?.resume || menu()?.newSession}>
               <div class="role-menu-group">
                 <Show when={menu()?.resume}>
                   <RoleAction
                     label={text.restartSession}
                     icon={<RestartIcon />}
-                    unavailable={!canRestart()}
+                    unavailable={Boolean(resumeReason())}
+                    hint={resumeOwn()}
+                    describedBy={menuLine() ? menuLineId : undefined}
                     run={closeThen(
                       guarded(text.restartSession, (at) =>
                         relaunch(at, "resume"),
@@ -1484,6 +1517,7 @@ export function RoleTabHeader(props: {
                     label={text.newSession}
                     icon={<PlusIcon />}
                     unavailable={Boolean(busyReason())}
+                    describedBy={busyLineId()}
                     run={closeThen(
                       guarded(text.newSession, (at) => relaunch(at, "new")),
                     )}
@@ -1491,34 +1525,25 @@ export function RoleTabHeader(props: {
                 </Show>
               </div>
             </Show>
-            <Show
-              when={
-                menu()?.replace ||
-                menu()?.account ||
-                canSetSandbox() ||
-                (!props.sandbox && control())
-              }
-            >
+            <Show when={menuOpen()}>
               <div class="role-menu-group">
-                <Show when={menu()?.replace}>
-                  <RoleAction
-                    label={strings.handover.menu}
-                    icon={<SwapIcon />}
-                    unavailable={Boolean(busyReason())}
-                    run={closeThen(() => toggleOptions("replace"))}
-                  />
-                </Show>
+                <RoleAction
+                  label={strings.handover.menu}
+                  icon={<SwapIcon />}
+                  unavailable={Boolean(busyReason())}
+                  describedBy={busyLineId()}
+                  run={closeThen(() => toggleOptions("replace"))}
+                />
                 {/* ADE-281 (PM point b): one way to change the account, at
                     any time: the session moves where the client allows,
-                    else the handover form opens at its account. While the
-                    role is busy it stays in view, disabled, and says why
-                    (review B14); while idle the same line says what the
-                    click does and why (ADE-482). */}
-                <Show when={menu()?.account}>
+                    else the handover form opens at its account. The line
+                    says what the click does and why (ADE-482). */}
+                <Show when={!props.sandbox}>
                   <RoleAction
                     label={strings.actions.labels.roleAccount}
                     icon={<SwapIcon />}
-                    reason={busyReason()}
+                    unavailable={Boolean(busyReason())}
+                    describedBy={busyLineId()}
                     hint={accountHint() ?? text.accountNote}
                     run={closeThen(() => {
                       const kind = accountPanel();
@@ -1577,13 +1602,14 @@ export function RoleTabHeader(props: {
                 </Show>
               </div>
             </Show>
-            <Show when={!props.sandbox && menu()?.replace}>
+            <Show when={!props.sandbox && menuOpen()}>
               <div class="role-menu-group">
                 <RoleAction
                   label={text.remove}
                   danger
                   icon={<TrashIcon />}
                   unavailable={Boolean(busyReason())}
+                  describedBy={busyLineId()}
                   run={closeThen(() => setRemoving(!removing()))}
                   expanded={removing()}
                 />
@@ -1906,6 +1932,7 @@ export function RoleAction(props: {
   label: string;
   shortLabel?: string;
   reason?: string;
+  /** Greyed for a reason said elsewhere, which `describedBy` names. */
   unavailable?: boolean;
   danger?: boolean;
   buttonRef?: (element: HTMLButtonElement) => void;
@@ -1941,10 +1968,7 @@ export function RoleAction(props: {
       .filter(Boolean)
       .join(" ") || undefined;
   return (
-    <div
-      class="role-tab-action"
-      data-unavailable={props.unavailable ? "" : undefined}
-    >
+    <div class="role-tab-action">
       <button
         type="button"
         ref={(element) => props.buttonRef?.(element)}
@@ -1965,7 +1989,7 @@ export function RoleAction(props: {
         {props.icon}
         <span class="role-action-label">{props.shortLabel ?? props.label}</span>
       </button>
-      <Show when={line()}>
+      <Show when={line() || (!props.compact && kept())}>
         <small
           id={reason}
           class={drawn() ? "role-action-reason" : "visually-hidden"}

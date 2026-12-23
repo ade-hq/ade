@@ -99,6 +99,19 @@ export function placeUnder(
   );
 }
 
+/**
+ * Takes a line that came (`by` over zero) or went above a placed panel's rows
+ * at the panel's top edge, so the rows keep their place on the screen. What
+ * the window has no room for is scrolled past.
+ */
+export function growAbove(panel: HTMLElement, by: number) {
+  const top = panel.getBoundingClientRect().top;
+  const up = Math.min(by, top - 8);
+  panel.style.top = `${top - up}px`;
+  panel.style.maxBlockSize = `${parseFloat(panel.style.maxBlockSize) + up}px`;
+  panel.scrollTop += by - up;
+}
+
 /** Closes `open` on a press outside `root` while it is open. */
 function closeOutside(
   open: () => boolean,

@@ -396,6 +396,10 @@
   overflow-wrap: anywhere;
 }
 
+.more-menu-list > .terminal-launch-hint {
+  padding: 0 var(--space-4) var(--space-1);
+}
+
 .terminals-empty {
   margin: 0;
   padding-block: var(--space-2);
@@ -847,8 +851,18 @@
   padding-block-start: var(--space-1);
 }
 
-.role-tab-menu .role-tab-action[data-unavailable] {
-  visibility: hidden;
+/* Why the items under it are grey (ADE-483), in view while the menu scrolls. */
+.role-menu-line {
+  position: sticky;
+  z-index: 1;
+  inset-block-start: 0;
+  margin: 0;
+  padding: var(--space-1) var(--space-4) var(--space-2);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1rem;
+  overflow-wrap: break-word;
 }
 
 /* What an action does or why it cannot run (ADE-281 review B14, ADE-482):

@@ -1120,6 +1120,30 @@ for (const language of ["en", "ru"] as const) {
     await expect(noteField).toHaveValue("Keep");
   });
 
+  test(`${language} desktop replacement keeps its scroll when the window changes`, async ({
+    page,
+  }) => {
+    await fixture(page);
+    const { form, header } = await open(page, language, 1440);
+    const sheet = header.getByRole("dialog", { name: text.form });
+    await form.getByRole("radio", { name: text.fresh }).check();
+    await page.setViewportSize({ width: 1440, height: 420 });
+    await form.getByRole("textbox", { name: text.note }).focus();
+    // ADE-483: only a phone's keyboard brings the typed field back.
+    const scrolled = await sheet
+      .locator("[data-place-scroll]")
+      .evaluate((fields) => {
+        fields.scrollTop = 0;
+        window.visualViewport!.dispatchEvent(new Event("resize"));
+        return {
+          room: fields.scrollHeight - fields.clientHeight,
+          top: fields.scrollTop,
+        };
+      });
+    expect(scrolled.room).toBeGreaterThan(0);
+    expect(scrolled.top).toBe(0);
+  });
+
   test(`${language} phone running replacement keeps confirmation actions reachable`, async ({
     page,
   }) => {

@@ -9,6 +9,7 @@ import { ru } from "../src/i18n/ru";
 import type { Result } from "../src/ipc/wire";
 import type {
   Common_Account,
+  Common_AccountHomeCandidate,
   Common_OwnSkillsAccount,
   Common_OwnSkillsItem,
   Common_OwnSkillsVersion,
@@ -309,6 +310,8 @@ type Setup = FixtureBuild & {
   epoch: string;
   at: string;
   folder: string;
+  /** Folders the core found for a client, without an account. */
+  candidates?: Common_AccountHomeCandidate[];
   state: State;
   review: Review;
   /** How the core answers the first question about the state. */
@@ -435,7 +438,11 @@ function coreBridge(setup: Setup) {
     "terminal.list": () => ({ terminals: [] }),
     "worktree.list": () => ({ worktrees: [] }),
     "account.list": () => ({ accounts: setup.accounts }),
-    "account.detect": () => ({ clients, candidates: [], scan_partial: false }),
+    "account.detect": () => ({
+      clients,
+      candidates: setup.candidates ?? [],
+      scan_partial: false,
+    }),
     "account.client_icons": () => ({ icons: [] }),
     "account.own_skills.get": () => state,
     "account.own_skills.preview": () => review,
@@ -589,6 +596,7 @@ async function open(
   language: Language,
   width: number,
   reading: Reading,
+  candidates: Common_AccountHomeCandidate[] = [],
 ) {
   await page.setViewportSize({ width, height: 960 });
   await addCoreBridge(page, coreBridge, {
@@ -597,6 +605,7 @@ async function open(
     epoch,
     at,
     folder,
+    candidates,
     state: states.first,
     review: first,
     reading,
@@ -1087,3 +1096,61 @@ test("An older core without these calls shows no block", async ({ page }) => {
   await show(page, { state: states.first, reading: "ok" });
   await expect(block).toBeVisible();
 });
+
+// ADE-483: a check of a found Codex folder starts Codex, which writes there.
+// The screen says so before any check, once for the client's folders.
+for (const language of ["ru", "en"] as const) {
+  const found = catalogs[language].accounts.found;
+  for (const width of [390, 1440]) {
+    test(`Found folders say what a check writes, ${language} ${width}`, async ({
+      page,
+    }, info) => {
+      const candidate = (
+        client: Common_AccountHomeCandidate["client"],
+        path: string,
+      ): Common_AccountHomeCandidate => ({
+        client,
+        path,
+        found_by: "scan",
+        exists: true,
+        account_id: null,
+        generator: null,
+      });
+      await open(page, language, width, "ok", [
+        candidate("claude_code", "/home/user/.claude-second"),
+        candidate("codex", "/home/user/.codex-second"),
+        candidate("codex", "/home/user/.codex-third"),
+      ]);
+      const line = page
+        .locator(".accounts-found-note")
+        .getByText(found.codexWritesAll, { exact: true });
+      await expect(line).toHaveCount(0);
+      await page
+        .getByRole("button", { name: found.toggle(1), exact: true })
+        .click();
+      // Claude Code writes nothing there on a check.
+      await expect(page.locator(".accounts-found-note")).toHaveCount(0);
+      await page
+        .getByRole("button", { name: found.toggle(2), exact: true })
+        .click();
+      await expect(line).toHaveCount(1);
+      await line.scrollIntoViewIfNeeded();
+      await expect(line).toBeInViewport({ ratio: 1 });
+      for (const path of [
+        "/home/user/.codex-second",
+        "/home/user/.codex-third",
+      ])
+        await expect(
+          page.getByRole("button", {
+            name: found.checkLabel(path),
+            exact: true,
+          }),
+        ).toHaveAccessibleDescription(found.codexWritesAll);
+      expect(await asked(page, "account.probe_home")).toEqual([]);
+      await shot(page, {
+        path: info.outputPath(`ade-483-found-folders-${language}-${width}.png`),
+        animations: "disabled",
+      });
+    });
+  }
+}

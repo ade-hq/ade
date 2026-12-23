@@ -633,6 +633,12 @@
   font-weight: 600;
 }
 
+.accounts-found-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
 .accounts-found .candidates[hidden] {
   display: none;
 }
