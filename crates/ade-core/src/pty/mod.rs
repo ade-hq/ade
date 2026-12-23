@@ -72,6 +72,9 @@ use self::{
 
 type Failure = Error<ErrorCode>;
 type Result<T> = std::result::Result<T, Failure>;
+/// By terminal and generation, every tree that is not proved gone: the tab's, and that of its
+/// private server.
+type Kept = HashMap<(String, u64), Vec<Arc<dyn ProcessTree>>>;
 pub(crate) type InputCompletion = tokio::sync::oneshot::Receiver<Result<u32>>;
 
 enum ClaudeReport {
@@ -86,8 +89,7 @@ pub(crate) struct Manager {
     grace: Duration,
     stopping: AtomicBool,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
-    /// Every tree of a generation that is not proved gone: its tab, and its private server.
-    survivors: Mutex<HashMap<(String, u64), Vec<Arc<dyn ProcessTree>>>>,
+    survivors: Mutex<Kept>,
     role_operations: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     /// The threads of account moves that run (accounts.md 5.4).
     move_threads: Mutex<Vec<std::thread::JoinHandle<()>>>,

@@ -29,12 +29,9 @@ struct Watched {
 }
 
 impl Watched {
-    fn assert_in_time(&self, case: &str) {
-        assert_eq!(
-            *self.late.lock().unwrap(),
-            Some(false),
-            "{case}: the generation ended before its private server"
-        );
+    /// The server was told to go, and its generation had not ended by then.
+    fn in_time(&self) -> bool {
+        *self.late.lock().unwrap() == Some(false)
     }
 }
 
@@ -234,17 +231,19 @@ async fn no_way_to_end_a_generation_leaves_its_private_server_behind() {
     let mut owner = core.owner().await;
     let account = core.account(&mut owner).await;
     let db = database(&core);
+    // Every way is looked at before any is judged, so one that fails does not hide the next.
+    let mut seen = Vec::new();
     for way in WAYS {
         let role = Role::start(&core, &mut owner, &account, way, false).await;
         let answer = role.end(&mut core, &mut owner, way).await;
         let (survivors, _) = wait("the end of the generation", || ended(&db, &role.project)).await;
-        role.watched.assert_in_time(&format!("{way:?}"));
-        assert_eq!(survivors, "none", "{way:?}");
-        assert!(core.machine.identity_of(role.server).is_none(), "{way:?}");
+        let runs = core.machine.identity_of(role.server).is_some();
+        seen.push((way, role.watched.in_time(), survivors, runs));
         if let Some(answer) = answer {
             role.assert_resumed(&core, &answer);
         }
     }
+    assert_eq!(seen, WAYS.map(|way| (way, true, "none".to_owned(), false)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -253,15 +252,18 @@ async fn a_private_server_that_does_not_go_keeps_the_session() {
     let mut owner = core.owner().await;
     let account = core.account(&mut owner).await;
     let db = database(&core);
+    let mut seen = Vec::new();
     for way in WAYS {
         let role = Role::start(&core, &mut owner, &account, way, true).await;
         let answer = role.end(&mut core, &mut owner, way).await;
-        let left = wait("the end of the generation", || ended(&db, &role.project)).await;
-        role.watched.assert_in_time(&format!("{way:?}"));
+        let (survivors, tree) =
+            wait("the end of the generation", || ended(&db, &role.project)).await;
         // The tab itself is gone: what is recorded for the next core is the server.
-        assert_eq!(left, ("possible".into(), Some(role.server)), "{way:?}");
-        if way == Way::CoreStop {
-            return;
+        let recorded = tree == Some(role.server);
+        let held = survivors == "possible";
+        seen.push((way, role.watched.in_time(), survivors, recorded));
+        if way == Way::CoreStop || !held {
+            continue;
         }
         let refused = match answer {
             Some(answer) => answer,
@@ -285,6 +287,10 @@ async fn a_private_server_that_does_not_go_keeps_the_session() {
         let resumed = role.resume(&mut owner).await;
         role.assert_resumed(&core, &resumed);
     }
+    assert_eq!(
+        seen,
+        WAYS.map(|way| (way, true, "possible".to_owned(), true))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -293,6 +299,8 @@ async fn a_launch_that_fails_ends_the_private_server_it_started() {
     let mut owner = core.owner().await;
     let account = core.account(&mut owner).await;
     let db = database(&core);
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
     for (key, stays) in [("goes", false), ("stays", true)] {
         let project = core.project(key);
         let (lease, watched, pid) = server(&core, &project, stays);
@@ -305,12 +313,13 @@ async fn a_launch_that_fails_ends_the_private_server_it_started() {
         let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
         assert_eq!(response["error"]["code"], "spawn_failed", "{response}");
         assert_no_launch(&core);
-        watched.assert_in_time(key);
         let left = if stays {
-            ("possible".into(), Some(pid))
+            ("possible".to_owned(), Some(pid))
         } else {
-            ("none".into(), None)
+            ("none".to_owned(), None)
         };
-        assert_eq!(ended(&db, &project), Some(left), "{key}");
+        seen.push((key, watched.in_time(), ended(&db, &project)));
+        expected.push((key, true, Some(left)));
     }
+    assert_eq!(seen, expected);
 }
