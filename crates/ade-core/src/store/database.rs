@@ -1664,7 +1664,7 @@ mod tests {
             table_rows(&connection)
         };
         let guard = platform.lifetime.acquire_instance().unwrap();
-        for start in 1..=7 {
+        for start in 1..=7_usize {
             let Err(StoreError::Open { status, .. }) = Store::open(paths, &guard) else {
                 panic!("step 32 must refuse this store");
             };
