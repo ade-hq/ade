@@ -668,6 +668,8 @@ export const ru: typeof en = {
         `OpenCode не нашёл модель${model && ` ${model}`}. Проверьте вход и настройки OpenCode или выберите другую модель.`,
       notConfirmed: (model: string) =>
         `OpenCode не подтвердил модель${model && ` ${model}`}. Агент не запущен, текст не отправлен. Попробуйте ещё раз.`,
+      contentUnreadable:
+        "adehq не запустил OpenCode: не удалось прочитать его настройки в переменной окружения OPENCODE_CONFIG_CONTENT. Исправьте её значение или уберите переменную, затем перезапустите ядро adehq.",
       wentOnPicked: (model: string, before: string) =>
         `Агент продолжил на модели ${model}, выбранной в adehq. До перезапуска работала ${before}.`,
       wentOnSet: (model: string, before: string) =>
@@ -5501,10 +5503,8 @@ export const ru: typeof en = {
     detectFailed: "Не удалось проверить клиентов и их папки.",
     openCode2Description:
       "Текущая версия OpenCode, для новых настроек и плагинов OpenCode 2.",
-    openCode2Media:
-      "OpenCode создаёт картинки и видео, только если в его настройках указана модель для этого: иначе он выбрал бы её сам.",
     openCode2Off:
-      "Автоматизации OpenCode и публикация файлов в OpenCode Console в adehq выключены.",
+      "Создание картинок и видео, автоматизации OpenCode и публикация файлов в OpenCode Console в adehq выключены.",
     openCode2Pending: "Настройка аккаунтов станет доступна после проверки.",
     clients: {
       open_code2: "OpenCode 2",
@@ -6386,6 +6386,8 @@ export const ru: typeof en = {
         opencode_model_not_chosen: "для OpenCode не выбрана модель",
         opencode_model_not_found: "OpenCode не нашёл модель",
         opencode_model_not_confirmed: "OpenCode не подтвердил модель",
+        opencode_content_unreadable:
+          "не прочитаны настройки OpenCode в переменной окружения",
         crash_budget: "три восстановления после сбоя за сутки",
         possible_survivors: "старый процесс может ещё работать",
         unverified: "сессия не подтверждена",

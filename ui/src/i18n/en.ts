@@ -664,6 +664,8 @@ export const en = {
         `OpenCode did not find the model${model && ` ${model}`}. Check OpenCode's sign-in and settings, or choose another model.`,
       notConfirmed: (model: string) =>
         `OpenCode did not confirm the model${model && ` ${model}`}. The agent was not started and no text was sent. Try again.`,
+      contentUnreadable:
+        "adehq did not start OpenCode: it could not read its settings in the environment variable OPENCODE_CONFIG_CONTENT. Correct the value or remove the variable, then restart the adehq core.",
       wentOnPicked: (model: string, before: string) =>
         `The agent went on with ${model}, picked in adehq. Before the restart it ran on ${before}.`,
       wentOnSet: (model: string, before: string) =>
@@ -5477,10 +5479,8 @@ export const en = {
     detectFailed: "Could not check the clients and their folders.",
     openCode2Description:
       "Current OpenCode. Choose it for new setups and OpenCode 2 plugins.",
-    openCode2Media:
-      "OpenCode creates images or video only when its settings name a model for that: otherwise it would pick one itself.",
     openCode2Off:
-      "OpenCode automations and publishing files to OpenCode Console are off in adehq.",
+      "Image and video generation, OpenCode automations and publishing files to OpenCode Console are off in adehq.",
     openCode2Pending: "Account setup is pending qualification.",
     clients: {
       open_code2: "OpenCode 2",
@@ -6366,6 +6366,8 @@ export const en = {
         opencode_model_not_chosen: "no model is chosen for OpenCode",
         opencode_model_not_found: "OpenCode did not find the model",
         opencode_model_not_confirmed: "OpenCode did not confirm the model",
+        opencode_content_unreadable:
+          "OpenCode's settings in the environment could not be read",
         crash_budget: "three crash recoveries today",
         possible_survivors: "the old process may still run",
         unverified: "the session is not confirmed",

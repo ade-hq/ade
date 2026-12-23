@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::{
     CONFIG, PASSWORD, SETTINGS,
-    choice::{Choice, Media, Model, Seen, Settings},
+    choice::{Choice, Model, Seen, Settings},
     files, pinned, valid_id,
 };
 use crate::{agents::claude::LaunchPlan, lan::records::save_json};
@@ -82,6 +82,8 @@ pub(crate) enum Refusal {
     NotListed(String),
     /// OpenCode did not show in time that it goes by the model.
     NotTaken(String),
+    /// ADE cannot read the settings text in the person's environment.
+    Unreadable,
     Server,
 }
 
@@ -279,8 +281,7 @@ pub(crate) fn settle(plan: &mut LaunchPlan, running: Option<&Endpoint>) -> Resul
         Err(refusal) => return Err(refusal),
     }
     let switches = files.settings().switches(pick.as_ref());
-    super::settle(plan, &switches);
-    Ok(())
+    super::settle(plan, &switches)
 }
 
 /// Start the launch's own server, and give it the model before a client or a message can reach
@@ -317,7 +318,7 @@ pub(crate) fn attach(
             .select_session(version, pid, resume, Some(&choice.model))
             .await?;
         // A client that starts on a half-loaded list takes the first model on it.
-        endpoint.lists(&choice.model, None).await?;
+        endpoint.lists(&choice.model).await?;
         Ok::<_, Refusal>((session, choice.model))
     })?;
     spec.args.extend([
@@ -418,7 +419,7 @@ impl Endpoint {
         entries.retain(|entry| !ades_own(entry));
         Ok(Settings {
             entries,
-            agents: self.list("/api/agent", None).await?,
+            agents: self.list("/api/agent").await?,
         })
     }
 
@@ -433,34 +434,21 @@ impl Endpoint {
         for model in [Some(model), preset].into_iter().flatten() {
             // It may run without OpenCode's own free models, and the next one with them.
             if !model.own() {
-                self.lists(&model, None).await?;
+                self.lists(&model).await?;
             }
         }
         Ok(())
     }
 
-    /// Choose by the person's settings, and find what of them is not there.
+    /// Choose by the person's settings.
     async fn choose(&self, pick: Option<Model>) -> Result<Choice, Refusal> {
-        self.until(PLUGINS_BOUND, "/api/plugin", None, |plugins| {
-            !plugins.is_empty()
-        })
-        .await?
-        .then_some(())
-        .ok_or(Refusal::Server)?;
-        let settings = self.settings().await?;
-        let mut choice = settings.choose(pick).ok_or(Refusal::NotChosen)?;
-        self.lists(&choice.model, None).await?;
-        let [image, video] = settings.media();
-        let missing = async |media: &Media| match &media.model {
-            Some(model) => self.lists(model, Some(media.kind)).await.is_err(),
-            None => false,
-        };
-        let (paints, films) = tokio::join!(missing(&image), missing(&video));
-        for (media, missing) in [(image, paints), (video, films)] {
-            if missing {
-                choice.without(&media);
-            }
-        }
+        self.until(PLUGINS_BOUND, "/api/plugin", |plugins| !plugins.is_empty())
+            .await?
+            .then_some(())
+            .ok_or(Refusal::Server)?;
+        let choice = self.settings().await?.choose(pick);
+        let choice = choice.ok_or(Refusal::NotChosen)?;
+        self.lists(&choice.model).await?;
         Ok(choice)
     }
 
@@ -475,7 +463,7 @@ impl Endpoint {
                 let Some(named) = choice.astray(&seen) else {
                     return Ok(());
                 };
-                self.until(bound, "/api/model", None, |models| named.listed(models))
+                self.until(bound, "/api/model", |models| named.listed(models))
                     .await?
                     .then_some(())
                     .ok_or_else(|| Refusal::NotListed(named.name.clone()))?;
@@ -487,9 +475,8 @@ impl Endpoint {
         }
     }
 
-    /// The plugins come first: while they change, the rest is not what it will be.
+    /// What the server goes by now.
     async fn seen(&self) -> io::Result<Seen> {
-        let plugins = self.list("/api/plugin", None).await?;
         let entries = self.entries().await?;
         Ok(Seen {
             own: entries
@@ -499,21 +486,18 @@ impl Endpoint {
                 .unwrap_or_default(),
             all: Settings {
                 entries,
-                agents: self.list("/api/agent", None).await?,
+                agents: self.list("/api/agent").await?,
             },
-            default: self.data("/api/model/default", None).await?,
-            plugins,
+            default: self.data("/api/model/default").await?,
         })
     }
 
     /// Wait until the server has the model.
-    async fn lists(&self, model: &Model, kind: Option<&str>) -> Result<(), Refusal> {
-        self.until(LISTED_BOUND, "/api/model", kind, |models| {
-            model.listed(models)
-        })
-        .await?
-        .then_some(())
-        .ok_or_else(|| Refusal::NotListed(model.name.clone()))
+    async fn lists(&self, model: &Model) -> Result<(), Refusal> {
+        self.until(LISTED_BOUND, "/api/model", |models| model.listed(models))
+            .await?
+            .then_some(())
+            .ok_or_else(|| Refusal::NotListed(model.name.clone()))
     }
 
     /// Ask for a list until it is as wanted. An error is one only if it is the last answer: the
@@ -522,12 +506,11 @@ impl Endpoint {
         &self,
         bound: Duration,
         route: &str,
-        kind: Option<&str>,
         wanted: impl Fn(&[Value]) -> bool,
     ) -> io::Result<bool> {
         let started = tokio::time::Instant::now();
         loop {
-            let answer = self.list(route, kind).await;
+            let answer = self.list(route).await;
             if answer.as_ref().is_ok_and(|list| wanted(list)) {
                 return Ok(true);
             }
@@ -538,16 +521,16 @@ impl Endpoint {
         }
     }
 
-    /// A list of the tab's worktree. Models can be asked for by their type.
-    async fn list(&self, route: &str, kind: Option<&str>) -> io::Result<Vec<Value>> {
-        match self.data(route, kind).await? {
+    /// A list of the tab's worktree.
+    async fn list(&self, route: &str) -> io::Result<Vec<Value>> {
+        match self.data(route).await? {
             Value::Array(list) => Ok(list),
             _ => Err(unavailable()),
         }
     }
 
-    async fn data(&self, route: &str, kind: Option<&str>) -> io::Result<Value> {
-        match self.located(route, kind).await? {
+    async fn data(&self, route: &str) -> io::Result<Value> {
+        match self.located(route).await? {
             Value::Object(mut envelope) => Ok(envelope.remove("data").unwrap_or_default()),
             _ => Err(unavailable()),
         }
@@ -555,18 +538,16 @@ impl Endpoint {
 
     /// The settings files in their order. This route answers without an envelope.
     async fn entries(&self) -> io::Result<Vec<Value>> {
-        match self.located("/api/config", None).await? {
+        match self.located("/api/config").await? {
             Value::Array(entries) => Ok(entries),
             _ => Err(unavailable()),
         }
     }
 
-    async fn located(&self, route: &str, kind: Option<&str>) -> io::Result<Value> {
+    async fn located(&self, route: &str) -> io::Result<Value> {
         let directory = self.cwd.to_str().ok_or_else(unavailable)?;
-        let mut query = vec![("location[directory]", directory)];
-        query.extend(kind.map(|kind| ("types", kind)));
         let request = self
-            .request_with_query(Method::GET, route, &query)
+            .request_with_query(Method::GET, route, &[("location[directory]", directory)])
             .timeout(REQUEST_TIMEOUT);
         decode(response_ok(request).await?, MAX_LIST).await
     }
@@ -973,11 +954,11 @@ mod tests {
     }
 
     /// The first line of a request for something of this worktree.
-    fn located(worktree: &Path, route: &str, more: &str) -> String {
+    fn located(worktree: &Path, route: &str) -> String {
         let mut url = Url::parse("http://127.0.0.1").unwrap();
         url.query_pairs_mut()
             .append_pair("location[directory]", worktree.to_str().unwrap());
-        format!("GET {route}?{}{more} HTTP/1.1", url.query().unwrap())
+        format!("GET {route}?{} HTTP/1.1", url.query().unwrap())
     }
 
     /// A server that is asked these routes of the worktree in this order.
@@ -988,19 +969,13 @@ mod tests {
         let lines: Vec<_> = answers
             .into_iter()
             .map(|(route, data)| {
-                let (route, more) = route.split_once('&').unwrap_or((route, ""));
-                let more = if more.is_empty() {
-                    String::new()
-                } else {
-                    format!("&{more}")
-                };
                 // The settings files come without an envelope.
                 let body = if route == "/api/config" {
                     data
                 } else {
                     json!({"location": {"directory": worktree}, "data": data})
                 };
-                (located(worktree, route, &more), body)
+                (located(worktree, route), body)
             })
             .collect();
         let responses = lines
@@ -1034,7 +1009,6 @@ mod tests {
         let own = ades_file(json!({"model": standin("earlier")}));
         let preset = json!([own, {"type": "document", "info": {
             "model": standin("preset"),
-            "experimental": {"image_generate": {"model": standin("painter")}},
         }}]);
         for (pick, entries, chosen, more) in [
             (
@@ -1045,7 +1019,6 @@ mod tests {
                     // The list is still loading.
                     ("/api/model", json!([])),
                     ("/api/model", json!([standin("other"), standin("preset")])),
-                    ("/api/model&types=image", json!([standin("painter")])),
                 ],
             ),
             (
@@ -1074,7 +1047,6 @@ mod tests {
                     let mut file = serde_json::Map::new();
                     choice.write(&mut file);
                     assert_eq!(file["agents"]["title"]["model"], name);
-                    assert_eq!(file.get("plugins"), None, "every named tool has its model");
                 }
                 None => assert!(matches!(choice, Err(Refusal::NotChosen))),
             }
@@ -1095,7 +1067,6 @@ mod tests {
         let choice = settings.choose(pick).unwrap();
         let round = |own: Value, title: Value, default: &str| {
             vec![
-                ("/api/plugin", json!([{"id": "made-up"}])),
                 ("/api/config", json!([ades_file(own)])),
                 ("/api/agent", json!([{"id": "title", "model": title}])),
                 ("/api/model/default", standin(default)),
@@ -1141,7 +1112,6 @@ mod tests {
         assert_eq!(choice.model.name, "standin/agent");
         let round = |default: &str| {
             vec![
-                ("/api/plugin", json!([{"id": "made-up"}])),
                 ("/api/config", json!([ades_file(json!({})), file])),
                 ("/api/agent", agents.clone()),
                 ("/api/model/default", standin(default)),

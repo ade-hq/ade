@@ -50,7 +50,7 @@ function unusableText(
     : undefined;
 }
 
-/** OpenCode does not start without a model the person chose or set (adapters.md 6.8). */
+/** Why OpenCode does not start: most often its model (adapters.md 6.8). */
 function openCodeModelText(
   details: Record<string, unknown>,
 ): string | undefined {
@@ -62,6 +62,8 @@ function openCodeModelText(
       return text.openCodeModel.notFound(model);
     case "opencode_model_not_confirmed":
       return text.openCodeModel.notConfirmed(model);
+    case "opencode_content_unreadable":
+      return text.openCodeModel.contentUnreadable;
   }
 }
 

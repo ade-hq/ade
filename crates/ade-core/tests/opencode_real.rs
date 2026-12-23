@@ -1329,53 +1329,37 @@ fn a_project_that_names_a_missing_model_moves_no_text_to_another_one() {
 }
 
 /// What ADE switches off stands beside the settings the person keeps in their environment, and a
-/// tool whose model a project's file names stays on.
+/// project's file does not turn it on again.
 #[test]
 #[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
-fn the_persons_own_settings_count_and_only_tools_without_a_model_are_off() {
+fn the_persons_own_settings_count_and_no_project_turns_on_what_ade_switches_off() {
     let mut bench = Bench::start_with(
         vec![
             says("ALPHA", "the first answer", FEW),
             says("BRAVO", "the second answer", FEW),
-            says("CHARLIE", "the third answer", FEW),
         ],
         Some(json!({"model": "standin/chosen"})),
     );
     let (one, two) = (bench.project("one"), bench.project("two"));
-    let three = bench.project("three");
-    for (project, painter) in [(&two, "standin/painter"), (&three, "standin/absent")] {
-        let settings = json!({"experimental": {"image_generate": {"model": painter}}});
-        fs::write(project.path.join("opencode.json"), settings.to_string()).unwrap();
+    // The stand-in has this image model, so OpenCode would offer its tool.
+    let settings = json!({
+        "automations": true,
+        "experimental": {"image_generate": {"model": "standin/painter"}},
+    });
+    fs::write(two.path.join("opencode.json"), settings.to_string()).unwrap();
+    let off = json!({
+        "model": "standin/chosen",
+        "experimental": {"image_generate": false, "video_generate": false},
+        "plugins": ["-opencode.tool.classify", "-opencode.tool.artifact"],
+        "automations": false,
+    });
+    for (project, prompt) in [(&one, "ALPHA"), (&two, "BRAVO")] {
+        bench.launch(project, &format!("{prompt} begin"), json!({}));
+        bench.finished(project, prompt, 1);
+        assert_eq!(bench.content(project), off, "{prompt}");
+        assert!(!bench.newest_request(prompt).contains("generate_image"));
+        assert_eq!(bench.tab(project)["agent"]["model"], "standin/chosen");
     }
-    let off = |experimental: Value| {
-        json!({
-            "model": "standin/chosen", "experimental": experimental,
-            "plugins": ["-opencode.tool.classify", "-opencode.tool.artifact"],
-            "automations": false,
-        })
-    };
-
-    bench.launch(&one, "ALPHA begin", json!({}));
-    bench.finished(&one, "ALPHA", 1);
-    assert_eq!(
-        bench.content(&one),
-        off(json!({"image_generate": false, "video_generate": false}))
-    );
-    assert!(!bench.newest_request("ALPHA").contains("generate_image"));
-    assert_eq!(bench.tab(&one)["agent"]["model"], "standin/chosen");
-
-    bench.launch(&two, "BRAVO begin", json!({}));
-    bench.finished(&two, "BRAVO", 1);
-    assert_eq!(bench.content(&two), off(json!({"video_generate": false})));
-    // For the reader of the run, not a check: how OpenCode offers a tool it can use.
-    let offered = bench.newest_request("BRAVO").contains("generate_image");
-    eprintln!("generate_image is offered with its model: {offered}");
-
-    // The named model is not there, so OpenCode would take another one.
-    bench.launch(&three, "CHARLIE begin", json!({}));
-    bench.finished(&three, "CHARLIE", 1);
-    assert_eq!(bench.content(&three), off(json!({"video_generate": false})));
-    assert!(!bench.newest_request("CHARLIE").contains("generate_image"));
     bench.only_model("chosen");
 }
 

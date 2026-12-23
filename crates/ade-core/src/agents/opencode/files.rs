@@ -1,10 +1,10 @@
 //! What ADE reads itself of the person's OpenCode settings, before any OpenCode runs
 //! (adapters.md 6.8).
 //!
-//! It answers early questions only: whether a model is named at all, and what has to be off from
-//! the start. Which model runs is decided by OpenCode's own merge, once the launch's server has
-//! made it. ADE does not see every place: the settings that come with a sign-in, a project's
-//! personal folder and macOS profiles stay out.
+//! It answers early questions only: whether a model is named at all, and whether anything runs on
+//! one of OpenCode's own. Which model runs is decided by OpenCode's own merge, once the launch's
+//! server has made it. ADE does not see every place: the settings that come with a sign-in, a
+//! project's personal folder and macOS profiles stay out.
 
 use std::{
     ffi::OsStr,
@@ -234,8 +234,8 @@ fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
 mod tests {
     use super::*;
 
-    /// Whether the settings in these files name a model, and what of OpenCode stays on.
-    fn found(files: &[(&str, &str)], content: Option<&str>) -> (bool, bool, Value) {
+    /// Whether the settings in these files name a model, and whether OpenCode's free ones stay on.
+    fn found(files: &[(&str, &str)], content: Option<&str>) -> (bool, bool) {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("projects/one");
         std::fs::create_dir_all(&cwd).unwrap();
@@ -250,11 +250,7 @@ mod tests {
             env.set(CONTENT, content);
         }
         let files = read_with(&env, &cwd, &root.path().join("system"));
-        let named = files.name_a_model();
-        let switches = files.settings().switches(None);
-        let content = switches.write(&mut Map::new(), "{}").unwrap();
-        let content: Value = serde_json::from_str(&content).unwrap();
-        (named, switches.free, content["experimental"].clone())
+        (files.name_a_model(), files.settings().switches(None).free)
     }
 
     #[test]
@@ -296,11 +292,9 @@ mod tests {
         }
     }
 
-    /// OpenCode may read what ADE cannot, so it is not said to name nothing, and what is off by
-    /// itself stays off.
+    /// OpenCode may read what ADE cannot, so it is not said to name nothing.
     #[test]
     fn a_file_ade_cannot_read_leaves_the_question_to_opencode() {
-        let off = json!({"image_generate": false, "video_generate": false});
         for file in [
             ("config/opencode/opencode.json", "{\"model\": "),
             ("projects/one/opencode.json", "[]"),
@@ -308,22 +302,12 @@ mod tests {
             ("config/opencode/agent/review.md", "---\nmodel: a/b\n"),
             ("config/opencode/opencode.json/folder", ""),
         ] {
-            assert_eq!(found(&[file], None), (true, false, off.clone()), "{file:?}");
+            assert_eq!(found(&[file], None), (true, false), "{file:?}");
         }
-        assert_eq!(found(&[], Some("{\"open")), (true, false, off));
     }
 
     #[test]
-    fn a_named_media_model_and_a_named_free_model_are_found_too() {
-        let painter = r#"{"experimental": {"image_generate": {"model": "standin/painter"}}}"#;
-        let on = r#"{"experimental": {"image_generate": true}}"#;
-        let global = ("config/opencode/opencode.json", painter);
-        assert_eq!(
-            found(&[global], None),
-            (false, false, json!({"video_generate": false}))
-        );
-        let off = json!({"image_generate": false, "video_generate": false});
-        assert_eq!(found(&[global], Some(on)), (false, false, off));
+    fn a_named_free_model_is_found_too() {
         let free = "---\nmodel: opencode/made-up-free\n---\n";
         for (path, text) in [
             ("projects/one/.opencode/agent/side.md", free),
@@ -332,8 +316,7 @@ mod tests {
                 r#"{"command": {"ask": {"model": "opencode/made-up-free"}}}"#,
             ),
         ] {
-            let (named, on, _) = found(&[(path, text)], None);
-            assert_eq!((named, on), (false, true), "{path}");
+            assert_eq!(found(&[(path, text)], None), (false, true), "{path}");
         }
     }
 }

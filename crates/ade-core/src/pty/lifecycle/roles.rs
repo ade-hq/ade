@@ -3005,6 +3005,16 @@ pub(super) fn opencode_refused(cause: Refusal) -> Failure {
                 "model": model,
             }),
         ),
+        Refusal::Unreadable => error(
+            ErrorCode::Unsupported,
+            "adehq did not start OpenCode: it could not read its settings in the environment \
+             variable OPENCODE_CONFIG_CONTENT. Correct the value or remove the variable, then \
+             restart the adehq core.",
+            false,
+            json!({
+                "what": "opencode_content_unreadable", "reason": "opencode_content_unreadable",
+            }),
+        ),
         Refusal::Server => error(
             ErrorCode::SpawnFailed,
             "OpenCode 2 private server could not start",

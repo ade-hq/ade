@@ -4,11 +4,10 @@ name: real opencode
 # ADE's own adapter. The model provider is a local stand-in (aimock, MIT), so there is no account,
 # no sign-in, no key and nothing to pay. The network is used for the downloads and the build; the
 # cases themselves run in a network namespace that has only loopback. Not part of the merge gate.
-# Two things start it: a person, by hand, and a push to real/<branch> that changes the OpenCode
-# code, the pins or the case file. A push to the branch itself starts nothing here, so a reviewed
-# head is pushed to real/<branch> once.
+# Only a push to real/<branch> that changes the OpenCode code, the pins or the case file starts it.
+# A push to the branch itself starts nothing here, so a reviewed head is pushed to real/<branch>
+# once.
 on:
-  workflow_dispatch:
   push:
     branches: ["real/**"]
     paths:

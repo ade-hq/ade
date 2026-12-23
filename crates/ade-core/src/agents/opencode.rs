@@ -26,6 +26,7 @@ use crate::{
 
 use super::claude::{Generation, LaunchPlan, LaunchRequest, LaunchedGeneration};
 use choice::{Model, Switches};
+use server::Refusal;
 
 pub(crate) const SETTINGS: &str = "opencode-settings.json";
 pub(crate) const TOOL_PLUGIN_DIR: &str = "opencode-tool-environment";
@@ -187,7 +188,11 @@ pub(crate) fn launch(
         None => (AdapterSessionMode::New, None),
     };
     Model::picked(request.model, request.effort)?;
-    let content = env.get(OsStr::new(CONTENT)).map(OsStr::to_owned);
+    // OpenCode passes over an empty one.
+    let content = env
+        .get(OsStr::new(CONTENT))
+        .filter(|text| text.to_str().is_none_or(|text| !text.trim().is_empty()))
+        .map(OsStr::to_owned);
     let mut env = isolated_environment(env, home);
     env.set(
         CONFIG,
@@ -262,17 +267,16 @@ pub(crate) fn launch(
 }
 
 /// Take out of the client's reach what the person did not choose, as far as OpenCode takes it only
-/// at its start.
-fn settle(plan: &mut LaunchPlan, switches: &Switches) {
+/// at its start. All of it stands in the content of the person's environment: anywhere else a
+/// project's file could turn it back on, so a launch with content that ADE cannot read is refused.
+fn settle(plan: &mut LaunchPlan, switches: &Switches) -> Result<(), Refusal> {
     let env = &mut plan.spec.env;
-    if let Some(settings) = plan.settings.as_mut().and_then(Value::as_object_mut) {
-        let own = env.get(OsStr::new(CONTENT)).map(OsStr::to_owned);
-        // Text that is not Unicode is no settings text either: it stays as it is.
-        let own = own.as_deref().map_or(Some("{}"), OsStr::to_str);
-        if let Some(content) = switches.write(settings, own.unwrap_or_default()) {
-            env.set(CONTENT, content);
-        }
-    }
+    let content = env
+        .get(OsStr::new(CONTENT))
+        .map_or(Some("{}"), OsStr::to_str)
+        .and_then(|own| switches.write(own))
+        .ok_or(Refusal::Unreadable)?;
+    env.set(CONTENT, content);
     if !switches.free {
         env.set(NO_FREE_MODELS, "1");
     }
@@ -281,6 +285,7 @@ fn settle(plan: &mut LaunchPlan, switches: &Switches) {
             .map(|name| name.to_string_lossy())
             .collect::<Vec<_>>()
     );
+    Ok(())
 }
 
 pub(crate) fn write_tool_plugin(platform: &Platform, dir: &Path) -> io::Result<()> {
@@ -401,17 +406,36 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_launch_keeps_the_persons_own_content_beside_what_is_off() {
-        let root = tempfile::tempdir().unwrap();
+    fn planned(root: &Path, model: &str, env: Environment) -> LaunchPlan {
         let account = LaunchAccount {
             account_id: "account".into(),
             resolved_by: ResolvedBy::Explicit,
             kind: AccountKind::Subscription,
-            program: root.path().join("opencode2"),
-            home: Some(root.path().join("account")),
+            program: root.join("opencode2"),
+            home: Some(root.join("account")),
             client_version: Some("2.4.1".into()),
         };
+        let request = LaunchRequest {
+            terminal_id: "terminal",
+            role_id: "role",
+            generation: 1,
+            cwd: root,
+            owner_home: root,
+            account: &account,
+            resume: None,
+            model: Some(model),
+            effort: None,
+            prompt: Some("the person's text"),
+            title: "Fixture",
+            forwarder: root,
+            generation_dir: root,
+        };
+        launch(request, env, 1000).unwrap()
+    }
+
+    #[test]
+    fn a_launch_keeps_the_persons_own_content_beside_what_is_off() {
+        let root = tempfile::tempdir().unwrap();
         let own = r#"{"username": "made-up", "plugins": ["made-up-plugin"]}"#;
         for (model, free) in [("standin/chosen", false), ("opencode/made-up-free", true)] {
             let mut env = Environment::new();
@@ -419,26 +443,7 @@ mod tests {
             // No other setting of OpenCode's own passes from the person's environment.
             env.set("OPENCODE_CONFIG_DIR", "/made/up");
             env.set(NO_FREE_MODELS, "0");
-            let mut plan = launch(
-                LaunchRequest {
-                    terminal_id: "terminal",
-                    role_id: "role",
-                    generation: 1,
-                    cwd: root.path(),
-                    owner_home: root.path(),
-                    account: &account,
-                    resume: None,
-                    model: Some(model),
-                    effort: None,
-                    prompt: Some("the person's text"),
-                    title: "Fixture",
-                    forwarder: root.path(),
-                    generation_dir: root.path(),
-                },
-                env,
-                1000,
-            )
-            .unwrap();
+            let mut plan = planned(root.path(), model, env);
             // A client sends `--prompt` before it knows its models.
             assert!(plan.spec.args.is_empty());
             assert_eq!(plan.managed_prompt.as_deref(), Some("the person's text"));
@@ -446,7 +451,7 @@ mod tests {
 
             let pick = Model::picked(Some(model), None).unwrap();
             let settings = files::read(&plan.spec.env, root.path()).settings();
-            settle(&mut plan, &settings.switches(pick.as_ref()));
+            settle(&mut plan, &settings.switches(pick.as_ref())).unwrap();
             let set = |name: &str| plan.spec.env.get(OsStr::new(name));
             let content: Value =
                 serde_json::from_str(set(CONTENT).unwrap().to_str().unwrap()).unwrap();
@@ -471,6 +476,33 @@ mod tests {
                 Some(json!({"plugins": [root.path().join(TOOL_PLUGIN_DIR)]}))
             );
             assert_eq!(plan.generation.session_model, None);
+        }
+    }
+
+    /// In ADE's own file the project's would turn automations on again.
+    #[test]
+    fn a_launch_with_content_ade_cannot_read_is_refused_before_any_server_starts() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("opencode.json"),
+            r#"{"automations": true}"#,
+        )
+        .unwrap();
+        let settled = |own: &str| {
+            let mut env = Environment::new();
+            env.set(CONTENT, own);
+            let mut plan = planned(root.path(), "standin/chosen", env);
+            server::settle(&mut plan, None).map(|()| plan)
+        };
+        for own in ["{\"open", "[]", "{\"depth\": {env:MADE_UP}}"] {
+            assert!(matches!(settled(own), Err(Refusal::Unreadable)), "{own}");
+        }
+        // An empty variable holds nothing of the person's.
+        for own in ["", " \n"] {
+            let plan = settled(own).unwrap_or_else(|refusal| panic!("{own:?}: {refusal:?}"));
+            let content = plan.spec.env.get(OsStr::new(CONTENT)).unwrap();
+            let content: Value = serde_json::from_str(content.to_str().unwrap()).unwrap();
+            assert_eq!(content["automations"], false);
         }
     }
 

@@ -32,6 +32,8 @@ const texts = {
       "OpenCode не нашёл модель. Проверьте вход и настройки OpenCode или выберите другую модель.",
     unconfirmed:
       "OpenCode не подтвердил модель standin/preset. Агент не запущен, текст не отправлен. Попробуйте ещё раз.",
+    unreadable:
+      "adehq не запустил OpenCode: не удалось прочитать его настройки в переменной окружения OPENCODE_CONFIG_CONTENT. Исправьте её значение или уберите переменную, затем перезапустите ядро adehq.",
     picked:
       "Агент продолжил на модели standin/preset, выбранной в adehq. До перезапуска работала standin/other.",
     set: "Агент продолжил на модели standin/preset из настроек OpenCode. До перезапуска работала standin/other.",
@@ -45,6 +47,8 @@ const texts = {
       "OpenCode did not find the model. Check OpenCode's sign-in and settings, or choose another model.",
     unconfirmed:
       "OpenCode did not confirm the model standin/preset. The agent was not started and no text was sent. Try again.",
+    unreadable:
+      "adehq did not start OpenCode: it could not read its settings in the environment variable OPENCODE_CONFIG_CONTENT. Correct the value or remove the variable, then restart the adehq core.",
     picked:
       "The agent went on with standin/preset, picked in adehq. Before the restart it ran on standin/other.",
     set: "The agent went on with standin/preset from OpenCode's settings. Before the restart it ran on standin/other.",
@@ -99,6 +103,7 @@ describe.each(["ru", "en"] as const)(
       // The model came from the person's settings, and a failed handover does not keep its name.
       ["opencode_model_not_found", null, words.unnamed],
       ["opencode_model_not_confirmed", "standin/preset", words.unconfirmed],
+      ["opencode_content_unreadable", null, words.unreadable],
     ] as const)("%s with the model %s", async (what, model, line) => {
       const { CoreError, describeError, failureLines, strings } =
         await load(lang);

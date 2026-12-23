@@ -718,9 +718,9 @@ The model that a resumed session had is not one of them: the client may have put
 
 **One server per launch, the one the tab keeps.** OpenCode joins its settings from many places, and only its server knows the result. ADE starts none for a question: a server that takes over the account's scheduler wakes the sessions where a message of an automation waits, whatever its settings say (2.4.1 and 2.5.1, `rewake`), and one that ends within seconds would cut such a turn short. A launch goes in these steps:
 
-1. *In the plan step, before a relaunch or replace of one account stops the running agent.* A role whose server runs in the same folder and account is asked: does it find a model by the rule, and does it list it; without a pick, also whether it lists the one the strongest file names. A model of OpenCode's own is not looked up there, since that server can run without the free ones. A server whose own launch had a pick is not asked about a launch without one, since it shows that pick among its settings. Without a server to ask ADE reads the settings files itself, for three questions only: does any name a model for a new session, does any name a model of OpenCode's own, does any name an image or a video model.
+1. *In the plan step, before a relaunch or replace of one account stops the running agent.* A role whose server runs in the same folder and account is asked: does it find a model by the rule, and does it list it; without a pick, also whether it lists the one the strongest file names. A model of OpenCode's own is not looked up there, since that server can run without the free ones. A server whose own launch had a pick is not asked about a launch without one, since it shows that pick among its settings. Without a server to ask ADE reads the settings files itself, for two questions only: does any name a model for a new session, does any name a model of OpenCode's own. It also refuses here what it cannot make safe: a text in `OPENCODE_CONFIG_CONTENT` that it cannot read.
 2. *The tab's own server starts*, and ADE reads from it the settings as OpenCode joined them (`GET /api/config`), the agents (`GET /api/agent`, once the plugins are up) and the models (`GET /api/model`), and takes the model by the rule.
-3. *ADE writes it into its own settings file* (`OPENCODE_CONFIG`), which OpenCode watches and reads again by itself, and waits until the server shows it: the file with the model, the title's model on its agent, and no tool whose model is missing. Then the model that the strongest file names has to be the server's default one (`GET /api/model/default`). It is not when that model is gone, and then a new session or another agent inside the client would get the first model on the list.
+3. *ADE writes it into its own settings file* (`OPENCODE_CONFIG`), which OpenCode watches and reads again by itself, and waits until the server shows it: the file with the model, and the title's model on its agent. Then the model that the strongest file names has to be the server's default one (`GET /api/model/default`). It is not when that model is gone, and then a new session or another agent inside the client would get the first model on the list.
 4. *Only then* the session gets the model, the client starts, and the first message goes.
 
 | Refusal | When | Answer |
@@ -728,6 +728,7 @@ The model that a resumed session had is not one of them: the client may have put
 | no model | step 1 or 2: none of the three names one | `unsupported`, `what` and `reason` `opencode_model_not_chosen` |
 | not found | step 1 or 2: the server does not list the model within 10 s. Step 3: the same for the model the strongest file names | `unsupported`, `what` and `reason` `opencode_model_not_found`, `model` its name |
 | not confirmed | step 3: the server does not show it within 10 s | `unsupported`, `what` and `reason` `opencode_model_not_confirmed`, `model` its name |
+| settings not read | step 1: the person's environment has an `OPENCODE_CONFIG_CONTENT` that is no JSON object, comments and trailing commas allowed | `unsupported`, `what` and `reason` `opencode_content_unreadable`. The words name the variable and never its value |
 | no answer | the server does not start, or does not answer as the pinned versions do | `spawn_failed`, `platform_code: "opencode_server"` |
 
 No refusal sends any text. One of step 1 starts nothing and leaves a running agent alone. One of step 2 or 3 ends the tab's new server, and a relaunch has stopped the old one by then. Every launch passes there: a start from the window, from the command line or by an agent, a relaunch, a move, a handover and a recovery.
@@ -736,8 +737,7 @@ No refusal sends any text. One of step 1 starts nothing and leaves a running age
 
 - a file that ADE cannot read counts as one that names a model, so the server decides;
 - a model that is named only where ADE does not look: the launch is refused as one without a model until the person picks it in ADE, unless the role's server runs;
-- a model of OpenCode's own that is named only there: the free models are off, and the launch says that the model was not found until it is picked in ADE;
-- an image or a video model that is named only there: the tool stays off.
+- a model of OpenCode's own that is named only there: the free models are off, and the launch says that the model was not found until it is picked in ADE.
 
 **What a launch passes.**
 
@@ -747,13 +747,12 @@ No refusal sends any text. One of step 1 starts nothing and leaves a running age
 | `agents.title.model` | ADE's settings file, unless the person set one or switched the titles off | OpenCode names conversations with the provider's small model |
 | the first prompt | `POST /api/session/{id}/prompt`, after the client has started; not `--prompt` | a client sends `--prompt` before it has all models listed |
 | `OPENCODE_DISABLE_FREE_MODELS=1` | the environment, unless a model of `opencode` or `opencode-go` was chosen in ADE or stands in the settings | nothing is left that OpenCode could fall back to without a sign-in |
-| `experimental.image_generate` and `experimental.video_generate`: `false` | `OPENCODE_CONFIG_CONTENT`, each unless the settings name a model for it | without one the tool picks a model itself |
-| `-opencode.tool.image-generate`, `-opencode.tool.video-generate` in `plugins` | ADE's settings file, each when the model it names is not listed | when the named one is missing, the tool picks another |
+| `experimental.image_generate` and `experimental.video_generate`: `false` | `OPENCODE_CONFIG_CONTENT`, always | both tools take another model than the one the settings name: when that one is missing, when the agent names one in its call, and the image tool also when the picture it was given needs it. In `packages/core/src/tool/plugin/`, 2.4.1 / 2.5.1: the call's own `model` in `video-generate.ts:76` (both), taken at `:306` / `:345`, and in `image-generate.ts:59` / `:64`, taken at `:265` / `:270`; the next video model for a missing one in `video-generate.ts:203-207` / `:249-253` |
 | `automations: false` | `OPENCODE_CONFIG_CONTENT`, always | one server of an account runs the automations of all its projects, and ADE ends it with its tab, in the middle of a turn that nobody sees |
 | `-opencode.tool.artifact` in `plugins` | `OPENCODE_CONFIG_CONTENT`, always | the tools publish files to OpenCode Console, 2.4.1 without a question and 2.5.1 without one under full access. Off until the person can allow it in ADE |
 | `-opencode.tool.classify` in `plugins` | `OPENCODE_CONFIG_CONTENT`, always | 2.5.1's `classify` sends text to a model it picks, and it has no setting for the model. It stays off until it has one. 2.4.1 has no such tool |
 
-`OPENCODE_CONFIG_CONTENT` is above every settings file of the person, the project's included, and only an organization's managed settings are above it. When the person's environment already has it, ADE keeps its text and adds the lines above after it. When ADE cannot read that text it leaves it as it is and puts the switches into its own settings file, which a project's file outranks.
+`OPENCODE_CONFIG_CONTENT` is above every settings file of the person, the project's included, and only an organization's managed settings are above it. When the person's environment already has it, ADE keeps its text and adds the lines above after it. An empty one counts as none, in OpenCode too. When ADE cannot read the text, the launch is refused before any server starts: in every other place a project's file could turn the switches on again. ADE takes the variable from the login environment, which it reads once on Linux and macOS, so a corrected value counts after a restart of the core.
 
 **The first message.** It is sent once. When OpenCode does not confirm it within 18 s, the role has the error "OpenCode did not confirm the first message", and ADE does not send it again, since OpenCode may have taken it.
 
@@ -763,7 +762,7 @@ No refusal sends any text. One of step 1 starts nothing and leaves a running age
 
 **A session that goes on with another model says so.** A launch that takes a session up compares its model with the one the session last ran on, in whichever tab, from the stored record of that launch (`session_model`). When the two differ, `Terminal.agent.model_change` names both and whether the new one was picked in ADE, and the role says it in one line, after a restart, a move and a recovery alike. A variant alone is no change. The line goes once the client changes the model again.
 
-**What is left to OpenCode.** The image tool takes another model than the named one when the picture it was given needs it, and the agent can name a model in the tool's call. An organization's settings file stands above every other, so one with `automations: true` turns them on again. A server that takes over the scheduler also wakes the sessions where a message of an automation waits without looking at the switch. In an account's folder no such message can wait, since no role makes or runs an automation, unless the person used that folder with OpenCode before.
+**What is left to OpenCode.** An organization's settings file stands above every other, so one with `automations: true` or an image model turns that on again. A server that takes over the scheduler also wakes the sessions where a message of an automation waits without looking at the switch. In an account's folder no such message can wait, since no role makes or runs an automation, unless the person used that folder with OpenCode before.
 
 **The database is the account's own.** ADE gives OpenCode the folders `config`, `data`, `cache` and `state` of the account's folder, and the database is in `data`. An account whose folder is the client's default one starts no role of OpenCode 2. So a role shares no database with the OpenCode that the person runs, unless they themselves run it with the four XDG variables on the same four folders of an account.
 
