@@ -1,0 +1,155 @@
+name: real opencode
+
+# ADE-537: the official OpenCode 2 builds that ADE pins, started, stopped, killed and resumed by
+# ADE's own adapter. The model provider is a local stand-in (aimock, MIT), so there is no account,
+# no sign-in, no key and nothing to pay. The network is used for the downloads and the build; the
+# cases themselves run in a network namespace that has only loopback. Not part of the merge gate:
+# it runs by hand and on pushes that change the OpenCode code, the pins or the case file.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths:
+      - crates/ade-core/src/agents/opencode.rs
+      - crates/ade-core/src/agents/opencode/**
+      - crates/ade-core/src/agents/role_profile.rs
+      - crates/ade-core/src/clients.rs
+      - crates/ade-core/tests/opencode_real.rs
+      - .github/workflows/opencode-real.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-real-opencode-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  real-opencode:
+    name: OpenCode ${{ matrix.version }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The digests of opencode-linux-x64.tar.gz in the vendor's own release records.
+        include:
+          - version: "2.4.1"
+            sha256: 9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47
+          - version: "2.5.1"
+            sha256: 44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that both of ADE's pins are run here
+        run: grep -F 'matches!(version.trim(), "2.4.1" | "2.5.1")' crates/ade-core/src/agents/opencode.rs
+
+      - name: Download the official build and the stand-in
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/opencode" "$RUNNER_TEMP/aimock"
+          get() {
+            curl --fail --location --silent --show-error --retry 3 --proto '=https' "$1" -o "$2" || {
+              echo "::error title=Download failed::$1 could not be fetched. Nothing about ADE or OpenCode was checked."
+              exit 1
+            }
+          }
+          get "https://github.com/anomalyco/opencode/releases/download/v$VERSION/opencode-linux-x64.tar.gz" \
+            "$RUNNER_TEMP/opencode.tar.gz"
+          get https://registry.npmjs.org/@copilotkit/aimock/-/aimock-1.62.0.tgz "$RUNNER_TEMP/aimock.tgz"
+
+      - name: Check the pinned hashes
+        env:
+          SHA256: ${{ matrix.sha256 }}
+          AIMOCK_SHA512: oggjCqQKl2u9/Ps5WNWLpj27txUHsEJBaMPdyBTdjd4wug7hWfgEPZJBR+mRJcmwEvqKcztyxDacIboHjCw7Jw==
+        run: |
+          echo "$SHA256  $RUNNER_TEMP/opencode.tar.gz" | sha256sum --check --strict
+          have=$(openssl dgst -sha512 -binary "$RUNNER_TEMP/aimock.tgz" | base64 --wrap=0)
+          [[ $have == "$AIMOCK_SHA512" ]] || { echo '::error title=Wrong hash::aimock is not the pinned package'; exit 1; }
+          tar -xzf "$RUNNER_TEMP/opencode.tar.gz" -C "$RUNNER_TEMP/opencode" opencode
+          tar -xzf "$RUNNER_TEMP/aimock.tgz" -C "$RUNNER_TEMP/aimock" --strip-components=1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      # Restored here and saved only by gate.yml on main (see there).
+      - name: Name the package cache entry
+        id: packages
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh package-key build
+
+      - name: Restore the Ubuntu packages
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+
+      - name: Install pinned Bun and the build libraries
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      # The core embeds the built web interface, so it must exist before the core compiles.
+      - name: Build the web assets
+        run: bun run build
+
+      # ADE offers OpenCode only after this check is green, so the check switches it on in its own
+      # checkout. It does nothing once the product has it on.
+      - name: Switch OpenCode on in this checkout
+        run: |
+          sed -i 's/launch_available: false/launch_available: true/' crates/ade-core/src/clients.rs
+          git diff --stat
+
+      - name: Build the core and the cases
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --test opencode_real --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          cases=$(jq -r 'select(.target.name? == "opencode_real" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          [[ -x $cases ]]
+          echo "CASES=$cases" >> "$GITHUB_ENV"
+
+      # 2.5.1 can keep a request from --auto by an organization's policy, which it reads from here.
+      - name: Install the policy of a made-up organization
+        if: matrix.version == '2.5.1'
+        run: |
+          sudo mkdir -p /etc/opencode
+          echo '{"policies":[{"action":"experimental.tool.auto","resource":"read:guarded.txt","effect":"deny"}]}' |
+            sudo tee /etc/opencode/opencode.json
+
+      - name: Run the cases without a network
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
+          cat > "$RUNNER_TEMP/cases.sh" <<'EOF'
+          set -euo pipefail
+          if curl --silent --max-time 5 https://github.com > /dev/null; then
+            echo '::error title=Wrong setup::the cases can reach the network'
+            exit 1
+          fi
+          have=$(HOME="$RUNNER_TEMP/first-home" "$ADE_OPENCODE" --version)
+          echo "the build says: $have"
+          [[ $have == "$ADE_OPENCODE_VERSION" ]]
+          cd crates/ade-core
+          "$CASES" --ignored --nocapture --test-threads=3
+          EOF
+          sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
+            CI=true HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
+            CASES="$CASES" RUST_BACKTRACE=1 \
+            ADE_OPENCODE="$RUNNER_TEMP/opencode/opencode" ADE_OPENCODE_VERSION="$VERSION" \
+            ADE_AIMOCK="$RUNNER_TEMP/aimock/dist/cli.js" \
+            bash "$RUNNER_TEMP/cases.sh"

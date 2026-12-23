@@ -206,13 +206,14 @@ fn refuse_go_on_arguments(args: &RelaunchArgs) -> Result<()> {
     }
 }
 
-/// OpenCode has no way to pass a profile that ADE has seen work, so a request that sets one for it
-/// is refused. A clear is not (control.md 4.1).
+/// A client that is switched off (OpenCode today) takes no profile, so a request that sets one for
+/// it is refused. A clear is not (control.md 4.1).
 pub(super) fn refuse_profile_client(
     profile: Option<RoleProfileInput>,
     client: AccountClient,
 ) -> Result<()> {
-    if client == AccountClient::OpenCode2 && profile.is_some_and(RoleProfileInput::sets_a_value) {
+    if !client.definition().launch_available && profile.is_some_and(RoleProfileInput::sets_a_value)
+    {
         return Err(error(
             ErrorCode::Unsupported,
             "The answer language and full access are not available for OpenCode yet",

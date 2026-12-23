@@ -27,6 +27,7 @@ use super::claude::{Generation, LaunchPlan, LaunchRequest, LaunchedGeneration};
 pub(crate) const SETTINGS: &str = "opencode-settings.json";
 pub(crate) const TOOL_PLUGIN_DIR: &str = "opencode-tool-environment";
 const TOOL_PLUGIN: &str = "opencode-tool-environment/index.ts";
+const LANGUAGE_RULE: &str = "opencode-language.md";
 const TEMP: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
 const PASSWORD: &str = "OPENCODE_PASSWORD";
 
@@ -277,8 +278,30 @@ pub(crate) fn write_tool_plugin(platform: &Platform, dir: &Path) -> io::Result<(
     .map_err(|_| io::Error::other("could not write the OpenCode tool environment plugin"))
 }
 
-pub(crate) fn generated_files() -> [PathBuf; 2] {
-    [PathBuf::from(SETTINGS), PathBuf::from(TOOL_PLUGIN)]
+/// Name a rule file of this generation beside the owner's own instructions: OpenCode joins the
+/// lists of all its settings files, so nothing of the owner's is replaced.
+pub(crate) fn answer_in(plan: &mut LaunchPlan, language: &str) -> bool {
+    let Some(rule) = plan
+        .spec
+        .env
+        .get(OsStr::new("OPENCODE_CONFIG"))
+        .map(|settings| Path::new(settings).with_file_name(LANGUAGE_RULE))
+    else {
+        return false;
+    };
+    let Some(settings) = plan.settings.as_mut().and_then(Value::as_object_mut) else {
+        return false;
+    };
+    settings.insert("instructions".into(), json!([rule]));
+    plan.texts.push((
+        LANGUAGE_RULE.into(),
+        format!("Always answer in {language}.\n"),
+    ));
+    true
+}
+
+pub(crate) fn generated_files() -> [PathBuf; 3] {
+    [SETTINGS, TOOL_PLUGIN, LANGUAGE_RULE].map(PathBuf::from)
 }
 
 #[cfg(test)]
