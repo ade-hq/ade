@@ -406,7 +406,6 @@ impl Service {
             return receipt;
         };
         let paths = self.platform.paths.as_ref();
-        let config = &paths.dirs().config;
         // The file may be in place already when only the note about it was lost.
         let in_force = rules::Current::read(self, store).in_force(rules.policy.revision());
         let published = if in_force {
@@ -414,7 +413,7 @@ impl Service {
         } else {
             staged
                 .map_or_else(|| pick::stage(paths, &rules.policy), Ok)
-                .and_then(|staged| staged.publish(config, store, &rules.expected))
+                .and_then(|staged| staged.publish(paths, store, &rules.expected))
         };
         result.state = match published {
             Ok(()) => ImportedRulesState::Saved,

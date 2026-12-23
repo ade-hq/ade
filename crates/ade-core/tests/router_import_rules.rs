@@ -54,10 +54,11 @@ impl Shells for ShellPath {
     }
 }
 
-type Step = Box<dyn FnOnce() -> Result<(), PlatformError> + Send>;
+type Step = Box<dyn FnOnce(&Path) -> Result<(), PlatformError> + Send>;
 
-/// Runs a step when the new policy file is there, which in a confirmation is before the store
-/// commits. Other files are written meanwhile, such as the daily backup of a core that starts.
+/// Runs a step with the new policy file when it is there, which in a confirmation is before the
+/// store commits. Other files are written meanwhile, such as the daily backup of a core that
+/// starts.
 struct OnStage {
     paths: Arc<dyn Paths>,
     step: Arc<Mutex<Option<Step>>>,
@@ -122,7 +123,7 @@ impl Paths for OnStage {
         if name.starts_with(".pick-policy-")
             && let Some(step) = self.step.lock().unwrap().take()
         {
-            step()?;
+            step(path)?;
         }
         Ok(file)
     }
@@ -417,7 +418,7 @@ impl Fixture {
         (*policy).clone()
     }
 
-    fn on_stage(&self, step: impl FnOnce() -> Result<(), PlatformError> + Send + 'static) {
+    fn on_stage(&self, step: impl FnOnce(&Path) -> Result<(), PlatformError> + Send + 'static) {
         *self.on_stage.lock().unwrap() = Some(Box::new(step));
     }
 
@@ -928,7 +929,7 @@ fn a_damaged_policy_file_takes_no_rule() {
 fn a_policy_file_that_cannot_be_written_stops_the_whole_import() {
     let mut fixture = Fixture::new();
     let shown = fixture.rules(&router_rules(), &json!({}), &take(&["fable"]));
-    fixture.on_stage(|| {
+    fixture.on_stage(|_| {
         Err(PlatformError::Io {
             op: "write a file",
             source: std::io::Error::other("full"),
@@ -952,22 +953,31 @@ fn a_policy_file_that_cannot_be_written_stops_the_whole_import() {
 #[test]
 fn the_same_confirmation_writes_the_rules_that_were_left_out() {
     let mut fixture = Fixture::new();
+    let own = own_policy(Effort::Low);
+    fixture.save_policy(&own);
     let shown = fixture.rules(&router_rules(), &json!({}), &take(&["fable"]));
-    let target = fixture.policy.clone();
-    fixture.on_stage(move || {
-        fs::create_dir(target).unwrap();
-        Ok(())
-    });
+    let taken = fixture.root.path().join("taken");
     for _ in 0..2 {
+        let to = taken.clone();
+        fixture.on_stage(move |file| {
+            fs::rename(file, to).unwrap();
+            Ok(())
+        });
         let done = fixture.confirm(&shown);
         assert_eq!(done["roles"], 1, "{done}");
+        // An edited policy would be `changed`, and the new file was whole: the rename failed.
         assert_eq!(done["rules"], json!({"count":1, "state":"not_saved"}));
+        let whole = ActivePolicy::parse(&fs::read(&taken).unwrap()).unwrap();
+        assert!(whole.owner.allow_fable);
+        fs::remove_file(&taken).unwrap();
+        assert_eq!(fs::read(&fixture.policy).unwrap(), own);
     }
     assert_eq!(fixture.written().0, 1);
-    fs::remove_dir(&fixture.policy).unwrap();
     for _ in 0..2 {
         assert_eq!(fixture.confirm(&shown)["rules"]["state"], "saved");
-        assert!(fixture.saved_policy().owner.allow_fable);
+        let saved = fixture.saved_policy();
+        assert!(saved.owner.allow_fable);
+        assert_eq!(saved.owner.effort_ceiling, Effort::Low);
     }
     assert_eq!(fixture.written(), (1, 1, vec!["pick-policy.json".into()]));
 }
@@ -989,7 +999,7 @@ fn a_policy_file_edited_meanwhile_keeps_its_bytes() {
     let shown = fixture.rules(&router_rules(), &json!({}), &take(&["fable"]));
     let edited = own_policy(Effort::Medium);
     let (target, bytes) = (fixture.policy.clone(), edited.clone());
-    fixture.on_stage(move || {
+    fixture.on_stage(move |_| {
         fs::write(target, bytes).unwrap();
         Ok(())
     });

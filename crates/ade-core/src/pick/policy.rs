@@ -551,10 +551,11 @@ impl StagedPolicy {
     /// Put the policy in force. A file edited since `expected` was read keeps its bytes.
     pub(crate) fn publish(
         self,
-        config: &Path,
+        paths: &dyn ade_platform::Paths,
         store: &Store,
         expected: &Revision,
     ) -> Result<(), PublishError> {
+        let config = &paths.dirs().config;
         let current = match for_edit(config, store).map_err(|_| PublishError::Io)? {
             Ok(policy) => policy.revision,
             Err((_, revision)) => revision,
@@ -562,7 +563,10 @@ impl StagedPolicy {
         if current != *expected {
             return Err(PublishError::Changed(current));
         }
-        fs::rename(&self.0, config.join(POLICY_FILE)).map_err(|_| PublishError::Io)
+        fs::rename(&self.0, config.join(POLICY_FILE)).map_err(|_| PublishError::Io)?;
+        // Keeps the rename through a power loss. A failure is no error: the policy is in force already.
+        let _ = paths.sync_dir(config);
+        Ok(())
     }
 }
 

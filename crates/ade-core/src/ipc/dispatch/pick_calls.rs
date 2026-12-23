@@ -613,7 +613,7 @@ fn apply_replacement(
             return Err(stale(&current));
         }
         pick::stage(paths, &replacement.policy)
-            .and_then(|staged| staged.publish(dir, store, &replacement.expected))
+            .and_then(|staged| staged.publish(paths, store, &replacement.expected))
             .map_err(|problem| match problem {
                 pick::PublishError::Io => policy_io(),
                 pick::PublishError::Changed(current) => stale(&current),

@@ -185,7 +185,7 @@ word (ADE-552).
 accounts the store has. The confirmation checks the sources, the store and the revision of the
 policy file against the preview, applies the store's part in an open transaction, checks the new policy
 against it, and writes and syncs a temporary file beside `pick-policy.json`. Then the store commits,
-and the temporary file is renamed over the policy file.
+and the temporary file is renamed over the policy file and the folder is synced.
 
 - When the temporary file cannot be written (a full disk, a closed folder), the transaction is rolled
   back, nothing is saved and the reason is `rules_not_written`.
