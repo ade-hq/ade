@@ -28,7 +28,7 @@ fn granted(welcome: &Value, op: &str) -> bool {
         .as_array()
         .unwrap()
         .iter()
-        .any(|grant| grant["op"] == op)
+        .any(|grant| grant["ops"].as_array().unwrap().contains(&json!(op)))
 }
 
 fn folder(core: &Core, project: &str) -> String {
