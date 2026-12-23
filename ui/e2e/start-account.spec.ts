@@ -2767,3 +2767,29 @@ for (const width of [390, 1440]) {
       await expect(waitingRow(page, "ru", role).model).toHaveText(words);
   });
 }
+
+// ADE-605: the line of the next account names the model as the menu under it does. An id without a
+// name of its own stays an id.
+for (const [id, name] of [
+  ["claude-opus-5-6", "Claude Opus 5.6"],
+  ["claude-private-1", "claude-private-1"],
+] as const)
+  test(`The next account's line names the model ${id} as the menu does`, async ({
+    page,
+  }) => {
+    const gives = {
+      ...claudeByPlan,
+      next: { ...claudeByPlan.next!, model: id },
+    };
+    const view = await open(page, "ru", 1440, {
+      previews: { ...byPlan, new: gives },
+      accounts: everyAccount,
+    });
+    const line = page.locator(".account-plan-status p", {
+      hasText: catalogs.ru.accounts.plan.next,
+    });
+    await expect(line).toContainText(`${claude.label} · ${name} · `);
+    await expect(line.getByTitle(id, { exact: true })).toHaveText(name);
+    await view.openMenu();
+    await expect(view.menu.getByText(`${name}.`)).toBeVisible();
+  });
