@@ -1365,6 +1365,103 @@ mod tests {
         );
     }
 
+    /// OpenCode keeps its sessions in the account's database, so a resume has no file to find.
+    #[test]
+    fn an_opencode_session_is_resumed_without_a_file_and_counted_once() {
+        use crate::{
+            claude::{LaunchAccount, LaunchRequest},
+            wire::{
+                accounts::{AccountKind, ResolvedBy},
+                agents::{AdapterBoundBy, AdapterTokens},
+            },
+        };
+
+        let mut fixture = fixture();
+        let root = fixture.root.path().canonicalize().unwrap();
+        let session = AdapterSession {
+            client: AccountClient::OpenCode2,
+            id: Some("ses_d5bff689fffeD80tR5rCZwq9ZS".into()),
+            bound_by: Some(AdapterBoundBy::Launch),
+            verification: AdapterVerification::Verified,
+            resumable: true,
+            bound_at: None,
+        };
+        let plan = |generation, resume| {
+            let request = LaunchRequest {
+                terminal_id: TERMINAL,
+                role_id: ROLE,
+                generation,
+                cwd: &root,
+                owner_home: &root,
+                account: &LaunchAccount {
+                    account_id: "account-one".into(),
+                    resolved_by: ResolvedBy::Explicit,
+                    kind: AccountKind::Subscription,
+                    program: root.join("opencode"),
+                    home: Some(root.join("account")),
+                    client_version: Some("2.5.1".into()),
+                },
+                resume,
+                model: None,
+                effort: None,
+                prompt: None,
+                title: "Agent",
+                forwarder: &root.join("ade-core"),
+                generation_dir: &root.join("generation"),
+            };
+            let client = AccountClient::OpenCode2.definition();
+            let env = ade_platform::Environment::new();
+            client.adapter.launch(request, env, 0).unwrap()
+        };
+        let answer = |id: &str| UsageRecord {
+            id: id.into(),
+            model: "standin/preset".into(),
+            hour: 0,
+            at: 1000,
+            tokens: AdapterTokens {
+                input_tokens: 12,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                output_tokens: 5,
+                reasoning_tokens: Some(0),
+            },
+        };
+        let id = session.id.as_deref().unwrap();
+        let store = &mut fixture.store;
+        store.put_claude_plan(TERMINAL, &plan(1, None)).unwrap();
+        store
+            .write_opencode_usage(TERMINAL, 1, id, &[answer("msg_first")])
+            .unwrap();
+        store
+            .connection
+            .execute_batch(&format!(
+                "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                   core_instance, started_at, launch)
+                   VALUES ('{TERMINAL}', 2, 'running', 'boot', 'session', '/', 'core', 2000, '{{}}');
+                 UPDATE terminals SET generation = 2 WHERE id = '{TERMINAL}';"
+            ))
+            .unwrap();
+
+        let resumed = store.put_claude_plan(TERMINAL, &plan(2, Some(&session)));
+        assert!(resumed.is_ok(), "the resume is refused: {resumed:?}");
+        let state = store.claude_generation(TERMINAL, 2).unwrap().unwrap();
+        assert_eq!(state.binding.session_mode, AdapterSessionMode::Resume);
+        assert_eq!(state.binding.session.id.as_deref(), Some(id));
+        // The server lists the whole session, the answers of the generation before included.
+        store
+            .write_opencode_usage(
+                TERMINAL,
+                2,
+                id,
+                &[answer("msg_first"), answer("msg_second")],
+            )
+            .unwrap();
+        for generation in [1, 2] {
+            let usage = store.generation_usage(TERMINAL, Some(generation)).unwrap();
+            assert_eq!(usage, Some(answer("").tokens), "generation {generation}");
+        }
+    }
+
     fn generation() -> Generation {
         let binding = AdapterBinding {
             role_id: ROLE.into(),
