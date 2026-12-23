@@ -129,6 +129,18 @@ describe("the refusal of a target", () => {
     );
   });
 
+  test("a slowed account says until when, and only when that is known", () => {
+    const text = strings.terminal.role;
+    const until = "2026-12-10T10:00:00.000Z";
+    expect(moveSkipText("slowed", until)).toBe(text.moveSkippedSlowed(until));
+    expect(moveSkipText("slowed", until)).toMatch(
+      /остаток сохранён до |the rest is kept until /,
+    );
+    expect(moveSkipText("slowed")).toMatch(
+      /^(Лимит этого аккаунта на исходе, остаток сохранён\.|This account is close to its limit, and the rest is kept\.)$/,
+    );
+  });
+
   test("a move by hand to an account without the approval says what to do", () => {
     const said = moveErrorText("move_not_supported", {
       reason: "codex_trust_pending",

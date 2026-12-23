@@ -766,6 +766,29 @@ async fn a_closed_gate_refuses_the_restart_and_leaves_the_agent_as_it_is() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_the_plan_moved_off_the_chosen_account_goes_on_where_its_session_is() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    // The person chose the second account and the plan took the role off it. It has room again,
+    // and the wait is of the session on the first one.
+    super::choice::choose(&core, &role.id, &pair.second);
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    let (role, _line) = pressed(&core, &mut owner, role, &wait).await;
+    assert_home(&role.launch, &pair.first);
+    let store = core.service().store_handle().unwrap();
+    let chosen = store
+        .lock()
+        .unwrap()
+        .role_choice(role.id.as_str().unwrap())
+        .unwrap();
+    assert_eq!(chosen.map(|(_, account)| account), Some(pair.second.id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_line_of_a_restart_that_shows_up_nowhere_becomes_a_wait_of_its_own() {
     if !has_a_probe() {
         return;

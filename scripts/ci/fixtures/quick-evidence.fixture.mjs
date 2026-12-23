@@ -168,9 +168,10 @@ test("a docs-only result, missing job, skipped step or partial listing cannot re
   }
 });
 
-test("the quick job is green only when every unit job passed or the lane has none", () => {
+// `files` is the plan's word on changed browser files; only the quick lane asks for it.
+function quickPasses(lane, check, unit, files, browser) {
   const [{ run: script }] = jobsOf("quick").quick.steps;
-  const passes = (lane, check, unit) =>
+  return (
     spawnSync("bash", ["-e", "-c", script], {
       env: {
         ...process.env,
@@ -178,12 +179,39 @@ test("the quick job is green only when every unit job passed or the lane has non
         PLAN: "success",
         CHECK: check,
         UNIT: unit,
+        BROWSER_FILES: files,
+        BROWSER: browser,
       },
-    }).status === 0;
-  assert.ok(passes("quick", "success", "success"));
-  assert.ok(passes("docs", "skipped", "skipped"));
+    }).status === 0
+  );
+}
+
+test("the quick job is green only when every unit job passed or the lane has none", () => {
+  assert.ok(quickPasses("quick", "success", "success", "false", "skipped"));
+  assert.ok(quickPasses("docs", "skipped", "skipped", "", "skipped"));
   for (const unit of ["failure", "cancelled", "skipped", ""])
-    assert.ok(!passes("quick", "success", unit), unit);
+    assert.ok(!quickPasses("quick", "success", unit, "false", "skipped"), unit);
+});
+
+test("the quick job is green only when the browser job did what the plan said", () => {
+  const results = ["success", "failure", "cancelled", "skipped", ""];
+  for (const [files, green] of [
+    ["true", "success"],
+    ["false", "skipped"],
+    ["", undefined],
+  ])
+    for (const browser of results)
+      assert.equal(
+        quickPasses("quick", "success", "success", files, browser),
+        browser === green,
+        `files "${files}", browser "${browser}"`,
+      );
+  for (const browser of results)
+    assert.equal(
+      quickPasses("docs", "skipped", "skipped", "", browser),
+      browser === "skipped",
+      `docs, browser "${browser}"`,
+    );
 });
 
 test("the parts of the Rust tests cover each target once", () => {

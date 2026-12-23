@@ -679,6 +679,49 @@ export const en = {
       vendor_limit_unknown: "The account's current vendor limit is unknown.",
       account_held: "The account is on hold",
     } as Partial<Record<string, string>>,
+    /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
+    launchAccount: {
+      byPlan: (account: string) => `By the project plan: “${account}”`,
+      byPlanNone: "By the project plan: no account has room now",
+      newByPlan: (account: string) =>
+        `Starts on “${account}” by the project plan`,
+      newChosen: (account: string) =>
+        `Starts on “${account}”, the account you chose`,
+      chosenBlocked: (account: string, reason: string) =>
+        `You chose “${account}”, but ${reason}. Press to start by the plan or change the account.`,
+      same: (account: string) => `Continues on “${account}”`,
+      sameMoved: (account: string) =>
+        `Continues on “${account}”: the previous account has no room`,
+      sameChosen: (account: string) =>
+        `Continues on “${account}”, the account you chose`,
+      sameNotCarried: (account: string, chosen: string) =>
+        `Continues on “${account}”: this conversation cannot move to “${chosen}”. Your choice applies to the next new session.`,
+      refused: (account: string, reason: string) =>
+        `The agent did not start. You chose “${account}” for it, but ${reason}.`,
+      refusedRunning: (account: string, reason: string) =>
+        `The agent was not restarted and goes on as before. You chose “${account}” for it, but ${reason}.`,
+      reasons: {
+        limitUntil: (until: string) =>
+          `its subscription limit is used up until ${moment(until)}`,
+        limit: "its subscription limit is used up",
+        ceiling: "it reached the ceiling set for the subscription",
+        share: "the project used up its share of this subscription",
+        reserve: "it reached the limit set for the reserve list",
+        unread: "its remaining limit could not be read",
+        held: (until: string) => `it is on hold until ${moment(until)}`,
+        signedOut: "it is not signed in",
+        unavailable: "it is not available now",
+      },
+      startByPlan: (account: string) => `Start by the plan: “${account}”`,
+      startByPlanNote:
+        "This clears the account you chose. From then on the agent follows the project plan.",
+      planNoRoom: "The plan has no account with room now either.",
+      chooseAnother: "Choose another account",
+      changed: (from: string, to: string) =>
+        `The agent did not start: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
+      changedRunning: (from: string, to: string) =>
+        `The agent was not restarted and goes on as before: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
+    },
     /** ADE-489: a start that an account's hold refused. */
     held: {
       account: (until: string) =>
@@ -1374,10 +1417,13 @@ export const en = {
         billing_route_unknown: "Subscription billing could not be verified.",
         codex_trust_pending: `Codex has not approved ${appName}'s hooks in this account. Start an agent in it and trust the hooks when Codex asks.`,
         account_held: "This account is on hold.",
+        slowed: "This account is close to its limit, and the rest is kept.",
         unavailable: "This account is unavailable for the move.",
       } as Partial<Record<string, string>>,
       moveSkippedHeld: (until: string) =>
         `This account is on hold until ${moment(until)}.`,
+      moveSkippedSlowed: (until: string) =>
+        `This account is close to its limit, and the rest is kept until ${moment(until)}.`,
       moving: "Input to the terminal is closed while the move runs.",
       moveStep: {
         waiting_turn_end: "Moving: waiting for the end of the turn",

@@ -52,7 +52,7 @@ import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
 import type { RoleProfileValues } from "./role-permission";
-import { ErrorMessage, Progress, createAction } from "./parts";
+import { Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
 import {
@@ -63,6 +63,8 @@ import {
   UnreadMail,
   accountLimitLabel,
 } from "./RoleTabHeader";
+import type { AttemptedLaunch } from "./launch-account";
+import { StartError } from "./StartError";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
@@ -144,6 +146,13 @@ type ManagedLaunch =
       onSuccess?: (result: Result<"agent.start">) => void;
     }
   | { op: "agent.relaunch"; args: Args<"agent.relaunch"> };
+
+/** A replacement or its answer on its way to the core, or the last refusal. */
+type HandoverWork = {
+  running: boolean;
+  error?: unknown;
+  attempted?: Extract<AttemptedLaunch, { op: "agent.relaunch" }>;
+};
 
 type ManagedRefusal = {
   reason: "client_version" | "package_unavailable";
@@ -232,6 +241,10 @@ export function createProjectTerminals(
   >("creating");
   const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
   const [managedLaunch, setManagedLaunch] = createSignal<ManagedLaunch>();
+  // ADE-485: the last start or relaunch, which a refusal about its account offers to send again by
+  // the plan, and the role whose person then asked for another account.
+  const [attemptedLaunch, setAttemptedLaunch] = createSignal<AttemptedLaunch>();
+  const [accountAsked, setAccountAsked] = createSignal<string>();
   // ADE-506: only the starts a person makes here set it. Recovery, a move, a
   // handover, another agent and another window start agents without it.
   const [startedAgent, setStartedAgent] = createSignal<StartedAgent>();
@@ -423,6 +436,11 @@ export function createProjectTerminals(
     if (!connected || busy()) return;
     setAttemptedAgent(undefined);
     setManagedLaunch(undefined);
+    if (op === "agent.start" && "role" in args)
+      setAttemptedLaunch({ op, args, onSuccess });
+    else if (op === "agent.relaunch" && "session" in args)
+      setAttemptedLaunch({ op, args });
+    else setAttemptedLaunch(undefined);
     if (op === "agent.start" && "role" in args && args.managed) {
       setManagedLaunch({ op, args, onSuccess });
     } else if (
@@ -549,12 +567,9 @@ export function createProjectTerminals(
   // agent's pause or its note takes minutes, and «Остановить» stays available
   // meanwhile (handover.md 3.1).
   const [handoverWork, setHandoverWork] = createSignal<
-    ReadonlyMap<string, { running: boolean; error?: unknown }>
+    ReadonlyMap<string, HandoverWork>
   >(new Map());
-  const setWork = (
-    roleId: string,
-    work: { running: boolean; error?: unknown } | undefined,
-  ) =>
+  const setWork = (roleId: string, work: HandoverWork | undefined) =>
     setHandoverWork((held) => {
       const next = new Map(held);
       if (work) next.set(roleId, work);
@@ -601,7 +616,15 @@ export function createProjectTerminals(
       (error: unknown) => {
         setWork(
           roleId,
-          handlers.onFailure ? undefined : { running: false, error },
+          handlers.onFailure
+            ? undefined
+            : {
+                running: false,
+                error,
+                ...(op === "agent.relaunch" && "session" in args
+                  ? { attempted: { op, args } }
+                  : {}),
+              },
         );
         setHandoverTick((count) => count + 1);
         handlers.onFailure?.(error);
@@ -671,6 +694,32 @@ export function createProjectTerminals(
     operationError,
     activity,
     attemptedAgent,
+    attemptedLaunch,
+    /** Shows a refusal the page already knows of, without asking the core. */
+    refuseLaunch(
+      roleId: string,
+      attempted: Extract<AttemptedLaunch, { op: "agent.relaunch" }>,
+      error: unknown,
+    ) {
+      if (busy()) return;
+      if (attempted.args.handover) {
+        setWork(roleId, { running: false, error, attempted });
+        return;
+      }
+      setAttemptedAgent(undefined);
+      setManagedLaunch(undefined);
+      setAttemptedLaunch(attempted);
+      void action.run(() => Promise.reject(error));
+    },
+    /** The role whose account its person wants to choose; its header opens the list. */
+    accountAsked,
+    askAccount(roleId: string | undefined) {
+      if (roleId) {
+        action.clear();
+        setWork(roleId, undefined);
+      }
+      setAccountAsked(roleId);
+    },
     busy,
     client,
     terminal,
@@ -691,6 +740,8 @@ export function createProjectTerminals(
       Boolean(handoverWork().get(roleId)?.running),
     /** The last handover operation of the role that the core refused. */
     handoverError: (roleId: string) => handoverWork().get(roleId)?.error,
+    /** The replacement that error refused. */
+    handoverAttempt: (roleId: string) => handoverWork().get(roleId)?.attempted,
     clearHandoverError: (roleId: string) => setWork(roleId, undefined),
     restoredRoles: core.restoredRoles,
     worktreeSandbox: () => core.worktreeSandbox?.(),
@@ -850,7 +901,13 @@ export function ProjectTerminals(props: {
       {(error) => (
         <Show
           when={launchError()}
-          fallback={<ErrorMessage error={error()} texts={moveErrorText} />}
+          fallback={
+            <StartError
+              controls={props.controls}
+              error={error()}
+              texts={moveErrorText}
+            />
+          }
         >
           {(message) => (
             <div class="core-error" role="alert">

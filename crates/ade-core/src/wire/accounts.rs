@@ -234,6 +234,7 @@ wire_enum!(MoveSkipReason {
     BillingRouteUnknown,
     CodexTrustPending,
     AccountHeld,
+    Slowed,
     Unavailable
 });
 
@@ -386,6 +387,10 @@ pub struct AccountLimitReading {
     pub codex_credits: Option<CodexCredits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_reset_grants: Option<CodexResetGrants>,
+    /// The source reported a window that is not here or could not be read whole. The verdict does
+    /// not show it: one window above the move bound already makes that `full`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -580,7 +585,8 @@ pub struct AccountMove {
 pub struct AccountMoveSkip {
     pub account_id: Uuid7,
     pub reason: MoveSkipReason,
-    /// The end of the hold, for `account_held`. Absent once that hold is over.
+    /// The end of the hold, for `account_held`. Absent once that hold is over. For `slowed`, when
+    /// a start is possible there again, if that is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
 }
@@ -1457,9 +1463,26 @@ pub enum AccountPlanPreviewTarget {
     NewAgent,
 }
 
+/// The account the next press on a role starts on (accounts.md 3.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPlanLaunchPreview {
+    pub project_id: Uuid7,
+    pub role_id: Uuid7,
+    pub session: super::agents::AdapterSessionMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<AccountClient>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum AccountPlanPreviewArgs {
+    /// Before the others: its `session` is what tells it from a role's preview.
+    Launch(AccountPlanLaunchPreview),
     Role {
         project_id: Uuid7,
         role_id: Uuid7,

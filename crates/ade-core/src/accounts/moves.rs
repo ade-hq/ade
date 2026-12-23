@@ -406,6 +406,18 @@ impl Service {
         self.move_verdict(row.account.limits.clone())
     }
 
+    /// Whether the account's own session may go on there, or its line start a turn: by the start
+    /// bound, since work already started goes on (pick.md, "The two bounds of room"). Another
+    /// account for a session goes by `recovery_verdict`.
+    pub(crate) fn start_verdict(&self, row: &AccountRecord) -> LimitVerdict {
+        if row.account.client == AccountClient::QwenCode {
+            return self.recovery_verdict(row);
+        }
+        self.accounts
+            .limits
+            .start_verdict(row.account.limits.as_ref(), now())
+    }
+
     /// The billing route and the sign-in an unattended launch on the saved
     /// account would use, by the checks a move applies to its target
     /// (accounts.md 5.3): a usable home, a subscription without overage, a

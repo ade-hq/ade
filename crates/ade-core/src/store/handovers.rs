@@ -57,6 +57,20 @@ pub struct HandoverRequestRecord {
     pub owner_note_set: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub explicit_account: bool,
+    /// Where the target's account comes from in a project with a plan. Absent: the request names
+    /// it, or the project has no plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account_from: Option<HandoverAccount>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HandoverAccount {
+    /// The person chose it for the role earlier.
+    Choice,
+    Plan,
+    /// The plan's, and the person's earlier choice goes.
+    BackToPlan,
 }
 
 impl HandoverRequestRecord {
@@ -77,6 +91,7 @@ impl HandoverRequestRecord {
             confirm: request.confirm.unwrap_or(confirm),
             owner_note_set: request.owner_note.is_some(),
             explicit_account: false,
+            account_from: None,
             sandbox: None,
             sandbox_saved: None,
             profile: None,

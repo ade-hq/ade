@@ -1,0 +1,617 @@
+//! Each client's own words for the end of a turn, read into the one common value (tasks.md 2.4).
+//! The Claude Code fields are shaped as recorded with 2.1.357, the others as the vendor's source
+//! or documentation has them; the values are invented.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use super::{OwnWork, TaskKind, Turn, TurnOutcome, only_event_wait};
+use crate::{
+    agents::{
+        claude::{Generation, LaunchedGeneration},
+        codex_binding,
+    },
+    ipc::object,
+    supervisor::timestamp,
+    wire::agents::{
+        AccountClient, AdapterBinding, AdapterReportSource, AdapterSession, AdapterSessionMode,
+        AdapterState, AdapterVerification, ReportArgs,
+    },
+};
+
+const AT: i64 = 1_797_000_000_000;
+const SESSION: &str = "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a";
+
+fn generation(client: AccountClient, home: &Path) -> Generation {
+    let antigravity = client == AccountClient::Antigravity;
+    Generation::launched(LaunchedGeneration {
+        binding: AdapterBinding {
+            role_id: "01a254bc-f780-7009-8009-5eed00000009".into(),
+            client,
+            session_mode: AdapterSessionMode::New,
+            model: None,
+            effort: None,
+            session: AdapterSession {
+                client,
+                id: (!antigravity).then(|| SESSION.into()),
+                bound_by: None,
+                verification: AdapterVerification::Pending,
+                resumable: false,
+                bound_at: None,
+            },
+            state: AdapterState::Starting,
+            state_since: timestamp(AT),
+            idle_confirmed_at: None,
+            limit: None,
+            last_error: None,
+            usage: None,
+            notes: Vec::new(),
+            gate_stop: None,
+            profile: None,
+        },
+        generation: 1,
+        home: home.into(),
+        previous: None,
+        prompt_passed: false,
+        reports_enabled: true,
+    })
+}
+
+struct Agent {
+    state: Generation,
+    source: AdapterReportSource,
+}
+
+impl Agent {
+    /// A session that its client has confirmed and that has had no turn.
+    fn start(client: AccountClient, home: &Path) -> Self {
+        let source = match client {
+            AccountClient::QwenCode => AdapterReportSource::QwenHook,
+            AccountClient::Antigravity => AdapterReportSource::AntigravityHook,
+            _ => AdapterReportSource::ClaudeHook,
+        };
+        let mut agent = Self {
+            state: generation(client, home),
+            source,
+        };
+        let start = json!({"source": "startup", "transcript_path": record_path(home)});
+        assert!(agent.report("SessionStart", start, AT));
+        agent
+    }
+
+    fn report(&mut self, event: &str, payload: Value, at: i64) -> bool {
+        self.send(event, payload, at, false)
+    }
+
+    fn send(&mut self, event: &str, mut payload: Value, at: i64, truncated: bool) -> bool {
+        if !truncated {
+            payload["session_id"] = json!(SESSION);
+            payload["conversationId"] = json!(SESSION);
+            payload["rootConversationId"] = json!(SESSION);
+        }
+        let report = ReportArgs {
+            terminal_id: "01a254bc-f780-7006-8006-5eed00000006".into(),
+            generation: 1,
+            source: self.source,
+            event: Some(event.into()),
+            payload_bytes: payload.to_string().len() as u64,
+            payload: object(payload),
+            truncated,
+            host: None,
+        };
+        self.state.report(&report, at)
+    }
+
+    fn outcome(&self) -> Option<(TurnOutcome, Option<&str>)> {
+        let end = self.state.turn.end.as_ref()?;
+        Some((end.outcome, end.code.as_deref()))
+    }
+}
+
+fn record_path(home: &Path) -> PathBuf {
+    home.join("projects/shop").join(format!("{SESSION}.jsonl"))
+}
+
+fn write_record(home: &Path, rows: &[Value]) {
+    let path = record_path(home);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lines: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    std::fs::write(path, lines).unwrap();
+}
+
+fn shell(id: &str, command: &str) -> Value {
+    json!({"id": id, "type": "shell", "status": "running", "description": "Wait", "command": command})
+}
+
+#[test]
+fn claude_names_its_background_work_or_that_there_is_none() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    assert_eq!(agent.state.turn.own_work(), OwnWork::Unknown, "no turn yet");
+    let build = shell("b1", "npm run build");
+    let wait = shell("w1", "ade --session rec --project demo event wait");
+    let cron = json!({"id": "c1", "recurring": false, "next_fire_at": AT + 60_000});
+    for (tasks, crons, work, kinds) in [
+        (Some(json!([])), Some(json!([])), OwnWork::Nothing, vec![]),
+        (
+            Some(json!([build, wait])),
+            Some(json!([])),
+            OwnWork::GoesOn,
+            vec![TaskKind::Command, TaskKind::EventWait],
+        ),
+        // A kind that this version does not know is still work.
+        (
+            Some(json!([{"id": "x1", "type": "dream", "status": "running"}])),
+            Some(json!([])),
+            OwnWork::GoesOn,
+            vec![TaskKind::Other],
+        ),
+        (
+            Some(json!([])),
+            Some(json!([cron])),
+            OwnWork::GoesOn,
+            vec![],
+        ),
+        // An older client, or one whose registry could not be reached.
+        (None, None, OwnWork::Unknown, vec![]),
+        (Some(json!([])), None, OwnWork::Unknown, vec![]),
+    ] {
+        agent.report("UserPromptSubmit", json!({"prompt": "Go on"}), AT);
+        assert_eq!(agent.outcome(), None, "a turn runs");
+        let mut stop = json!({});
+        for (key, list) in [("background_tasks", &tasks), ("session_crons", &crons)] {
+            if let Some(list) = list {
+                stop[key] = list.clone();
+            }
+        }
+        agent.report("Stop", stop, AT + 1);
+        assert_eq!(agent.outcome(), Some((TurnOutcome::Done, None)));
+        assert_eq!(agent.state.turn.own_work(), work, "{tasks:?} {crons:?}");
+        let named = &agent.state.turn.named;
+        let seen: Vec<_> = named.tasks.iter().map(|task| task.kind).collect();
+        assert_eq!(seen, kinds);
+        assert_eq!(
+            agent.state.turn.asks_processes(),
+            work == OwnWork::Unknown,
+            "the client's word is enough"
+        );
+        // The command can hold a secret, so it is not stored.
+        let stored = serde_json::to_string(&agent.state.turn).unwrap();
+        assert!(!stored.contains("npm run"), "{stored}");
+    }
+}
+
+#[test]
+fn a_command_keeps_the_time_it_was_first_named_and_a_cut_report_says_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    let stop = |ids: &[&str]| {
+        let tasks: Vec<_> = ids.iter().map(|id| shell(id, "npm test")).collect();
+        json!({"background_tasks": tasks, "session_crons": []})
+    };
+    let since = |agent: &Agent| -> Vec<i64> {
+        let tasks = &agent.state.turn.named.tasks;
+        tasks.iter().map(|task| task.since).collect()
+    };
+    agent.report("Stop", stop(&["b1"]), AT + 1);
+    agent.report("UserPromptSubmit", json!({"prompt": "And?"}), AT + 2);
+    agent.report("Stop", stop(&["b2", "b1"]), AT + 3);
+    assert_eq!(since(&agent), [AT + 3, AT + 1]);
+
+    // The last message was too long for a report: the turn is over, and nothing more is known.
+    agent.report("UserPromptSubmit", json!({"prompt": "And?"}), AT + 4);
+    agent.send("Stop", json!({}), AT + 5, true);
+    assert_eq!(agent.outcome(), Some((TurnOutcome::Done, None)));
+    assert_eq!(agent.state.turn.own_work(), OwnWork::Unknown);
+}
+
+#[test]
+fn a_turn_without_lists_keeps_when_a_task_was_first_named_and_not_the_task() {
+    let root = tempfile::tempdir().unwrap();
+    let named = |ids: &[&str]| {
+        let tasks: Vec<_> = ids.iter().map(|id| shell(id, "npm test")).collect();
+        json!({"background_tasks": tasks, "session_crons": []})
+    };
+    for (event, payload, cut) in [
+        ("StopFailure", json!({"error": "server_error"}), false),
+        ("Interrupt", json!({"source": "user"}), false),
+        ("Stop", json!({}), true),
+    ] {
+        let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+        agent.report("Stop", named(&["b1"]), AT + 1);
+        agent.report("UserPromptSubmit", json!({"prompt": "And?"}), AT + 2);
+        agent.send(event, payload, AT + 3, cut);
+        assert!(agent.outcome().is_some(), "{event}");
+        assert_eq!(agent.state.turn.own_work(), OwnWork::Unknown, "{event}");
+        assert!(agent.state.turn.asks_processes(), "{event}");
+
+        agent.report("UserPromptSubmit", json!({"prompt": "And?"}), AT + 4);
+        agent.report("Stop", named(&["b1"]), AT + 5);
+        assert_eq!(agent.state.turn.named.tasks[0].since, AT + 1, "{event}");
+
+        // A list without it ends it.
+        agent.report("Stop", named(&[]), AT + 6);
+        assert_eq!(agent.state.turn.own_work(), OwnWork::Nothing);
+        agent.report("Stop", named(&["b1"]), AT + 7);
+        assert_eq!(agent.state.turn.named.tasks[0].since, AT + 7, "{event}");
+    }
+}
+
+#[test]
+fn a_tool_or_a_request_after_the_end_takes_it_back() {
+    let root = tempfile::tempdir().unwrap();
+    for client in [AccountClient::ClaudeCode, AccountClient::QwenCode] {
+        let mut agent = Agent::start(client, root.path());
+        for event in ["PostToolUse", "PermissionRequest", "UserPromptSubmit"] {
+            let empty = json!({"background_tasks": [], "session_crons": []});
+            agent.report("Stop", empty, AT + 1);
+            assert!(agent.outcome().is_some());
+            agent.report(event, json!({"tool_name": "Bash"}), AT + 2);
+            assert_eq!(agent.outcome(), None, "{client:?} {event}");
+            assert_eq!(agent.state.turn.own_work(), OwnWork::Unknown);
+        }
+    }
+}
+
+#[test]
+fn a_cut_or_failed_claude_turn_has_its_code_and_no_lists() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    let fail = |code: &str| ("StopFailure", json!({"error": code}));
+    for ((event, payload), expected) in [
+        (
+            fail("server_error"),
+            (TurnOutcome::Failed, Some("server_error")),
+        ),
+        (
+            fail("authentication_failed"),
+            (TurnOutcome::SignedOut, Some("authentication_failed")),
+        ),
+        (
+            fail("rate_limit"),
+            (TurnOutcome::Failed, Some("rate_limit")),
+        ),
+        (("StopFailure", json!({})), (TurnOutcome::Failed, None)),
+        (
+            ("Interrupt", json!({"source": "user", "reason": "stop"})),
+            (TurnOutcome::Interrupted, None),
+        ),
+    ] {
+        // The turn before named nothing, which says nothing about this one.
+        let empty = json!({"background_tasks": [], "session_crons": []});
+        agent.report("Stop", empty, AT);
+        agent.report("UserPromptSubmit", json!({"prompt": "Go on"}), AT + 1);
+        agent.report(event, payload, AT + 2);
+        assert_eq!(agent.outcome(), Some(expected));
+        assert_eq!(agent.state.turn.own_work(), OwnWork::Unknown);
+        assert!(agent.state.turn.asks_processes());
+    }
+}
+
+#[test]
+fn a_claude_refusal_is_told_by_the_record_since_the_prompt() {
+    let refusal = |at: i64, category: Value| {
+        json!({"type": "system", "subtype": "model_refusal_no_fallback",
+            "timestamp": timestamp(at), "apiRefusalCategory": category})
+    };
+    let bad_request = Some((TurnOutcome::Failed, Some("invalid_request")));
+    for (rows, expected) in [
+        (
+            vec![refusal(AT + 20, json!("cyber"))],
+            Some((TurnOutcome::Refused, Some("cyber"))),
+        ),
+        // A category is not needed.
+        (
+            vec![refusal(AT + 20, Value::Null)],
+            Some((TurnOutcome::Refused, None)),
+        ),
+        // An earlier turn's refusal, or none at all: a bad request like any other.
+        (vec![refusal(AT + 5, json!("cyber"))], bad_request),
+        (
+            vec![json!({"type": "assistant", "timestamp": timestamp(AT + 20),
+                "message": {"stop_reason": "refusal"}})],
+            bad_request,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+        agent.report("UserPromptSubmit", json!({"prompt": "Review it"}), AT + 10);
+        agent.report("StopFailure", json!({"error": "invalid_request"}), AT + 30);
+        // The record can come after the hook.
+        agent.state.find_refusal(AT + 40);
+        assert_eq!(agent.outcome(), bad_request);
+        write_record(root.path(), &rows);
+        agent.state.find_refusal(AT + 50);
+        assert_eq!(agent.outcome(), expected, "{rows:?}");
+    }
+    // A refused answer in a turn that then ended well is none.
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    write_record(root.path(), &[refusal(AT + 20, json!("cyber"))]);
+    agent.report("UserPromptSubmit", json!({"prompt": "Review it"}), AT + 10);
+    agent.report("Stop", json!({}), AT + 30);
+    agent.state.find_refusal(AT + 40);
+    assert_eq!(agent.outcome(), Some((TurnOutcome::Done, None)));
+}
+
+/// The core was not running, or the client wrote late: only the live looks stop after a minute.
+#[test]
+fn a_refusal_is_read_as_the_generation_ends_however_late_that_is() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    agent.report("UserPromptSubmit", json!({"prompt": "Review it"}), AT + 10);
+    agent.report("StopFailure", json!({"error": "invalid_request"}), AT + 30);
+    let refused = json!({"type": "system", "subtype": "model_refusal_no_fallback",
+        "timestamp": timestamp(AT + 20), "apiRefusalCategory": "cyber"});
+    write_record(root.path(), &[refused]);
+    agent.state.find_refusal(AT + 30 + 60_001);
+    let bad_request = Some((TurnOutcome::Failed, Some("invalid_request")));
+    assert_eq!(agent.outcome(), bad_request);
+    agent.state.read_turn_end();
+    assert_eq!(agent.outcome(), Some((TurnOutcome::Refused, Some("cyber"))));
+    assert_eq!(agent.state.turn.end.as_ref().unwrap().at, AT + 30);
+}
+
+#[test]
+fn qwen_names_subagents_and_jobs_and_empty_lists_prove_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::QwenCode, root.path());
+    let subagent = |status: &str| json!([{"id": "a1", "status": status, "agent_type": "explore"}]);
+    let job = |enabled: bool| json!([{"id": "j1", "enabled": enabled, "next_run": "2026-12-23T12:00:00.000Z"}]);
+    for (tasks, crons, work) in [
+        (json!([]), json!([]), OwnWork::Unknown),
+        (subagent("running"), json!([]), OwnWork::GoesOn),
+        (subagent("paused"), json!([]), OwnWork::GoesOn),
+        // The list keeps those that have finished.
+        (subagent("completed"), json!([]), OwnWork::Unknown),
+        (json!([]), job(true), OwnWork::GoesOn),
+        (json!([]), job(false), OwnWork::Unknown),
+        // An older client without the fields.
+        (Value::Null, Value::Null, OwnWork::Unknown),
+    ] {
+        agent.report("UserPromptSubmit", json!({"prompt": "Go on"}), AT);
+        let stop = json!({"background_tasks": tasks, "crons": crons});
+        agent.report("Stop", stop, AT + 1);
+        assert_eq!(agent.outcome(), Some((TurnOutcome::Done, None)));
+        assert_eq!(agent.state.turn.own_work(), work, "{tasks} {crons}");
+    }
+    for (code, outcome) in [
+        ("loop_detected", TurnOutcome::Failed),
+        ("authentication_failed", TurnOutcome::SignedOut),
+    ] {
+        agent.report("UserPromptSubmit", json!({"prompt": "Go on"}), AT + 2);
+        agent.report("StopFailure", json!({"error": code}), AT + 3);
+        assert_eq!(agent.outcome(), Some((outcome, Some(code))));
+    }
+}
+
+#[test]
+fn antigravity_says_only_that_something_goes_on() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::Antigravity, root.path());
+    let unauthenticated = "Error 401, Status: UNAUTHENTICATED";
+    let exhausted = "Error 429, Status: RESOURCE_EXHAUSTED";
+    for (reason, error, idle, outcome, work) in [
+        (
+            "NO_TOOL_CALL",
+            "",
+            Some(true),
+            (TurnOutcome::Done, None),
+            OwnWork::Unknown,
+        ),
+        (
+            "NO_TOOL_CALL",
+            "",
+            Some(false),
+            (TurnOutcome::Done, None),
+            OwnWork::GoesOn,
+        ),
+        (
+            "NO_TOOL_CALL",
+            "",
+            None,
+            (TurnOutcome::Done, None),
+            OwnWork::Unknown,
+        ),
+        (
+            "USER_CANCELED",
+            "",
+            Some(true),
+            (TurnOutcome::Interrupted, None),
+            OwnWork::Unknown,
+        ),
+        (
+            "ERROR",
+            unauthenticated,
+            Some(true),
+            (TurnOutcome::SignedOut, Some("authentication_failed")),
+            OwnWork::Unknown,
+        ),
+        (
+            "ERROR",
+            exhausted,
+            Some(true),
+            (TurnOutcome::Failed, Some("rate_limit")),
+            OwnWork::Unknown,
+        ),
+        // A reason this version does not know: over, and nobody knows how.
+        (
+            "SOMETHING_NEW",
+            "",
+            Some(true),
+            (TurnOutcome::Over, None),
+            OwnWork::Unknown,
+        ),
+    ] {
+        agent.report("PreInvocation", json!({}), AT + 1);
+        assert_eq!(agent.outcome(), None);
+        let mut stop = json!({"terminationReason": reason, "error": error});
+        if let Some(idle) = idle {
+            stop["fullyIdle"] = json!(idle);
+        }
+        agent.report("Stop", stop, AT + 2);
+        assert_eq!(agent.outcome(), Some(outcome), "{reason}");
+        assert_eq!(agent.state.turn.own_work(), work, "{reason} {idle:?}");
+    }
+}
+
+#[test]
+fn escape_in_antigravity_ends_the_turn_in_the_status_line_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::Antigravity, root.path());
+    let status = |agent: &mut Agent, state: &str, at: i64| {
+        let shown = json!({"conversation_id": SESSION, "agent_state": state});
+        assert!(agent.report("statusline", shown, at));
+    };
+    agent.report("PreInvocation", json!({}), AT + 1);
+    status(&mut agent, "idle", AT + 2);
+    assert_eq!(agent.outcome(), Some((TurnOutcome::Over, None)));
+
+    // The line comes after a `Stop` too, and changes nothing that the `Stop` said.
+    agent.report("PreInvocation", json!({}), AT + 3);
+    let stop = json!({"terminationReason": "NO_TOOL_CALL", "fullyIdle": false});
+    agent.report("Stop", stop, AT + 4);
+    status(&mut agent, "idle", AT + 5);
+    assert_eq!(agent.outcome(), Some((TurnOutcome::Done, None)));
+    assert_eq!(agent.state.turn.own_work(), OwnWork::GoesOn);
+}
+
+/// A Codex generation bound at `AT`, and the path of its session's record.
+fn codex(home: &Path) -> (Generation, PathBuf) {
+    let mut state = generation(AccountClient::Codex, home);
+    state.binding.session.verification = AdapterVerification::Verified;
+    state.binding.session.bound_at = Some(Some(timestamp(AT)));
+    let sessions = home.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let path = sessions.join(format!("rollout-2026-12-11T00-00-00-{SESSION}.jsonl"));
+    (state, path)
+}
+
+fn write_rollout(path: &Path, events: &[(i64, Value)]) {
+    let meta = json!({"type": "session_meta", "payload": {"id": SESSION}});
+    let mut text = format!("{meta}\n");
+    for (at, payload) in events {
+        let row = json!({"timestamp": timestamp(*at), "type": "event_msg", "payload": payload});
+        text.push_str(&format!("{row}\n"));
+    }
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn codex_ends_its_turn_with_the_code_of_its_record_and_names_no_work() {
+    let failed = |info: Value| {
+        let error = json!({"message": "Not to be shown", "codex_error_info": info});
+        json!({"type": "task_complete", "error": error})
+    };
+    for (end, expected) in [
+        (json!({"type": "task_complete"}), (TurnOutcome::Done, None)),
+        (
+            json!({"type": "turn_aborted"}),
+            (TurnOutcome::Interrupted, None),
+        ),
+        (
+            failed(json!("cyber_policy")),
+            (TurnOutcome::Refused, Some("cyber_policy")),
+        ),
+        (
+            failed(json!("bio_policy")),
+            (TurnOutcome::Refused, Some("bio_policy")),
+        ),
+        (
+            failed(json!("misalignment_policy_violation")),
+            (TurnOutcome::Refused, Some("misalignment_policy_violation")),
+        ),
+        (
+            failed(json!("unauthorized")),
+            (TurnOutcome::SignedOut, Some("unauthorized")),
+        ),
+        // The code decides: a new policy's name is no refusal that ADE knows.
+        (
+            failed(json!("other_policy")),
+            (TurnOutcome::Failed, Some("other_policy")),
+        ),
+        (
+            failed(json!({"http_connection_failed": {"http_status_code": 502}})),
+            (TurnOutcome::Failed, Some("http_connection_failed")),
+        ),
+        (failed(Value::Null), (TurnOutcome::Failed, None)),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut state, path) = codex(root.path());
+        let started = (AT + 1, json!({"type": "task_started"}));
+        write_rollout(&path, std::slice::from_ref(&started));
+        codex_binding::follow_rollout(&mut state, AT + 2);
+        assert_eq!(state.turn, Turn::default(), "a turn runs");
+        write_rollout(&path, &[started, (AT + 3, end)]);
+        codex_binding::follow_rollout(&mut state, AT + 9);
+        let seen = state.turn.end.clone().unwrap();
+        assert_eq!((seen.outcome, seen.code.as_deref()), expected);
+        assert_eq!(seen.at, AT + 3, "the record's own time");
+        assert_eq!(state.turn.own_work(), OwnWork::Unknown);
+        assert!(state.turn.asks_processes());
+
+        // What the processes showed stays while nothing new is recorded.
+        state.turn.end.as_mut().unwrap().processes = OwnWork::Nothing;
+        codex_binding::follow_rollout(&mut state, AT + 10);
+        assert_eq!(state.turn.own_work(), OwnWork::Nothing);
+        assert!(!state.turn.asks_processes());
+    }
+}
+
+#[test]
+fn a_resumed_codex_does_not_take_an_earlier_generations_end_for_its_own() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut state, path) = codex(root.path());
+    write_rollout(&path, &[(AT - 1, json!({"type": "task_complete"}))]);
+    codex_binding::follow_rollout(&mut state, AT + 1);
+    assert_eq!(state.turn, Turn::default());
+}
+
+#[test]
+fn a_state_of_an_older_core_reads_as_unknown_and_a_stored_end_reads_the_same_again() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    let stop = json!({"background_tasks": [shell("b1", "npm test")], "session_crons": []});
+    agent.report("Stop", stop, AT + 1);
+    // The core stops: the generation ends with what its last turn said.
+    agent.state.read_turn_end();
+    agent.state.end(AT + 2);
+    let mut stored = serde_json::to_value(&agent.state).unwrap();
+    let again: Generation = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(again.turn, agent.state.turn);
+    assert_eq!(again.turn.own_work(), OwnWork::GoesOn);
+
+    stored.as_object_mut().unwrap().remove("turn").unwrap();
+    let older: Generation = serde_json::from_value(stored).unwrap();
+    assert_eq!(older.turn.own_work(), OwnWork::Unknown);
+    assert!(older.turn.end.is_none());
+}
+
+#[test]
+fn only_a_bare_wait_of_ade_is_its_own() {
+    for own in [
+        "ade event wait",
+        "ade --session rec --project demo event wait",
+        "/usr/bin/ade --json event wait --timeout 3600 --task SHOP-12",
+    ] {
+        assert!(only_event_wait(own), "{own}");
+    }
+    for other in [
+        "timeout 600 ade event wait",
+        "ade event wait; npm test",
+        "ade event wait && npm test",
+        "ade event wait | tee log",
+        "ade event wait > log",
+        "ade event wait &",
+        "ade event wait\nnpm test",
+        "ade event wait $(npm test)",
+        "sh -c 'ade event wait'",
+        "ade mail inbox",
+        "ade event",
+        "arcade event wait",
+        "",
+    ] {
+        assert!(!only_event_wait(other), "{other}");
+    }
+}
