@@ -1,6 +1,10 @@
 // The account moves a role tab shows (accounts.md 5): one record per role, the
 // newest the core has told, and the line for a refused request.
-import type { Common_Account, Common_AccountMove } from "../ipc/wire.generated";
+import type {
+  Common_Account,
+  Common_AccountMove,
+  Common_Terminal,
+} from "../ipc/wire.generated";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
 
@@ -97,8 +101,45 @@ export const originBars = (
 
 const text = strings.terminal.role;
 
-export const moveSkipText = (reason: string) =>
-  text.moveSkipped[reason] ?? text.autoMoveSkipped[reason];
+export const moveSkipText = (reason: string, until?: string) =>
+  reason === "account_held" && until
+    ? text.moveSkippedHeld(until)
+    : (text.moveSkipped[reason] ?? text.autoMoveSkipped[reason]);
+
+const heldSkips = (terminal: Common_Terminal) =>
+  terminal.account_move_blocked?.skipped.filter(
+    (skip) => skip.reason === "account_held",
+  ) ?? [];
+
+/**
+ * Whether an account that kept the agent waiting is free again. The core takes
+ * `until` away when the hold is lifted or has run out.
+ */
+export const holdEnded = (terminal: Common_Terminal): boolean =>
+  heldSkips(terminal).some((skip) => !skip.until);
+
+/** When the first hold ends that keeps a stopped or limited agent where it is. */
+export const blockedByHold = (terminal: Common_Terminal): string | undefined =>
+  holdEnded(terminal)
+    ? undefined
+    : heldSkips(terminal)
+        .flatMap((skip) => skip.until ?? [])
+        .sort()[0];
+
+/** The accounts that still stand in the way, each with its reason. */
+export const standingSkips = (terminal: Common_Terminal) =>
+  terminal.account_move_blocked?.skipped.filter(
+    (skip) => skip.reason !== "account_held" || skip.until,
+  ) ?? [];
+
+/** Why the agent waits with a blocked move: a hold, or no room anywhere. */
+export function moveBlockedText(terminal: Common_Terminal): string {
+  if (holdEnded(terminal)) return text.moveHoldEnded(terminal.title);
+  const until = blockedByHold(terminal);
+  return until
+    ? text.moveHeld(terminal.title, until)
+    : text.moveBlocked(terminal.title);
+}
 
 /** The refusal of the owner's target says why that account was refused. */
 export const moveErrorText: ErrorTexts = (code, details) => {

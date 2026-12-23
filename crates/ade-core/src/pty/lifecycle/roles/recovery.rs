@@ -8,6 +8,7 @@ use crate::{
     claude::{Confirmation, StartSource},
     homes::codex_process::Recorded,
     ipc::receipts::Receipt,
+    pick::Hold,
     store::{
         AccountRecord, Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite,
         account_plan::EffectiveAccountPlan,
@@ -174,6 +175,7 @@ impl Admission {
         self.check_plan(store)?;
         if self.plan.is_some() {
             let account = self.check_account(service, store)?;
+            gate::refuse_held(store, &self.account_id)?;
             if let Some(refusal) = gate::start_refusal(
                 store,
                 &account,
@@ -380,7 +382,19 @@ impl Manager {
         duty: Option<(&str, &Receipt)>,
     ) -> Attempt {
         match self.recover_role_inner(service, store, episode, op_id, duty) {
-            Ok(attempt) => attempt,
+            Ok(attempt) => {
+                if let Attempt::Wait {
+                    reason: "account_held",
+                    ..
+                } = &attempt
+                    && self
+                        .recovery_waits_for_hold(service, store, episode, Vec::new())
+                        .is_err()
+                {
+                    service.trace("recovery.hold_wait_failed");
+                }
+                attempt
+            }
             Err(failure)
                 if failure.retryable
                     && failure
@@ -413,6 +427,38 @@ impl Manager {
                 Attempt::GiveUp(reason)
             }
         }
+    }
+
+    /// The role is stopped, and a hold keeps it from its own account or from every other one:
+    /// its person sees it waiting while the episode keeps looking (waiting.md 1).
+    fn recovery_waits_for_hold(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        episode: &Episode,
+        others: Vec<crate::wire::accounts::AccountMoveSkip>,
+    ) -> Result<()> {
+        use super::super::managed_plan::{held_skip, wait_for_hold};
+        let store = store.lock().expect("store poisoned");
+        let Some(account) = store
+            .claude_account(&episode.terminal_id, episode.current_generation)
+            .map_err(store_failure)?
+        else {
+            return Ok(());
+        };
+        let mut skipped: Vec<_> = held_skip(&store, &account.account_id)?
+            .into_iter()
+            .collect();
+        skipped.extend(others);
+        wait_for_hold(
+            service,
+            &store,
+            &live_role(&store, &episode.role_id)?,
+            episode.current_generation,
+            &account.account_id,
+            None,
+            skipped,
+        )
     }
 
     fn recover_role_inner(
@@ -469,6 +515,16 @@ impl Manager {
         let Some(mut account) = exact.account.clone() else {
             return replace(Attempt::GiveUp("account_policy".into()));
         };
+        // A hold needs no reading, and its end is known. Its lift wakes the wait.
+        let hold = Hold::on(
+            &store.lock().expect("store poisoned"),
+            &account.account.id,
+            now(),
+        )
+        .map_err(store_failure)?;
+        if let Some(hold) = hold {
+            return replace(wait("account_held", Some(hold.until), true));
+        }
         // Room on a current reading and every start gate clear. A missing,
         // stale or incomplete reading cannot authorize a launch, so the reader
         // is asked once within its interval; an unknown gate is read once too.
@@ -719,10 +775,19 @@ impl Manager {
                 excluded.clone(),
             ) {
                 Ok(pick) => Arc::new(pick),
-                Err(cause) if cause.code == ErrorCode::NoAccount => return Ok(None),
+                Err(cause) if cause.code == ErrorCode::NoAccount => {
+                    let mut skipped = Vec::new();
+                    managed_plan::move_skips(&cause, &excluded, &mut skipped);
+                    self.recovery_waits_for_hold(service, store, episode, skipped)?;
+                    return Ok(None);
+                }
                 Err(cause) => return Err(cause),
             };
-            let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
+            let checked = pick.recheck(service, &store.lock().expect("store poisoned"), None);
+            let account = match checked {
+                Err(cause) if managed_plan::held_since_choice(&cause) => continue,
+                checked => checked?,
+            };
             let admission = Admission {
                 episode: episode.clone(),
                 op_id: op_id.into(),
@@ -774,12 +839,15 @@ impl Manager {
                 }
                 result => result,
             };
-            if let Ok(result) = result {
-                return Ok(Some(Attempt::Started {
-                    target: exact.row.generation + 1,
-                    result: duty.is_some().then_some(result),
-                }));
-            }
+            let cause = match result {
+                Ok(result) => {
+                    return Ok(Some(Attempt::Started {
+                        target: exact.row.generation + 1,
+                        result: duty.is_some().then_some(result),
+                    }));
+                }
+                Err(cause) => cause,
+            };
             let db = store.lock().expect("store poisoned");
             if db
                 .open_episode(&episode.role_id)
@@ -794,7 +862,10 @@ impl Manager {
             if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
                 return Ok(Some(Attempt::Cancel("superseded")));
             }
-            excluded.insert(account.account.id);
+            // One held since the choice stays in the plan, so the next choice names its hold.
+            if !managed_plan::held_since_choice(&cause) {
+                excluded.insert(account.account.id);
+            }
         }
     }
 
@@ -807,7 +878,7 @@ impl Manager {
         (pick, mut admission): (Arc<super::super::managed_plan::Pick>, Admission),
         duty: Option<(&str, &Receipt)>,
     ) -> Result<Result<JsonObject>> {
-        use super::super::{handovers, moves};
+        use super::super::{handovers, managed_plan, moves};
         let operations = self.project_role_operations(&exact.project.id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &exact.project.id)?;
@@ -831,7 +902,11 @@ impl Manager {
             let mut next = current;
             next.generation += 1;
             admission.admit(service, &db, &next)?;
-            (pick.recheck(service, &db, None)?, role, location)
+            let target = match pick.recheck(service, &db, None) {
+                Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
+                checked => checked?,
+            };
+            (target, role, location)
         };
         if let Err(cause) = moves::prepare_recovery_resume(service, adapter, &target, id) {
             return Ok(Err(cause));

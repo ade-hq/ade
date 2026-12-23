@@ -840,6 +840,17 @@ fn put_worktree(connection: &Connection, record: &WorktreeRecord) -> Result<(), 
 }
 
 fn put_terminal(connection: &Connection, record: &TerminalRecord) -> Result<(), StoreError> {
+    use crate::wire::terminals::State;
+    let state = enum_text(record.state)?;
+    let ended = matches!(record.state, State::Exited | State::Lost)
+        && read_one(
+            connection,
+            "SELECT state FROM terminals WHERE id = ?1",
+            [&record.id],
+            |row| Ok(row.get::<_, String>("state")?),
+        )?
+        .as_deref()
+            != Some(state.as_str());
     let written: Result<(), StoreError> = upsert!(connection, terminals, [id: record.id], [], {
         project_id: record.project_id,
         worktree_id: record.worktree_id,
@@ -859,16 +870,13 @@ fn put_terminal(connection: &Connection, record: &TerminalRecord) -> Result<(), 
         closed_at: record.closed_at,
     });
     written?;
-    if matches!(
-        record.state,
-        crate::wire::terminals::State::Closed
-            | crate::wire::terminals::State::Exited
-            | crate::wire::terminals::State::Lost
-    ) {
+    // The end of a session, its next start and a close answer a blocked move. An ended tab
+    // written again, as a rename does, keeps the block it waits with (waiting.md 1).
+    if ended || matches!(record.state, State::Closed | State::Starting) {
         connection.execute(
             "UPDATE account_move_blocks SET cleared_at = ?2 WHERE terminal_id = ?1 AND cleared_at IS NULL
              AND (?3 OR NOT EXISTS (SELECT 1 FROM account_moves WHERE terminal_id = ?1 AND finished_at IS NULL))",
-            params![record.id, record.updated_at, record.state == crate::wire::terminals::State::Closed],
+            params![record.id, record.updated_at, record.state == State::Closed],
         )?;
     }
     Ok(())

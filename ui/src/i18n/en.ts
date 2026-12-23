@@ -553,7 +553,17 @@ export const en = {
         "Usage in the account's overflow window is unknown.",
       vendor_limit_reached: "The account reached its vendor limit.",
       vendor_limit_unknown: "The account's current vendor limit is unknown.",
+      account_held: "The account is on hold",
     } as Partial<Record<string, string>>,
+    /** ADE-489: a start that an account's hold refused. */
+    held: {
+      account: (until: string) =>
+        `The account is on hold until ${moment(until)}. Lift the hold or choose another account.`,
+      afterChoice: (until: string) =>
+        `The account was put on hold until ${moment(until)} while the agent was starting. Start the agent again and ${appName} will choose another account.`,
+      noneFree: (until: string) =>
+        `No account is free: a suitable one is on hold until ${moment(until)}.`,
+    },
     unusableFix: {
       install: "How to install the client",
       missing: (path: string) => `There is no folder at ${path}`,
@@ -803,6 +813,7 @@ export const en = {
       share_reached: "The project used up its share of this account's limit.",
       overflow_maximum_exceeded:
         "The chosen account exceeded its overflow maximum.",
+      account_held: "The chosen account is on hold.",
       unknown: "The session cannot be continued now.",
     } satisfies Record<Common_AdapterHandoverResumeReason | "unknown", string>,
     noteReasons: {
@@ -1196,6 +1207,10 @@ export const en = {
       moveAction: "Move to another account",
       moveBlocked: (role: string) =>
         `${role}: limit reached. No eligible account for an automatic move.`,
+      moveHeld: (role: string, until: string) =>
+        `${role} cannot continue: the account is on hold until ${moment(until)}.`,
+      moveHoldEnded: (role: string) =>
+        `${role}: the account's hold has ended, start the agent again`,
       moveTo: "Account",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
       moveApply: "Move",
@@ -1228,8 +1243,11 @@ export const en = {
       autoMoveSkipped: {
         billing_route_unknown: "Subscription billing could not be verified.",
         codex_trust_pending: `Codex has not approved ${appName}'s hooks in this account. Start an agent in it and trust the hooks when Codex asks.`,
+        account_held: "This account is on hold.",
         unavailable: "This account is unavailable for the move.",
       } as Partial<Record<string, string>>,
+      moveSkippedHeld: (until: string) =>
+        `This account is on hold until ${moment(until)}.`,
       moving: "Input to the terminal is closed while the move runs.",
       moveStep: {
         waiting_turn_end: "Moving: waiting for the end of the turn",
@@ -3601,6 +3619,8 @@ export const en = {
         hooks_question: "waiting for an answer",
         limit: "limit reached",
         move_blocked: "limit reached",
+        account_held: "account on hold",
+        hold_ended: "start again",
         start_unconfirmed: "start not confirmed",
         resumed_idle: "session resumed, needs a message",
       },
@@ -4787,6 +4807,7 @@ export const en = {
       noModel: "Required model or effort unavailable",
       clientUnavailable: "Client or platform path unavailable",
       billing: "Subscription route unverified",
+      held: "Account on hold",
       noCandidate: "No eligible account",
       noRoles: "Add a role to preview account selection.",
       resume: "Can continue the session if the client verifies the move",
@@ -6168,6 +6189,7 @@ export const en = {
         settling: "for the old process to end",
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
+        account_held: "for the account's hold to end",
       } as Record<string, string>,
       nextCheck: (at: string) => `next check ${moment(at)}`,
       causes: {

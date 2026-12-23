@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use crate::accounts::moves::BillingCheck;
 use crate::{
-    pick::{self, Candidate, Decision, Effort, Inputs, Kind, Profile, Selection, Snapshot},
+    pick::{self, Candidate, Decision, Effort, Hold, Inputs, Kind, Profile, Selection, Snapshot},
     store::{
         AccountRecord, TerminalRecord,
         account_plan::{AccountPlanSource, EffectiveAccountPlan},
@@ -22,6 +22,18 @@ use super::{
     moves::{billing_environment, pin_billing_route},
     now, store_failure,
 };
+
+/// The evaluator's reason for an account on hold.
+const HELD: &str = "account_held";
+
+fn held_until(blockers: &[pick::Blocker]) -> Option<String> {
+    blockers.iter().find_map(|blocker| match blocker.lifts {
+        pick::Lifts::At(until) if blocker.reason == HELD => {
+            Some(crate::supervisor::timestamp(until))
+        }
+        _ => None,
+    })
+}
 
 pub(super) fn read(store: &Store, project: &str) -> Result<Option<EffectiveAccountPlan>> {
     let saved = store.project_account_plan(project).map_err(store_failure)?;
@@ -141,6 +153,17 @@ impl Criteria {
         None
     }
 
+    /// The inputs at this moment, with the holds in force: a hold set or ended since the
+    /// accounts were read counts at every later check.
+    fn inputs_now(&self, store: &Store) -> Result<Inputs> {
+        let at = now();
+        Ok(Inputs {
+            at,
+            holds: Hold::in_force(store, at).map_err(store_failure)?,
+            ..self.inputs.clone()
+        })
+    }
+
     fn evaluate(
         &self,
         store: &Store,
@@ -148,8 +171,7 @@ impl Criteria {
         admitted_at: Option<i64>,
         own_account: Option<&str>,
     ) -> Result<Decision> {
-        let mut inputs = self.inputs.clone();
-        inputs.at = now();
+        let inputs = self.inputs_now(store)?;
         let mut snapshot = Snapshot::read(store, inputs).map_err(store_failure)?;
         if let Some(at) = admitted_at
             && let Some(account) = snapshot
@@ -206,6 +228,11 @@ impl Pick {
         let policy = load(service, store)?;
         if policy.revision() != &self.policy {
             return Err(changed());
+        }
+        if let Some(hold) =
+            Hold::on(store, &self.selected.account_id, now()).map_err(store_failure)?
+        {
+            return Err(held_after_choice(&hold));
         }
         let decision =
             self.criteria
@@ -410,7 +437,7 @@ pub(super) fn move_skips(
     excluded: &BTreeSet<String>,
     skipped: &mut Vec<crate::wire::accounts::AccountMoveSkip>,
 ) {
-    use crate::wire::accounts::MoveSkipReason;
+    use crate::wire::accounts::{AccountMoveSkip, MoveSkipReason};
     let Some(items) = error
         .details
         .get("candidates")
@@ -426,9 +453,21 @@ pub(super) fn move_skips(
         else {
             continue;
         };
+        // The hold is the reason where nothing else stands in the way of some model.
+        if let Some(held) = items
+            .iter()
+            .find(|item| item["account_id"] == id && item["reasons"] == json!([HELD]))
+        {
+            skipped.push(AccountMoveSkip {
+                account_id: id.into(),
+                reason: MoveSkipReason::AccountHeld,
+                until: held["until"].as_str().map(str::to_owned),
+            });
+            continue;
+        }
         let first = item["reasons"]
             .as_array()
-            .and_then(|reasons| reasons.first())
+            .and_then(|reasons| reasons.iter().find(|reason| *reason != HELD))
             .and_then(serde_json::Value::as_str);
         let reason = match first {
             Some("metered") => MoveSkipReason::Metered,
@@ -449,11 +488,130 @@ pub(super) fn move_skips(
             ) => MoveSkipReason::ReadingUnknown,
             _ => MoveSkipReason::Unavailable,
         };
-        skipped.push(crate::wire::accounts::AccountMoveSkip {
+        skipped.push(AccountMoveSkip {
             account_id: id.into(),
             reason,
+            until: None,
         });
     }
+}
+
+/// The skip of an account that is itself on hold now.
+pub(super) fn held_skip(
+    store: &Store,
+    account: &str,
+) -> Result<Option<crate::wire::accounts::AccountMoveSkip>> {
+    let hold = Hold::on(store, account, now()).map_err(store_failure)?;
+    Ok(hold.map(|hold| crate::wire::accounts::AccountMoveSkip {
+        account_id: hold.account_id,
+        reason: crate::wire::accounts::MoveSkipReason::AccountHeld,
+        until: Some(crate::supervisor::timestamp(hold.until)),
+    }))
+}
+
+/// A stopped agent whose only way on is behind a hold waits for its person, who can lift the
+/// hold or name another account (waiting.md 1, `move_blocked`). Without such a skip, or with a
+/// block that still stands, nothing is written.
+pub(super) fn wait_for_hold(
+    service: &Service,
+    store: &Store,
+    role: &AdapterRole,
+    generation: u64,
+    account: &str,
+    evidence: Option<crate::wire::accounts::AccountMoveEvidence>,
+    skipped: Vec<crate::wire::accounts::AccountMoveSkip>,
+) -> Result<()> {
+    use crate::wire::{
+        accounts::{AccountMoveBlocked, AccountMoveEvidence, MoveSignal, MoveSkipReason},
+        events::SubscriptionData,
+        terminals::State,
+    };
+    if !skipped
+        .iter()
+        .any(|skip| skip.reason == MoveSkipReason::AccountHeld)
+    {
+        return Ok(());
+    }
+    let row = super::roles::role_terminal(store, role)?;
+    if row.generation != generation
+        || !matches!(row.state, State::Exited | State::Lost)
+        || store
+            .active_move_block(&row.id)
+            .map_err(store_failure)?
+            .is_some()
+    {
+        return Ok(());
+    }
+    let at = now();
+    let block = AccountMoveBlocked {
+        block_id: uuid::Uuid::now_v7().to_string(),
+        terminal_id: row.id.clone(),
+        role_id: Some(role.id.clone()),
+        client: role.client,
+        from_account_id: account.into(),
+        evidence: evidence.unwrap_or_else(|| AccountMoveEvidence {
+            signal: MoveSignal::AccountHeld,
+            detail: "The account that could take this agent is on hold".into(),
+            reading: None,
+        }),
+        skipped,
+        created_at: crate::supervisor::timestamp(at),
+    };
+    store
+        .record_move_block(&block, &role.id, at)
+        .map_err(store_failure)?;
+    service.hub.publish(
+        SubscriptionData::AccountMoveBlocked { block },
+        row.project_id.clone(),
+    );
+    service.pty.publish_updated(service, store, row)
+}
+
+/// Keep the standing blocks true to the holds in force: a skipped account keeps the end of its
+/// hold while there is one, and loses it when the hold is lifted or has run out. A tab whose
+/// block changed is published, so every window sees it without a clock of its own.
+pub(crate) fn follow_holds(service: &Service) {
+    let Some(store) = service.store_handle() else {
+        return;
+    };
+    if service.pty.check_stopping().is_err() {
+        return;
+    }
+    let store = store.lock().expect("store poisoned");
+    if follow_holds_in(service, &store).is_err() {
+        service.trace("account.hold_follow_failed");
+    }
+}
+
+fn follow_holds_in(service: &Service, store: &Store) -> Result<()> {
+    use crate::wire::accounts::MoveSkipReason;
+    let blocks = store.held_move_blocks().map_err(store_failure)?;
+    if blocks.is_empty() {
+        return Ok(());
+    }
+    let holds = Hold::in_force(store, now()).map_err(store_failure)?;
+    for mut block in blocks {
+        let mut changed = false;
+        for skip in &mut block.skipped {
+            if skip.reason != MoveSkipReason::AccountHeld {
+                continue;
+            }
+            let until = holds
+                .iter()
+                .find(|hold| hold.account_id == skip.account_id)
+                .map(|hold| crate::supervisor::timestamp(hold.until));
+            changed |= skip.until != until;
+            skip.until = until;
+        }
+        if changed {
+            store
+                .update_move_block_skips(&block)
+                .map_err(store_failure)?;
+            let row = super::terminal(store, &block.terminal_id)?;
+            service.pty.publish_updated(service, store, row)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn choose(
@@ -482,12 +640,17 @@ pub(super) fn choose(
         return Err(changed());
     }
     let decision = criteria.evaluate(&store, &policy, None, None)?;
+    drop(store);
     match decision.outcome {
-        pick::Outcome::Selected(selected) => Ok(Pick {
-            selected,
-            criteria,
-            policy: decision.policy,
-        }),
+        pick::Outcome::Selected(selected) => {
+            #[cfg(test)]
+            pick::after_choice::run(&criteria.request.project_id, &selected.account_id);
+            Ok(Pick {
+                selected,
+                criteria,
+                policy: decision.policy,
+            })
+        }
         pick::Outcome::Refused { .. } => Err(no_room(&decision)),
     }
 }
@@ -652,7 +815,9 @@ fn prepare(
             fresh_ms: service.accounts.limits.fresh_ms,
             profiles,
             billing_verified,
+            // Read with every evaluation (`inputs_now`).
             holds: Vec::new(),
+            // Nothing in ADE records a capacity refusal yet.
             capacity_blocks: Vec::new(),
             review,
         },
@@ -690,6 +855,26 @@ fn changed() -> super::Failure {
     )
 }
 
+/// The chosen account was put on hold between the choice and the start. The start picks again
+/// (`held_since_choice`); one that was already admitted settles with this.
+fn held_after_choice(hold: &Hold) -> super::Failure {
+    error(
+        ErrorCode::Conflict,
+        "The chosen account was put on hold before launch",
+        true,
+        json!({
+            "reason": "pick_state_changed",
+            "account_id": hold.account_id,
+            "until": crate::supervisor::timestamp(hold.until),
+        }),
+    )
+}
+
+pub(super) fn held_since_choice(cause: &super::Failure) -> bool {
+    cause.details.get("reason") == Some(&json!("pick_state_changed"))
+        && cause.details.contains_key("until")
+}
+
 fn no_room(decision: &Decision) -> super::Failure {
     let pick::Outcome::Refused { code, retry_at } = decision.outcome else {
         return changed();
@@ -698,18 +883,27 @@ fn no_room(decision: &Decision) -> super::Failure {
         .candidates
         .iter()
         .map(|item| {
-            json!({
+            let mut row = json!({
                 "account_id": item.account_id,
                 "client": item.tuple.client,
                 "model": item.tuple.model,
                 "effort": item.effort,
                 "reasons": item.blockers.iter().map(|blocker| blocker.reason).collect::<Vec<_>>(),
-            })
+            });
+            if let Some(until) = held_until(&item.blockers) {
+                row["until"] = json!(until);
+            }
+            row
         })
         .collect();
+    let held = reasons.iter().any(|row| row["reasons"] == json!([HELD]));
     error(
         ErrorCode::NoAccount,
-        "The project account plan has no eligible launch",
+        if held {
+            "The project account plan has no eligible launch while an account is on hold"
+        } else {
+            "The project account plan has no eligible launch"
+        },
         true,
         json!({"reason": code, "retry_at": retry_at.map(crate::supervisor::timestamp), "candidates": reasons}),
     )
@@ -802,7 +996,7 @@ pub(crate) fn preview(
     let (policy, criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
     let store = db.lock().expect("store poisoned");
     let limits = service.editor_plan_limits(&store, project_id, &criteria.plan.plan)?;
-    let snapshot = Snapshot::for_draft(&store, criteria.inputs.clone(), &criteria.plan)
+    let snapshot = Snapshot::for_draft(&store, criteria.inputs_now(&store)?, &criteria.plan)
         .map_err(store_failure)?;
     let decision =
         pick::evaluate_with_account_check(&policy, &criteria.request, &snapshot, &|row| {
