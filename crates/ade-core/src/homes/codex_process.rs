@@ -684,6 +684,63 @@ mod tests {
         assert_eq!(observe(&procs, 10, &Shape::NpmLauncher(native)), None);
     }
 
+    /// The launcher 10 is the shell for the next `left` reads of it. Then it is Codex, whose only
+    /// child 11 runs the same file.
+    struct BecomesCodex {
+        native: PathBuf,
+        left: std::cell::Cell<u32>,
+    }
+
+    impl BecomesCodex {
+        fn is_shell(&self) -> bool {
+            let left = self.left.get();
+            self.left.set(left.saturating_sub(1));
+            left > 0
+        }
+    }
+
+    impl Procs for BecomesCodex {
+        fn exe(&self, pid: u32) -> Option<PathBuf> {
+            Some(if pid == 10 && self.is_shell() {
+                PathBuf::from("/bin/sh")
+            } else {
+                self.native.clone()
+            })
+        }
+
+        fn children(&self, pid: u32) -> Vec<u32> {
+            if pid == 10 && !self.is_shell() {
+                vec![11]
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn start_time(&self, pid: u32) -> Option<u64> {
+            Some(u64::from(pid) * 1000)
+        }
+    }
+
+    #[test]
+    fn a_launcher_that_becomes_codex_between_two_reads_is_not_taken_for_its_child() {
+        let native = PathBuf::from("/opt/codex");
+        for left in 0..6 {
+            let procs = BecomesCodex {
+                native: native.clone(),
+                left: std::cell::Cell::new(left),
+            };
+            let shape = Shape::NpmLauncher(native.clone());
+            assert_eq!(
+                record(&procs, 10, &shape, &|_| {}),
+                Recorded::Native(ProcessStamp {
+                    pid: 10,
+                    start: 10_000
+                }),
+                "the shell for {left} reads"
+            );
+        }
+    }
+
     // Stand-ins for a real Codex and for ADE's forwarder: this test binary under the program's
     // path, told its part by the environment. They run where ade-platform reads process facts.
 
