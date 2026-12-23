@@ -6654,6 +6654,7 @@ export const en = {
         project_paused: "for the project's pause to be lifted",
         invalid_pick_policy: "for the model selection rules to be fixed",
       } as Record<string, string>,
+      waitingFor: (reason: string) => `Waiting ${reason}`,
       nextCheck: (at: string) => `next check ${moment(at)}`,
       causes: {
         reboot: "after a reboot",
