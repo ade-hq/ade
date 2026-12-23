@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { Args, Result } from "../src/ipc/wire";
 import type {
+  Common_AdapterNote,
   Common_Project,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
@@ -128,13 +129,17 @@ function bridge({
       );
       managedReply = undefined;
     },
-    ADE_MANAGED_EXIT() {
+    ADE_MANAGED_EXIT(notes: Common_AdapterNote[] = []) {
       if (!terminal.agent) throw new Error("Missing Claude tab fixture");
       updateTerminal({
         ...terminal,
         state: "exited",
         process: null,
-        agent: { ...terminal.agent, state: "ended" },
+        agent: {
+          ...terminal.agent,
+          state: "ended",
+          notes: [...terminal.agent.notes, ...notes],
+        },
       });
     },
     ADE_MANAGED_MAIL() {
@@ -516,6 +521,49 @@ for (const locale of ["ru", "en"] as const) {
       ]);
     });
   }
+}
+
+// ADE-585: such a role has no stopped card and no terminal to read.
+for (const locale of ["ru", "en"] as const) {
+  test(`the Dialogue tells of an unreported session at every width (${locale})`, async ({
+    page,
+  }, info) => {
+    await open(page, 390, locale);
+    await expect(
+      page.getByRole("textbox", {
+        name: locale === "ru" ? "Сообщение агенту" : "Message to agent",
+      }),
+    ).toBeVisible();
+    await page.evaluate(() =>
+      (
+        window as unknown as {
+          ADE_MANAGED_EXIT: (notes: Common_AdapterNote[]) => void;
+        }
+      ).ADE_MANAGED_EXIT(["ended_unreported"]),
+    );
+    const line = page
+      .locator(".role-view-dialogue")
+      .getByText(
+        locale === "ru"
+          ? "Новая сессия закончилась раньше, чем агент прислал первый отчёт. Роль вернулась к прежней сессии. Агент мог поработать над сообщением, с которым его запустили. Проверьте, что уже сделано, прежде чем отправлять сообщение снова."
+          : "The new session ended before the agent sent its first report. The role is back at its earlier session. The agent may have worked on the message it was started with. Check what is already done before you send the message again.",
+        { exact: true },
+      );
+    for (const width of [390, 1024, 1200, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await expect(line).toBeVisible();
+      await expect(line).toHaveCount(1);
+      await line.scrollIntoViewIfNeeded();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`ade-585-managed-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+    }
+  });
 }
 
 // ADE-266 review B11 (lead 13:4x): «Запустить» while the copy is being fetched

@@ -55,6 +55,8 @@ export function DialoguePane(props: {
   /** Changes when the core's state was installed afresh. */
   reread: () => unknown;
   managed?: boolean;
+  /** What stands about the role's last session, which this record is not of. */
+  ended?: string;
   outcome?: string;
   /**
    * ADE-266: set while a running Codex role waits for its first message,
@@ -303,6 +305,13 @@ export function DialoguePane(props: {
           </div>
         </Match>
       </Switch>
+      <Show when={props.ended}>
+        {(line) => (
+          <p class="ended-unreported" role="status">
+            {line()}
+          </p>
+        )}
+      </Show>
       <Show when={props.outcome}>
         {(outcome) => (
           <p class="role-tab-notice" role="status">

@@ -4117,6 +4117,77 @@ for (const language of ["ru", "en"] as const) {
   });
 }
 
+// ADE-585: a new session began with a message and ended before the agent's first report. The stopped
+// card and the Dialogue both have the line, and one of them shows it.
+for (const language of ["ru", "en"] as const) {
+  test(`an unreported session is told of in one place at every width in ${language}`, async ({
+    page,
+  }, info) => {
+    const ru = language === "ru";
+    await page.addInitScript((locale) => {
+      localStorage.setItem("ade.ui.language.v1", locale);
+    }, language);
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...terminal,
+        survivors: "none",
+        agent: { ...terminal.agent!, notes: ["ended_unreported"] },
+      },
+      epoch,
+      at,
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+    );
+    const panel = page.locator(".project-terminals");
+    const card = panel.locator(".stopped-role");
+    const dialogue = panel.locator(".role-view-dialogue");
+    const line = ru
+      ? "Новая сессия закончилась раньше, чем агент прислал первый отчёт. Роль вернулась к прежней сессии. Агент мог поработать над сообщением, с которым его запустили. Его вывод остался в терминале, посмотрите его, прежде чем отправлять сообщение снова."
+      : "The new session ended before the agent sent its first report. The role is back at its earlier session. The agent may have worked on the message it was started with. Its output is still in the terminal: read it before you send the message again.";
+    const shownIn = async (place: Locator) => {
+      await expect(place.getByText(line, { exact: true })).toBeVisible();
+      await expect(
+        panel.getByText(line, { exact: true }).filter({ visible: true }),
+      ).toHaveCount(1);
+      // What a screen reader finds.
+      await expect(
+        panel.getByRole("status").filter({ hasText: line }),
+      ).toHaveCount(1);
+    };
+    for (const width of [390, 1024, 1200, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const capture = async (place: string) => {
+        await expectColumns(page);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await page.evaluate(() => document.fonts.ready);
+        await shot(page, {
+          path: info.outputPath(`ade-585-${language}-${width}-${place}.png`),
+          animations: "disabled",
+        });
+      };
+      if (width >= 1120) {
+        await expect(dialogue).toBeVisible();
+        await shownIn(card);
+        await capture("split");
+        continue;
+      }
+      await panel.locator(".role-views").getByRole("button").first().click();
+      await shownIn(card);
+      await capture("card");
+      await panel
+        .locator(".role-tab-header")
+        .getByRole("button", { name: ru ? "Диалог" : "Dialogue", exact: true })
+        .click();
+      await shownIn(dialogue);
+      await capture("dialogue");
+    }
+  });
+}
+
 for (const language of ["ru", "en"] as const) {
   for (const catalogState of [
     "current",
