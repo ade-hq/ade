@@ -2631,6 +2631,7 @@ fn plan_start(
             &account,
             &row,
         );
+        introduce(service, &mut plan, &role, owner_home, &row)?;
     }
     row.shell.program = plan.spec.program.to_string_lossy().into_owned();
     // The original arguments are recorded with the generation, including prompt redaction.
@@ -2674,6 +2675,41 @@ fn plan_start(
         adopting: false,
         past: None,
     })
+}
+
+/// The stored introduction of a project's one agent goes with every launch (adapters.md 4.6). A
+/// launch that cannot take it starts without it, and the trace says why.
+fn introduce(
+    service: &Service,
+    plan: &mut LaunchPlan,
+    role: &AdapterRole,
+    owner_home: &std::path::Path,
+    row: &TerminalRecord,
+) -> Result<()> {
+    use crate::agents::introduction::Introduced;
+
+    let text = {
+        let store = service.store_handle().ok_or_else(internal)?;
+        let store = store.lock().expect("store poisoned");
+        store.introduction(&role.id).map_err(store_failure)?
+    };
+    let Some(text) = text else {
+        return Ok(());
+    };
+    let left_out = if crate::clients::start::through_cmd(&service.platform, &plan.spec) {
+        "introduction.command_file"
+    } else {
+        match plan.introduce(&text, owner_home).map_err(|_| internal())? {
+            Introduced::Passed | Introduced::Empty => return Ok(()),
+            Introduced::OwnerConfigUnreadable => "introduction.owner_config_unreadable",
+            Introduced::Unsupported => "introduction.unsupported",
+        }
+    };
+    service
+        .platform
+        .trace
+        .emit(&row.id, None, ade_platform::Stage::Core(left_out));
+    Ok(())
 }
 
 /// The project's memory (homes.md 4.2, 4.3): when its switch (or the catalogue's default) turns it

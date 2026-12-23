@@ -354,7 +354,8 @@ pub(super) fn apply_changes(
             Change::RemoveProjectRoles { project_id, at } => {
                 super::tasks::remove_holders(connection, Some(project_id), None, None, *at)?;
                 connection.execute(
-                    "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL
+                    "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL,
+                       introduction = NULL
                      WHERE project_id = ?1 AND removed_at IS NULL",
                     params![project_id, at],
                 )?;
@@ -410,7 +411,8 @@ pub(super) fn apply_changes(
             Change::RemoveRole { role, by, at } => {
                 super::tasks::remove_holders(connection, None, Some(role), *by, *at)?;
                 connection.execute(
-                    "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL WHERE id = ?1",
+                    "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL,
+                       introduction = NULL WHERE id = ?1",
                     params![role, at],
                 )?;
                 super::tasks::fail_removed_mail(connection, *at)?;
@@ -423,6 +425,9 @@ pub(super) fn apply_changes(
                 at,
             } => {
                 super::creations::put_waiting_role(connection, role, *standing, *first_prompt, *at)?
+            }
+            Change::PutRoleIntroduction { role, text } => {
+                super::creations::put_introduction(connection, role, text)?
             }
             Change::RemoveWaitingRole { role, by, at } => {
                 super::tasks::remove_holders(connection, None, Some(role), *by, *at)?;

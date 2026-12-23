@@ -297,6 +297,13 @@ fn node_on_path(platform: &Platform, env: &Environment) -> Option<PathBuf> {
         .ok()
 }
 
+/// Whether this launch still goes through `cmd.exe`, which takes no quote or line break in an
+/// argument.
+pub(crate) fn through_cmd(platform: &Platform, spec: &LaunchSpec) -> bool {
+    host_os() == HostOs::Windows
+        && expand(platform, spec).map_or(true, |spec| is_command_file(&spec.program))
+}
+
 /// A file Windows runs in `cmd.exe`.
 pub(crate) fn is_command_file(program: &Path) -> bool {
     program

@@ -277,6 +277,14 @@ Readiness beyond "folder, repository, registered, roles written, first role star
 
 One migration step to the next schema version (core-ipc 6.4); section 15 of core-ipc gives the SQL: a table `project_creations` with the fields of section 8 plus the journal with its evidence (substep states, the first commit, the child `op_id`s and the undo items), the plan, its hash, the arguments with their prompts (deleted when the creation ends `done`, is cancelled or dismissed), and `dismissed_at`; a unique index on the target among creations in `running`, `cancelling` and `failed`; and two columns on `roles`: `first_prompt` (kept after the role's first start as its brief for the handover pack, handover.md 2.1; deleted when the role is removed) and `standing` (JSON `{area, reason}`). `AdapterRole` gains `standing` and `first_prompt_set` (a boolean, never the text). The `AdapterPrompt` rule "never stored after the launch" still holds for every other prompt: the creation's copy of the text is kept only until the launch that uses it, or until the creation ends; the role's `first_prompt` is the one kept text, as the role's brief.
 
+Schema version 31 adds the introduction of a single agent (1.2):
+
+```sql
+ALTER TABLE roles ADD COLUMN introduction TEXT;  -- NULL: none
+```
+
+Existing roles have none. The creation writes the text in the transaction that writes its role, a launch reads it only while the project's `agent_mode` is `single`, and the removal of the role sets it to NULL, as with `first_prompt`. No view and no event carries it. An older core that meets version 31 reports `store_too_new` and leaves the store as it is (core-ipc 6.2, 6.4).
+
 The S5a-3 migration adds `clone` to the stored creation kinds. It preserves existing `new` and `folder` rows and the unique index for live creation targets.
 
 Retention: a `done` or `cancelled` row is deleted 30 days after it ended, as receipts are (core-ipc 2.8); a `failed` row stays until it is continued, cancelled or dismissed.

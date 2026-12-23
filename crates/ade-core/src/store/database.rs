@@ -16,7 +16,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 30;
+pub(super) const SCHEMA_VERSION: u64 = 31;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -297,6 +297,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v28(&transaction)?;
     install_v29(&transaction)?;
     install_v30(&transaction)?;
+    install_v31(&transaction)?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
@@ -404,6 +405,7 @@ fn migrate_transaction(
         27 => install_v28(&transaction)?,
         28 => install_v29(&transaction)?,
         29 => install_v30(&transaction)?,
+        30 => install_v31(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -619,6 +621,12 @@ fn install_v29(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v30(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v30.sql"))?;
+    Ok(())
+}
+
+/// The introduction of a project's one agent (projects.md 1.2).
+fn install_v31(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch("ALTER TABLE roles ADD COLUMN introduction TEXT;")?;
     Ok(())
 }
 
@@ -2601,5 +2609,93 @@ mod tests {
             assert_eq!(mode(&path), 0o600, "{}", path.display());
         }
         assert_eq!(mode(&outside), 0o644);
+    }
+
+    #[test]
+    fn a_populated_v30_store_gains_the_introduction_and_keeps_its_rows() {
+        use rusqlite::types::Value;
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        seed_migration_store(paths, Some(2_500));
+        let old = {
+            let connection = connect(
+                &paths.dirs().state.join(DATABASE),
+                OpenFlags::SQLITE_OPEN_READ_WRITE,
+            )
+            .unwrap();
+            install_v29(&connection).unwrap();
+            install_v30(&connection).unwrap();
+            connection.pragma_update(None, "user_version", 30).unwrap();
+            migration_rows(&connection)
+        };
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_eq!(store.status().unwrap().schema_version, Some(31));
+        let mut new = old.clone();
+        new[1].push(Value::Null);
+        assert_eq!(migration_rows(&store.connection), new);
+        check_foreign_keys(&store.connection).unwrap();
+        let backups = assert_migration_backups(&store, &[(30, 31)]);
+        assert_migration_snapshot(&backups[0], 30, &old);
+    }
+
+    #[test]
+    fn an_introduction_is_read_for_one_agent_and_goes_with_its_role() {
+        use crate::{store::Change, wire::agents::AdapterAgentMode};
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        insert_migration_rows(&store.connection);
+        let text = "Ты единственный агент \"проекта\".\nВторая строка";
+        let column = |store: &Store| -> Option<String> {
+            store
+                .connection
+                .query_row("SELECT introduction FROM roles", [], |row| row.get(0))
+                .unwrap()
+        };
+        for removal in [
+            Change::RemoveRole {
+                role: "r",
+                by: None,
+                at: 300,
+            },
+            Change::RemoveWaitingRole {
+                role: "r",
+                by: None,
+                at: 300,
+            },
+            Change::RemoveProjectRoles {
+                project_id: "p",
+                at: 300,
+            },
+        ] {
+            store
+                .connection
+                .execute("UPDATE roles SET removed_at = NULL", [])
+                .unwrap();
+            store
+                .apply(&[Change::PutRoleIntroduction { role: "r", text }])
+                .unwrap();
+            // A team keeps the text and gets none of it; back at one agent it is read again.
+            for (mode, read) in [
+                (AdapterAgentMode::Team, None),
+                (AdapterAgentMode::Single, Some(text)),
+                (AdapterAgentMode::Team, None),
+                (AdapterAgentMode::Single, Some(text)),
+            ] {
+                store
+                    .apply(&[Change::SetAgentMode { project: "p", mode }])
+                    .unwrap();
+                assert_eq!(store.introduction("r").unwrap().as_deref(), read);
+                assert_eq!(column(&store).as_deref(), Some(text));
+            }
+            store.apply(&[removal]).unwrap();
+            assert_eq!(store.introduction("r").unwrap(), None);
+            assert_eq!(column(&store), None);
+        }
     }
 }
