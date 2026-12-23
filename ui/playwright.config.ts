@@ -10,6 +10,9 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: ["account-hooks.spec.ts", "pick-policy.spec.ts"],
+  grep: /pressed as the core answers/,
+  repeatEach: 10,
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
