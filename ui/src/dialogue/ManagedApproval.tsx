@@ -418,7 +418,14 @@ export function ManagedRequest(props: {
   let answers = 0;
 
   createEffect(
-    () => [props.client, props.terminal.id, props.terminal.generation] as const,
+    () =>
+      [
+        props.client,
+        props.terminal.id,
+        props.terminal.generation,
+        // A new wait is read at once: its title is already in the row.
+        props.terminal.waits?.id,
+      ] as const,
     ([client, id, generation]) => {
       let disposed = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
