@@ -997,6 +997,13 @@ impl Flow<'_> {
             .lock()
             .expect("PTY lifecycle poisoned");
         let process = self.session.running();
+        // The start would refuse this too, but then the agent has already ended.
+        if let Err(cause) = crate::agents::own_program::forwarder(self.service) {
+            if let Some(process) = &process {
+                process.writer.release_handover_hold();
+            }
+            return Err(cause);
+        }
         {
             let mut db = self.store.lock().expect("store poisoned");
             active(&db, &self.row)?;

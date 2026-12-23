@@ -2614,7 +2614,7 @@ fn plan_start(
         }
         check_transcript(&home, session)?;
     }
-    let forwarder = std::env::current_exe().map_err(|_| internal())?;
+    let forwarder = crate::agents::own_program::forwarder(service)?;
     let mut codex_hook_data = None;
     if scenario.is_none() && role.client == AccountClient::Codex {
         let data = &service.platform.paths.dirs().data;

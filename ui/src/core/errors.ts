@@ -54,6 +54,7 @@ export function reasonText(
   code: string,
   details: Record<string, unknown>,
 ): string | undefined {
+  if (details.reason === "core_replaced") return text.build.replaced;
   return (
     sandboxReason(details.platform_code ?? details.what) ??
     unusableText(code, details) ??
